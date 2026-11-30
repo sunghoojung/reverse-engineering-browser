@@ -255,7 +255,7 @@ export async function checkSidebarNavigation(root) {
   assert.deepEqual(focused,['destination'],'Linked navigation still moves focus to the destination');
 
   // The production shortcut listener, with only the event target faked.
-  const start=app.indexOf('      // Cmd/Ctrl + 1-8 opens the sidebar workspace');
+  const start=app.indexOf('      // Cmd/Ctrl + 1-9 opens the sidebar workspace');
   const shortcut=app.slice(start,app.indexOf('\n      });\n',start)+'\n      });\n'.length);
   assert(start>=0,'Missing workspace shortcut listener');
   let listener=null,modal=false,focusedEntry=null;const clicks=[];

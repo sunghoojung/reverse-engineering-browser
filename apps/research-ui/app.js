@@ -4203,7 +4203,9 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
 
       // A Backend map citation opens its Traffic row, located through the
       // request index when the loaded page does not hold it.
+      let backendMapRowTicket = 0;
       async function openBackendMapRow(id) {
+        const ticket = ++backendMapRowTicket;
         showScreen('traffic');
         if (typeof setConsoleTrafficView === 'function') setConsoleTrafficView(false);
         if (state.trafficIndex?.row?.(id) || state.requests.some(request => request.id === id)) { selectTrafficRow(id); return; }
@@ -4214,13 +4216,19 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           if (!response.ok || page?.format !== 'reb-request-index-v2' || !Array.isArray(page.requests)) throw new Error(`the request index answered HTTP ${response.status}`);
           return page;
         };
+        // A row chosen while the lookup runs wins over this citation.
+        const chosen = state.selectedRequestId, loadingId = state.trafficLoadingId;
+        const superseded = () => ticket !== backendMapRowTicket || state.selectedRequestId !== chosen || state.trafficLoadingId !== loadingId;
         try {
           const position = (await ask({offset: '0', locate: id})).located?.[id];
+          if (superseded()) return;
           if (!Number.isSafeInteger(position)) { setNetworkNotice('empty', `Request ${id} is not in the request index, so it was not selected.`); return; }
           const row = (await ask({offset: String(position)})).requests[0];
+          if (superseded()) return;
           if (row?.id !== id) { setNetworkNotice('empty', `Request ${id} moved in the request index while it was located. Nothing was selected.`); return; }
           loadTrafficRequest(trafficIndexRequest(row, state.sessionMode === 'demo' ? 'demo' : 'live'), true);
         } catch (error) {
+          if (superseded()) return;
           setNetworkNotice('empty', `Request ${id} was not located: ${error?.message ?? error}.`);
         }
       }
@@ -10198,7 +10206,7 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         [...elements.signalRows.querySelectorAll('.signal-event-row')]
           .find(row => row.dataset.signalEventKey === targetKey)?.focus({preventScroll: true});
       });
-      // Cmd/Ctrl + 1-8 opens the sidebar workspace at that position, exactly as
+      // Cmd/Ctrl + 1-9 opens the sidebar workspace at that position, exactly as
       // a click does. Digits follow the visible order, so the hints stay true.
       // Physical digit keys keep the shortcut stable across keyboard layouts;
       // a modal dialog keeps the keyboard.
@@ -10218,7 +10226,8 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         document.querySelectorAll('.type-filter').forEach(candidate => candidate.setAttribute('aria-pressed', String(candidate === button)));
         renderRequests();
       }));
-      document.querySelectorAll('.request-flag').forEach(button => button.addEventListener('click', () => {
+      // Only Traffic's flags: other screens reuse the class for its look.
+      document.querySelectorAll('.request-flag[data-flag]').forEach(button => button.addEventListener('click', () => {
         if (button.dataset.flag === 'hideInternal') return setHideBrowserInternal(!state.hideBrowserInternal);
         state.trafficFlags = {...state.trafficFlags, [button.dataset.flag]: !state.trafficFlags[button.dataset.flag]};
         button.setAttribute('aria-pressed', String(state.trafficFlags[button.dataset.flag]));

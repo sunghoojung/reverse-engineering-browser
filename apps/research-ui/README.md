@@ -108,7 +108,7 @@ shows it as an icon named Search with the shortcut in its tooltip. A modal
 dialog keeps the keyboard, so the palette never opens over the notebook or the
 export dialog, and ⌘ / Ctrl with a digit is ignored while it is open.
 
-An empty query lists the eight workspaces and four actions: open or close the
+An empty query lists the nine workspaces and four actions: open or close the
 Console, open the notebook, switch the theme, and collapse or expand the
 sidebar. Typing also searches retained Traffic requests (method, host and path,
 status, type and exact request identity), captured source files (name, URL,
@@ -1572,9 +1572,9 @@ source wiring only and does not claim native runtime coverage.
 ## Workspace layout
 
 The sidebar lists every workspace in two groups. **Evidence** holds Traffic,
-Sources, VM, Fingerprinting and Flow; **Workbench** holds Collection,
+Sources, VM, Fingerprinting, Flow and Backend; **Workbench** holds Collection,
 Analyst and Tools. **Search** at its top opens the [command palette](#command-palette).
-Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-8 opens the workspace at that position, the same
+Console, the investigation notebook and the theme switch sit at its foot. ⌘ or Ctrl with 1-9 opens the workspace at that position, the same
 as a click, except while a modal dialog is open. In a browser on the development
 path use Ctrl, because the browser keeps ⌘ with a digit for its own tabs. Windows narrower than 1100px
 show the sidebar as an icon rail with the same entries, names and shortcuts, so

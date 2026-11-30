@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 import {createRequire} from 'node:module';
 import {runInContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
+import {readFileSync} from 'node:fs';
 
 const {loadShippedUi} = createRequire(import.meta.url)('./check-native-only-startup.cjs');
 const {window, context, asyncErrors, release} = loadShippedUi();
@@ -179,6 +180,7 @@ assert.equal(root.querySelectorAll('.backend-map-stack-list .backend-map-item').
 
 // Hosts: contacted hosts, then declared-only ones; the party filter narrows both.
 root.querySelector('#backend-tab-hosts').click();
+assert.match(notice().textContent, /Refresh failed/, 'switching tabs keeps the failed refresh visible');
 assert.equal(root.querySelector('#backend-panel-hosts').hidden, false);
 assert.equal(root.querySelector('#backend-panel-stack').hidden, true);
 assert.equal(root.querySelector('.backend-map-party').hidden, false);
@@ -199,6 +201,22 @@ assert.deepEqual([...root.querySelectorAll('.backend-map-host-list .backend-map-
 root.querySelector('[data-backend-party="third_party"]').click();
 assert.deepEqual([...root.querySelectorAll('.backend-map-host-list .backend-map-item')].map(node => node.dataset.host),
   ['js.stripe.test', 'ws.pusher.test']);
+
+// A successful read clears the failure.
+answer = () => json(200, map(), {etag: '"ready-again"'});
+root.querySelector('.backend-map-refresh').click();
+await settle();
+assert.doesNotMatch(notice().textContent, /Refresh failed/);
+
+// The shipped party buttons share Traffic's flag look, not its handler.
+const flagsBefore = JSON.stringify(get('state.trafficFlags'));
+for (const party of ['first_party', 'third_party', 'all']) shipped.querySelector(`[data-backend-party="${party}"]`).click();
+assert.equal(JSON.stringify(get('state.trafficFlags')), flagsBefore, 'party clicks leave Traffic flags alone');
+assert.equal(shipped.querySelector('[data-backend-party="all"]').getAttribute('aria-pressed'), 'true');
+
+// The stored-evidence (reb://) window forwards the route to its backend.
+const storedRoutes = readFileSync(new URL('../apps/research-ui/macos/StoredEvidenceBackend.swift', import.meta.url), 'utf8');
+assert.match(storedRoutes.slice(0, storedRoutes.indexOf('postRoutes')), /"\/api\/backend-map"/, 'the stored window serves the backend map');
 
 // The app's own panel follows showScreen.
 const appReads = reads.length;

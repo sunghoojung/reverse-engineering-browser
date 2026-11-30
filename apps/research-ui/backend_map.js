@@ -48,7 +48,7 @@ function backendMapCoverage(map) {
     note = 'No requests are captured yet. Load the site in the live session, then refresh.';
   } else if (!c.entries_with_response_headers && !c.entries_with_urls) {
     kind = 'limited';
-    note = 'This session kept no URLs or headers (Metadata only), so only hosts and remote addresses are read.';
+    note = 'This session kept no URLs or headers (Metadata only), so only hosts are read.';
   } else if (!c.entries_with_response_headers) {
     kind = 'limited';
     note = 'No response headers were captured, so header signals cannot match.';
@@ -99,7 +99,9 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
   const tabs = [...root.querySelectorAll('[data-backend-tab]')];
   const panels = {stack: $('#backend-panel-stack'), hosts: $('#backend-panel-hosts')};
   const partyButtons = [...root.querySelectorAll('[data-backend-party]')];
-  let map = null, tag = null, visible = false, controller = null, loading = false;
+  // failure holds a failed refresh's notice until a read succeeds, so the
+  // previous map is never shown as current.
+  let map = null, tag = null, visible = false, controller = null, loading = false, failure = '';
   let tab = 'stack', party = 'all', selectedTechnology = null, selectedHost = null;
 
   const element = (tagName, className, text) => {
@@ -147,7 +149,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     }
     const where = compact ? `row ${place.row_id}` : `row ${place.row_id} · hop ${place.hop}${place.header ? ` · ${place.header}` : ''}`;
     return button('backend-map-evidence', label ? `${label} ${where}` : where, () => openRow(place.row_id),
-      `Open ${place.row_id} in Traffic (request ${place.request_id}, hop ${place.hop}${place.header ? `, ${place.header}` : ''}, at ${place.time_ns} ns)`);
+      `Open ${place.row_id} in Traffic (${place.request_id ? `request ${place.request_id}, ` : ''}hop ${place.hop}${place.header ? `, ${place.header}` : ''}, at ${place.time_ns} ns)`);
   }
 
   function technologyRow(technology) {
@@ -401,7 +403,8 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
     const site = map.technologies.filter(item => item.scope === 'site').length;
     status.textContent = `${seen.toLocaleString()} seen · ${site.toLocaleString()} in the site stack · ${coverage.text}`;
     setData(status, 'kind', coverage.kind);
-    if (!loading) say(coverage.kind === 'ready' ? 'ready' : coverage.kind, coverage.note);
+    if (failure) say('error', failure);
+    else if (!loading) say(coverage.kind === 'ready' ? 'ready' : coverage.kind, coverage.note);
     if (tab === 'stack') renderStack();
     else renderHosts();
     const limits = $('.backend-map-limits');
@@ -426,6 +429,7 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
       if (current.signal.aborted) return;
       if (response.status === 304 && map) {
         loading = false;
+        failure = '';
         render();
         return;
       }
@@ -435,12 +439,14 @@ function createBackendMapPanel({root, openRow, openArtifact = () => {}}) {
       map = body;
       tag = response.headers.get('etag');
       loading = false;
+      failure = '';
       render();
     } catch (error) {
       if (current.signal.aborted) return;
       loading = false;
       // The last map stays; the notice says it is older than the store.
-      say('error', map ? `Refresh failed (${error.message}); showing the previous map.` : `The backend map could not be read: ${error.message}.`);
+      failure = map ? `Refresh failed (${error.message}); showing the previous map.` : '';
+      say('error', failure || `The backend map could not be read: ${error.message}.`);
     } finally {
       if (controller === current) {
         loading = false;

@@ -1147,7 +1147,8 @@ This packages `build/Origin Trace.app` and opens a complete live capture
 session without a setup dialog when the discovered browser is the release's
 paired build (see below). This research launch enables every implemented
 native capture category and Canvas image artifacts. Retained credentials are unmasked; evidence stays
-local. Use this profile only for authorized targets.
+local. Use this profile only for authorized targets; passive observation of
+public pages starts with **Fresh profile** (see [SAFETY.md](../../SAFETY.md)).
 
 App sessions share one persistent **research profile**, separate from any
 browser profile of your own, at

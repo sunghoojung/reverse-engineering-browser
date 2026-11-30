@@ -12510,7 +12510,6 @@
                                   "additionalProperties": false,
                                   "required": [
                                     "row_id",
-                                    "request_id",
                                     "hop",
                                     "time_ns"
                                   ],
@@ -12521,7 +12520,7 @@
                                     },
                                     "request_id": {
                                       "type": "string",
-                                      "description": "The row's root request ID."
+                                      "description": "The row's root request ID. Absent for a row with no request start, such as a memory-cache reuse."
                                     },
                                     "hop": {
                                       "type": "integer",
@@ -12565,7 +12564,6 @@
                                   "additionalProperties": false,
                                   "required": [
                                     "row_id",
-                                    "request_id",
                                     "hop",
                                     "time_ns"
                                   ],
@@ -12576,7 +12574,7 @@
                                     },
                                     "request_id": {
                                       "type": "string",
-                                      "description": "The row's root request ID."
+                                      "description": "The row's root request ID. Absent for a row with no request start, such as a memory-cache reuse."
                                     },
                                     "hop": {
                                       "type": "integer",
@@ -12878,7 +12876,6 @@
                             "additionalProperties": false,
                             "required": [
                               "row_id",
-                              "request_id",
                               "hop",
                               "time_ns"
                             ],
@@ -12889,7 +12886,7 @@
                               },
                               "request_id": {
                                 "type": "string",
-                                "description": "The row's root request ID."
+                                "description": "The row's root request ID. Absent for a row with no request start, such as a memory-cache reuse."
                               },
                               "hop": {
                                 "type": "integer",
@@ -13009,7 +13006,6 @@
                       "additionalProperties": false,
                       "required": [
                         "row_id",
-                        "request_id",
                         "hop",
                         "time_ns"
                       ],
@@ -13020,7 +13016,7 @@
                         },
                         "request_id": {
                           "type": "string",
-                          "description": "The row's root request ID."
+                          "description": "The row's root request ID. Absent for a row with no request start, such as a memory-cache reuse."
                         },
                         "hop": {
                           "type": "integer",

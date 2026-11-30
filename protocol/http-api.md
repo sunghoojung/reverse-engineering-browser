@@ -1442,6 +1442,8 @@ the site's backend from the traffic the session captured. It takes the same
 selection as the HAR export (filters and sort with no page, or `rows`) and
 reads the rows through the same exact joins, one row's records at a time. It
 shares the export's two permits, so a third export or map is refused with 429.
+A reader that goes away stops the walk and frees its permit; a stopped map is
+not kept.
 It sends no request and looks nothing up. The map is kept by the read's ETag,
 so an unchanged session answers 304 to `If-None-Match` and a repeated read
 reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-v1.md).
@@ -1465,7 +1467,8 @@ reuses it. Design and rule review: [Backend map v1](../docs/product/backend-map-
   signals' weights, capped at 100; not a probability), `basis` (`direct`,
   `implied` by another technology's `implies`, or `declared`), `party`,
   `scope` and every signal with the hosts it matched. Each host gives its
-  count and the first and last citation: Traffic row, request ID, hop, the
+  count and the first and last citation: Traffic row, request ID (absent for
+  a row with no request start, such as a memory-cache reuse), hop, the
   hop's monotonic start and, for a header signal, the header name as
   captured. `scope` is `site` for evidence on a first-party host, `service`
   for a backend or third-party service seen only on its vendor's hosts, and

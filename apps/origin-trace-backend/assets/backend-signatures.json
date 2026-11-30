@@ -994,20 +994,31 @@
      "description": "Google Cloud's trace context header"
     },
     {
+     "id": "remote-google",
+     "on": "remote_address",
+     "ranges": "google",
+     "weight": 50,
+     "tier": "vendor",
+     "description": "The connection's remote address is in Google's own ranges (goog.json minus Google Cloud's customer ranges)"
+    }
+   ]
+  },
+  {
+   "id": "google_cloud",
+   "name": "Google Cloud",
+   "category": "hosting",
+   "references": [
+    "https://cloud.google.com/compute/docs/faq#find_ip_range"
+   ],
+   "implies": [],
+   "signals": [
+    {
      "id": "remote-gcp",
      "on": "remote_address",
      "ranges": "gcp",
      "weight": 60,
      "tier": "vendor",
      "description": "The connection's remote address is in Google Cloud's published customer ranges"
-    },
-    {
-     "id": "remote-google",
-     "on": "remote_address",
-     "ranges": "google",
-     "weight": 50,
-     "tier": "vendor",
-     "description": "The connection's remote address is in Google's own published ranges"
     }
    ]
   },
@@ -1509,7 +1520,7 @@
     {
      "id": "not-found",
      "on": "body",
-     "pattern": "The requested URL was not found on the server\\. If you entered the URL manually|The requested resource does not exist\\.",
+     "pattern": "The requested URL was not found on the server\\. If you entered the URL manually",
      "mime": "^(text/html|application/xhtml\\+xml)",
      "weight": 90,
      "tier": "vendor",
@@ -2035,11 +2046,12 @@
     },
     {
      "id": "rr-data",
-     "on": "path",
-     "pattern": "\\.data$",
+     "on": "response_header",
+     "name": "content-type",
+     "pattern": "^text/x-script\\b",
      "weight": 40,
      "tier": "convention",
-     "description": "A React Router single-fetch .data request"
+     "description": "React Router single fetch answers .data requests as text/x-script"
     },
     {
      "id": "x-remix-response",
@@ -2262,9 +2274,9 @@
      "id": "xsrf-token",
      "on": "cookie",
      "pattern": "^XSRF-TOKEN$",
-     "weight": 30,
+     "weight": 15,
      "tier": "convention",
-     "description": "The XSRF-TOKEN cookie Laravel (and Angular clients) use"
+     "description": "The XSRF-TOKEN cookie Laravel sets, shared with Spring Security and Angular clients"
     },
     {
      "id": "x-inertia",
@@ -2459,10 +2471,10 @@
     {
      "id": "docs",
      "on": "path",
-     "pattern": "^/(docs|redoc|openapi\\.json)$",
-     "weight": 40,
+     "pattern": "^/(redoc|openapi\\.json)$",
+     "weight": 25,
      "tier": "convention",
-     "description": "FastAPI's default docs and schema paths"
+     "description": "FastAPI's default ReDoc and schema paths, which other frameworks also serve"
     }
    ]
   },
@@ -3000,9 +3012,9 @@
      "on": "request_header",
      "name": "prefer",
      "pattern": "(?i)return=(minimal|representation|headers-only)|count=(exact|planned|estimated)",
-     "weight": 60,
+     "weight": 20,
      "tier": "convention",
-     "description": "A client asking PostgREST for a return mode"
+     "description": "A Prefer return or count mode (RFC 7240), which PostgREST clients send and OData clients share"
     }
    ]
   },
@@ -3379,10 +3391,18 @@
     {
      "id": "clerk",
      "on": "host",
-     "pattern": "(^|\\.)clerk\\.|\\.clerk\\.accounts\\.dev$",
+     "pattern": "\\.clerk\\.accounts\\.dev$|(^|\\.)clerk\\.com$",
      "weight": 100,
      "tier": "vendor",
-     "description": "A Clerk Frontend API host"
+     "description": "A Clerk-owned Frontend API or asset host"
+    },
+    {
+     "id": "custom-domain",
+     "on": "host",
+     "pattern": "^clerk\\.",
+     "weight": 30,
+     "tier": "convention",
+     "description": "A clerk.<site> host, Clerk's production Frontend API convention, which other clerk hosts share"
     },
     {
      "id": "client-uat",
@@ -3455,9 +3475,9 @@
      "id": "routes",
      "on": "path",
      "pattern": "^/api/auth/(session|csrf|providers|callback|signin|signout)\\b",
-     "weight": 80,
-     "tier": "vendor",
-     "description": "Auth.js's default routes"
+     "weight": 50,
+     "tier": "convention",
+     "description": "Auth.js's default routes, some of which Better Auth also serves"
     },
     {
      "id": "cookies",

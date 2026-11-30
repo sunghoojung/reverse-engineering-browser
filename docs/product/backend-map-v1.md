@@ -27,7 +27,7 @@ pages such as the new tab page are skipped and counted.
 | Server-Timing, Cache-Status, Via and X-Cache names | Stacked layers (Cloudflare in front of Vercel), Workers that ran, Rails instrumentation | Header capture |
 | ETag formats (nginx `"mtime-length"`, Apache, Express `W/"len-sha1"`, Rack, Spring `"0…"`, IIS `":0"`, Netlify `-ssl`) | The origin or storage layer, even when `Server` is stripped | Header capture |
 | Cookie names, never values (`JSESSIONID`, `PHPSESSID`, `laravel_session` and Laravel 11's `laravel-session`, `connect.sid`, `__cf_bm`, `AWSALB`, `__client_uat`, `sb-<ref>-auth-token`, bot-vendor names) | Language, framework, load balancer, auth provider, bot protection | Header capture |
-| Hosts and paths (`*.supabase.co`, `firestore.googleapis.com`, `*.ingest.sentry.io`, `/_next/`, `/__data.json`, `/rest/v1/`, `/wp-json/`, `/cdn-cgi/`) | Backend services, third-party products, framework transports | Metadata |
+| Hosts and paths (`*.supabase.co`, `firestore.googleapis.com`, `*.ingest.sentry.io`, `/_next/`, `/__data.json`, `/rest/v1/`, `/wp-json/`, `/cdn-cgi/`) | Backend services, third-party products, framework transports | Metadata for hosts, content capture for paths |
 | Request headers the page sends (`rsc`, `next-action`, `x-inertia`, `hx-request`, `x-client-info: supabase-js/2.x`, `apollographql-client-name`, `sentry-trace`, `traceparent`) | Client SDKs and their versions, and which backends are traced | Header capture |
 | Error bodies and default pages (Spring, DRF, FastAPI, Laravel, NestJS, Fastify, ASP.NET ProblemDetails, PostgREST `PGRST` codes, Prisma, Apollo, nginx, Werkzeug, Go, S3, CloudFront) | Framework and storage behind an API | Content capture |
 | Bundle configuration (Supabase project URLs, Firebase `authDomain`, Sentry DSNs, Cognito pool regions, Stripe live or test mode) | Services the bundle is built against | Content capture |
@@ -36,8 +36,8 @@ pages such as the new tab page are skipped and counted.
 | Remote addresses against bundled published ranges (Cloudflare, Fastly, CloudFront, AWS, Google Cloud, Google) | The outermost network layer | Header capture |
 | Route templating (`/api/users/{int}`, `{uuid}`, `{objectid}`, `{ulid}`, `{cus_id}`, ...) seeded by templates the server names (`x-matched-path`, `x-sveltekit-routeid`) | The API surface per host, with its style: JSON, GraphQL, tRPC, RSC, gRPC-Web, Connect, SSE, WebSocket | Metadata for hosts, content capture for paths |
 
-A Metadata-only session keeps hosts and remote addresses but no paths,
-headers or bodies, so most signals cannot match; the screen and `coverage`
+A Metadata-only session keeps hosts but no paths, headers, remote addresses
+or bodies, so most signals cannot match; the screen and `coverage`
 say so instead of implying the site has no stack.
 
 ## How a guess is scored and shown

@@ -46,6 +46,26 @@ def collapse(prefixes):
     return [str(n) for n in sorted(v4)] + [str(n) for n in sorted(v6)]
 
 
+def subtract(prefixes, removed):
+    """`prefixes` without any address in `removed`, collapsed.
+
+    goog.json lists every Google address, Google Cloud customers' included, so
+    Google's own front ends are goog.json minus cloud.json, as Google documents.
+    """
+    holes = [ipaddress.ip_network(prefix) for prefix in removed]
+    kept = []
+    pending = [ipaddress.ip_network(prefix) for prefix in prefixes]
+    while pending:
+        network = pending.pop()
+        inside = [hole for hole in holes if hole.version == network.version and hole.overlaps(network)]
+        if not inside:
+            kept.append(network)
+        elif not any(network.subnet_of(hole) for hole in inside):
+            # Overlapping CIDR blocks nest, so every hole here is inside it.
+            pending.extend(network.address_exclude(inside[0]))
+    return collapse(str(network) for network in kept)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--input-dir", type=pathlib.Path, help="read downloaded lists from this directory")
@@ -101,8 +121,8 @@ def main():
         {
             "id": "google",
             "name": "Google",
-            "sources": [SOURCES["google"]],
-            "prefixes": collapse(google_prefixes(google)),
+            "sources": [SOURCES["google"] + " minus " + SOURCES["gcp"]],
+            "prefixes": subtract(google_prefixes(google), collapse(google_prefixes(gcp))),
         },
     ]
     retrieved = aws["createDate"][:10]

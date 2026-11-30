@@ -486,7 +486,11 @@ impl Place {
         if let Some((id, sha256)) = &self.artifact {
             return json!({"artifact_id": id, "sha256": sha256});
         }
-        let mut out = json!({"row_id": self.row, "request_id": self.request, "hop": self.hop, "time_ns": self.time});
+        let mut out = json!({"row_id": self.row, "hop": self.hop, "time_ns": self.time});
+        // A row with no request start (a memory-cache reuse) has no request ID.
+        if self.request.is_string() {
+            out["request_id"] = self.request.clone();
+        }
         if let Some(header) = &self.header {
             out["header"] = json!(header);
         }
@@ -691,7 +695,8 @@ fn template_segment(segment: &str) -> String {
     if DATE.is_match(segment) {
         return "{date}".into();
     }
-    if segment.contains('@') {
+    // encodeURIComponent sends `@` as `%40`.
+    if segment.contains('@') || segment.to_ascii_lowercase().contains("%40") {
         return "{email}".into();
     }
     let digits = segment.bytes().filter(u8::is_ascii_digit).count();
@@ -900,7 +905,13 @@ impl Map {
                     None
                 }
             };
-            let request_body = entry["request"]["postData"]["text"].as_str();
+            // Only a retained body was read; other states carry an empty text.
+            let request_body = entry["request"]["postData"]["text"].as_str().filter(|_| {
+                matches!(
+                    entry["request"]["postData"]["_reb_state"].as_str(),
+                    Some("captured" | "captured_truncated")
+                )
+            });
             if request_body.is_some() {
                 self.coverage.request_bodies_read += 1;
             }
@@ -1689,7 +1700,7 @@ impl Map {
             },
             "limitations": [
                 "Every finding is a guess from what the front end received: a header, cookie name, host, path or body shape can be set by any server, removed by a proxy, or come from a CDN in front of a different origin. Confidence adds the reviewed weights of distinct signals and is not a probability.",
-                "Only captured traffic is read. A Metadata-only session has hosts and remote addresses but no paths, headers or bodies, and a response the HTTP cache or a service worker answered may carry no network headers.",
+                "Only captured traffic is read. A Metadata-only session has hosts but no paths, headers, remote addresses or bodies, and a response the HTTP cache or a service worker answered may carry no network headers.",
                 "Credential header values and cookie values are never read; cookies are matched by name only. A captured token is returned only when it is a short plain token; whole header values are not returned.",
                 "Remote address attribution uses the provider ranges retrieved on the date given; ranges change, and an address outside them is not evidence of another provider.",
                 "First party means the approximate site (no public suffix list) of the session's top-level documents.",
@@ -2368,6 +2379,111 @@ mod tests {
             !out.to_string().contains("0123456789abcdef0123456789abcdef"),
             "the DSN key is not returned"
         );
+    }
+
+    /// Review findings on PR #566: each input once produced a wrong answer.
+    #[test]
+    fn shared_names_ranges_and_unlinked_rows_read_as_what_they_are() {
+        let names = |out: &Value| -> Vec<String> {
+            out["technologies"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|technology| technology["id"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut map = Map::default();
+        let document = json!({"id": "1", "type": "doc", "main_frame": true});
+        // A GCE VM answering for itself, and an address Google serves from.
+        map.add_row(
+            &document,
+            &[entry(
+                "https://vm.example.com/",
+                json!([]),
+                json!([]),
+                Some("35.192.0.1"),
+                None,
+            )],
+        );
+        map.add_row(
+            &json!({"id": "2", "type": "other"}),
+            &[entry(
+                "https://www.google.com/x",
+                json!([]),
+                json!([]),
+                Some("142.250.80.46"),
+                None,
+            )],
+        );
+        // Clerk.io (e-commerce search) is not Clerk (auth).
+        map.add_row(
+            &json!({"id": "3", "type": "other"}),
+            &[entry(
+                "https://api.clerk.io/v2/search",
+                json!([]),
+                json!([]),
+                None,
+                None,
+            )],
+        );
+        // A memory-cache reuse has no request start, so no request ID; its
+        // path holds a percent-encoded email; its request body was not kept.
+        let mut unlinked = entry(
+            "https://vm.example.com/api/users/john.doe%40example.com",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        );
+        unlinked["_reb"] = json!({"row_id": "4", "hop": 0, "hops": 0, "outcome": "unlinked"});
+        unlinked["request"]["method"] = json!("POST");
+        unlinked["request"]["postData"] =
+            json!({"mimeType": "", "text": "", "_reb_state": "metadata_only"});
+        map.add_row(&json!({"id": "4", "type": "fetch"}), &[unlinked]);
+        let out = map.document(json!({"complete": true}));
+        let ids = names(&out);
+        assert!(ids.contains(&"google_cloud".to_owned()), "{ids:?}");
+        assert!(ids.contains(&"google_frontend".to_owned()), "{ids:?}");
+        let frontend = out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|technology| technology["id"] == "google_frontend")
+            .unwrap();
+        let hosts: Vec<&str> = frontend["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .flat_map(|signal| signal["hosts"].as_array().unwrap())
+            .map(|host| host["host"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            hosts,
+            ["www.google.com"],
+            "a Cloud customer is not Google's front end"
+        );
+        let clerk = out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|technology| technology["id"] == "clerk");
+        assert!(clerk.is_none(), "{clerk:?}");
+        assert_eq!(out["coverage"]["request_bodies_read"], 0);
+        let host = out["hosts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|host| host["host"] == "vm.example.com")
+            .unwrap();
+        let route = host["routes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|route| route["method"] == "POST")
+            .unwrap();
+        assert_eq!(route["template"], "/api/users/{email}");
+        assert_eq!(route["first"]["row_id"], "4");
+        assert!(route["first"].get("request_id").is_none(), "{route}");
     }
 
     /// A live capture of a large public site set `jwt-session`, which an

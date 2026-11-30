@@ -1398,8 +1398,18 @@ impl App {
                     self.gaps.clone(),
                     self.backend_maps.clone(),
                 );
+                // A reader that goes away stops the walk and frees the permit;
+                // a stopped walk is not cached.
+                let cancelled = Arc::new(AtomicBool::new(false));
+                let _cancel = CancelOnDrop(cancelled.clone());
                 let document = tokio::task::spawn_blocking(move || {
                     let _permit = permit;
+                    let stopped = || {
+                        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                            return Err(Error::cancelled("Backend map"));
+                        }
+                        Ok(())
+                    };
                     crate::result_cache::kept(&cache, tag, 4, || {
                         let (rows, index) = requests.blocking_lock().export_rows(&query)?;
                         let mut map = backend_map::Map::default();
@@ -1417,9 +1427,10 @@ impl App {
                             },
                             |row, entries| {
                                 map.add_row(row, entries);
-                                Ok(true)
+                                Ok(!cancelled.load(std::sync::atomic::Ordering::Relaxed))
                             },
                         )?;
+                        stopped()?;
                         // Scripts are kept as source artifacts rather than
                         // response bodies; each distinct one on a mapped host
                         // is read whole and verified once.
@@ -1432,6 +1443,7 @@ impl App {
                             .into_iter()
                             .filter(|artifact| artifact["kind"] == "javascript");
                         for artifact in scripts {
+                            stopped()?;
                             let host = url::Url::parse(artifact["url"].as_str().unwrap_or(""))
                                 .ok()
                                 .and_then(|url| {

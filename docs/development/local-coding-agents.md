@@ -180,7 +180,8 @@ persistent research profile under `~/.config/origin-trace/agent-sessions/`, so
 a sign-in carries over to the next session; `fresh_profile` starts one signed
 out, and a second session started while another holds the shared profile is
 refused with a cause that names `fresh_profile`. The flags are not
-authorization: start sessions and open URLs only for the authorized target.
+authorization: start sessions and open URLs only for the authorized target,
+or for public pages the researcher names under SAFETY.md's passive observation rule.
 See [SAFETY.md](../../SAFETY.md) and
 [live session control](../../protocol/http-api.md#live-session-control).
 

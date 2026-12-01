@@ -1,8 +1,10 @@
 # Opt-in passive public-demo QA
 
-This manual smoke check is optional, requires explicit authorization for the
-named targets and observation methods, and never runs in required CI. Public demo access
-is not permission for security testing. Follow [SAFETY.md](../../SAFETY.md).
+This manual smoke check is optional and never runs in required CI. It is
+deliberately stricter than the passive observation of public pages that
+[SAFETY.md](../../SAFETY.md) allows: it still requires explicit authorization
+for the named targets and observation methods. Public demo access is not
+permission for security testing.
 Use an approved disposable environment, not a personal browser profile.
 
 ## Scope and stop conditions

@@ -8,7 +8,8 @@ it.
 
 ## Authorized targets and scope
 
-- Use REB only on systems you own or are explicitly authorized to test. A
+- Use REB only on systems you own or are explicitly authorized to test, or
+  for the passive observation of public pages described below. A
   friend's site or a capture-the-flag target is in scope only when its owner or
   organizer authorizes the specific target and testing activity.
 - Follow applicable law, contracts, and the rules provided by the system owner
@@ -16,6 +17,39 @@ it.
 - Keep testing within the authorized target, methods, time window, and any
   limits set by the owner or organizer. Permission to visit a site does not by
   itself authorize security testing.
+- Passive observation of public pages is the one activity that needs no owner
+  authorization. A session may open publicly served pages signed out and keep
+  what the browser sent and received for them, with the session's default
+  native capture, Content mode included. Offline analyzers that describe the
+  page from that evidence, such as the backend map, may read it. Wherever this
+  policy asks what the authorization covers, these conditions answer for such
+  a session. It stays passive only while the researcher and any agent:
+  - start it with **Fresh profile** (`fresh_profile: true` for an agent) and
+    do not sign in, create an account or use any session, their own included;
+  - open only pages the researcher names, each once, by hand or with
+    `open_url`; never follow links automatically, loop over discovered URLs,
+    reload repeatedly or spread the pages across sessions;
+  - follow links and scroll, and use no other control: do not type, submit
+    forms, place orders, or press anything that changes state on the server
+    or starts a challenge; agents send no input actions beyond scroll;
+  - send no request the page itself would not send, and do not replay,
+    modify, fuzz or probe requests;
+  - do not run Console commands or document-start scripts, arm debugger watch
+    rules, or otherwise change what the page runs, stores or sends;
+  - do not run the page's captured code, rebuild or emulate its bot
+    protection, signing or token logic, or build a client for its endpoints;
+  - do not bypass bot protection, a CAPTCHA, a rate limit or an access
+    control, and end the session when it is shown a challenge, interstitial
+    or block page;
+  - follow the terms of the site and of the third parties whose scripts and
+    frames it loads;
+  - keep the evidence on this machine and share no copy or export of it. A
+    model provider sees only the structural results of a connection that
+    omits content (`--permission auto` or lower, or `--omit-content`), never
+    Full access. Conclusions that quote no captured value, such as which
+    hosting platform a site uses, may be shared.
+
+  Anything beyond that is security testing and needs the authorization above.
 - REB does not maintain a list of preapproved sites, verify ownership, or
   determine whether a user has permission.
 - Current native event records do not carry a trustworthy origin identity, so
@@ -30,7 +64,8 @@ it.
 
 - Opening the packaged Origin Trace app starts a visibly labeled local research
   session with implemented native capture categories. CDP collection and injected
-  JavaScript hooks have been removed. Launch only for authorized targets/data.
+  JavaScript hooks have been removed. Launch only for authorized targets/data
+  or the passive observation of public pages described above.
   Sessions the app starts share one persistent research profile, separate
   from the researcher's own browser profiles, with Chromium's mock Keychain,
   so the browser neither reads nor writes the macOS Keychain; the start panel
@@ -284,7 +319,8 @@ it.
   `session_action` with `open_url` or `end`. They stay hidden until the
   researcher runs the MCP server with `--allow-effects` and
   `--allow-session-start`. Those flags are not authorization. The researcher
-  still names the authorized target, and the agent opens only URLs inside it.
+  still names the authorized target, or the public pages for passive
+  observation, and the agent opens only those URLs.
   An agent-started session is an ordinary visibly labeled capture session with
   the app's capture defaults and no time limit unless `duration_seconds` sets
   one. Agent sessions share one persistent agent research profile, separate

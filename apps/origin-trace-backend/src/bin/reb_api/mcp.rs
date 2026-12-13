@@ -109,6 +109,34 @@ fn shrunk_pages(
     changed.then_some(shrunk)
 }
 
+/// Sets each query parameter an operation pins under the page extension to
+/// the same-named mapping's field of the result being discarded, so a smaller
+/// page continues that document instead of asking for a new one: a browser
+/// snapshot paged again reads the stored walk rather than walking the page
+/// once per round. A field that is missing, or neither a string nor an
+/// unsigned integer, leaves the parameter as it was.
+fn pin_pages(
+    extension: &str,
+    definition: &Value,
+    discarded: &[u8],
+    params: &mut BTreeMap<String, String>,
+) {
+    let Some(pins) = definition[extension]["pin"].as_object() else {
+        return;
+    };
+    let Ok(result) = serde_json::from_slice::<Value>(discarded) else {
+        return;
+    };
+    for (parameter, field) in pins {
+        let value = match field.as_str().map(|field| &result[field]) {
+            Some(Value::String(text)) => text.clone(),
+            Some(Value::Number(number)) if number.is_u64() => number.to_string(),
+            _ => continue,
+        };
+        params.insert(parameter.clone(), value);
+    }
+}
+
 fn binary_response(definition: &Value) -> bool {
     definition["responses"]["200"]["content"]
         .get("application/octet-stream")
@@ -1477,8 +1505,15 @@ async fn call_tool(
             && !completed.unreadable
             && rounds < MAX_PAGE_ROUNDS
             && oversized(&completed.bytes, projection.inline_limit)
-            && let Some(shrunk) = shrunk_pages(&projection.page_extension, definition, &call_params)
+            && let Some(mut shrunk) =
+                shrunk_pages(&projection.page_extension, definition, &call_params)
         {
+            pin_pages(
+                &projection.page_extension,
+                definition,
+                &completed.bytes,
+                &mut shrunk,
+            );
             call_params = shrunk;
             continue;
         }
@@ -2460,6 +2495,109 @@ mod tests {
             .unwrap();
         });
         (format!("http://{address}/"), receiver)
+    }
+
+    /// Answers one request per body in order, each on its own connection, and
+    /// hands back every request line it received.
+    fn serve_recording(
+        bodies: Vec<serde_json::Value>,
+    ) -> (String, std::sync::mpsc::Receiver<String>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            for body in bodies {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut request = [0; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]).into_owned();
+                let _ = sender.send(text.lines().next().unwrap_or("").to_owned());
+                let body = body.to_string();
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .unwrap();
+            }
+        });
+        (format!("http://{address}/"), receiver)
+    }
+
+    /// A snapshot page too large to inline is asked again smaller, and every
+    /// smaller page carries the snapshot_id of the page it replaces, so the
+    /// backend pages the stored walk instead of walking the page once per
+    /// round.
+    #[tokio::test]
+    async fn smaller_snapshot_pages_continue_the_same_snapshot() {
+        let spec = specification().unwrap();
+        let ops = operations(&spec).unwrap();
+        // Every pinned parameter is a query parameter of its operation that
+        // paging does not shrink, read from a named result field.
+        for (name, (_, _, definition)) in &ops {
+            let Some(pins) = definition["x-reb-mcp-page"]["pin"].as_object() else {
+                continue;
+            };
+            for (parameter, field) in pins {
+                assert!(field.is_string(), "{name} pins {parameter}");
+                assert!(
+                    definition["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|listed| {
+                            listed["name"] == parameter.as_str() && listed["in"] == "query"
+                        }),
+                    "{name} pins undeclared {parameter}"
+                );
+                assert!(
+                    !definition["x-reb-mcp-page"]["parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .any(|paged| paged == parameter.as_str()),
+                    "{name} pins its own page parameter {parameter}"
+                );
+            }
+        }
+        let page = |nodes: usize| {
+            let nodes: Vec<_> = (0..nodes)
+                .map(|index| {
+                    json!({"ref": format!("e{}", index + 1), "role": "link",
+                        "name": "n".repeat(2000), "depth": 1})
+                })
+                .collect();
+            json!({"ok": true, "snapshot_id": "7", "url": "https://demo.example/",
+                "viewport": {"width": 800, "height": 600}, "page_text": false,
+                "nodes": nodes, "offset": 0, "returned": 0, "total": 400,
+                "next_offset": 1, "text_nodes_withheld": 0, "truncated": false,
+                "truncation": null})
+        };
+        // 200 and 100 nodes of 2000 characters are over the inline limit;
+        // one node is not.
+        let (base, requests) = serve_recording(vec![page(200), page(100), page(1)]);
+        let result = call_tool(
+            &spec,
+            &ops,
+            Connection {
+                base: &base,
+                admission: Admission::flags(true, true, false, true),
+                timeout: 5.0,
+                expected_instance: None,
+            },
+            &json!({"name": "get_browser_snapshot", "arguments": {}}),
+        )
+        .await;
+        assert_eq!(result["isError"], false, "{result}");
+        let lines: Vec<String> = requests.try_iter().collect();
+        assert_eq!(lines.len(), 3, "{lines:?}");
+        assert!(!lines[0].contains("snapshot_id"), "{}", lines[0]);
+        assert!(lines[1].contains("limit=100"), "{}", lines[1]);
+        assert!(lines[2].contains("limit=50"), "{}", lines[2]);
+        for line in &lines[1..] {
+            assert!(line.contains("snapshot_id=7"), "{line}");
+        }
     }
 
     /// Page text and the screenshot reach the model only with content

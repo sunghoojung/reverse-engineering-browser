@@ -29,7 +29,7 @@
     "inline_json_limit_bytes": 131072,
     "page": {
       "extension": "x-reb-mcp-page",
-      "description": "An operation that lists x-reb-mcp-page.parameters is paged: when its result exceeds inline_json_limit_bytes compact or pretty-printed, reb-api mcp halves each listed parameter (from the value given, or the parameter's schema default) and sends the request again, until the result fits or every parameter is 1; only then does the structural summary apply. The result's request or offset fields say which page was returned, and its next_* offsets continue it. The provider itself never cuts a document to fit a transport."
+      "description": "An operation that lists x-reb-mcp-page.parameters is paged: when its result exceeds inline_json_limit_bytes compact or pretty-printed, reb-api mcp halves each listed parameter (from the value given, or the parameter's schema default) and sends the request again, until the result fits or every parameter is 1; only then does the structural summary apply. The result's request or offset fields say which page was returned, and its next_* offsets continue it. An operation may also map query parameters to result fields under x-reb-mcp-page.pin: each smaller page is asked with each such parameter set to that field of the result it replaces, so it continues the same document instead of asking for a new one (a browser snapshot is walked once, not once per round). The provider itself never cuts a document to fit a transport."
     },
     "binary_inline": false,
     "oversized_json": "structural_summary",
@@ -8823,7 +8823,10 @@
         "x-reb-mcp-page": {
           "parameters": [
             "limit"
-          ]
+          ],
+          "pin": {
+            "snapshot_id": "snapshot_id"
+          }
         },
         "x-reb-execution": {
           "kind": "operation",

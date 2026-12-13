@@ -713,7 +713,10 @@ session the connection started.
   1000, default 200) and stops early after 60,000 characters of page text;
   `next_offset` with the same `snapshot_id` reads the next page from the
   stored snapshot, so pages agree. Only the latest snapshot is kept; an older
-  `snapshot_id` is 409 `state_conflict`. Below `page_text=1`, text nodes are
+  `snapshot_id` is 409 `state_conflict`. When a page is too large to inline,
+  `reb-api mcp` asks again with a halved `limit` and that page's
+  `snapshot_id` (`x-reb-mcp-page.pin`), so the page is walked once, not once
+  per round. Below `page_text=1`, text nodes are
   left out and counted in `text_nodes_withheld`. `reb-api mcp` never lists
   `page_text` and passes 1 only with `--allow-content`
   (`x-reb-mcp.page_text`).

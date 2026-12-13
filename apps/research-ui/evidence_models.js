@@ -545,7 +545,8 @@
         if (kind !== 1 || omitted !== 0 || ring >= 32) return null;
         const functionIndex = view.getUint32(8, true);
         const offset = view.getUint32(12, true);
-        if (functionIndex >= limit || offset < 8 || offset >= limit) return null;
+        // The offset has a full observation's bound, not the 16 Mi of an index.
+        if (functionIndex >= limit || offset < 8 || offset >= WASM_MODULE_OFFSET_LIMIT) return null;
         if (!indirect) {
           const selector = view.getUint32(16, true);
           const arms = view.getUint32(20, true);

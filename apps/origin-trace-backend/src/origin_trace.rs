@@ -136,6 +136,9 @@ fn overflow_u32(bytes: &[u8], offset: usize) -> u32 {
             .expect("fixed overflow field"),
     )
 }
+/// V8's kV8MaxWasmModuleSize bounds an identity's module offset, as it does a
+/// full observation's (include/reb/wasm_dispatch.hpp kWasmModuleByteOffsetLimit).
+const WASM_MODULE_OFFSET_LIMIT: u32 = 1 << 30;
 /// Compact identity for a Wasm sample a budget refused. None is a malformed
 /// record, which the caller rejects instead of showing the bytes as text.
 fn overflow_summary(value: &Value) -> Option<String> {
@@ -190,8 +193,7 @@ fn overflow_summary(value: &Value) -> Option<String> {
         || omitted != 0
         || ring >= 32
         || function >= limit
-        || offset < 8
-        || offset >= limit
+        || !(8..WASM_MODULE_OFFSET_LIMIT).contains(&offset)
     {
         return None;
     }

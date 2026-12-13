@@ -66,6 +66,27 @@ fn query_overflow_decodes_identities_and_rejects_an_artifact_id() {
             "module_byte_offset":10,"table_index":0,"slot":5,"resolution":"null"})
         )
     );
+    // An identity's offset has a full observation's bound, V8's largest
+    // module, not the 16 Mi of an index.
+    let mut dispatch = events[0].clone();
+    dispatch["type"] = json!("wasm_dispatch_overflow");
+    dispatch["payload_size"] = json!(32);
+    for (offset, valid) in [
+        (7, false),
+        (16_777_215, true),
+        (16_777_216, true),
+        (OFFSET_LIMIT - 1, true),
+        (OFFSET_LIMIT, false),
+    ] {
+        indirect[12..16].copy_from_slice(&offset.to_le_bytes());
+        events[0]["payload"] = json!(hex::encode(indirect));
+        assert_eq!(query_overflow(&events[0]).is_some(), valid, "{offset}");
+        bytes[12..16].copy_from_slice(&offset.to_le_bytes());
+        dispatch["payload"] = json!(hex::encode(bytes));
+        assert_eq!(query_overflow(&dispatch).is_some(), valid, "{offset}");
+    }
+    indirect[12..16].copy_from_slice(&10u32.to_le_bytes());
+    events[0]["payload"] = json!(hex::encode(indirect));
     events[0]["parent_event_id"] = json!("9");
     assert!(query_overflow(&events[0]).is_none());
 }

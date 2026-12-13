@@ -394,6 +394,24 @@ fn wasm_overflow_identity_is_text_and_malformed_bytes_are_rejected() {
     event["payload"] = json!(hex::encode(bytes));
     assert!(step(&event, "request_lifecycle", "observed").is_err());
     bytes[6] = 0;
+    // The offset bound is V8's largest module, as for a full observation,
+    // not the 16 Mi of an index.
+    for (offset, valid) in [
+        (7, false),
+        (16_777_215, true),
+        (16_777_216, true),
+        (WASM_MODULE_OFFSET_LIMIT - 1, true),
+        (WASM_MODULE_OFFSET_LIMIT, false),
+    ] {
+        bytes[12..16].copy_from_slice(&offset.to_le_bytes());
+        event["payload"] = json!(hex::encode(bytes));
+        assert_eq!(
+            step(&event, "request_lifecycle", "observed").is_ok(),
+            valid,
+            "offset {offset}"
+        );
+    }
+    bytes[12..16].copy_from_slice(&47u32.to_le_bytes());
     event["payload"] = json!(hex::encode(bytes));
     event["artifact_id"] = json!("1");
     assert!(step(&event, "request_lifecycle", "observed").is_err());
@@ -433,6 +451,22 @@ fn wasm_overflow_identity_is_text_and_malformed_bytes_are_rejected() {
         step(&event, "request_lifecycle", "observed").unwrap()["value"],
         "Wasm call_indirect overflow identity: caller 4, byte 11, table 0, slot 4294967295, resolution out-of-bounds, ring 2. Not a full observation."
     );
+    for (offset, valid) in [
+        (7, false),
+        (16_777_215, true),
+        (16_777_216, true),
+        (WASM_MODULE_OFFSET_LIMIT - 1, true),
+        (WASM_MODULE_OFFSET_LIMIT, false),
+    ] {
+        indirect[12..16].copy_from_slice(&offset.to_le_bytes());
+        event["payload"] = json!(hex::encode(indirect));
+        assert_eq!(
+            step(&event, "request_lifecycle", "observed").is_ok(),
+            valid,
+            "offset {offset}"
+        );
+    }
+    indirect[12..16].copy_from_slice(&11u32.to_le_bytes());
     indirect[24] = 5;
     event["payload"] = json!(hex::encode(indirect));
     assert!(step(&event, "request_lifecycle", "observed").is_err());

@@ -3,6 +3,7 @@
 // module in a LinkeDOM document (no layout or focus; make rendered-ui-check
 // covers the packaged window).
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
@@ -372,6 +373,35 @@ assert.equal(api.isBrokerEvent({...overflowEvent, artifact_id: '1'}), false);
 assert.equal(api.isBrokerEvent({...overflowEvent, parent_event_id: '4'}), false);
 overflowBytes[4] = 9;
 assert.equal(api.isBrokerEvent({...overflowEvent, payload: overflowBytes.toString('hex')}), false);
+overflowBytes[4] = 1;
+// An identity's module offset has a full observation's bound, V8's largest
+// module, not the 16 Mi of an index: the renderer names a refused site of a
+// module past 16 MiB (#572). One such record in a response must not refuse
+// the whole window. The Python validator decides the same events alike.
+{
+  const indirectBytes = Buffer.alloc(40);
+  indirectBytes.writeUInt16LE(1, 0);
+  indirectBytes.writeUInt16LE(40, 2);
+  indirectBytes[4] = 1;
+  indirectBytes.writeUInt32LE(4, 8);
+  indirectBytes.writeUInt32LE(5, 20);
+  const bounds = [[7, false], [16777215, true], [16777216, true], [2 ** 30 - 1, true], [2 ** 30, false]];
+  const cases = bounds.flatMap(([offset, valid]) => {
+    overflowBytes.writeUInt32LE(offset, 12);
+    indirectBytes.writeUInt32LE(offset, 12);
+    return [[{...overflowEvent, payload: overflowBytes.toString('hex')}, valid],
+      [{...overflowEvent, type: 'wasm_indirect_overflow', payload_size: 40, payload: indirectBytes.toString('hex')}, valid]];
+  });
+  for (const [event, valid] of cases) {
+    assert.equal(api.isBrokerEvent(event), valid, `${event.type} ${event.payload.slice(24, 32)}`);
+    assert.equal(api.isBrokerResponse({...response, sequence_gaps: '280', count: 1, events: [event]}), valid);
+  }
+  const python = "import importlib.util,json,sys\ns=importlib.util.spec_from_file_location('validator',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nfor event in json.load(sys.stdin):\n try:m.validate_event(event,1);print('true')\n except ValueError:print('false')";
+  const verdict = execFileSync('python3', ['-c', python, new URL('validate-evidence-store.py', import.meta.url).pathname],
+    {input: JSON.stringify(cases.map(([event]) => event)), encoding: 'utf8'}).trim().split('\n').map(value => value === 'true');
+  assert.deepEqual(verdict, cases.map(([, valid]) => valid), 'Python overflow offset bounds');
+  overflowBytes.writeUInt32LE(47, 12);
+}
 assert.deepEqual({...chips.reason('native_js_dispatch_budget_incomplete')}, {label: 'JavaScript dispatch budget', kind: 'limit',
   meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
 const controlledBudgets = [

@@ -764,6 +764,65 @@ for (const legacy of [{native_guest_samples:[guestRow]},{native_guest_samples:[g
   assert(!text.includes('NaN'),JSON.stringify(legacy));
 }
 console.log('PASS native physical and guest rows expose time/source/operation/correlation identity and separate retained-window notices');
+// With invocation sites armed, the producer adds js_invocation to all three
+// native row kinds (#560). Keys and value shapes are the Rust producer's own.
+const invocationDocument=structuredClone(separateDocument), iw=invocationDocument.workspaces[0];
+const insideInvocation={invocation_id:'1',state:'inside'};
+iw.native_wasm_observations=[{...nativeRow,monotonic_time_ns:'5572457284172000',js_invocation:insideInvocation}];
+iw.native_wasm_indirect_observations=[{callee_function_index:2,event:{process_id:1,sequence_number:'2',session_id:'1'},function_index:0,
+  instruction:'call_indirect',js_invocation:insideInvocation,module_byte_offset:50,monotonic_time_ns:'5572457284173000',
+  resolution:'resolved',sample_index:0,slot:143,table_index:0}];
+iw.native_wasm_indirect_observation_count=1;
+iw.native_guest_samples=[{event:{session_id:'1',process_id:1,sequence_number:'4'},monotonic_time_ns:'5572457284174000',
+  invocation_event:{session_id:'1',process_id:1,sequence_number:'3'},invocation_id:'1',instance_id:'1',parent_invocation_id:'0',
+  function_index:0,module_byte_offset:45,selector:0,table_count:200,selected_arm:0,is_default:false,sample_index:0,
+  instruction_pointer:1,instruction_pointer_units:'byte-offset',raw_pc_bits:'1',pc_local_index:0,pc_adjustment:'0',pc_value_type:'i32',
+  pc_subtract_memory_base:false,memory_index:0,memory_base:'0',memory_length:16,opcode:0,opcode_width:1,opcode_endian:'little',
+  adapter_artifact_id:'501',adapter_sha256:'a'.repeat(64),bytecode_artifact_id:'502',bytecode_sha256:'b'.repeat(64),
+  interpretation:'explicit-adapter',host_import_call_offsets:[],js_invocation:insideInvocation}];
+iw.native_guest_sample_count=1;iw.handlers[0].native_guest_sample_count=1;
+const withoutInvocation=structuredClone(invocationDocument);
+for (const row of withoutInvocation.workspaces[0].native_wasm_indirect_observations.concat(withoutInvocation.workspaces[0].native_guest_samples))
+  delete row.js_invocation;
+assert(validateModule(withoutInvocation),'native rows without js_invocation validate');
+assert(validateModule(invocationDocument),'every native row kind may carry js_invocation');
+const invocationRows={br_table:'native_wasm_observations',indirect:'native_wasm_indirect_observations',guest:'native_guest_samples'};
+for (const [name,list] of Object.entries(invocationRows)) {
+  const rows=iw[list];
+  assert(runInNewContext(`${model}\nvmNativeRowIdentityText(row, [])`,{row:rows[0],TextEncoder}).endsWith(' · inside JS invocation 1'),`${name} row names its invocation`);
+  for (const context of [{invocation_id:'0',state:'none'},{invocation_id:'0',state:'unknown'},{invocation_id:'4294967295',state:'inside'},
+    {invocation_id:'9999999999',state:'inside'}]) {
+    const valid=structuredClone(invocationDocument);
+    valid.workspaces[0][list][0].js_invocation=context;
+    assert(validateModule(valid),`${name} row accepts ${JSON.stringify(context)}`);
+  }
+  for (const context of [{invocation_id:'0',state:'inside'},{invocation_id:'1',state:'none'},{invocation_id:1,state:'inside'},
+    {invocation_id:'01',state:'inside'},{invocation_id:'10000000000',state:'inside'},{invocation_id:'1',state:'inside',extra:true},{state:'inside'},{invocation_id:'1',state:'outside'},null,'1']) {
+    const invalid=structuredClone(invocationDocument);
+    invalid.workspaces[0][list][0].js_invocation=context;
+    assert(!validateModule(invalid),`${name} row rejects ${JSON.stringify(context)}`);
+  }
+}
+console.log('PASS every native row kind accepts the optional js_invocation the producer adds and rejects a malformed one');
+// A site file arms up to 256 sites at about 275 canonical characters each, so
+// 15 sites already pass 4096 characters (#559). Sites mirror the Rust export.
+const armingSite=index=>({anchor_offset:600000+index*97,artifact_id:hostSource.interpreter_artifact_id,
+  artifact_sha256:hostSource.source_artifact_sha256,byte_offset:610000+index*97,shape:index%2?'indexed-call':'switch',
+  source_length:643000,source_sha256:'c'.repeat(64)});
+const armedDocument=count=>{
+  const value=structuredClone(hostWorkspace), sites=Array.from({length:count},(_,index)=>armingSite(index));
+  value.workspaces[0].js_dispatch_arming={version:1,source_sha256:'c'.repeat(64),source_length:643000,sites,refused:[],omitted_refused_count:0,
+    file:runInNewContext(`${model}\nvmCanonicalJson(value)`,{value:{sites,version:1},TextEncoder})};
+  return value;
+};
+assert(validateModule(hostWorkspace),'the JavaScript workspace without an arming export validates');
+assert(armedDocument(15).workspaces[0].js_dispatch_arming.file.length>4096);
+for (const count of [1,14,15,32,256]) assert(validateModule(armedDocument(count)),`an arming export of ${count} sites validates`);
+assert(armedDocument(256).workspaces[0].js_dispatch_arming.file.length<=131072,'256 sites stay inside a site file');
+assert(!validateModule(armedDocument(257)),'a site file arms at most 256 sites');
+const editedFile=armedDocument(32);editedFile.workspaces[0].js_dispatch_arming.file+=' ';
+assert(!validateModule(editedFile),'the file stays the canonical rendering of its sites');
+console.log('PASS a JavaScript arming export of up to 256 sites validates whole');
 if (process.env.REB_NATIVE_WASM_WORKSPACE_INPUT) {
   const actual=JSON.parse(await readFile(process.env.REB_NATIVE_WASM_WORKSPACE_INPUT,'utf8'));
   assert(validateModule(actual),'actual C++ → Rust workspace accepted by shipped viewer');

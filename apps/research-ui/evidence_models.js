@@ -3020,9 +3020,10 @@
       }
 
       // Producers since 2.8.0 copy the accepted event's monotonic time onto each
-      // native row; older documents omit it.
+      // native row; older documents omit it. A row of any of the three kinds
+      // also names its JavaScript invocation when invocation sites were armed.
       function vmNativeRowKeys(row, keys) {
-        return row?.monotonic_time_ns === undefined ? keys : [...keys, 'monotonic_time_ns'];
+        return [...keys, ...['monotonic_time_ns', 'js_invocation'].filter(key => row?.[key] !== undefined)];
       }
       function vmNativeRowTimeValid(row) {
         return row.monotonic_time_ns === undefined || isCanonicalInteger(row.monotonic_time_ns, 0n, uint64Max);
@@ -3045,7 +3046,6 @@
       }
       function isNativeWasmObservation(row, workspace) {
         const keys = ['event','function_index','module_byte_offset','selector','table_count','sample_index','selected_arm','is_default'];
-        if (row?.js_invocation !== undefined) keys.push('js_invocation');
         if (row?.direct_caller !== undefined) keys.push('direct_caller');
         if (!vmWorkspaceExact(row, vmNativeRowKeys(row, keys)) ||
           !vmSampleEvent(row.event) || !vmNativeRowTimeValid(row) || !vmNativeInvocationValid(row) ||
@@ -3063,7 +3063,7 @@
       function isNativeWasmIndirectObservation(row, workspace) {
         if (!vmWorkspaceExact(row, vmNativeRowKeys(row, ['event','function_index','module_byte_offset','instruction','table_index',
           'slot','resolution','callee_function_index','sample_index'])) ||
-          !vmSampleEvent(row.event) || !vmNativeRowTimeValid(row) || !isSafeIntegerInRange(row.function_index,0,16777215) ||
+          !vmSampleEvent(row.event) || !vmNativeRowTimeValid(row) || !vmNativeInvocationValid(row) || !isSafeIntegerInRange(row.function_index,0,16777215) ||
           !isSafeIntegerInRange(row.module_byte_offset,8,WASM_MODULE_OFFSET_LIMIT - 1) || !['call_indirect','return_call_indirect'].includes(row.instruction) ||
           !isSafeIntegerInRange(row.table_index,0,16777215) || !isSafeIntegerInRange(row.slot,0,0xffffffff) ||
           !vmIndirectResolutions.includes(row.resolution) || !isSafeIntegerInRange(row.sample_index,0,0xfffffffe) ||
@@ -3168,7 +3168,7 @@
           'instruction_pointer_units','raw_pc_bits','pc_local_index','pc_adjustment','pc_value_type','pc_subtract_memory_base',
           'memory_index','memory_base','memory_length','opcode','opcode_width','opcode_endian','adapter_artifact_id',
           'adapter_sha256','bytecode_artifact_id','bytecode_sha256','interpretation','host_import_call_offsets'];
-        if (!vmWorkspaceExact(row,vmNativeRowKeys(row,keys)) || !vmNativeRowTimeValid(row) || !vmSampleEvent(row.event) || !vmSampleEvent(row.invocation_event) ||
+        if (!vmWorkspaceExact(row,vmNativeRowKeys(row,keys)) || !vmNativeRowTimeValid(row) || !vmNativeInvocationValid(row) || !vmSampleEvent(row.event) || !vmSampleEvent(row.invocation_event) ||
           row.event.session_id !== row.invocation_event.session_id || row.event.process_id !== row.invocation_event.process_id ||
           BigInt(row.invocation_event.sequence_number) >= BigInt(row.event.sequence_number) ||
           !['instance_id','invocation_id','adapter_artifact_id','bytecode_artifact_id'].every(k => isCanonicalInteger(row[k],1n,uint64Max)) ||

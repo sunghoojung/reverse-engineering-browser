@@ -6188,7 +6188,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
           return {sections, pausing, controls: controls.length,
             enabled: controls.filter(control => !control.disabled).map(control => control.innerText || control.placeholder || control.type),
             reachable: reachable.length,
-            said: bodies.filter(body => body.innerText.includes('No browser serves the pausing debugger')).length,
+            said: bodies.filter(body => body.innerText.includes('experiment is off for this session')).length,
             statement: document.querySelector('[data-debugger-native="availability"]').innerText.replace(/\\s+/g, ' '),
             availability: document.querySelector('[data-debugger-native="availability"]').dataset.availability};
         })()
@@ -6199,9 +6199,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
         "\(size.name): the five pausing sections are registered and marked: \(state)")
       XCTAssertEqual(Array((state["sections"] as? [String] ?? []).prefix(4)), ["threads", "watch-rules", "observations", "pausing"],
         "\(size.name): they follow the phase 1 sections: \(state)")
-      // While no browser serves the debugger each section says so and draws
-      // no control at all: there is no document to operate on, so there is
-      // nothing to disable either.
+      // While the session has not turned the experiment on each section says
+      // so and draws no control at all: there is no document to operate on, so
+      // there is nothing to disable either.
       XCTAssertEqual(state["said"] as? Int, 5, "\(size.name): every section says why it has nothing: \(state)")
       XCTAssertEqual(state["controls"] as? Int, 0, "\(size.name): no control is drawn: \(state)")
       XCTAssertEqual(state["enabled"] as? [String], [],
@@ -6209,7 +6209,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       XCTAssertEqual(state["reachable"] as? Int, 0,
         "\(size.name): nothing that cannot be disabled is drawn: \(state)")
       let statement = state["statement"] as? String ?? ""
-      XCTAssertTrue(statement.contains("No Brave build serves the pausing debugger"), "\(size.name): \(statement)")
+      XCTAssertTrue(statement.contains("did not turn on the pausing debugger experiment"), "\(size.name): \(statement)")
       XCTAssertTrue(statement.contains("stay disabled"), "\(size.name): the statement says the controls are disabled: \(statement)")
       for title in ["Pause", "Breakpoints", "Call stack", "Scope", "Watch"] {
         XCTAssertTrue(statement.contains(title), "\(size.name): the statement names \(title): \(statement)")

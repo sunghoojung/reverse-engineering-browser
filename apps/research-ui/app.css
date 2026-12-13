@@ -235,7 +235,8 @@
         display: flex;
         align-items: center;
         gap: 12px;
-        padding: 0 12px;
+        /* The Agent and cross-reference toggles sit at the right edge. */
+        padding: 0 76px 0 12px;
         background: var(--chrome);
         border-bottom: 1px solid var(--line);
       }
@@ -244,7 +245,7 @@
       .window-dot:nth-child(1) { background: #ff5f57; }
       .window-dot:nth-child(2) { background: #febc2e; }
       .window-dot:nth-child(3) { background: #28c840; }
-      .brand-name { font: 600 12px var(--sans); }
+      .brand-name { flex: 0 0 auto; font: 600 12px var(--sans); white-space: nowrap; }
       .session-mode {
         padding: 2px 6px;
         border: 1px solid var(--line);

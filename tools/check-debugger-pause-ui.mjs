@@ -56,7 +56,7 @@ function paused(overrides = {}) {
 {
   const {panel} = load(async () => { throw new Error('no request is sent'); });
   const {create} = load(async () => { throw new Error('unused'); });
-  for (const [reason, text] of [['browser_debugger_unsupported', 'No browser serves'],
+  for (const [reason, text] of [['browser_debugger_unsupported', 'experiment is off for this session'],
     ['peer_unavailable', 'did not answer']]) {
     const body = create('div', 'body');
     sectionOf(panel, 'pause').render(body, {status: 'ready', document: {contract_version: 1, availability: 'unsupported',
@@ -64,13 +64,13 @@ function paused(overrides = {}) {
     assert(body.textContent.includes(text), reason);
     assert(!body.textContent.includes('Debugger active'), reason);
   }
-  // Every section says the same honest thing while no browser serves the
+  // Every section says the same honest thing while the session has no
   // debugger: there is no authorized document to say anything else about.
   for (const id of ['breakpoints', 'call-stack', 'scope', 'watch']) {
     const body = create('div', id);
     sectionOf(panel, id).render(body, {status: 'ready',
       document: {availability: 'unsupported', reason: 'browser_debugger_unsupported', paused: false, pause: null}});
-    assert(body.textContent.includes('No browser serves'), id);
+    assert(body.textContent.includes('experiment is off for this session'), id);
     assert(!body.textContent.includes('No breakpoint is set'), id);
     assert(!body.textContent.includes('not paused'), id);
   }
@@ -247,7 +247,7 @@ function paused(overrides = {}) {
 // A refusal from the backend is shown, and nothing is retried.
 {
   const {panel, create} = load(async () => ({ok: false, status: 503,
-    json: async () => ({error: 'No Brave build serves the native debugger.', code: 'dependency_unavailable'})}));
+    json: async () => ({error: 'This session did not turn on the pausing debugger experiment.', code: 'dependency_unavailable'})}));
   const body = create('div', 'body');
   const view = {status: 'ready', document: paused()};
   const section = sectionOf(panel, 'pause');
@@ -255,7 +255,7 @@ function paused(overrides = {}) {
   buttonNamed(body, 'Resume').listeners.click[0]();
   await settle();
   section.render(body, view);
-  assert(body.textContent.includes('No Brave build serves the native debugger.'));
+  assert(body.textContent.includes('This session did not turn on the pausing debugger experiment.'));
 }
 
 // A status the command did not expect is reported as a refusal that changed
@@ -320,6 +320,260 @@ function paused(overrides = {}) {
   assert(body.textContent.includes('Debugger attached to no document'));
   assert(body.textContent.includes('cleared: navigated'));
   for (const button of buttons(body)) assert(button.disabled, button.textContent);
+}
+
+// With no authorized document, each document the Console lists has one
+// explicit action, and that action is the confirmation the contract asks for.
+{
+  const sent = [];
+  const {panel, create} = load(async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return {ok: true, status: 200, json: async () => ({action: 'select_document', status: 'ok', paused: false,
+      resumed: false, lease: null, pause: null, breakpoint: null, value: null, properties: null})};
+  });
+  const body = create('div', 'body');
+  const frames = [{target_id: '22', label: 'top #22 · <b>Shop</b>', origin: 'https://a.test', frame: 'top', out_of_process: false},
+    {target_id: '23', label: 'child #23', origin: 'https://b.test', frame: 'child', out_of_process: true}];
+  const answer = paused({document: null, active_indication: null, paused: false, pause: null, lease: null,
+    breakpoints: [], threads: {frames}});
+  sectionOf(panel, 'pause').render(body, {status: 'ready', document: answer});
+  assert(body.textContent.includes('the page can detect the debugger'), 'the consent says what it allows');
+  assert(body.textContent.includes('top #22 · <b>Shop</b>'), 'a page title is text');
+  assert(body.textContent.includes('child #23 · another process'));
+  const allow = buttons(body).filter(button => button.textContent === 'Allow pausing');
+  assert.equal(allow.length, 2);
+  for (const label of ['Resume', 'Step over', 'Pause', 'Release document', 'Uncaught']) {
+    assert.equal(buttonNamed(body, label), undefined, `${label} needs an authorized document`);
+  }
+  allow[1].listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent, [{action: 'select_document', target_id: '23', confirm_pause: true}]);
+  // Nothing listed yet: a note, and nothing to press.
+  const none = create('div', 'none');
+  sectionOf(panel, 'pause').render(none, {status: 'ready', document: {...answer, threads: {frames: []}}});
+  assert(none.textContent.includes('No document is listed yet'));
+  assert.equal(buttons(none).length, 0);
+  // Breakpoints wait for a document too.
+  const marks = create('div', 'marks');
+  sectionOf(panel, 'breakpoints').render(marks, {status: 'ready', document: answer});
+  assert(marks.textContent.includes('Allow pausing on a document'));
+  assert.equal(marks.all.slice(1).filter(node => node.tagName === 'INPUT').length, 0);
+}
+
+// The exception mode is three buttons, the current one pressed and disabled;
+// Release document ends the authorization. Each sends exactly one command.
+{
+  const sent = [];
+  const {panel, create} = load(async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return {ok: true, status: 200, json: async () => ({action: JSON.parse(options.body).action, status: 'ok',
+      paused: false, resumed: false, lease: null, pause: null, breakpoint: null, value: null, properties: null})};
+  });
+  const body = create('div', 'body');
+  sectionOf(panel, 'pause').render(body, {status: 'ready', document: paused()});
+  const current = buttonNamed(body, 'Uncaught');
+  assert(current.disabled && current.getAttribute('aria-pressed') === 'true', 'the current mode is pressed');
+  assert.equal(buttonNamed(body, 'All').getAttribute('aria-pressed'), 'false');
+  buttonNamed(body, 'All').listeners.click[0]();
+  await settle();
+  buttons(body).find(button => button.textContent === 'None').listeners.click[0]();
+  await settle();
+  buttonNamed(body, 'Release document').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent, [
+    {action: 'pause_on_exceptions', target_id: '22', mode: 'all', confirm_pause: true},
+    {action: 'pause_on_exceptions', target_id: '22', mode: 'none', confirm_pause: true},
+    {action: 'release_document', target_id: '22'}
+  ]);
+  // An iframe says how Pause behaves there.
+  const child = create('div', 'child');
+  sectionOf(panel, 'pause').render(child, {status: 'ready', document: paused({document: {target_id: '23', frame: 'child'}})});
+  assert(child.textContent.includes('In an iframe, Pause stops at the next JavaScript this renderer runs'));
+  assert(!body.textContent.includes('In an iframe'));
+}
+
+// Adding a breakpoint: the form checks what it can before anything is sent,
+// sends one set_breakpoint per kind, and keeps what is typed through repaints.
+{
+  const sent = [];
+  const {panel, create} = load(async (url, options) => {
+    sent.push(JSON.parse(options.body));
+    return {ok: true, status: 200, json: async () => ({action: 'set_breakpoint', status: 'ok', paused: false,
+      resumed: false, lease: null, pause: null, breakpoint: null, value: null, properties: null})};
+  });
+  const body = create('div', 'body');
+  const section = sectionOf(panel, 'breakpoints');
+  const view = {status: 'ready', document: paused({breakpoints: []})};
+  section.render(body, view);
+  const fields = () => body.all.slice(1).filter(node => node.tagName === 'INPUT');
+  const [script, line, column, text] = fields();
+  assert.equal(column.value, '0', 'column starts at 0');
+  assert.equal(text.disabled, true, 'a line breakpoint takes no text');
+  script.value = '11';
+  line.value = 'nine';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.equal(sent.length, 0, 'a line that is not a number sends nothing');
+  assert(body.textContent.includes('line must be a whole number; nothing was sent'));
+  line.value = '9';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', script_id: 11, line: 9, column: 0,
+    confirm_pause: true});
+  // A repaint keeps the same fields, so typing and focus survive a poll.
+  section.render(body, view);
+  assert.equal(fields()[0], script, 'the same field after a repaint');
+  assert.equal(script.value, '11');
+  buttonNamed(body, 'Conditional').listeners.click[0]();
+  assert.equal(text.disabled, false);
+  assert.equal(buttonNamed(body, 'Conditional').disabled, true, 'the chosen kind is pressed');
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert(body.textContent.includes('a condition is needed; nothing was sent'));
+  text.value = 'i === 3';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', script_id: 11, line: 9, column: 0,
+    condition: 'i === 3', confirm_pause: true});
+  assert.equal(text.value, '', 'the text clears once sent');
+  buttonNamed(body, 'Logpoint').listeners.click[0]();
+  text.value = 'é'.repeat(513);
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert(body.textContent.includes('over 1024 bytes'), 'the byte bound counts UTF-8');
+  text.value = 'reached ${total}';
+  buttonNamed(body, 'Add breakpoint').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', script_id: 11, line: 9, column: 0,
+    log_message: 'reached ${total}', confirm_pause: true});
+  assert.equal(sent.length, 3);
+}
+
+// Choosing a frame in Call stack moves Scope and Watch to it, and Break here
+// sets a line breakpoint where that frame stands.
+{
+  const sent = [];
+  const {panel, create} = load(async (url, options) => {
+    const body = JSON.parse(options.body);
+    sent.push(body);
+    return {ok: true, status: 200, json: async () => ({action: body.action, status: 'ok', paused: true, resumed: false,
+      lease: null, pause: null, breakpoint: null, properties: null,
+      value: {kind: 'number', text: '5', truncated: false, object_id: null, threw: false}})};
+  });
+  const answer = paused();
+  answer.pause.frames[1] = {...FRAME, index: 1, function_name: 'outer', line: 11, column: 2,
+    scopes: [{type: 'closure', name: 'outer', object_id: '9'}]};
+  const view = {status: 'ready', document: answer};
+  const stack = create('div', 'stack'), scope = create('div', 'scope'), watch = create('div', 'watch');
+  sectionOf(panel, 'call-stack').render(stack, view);
+  sectionOf(panel, 'scope').render(scope, view);
+  sectionOf(panel, 'watch').render(watch, view);
+  assert(scope.textContent.includes('Frame 0: collect'));
+  buttonNamed(stack, 'outer · script 11 line 11:2').listeners.click[0]();
+  assert(scope.textContent.includes('Frame 1: outer'), 'Scope follows the chosen frame at once');
+  assert(buttonNamed(scope, 'closure · outer'));
+  const rows = stack.all.slice(1).filter(node => node.className === 'debugger-pause-frame');
+  assert.equal(rows[1].dataset.selected, 'true');
+  watch.all.slice(1).find(node => node.className === 'debugger-pause-watch-input').value = 'depth';
+  buttonNamed(watch, 'Watch').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'evaluate_on_frame', target_id: '22', lease_id: '4',
+    call_frame_index: 1, expression: 'depth'});
+  buttons(rows[1]).find(button => button.textContent === 'Break here').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'set_breakpoint', target_id: '22', script_id: 11, line: 11, column: 2,
+    confirm_pause: true});
+  // A new pause starts at the innermost frame again.
+  const next = paused();
+  next.lease = {lease_id: '5', state: 'active', expires_in_ms: 60000};
+  sectionOf(panel, 'scope').render(scope, {status: 'ready', document: next});
+  assert(scope.textContent.includes('Frame 0: collect'));
+}
+
+// An object inside a scope opens in place, read only when opened, and to a
+// bounded depth.
+{
+  const sent = [];
+  const pages = {
+    2: {object_id: '2', offset: 0, next_offset: null, total: 1,
+      items: [{name: 'config', kind: 'object', text: 'Object', truncated: false, object_id: '30'}]},
+    30: {object_id: '30', offset: 0, next_offset: null, total: 1,
+      items: [{name: 'key', kind: 'string', text: '"k-1"', truncated: false, object_id: null}]}
+  };
+  const {panel, create} = load(async (url, options) => {
+    const body = JSON.parse(options.body);
+    sent.push(body);
+    return {ok: true, status: 200, json: async () => ({action: body.action, status: 'ok', paused: true, resumed: false,
+      lease: null, pause: null, breakpoint: null, value: null, properties: pages[body.object_id]})};
+  });
+  const view = {status: 'ready', document: paused()};
+  const body = create('div', 'body');
+  sectionOf(panel, 'scope').render(body, view);
+  buttonNamed(body, 'local').listeners.click[0]();
+  await settle();
+  assert.equal(sent.length, 1);
+  buttonNamed(body, '▶ config').listeners.click[0]();
+  await settle();
+  assert.deepEqual(sent.at(-1), {action: 'get_properties', target_id: '22', lease_id: '4', object_id: '30', offset: 0});
+  assert(body.textContent.includes('"k-1"'), 'the nested page shows in place');
+  buttonNamed(body, '▼ config').listeners.click[0]();
+  assert(!body.textContent.includes('"k-1"'), 'closing it hides the nested page');
+  assert.equal(sent.length, 2, 'closing reads nothing');
+}
+
+// The titlebar indicator labels a session that turned the experiment on, a
+// document the debugger holds, and a paused page; any other window asks
+// nothing.
+{
+  const {create, context} = load(async () => { throw new Error('unused'); });
+  const timers = [];
+  const run = async () => { const pending = timers.splice(0); for (const fn of pending) fn(); await settle(); await settle(); };
+  const make = (answers, live = true) => {
+    const element = create('span', 'session-debugger');
+    element.hidden = true;
+    const asked = [];
+    const indicator = context.RebDebuggerPause.indicator({element, live: () => live, visible: () => true,
+      setTimer: fn => { timers.push(fn); return timers.length; }, clearTimer: () => {},
+      fetch: async url => {
+        asked.push(url);
+        const next = url.startsWith('/api/session/context') ? answers.context : answers.states.shift();
+        if (next instanceof Error) throw next;
+        return {ok: true, status: 200, json: async () => next};
+      }});
+    return {element, asked, indicator};
+  };
+  const off = make({context: {capture_options: {native_debugger: false}}, states: []});
+  await off.indicator.start();
+  await settle();
+  assert.equal(off.element.hidden, true, 'an experiment that is off shows nothing');
+  assert.deepEqual(off.asked, ['/api/session/context'], 'and polls nothing');
+  const stored = make({context: {capture_options: {native_debugger: true}}, states: []}, false);
+  await stored.indicator.start();
+  assert.deepEqual(stored.asked, [], 'a window that is not live asks nothing');
+
+  const base = {availability: 'available', active_indication: null, document: null, paused: false};
+  const on = make({context: {capture_options: {native_debugger: true}}, states: [
+    base,
+    {...base, active_indication: 'Debugger active (detectable)', document: {target_id: '22', frame: 'top'}},
+    {...base, active_indication: 'Debugger active (detectable)', document: {target_id: '22', frame: 'top'}, paused: true},
+    new Error('backend gone')
+  ]});
+  await on.indicator.start();
+  await settle();
+  assert.equal(on.element.hidden, false);
+  assert.equal(on.element.textContent, 'Pausing debugger on');
+  assert.equal(on.asked[1], '/api/native-debugger?limit=1');
+  await run();
+  assert.equal(on.element.textContent, 'Debugger active (detectable)', 'the words the state carries');
+  assert.equal(on.element.dataset.state, 'active');
+  await run();
+  assert.equal(on.element.textContent, 'Page paused (detectable)');
+  assert.equal(on.element.dataset.state, 'paused');
+  await run();
+  assert.equal(on.element.textContent, 'Page paused (detectable)', 'a failed read keeps the last state');
+  assert.equal(on.element.dataset.stale, 'true');
+  assert(on.element.title.includes('The last read failed'));
+  on.indicator.stop();
 }
 
 // The active indication the state carries is what the interface shows, so a

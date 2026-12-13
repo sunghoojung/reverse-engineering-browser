@@ -31,6 +31,7 @@
         <span class="brand-name">Origin Trace</span>
         <span id="session-mode" class="session-mode">Connecting</span>
         <span id="session-content" class="session-mode" data-kind="content" hidden>Content capture</span>
+        <span id="session-debugger" class="session-mode" data-kind="debugger" hidden>Pausing debugger on</span>
         <button id="invocation-tracking" class="session-tracking" type="button" aria-controls="invocation-sites-details" hidden></button>
         <button id="agent-toggle" class="titlebar-dock-toggle" type="button" aria-controls="agent-dock" aria-expanded="false" aria-pressed="false" aria-label="Agent" aria-keyshortcuts="Meta+Shift+A Control+Shift+A" title="Agent (⌘ / Ctrl + Shift + A)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v9H9l-4 3v-3H4zM7 8h6"/></svg></button>
         <button id="xrefs-toggle" class="xrefs-toggle" type="button" aria-controls="xrefs-dock" aria-expanded="false" aria-pressed="false" aria-label="Cross-references" aria-keyshortcuts="X" title="Cross-references for the selection (X)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h6m-2-2 2 2-2 2M16 15h-6m2-2-2 2 2 2M4 10h12"/></svg></button>
@@ -301,7 +302,7 @@
                 <button id="source-graph" class="source-tool" type="button" aria-label="Show basic-block graph" aria-pressed="false" hidden>Graph</button>
                 <button id="source-readable" class="source-tool" type="button" aria-label="Show readable lifted function" aria-pressed="false" title="One function as folded expressions, each line mapped to its bytes" hidden>Readable</button>
                 <button id="source-map" class="source-tool" type="button" aria-label="Show artifact map" aria-pressed="false" hidden>Map</button>
-                <button id="source-debugger-toggle" class="source-tool" type="button" aria-controls="debugger-sidebar" aria-expanded="false" aria-pressed="false" title="Threads, watch rules and native observations; never pauses">Debugger</button>
+                <button id="source-debugger-toggle" class="source-tool" type="button" aria-controls="debugger-sidebar" aria-expanded="false" aria-pressed="false" title="Threads, watch rules and native observations, and the pausing debugger in a session that turned it on">Debugger</button>
                 <details id="source-more" class="source-more">
                   <summary class="source-tool" title="More source actions">More</summary>
                   <div class="source-more-menu" role="group" aria-label="Source actions">

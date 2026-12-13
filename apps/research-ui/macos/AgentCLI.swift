@@ -235,7 +235,9 @@ final class AgentChildProcess: @unchecked Sendable {
   }
 
   // A short command (`claude auth status`, `grok models`, `grok inspect`):
-  // bounded output, closed stdin, killed at the deadline.
+  // bounded output, closed stdin, killed at the deadline. Cancelling the
+  // caller's task kills it too, and a task cancelled before it starts never
+  // starts it: data sharing turned off ends the CLI probes it allowed.
   static func run(
     _ executable: URL, _ arguments: [String], environment: [String: String], directory: URL, timeout: TimeInterval,
     input: Data? = nil, until: (@Sendable (Data) -> Bool)? = nil, outputLimit: Int = 4 * 1024 * 1024
@@ -244,49 +246,69 @@ final class AgentChildProcess: @unchecked Sendable {
       let lock = NSLock()
       var output = Data()
       var resumed = false
+      var cancelled = false
       var process: AgentChildProcess?
     }
     let collected = Collected()
-    return await withCheckedContinuation { continuation in
-      let finish: @Sendable (Int32, String) -> Void = { status, errors in
-        collected.lock.lock()
-        guard !collected.resumed else { collected.lock.unlock(); return }
-        collected.resumed = true
-        let output = collected.output
-        collected.lock.unlock()
-        continuation.resume(returning: status < 0 ? nil : (status, output, errors))
-      }
-      do {
-        let process = try AgentChildProcess(
-          executable: executable, arguments: arguments, environment: environment, directory: directory,
-          onLine: { line in
-            collected.lock.lock()
-            if collected.output.count + line.count < outputLimit {
-              collected.output.append(line)
-              collected.output.append(0x0A)
-            }
-            collected.lock.unlock()
-            if until?(line) == true {
-              collected.lock.lock()
-              let process = collected.process
-              collected.lock.unlock()
-              finish(0, "")
-              process?.terminate()
-            }
-          },
-          onExit: { status, errors in finish(status, errors) })
-        collected.lock.lock()
-        collected.process = process
-        collected.lock.unlock()
-        if let input { process.write(input) }
-        if until == nil { process.closeInput() }
-        DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
-          finish(-1, "")
-          process.terminate()
+    return await withTaskCancellationHandler {
+      await withCheckedContinuation { continuation in
+        let finish: @Sendable (Int32, String) -> Void = { status, errors in
+          collected.lock.lock()
+          guard !collected.resumed else { collected.lock.unlock(); return }
+          collected.resumed = true
+          let output = collected.output
+          collected.lock.unlock()
+          continuation.resume(returning: status < 0 ? nil : (status, output, errors))
         }
-      } catch {
-        finish(-1, "")
+        collected.lock.lock()
+        let cancelledFirst = collected.cancelled
+        collected.lock.unlock()
+        guard !cancelledFirst else { finish(-1, ""); return }
+        do {
+          let process = try AgentChildProcess(
+            executable: executable, arguments: arguments, environment: environment, directory: directory,
+            onLine: { line in
+              collected.lock.lock()
+              if collected.output.count + line.count < outputLimit {
+                collected.output.append(line)
+                collected.output.append(0x0A)
+              }
+              collected.lock.unlock()
+              if until?(line) == true {
+                collected.lock.lock()
+                let process = collected.process
+                collected.lock.unlock()
+                finish(0, "")
+                process?.terminate()
+              }
+            },
+            onExit: { status, errors in finish(status, errors) })
+          collected.lock.lock()
+          collected.process = process
+          let cancelled = collected.cancelled
+          collected.lock.unlock()
+          // Cancelled while it was being started: it ends before it can work.
+          if cancelled {
+            process.terminate(force: true)
+            finish(-1, "")
+            return
+          }
+          if let input { process.write(input) }
+          if until == nil { process.closeInput() }
+          DispatchQueue.global().asyncAfter(deadline: .now() + timeout) {
+            finish(-1, "")
+            process.terminate()
+          }
+        } catch {
+          finish(-1, "")
+        }
       }
+    } onCancel: {
+      collected.lock.lock()
+      collected.cancelled = true
+      let process = collected.process
+      collected.lock.unlock()
+      process?.terminate(force: true)
     }
   }
 }
@@ -450,6 +472,10 @@ class AgentCLIDriver {
   var turn: AgentCLITurn?
   // Lines and exits from an earlier child carry its generation and are dropped.
   private var generation = 0
+  // Set by shutdown: this driver never starts a CLI again. A turn that was
+  // still launching (Grok checks its setup first) must not start one after
+  // the agent was turned off, which nothing would then stop.
+  private var retired = false
   private var idleWork: DispatchWorkItem?
 
   var cliName: String { provider == .grok ? "Grok CLI" : "Claude CLI" }
@@ -487,6 +513,7 @@ class AgentCLIDriver {
   // MARK: Lifecycle
 
   func send(turnId: String, text: String) async throws {
+    guard !retired else { throw AgentFailure(message: "The agent is off.") }
     guard turn == nil else { throw AgentFailure(message: "The agent is still answering. Stop it first.") }
     let current = AgentCLITurn(id: turnId)
     turn = current
@@ -511,6 +538,7 @@ class AgentCLIDriver {
 
   private func launch() async throws {
     try await prepareLaunch()
+    guard !retired else { throw AgentFailure(message: "The agent is off.") }
     let arguments = try launchArguments()
     generation += 1
     let current = generation
@@ -586,6 +614,7 @@ class AgentCLIDriver {
 
   // Switching off, navigation or exit: no rows, the view is going away.
   func shutdown() {
+    retired = true
     turn = nil
     terminate(force: true)
   }

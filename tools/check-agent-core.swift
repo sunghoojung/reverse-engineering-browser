@@ -180,7 +180,7 @@ enum AgentCoreChecks {
         "anthropic-version": "2023-06-01", "x-unknown": "dropped"],
       body: Data(#"{"model":"m","messages":[]}"#.utf8), key: "sk-native-0123456789")
     let collected = Collected()
-    let head = try! await proxy.start(id: "f1", request: request) { collected.add($0) }
+    let head = try! await proxy.start(id: "f1", ticket: proxy.ticket, request: request) { collected.add($0) }
     check(head["status"] as? Int == 200, "the response head reaches the page")
     for _ in 0..<200 where !collected.ended { try? await Task.sleep(nanoseconds: 10_000_000) }
     check(String(decoding: collected.body, as: UTF8.self).contains("message_stop"), "the streamed body reaches the page whole")
@@ -195,7 +195,7 @@ enum AgentCoreChecks {
     // An error body is bounded and scrubbed of anything shaped like a key.
     standIn.enqueue(status: 401, lines: [json(["error": ["message": "Invalid key sk-native-0123456789"]])])
     let failed = Collected()
-    let errorHead = try! await proxy.start(id: "f2", request: request) { failed.add($0) }
+    let errorHead = try! await proxy.start(id: "f2", ticket: proxy.ticket, request: request) { failed.add($0) }
     for _ in 0..<200 where !failed.ended { try? await Task.sleep(nanoseconds: 10_000_000) }
     check(errorHead["status"] as? Int == 401, "provider errors keep their status")
     let errorText = String(decoding: failed.body, as: UTF8.self)
@@ -204,7 +204,7 @@ enum AgentCoreChecks {
     // Cancel ends a held stream.
     standIn.enqueue(lines: ["event: message_start\ndata: {\"type\":\"message_start\"}\n"], hold: true)
     let held = Collected()
-    _ = try! await proxy.start(id: "f3", request: request) { held.add($0) }
+    _ = try! await proxy.start(id: "f3", ticket: proxy.ticket, request: request) { held.add($0) }
     check(proxy.inFlight == 1, "a held stream is in flight")
     proxy.cancel("f3")
     for _ in 0..<200 where proxy.inFlight > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }

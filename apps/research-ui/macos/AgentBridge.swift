@@ -58,23 +58,30 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
   // The dock's saved provider, payment and level, which Settings shows.
   var savedChoices: AgentPreferences { preferences }
 
-  // Data sharing (Preferences.swift). `sharingAllowed` is the running
-  // session's SessionSharing, held by the app: off, the agent cannot be turned
-  // on and no model request, CLI turn or tool call leaves for a provider.
-  // `sharingSaved` is the saved setting, which the dock and the titlebar name
-  // when it differs. Both are read at each use.
+  // Data sharing (Preferences.swift) governs the in-app agent: every path by
+  // which this app sends captured evidence, or anything else, to a model
+  // provider. A coding agent connected through `reb-api mcp` keeps its own
+  // per-connection flags. `sharingAllowed` is the running session's
+  // SessionSharing, held by the app: off, the agent cannot be turned on and
+  // no model request, CLI turn, tool call, model list or sign-in reaches a
+  // provider. `sharingSaved` is the saved setting, which the dock and the
+  // titlebar name when it differs. Both are read at each use.
   var sharingAllowed: () -> Bool = { false }
   var sharingSaved: () -> Bool = { false }
   // Opens Settings from the dock's notice or the titlebar label.
   var openSettings: (() -> Void)?
 
   // The app changed data sharing. Taken away from the running session, it
-  // ends a running agent at once, as lowering a level does. An open dock
+  // ends everything that could still reach a provider, at once: streams and
+  // requests in flight or about to start (the proxy's ticket), CLI probes, the
+  // CLI and its process group, a ChatGPT sign-in, and the agent. An open dock
   // reads its status again; the titlebar label comes from the session panel.
   func sharingChanged() {
-    if !sharingAllowed() && engine.isOn {
+    if !sharingAllowed() {
       proxy.cancelAll()
+      cancelProbes()
       stopCLI()
+      chatgpt.cancelSignIn()
       engine.disable()
     }
     deliver(sharingEvent())
@@ -86,8 +93,43 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
 
   private func requireSharing() throws {
     guard sharingAllowed() else {
-      throw AgentFailure(message: "Data sharing is off for this session, so nothing goes to a model provider. Settings turns it on for the next session.")
+      throw AgentFailure(message: "Data sharing is off for this session, so the in-app agent sends nothing to a model provider. Settings turns it on for the next session.")
     }
+  }
+
+  // The gate for a provider request: sharing is on now, and the proxy's
+  // ticket, read first, refuses the request if sharing is taken away at any
+  // point after this check and before the request starts, across any await
+  // on the way (a ChatGPT token renewal, the hop into the proxy).
+  private func sharingTicket() throws -> Int {
+    let ticket = proxy.ticket
+    try requireSharing()
+    return ticket
+  }
+
+  // CLI probes the dock asks for (a model list, a sign-in check), which can
+  // contact the provider. The sharing check and the registration happen
+  // together on the main actor, and sharing turned off cancels the task,
+  // which kills the command (AgentChildProcess.run): a probe runs while
+  // sharing is on, or not at all.
+  private var probes: [UUID: Task<Void, Never>] = [:]
+
+  private func probe<T>(_ work: @escaping @Sendable () async -> T) async throws -> T {
+    try requireSharing()
+    let id = UUID()
+    let result = AgentProbeResult<T>()
+    let task = Task.detached { result.value = await work() }
+    probes[id] = task
+    await task.value
+    probes[id] = nil
+    guard !task.isCancelled, let value = result.value else { try requireSharing(); throw AgentFailure(message: "The check was cancelled.") }
+    return value
+  }
+
+  private func cancelProbes() {
+    let running = probes.values
+    probes.removeAll()
+    running.forEach { $0.cancel() }
   }
 
   // A choice that cannot be saved still applies for this run.
@@ -100,11 +142,16 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     catch { NSLog("Origin Trace could not save the agent choices to %@: %@", preferencesURL.path, error.localizedDescription) }
   }
 
-  init(webView: WKWebView, window: NSWindow) {
+  // `apiExecutable` is the bundled reb-api; check-agent-core passes its own.
+  init(webView: WKWebView, window: NSWindow, apiExecutable: URL = NativeAgentBridge.bundledAPI) {
     self.webView = webView
     self.window = window
+    self.bundledAPIExecutable = apiExecutable
     super.init()
   }
+
+  nonisolated static var bundledAPI: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/OriginTraceAPI") }
+  private let bundledAPIExecutable: URL
 
   func prepareForLoad(_ url: URL) {
     navigationWillStart()
@@ -118,6 +165,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     outbox.reset()
     sessionKey = nil
     proxy.cancelAll()
+    cancelProbes()
     stopCLI()
     engine.disable()
   }
@@ -156,7 +204,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       return
     }
     Task { @MainActor in
-      do { self.outbox.answer(replyHandler, try await self.handle(op, body), nil) }
+      do { self.outbox.answer(replyHandler, try await self.perform(op, body), nil) }
       catch { self.outbox.answer(replyHandler, nil, agentRedactedError(error.localizedDescription)) }
     }
   }
@@ -184,19 +232,22 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     return mode
   }
 
-  private func handle(_ op: String, _ body: [String: Any]) async throws -> Any? {
+  // One operation from the page, after userContentController's checks of the
+  // document it came from. Internal so check-agent-core drives the real gates.
+  func perform(_ op: String, _ body: [String: Any]) async throws -> Any? {
     switch op {
     case "status": return status()
-    // Off, nothing contacts a provider: not even a model list or a sign-in.
-    // Signing out stays available, as it only revokes what was granted.
+    // Off, nothing contacts a provider: not even a model list, a CLI's
+    // sign-in check or a sign-in. Signing out stays available, as it only
+    // revokes what was granted.
     case "models":
-      try requireSharing()
+      let ticket = try sharingTicket()
       let kind = try provider(body)
       let mode = try auth(body, kind)
-      let result = await models(kind, mode)
+      let result = try await models(kind, mode, ticket: ticket)
       return ["models": result.models, "defaultModel": result.defaultModel ?? kind.defaultModel(mode), "fromProvider": result.fromProvider]
     case "subscriptionStatus":
-      return await subscriptionStatus(try provider(body))
+      return try await subscriptionStatus(try provider(body))
     case "subscriptionSignIn":
       try requireSharing()
       let kind = try provider(body)
@@ -264,8 +315,8 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       engine.disable()
       return status()
     case "providerFetch":
-      try requireSharing()
-      return try await providerFetch(body)
+      let ticket = try sharingTicket()
+      return try await providerFetch(body, ticket: ticket)
     case "fetchCancel":
       if let id = body["id"] as? String { proxy.cancel(id) }
       return ["ok": true]
@@ -318,8 +369,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
   }
 
   private var apiExecutable: URL? {
-    let url = Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/OriginTraceAPI")
-    return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    FileManager.default.isExecutableFile(atPath: bundledAPIExecutable.path) ? bundledAPIExecutable : nil
   }
 
   private func baseURL(for kind: AgentProviderKind) -> URL { standIn ?? kind.defaultBaseURL }
@@ -335,14 +385,14 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
 
   // What the page may show without running anything: where the CLI is, or
   // whether a ChatGPT sign-in is stored. Sign-in state for a CLI needs
-  // subscriptionStatus, which asks the CLI.
+  // subscriptionStatus, which asks the CLI, and only while sharing is on.
   private func subscriptionSummary(_ kind: AgentProviderKind) -> [String: Any] {
     if kind == .chatgpt { return ["kind": "oauth", "available": true, "standIn": chatgpt.isStandIn].merging(chatgpt.status()) { a, _ in a } }
     let executable = AgentCLILocator.find(kind, environment: environment)
     return ["kind": "cli", "available": executable != nil, "cli": AgentCLILocator.name(kind)]
   }
 
-  private func subscriptionStatus(_ kind: AgentProviderKind) async -> [String: Any] {
+  private func subscriptionStatus(_ kind: AgentProviderKind) async throws -> [String: Any] {
     if kind == .chatgpt { return subscriptionSummary(kind) }
     guard let executable = AgentCLILocator.find(kind, environment: environment) else {
       let name = AgentCLILocator.name(kind)
@@ -352,9 +402,12 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     guard let directory = try? AgentCLILocator.workingDirectory(kind, root: cliRoot) else {
       return ["kind": "cli", "available": false, "signedIn": false, "reason": "Origin Trace could not prepare a folder for the CLI."]
     }
-    var status = kind == .claude
-      ? await AgentCLIStatus.claude(executable, environment: environment, directory: directory)
-      : await AgentCLIStatus.grok(executable, environment: environment, directory: directory)
+    let environment = self.environment
+    var status = try await probe {
+      kind == .claude
+        ? await AgentCLIStatus.claude(executable, environment: environment, directory: directory)
+        : await AgentCLIStatus.grok(executable, environment: environment, directory: directory)
+    }
     status["kind"] = "cli"
     status["available"] = true
     status["cli"] = AgentCLILocator.name(kind)
@@ -415,7 +468,18 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       appEnvironment: environment)
     let directory = executable == nil ? nil : try AgentCLILocator.workingDirectory(kind, root: cliRoot)
     sessionKey = rawKey
-    try await engine.enable(configuration, sessionKey: rawKey.replacingOccurrences(of: ":", with: "-"))
+    do {
+      try await engine.enable(configuration, sessionKey: rawKey.replacingOccurrences(of: ":", with: "-"))
+    } catch {
+      // Sharing taken away while the tool server started is the reason to give.
+      try requireSharing()
+      throw error
+    }
+    guard sharingAllowed() else {
+      engine.disable()
+      try requireSharing()
+      return status()
+    }
     if let executable, let directory {
       let type: AgentCLIDriver.Type = kind == .grok ? AgentGrokDriver.self : AgentClaudeDriver.self
       let driver = type.init(
@@ -434,7 +498,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
 
   // Forwards one SDK request to the enabled provider's model endpoint only. The
   // page's credentials are dropped; the Keychain key is added here.
-  private func providerFetch(_ body: [String: Any]) async throws -> [String: Any] {
+  private func providerFetch(_ body: [String: Any], ticket: Int) async throws -> [String: Any] {
     guard let configuration = engine.configuration else { throw AgentFailure(message: "The agent is off.") }
     guard let id = body["id"] as? String, id.count <= 64, let url = body["url"] as? String,
       let method = body["method"] as? String, let text = body["body"] as? String
@@ -454,7 +518,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     let headers = (body["headers"] as? [String: String]) ?? [:]
     let request = try route.request(headers: headers, body: Data(text.utf8), key: key)
     let sink = AgentEventSink(self)
-    return try await proxy.start(id: id, request: request) { event in await sink.send(event) }
+    return try await proxy.start(id: id, ticket: ticket, request: request) { event in await sink.send(event) }
   }
 
   // The ChatGPT access token, renewed when needed. A real token goes only to
@@ -466,19 +530,20 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     return try await chatgpt.accessToken()
   }
 
-  private func models(_ kind: AgentProviderKind, _ mode: AgentAuthMode) async -> (models: [String], defaultModel: String?, fromProvider: Bool) {
+  private func models(_ kind: AgentProviderKind, _ mode: AgentAuthMode, ticket: Int) async throws -> (models: [String], defaultModel: String?, fromProvider: Bool) {
     let fallback = kind.defaultModel(mode)
     if mode == .subscription && kind != .chatgpt {
       guard let executable = AgentCLILocator.find(kind, environment: environment),
         let directory = try? AgentCLILocator.workingDirectory(kind, root: cliRoot)
       else { return ([fallback], nil, false) }
+      let environment = self.environment
       if kind == .grok {
-        let status = await AgentCLIStatus.grok(executable, environment: environment, directory: directory)
+        let status = try await probe { await AgentCLIStatus.grok(executable, environment: environment, directory: directory) }
         let ids = status["models"] as? [String] ?? []
         return ids.isEmpty ? ([fallback], nil, false) : (["default"] + ids, "default", true)
       }
       if claudeModels == nil {
-        let ids = await AgentCLIStatus.claudeModels(executable, environment: environment, directory: directory)
+        let ids = try await probe { await AgentCLIStatus.claudeModels(executable, environment: environment, directory: directory) }
         if !ids.isEmpty { claudeModels = ids }
       }
       guard let ids = claudeModels else { return ([fallback], nil, false) }
@@ -492,13 +557,14 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       key = standIn == nil ? AgentKeychain.read(kind) : nil
     }
     do {
-      let (data, response) = try await urlSession.data(for: kind.modelsRequest(baseURL: baseURL(for: kind), key: key))
+      let (data, response) = try await proxy.data(ticket: ticket, request: kind.modelsRequest(baseURL: baseURL(for: kind), key: key))
       guard (response as? HTTPURLResponse)?.statusCode == 200,
         let document = (try JSONSerialization.jsonObject(with: data)) as? [String: Any]
       else { return ([fallback], nil, false) }
       let ids = kind.models(from: document)
       return ids.isEmpty ? ([fallback], nil, false) : (ids, nil, true)
     } catch {
+      try requireSharing()
       return ([fallback], nil, false)
     }
   }
@@ -562,6 +628,11 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     guard !key.isEmpty else { return false }
     return AgentKeychain.write(key, for: kind)
   }
+}
+
+// What one CLI probe returned, carried out of its detached task.
+final class AgentProbeResult<Value>: @unchecked Sendable {
+  var value: Value?
 }
 
 // Carries streamed provider chunks from the proxy's task to the main actor.

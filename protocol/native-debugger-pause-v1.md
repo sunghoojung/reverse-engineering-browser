@@ -1,16 +1,17 @@
 # Native debugger pause v1
 
-Status: this contract, the backend half and the interface are implemented and
-tested. No Brave build implements the peer. A source candidate for the
-browser half is in the tracked Brave overlay and patches (Brave `0024`,
-Chromium `0050`), merged by maintainer decision before it had been compiled
-or run live, so it is not a verified implementation. Until a Brave build
-serves the peer, `get_native_debugger`
-reports the pausing debugger `unsupported` and every pausing action is
-refused before anything is sent. Browser requirements below is what an
-implementation has to do; it is the authority for both sides, and the
-contract peer in `apps/origin-trace-backend/src/native_debugger_pause.rs` is
-read against it exactly as a browser is.
+Status: this contract, the backend half, the interface and the browser half
+(Brave `0024`, Chromium `0050`) are implemented. The browser half was merged
+by maintainer decision before it had been compiled; the v0.6.0 Brave build
+(source `5d0a7972`) contains it, and the whole path was verified live on that
+build on 2026-12-13, as listed under [Live verification](#live-verification).
+It runs only in a session that turns the experiment on (Gate below); in any
+other session `get_native_debugger` reports the pausing debugger
+`unsupported` and every pausing action is refused before anything is sent.
+Browser requirements below is what an implementation has to do; it is the
+authority for both sides, and the contract peer in
+`apps/origin-trace-backend/src/native_debugger_pause.rs` is read against it
+exactly as a browser is.
 
 Phase 3 of [#434](../docs/product/native-debugger-v1.md). Phase 1,
 [native debugger observation v1](native-debugger-observation-v1.md), keeps
@@ -70,8 +71,9 @@ limits:
 
 | Layer | Gate |
 | --- | --- |
-| Browser | `--reb-native-debugger=<socket path>`, in an implementation that serves this contract. Absent, nothing is created: no agent, no inspector session, no socket. The renderer receives the switch without its value. |
-| Backend | `--native-debugger-socket`. Unset, every action is `503` and the state is `availability: unsupported`, `reason: browser_debugger_unsupported`. |
+| Session | Off unless one session names it: the start panel's Pausing debugger (experiment), never saved for a later run; `REB_NATIVE_DEBUGGER=1` for `make live`; `native_debugger` for `start_live_session` and `reb-api session start`. Never in a passive observation session. The session context reports it as `capture_options.native_debugger`. |
+| Browser | `--reb-native-debugger=<socket path>`, which the launcher passes only for such a session, with the socket in a fresh 0700 directory. Absent, nothing is created: no agent, no inspector session, no socket. The renderer receives the switch without its value. |
+| Backend | `--native-debugger-socket`, passed by the same launcher. Unset, every action is `503` and the state is `availability: unsupported`, `reason: browser_debugger_unsupported`. |
 | Document | `select_document` with `confirm_pause`, naming one Console document id. |
 | Lease | Every pause holds one, at most 60,000 ms, kept and enforced by the browser. |
 | Authorization | Ends after 300,000 ms with no command at all, so a client that goes away leaves nothing armed. |
@@ -408,12 +410,10 @@ counts are still returned.
 
 ## Browser requirements
 
-No Brave build implements this peer. The source candidate for one is in the
-tracked overlay and patches but has never been compiled or run live; until a
-Brave build serves it, `get_native_debugger` reports the pausing debugger
-`unsupported` and every action is refused before anything is sent.
-This section is what a conforming implementation has to do, so the contract
-can be read without it.
+The tracked overlay and patches implement this peer, and the v0.6.0 Brave
+build serves it in a session that turns the experiment on. This section is
+what a conforming implementation has to do, so the contract can be read
+without it.
 
 The control path is `backend socket -> browser process -> renderer IO thread
 -> unpausable renderer task -> paused main thread`. A paused main thread
@@ -533,7 +533,65 @@ The browser half's source carries two host checks of its own, both run by
 compiles, and `make native-debugger-pause-compile` compiles its overlay
 against stand-in declarations of the pinned Chromium, Blink and Mojo types.
 That compile is syntax-only and nothing links or runs, so neither is evidence
-that a Brave build works. Nothing in the table above depends on browser code.
+that a Brave build works. Nothing in the table above depends on browser code;
+the live checks below are what show a Brave build does.
+
+## Live verification
+
+Run on 2026-12-13 against the v0.6.0 Brave (source `5d0a7972`, which
+includes the browser half), each in an isolated session started through
+`reb-api mcp --permission full` with `native_debugger`, a fresh profile,
+`localhost_only` and an owned fixture on 127.0.0.1. No process outlived a
+session.
+
+- `select_document` without `confirm_pause` is refused by the schema; with it
+  every reply carries `Debugger active (detectable)`.
+- `pause`; a conditional breakpoint that bound one column in, paused only when
+  its condition held and showed the expected locals and block scope;
+  `evaluate_on_frame`, including a throwing expression answered
+  `evaluation_error`; `step_into`, `step_over`, `step_out` and `resume`; a
+  step naming the previous lease answered `not_paused`; a logpoint that never
+  paused, kept 0 hits and whose message the native Console read;
+  `pause_on_exceptions uncaught`, which did not stop at a caught throw, and
+  `all`, which did; `release_lease`; and a reload evaluated while paused, which
+  cleared the authorization as `navigated` and made the old target
+  `stale_document`.
+- Selecting a same-process iframe disarmed the top document's conditional
+  breakpoint and `all` exception mode; selecting the top document again
+  found nothing armed, and the `debugger_attached` records alternate between
+  the two frames.
+- Without the experiment the state is `browser_debugger_unsupported`, an
+  action is `503` with nothing sent, and Brave is started without the switch.
+- Quiet mode on: the page's own `debugger;` never paused. Quiet mode off: it
+  paused with `debugger_statement`. An unattended pause ended after 60.3 s
+  with the lease `expired`, and 310 s with no command cleared the
+  authorization as `idle`.
+- An endless loop in `evaluate_on_frame` was terminated and answered after
+  0.21 s with the page still paused.
+- Same-process iframes: with one child selected, its sibling's own
+  `debugger;` stopped the thread 321 times and each stop was ended at once
+  (end 6, 0 to 3 ms) with nothing reported. An action naming another document
+  was `not_authorized`. Removing the selected iframe from inside
+  `evaluate_on_frame` lost that reply (the backend answered
+  `command_outcome_unknown` after its exchange deadline) and cleared the
+  authorization as `navigated`, with nothing left paused; a breakpoint
+  condition that removed its own frame did the same. The top document paused
+  normally afterwards.
+- `pause` with a busy same-process iframe selected did not land in 6 s, twice:
+  a pause request stops at the next JavaScript the renderer runs, which there
+  was the parent's or sibling's, and that stop is not the selected document's,
+  so it is ended at once as above. A breakpoint or an exception pause stops
+  such a document reliably, and the interface says so. With quiet mode on,
+  the v0.6.0 Brave recorded that stop's `debugger_paused` with reason 5,
+  which the sentence above rules out: the foreign-stop path did not consult
+  the pending pause request. The overlay now records it as reason 4, as the
+  selected document's own pause path does; that fix is not compiled or
+  observed until a Brave build includes it.
+- The Sources debugger sidebar, served by the session's backend and driven in
+  a browser: Allow pausing, pause on exceptions, a conditional breakpoint and
+  a logpoint from its form, the call stack and frame choice, scopes, a watch,
+  the step controls, Pause and Release document, with the title bar label
+  following each state.
 
 `busy` and `expired` are the two statuses the contract peer cannot reach.
 `busy` would need a command to arrive inside an inspector dispatch, which the

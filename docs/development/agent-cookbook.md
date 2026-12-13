@@ -817,6 +817,79 @@ gives the direct call sites of a parameter (`caller_argument`) and returns
 caller. `partial` with `truncated` set: narrow `direction`, raise `max_nodes`
 (up to 4096) or `max_depth`, or seed a nearer instruction.
 
+## 32. Pause a page and read its values (experiment)
+
+Needs a session started with the pausing debugger experiment, `--allow-effects`
+for every action and Full access (`--permission full`) for values. Pausing
+changes the page's timing and the page can detect it, so use it only where
+the authorization covers that, and never in passive observation
+([SAFETY.md](../../SAFETY.md)). Every same-process document stops with the
+one you select. The contract is
+[native debugger pause v1](../../protocol/native-debugger-pause-v1.md).
+
+```text
+start_live_session {"url": "<the authorized page>", "native_debugger": true}
+get_native_console {}
+native_debugger_action {"body": {"action": "select_document", "target_id": "<id>", "confirm_pause": true}}
+```
+
+`get_session_context` shows `capture_options.native_debugger: true`, and
+`get_native_debugger` reads `availability: available`. Without the
+experiment it reads `unsupported` with `browser_debugger_unsupported` and
+every action is `503`. After the selection every state and result carries
+`active_indication: "Debugger active (detectable)"`. Turning the experiment
+on arms nothing; only `select_document` with `confirm_pause` lets that one
+document stop.
+
+Get a script id from a first stop, then set breakpoints:
+
+```text
+native_debugger_action {"body": {"action": "pause_on_exceptions", "target_id": "<id>", "mode": "uncaught", "confirm_pause": true}}
+native_debugger_action {"body": {"action": "pause", "target_id": "<id>", "confirm_pause": true}}
+get_native_debugger {}
+native_debugger_action {"body": {"action": "set_breakpoint", "target_id": "<id>", "script_id": 8,
+  "line": 12, "column": 0, "condition": "i === 3", "confirm_pause": true}}
+```
+
+`mode` is `none`, `uncaught` or `all`. `line` is one-based and `column`
+zero-based. Leave out `condition` for a line breakpoint, or send
+`log_message` instead for a logpoint, which never pauses and keeps 0 hits.
+The state's `breakpoints` gives each id, its bound position and `resolved`.
+
+While `paused` is true, `pause.frames` lists the call stack, innermost
+first, each with `script_id`, `line`, `column` and its `scopes`, and
+`pause.lease_id` names the lease every pausing action repeats:
+
+```text
+native_debugger_action {"body": {"action": "get_properties", "target_id": "<id>", "lease_id": "<lease>",
+  "object_id": "<scope or value object_id>", "offset": 0}}
+native_debugger_action {"body": {"action": "evaluate_on_frame", "target_id": "<id>", "lease_id": "<lease>",
+  "call_frame_index": 0, "expression": "i * 100"}}
+native_debugger_action {"body": {"action": "step_over", "target_id": "<id>", "lease_id": "<lease>"}}
+get_native_debugger {}
+native_debugger_action {"body": {"action": "resume", "target_id": "<id>", "lease_id": "<the new lease>"}}
+```
+
+A step returns no pause: read the state again for where it landed and the
+new lease. `step_into`, `step_out` and `release_lease` take the same fields.
+A throwing expression is `evaluation_error` with the page still paused, and
+an endless one is ended after about 200 ms. Below Full access the values and
+the page-derived names they are keyed by are omitted, while positions,
+identifiers and counts remain. End with `release_document`, which resumes
+and disarms everything.
+
+Bad states: `not_paused` means the lease ended (the browser's own 60 second
+lease, a resume, or a stop it ended), so read the state for the current one;
+`stale_document` or `last_clear: navigated` means the document navigated or
+was removed, so select a current id from `get_native_console`;
+`not_authorized` names a document other than the selected one; and
+`last_clear: idle` follows five minutes without a command. With a
+same-process iframe selected, `pause` stops the next JavaScript the renderer
+runs, which is usually the parent's or a sibling's; the browser ends that
+stop at once, so the selected iframe rarely pauses. Use a breakpoint or an
+exception pause there. With quiet mode on, as it is by default, the page's own
+`debugger;` never stops it; start with `"quiet": false` to let it.
+
 ## Response shapes at a glance
 
 | Tool | Look at |

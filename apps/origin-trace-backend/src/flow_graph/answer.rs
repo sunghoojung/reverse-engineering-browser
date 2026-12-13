@@ -413,7 +413,7 @@ fn origin(url: &str) -> Option<String> {
 }
 
 /// A frame's retained source, or the first reason there is none
-/// (`request_stack::find_source`).
+/// (`request_stack::identity::find_source`).
 fn find_source<'a>(
     identity: Option<&'a Identity>,
     sources: &'a FxMap<u32, Source>,

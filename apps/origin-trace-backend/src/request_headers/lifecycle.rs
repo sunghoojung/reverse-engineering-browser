@@ -1,0 +1,259 @@
+//! Why a hop has no header block or cookie list: what a request's browser
+//! records say about how it ended ("Missing final blocks" in
+//! protocol/native-network-v3.md), and the session's queue drops, which make a
+//! reason inferred from an absence unsure.
+use std::collections::BTreeSet;
+
+use serde_json::Value;
+
+use super::decode;
+use crate::event_window;
+
+/// Why a hop of a content session's request has no `network` request block,
+/// from the request's own browser lifecycle records ("Missing final blocks"
+/// in protocol/native-network-v3.md), in the order they are decided.
+pub(super) const MISSING_REASONS: [(&str, &str); 9] = [
+    (
+        "in_progress",
+        "the request has not ended, so the network service may still report what it sent",
+    ),
+    (
+        "download",
+        "downloads load through the browser's own factory, which has no DevTools observer at the pinned Chromium",
+    ),
+    (
+        "service_worker",
+        "a service worker answered it, so no request reached the network",
+    ),
+    (
+        "from_cache",
+        "the HTTP cache answered it without sending a request, so there are no sent headers or cookies",
+    ),
+    (
+        "failed",
+        "it failed before the network service reported the headers it sent",
+    ),
+    (
+        "redirect_not_sent",
+        "nothing was sent for this redirect hop: it was an internal redirect, such as an HSTS upgrade, or one the HTTP cache answered, while a later hop of the request reported what it sent",
+    ),
+    (
+        "not_reported",
+        "the network service reported no sent headers for this hop: its factory had no DevTools observer, or the block arrived for a request the capture no longer tracked",
+    ),
+    (
+        "record_dropped",
+        "a full queue dropped records while this request ran, so its block or list may have been lost",
+    ),
+    // A hop with a sent cookie list and no received one.
+    (
+        "no_raw_response",
+        "the network service reported what was sent for this hop but no response headers: no response arrived, or it arrived after the capture stopped tracking the request",
+    ),
+];
+
+/// What one request's browser records say about how it ended.
+#[derive(Default)]
+pub(crate) struct Lifecycle {
+    pub(crate) ended: bool,
+    pub(crate) failed: bool,
+    pub(crate) responded: bool,
+    pub(crate) from_cache: bool,
+    pub(crate) from_service_worker: bool,
+    pub(crate) download: bool,
+}
+
+impl Lifecycle {
+    /// Folds one lifecycle record of the request into what is known.
+    pub(crate) fn record(&mut self, event: &Value) {
+        let flags = event["flags"].as_u64().unwrap_or(0);
+        match event["type"].as_str() {
+            Some("request_started") => self.download |= event["loader_kind"] == 2,
+            Some("response_started") => {
+                self.responded = true;
+                self.from_cache |= flags & 2 != 0;
+                self.from_service_worker |= flags & 4 != 0;
+            }
+            Some("request_completed" | "response_completed") => self.ended = true,
+            Some("request_failed") => {
+                self.ended = true;
+                self.failed = true;
+            }
+            _ => {}
+        }
+    }
+
+    /// The reason a hop without a `network` block has none; `last` is whether
+    /// it is the request's final hop, the one its response belongs to, and
+    /// `later_reported` whether a later hop of the request has a block.
+    pub(crate) fn missing_reason(&self, last: bool, later_reported: bool) -> &'static str {
+        if last && !self.ended {
+            "in_progress"
+        } else if self.download {
+            "download"
+        } else if !last && later_reported {
+            // The factory observes and tracks this request, so nothing was sent.
+            "redirect_not_sent"
+        } else if last && self.from_service_worker {
+            "service_worker"
+        } else if last && self.from_cache {
+            "from_cache"
+        } else if last && self.failed && !self.responded {
+            "failed"
+        } else {
+            "not_reported"
+        }
+    }
+}
+
+impl Lifecycle {
+    /// The reason a hop with a sent cookie list has no received one: the
+    /// network service reports it with the response headers.
+    pub(crate) fn missing_received_reason(&self, last: bool) -> &'static str {
+        if last && !self.ended {
+            "in_progress"
+        } else if last && self.failed && !self.responded {
+            "failed"
+        } else {
+            "no_raw_response"
+        }
+    }
+}
+
+/// The hops of `request` with a provisional (`browser`) request block, which
+/// a content session records for every hop, and its browser process.
+pub(crate) fn provisional_hops(
+    events: &[Value],
+    session: &str,
+    request: &str,
+) -> (BTreeSet<u32>, Option<u64>) {
+    let mut hops = BTreeSet::new();
+    let mut process = None;
+    for event in events.iter().filter(|event| {
+        event["session_id"] == session
+            && event["request_id"] == request
+            && event["category"] == "network"
+            && event["type"] == "request_headers"
+    }) {
+        if let Some(block) = decode(event).filter(|block| block.source == 1) {
+            hops.insert(block.hop);
+            process.get_or_insert(event["process_id"].as_u64().unwrap_or(0));
+        }
+    }
+    (hops, process)
+}
+
+/// How long after a request's last record a drop of one of its records can
+/// still be reported: the browser's writer reports drops on its next wake, at
+/// most 250 ms later, then sends its batch.
+pub(crate) const DROP_REPORT_SLACK_NS: u64 = 1_000_000_000;
+
+/// The session's records lost to full queues, by the time of the gap that
+/// reported them, from gap records of any category and process.
+#[derive(Default)]
+pub(crate) struct Drops(Vec<(u64, u64)>);
+
+impl Drops {
+    /// From (gap time, records dropped) pairs of one session.
+    pub(crate) fn new(mut drops: Vec<(u64, u64)>) -> Self {
+        drops.sort_unstable();
+        Self(drops)
+    }
+    #[cfg(test)]
+    pub(crate) fn of(gaps: &[Value], session: &str) -> Self {
+        let mut drops: Vec<(u64, u64)> = gaps
+            .iter()
+            .filter(|gap| gap["session_id"] == session)
+            .filter_map(|gap| {
+                let count = event_window::dropped_records(gap);
+                let time = event_window::unsigned(&gap["monotonic_time_ns"])?;
+                (count > 0).then_some((time, count))
+            })
+            .collect();
+        drops.sort_unstable();
+        Self(drops)
+    }
+    /// Records lost at or after `from`, and at or before `to` when given.
+    pub(crate) fn between(&self, from: u64, to: Option<u64>) -> u64 {
+        self.0
+            .iter()
+            .filter(|(time, _)| *time >= from && to.is_none_or(|to| *time <= to))
+            .fold(0u64, |sum, (_, count)| sum.saturating_add(*count))
+    }
+    /// Whether a record of a request spanning `first` to `last` may have been
+    /// lost: a drop while it ran, or reported just after; any later one while
+    /// it has not ended.
+    pub(crate) fn during(&self, first: u64, last: u64, ended: bool) -> bool {
+        self.between(
+            first,
+            ended.then(|| last.saturating_add(DROP_REPORT_SLACK_NS)),
+        ) > 0
+    }
+}
+
+/// A reason inferred from a block's absence, which a dropped record makes
+/// unsure; a reason from a record that is there (cache, service worker,
+/// download, failure, still open) stands.
+pub(crate) fn qualified(reason: &'static str, dropped: bool) -> &'static str {
+    if dropped
+        && matches!(
+            reason,
+            "redirect_not_sent" | "not_reported" | "no_raw_response"
+        )
+    {
+        "record_dropped"
+    } else {
+        reason
+    }
+}
+
+pub(crate) fn missing_meaning(reason: &str) -> &'static str {
+    MISSING_REASONS
+        .iter()
+        .find(|(code, _)| *code == reason)
+        .map_or("", |(_, meaning)| meaning)
+}
+
+/// The first and last record times of `request` in its browser `process`.
+pub(crate) fn span_of(
+    events: &[Value],
+    session: &str,
+    request: &str,
+    process: Option<u64>,
+) -> Option<(u64, u64)> {
+    let process = process?;
+    let times = events
+        .iter()
+        .filter(|event| {
+            event["session_id"] == session
+                && event["request_id"] == request
+                && event["process_id"].as_u64() == Some(process)
+        })
+        .filter_map(|event| event_window::unsigned(&event["monotonic_time_ns"]));
+    times.fold(None, |span, time| match span {
+        None => Some((time, time)),
+        Some((first, last)) => Some((first.min(time), last.max(time))),
+    })
+}
+
+/// The lifecycle of `request` as its browser `process` recorded it.
+pub(crate) fn lifecycle_of(
+    events: &[Value],
+    session: &str,
+    request: &str,
+    process: Option<u64>,
+) -> Lifecycle {
+    let mut lifecycle = Lifecycle::default();
+    let Some(process) = process else {
+        return lifecycle;
+    };
+    for event in events.iter().filter(|event| {
+        event["session_id"] == session
+            && event["request_id"] == request
+            && event["category"] == "network"
+            && event["process_id"].as_u64() == Some(process)
+    }) {
+        lifecycle.record(event);
+    }
+    lifecycle
+}

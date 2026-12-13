@@ -1,0 +1,636 @@
+//! Cross-references over fixture stores: request, reuse, Wasm function and VM
+//! handler selections, gaps, paging, malformed records and cancellation.
+use super::row::operation;
+use super::*;
+use crate::app::Query;
+use sha2::Digest;
+use std::io::Write;
+use wasmparser::{Parser, Payload};
+
+struct Fixture {
+    _dir: tempfile::TempDir,
+    stores: Stores,
+}
+
+fn event(sequence: u64, fields: Value) -> Value {
+    let mut event = json!({"protocol_version":3,"session_id":"7","process_id":42,
+        "sequence_number":sequence.to_string(),"monotonic_time_ns":sequence.to_string(),
+        "navigation_id":"1","frame_id":"2","artifact_id":"0","parent_event_id":"0",
+        "request_id":"0","initiator_request_id":0,"initiator_process_id":0,
+        "category":"network","type":"request_started","status_code":0,
+        "payload_encoding":"hex","payload":""});
+    for (key, value) in fields.as_object().unwrap() {
+        event[key] = value.clone();
+    }
+    event
+}
+
+fn fixture(events: &[Value], manifest: &[Value]) -> Fixture {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("events.jsonl");
+    let mut file = std::fs::File::create(&store).unwrap();
+    for event in events {
+        writeln!(file, "{event}").unwrap();
+    }
+    let artifacts = dir.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let mut file = std::fs::File::create(artifacts.join("manifest.jsonl")).unwrap();
+    for artifact in manifest {
+        writeln!(file, "{artifact}").unwrap();
+    }
+    Fixture {
+        stores: Stores {
+            events: store,
+            artifacts,
+        },
+        _dir: dir,
+    }
+}
+
+fn query(raw: &str) -> XrefQuery {
+    XrefQuery::parse(&Query::new(raw)).unwrap()
+}
+
+fn page(fixture: &Fixture, cursors: &Cursors, raw: &str) -> Value {
+    run(
+        &query(raw),
+        &fixture.stores,
+        cursors,
+        None,
+        &AtomicBool::new(false),
+    )
+    .unwrap()
+}
+
+#[test]
+fn a_request_lists_its_initiator_and_lifecycle_and_names_a_missing_initiator() {
+    let events = [
+        event(
+            1,
+            json!({"process_id":9,"request_id":"5","type":"request_initiated"}),
+        ),
+        event(
+            2,
+            json!({"request_id":"5","initiator_process_id":9,"initiator_request_id":5}),
+        ),
+        event(
+            3,
+            json!({"request_id":"5","type":"response_completed","status_code":200}),
+        ),
+        event(
+            4,
+            json!({"parent_event_id":"3","category":"artifact","type":"artifact_captured","artifact_id":"11"}),
+        ),
+        event(8, json!({"request_id":"6"})),
+    ];
+    let fixture = fixture(&events, &[]);
+    let cursors = Cursors::default();
+    let document = page(
+        &fixture,
+        &cursors,
+        "kind=request&session_id=7&process_id=42&sequence_number=2&request_id=5",
+    );
+    assert_eq!(document["selection"]["status"], "resolved");
+    assert_eq!(document["counts"]["in"]["total"], 1);
+    assert_eq!(
+        document["pages"]["in"]["rows"][0]["kind"],
+        "request_initiator"
+    );
+    assert_eq!(
+        document["pages"]["in"]["rows"][0]["evidence"]["process_id"],
+        9
+    );
+    assert_eq!(
+        document["pages"]["in"]["rows"][0]["ids"]["sequence_number"],
+        "1"
+    );
+    let out = document["pages"]["out"]["rows"].as_array().unwrap();
+    assert_eq!(out.len(), 2);
+    assert_eq!(out[0]["kind"], "request_event");
+    assert_eq!(out[0]["detail"], "status 200");
+    assert_eq!(out[1]["kind"], "response_artifact");
+    assert_eq!(document["gaps"]["in"], json!([]));
+    let orphan = page(
+        &fixture,
+        &Cursors::default(),
+        "kind=request&session_id=7&process_id=42&sequence_number=8&request_id=6",
+    );
+    assert_eq!(orphan["counts"]["in"]["total"], 0);
+    assert_eq!(orphan["gaps"]["in"][0]["reason"], "no-initiator-stack");
+}
+
+// A version 2 memory_cache_reuse names its source request in the initiator
+// fields; it is the reused response, never the reuse's initiator.
+#[test]
+fn a_reuse_names_its_reused_request_not_an_initiator() {
+    let reuse = |sequence: u64, source: u64| {
+        event(
+            sequence,
+            json!({"process_id":61,"request_id":"21","type":"memory_cache_reuse",
+                "initiator_process_id":61,"initiator_request_id":source}),
+        )
+    };
+    let events = vec![
+        event(
+            1,
+            json!({"process_id":61,"request_id":"20","type":"request_initiated"}),
+        ),
+        reuse(2, 20),
+    ];
+    let store = fixture(&events, &[]);
+    let document = page(
+        &store,
+        &Cursors::default(),
+        "kind=request&session_id=7&process_id=61&sequence_number=2&request_id=21",
+    );
+    let rows = document["pages"]["in"]["rows"].as_array().unwrap();
+    assert!(
+        rows.iter().all(|row| row["kind"] != "request_initiator"),
+        "{rows:?}"
+    );
+    assert_eq!(rows[0]["kind"], "reused_response");
+    assert_eq!(rows[0]["name"], "Reused response of");
+    assert_eq!(rows[0]["ids"]["request_id"], "20");
+    let reasons = |document: &Value| {
+        document["gaps"]["in"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|gap| gap["reason"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(reasons(&document), ["no-initiator-stack"]);
+    // A source that is not retained is named as that, never as a lost initiator.
+    let missing = fixture(&[reuse(2, 30)], &[]);
+    let document = page(
+        &missing,
+        &Cursors::default(),
+        "kind=request&session_id=7&process_id=61&sequence_number=2&request_id=21",
+    );
+    assert_eq!(document["counts"]["in"]["total"], 0);
+    assert_eq!(
+        reasons(&document),
+        ["no-initiator-stack", "reused-source-not-retained"]
+    );
+    // As in the request index, the source must have the reuse's host and
+    // have started before it.
+    let hosted = |sequence: u64, host: &[u8]| {
+        let mut payload = vec![0u8; 128];
+        payload[..8].copy_from_slice(&[2, 0, 128, 0, 2, 4, host.len() as u8, 0]);
+        payload[8..8 + host.len()].copy_from_slice(host);
+        let mut event = reuse(sequence, 20);
+        event["flags"] = json!(0);
+        event["scheme_class"] = json!(1);
+        event["payload"] = json!(hex::encode(payload));
+        event
+    };
+    let initiated = |sequence: u64, host: &str| {
+        event(
+            sequence,
+            json!({"process_id":61,"request_id":"20","type":"request_initiated",
+                "payload":hex::encode(format!("GET {host}"))}),
+        )
+    };
+    let query = |sequence: u64| {
+        format!("kind=request&session_id=7&process_id=61&sequence_number={sequence}&request_id=21")
+    };
+    let same = fixture(&[initiated(1, "a.test"), hosted(2, b"a.test")], &[]);
+    let document = page(&same, &Cursors::default(), &query(2));
+    assert_eq!(
+        document["pages"]["in"]["rows"][0]["kind"],
+        "reused_response"
+    );
+    for (events, sequence, words) in [
+        (
+            vec![initiated(1, "b.test"), hosted(2, b"a.test")],
+            2,
+            "was requested from another host",
+        ),
+        (
+            vec![hosted(1, b"a.test"), initiated(2, "a.test")],
+            1,
+            "started after this reuse",
+        ),
+    ] {
+        let store = fixture(&events, &[]);
+        let document = page(&store, &Cursors::default(), &query(sequence));
+        assert_eq!(document["counts"]["in"]["total"], 0, "{words}");
+        assert_eq!(
+            reasons(&document),
+            ["no-initiator-stack", "reused-source-not-this-load"],
+            "{words}"
+        );
+        assert!(
+            document["gaps"]["in"][1]["detail"]
+                .as_str()
+                .unwrap()
+                .contains(words),
+            "{words}"
+        );
+    }
+}
+
+#[test]
+fn unknown_and_mismatched_selections_are_states_not_errors() {
+    let fixture = fixture(&[event(2, json!({"request_id":"5"}))], &[]);
+    let cursors = Cursors::default();
+    let missing = page(
+        &fixture,
+        &cursors,
+        "kind=request&session_id=7&process_id=42&sequence_number=99&request_id=5",
+    );
+    assert_eq!(missing["selection"]["status"], "unavailable");
+    assert_eq!(missing["selection"]["reason"], "not-retained");
+    let wrong = page(
+        &fixture,
+        &cursors,
+        "kind=request&session_id=7&process_id=42&sequence_number=2&request_id=6",
+    );
+    assert_eq!(wrong["selection"]["reason"], "identity-mismatch");
+    assert!(XrefQuery::parse(&Query::new("kind=request&session_id=abc")).is_err());
+    assert!(XrefQuery::parse(&Query::new("kind=unknown&session_id=1")).is_err());
+    assert!(
+        XrefQuery::parse(&Query::new(
+            "kind=api&session_id=1&process_id=1&sequence_number=1&bogus=1"
+        ))
+        .is_err()
+    );
+}
+
+#[test]
+fn filtering_and_paging_over_a_large_selection_hold_only_one_window() {
+    let payload = hex::encode("HTMLCanvasElement.toDataURL");
+    // Sized for a debug test; the release proof runs at 100,000+ links.
+    const LINKS: u64 = 12_000;
+    let events: Vec<Value> = (1..=LINKS)
+        .map(|sequence| {
+            event(
+                sequence,
+                json!({"category":"canvas","type":"api_call","payload":payload,
+                "frame_id": (sequence % 7).to_string()}),
+            )
+        })
+        .collect();
+    let fixture = fixture(&events, &[]);
+    let cursors = Cursors::default();
+    let raw = "kind=api&session_id=7&process_id=42&sequence_number=5";
+    let first = page(&fixture, &cursors, &format!("{raw}&limit=64"));
+    assert_eq!(first["counts"]["in"]["total"], LINKS);
+    assert_eq!(first["pages"]["in"]["rows"].as_array().unwrap().len(), 64);
+    assert_eq!(first["gaps"]["in"][0]["reason"], "no-dispatch-sample");
+    let snapshot = first["snapshot"].as_str().unwrap().to_owned();
+    let later = page(
+        &fixture,
+        &cursors,
+        &format!("{raw}&direction=in&limit=64&offset=10000&snapshot={snapshot}"),
+    );
+    let rows = later["pages"]["in"]["rows"].as_array().unwrap();
+    assert_eq!(rows.len(), 64);
+    assert_eq!(rows[0]["ids"]["sequence_number"], "10001");
+    assert_eq!(later["counts"]["in"]["total"], LINKS);
+    let filtered = page(
+        &fixture,
+        &Cursors::default(),
+        &format!("{raw}&filter=FRAME%205"),
+    );
+    assert_eq!(filtered["counts"]["in"]["total"], LINKS);
+    assert_eq!(filtered["counts"]["in"]["matching"], 1714);
+    assert!(
+        filtered["pages"]["in"]["rows"][0]["name"]
+            .as_str()
+            .unwrap()
+            .contains("frame 5")
+    );
+}
+
+#[test]
+fn a_malformed_record_is_counted_and_cancellation_stops_the_scan() {
+    let mut events = vec![event(
+        1,
+        json!({"category":"canvas","type":"api_call","payload":"41"}),
+    )];
+    events.extend((2..2200u64).map(|sequence| {
+        event(
+            sequence,
+            json!({"category":"canvas","type":"api_call","payload":"41"}),
+        )
+    }));
+    let fixture = fixture(&events, &[]);
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&fixture.stores.events)
+        .unwrap();
+    writeln!(file, "{{\"payload\":\"41\" not json").unwrap();
+    drop(file);
+    let cursors = Cursors::default();
+    let document = page(
+        &fixture,
+        &cursors,
+        "kind=api&session_id=7&process_id=42&sequence_number=1",
+    );
+    assert_eq!(document["coverage"]["malformed_records"], 1);
+    assert_eq!(document["counts"]["in"]["total"], 2199);
+    let cancelled = AtomicBool::new(true);
+    let result = run(
+        &query("kind=api&session_id=7&process_id=42&sequence_number=1&filter=x"),
+        &Stores {
+            events: fixture.stores.events.clone(),
+            artifacts: fixture.stores.artifacts.clone(),
+        },
+        &Cursors::default(),
+        None,
+        &cancelled,
+    );
+    assert_eq!(result.err().map(|error| error.status), Some(499));
+}
+
+fn dispatch_observation(sequence: u64, function: u32, caller: u32) -> Value {
+    let mut payload = [0u8; 128];
+    payload[0] = 3;
+    payload[2] = 128;
+    payload[4..8].copy_from_slice(&function.to_le_bytes());
+    payload[8..12].copy_from_slice(&40u32.to_le_bytes());
+    payload[12..16].copy_from_slice(&1u32.to_le_bytes());
+    payload[16..20].copy_from_slice(&3u32.to_le_bytes());
+    payload[32] = 1;
+    payload[36..40].copy_from_slice(&caller.to_le_bytes());
+    event(
+        sequence,
+        json!({"category":"vm","type":"wasm_dispatch_observation","artifact_id":"11","flags":0,
+            "payload_size":128,"payload_truncated":false,"payload":hex::encode(payload)}),
+    )
+}
+
+#[test]
+fn a_wasm_function_lists_static_calls_exports_and_sampled_callers() {
+    let bytes = wat::parse_str(
+        r#"(module
+              (import "env" "host" (func $host))
+              (func $inner (export "inner") call $host)
+              (func $outer (export "outer") call $inner call $host))"#,
+    )
+    .unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let manifest = json!({"protocol_version":1,"artifact_id":"11","session_id":"7","navigation_id":"1","frame_id":"2",
+        "parent_artifact_id":"0","creator_event_id":"0","execution_context_id":"1","capture_origin":"unknown",
+        "kind":"wasm","url":"https://synthetic.test/m.wasm","mime_type":"application/wasm",
+        "byte_size":bytes.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")});
+    let events = [
+        dispatch_observation(1, 1, 2),
+        event(
+            2,
+            json!({"parent_event_id":"1","category":"canvas","type":"api_call","payload":hex::encode("fillText")}),
+        ),
+        dispatch_observation(3, 2, 1),
+    ];
+    let fixture = fixture(&events, &[manifest]);
+    std::fs::create_dir_all(fixture.stores.artifacts.join("blobs")).unwrap();
+    std::fs::write(
+        fixture.stores.artifacts.join(format!("blobs/{hash}.bin")),
+        &bytes,
+    )
+    .unwrap();
+    let mut bodies = Vec::new();
+    for payload in Parser::new(0).parse_all(&bytes) {
+        if let Payload::CodeSectionEntry(body) = payload.unwrap() {
+            bodies.push(body.range().start);
+        }
+    }
+    let cursors = Cursors::default();
+    let document = page(
+        &fixture,
+        &cursors,
+        &format!(
+            "kind=artifact&session_id=7&artifact_id=11&byte_offset={}",
+            bodies[0]
+        ),
+    );
+    assert_eq!(document["selection"]["label"], "inner");
+    let incoming = document["pages"]["in"]["rows"].as_array().unwrap();
+    let kinds: Vec<_> = incoming
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["wasm_export", "wasm_call", "direct_caller"]);
+    assert_eq!(incoming[1]["name"], "outer");
+    assert_eq!(incoming[2]["name"], "outer");
+    let outgoing = document["pages"]["out"]["rows"].as_array().unwrap();
+    let kinds: Vec<_> = outgoing
+        .iter()
+        .map(|row| row["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["wasm_call", "host_link", "direct_caller"]);
+    assert_eq!(outgoing[0]["name"], "env.host");
+    assert_eq!(outgoing[1]["name"], "fillText");
+    assert_eq!(document["gaps"]["in"][0]["reason"], "no-creator-event");
+    let module_level = page(
+        &fixture,
+        &Cursors::default(),
+        "kind=artifact&session_id=7&artifact_id=11",
+    );
+    let rows = module_level["pages"]["out"]["rows"].as_array().unwrap();
+    assert_eq!(rows[0]["kind"], "wasm_import");
+    assert_eq!(rows[0]["name"], "env.host");
+    assert_eq!(module_level["counts"]["in"]["matching"], 2);
+}
+
+fn indirect_observation(sequence: u64, function: u32, resolution: u32, callee: u32) -> Value {
+    let mut payload = [0u8; 128];
+    payload[..4].copy_from_slice(&[1, 0, 128, 0]);
+    for (at, value) in [
+        (4, function),
+        (8, 40),
+        (12, 0),
+        (16, 3),
+        (20, callee),
+        (24, resolution),
+    ] {
+        payload[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    event(
+        sequence,
+        json!({"category":"vm","type":"wasm_indirect_observation","artifact_id":"11","flags":0,
+            "payload_size":128,"payload_truncated":false,"payload":hex::encode(payload)}),
+    )
+}
+
+// An indirect call names a callee only when its entry resolved in this
+// instance. A foreign or null entry records index 0, which is not function
+// 0 (the import here), so it is labeled by its resolution, never named.
+#[test]
+fn unresolved_indirect_calls_name_no_function() {
+    let bytes = wat::parse_str(
+        r#"(module
+              (import "env" "host" (func $host))
+              (func $inner (export "inner"))
+              (func $outer (export "outer")))"#,
+    )
+    .unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let manifest = json!({"protocol_version":1,"artifact_id":"11","session_id":"7","navigation_id":"1","frame_id":"2",
+        "parent_artifact_id":"0","creator_event_id":"0","execution_context_id":"1","capture_origin":"unknown",
+        "kind":"wasm","url":"https://synthetic.test/m.wasm","mime_type":"application/wasm",
+        "byte_size":bytes.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")});
+    // Resolutions: 0 resolved, 1 null, 3 foreign.
+    let events = [
+        indirect_observation(1, 1, 0, 2),
+        indirect_observation(2, 1, 3, 0),
+        indirect_observation(3, 1, 1, 0),
+    ];
+    let fixture = fixture(&events, &[manifest]);
+    std::fs::create_dir_all(fixture.stores.artifacts.join("blobs")).unwrap();
+    std::fs::write(
+        fixture.stores.artifacts.join(format!("blobs/{hash}.bin")),
+        &bytes,
+    )
+    .unwrap();
+    let bodies: Vec<usize> = Parser::new(0)
+        .parse_all(&bytes)
+        .filter_map(|payload| match payload.unwrap() {
+            Payload::CodeSectionEntry(body) => Some(body.range().start),
+            _ => None,
+        })
+        .collect();
+    let document = page(
+        &fixture,
+        &Cursors::default(),
+        &format!(
+            "kind=artifact&session_id=7&artifact_id=11&byte_offset={}",
+            bodies[0]
+        ),
+    );
+    let outgoing: Vec<&Value> = document["pages"]["out"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "indirect_call")
+        .collect();
+    assert_eq!(outgoing.len(), 3, "{outgoing:?}");
+    assert_eq!(outgoing[0]["name"], "outer");
+    assert_eq!(outgoing[0]["function_index"], 2);
+    assert_eq!(outgoing[1]["name"], "foreign callee");
+    assert_eq!(outgoing[2]["name"], "null callee");
+    for row in &outgoing[1..] {
+        assert!(row.get("function_index").is_none(), "{row}");
+    }
+    // Selecting the import (function 0) by its entry finds no indirect
+    // caller at all: the foreign and null entries record index 0 too.
+    let import_offset = Parser::new(0)
+        .parse_all(&bytes)
+        .find_map(|payload| match payload.unwrap() {
+            Payload::ImportSection(reader) => reader
+                .into_iter_with_offsets()
+                .next()
+                .map(|entry| entry.unwrap().0),
+            _ => None,
+        })
+        .unwrap();
+    let import = page(
+        &fixture,
+        &Cursors::default(),
+        &format!("kind=artifact&session_id=7&artifact_id=11&byte_offset={import_offset}"),
+    );
+    assert_eq!(import["selection"]["function_index"], 0, "{import}");
+    let callers: Vec<&Value> = import["pages"]["in"]["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["kind"] == "indirect_call")
+        .collect();
+    assert!(callers.is_empty(), "{callers:?}");
+}
+
+#[test]
+fn a_module_without_samples_names_the_gap() {
+    let bytes = wat::parse_str(r#"(module (func (export "f")))"#).unwrap();
+    let hash = hex::encode(sha2::Sha256::digest(&bytes));
+    let manifest = json!({"protocol_version":1,"artifact_id":"11","session_id":"7","navigation_id":"1","frame_id":"2",
+        "parent_artifact_id":"0","creator_event_id":"0","execution_context_id":"1","capture_origin":"unknown",
+        "kind":"wasm","url":"https://synthetic.test/m.wasm","mime_type":"application/wasm",
+        "byte_size":bytes.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")});
+    let fixture = fixture(
+        &[event(1, json!({"category":"canvas","type":"api_call"}))],
+        &[manifest],
+    );
+    std::fs::create_dir_all(fixture.stores.artifacts.join("blobs")).unwrap();
+    std::fs::write(
+        fixture.stores.artifacts.join(format!("blobs/{hash}.bin")),
+        &bytes,
+    )
+    .unwrap();
+    let mut body = 0;
+    for payload in Parser::new(0).parse_all(&bytes) {
+        if let Payload::CodeSectionEntry(entry) = payload.unwrap() {
+            body = entry.range().start;
+        }
+    }
+    let document = page(
+        &fixture,
+        &Cursors::default(),
+        &format!("kind=artifact&session_id=7&artifact_id=11&byte_offset={body}"),
+    );
+    let reasons: Vec<_> = document["gaps"]["in"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|gap| gap["reason"].as_str().unwrap())
+        .collect();
+    assert!(reasons.contains(&"no-dispatch-samples"));
+}
+
+#[test]
+fn a_vm_handler_links_only_children_of_its_retained_samples() {
+    let events = [
+        event(2, json!({"category":"vm","type":"wasm_guest_dispatch"})),
+        event(
+            3,
+            json!({"parent_event_id":"2","category":"canvas","type":"api_call","payload":hex::encode("fillText")}),
+        ),
+        event(
+            4,
+            json!({"parent_event_id":"9","category":"canvas","type":"api_call","payload":hex::encode("fillRect")}),
+        ),
+    ];
+    let fixture = fixture(&events, &[]);
+    let workspace = json!({"workspaces":[{
+        "interpreter_artifact_id":"33","source_artifact_sha256":"a".repeat(64),"sample_count":1,
+        "handlers":[{"source":{"byte_offset":12,"byte_size":4},"opcode":1,"label":"push"}],
+        "samples":[{"opcode":1,"event":{"session_id":"7","process_id":42,"sequence_number":"2"},"instruction_pointer":12,"instruction_pointer_units":"byte-offset"}]
+    }]});
+    let input = vm_handler_input(&workspace, "33", &"a".repeat(64), 12, 4);
+    assert!(input.found);
+    let raw = format!(
+        "kind=vm_handler&session_id=7&artifact_id=33&sha256={}&byte_offset=12&byte_size=4",
+        "a".repeat(64)
+    );
+    let document = run(
+        &query(&raw),
+        &fixture.stores,
+        &Cursors::default(),
+        Some(input),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    let waiting = run(
+        &query(&raw),
+        &fixture.stores,
+        &Cursors::default(),
+        Some(VmHandlerInput::not_ready()),
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    assert_eq!(waiting["selection"]["reason"], "analysis-not-ready");
+    assert_eq!(document["selection"]["label"], "push");
+    assert_eq!(document["counts"]["in"]["total"], 1);
+    assert_eq!(
+        document["pages"]["in"]["rows"][0]["kind"],
+        "dispatch_sample"
+    );
+    assert_eq!(document["counts"]["out"]["total"], 1);
+    assert_eq!(document["pages"]["out"]["rows"][0]["kind"], "host_link");
+    assert_eq!(document["pages"]["out"]["rows"][0]["name"], "fillText");
+    assert_eq!(
+        operation(&event(9, json!({"type":"api_call","payload":""}))),
+        "api_call"
+    );
+}

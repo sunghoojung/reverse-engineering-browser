@@ -1,0 +1,375 @@
+//! One query's ordered selection over the index, the row documents and
+//! facets a page reads from it, and the whole selection an export reads.
+use super::{
+    Member, RequestIndex, Summary, TAB_DOMAINS, TIMELINE_BUCKETS, clamp,
+    query::RequestQuery,
+    root,
+    sql::{Condition, collect, load, load_id, matching, order, row_tabs},
+    view::{body_document, duration, initiator, milliseconds, outcome, source_mismatch, view},
+};
+use crate::{
+    error::{Error, Result},
+    index_db::{self, SqlResult},
+};
+use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
+use serde_json::{Value, json};
+
+impl RequestIndex {
+    pub(super) fn select(&mut self, query: &RequestQuery, through: usize) -> Result<Summary> {
+        let key = query.order_key(through);
+        if let Some((cached, generation, summary)) = &self.selection
+            && *cached == key
+            && *generation == self.generation
+        {
+            return Ok(summary.clone());
+        }
+        self.selection = None;
+        let db = self.db();
+        let condition = matching(query, through);
+        let hidden = if query.hide_internal {
+            "r.internal = 1"
+        } else {
+            "0"
+        };
+        // ?1 and ?2 come first in each statement, so the condition's own
+        // parameters number from 3.
+        let mut values = vec![
+            SqlValue::Integer(clamp(query.to)),
+            SqlValue::Integer(clamp(query.from)),
+        ];
+        values.extend(condition.values.iter().cloned());
+        let in_range = "(r.first_ns <= ?1 AND r.last_ns >= ?2)";
+        let (hidden_internal, first, last, transferred, resources) = db
+            .query_row(
+                &format!(
+                    "SELECT COALESCE(SUM({hidden} AND {in_range}), 0),
+                        MIN(CASE WHEN NOT ({hidden}) THEN r.first_ns END),
+                        MAX(CASE WHEN NOT ({hidden}) THEN r.last_ns END),
+                        COALESCE(SUM(CASE WHEN NOT ({hidden}) AND {in_range} THEN COALESCE(r.transfer, 0) END), 0),
+                        COALESCE(SUM(CASE WHEN NOT ({hidden}) AND {in_range} THEN COALESCE(r.decoded, 0) END), 0)
+                     FROM rows r WHERE {}",
+                    condition.sql
+                ),
+                params_from_iter(&values),
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, Option<i64>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                    ))
+                },
+            )
+            .sql()?;
+        let timeline = match first.zip(last) {
+            Some((first, last)) => {
+                let mut buckets = vec![0u64; TIMELINE_BUCKETS];
+                let mut bounds = vec![SqlValue::Integer(first), SqlValue::Integer(last)];
+                bounds.extend(condition.values.iter().cloned());
+                let mut statement = db
+                    .prepare(&format!(
+                        "SELECT reb_bucket(r.first_ns, ?1, ?2), COUNT(*) FROM rows r
+                         WHERE {} AND NOT ({hidden}) GROUP BY 1",
+                        condition.sql
+                    ))
+                    .sql()?;
+                let counts = collect(statement.query_map(params_from_iter(&bounds), |row| {
+                    Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?))
+                }))?;
+                for (bucket, count) in counts {
+                    buckets[bucket as usize] = count as u64;
+                }
+                Some((first as u64, last as u64, buckets))
+            }
+            None => None,
+        };
+        db.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS selection(position INTEGER PRIMARY KEY, ordinal INTEGER NOT NULL);
+             DELETE FROM temp.selection;",
+        )
+        .sql()?;
+        // Positions number from 1 in this order: the table starts empty.
+        let matching = db
+            .execute(
+                &format!(
+                    "INSERT INTO temp.selection(ordinal) SELECT r.ordinal FROM rows r
+                     WHERE {in_range} AND {} AND NOT ({hidden}) ORDER BY {}",
+                    condition.sql,
+                    order(query.sort, query.descending)
+                ),
+                params_from_iter(&values),
+            )
+            .sql()?;
+        let summary = Summary {
+            matching,
+            hidden_internal: hidden_internal as u64,
+            transferred: transferred as u64,
+            resources: resources as u64,
+            timeline,
+        };
+        self.selection = Some((key, self.generation, summary.clone()));
+        Ok(summary)
+    }
+
+    pub(super) fn row_document(&self, ordinal: i64) -> Result<Value> {
+        let db = self.db();
+        let row = load(db, ordinal)?;
+        let view = view(&row);
+        let tabs = row_tabs(db, &row)?;
+        let member = |member: &Member| {
+            json!({"session_id": member.session, "process_id": member.process,
+            "request_id": member.request, "records": member.records})
+        };
+        let set: Option<(i64, i64)> = match &row.tab_set {
+            Some(key) => db
+                .prepare_cached(
+                    "SELECT total, (SELECT COUNT(*) FROM set_tabs s WHERE s.set_key = t.key)
+                     FROM tab_sets t WHERE t.key = ?1",
+                )
+                .sql()?
+                .query_row([key], |row| Ok((row.get(0)?, row.get(1)?)))
+                .optional()
+                .sql()?,
+            None => None,
+        };
+        let mut document = json!({
+            "id": row.id, "ordinal": ordinal, "method": row.method, "path": view.path,
+            "target_kind": view.target_kind, "host": view.host, "target": view.target,
+            "url_truncated": view.url_truncated, "target_length": view.target_length,
+            "target_malformed": view.target_malformed, "status": view.status,
+            "failed": outcome(&row).0, "interrupted": outcome(&row).1,
+            "time": duration(&row).map_or_else(|| "pending".to_owned(), milliseconds),
+            "duration_ns": duration(&row).map(|d| d.to_string()),
+            "type": row.resource, "tab_id": row.tab.to_string(), "operation": row.operation,
+            "tab_ids": tabs.iter().map(u64::to_string).collect::<Vec<_>>(),
+            "tab_link": (row.tab_link.0 != 0).then(|| {
+                json!({"kind": row.tab_link.0, "count": row.tab_link.1,
+                    "complete": set.is_some_and(|(total, tabs)| tabs == total)})
+            }),
+            "first_time_ns": row.first_ns.to_string(), "last_time_ns": row.last_ns.to_string(),
+            "domain": view.domain,
+            "root": root(&row).map(|root| json!({"session_id": root.session, "process_id": root.process,
+                "sequence_number": root.sequence, "request_id": root.request})),
+            "members": row.members.iter().map(member).collect::<Vec<_>>(),
+            "first_offset": row.first_offset.to_string(), "end_offset": row.end_offset.to_string(),
+            "records": row.records,
+            "transfer_size": row.transfer, "resource_size": row.decoded,
+            "from_cache": row.cache, "from_service_worker": row.worker_served,
+            "mime_type": row.mime, "protocol": row.protocol,
+            "response_time_ns": row.response_ns.map(|time| time.to_string()),
+            "error_code": outcome(&row).3, "loader_observed": row.loader, "initiator": initiator(&row),
+            "main_frame": row.main_frame, "browser_internal": view.internal,
+        });
+        document["extension_id"] = json!(row.extension);
+        document["watch"] = json!(row.watch.as_ref().map(|watch| json!({
+            "session_id": watch.session, "process_id": watch.process,
+            "sequence_number": watch.sequence, "frame_id": watch.frame,
+            "rule": watch.rule, "method_matched": watch.method_matched})));
+        document["memory_cache"] = json!(row.memory_cache);
+        document["static_data"] = json!(row.static_data);
+        document["race_network"] = json!(row.worker_answer.is_some() && row.browser);
+        document["end_lost"] = json!(row.end_lost);
+        document["response_body"] = body_document(&row);
+        // The reused response's own row, when this session recorded it.
+        document["memory_cache_source"] = match &row.memory_cache_source {
+            None => Value::Null,
+            Some(id) => {
+                let source = load_id(db, id)?;
+                let reason = match &source {
+                    None => Some("not_recorded"),
+                    Some(source) => source_mismatch(&row, source),
+                };
+                let shown = source.as_ref().filter(|_| reason.is_none());
+                json!({"id": id, "found": shown.is_some(), "reason": reason,
+                    "response_body": shown.map(body_document),
+                    "method": shown.map(|row| row.method.clone()), "path": shown.map(|row| row.path.clone()),
+                    "type": shown.map(|row| row.resource.clone()), "mime_type": shown.and_then(|row| row.mime.clone())})
+            }
+        };
+        let owned = row.extension.is_some() || !tabs.is_empty();
+        document["tab_reason"] = json!((!owned).then(|| {
+            crate::request_tabs::unresolved_reason(
+                row.renderer_start
+                    .map(|(kind, frame)| (u64::from(kind), frame)),
+                row.browser_start.map(u64::from),
+            )
+        }));
+        // Raw; the get_requests handler replaces it with the frame's resolution.
+        document["initiator_frame"] = match &row.stack_frame {
+            None => Value::Null,
+            Some((session, process, isolate, frame)) => {
+                let script = u32::from_le_bytes(frame[4..8].try_into().unwrap());
+                let identity: Option<String> = db
+                    .prepare_cached(
+                        "SELECT payload FROM identities
+                         WHERE session = ?1 AND process = ?2 AND isolate = ?3 AND script = ?4",
+                    )
+                    .sql()?
+                    .query_row(
+                        params![session, process, index_db::key(*isolate), script],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .sql()?;
+                json!({"session_id": session, "process_id": process, "isolate_key": isolate.to_string(),
+                    "thread": row.stack_thread, "frame": hex::encode(frame), "identity": identity})
+            }
+        };
+        Ok(document)
+    }
+
+    /// Owners and domains of the first `through` rows, and how many failed.
+    pub(super) fn facets(&mut self, query: &RequestQuery, through: usize) -> Result<(Value, i64)> {
+        let key = format!("{through}:{:?}", query.tab);
+        if let Some((cached, generation, facets)) = &self.facets
+            && *cached == key
+            && *generation == self.generation
+        {
+            return Ok(facets.clone());
+        }
+        let db = self.db();
+        let limit = i64::try_from(through).unwrap_or(i64::MAX);
+        // Tab ids, `extension:<id>` and `0` for rows with no owner, each with
+        // its first TAB_DOMAINS domains in capture order and one more to tell
+        // whether there are others.
+        let mut statement = db
+            .prepare_cached(
+                "WITH owned(owner, ordinal, first_ns, domain) AS (
+                    SELECT CAST(r.tab AS TEXT), r.ordinal, r.first_ns, r.domain FROM rows r
+                     WHERE r.ordinal < ?1 AND r.tab != 0
+                    UNION
+                    SELECT CAST(s.tab AS TEXT), r.ordinal, r.first_ns, r.domain
+                      FROM rows r JOIN set_tabs s ON s.set_key = r.tab_set WHERE r.ordinal < ?1
+                    UNION ALL
+                    SELECT 'extension:' || r.extension, r.ordinal, r.first_ns, r.domain FROM rows r
+                     WHERE r.ordinal < ?1 AND r.extension IS NOT NULL
+                    UNION ALL
+                    SELECT '0', r.ordinal, r.first_ns, r.domain FROM rows r
+                     WHERE r.ordinal < ?1 AND r.tab = 0 AND r.extension IS NULL
+                       AND NOT EXISTS (SELECT 1 FROM set_tabs s WHERE s.set_key = r.tab_set))
+                 SELECT owner, domain, place, count, first FROM (
+                    SELECT owner, domain,
+                        ROW_NUMBER() OVER (PARTITION BY owner ORDER BY MIN(ordinal)) AS place,
+                        SUM(COUNT(*)) OVER (PARTITION BY owner) AS count,
+                        MIN(MIN(first_ns)) OVER (PARTITION BY owner) AS first
+                    FROM owned GROUP BY owner, domain)
+                 WHERE place <= ?2 ORDER BY owner, place",
+            )
+            .sql()?;
+        let listed = collect(
+            statement.query_map(params![limit, TAB_DOMAINS as i64 + 1], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                ))
+            }),
+        )?;
+        drop(statement);
+        let mut tabs: Vec<(String, i64, i64, Vec<String>, bool)> = Vec::new();
+        for (owner, domain, place, count, first) in listed {
+            if tabs.last().is_none_or(|tab| tab.0 != owner) {
+                tabs.push((owner, count, first, Vec::new(), false));
+            }
+            let tab = tabs.last_mut().unwrap();
+            if place as usize <= TAB_DOMAINS {
+                tab.3.push(domain);
+            } else {
+                tab.4 = true;
+            }
+        }
+        tabs.sort_by_key(|(tab, _, first, _, _)| {
+            (
+                tab == "0",
+                *first,
+                tab.parse::<u64>().unwrap_or(u64::MAX),
+                tab.clone(),
+            )
+        });
+        let mut scope = Condition {
+            sql: "r.ordinal < ?".into(),
+            values: vec![SqlValue::Integer(limit)],
+        };
+        if let Some(tab) = &query.tab {
+            scope.tab(tab);
+        }
+        let mut statement = db
+            .prepare(&format!(
+                "SELECT r.domain, COUNT(*) FROM rows r WHERE {} GROUP BY r.domain ORDER BY r.domain",
+                scope.sql
+            ))
+            .sql()?;
+        let domains = collect(statement.query_map(params_from_iter(&scope.values), |row| {
+            Ok(json!({"domain": row.get::<_, String>(0)?, "count": row.get::<_, i64>(1)?}))
+        }))?;
+        drop(statement);
+        let failed: i64 = db
+            .prepare_cached("SELECT COUNT(*) FROM rows WHERE ordinal < ?1 AND failed = 1")
+            .sql()?
+            .query_row([limit], |row| row.get(0))
+            .sql()?;
+        let facets = (
+            json!({
+                "tabs": tabs.iter().map(|(tab, count, first, domains, more)| json!({"tab_id": tab,
+                    "count": count, "first_time_ns": first.to_string(), "domains": domains,
+                    "domains_truncated": more}))
+                    .collect::<Vec<_>>(),
+                "domains": domains,
+            }),
+            failed,
+        );
+        self.facets = Some((key, self.generation, facets.clone()));
+        Ok(facets)
+    }
+
+    /// Every row `query` selects, in its order with no page bound, as the
+    /// ordinals an export reads in batches; and the index state they are from.
+    pub fn export_rows(&mut self, query: &RequestQuery) -> Result<(Vec<i64>, Value)> {
+        self.read()?;
+        let position = self.position.clone().expect("a refreshed index");
+        let through = query.through.unwrap_or(self.total).min(self.total);
+        let ordinals = if query.rows.is_empty() {
+            self.select(query, through)?;
+            collect(
+                self.db()
+                    .prepare_cached("SELECT ordinal FROM temp.selection ORDER BY position")
+                    .sql()?
+                    .query_map([], |row| row.get::<_, i64>(0)),
+            )?
+        } else {
+            let mut statement = self
+                .db()
+                .prepare_cached("SELECT ordinal FROM rows WHERE id = ?1")
+                .sql()?;
+            let mut ordinals = Vec::with_capacity(query.rows.len());
+            for id in &query.rows {
+                let ordinal: Option<i64> = statement
+                    .query_row([id], |row| row.get(0))
+                    .optional()
+                    .sql()?;
+                ordinals.push(
+                    ordinal
+                        .ok_or_else(|| Error::new(404, format!("No request row has ID {id}")))?,
+                );
+            }
+            ordinals
+        };
+        let index = json!({
+            "epoch": position.epoch, "indexed_end": position.indexed_to.to_string(),
+            "store_end": position.file_end.to_string(), "complete": self.is_caught_up(),
+            "through": through,
+        });
+        Ok((ordinals, index))
+    }
+
+    /// The `get_requests` documents of these rows, read as they are now.
+    pub fn export_documents(&mut self, ordinals: &[i64]) -> Result<Vec<Value>> {
+        ordinals
+            .iter()
+            .map(|ordinal| self.row_document(*ordinal))
+            .collect()
+    }
+}

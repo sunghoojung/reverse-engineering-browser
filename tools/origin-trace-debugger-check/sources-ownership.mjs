@@ -1,7 +1,7 @@
 // Sources ownership through production app.js functions: pending refresh
 // owners, catalogs, previews, analysis identity, Find and the review DOM.
 // Its cases print no line of their own: sources-derived-history.mjs prints
-// their PASS lines after its own cases. Exports the owned-source fixtures.
+// one PASS line for them and its own cases. Exports the owned-source fixtures.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';

@@ -44,8 +44,8 @@ a protocol area. Keep the category and event-type allowlists in
 The CDP candidate bridge, live browser debugger, and associated browser-control
 harnesses have been removed. `node tools/check-origin-trace-debugger.mjs
 --field-provenance-only` checks retained offline models and native evidence UI
-contracts. Its cases live in `origin-trace-debugger-check/`, one module a
-workspace area, run in the order the entry point imports them; `harness.mjs`
+contracts. Its cases live in `origin-trace-debugger-check/` as contiguous
+groups of cases, run in the order the entry point imports them; `harness.mjs`
 holds the command line and shared fixtures. Former rendered-browser flags fail
 explicitly; this is not rendered acceptance. The C++/Rust/JavaScript native observation gate is part of `make check`.
 

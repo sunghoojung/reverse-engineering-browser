@@ -9634,9 +9634,13 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
     std::fs::create_dir_all(&profile).unwrap();
     let record = root.path().join("brave-args");
     let brave = root.path().join("brave.sh");
+    // SIGUSR1 ends `sleep` as it ends the real broker, so capture can stop.
+    let mut broker_process = Command::new("sleep").arg("60").spawn().unwrap();
     let server = Server::start_with_args(&[
         "--socket".into(),
         socket.display().to_string(),
+        "--broker-pid".into(),
+        broker_process.id().to_string(),
         "--brave-binary".into(),
         brave.display().to_string(),
         "--brave-profile".into(),
@@ -9645,7 +9649,7 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
         "1".into(),
     ])
     .await;
-    let _broker = FakeBroker::start(server.root.path(), &socket);
+    let mut broker = FakeBroker::start(server.root.path(), &socket);
     let call = |body: Value| server.action("/api/browser/actions", body);
     // Session actions, unknown fields and unsafe URLs never reach a browser.
     for body in [
@@ -9706,8 +9710,13 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
     )
     .unwrap();
     // A wait reads only the store, so it runs anywhere.
-    let settled =
-        assert_contract_response(call(wait).await, "post", "/api/browser/actions", 200).await;
+    let settled = assert_contract_response(
+        call(wait.clone()).await,
+        "post",
+        "/api/browser/actions",
+        200,
+    )
+    .await;
     let settled = serde_json::from_slice::<Value>(&settled).unwrap();
     assert_eq!(settled["settled"], true);
     assert_eq!(settled["network_records"], 0);
@@ -9789,6 +9798,25 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
             "{route}: {reason}"
         );
     }
+    // With capture stopped, driving the browser would leave no evidence, so
+    // nothing reaches it, not even the relay that needs no Accessibility.
+    let exited = std::thread::spawn(move || {
+        broker_process.wait().unwrap();
+        broker.exit();
+    });
+    capture_action(&server, json!({"action":"stop"}), 200).await;
+    exited.join().unwrap();
+    for body in [
+        json!({"action":"new_tab","url":"https://example.test/stopped"}),
+        json!({"action":"navigate","url":"https://example.test/stopped"}),
+        json!({"action":"click","ref":"e1"}),
+        wait,
+    ] {
+        let response = call(body.clone()).await;
+        let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+        assert_eq!(code(bytes), "native_capture_unavailable", "{body}");
+    }
+    assert!(!record.exists(), "a refused new_tab relays nothing");
 }
 
 fn source_facts_document(source: &str) -> Value {

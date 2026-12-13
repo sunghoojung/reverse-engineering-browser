@@ -505,7 +505,7 @@ version 1 recipes and version 1 or 2 markers. A live reentrant activation at
 one site, such as a QuickJS guest call, still names its parent in its rows but
 is not a nested guest. JavaScript samplers record no dispatch site, handler
 location or call stack. The analyzer path is exercised with owned synthetic
-programs in `vm_opcode_observed.rs`; its exported store backs the rendered VM
+programs in `vm_opcode_observed/tests.rs`; its exported store backs the rendered VM
 Lab acceptance.
 
 Producer 2.17.0 also links JavaScript nested guests through native JavaScript

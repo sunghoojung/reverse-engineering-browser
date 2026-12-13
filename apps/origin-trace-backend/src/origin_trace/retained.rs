@@ -10,14 +10,12 @@ use std::sync::atomic::AtomicBool;
 
 /// Slices of evidence for tests and shared cases, validated whole: a duplicate
 /// identity, a malformed gap or a malformed edge anywhere refuses.
-#[cfg(test)]
 pub struct Retained<'a> {
     by_reference: BTreeMap<Reference, &'a Value>,
     by_source: BTreeMap<Reference, Vec<&'a Value>>,
     markers: BTreeMap<(String, u32), u64>,
     artifacts: &'a [Value],
 }
-#[cfg(test)]
 impl<'a> Retained<'a> {
     pub fn new(events: &'a [Value], edges: &'a [Value], artifacts: &'a [Value]) -> Result<Self> {
         let mut by_reference = BTreeMap::new();
@@ -51,7 +49,6 @@ impl<'a> Retained<'a> {
         })
     }
 }
-#[cfg(test)]
 impl Evidence for Retained<'_> {
     fn request_events(&mut self, request_id: &str) -> Result<Vec<Value>> {
         Ok(self
@@ -100,7 +97,6 @@ impl Evidence for Retained<'_> {
     }
 }
 
-#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub fn build_with_bodies(
     events: &[Value],

@@ -30,7 +30,8 @@ The driver, [`check-origin-trace-rendered-ui.mjs`](../check-origin-trace-rendere
    (`TestHostPath`, `libXCTestBundleInject.dylib`) and the app receives
    `--ui-url` for that backend;
 5. runs `xcodebuild test-without-building`, then a second launch pass for
-   `testLaunchStartsWithoutStartPanel`, and checks the PNG screenshots.
+   `testLaunchStartsWithoutStartPanel` and
+   `testLaunchThenSettingsShowSavedChoices`, and checks the PNG screenshots.
 
 `xcodebuild` cannot build a hosted bundle for an app that no scheme builds, so
 the bundle is built unhosted and the host is supplied only in the `.xctestrun`
@@ -423,6 +424,37 @@ with Retry focused. A Launch Services reopen while it is open must start
 nothing, Return on Retry must start again, and after Continue Offline a reopen
 must start nothing. The main pass skips this test and it skips itself outside
 the launch pass.
+
+`testSettingsWindow` runs last in the main pass, because it leaves that session
+without data sharing. The driver saves data sharing on first
+(`REB_SETTINGS_STORE`), so the agent tests may reach the stand-in provider and
+the titlebar shows **Data sharing on**, which must not clip at either size.
+**Settings…** must follow About with Command-comma. Command-comma, routed
+through the main menu as AppKit does once the key window declines it, must
+open Settings as the key window with its first control focused and drawing its
+focus ring. Plain Tab must reach every control in order and wrap, and
+Shift-Tab must go back. Space on Extension traffic must save it in the capture
+defaults, and the start panel must then start from it. Promise stacks must
+turn request stacks on. Data sharing off must apply at once: the titlebar label
+goes, and the agent dock says data sharing is off, offers no way to turn the
+agent on, and its **Open Settings** brings Settings forward. On again must
+apply only from the next session. Escape and Command-W must close Settings.
+Screenshots: `titlebar-data-sharing-*`, `settings-open`,
+`settings-option-focused`, `agent-dock-sharing-off` and
+`settings-sharing-next-session`.
+
+`testLaunchThenSettingsShowSavedChoices` runs in the launch pass after
+`testLaunchStartsWithoutStartPanel`, in the freshly launched app. The driver
+copies the capture defaults the main pass saved into the launch pass's
+`REB_LIVE_SESSION_PREFERENCES`, or saves the same Extension traffic choice
+when the launch pass runs alone. It also writes a `settings-v1.json` whose
+`data_sharing` is not a boolean, and sets `REB_CAPTURE_BROWSER_INTERNAL=1`.
+Settings must show the saved Extension traffic after the relaunch, show
+browser-internal traffic held on (disabled, naming the variable and the saved
+choice), and name the unusable settings file with data sharing off. Turning
+sharing on must save a valid user-only file holding only `version` and
+`data_sharing`, and the notice must go. The held value must never be saved.
+Screenshot: `settings-after-relaunch`.
 The app also receives the harness's `--api-collection` and `--local-analyst`
 stores, so the bundled `reb://` workspace those tests open never reads or
 writes Application Support.
@@ -576,7 +608,11 @@ Environment passed to the hosted bundle through the `.xctestrun`:
 - `REB_RENDERED_UI_PROBES`: absolute path of `probes.js`
 - `REB_RENDERED_UI_EXPECT`: JSON with the fixture's hostile markers and counts
 - `REB_DISABLE_AUTOMATIC_LIVE_SESSION=1` (`0` in the launch pass, which also
-  sets `REB_RENDERED_UI_LAUNCH=1` and the `REB_*_STORE` overrides)
+  sets `REB_RENDERED_UI_LAUNCH=1`, the `REB_*_STORE` overrides and
+  `REB_CAPTURE_BROWSER_INTERNAL=1`)
+- `REB_LIVE_SESSION_PREFERENCES` and `REB_SETTINGS_STORE`: the capture defaults
+  and the data sharing setting, in the run's temporary directory, so no run
+  reads or writes the researcher's own
 - `REB_BRAVE_BINARY`: a path that does not exist, so a start fails at once
 - `REB_RENDERED_UI_FAILURE_URL` and `REB_RENDERED_UI_FAILURE_BINARY`: a separate
   copied backend with synthetic interpreter evidence. Its executable permission

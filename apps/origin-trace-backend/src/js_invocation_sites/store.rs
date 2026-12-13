@@ -1,9 +1,9 @@
 //! The app's saved site set: the site file the next capture arms and the
 //! label sidecar beside it.
-use super::{LABEL_CHARS, SITE_LIMIT, Site, URL_BYTES, canonical_id, parse_sites_file, sites_file};
+use super::{LABEL_CHARS, Site, URL_BYTES, canonical_id, parse_sites_file, sites_file};
 use crate::{
     durable,
-    error::{Code, Error, Result},
+    error::{Error, Result},
 };
 use serde_json::{Value, json};
 use std::{
@@ -76,7 +76,7 @@ pub(super) fn derived_label(value: &str) -> String {
 pub struct Store {
     pub path: PathBuf,
     labels: PathBuf,
-    lock: Mutex<()>,
+    pub(super) lock: Mutex<()>,
 }
 
 pub fn labels_path(path: &Path) -> PathBuf {
@@ -96,7 +96,7 @@ impl Store {
         }
     }
 
-    fn read(&self) -> Result<Vec<Saved>> {
+    pub(super) fn read(&self) -> Result<Vec<Saved>> {
         // Neither file has a size limit: the set has none but SITE_LIMIT.
         let Some(bytes) = durable::read_private(&self.path, usize::MAX)? else {
             return Ok(Vec::new());
@@ -155,7 +155,7 @@ impl Store {
     /// user-only permissions, so the site file never names a site whose label
     /// was lost. An empty set has no site file: the format needs at least one
     /// site.
-    fn write(&self, saved: &[Saved]) -> Result<()> {
+    pub(super) fn write(&self, saved: &[Saved]) -> Result<()> {
         if saved.is_empty() {
             for path in [&self.path, &self.labels] {
                 match std::fs::remove_file(path) {
@@ -189,53 +189,5 @@ impl Store {
     pub fn load(&self) -> Result<Vec<Saved>> {
         let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
         self.read()
-    }
-
-    pub fn add(&self, saved: Saved) -> Result<Vec<Saved>> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut current = self.read()?;
-        if current
-            .iter()
-            .any(|prior| prior.site.same_function(&saved.site))
-        {
-            return Err(Error::conflict(
-                "This function is already saved: the same source digest and anchor offset name it.",
-            ));
-        }
-        if current.len() >= SITE_LIMIT {
-            return Err(Error::conflict(format!(
-                "The saved set already tracks {SITE_LIMIT} functions, the most one browser shared memory region carries to a renderer. Remove one first."
-            ))
-            .with_code(Code::ResourceLimit));
-        }
-        current.push(saved);
-        self.write(&current)?;
-        Ok(current)
-    }
-
-    pub fn remove(&self, source_sha256: &str, anchor_offset: u32) -> Result<Vec<Saved>> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        let mut current = self.read()?;
-        let before = current.len();
-        current.retain(|saved| {
-            !(saved.site.source_sha256 == source_sha256
-                && saved.site.anchor_offset == anchor_offset)
-        });
-        if current.len() == before {
-            return Err(Error::new(
-                404,
-                "No saved site has that source digest and anchor offset",
-            ));
-        }
-        self.write(&current)?;
-        Ok(current)
-    }
-
-    pub fn clear(&self) -> Result<usize> {
-        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
-        // An unreadable set can still be cleared; that is how it is repaired.
-        let count = self.read().map(|current| current.len()).unwrap_or(0);
-        self.write(&[])?;
-        Ok(count)
     }
 }

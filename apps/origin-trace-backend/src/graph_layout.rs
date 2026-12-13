@@ -18,14 +18,16 @@ mod triskel;
 mod worker;
 
 use crate::error::{Error, Result};
+use drawing::lay_out;
 use exchange::{encode, in_worker};
 use serde::{Deserialize, Serialize};
 use std::{
+    io::{Read, Write},
     sync::atomic::AtomicU64,
     time::{Duration, Instant},
 };
 use tokio::sync::Semaphore;
-pub(crate) use worker::worker_main;
+use worker::{no_core_dump, watch_memory};
 
 pub(crate) const WORKER_FLAG: &str = "--graph-layout-worker";
 pub(crate) const WORKER_TEST_VALUE: &str = "graph-layout";
@@ -210,4 +212,52 @@ fn empty() -> Outcome {
 
 fn millis(duration: Duration) -> u64 {
     duration.as_millis().min(u128::from(u64::MAX)) as u64
+}
+
+/// Entry for the contained worker process: one request on stdin, then one
+/// reply line per graph, flushed as each layout finishes.
+pub(crate) fn worker_main() -> i32 {
+    use std::os::fd::FromRawFd;
+    if crate::js_worker_alloc::contain().is_err() {
+        return 70;
+    }
+    if no_core_dump().is_err() {
+        return 71;
+    }
+    // Triskel's debug paths print to stdout. Keep the reply on a private
+    // descriptor and send stray output to stderr, which the server discards.
+    // SAFETY: dup and dup2 only duplicate descriptors this process owns.
+    let reply = unsafe { libc::dup(libc::STDOUT_FILENO) };
+    if reply < 0 || unsafe { libc::dup2(libc::STDERR_FILENO, libc::STDOUT_FILENO) } < 0 {
+        return 71;
+    }
+    // SAFETY: reply is a fresh descriptor that nothing else owns.
+    let mut reply = std::io::BufWriter::new(unsafe { std::fs::File::from_raw_fd(reply) });
+    if watch_memory().is_err() {
+        return 71;
+    }
+    let mut input = Vec::new();
+    if std::io::stdin().lock().read_to_end(&mut input).is_err() {
+        return 72;
+    }
+    let Ok(graphs) = serde_json::from_slice::<Vec<Graph>>(&input) else {
+        return 72;
+    };
+    drop(input);
+    for graph in &graphs {
+        #[cfg(test)]
+        tests::fault();
+        let Ok(json) = serde_json::to_vec(&lay_out(graph)) else {
+            return 73;
+        };
+        let written = reply
+            .write_all(REPLY)
+            .and_then(|()| reply.write_all(&json))
+            .and_then(|()| reply.write_all(b"\n"))
+            .and_then(|()| reply.flush());
+        if written.is_err() {
+            return 74;
+        }
+    }
+    0
 }

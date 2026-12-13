@@ -198,7 +198,7 @@ impl Session {
     }
 
     /// Whether this capture's table arms the site now.
-    fn arms(&self, site: &Site) -> bool {
+    pub(super) fn arms(&self, site: &Site) -> bool {
         let slots = self.slots.lock().unwrap_or_else(|e| e.into_inner());
         slots
             .table
@@ -267,20 +267,4 @@ pub fn retained(
 /// The script-text digest of a retained artifact, for `retained`.
 pub fn text_digest(raw: &[u8]) -> Option<String> {
     script_text(raw).map(|(text, _)| utf16_digest(text).0)
-}
-
-pub fn set_document(saved: &[Saved], retained: Vec<Value>, session: &Session) -> Value {
-    json!({
-        "format": "reb-js-invocation-site-set-v1",
-        "limit": SITE_LIMIT,
-        "count": saved.len(),
-        "sites": saved.iter().zip(retained).map(|(saved, retained)| {
-            let mut value = saved.value();
-            value["retained"] = retained;
-            value["armed_in_capture"] = json!(session.arms(&saved.site));
-            value
-        }).collect::<Vec<_>>(),
-        "next_capture": session.applies(),
-        "session": session.value(),
-    })
 }

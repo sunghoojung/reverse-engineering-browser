@@ -7,6 +7,10 @@
 //! A site is computed exactly as tools/native-js-invocation-site.py computes
 //! it. Both read tools/fixtures/native-js-invocation/site-cases.json, so the
 //! two computations cannot drift.
+//!
+//! The handlers protocol/openapi.json cites as sources stay in this file:
+//! `Store::add`, `Store::remove`, `Store::clear`, `set_document` and
+//! `resolution`. The execution metadata test looks for each one here.
 mod files;
 mod resolve;
 mod session;
@@ -14,12 +18,15 @@ mod store;
 #[cfg(test)]
 mod tests;
 
+use crate::error::{Code, Error, Result};
 pub(crate) use files::{parse_sites_file, parse_slot_table, sites_file, slot_table_file};
-pub(crate) use resolve::{Target, answer, indexed_text, resolution, saved_from, validate_worker};
-use serde_json::Value;
-pub(crate) use session::{Session, retained, set_document, text_digest};
+pub(crate) use resolve::{Target, answer, indexed_text, saved_from, validate_worker};
+use resolve::{candidates, invalid_worker};
+use serde_json::{Value, json};
+pub(crate) use session::{Session, retained, text_digest};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use store::derived_label;
 pub(crate) use store::{Saved, Store, label};
 
 /// The browser's `kNativeJsInvocationSiteListLimit`. Records name a site by
@@ -181,4 +188,215 @@ pub fn site(
         source_length: fits(source_length)?,
         source_sha256,
     })
+}
+
+impl Store {
+    pub fn add(&self, saved: Saved) -> Result<Vec<Saved>> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self.read()?;
+        if current
+            .iter()
+            .any(|prior| prior.site.same_function(&saved.site))
+        {
+            return Err(Error::conflict(
+                "This function is already saved: the same source digest and anchor offset name it.",
+            ));
+        }
+        if current.len() >= SITE_LIMIT {
+            return Err(Error::conflict(format!(
+                "The saved set already tracks {SITE_LIMIT} functions, the most one browser shared memory region carries to a renderer. Remove one first."
+            ))
+            .with_code(Code::ResourceLimit));
+        }
+        current.push(saved);
+        self.write(&current)?;
+        Ok(current)
+    }
+
+    pub fn remove(&self, source_sha256: &str, anchor_offset: u32) -> Result<Vec<Saved>> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        let mut current = self.read()?;
+        let before = current.len();
+        current.retain(|saved| {
+            !(saved.site.source_sha256 == source_sha256
+                && saved.site.anchor_offset == anchor_offset)
+        });
+        if current.len() == before {
+            return Err(Error::new(
+                404,
+                "No saved site has that source digest and anchor offset",
+            ));
+        }
+        self.write(&current)?;
+        Ok(current)
+    }
+
+    pub fn clear(&self) -> Result<usize> {
+        let _guard = self.lock.lock().unwrap_or_else(|e| e.into_inner());
+        // An unreadable set can still be cleared; that is how it is repaired.
+        let count = self.read().map(|current| current.len()).unwrap_or(0);
+        self.write(&[])?;
+        Ok(count)
+    }
+}
+
+pub fn set_document(saved: &[Saved], retained: Vec<Value>, session: &Session) -> Value {
+    json!({
+        "format": "reb-js-invocation-site-set-v1",
+        "limit": SITE_LIMIT,
+        "count": saved.len(),
+        "sites": saved.iter().zip(retained).map(|(saved, retained)| {
+            let mut value = saved.value();
+            value["retained"] = retained;
+            value["armed_in_capture"] = json!(session.arms(&saved.site));
+            value
+        }).collect::<Vec<_>>(),
+        "next_capture": session.applies(),
+        "session": session.value(),
+    })
+}
+
+/// The resolution document for a validated worker reply: exactly one site,
+/// or a refusal with its reason and the bounded candidate list. Never a guess.
+pub fn resolution(
+    raw: &[u8],
+    artifact: &Value,
+    target: &Target,
+    response: &Value,
+    requested_label: Option<&str>,
+    saved: &[Saved],
+    applies: &str,
+) -> Result<Value> {
+    let mut document = json!({
+        "format": "reb-js-invocation-site-resolution-v1",
+        "status": "refused",
+        "reason": Value::Null,
+        "message": "",
+        "query": target.query(),
+        "artifact": crate::evidence::public_artifact(artifact),
+        "function": Value::Null,
+        "candidates": [],
+        "candidate_relation": Value::Null,
+        "candidate_count": 0,
+        "candidates_truncated": false,
+        "site": Value::Null,
+        "label": Value::Null,
+        "saved": false,
+        "next_capture": applies,
+    });
+    let refuse = |document: &mut Value, reason: &str, message: String| {
+        document["reason"] = json!(reason);
+        document["message"] = json!(message);
+    };
+    if response["ok"] == false {
+        refuse(
+            &mut document,
+            "source_unavailable",
+            format!(
+                "This JavaScript could not be analyzed: {}. Nothing was guessed.",
+                response["error"].as_str().unwrap_or("unknown failure")
+            ),
+        );
+        return Ok(document);
+    }
+    let chosen = match target {
+        Target::Name(name) => {
+            let matches = response["matches"].as_array().unwrap();
+            let count = response["match_count"].as_u64().unwrap();
+            if count == 1 {
+                Some((matches[0].clone(), name.clone()))
+            } else {
+                let (items, total, relation, message) = if count == 0 {
+                    let related = response["related"].as_array().unwrap();
+                    let total = response["related_count"].as_u64().unwrap();
+                    (
+                        related,
+                        total,
+                        "same_final_name",
+                        format!(
+                            "No function definition in this artifact binds {name}; text in strings and comments never matches.{}",
+                            if total > 0 {
+                                " Definitions bound to a name with the same final segment are listed; choose one by its position."
+                            } else {
+                                ""
+                            }
+                        ),
+                    )
+                } else {
+                    (
+                        matches,
+                        count,
+                        "matches",
+                        format!(
+                            "{count} function definitions bind {name}. Choose one by its position; nothing was guessed."
+                        ),
+                    )
+                };
+                let listed = items.iter().collect::<Vec<_>>();
+                document["candidates"] = json!(candidates(raw, &listed));
+                document["candidate_relation"] = json!(relation);
+                document["candidate_count"] = json!(total);
+                document["candidates_truncated"] = json!(total as usize > listed.len());
+                refuse(
+                    &mut document,
+                    if count == 0 { "no_match" } else { "ambiguous" },
+                    message,
+                );
+                None
+            }
+        }
+        Target::Offset(_) => match response["reason"].as_str() {
+            Some("class_initializer") => {
+                refuse(
+                    &mut document,
+                    "class_initializer",
+                    "This position is in a class field initializer or static block, which V8 compiles as a synthesized function that is never armed.".into(),
+                );
+                None
+            }
+            Some(_) => {
+                refuse(
+                    &mut document,
+                    "no_function",
+                    "No function encloses this position; top-level script code is never armed."
+                        .into(),
+                );
+                None
+            }
+            None => {
+                let selected = response["selected"].clone();
+                let label = selected["binding"].as_str().map(str::to_owned);
+                Some((selected, label.unwrap_or_default()))
+            }
+        },
+    };
+    let Some((chosen, name)) = chosen else {
+        return Ok(document);
+    };
+    let function = candidates(raw, &[&chosen]).remove(0);
+    document["function"] = function.clone();
+    if let Some(reason) = function["refusal"].as_str() {
+        refuse(&mut document, "unsupported_function", reason.to_owned());
+        return Ok(document);
+    }
+    let anchor = function["byte_offset"].as_u64().unwrap() as usize;
+    let artifact_id = artifact["artifact_id"].as_str().unwrap_or_default();
+    let site = site(raw, artifact_id, anchor).map_err(|_| invalid_worker())?;
+    let label = match requested_label {
+        Some(value) => label(value)?,
+        None if !name.is_empty() => derived_label(&name),
+        None => format!(
+            "Function at line {}, column {}",
+            function["line"], function["column"]
+        ),
+    };
+    document["status"] = json!("resolved");
+    document["message"] = json!(format!(
+        "Resolved to the function at line {}, column {}. {applies}",
+        function["line"], function["column"]
+    ));
+    document["saved"] = json!(saved.iter().any(|prior| prior.site.same_function(&site)));
+    document["site"] = site.value();
+    document["label"] = json!(label);
+    Ok(document)
 }

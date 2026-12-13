@@ -688,7 +688,9 @@ window, tab strip or page is found, and `dependency_unavailable` without
 Accessibility or off macOS. No DevTools protocol, extension or page JavaScript
 is used. Through MCP they are session operations, so only `--permission full`
 (or `--allow-effects --allow-session-start`) lists them, and only for a
-session the connection started.
+session the connection started. Every address they return, the page's, a
+tab's, a link's or a frame's, is cut at 2048 characters and loses any
+`user:pass@` before its host, as `navigate` and `new_tab` refuse such URLs.
 
 - `GET /api/browser/tabs` (`get_browser_tabs`) returns the window's tab strip
   in order, each tab's `index`, `title` (bounded like a control name) and

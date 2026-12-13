@@ -131,6 +131,41 @@ fn snapshots_read_text_fields_and_frames_without_password_values() {
     .unwrap();
     let url = bounded.url.unwrap();
     assert!(url.chars().count() <= 2048 && url.starts_with("https://demo.example/"));
+    // Credentials in an address never reach the model, at any level; text
+    // after the host is not taken for them, and a plain address is unchanged.
+    for (given, returned) in [
+        (
+            "https://user:pass@demo.example/a?b#c",
+            "https://demo.example/a?b#c",
+        ),
+        (
+            "http://token@demo.example:8080/",
+            "http://demo.example:8080/",
+        ),
+        ("https://a@b:c@demo.example/", "https://demo.example/"),
+        (
+            "https://demo.example/see?u=me@x",
+            "https://demo.example/see?u=me@x",
+        ),
+        ("https://demo.example/@user", "https://demo.example/@user"),
+        (
+            "https://demo.example\\@other/",
+            "https://demo.example\\@other/",
+        ),
+        ("https://demo.example/#me@x", "https://demo.example/#me@x"),
+        ("mailto:me@demo.example", "mailto:me@demo.example"),
+    ] {
+        assert_eq!(super::bounded_url(given), returned, "{given}");
+    }
+    let (credentialed, _) = super::snapshot(
+        Fake {
+            url: Some("https://user:secret@demo.example/"),
+            ..page()
+        },
+        None,
+    )
+    .unwrap();
+    assert_eq!(credentialed.url.as_deref(), Some("https://demo.example/"));
     let roles = snapshot
         .nodes
         .iter()

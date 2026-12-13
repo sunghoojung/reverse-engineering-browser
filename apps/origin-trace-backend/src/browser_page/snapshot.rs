@@ -315,9 +315,37 @@ fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth:
     item
 }
 
-/// Addresses are returned at every level, as elsewhere, but bounded.
+/// Addresses are returned at every level, as elsewhere, but bounded and
+/// without embedded credentials: navigate and new_tab refuse a URL with
+/// `user:pass@`, and a link, frame or tab address carrying one would
+/// otherwise reach the model even in the passive setup.
 pub(crate) fn bounded_url(url: &str) -> String {
-    native_input::clean_text(url, 2048).0
+    native_input::clean_text(&without_userinfo(url), 2048).0
+}
+
+/// The address with any `user:pass@` before its host removed and nothing
+/// else changed, so an address without credentials comes back as it was.
+/// The authority ends at the first `/`, `\`, `?` or `#`, as URL parsers end
+/// it, so text after the host is never taken for credentials.
+fn without_userinfo(url: &str) -> std::borrow::Cow<'_, str> {
+    let Some(scheme_end) = url.find("://") else {
+        return url.into();
+    };
+    let scheme = &url[..scheme_end];
+    let valid_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+        && scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if !valid_scheme {
+        return url.into();
+    }
+    let host_start = scheme_end + 3;
+    let rest = &url[host_start..];
+    let authority = rest.find(['/', '\\', '?', '#']).unwrap_or(rest.len());
+    match rest[..authority].rfind('@') {
+        Some(at) => format!("{}{}", &url[..host_start], &rest[at + 1..]).into(),
+        None => url.into(),
+    }
 }
 
 /// Gives each element of a new snapshot its ref: the ref it had in the

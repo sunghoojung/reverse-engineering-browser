@@ -1,6 +1,7 @@
 //! Frame kinds and each child frame's relation to the top document, derived
 //! from the listing alone.
 use super::*;
+use crate::native_console::frames::{annotate_frames, frame_relation};
 
 #[test]
 fn frames_name_their_kind_and_relation_to_the_top_document() {

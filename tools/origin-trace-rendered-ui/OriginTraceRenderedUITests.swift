@@ -5645,13 +5645,17 @@ final class OriginTraceRenderedUITests: XCTestCase {
       let held = try await ui.json("({mode: document.querySelector('#session-panel input[name=\"session-panel-mode\"]:checked')?.value, options: \(checked), toggle: document.querySelector('#session-panel-advanced').innerText})")
       XCTAssertEqual(held["mode"] as? String, "metadata", "\(held)")
       XCTAssertEqual((held["options"] as? [String: Bool])?["fresh-profile"], true, "\(held)")
-      XCTAssertEqual((held["options"] as? [String: Bool])?["native-debugger"], false,
-        "the pausing debugger experiment held only for the session it was chosen for: \(held)")
       XCTAssertTrue((held["toggle"] as? String ?? "").contains("changed"), "\(held)")
+      // The pausing debugger experiment held only for the session it was
+      // chosen for, so the next panel opens with it off. Advanced options
+      // stays open for the defaults below.
+      try await ui.click("#session-panel-advanced")
+      let heldAdvanced = try await ui.json(checked)
+      XCTAssertEqual(heldAdvanced["native-debugger"] as? Bool, false,
+        "the pausing debugger experiment held only for the session it was chosen for: \(heldAdvanced)")
 
       // The defaults again, saved, for the tests that follow.
       try await ui.click("#session-panel .session-panel-mode[data-mode='content']")
-      try await ui.click("#session-panel-advanced")
       for key in ["promise-stacks", "wasm-dispatch", "browser-internal", "fresh-profile"] {
         try await ui.click("#session-panel-option-\(key)")
       }

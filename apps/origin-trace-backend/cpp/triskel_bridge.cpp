@@ -1,6 +1,6 @@
-// C ABI between the graph layout worker (src/graph_layout.rs) and the vendored
-// Triskel engine. It lays out exactly the graph it is given; the worker adds the
-// virtual root Triskel needs and drops it from the result.
+// C ABI between the graph layout worker (src/graph_layout/triskel.rs) and the
+// vendored Triskel engine. It lays out exactly the graph it is given; the worker
+// adds the virtual root Triskel needs and drops it from the result.
 //
 // This code runs only inside the contained `--graph-layout-worker` process,
 // never in the HTTP server: Triskel is third-party code fed graphs shaped by

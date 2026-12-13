@@ -41,7 +41,8 @@ of where the MPL-2.0 source is and of the two changes it is compiled with.
 Triskel runs on graphs shaped by captured pages, and it is built with `NDEBUG`,
 so its asserts are not a safety net. The server never calls it: each request
 gets a contained `origin-trace-backend --graph-layout-worker` process with no
-network access (on macOS no file access either), a resident memory limit and
+network access (on macOS no file access either; the `contain()` call in
+[`src/graph_layout.rs`](../src/graph_layout.rs)), a resident memory limit and
 no core dump ([`src/graph_layout/worker.rs`](../src/graph_layout/worker.rs)).
 A graph has no time budget: the caller stops a layout by closing its request.
 Defects found in this revision while building that route:

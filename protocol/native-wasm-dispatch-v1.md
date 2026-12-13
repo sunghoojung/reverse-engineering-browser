@@ -131,11 +131,14 @@ named gap, `native_wasm_dispatch_module_backlog`
 count. Its window slot goes back, so a record whose module that window
 already carried is still kept, and the thread's next record that names the
 refused module offers its bytes again. A credit shortage under a hot loop
-therefore writes at most one named gap per stream per second, 32 identities
-per observation stream and one omitted record per window, however many
-executions it refuses. Builds through v0.6.0 filled each refused record's own
-sequence slot with `native_wasm_module_backlog`, one gap per execution, which
-on a page with many modules reached tens of thousands a second (#561).
+therefore writes, per stream and sample window, one named gap and, for
+`br_table` and `call_indirect`, at most 32 identities and one omitted count,
+however many executions it refuses. A race at the window's close can repeat
+the omitted record, and readers take the largest count (see
+[overflow identities](#overflow-identities)). Builds through v0.6.0 filled
+each refused record's own sequence slot with `native_wasm_module_backlog`,
+one gap per execution, which on a page with many modules reached tens of
+thousands a second (#561).
 Readers accept both.
 
 The browser gives the credit back as soon as it has copied a record's module

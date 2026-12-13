@@ -317,23 +317,31 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true},
 // (macos/SessionPanel.swift adoptSavedDefaults): native republishes the
 // choice with a new defaults revision, and the panel replaces what it showed,
 // the researcher's own changes included, says so, and keeps Advanced options
-// as it was. Start names the revision it showed, which native compares.
+// as it was. Per-session choices Settings does not hold (saved false: Fresh
+// profile, the pausing debugger) keep the panel's value. Start names the
+// revision it showed, which native compares.
+const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
+  [key, {...value, saved: !['fresh_profile', 'native_debugger'].includes(key)}]));
 push({panel: 'hidden'});
-push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(), defaults: 4}));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 panel.querySelector('#session-panel-advanced').click();
 toggle('request_stacks');
+toggle('fresh_profile');
+toggle('native_debugger');
 radio('metadata').checked = true;
 radio('metadata').dispatchEvent(new window.Event('change'));
 // A redraw with the same revision (a Remove reply, a sharing change) keeps them.
-push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(), defaults: 4}));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 assert.equal(option('request_stacks').checked, false, 'a redraw keeps the researcher’s option');
 assert.equal(radio('metadata').checked, true, 'a redraw keeps the researcher’s mode');
 assert.equal(panel.querySelector('.session-panel-notice'), null, 'a redraw says nothing');
 const fromSettings = {wasm_dispatch: false, document_start: false, extension_traffic: true};
-push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(fromSettings), defaults: 5}));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(fromSettings), defaults: 5}));
 assert.equal(radio('content').checked, true, 'the panel shows the mode Settings saved');
 assert.deepEqual(['request_stacks', 'wasm_dispatch', 'document_start', 'extension_traffic'].map(key => option(key).checked),
   [true, false, false, true], 'the panel shows the options Settings saved, in place of its own');
+assert.equal(option('fresh_profile').checked, true, 'Fresh profile stays the panel’s choice');
+assert.equal(option('native_debugger').checked, true, 'the pausing debugger stays the panel’s choice');
 assert(option('request_stacks'), 'Advanced options stays open');
 const adoptedNotice = panel.querySelector('.session-panel-notice');
 assert.equal(adoptedNotice?.textContent, 'Settings changed the capture defaults, so the panel now shows them.');
@@ -341,7 +349,8 @@ assert.equal(adoptedNotice.getAttribute('role'), 'status', 'the change is announ
 buttonNamed('Start Session').click();
 await settle();
 assert.deepEqual(posted.at(-1), {op: 'start', mode: 'content'});
-assert.deepEqual(startOptions.at(-1), {...optionValues, ...fromSettings}, 'Start sends what Settings saved');
+assert.deepEqual(startOptions.at(-1), {...optionValues, ...fromSettings, fresh_profile: true, native_debugger: true},
+  'Start sends what Settings saved with the panel’s per-session choices');
 assert.equal(startDefaults.at(-1), 5, 'Start names the defaults revision it showed');
 // Native refuses a Start sent before the page saw newer defaults; the refusal
 // stays on screen and the panel still offers the choice.

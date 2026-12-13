@@ -492,12 +492,18 @@
     const previous = view.state?.panel;
     // Settings saved new capture defaults while the panel was open
     // (macos/SessionPanel.swift adoptSavedDefaults): it shows them in place
-    // of the choices so far and says so.
+    // of the choices so far and says so. A per-session choice Settings does
+    // not hold (saved false: Fresh profile, the pausing debugger) keeps the
+    // panel's value.
     const adopted = state.panel === 'choose' && previous === 'choose' && state.defaults !== view.state?.defaults;
     if (state.panel === 'choose' && (previous !== 'choose' || adopted)) {
+      const kept = adopted ? session.options : null;
       view.mode = state.mode === 'metadata' ? 'metadata' : 'content';
       view.confirmClear = false;
       session.options = optionsFrom(state.options);
+      for (const [key, value] of Object.entries(state.options ?? {})) {
+        if (kept && value?.saved === false && Object.hasOwn(kept, key)) session.options[key] = kept[key];
+      }
       if (!adopted) session.advanced = false;
     }
     // What the environment holds follows native in every redraw.

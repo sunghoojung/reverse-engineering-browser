@@ -135,7 +135,8 @@ final class SettingsWindow: NSObject {
     section("Capture defaults",
       "What New Live Session's start panel starts from and what a session started at launch uses. "
         + "The start panel saves its choices here when it starts a session. An environment variable "
-        + "Origin Trace was opened with holds its value for that app run and is never saved.")
+        + "Origin Trace was opened with holds its value for that app run and is never saved. Fresh profile "
+        + "and the pausing debugger experiment are chosen in the start panel for one session and never saved.")
     add(Self.label("Capture mode", color: .labelColor, bold: true))
     for (mode, id) in [(LiveCaptureMode.content, "settings-mode-content"), (.metadata, "settings-mode-metadata")] {
       let button = Self.radio(mode.title, id: id)

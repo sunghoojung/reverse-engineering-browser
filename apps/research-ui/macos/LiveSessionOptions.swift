@@ -155,9 +155,15 @@ struct LiveSessionOptions: Equatable {
   // environment holds it, which the panel shows without naming the switch.
   var panelState: [String: Any] { panelState(held: []) }
 
+  // `saved` false marks a per-session choice (Fresh profile, the pausing
+  // debugger), which an open panel keeps when Settings sends new defaults.
   func panelState(held: Set<String>) -> [String: Any] {
-    Dictionary(uniqueKeysWithValues: Self.fields.map {
-      ($0.key, ["value": self[keyPath: $0.path], "default": Self.defaults[keyPath: $0.path], "held": held.contains($0.key)] as [String: Any])
+    let saved = Set(Self.savedFields.map(\.key))
+    return Dictionary(uniqueKeysWithValues: Self.fields.map {
+      ($0.key, [
+        "value": self[keyPath: $0.path], "default": Self.defaults[keyPath: $0.path], "held": held.contains($0.key),
+        "saved": saved.contains($0.key),
+      ] as [String: Any])
     })
   }
 

@@ -373,6 +373,12 @@ enum LiveSessionFailureChecks {
     let state = optionDefaults.panelState["request_stacks"] as? [String: Any]
     precondition(state?["value"] as? Bool == true && state?["default"] as? Bool == true
       && optionDefaults.panelState.count == LiveSessionOptions.keys.count, "panel state")
+    // Settings holds every option but the per-session ones, which an open panel
+    // keeps when Settings sends new defaults, and which Settings never lists.
+    let perSession = optionDefaults.panelState.filter { ($0.value as? [String: Any])?["saved"] as? Bool == false }.keys
+    precondition(Set(perSession) == ["fresh_profile", "native_debugger"]
+      && !LiveSessionOptions.savedDescriptors.contains { ["fresh_profile", "native_debugger"].contains($0.key) }
+      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 2, "per-session options")
     // Each environment switch seeds its option, and outranks a saved choice.
     var seeded = optionDefaults
     seeded.freshProfile = true
@@ -516,7 +522,7 @@ enum LiveSessionFailureChecks {
       "a held option keeps its saved value; the rest is the choice")
     precondition(heldRun.panelState(held: Set(heldOptions.keys))["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == true
       && heldRun.panelState(held: [])["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == false, "panel names held options")
-    precondition(LiveSessionOptions.savedDescriptors.map(\.key) == LiveSessionOptions.keys.filter { $0 != "fresh_profile" }
+    precondition(LiveSessionOptions.savedDescriptors.map(\.key) == LiveSessionOptions.keys.filter { !["fresh_profile", "native_debugger"].contains($0) }
       && LiveSessionOptions.savedDescriptors.allSatisfy { !$0.title.isEmpty && $0.variable.hasPrefix("REB_") }, "Settings lists every saved option")
     var toggled = optionDefaults
     toggled.set("extension_traffic", true)

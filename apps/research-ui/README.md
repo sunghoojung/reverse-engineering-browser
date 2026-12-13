@@ -319,7 +319,8 @@ stays readable.
 
 Arrow keys move through rows, Enter or double-click opens the existing row in
 Traffic, Sources, Fingerprinting or Evidence, `/` focuses the filter, and Escape
-returns focus to where it came from. Below 1000 px the dock covers the workspace
+returns focus to where it came from. Drag the gap to the dock's left to widen
+it (see [Pane sizes](#pane-sizes)). Below 1000 px the dock covers the workspace
 edge instead of squeezing it. The dock queries [`/api/xrefs`](../../protocol/http-api.md#cross-references)
 once per selection, debounces selection changes, and aborts stale requests.
 Only visible rows are mounted, and at most a few nearby pages stay in memory; the
@@ -3666,8 +3667,14 @@ The `reb://` stored-evidence window has no flow graph route and says so.
 ## Pane sizes
 
 Drag the shared borders in Traffic, Sources navigator, and Tools Decoder to
-resize adjacent panes.
-The divider shows an accent on hover or keyboard focus. Tab to a divider and use
+resize adjacent panes. Drag the gap between the workspace and the Console, the
+Cross-references dock or the Agent dock to resize those: the workspace keeps
+180 px above the Console and 420 px beside a dock, and the Console keeps 240 px,
+Cross-references 260 px and the Agent dock 300 px. A dock's divider also runs
+beside an open Console, whose width it sets. Below 1000 px a dock covers the
+workspace edge and has no divider.
+The divider shows an accent on hover or keyboard focus; in the workspace gap the
+gap itself is the line until then. Tab to a divider and use
 the arrow keys along its axis; Shift changes the step from 10 to 50 pixels.
 Home or double-click restores that split's default. Escape cancels an active
 drag. Traffic saves wide column and narrow row splits separately. Sizes persist as
@@ -3677,11 +3684,14 @@ Minimum pane sizes keep controls and empty states usable. The Sources toolbar
 stays one row (a rename field wraps below it); its narrow details overlay starts below those controls. Saved widths are suspended when the
 responsive layout stacks panes or lacks enough space. Returning to a wide window restores them. Handles follow scrolling and
 are clipped to the active workspace. A handle reaches `--pane-divider-reach`
-(4 px, set in `app.css`) into each pane, so a pane edge that holds controls or
+(4 px, set in `app.css`) from the split, centered in a grid gap where panes
+have one (the workspace's 6 px gap leaves 1 px over each panel's edge), so a pane edge that holds controls or
 scrolling rows keeps that strip clear: the Sources graph and linear split pads
 the graph footer and starts the linear scrollport below it, so no row can
-scroll under the divider. `pane_layout.js` owns the shared layout controller;
-no captured evidence is modified by resizing.
+scroll under the divider. `pane_layout.js` owns the shared layout controller.
+The two docks share one workspace column, so every split measures from the CSS
+defaults before any applies its saved size, and the workspace splits are sized
+before the panes inside them; no captured evidence is modified by resizing.
 
 Captured WASM opens in Hex. **Inspect** lists every section, type, import,
 export, data segment and function body of a module of any size, one row per

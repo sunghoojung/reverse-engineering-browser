@@ -1,8 +1,8 @@
 //! Native debugger surface, docs/product/native-debugger-v1.md. Phase 1
 //! threads, watch rules and observations are served here; every pausing field
-//! belongs to the peer of protocol/native-debugger-pause-v1.md. No Brave build
-//! serves that peer, so it reports `unsupported` and every action is refused
-//! before anything is sent.
+//! belongs to the peer of protocol/native-debugger-pause-v1.md. A session
+//! that did not turn on the experiment has no peer, so it reports
+//! `unsupported` and every action is refused before anything is sent.
 
 use std::path::Path;
 

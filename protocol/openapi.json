@@ -8166,7 +8166,7 @@
             }
           },
           "503": {
-            "description": "No Brave build serves the native debugger. Nothing was sent.",
+            "description": "This session did not turn on the pausing debugger experiment (capture_options.native_debugger is false), so there is no debugger peer. Nothing was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -34581,7 +34581,7 @@
               "string",
               "null"
             ],
-            "description": "browser_debugger_unsupported: no command socket is configured. peer_unavailable: a socket is configured and the peer did not answer a readable state. A browser without the experiment opens no socket at all, so there is no third answer.",
+            "description": "browser_debugger_unsupported: no command socket is configured, because this session did not turn on the experiment (the default). peer_unavailable: the session turned it on and the peer did not answer a readable state, for instance a Brave that predates the experiment or one that has closed. A browser without the experiment opens no socket at all, so there is no third answer.",
             "enum": [
               "browser_debugger_unsupported",
               "peer_unavailable",
@@ -35207,7 +35207,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "current-document",
@@ -35257,7 +35257,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35306,7 +35306,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35395,7 +35395,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35450,7 +35450,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35508,7 +35508,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35563,7 +35563,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35612,7 +35612,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35661,7 +35661,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35710,7 +35710,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35759,7 +35759,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35822,7 +35822,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -35882,7 +35882,7 @@
               "prerequisites": [
                 {
                   "id": "debugger-experiment",
-                  "condition": "A Brave build started with --reb-native-debugger serving the debugger peer. Otherwise 503 and nothing is sent."
+                  "condition": "A session started with the pausing debugger experiment (native_debugger), whose Brave serves the debugger peer. Otherwise 503 and nothing is sent."
                 },
                 {
                   "id": "selected-document",
@@ -37155,6 +37155,10 @@
                   "not_permitted"
                 ],
                 "description": "Whether the launcher gave Brave the document-start permission. Whether this Brave honors it is document_start_supported in get_native_console."
+              },
+              "native_debugger": {
+                "type": "boolean",
+                "description": "The launcher turned on the pausing debugger experiment for this session (--reb-native-debugger), so native_debugger_action can reach the browser. Off by default. Whether this Brave serves it is availability in get_native_debugger. A session started for passive observation never turns it on."
               },
               "js_invocation": {
                 "type": "object",
@@ -46952,6 +46956,11 @@
             "type": "boolean",
             "default": false,
             "description": "Also record the stack that registered each Promise reaction a request is later made in (native network v3, Promise registrations), as the app's start panel offers. Requires request_stacks, and follows it: with the default request stacks a Brave that does not define --reb-promise-stacks starts without them, and with request_stacks set to true such a Brave refuses the start."
+          },
+          "native_debugger": {
+            "type": "boolean",
+            "default": false,
+            "description": "Turn on the pausing debugger experiment for this session: Brave opens one private command socket and native_debugger_action can then select a document, set line, conditional and logpoint breakpoints, pause on exceptions, read scopes and the call stack, and step. Off by default, and never for passive observation of public pages. It arms nothing by itself: a pause still needs select_document with confirm_pause, every pausing action needs --allow-effects, and a paused page can detect the debugger. quiet still decides whether the page's own debugger statements pause."
           },
           "document_start": {
             "type": "boolean",

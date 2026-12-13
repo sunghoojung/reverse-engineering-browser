@@ -213,6 +213,11 @@ enum SessionCommand {
         /// Arming one is still a separate confirmed Console action. Default: on.
         #[arg(long, num_args = 0..=1, require_equals = true, default_missing_value = "true")]
         document_start: Option<bool>,
+        /// Turn on the pausing debugger experiment for this session. It arms
+        /// nothing: a pause still needs a confirmed select_document, and a
+        /// paused page can detect it. Never for passive observation. Default: off.
+        #[arg(long)]
+        native_debugger: bool,
         /// Record browser-internal pages (chrome:, devtools: and WebUI), which
         /// are otherwise excluded and counted.
         #[arg(long)]
@@ -1463,6 +1468,7 @@ async fn run_session(command: SessionCommand) -> Result<i32, Box<dyn std::error:
         request_stacks,
         promise_stacks,
         document_start,
+        native_debugger,
         browser_internal,
         extension_traffic,
         fresh_profile,
@@ -1493,6 +1499,7 @@ async fn run_session(command: SessionCommand) -> Result<i32, Box<dyn std::error:
         extension_traffic,
         fresh_profile,
         promise_stacks,
+        native_debugger,
         js_invocation_sites,
         js_invocation_saved_sites,
         confirm_sensitive_capture,

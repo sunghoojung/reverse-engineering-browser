@@ -91,7 +91,11 @@ $(ARTIFACT_RECEIVER_BINARY): $(BUILD_DIR)/services/artifact-receiver/main.o \
 	$(BUILD_DIR)/src/evidence/artifact.o \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot.o
+	$(BUILD_DIR)/src/analysis/heap_snapshot.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_diff.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_graph.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_json.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_load.o
 $(DECODER_BINARY): $(BUILD_DIR)/apps/reb-decoder/main.o \
 	$(BUILD_DIR)/src/analysis/decoder.o
 $(NATIVE_CONSOLE_BINARY): $(BUILD_DIR)/apps/native-console/main.o $(NATIVE_CONSOLE_IO_OBJECT)

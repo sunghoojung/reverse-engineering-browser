@@ -2382,6 +2382,9 @@ var(--panel);
       /* Its own line under the counts, after the buttons, only while a budget refused something. */
       .request-window > .request-not-kept { order: 1; flex: 1 1 100%; color: var(--amber); overflow-wrap: anywhere; }
       .request-window .request-not-kept-toggle { display: none; color: var(--amber); white-space: nowrap; }
+      /* Only a short stacked split hides the timing strip, so only it shows the button that brings it back. */
+      .request-window #request-overview-toggle { display: none; white-space: nowrap; }
+      .request-window #request-overview-toggle[aria-expanded="true"] { color: var(--text); text-decoration: underline; }
       .request-window .request-not-kept-toggle:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
       /* A placeholder is one line across the whole row, not text in the Name track. */
       .request-row.request-placeholder { display: block; padding: 0 8px; overflow: hidden; color: var(--muted); line-height: 28px; white-space: nowrap; text-overflow: ellipsis; }
@@ -2435,26 +2438,65 @@ var(--panel);
       .overview-range { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 10px var(--sans); }
       .overview-clear { padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--accent); font: 10px var(--sans); }
       .overview-clear:hover { background: var(--panel-3); }
-      /* A short stacked inspector leaves the ledger the strip's height unless a range is set.
-         The not-kept line becomes a one-line button beside the footer's own; it opens the
-         whole sentence over the rows without moving them. The sentence is fixed to the
-         window beside its button (placeTrafficNotKept in app.js), so a ledger shorter
-         than the sentence, or a footer an open breakdown has grown, cannot clip it. */
-      @media (max-width: 1100px) and (max-height: 650px) {
-        #screen-traffic .traffic-grid[data-detail-open="true"] .request-overview[data-range="false"] { display: none; }
-        #screen-traffic .traffic-grid[data-detail-open="true"] .request-window > .request-not-kept { order: 0; flex: 0 0 auto; }
-        #screen-traffic .traffic-grid[data-detail-open="true"] .request-not-kept-toggle { display: inline-block; }
-        /* The counts flow as text beside the buttons, as the ledger has no line
-           to spare. Kept whole here, they took a width that pushed a button to
-           a row the list cut off. */
-        #screen-traffic .traffic-grid[data-detail-open="true"] #request-window-status { display: block; flex: 1 1 150px; }
-        #screen-traffic .traffic-grid[data-detail-open="true"] #request-window-status > .request-window-count { white-space: normal; }
-        #screen-traffic .traffic-grid[data-detail-open="true"] .request-not-kept[data-expanded="false"] .request-not-kept-text { display: none; }
-        #screen-traffic .traffic-grid[data-detail-open="true"] .request-not-kept[data-expanded="true"] .request-not-kept-text {
-          position: fixed; z-index: 5; width: min(420px, calc(100vw - 140px)); padding: 6px 8px;
-          border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: var(--overlay-shadow); color: var(--text);
-          font: 11px/1.45 var(--sans); white-space: normal; }
+      /* A short split with the inspector stacked below the list (data-short-split,
+         set by watchTrafficSplit in traffic_view.js), whether a narrow window or
+         the Agent or Cross-references dock stacked it. The list takes a larger
+         share, up to 340 px while the inspector keeps its 220 px, and half of a
+         taller split as before. Its control rows lose their spare padding, and
+         the timing strip waits behind the footer's Time range button unless a
+         range is set. */
+      #workspace #screen-traffic.screen .traffic-grid[data-detail-open="true"][data-short-split="true"] {
+        grid-template-rows: minmax(0, max(50%, min(340px, 100% - 220px))) minmax(0, 1fr);
       }
+      #workspace #screen-traffic .traffic-grid[data-short-split="true"] .request-pane { grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-tools { padding: 4px 8px; row-gap: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-scope { min-height: 0; padding-block: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-notice { min-height: 26px; padding-block: 2px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-head { min-height: 26px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-head > button { height: 26px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-template-rows: 26px minmax(28px, 1fr) max-content; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"]:not([data-open="true"]) { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-overview-toggle { display: inline-block; }
+      /* Where the list is wide enough (data-scope-inline, set by the same
+         watcher), the filter shares its line with the tab and domain filters,
+         and the type chips share theirs with the flags, wrapping only when the
+         pane is too narrow for both. The tab column keeps the strip's need,
+         its selected tab whole beside the "+N tabs" menu, so the three never
+         collide. */
+      #workspace #screen-traffic .traffic-grid[data-scope-inline="true"] .request-pane {
+        grid-template-columns: minmax(130px, 1fr) minmax(var(--traffic-tab-need, 0px), 1fr) auto; column-gap: 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] :is(.network-tools, .request-scope) { display: contents; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .filter-box { grid-area: 1 / 1; margin: 3px 0 0 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-tab-row { grid-area: 1 / 2; margin-top: 3px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-domain-filter { grid-area: 1 / 3; margin: 3px 8px 0 0; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-filters { display: flex; grid-area: 2 / 1 / 3 / -1; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .network-notice { grid-area: 3 / 1 / 4 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-overview { grid-area: 4 / 1 / 5 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-table { grid-column: 1 / -1; }
+      /* The footer is one flow of whole items: the counts, then the buttons,
+         then any longer note, which alone may wrap inside itself and only when
+         it is wider than the footer. A count never breaks, and the buttons
+         take the first line's room before a note does. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window { row-gap: 0; padding-block: 1px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status { display: contents; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > span { order: 2; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > .request-window-count { order: 0; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > :not(#request-window-status) { order: 1; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > #request-header-gaps-detail { order: 3; }
+      /* The buttons follow the last count here, so its separator goes. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window-separator[data-last-count="true"] { display: none; }
+      /* The not-kept line becomes a one-line button among the footer's own; it
+         opens the whole sentence over the rows without moving them. The
+         sentence is fixed to the window beside its button (placeTrafficNotKept
+         in app.js), so a ledger shorter than the sentence, or a footer an open
+         breakdown has grown, cannot clip it. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > .request-not-kept { flex: 0 0 auto; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept-toggle { display: inline-block; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="false"] .request-not-kept-text { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="true"] .request-not-kept-text {
+        position: fixed; z-index: 5; width: min(420px, calc(100vw - 140px)); padding: 6px 8px;
+        border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: var(--overlay-shadow); color: var(--text);
+        font: 11px/1.45 var(--sans); white-space: normal; }
       .column-menu { position: fixed; z-index: 60; min-width: 150px; display: grid; gap: 1px; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: 0 8px 24px var(--shadow); }
       .column-menu button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: 11px var(--sans); text-align: left; }
       .column-menu button::before { content: ""; width: 12px; }

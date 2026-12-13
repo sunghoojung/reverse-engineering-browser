@@ -84,14 +84,34 @@ function mountTrafficOverview(root, {onRange}) {
     }
   });
   clear.addEventListener('click', () => { select(null); track.focus({preventScroll: true}); });
+  // Beside a short stacked inspector the strip waits behind the footer's
+  // Time range button (app.css), and a range keeps it shown. The button shows
+  // only while it can show or hide the strip.
+  const toggle = document.querySelector(`[aria-controls="${root.id}"]`);
+  const open = value => {
+    root.dataset.open = String(value);
+    toggle?.setAttribute('aria-expanded', String(value));
+  };
+  toggle?.addEventListener('click', () => {
+    const opening = root.dataset.open !== 'true';
+    // Hiding the strip would drop focus held inside it; WebKit does not focus a clicked button.
+    if (!opening && root.contains(document.activeElement)) toggle.focus({preventScroll: true});
+    open(opening);
+  });
 
   function describe() {
     const range = model?.range;
+    // Read before Clear range hides: Chrome reports BODY once a focused button is hidden.
+    const held = root.contains(document.activeElement);
     const total = model ? ms(model.last - model.first) : '';
     label.textContent = !model ? 'No request timeline yet'
       : range ? `${ms(range.from - model.first)} – ${ms(range.to - model.first)} of ${total}` : `${total} · drag to filter by time`;
     clear.hidden = !range;
     root.dataset.range = String(Boolean(range));
+    if (toggle) toggle.hidden = Boolean(range);
+    // Clearing a range hides a strip the button had not opened; focus held
+    // in it moves to the button that brings it back.
+    if (!range && held && !root.getClientRects().length) toggle?.focus({preventScroll: true});
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', String(Math.max(0, (model?.buckets.length ?? 1) - 1)));
     track.setAttribute('aria-valuenow', String(range ? bucketOf(range.from) : 0));

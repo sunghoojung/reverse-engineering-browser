@@ -3488,16 +3488,25 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         const widths = chips.map(chip => chip.getBoundingClientRect().width);
         delete strip.dataset.measuring;
         const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
-        if (widths.reduce((sum, value) => sum + value, 0) + gap * Math.max(0, chips.length - 1) <= width + 0.5) return;
+        const selected = chips.findIndex(chip => chip.getAttribute('aria-selected') === 'true');
         // The menu is measured at its widest label before the chips are fitted,
         // and keeps that width: a closed select otherwise widens to its longest option.
-        more.hidden = false;
-        more.style.width = '';
-        more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
-        const menuWidth = more.getBoundingClientRect().width;
+        let menuWidth = 0;
+        if (chips.length > 1) {
+          more.hidden = false;
+          more.style.width = '';
+          more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
+          menuWidth = more.getBoundingClientRect().width;
+        }
+        // The strip at its narrowest: the selected tab whole and, beside other
+        // tabs, the menu. watchTrafficSplit (traffic_view.js) puts the strip on
+        // the filter's line only where this much fits.
+        const kept = selected >= 0 ? widths[selected] : chips.length === 1 ? widths[0] : 0;
+        const need = String(Math.ceil(kept + (menuWidth ? (kept ? gap : 0) + menuWidth : 0)));
+        if (strip.parentElement.dataset.need !== need) strip.parentElement.dataset.need = need;
+        if (widths.reduce((sum, value) => sum + value, 0) + gap * Math.max(0, chips.length - 1) <= width + 0.5) { more.hidden = true; return; }
         more.style.width = `${menuWidth}px`;
         const budget = width - menuWidth - gap;
-        const selected = chips.findIndex(chip => chip.getAttribute('aria-selected') === 'true');
         let used = selected >= 0 ? widths[selected] : -gap, full = false;
         const hidden = chips.filter((chip, index) => {
           if (index === selected) return false;
@@ -3671,13 +3680,25 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         // Each item is its own span, so a narrow footer breaks lines between
         // items and never inside a count, such as "98.0 kB transferred". The
         // text is the items joined by " · ", each separator ending the item
-        // before it.
+        // before it in a span of its own. Beside a short stacked inspector the
+        // footer's buttons follow the counts (app.css), which hides the last
+        // count's separator.
         const status = document.querySelector('#request-window-status');
         if (status.textContent !== items.map(([text]) => text).join(' · ')) {
+          const lastCount = items.findLastIndex(([, count]) => count);
           status.replaceChildren(...items.map(([text, count], index) => {
             const span = document.createElement('span');
             if (count) span.className = 'request-window-count';
-            span.textContent = index < items.length - 1 ? `${text} · ` : text;
+            const label = document.createElement('span');
+            label.textContent = text;
+            span.append(label);
+            if (index < items.length - 1) {
+              const separator = document.createElement('span');
+              separator.className = 'request-window-separator';
+              if (index === lastCount) separator.dataset.lastCount = 'true';
+              separator.textContent = ' · ';
+              span.append(separator);
+            }
             return span;
           }));
         }
@@ -10325,6 +10346,8 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
       }, {passive: true});
       // A list that gains height, or is shown, mounts the rows that come into view.
       if (typeof ResizeObserver === 'function') new ResizeObserver(() => remountTrafficRows(elements.requestRows)).observe(elements.requestRows);
+      // A short stacked split compacts the list's chrome (app.css).
+      if (typeof watchTrafficSplit === 'function') watchTrafficSplit(document.querySelector('#screen-traffic .traffic-grid'));
       // Right-click, the context-menu key or Shift+F10 on a row selects it and opens the menu the strip's Copy opens.
       state.trafficRowMenu = createTrafficRowMenu({rows: elements.requestRows, button: elements.requestCopyUrl,
         select(id, opener) { state.trafficRowMenuOpener = opener; if (id !== state.selectedRequestId) selectTrafficRow(id); },

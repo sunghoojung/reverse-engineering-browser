@@ -1599,11 +1599,30 @@ sortable columns (see [Traffic columns and filters](#traffic-columns-and-filters
 **Capture order** restores the evidence order. The selected request opens
 General, Headers, Payload, Preview, Response, Cookies, Initiator, Timing,
 Signals and Evidence beside the ledger above 1100 px, or below it in narrow
-windows. Both panes stay within the available workspace height; the request
-ledger and inspector body scroll independently. Captured-tab and domain filters
-share a compact row at narrow widths. Native capture records the method, host,
-status and lifecycle timing of each request, and the request body's length,
-type and SHA-256. Initiator shows the request call stack natively recorded
+windows and beside an open Agent or Cross-references dock up to 1520 px. Both
+panes stay within the available workspace height; the request ledger and
+inspector body scroll independently. Captured-tab and domain filters share a
+compact row at narrow widths. When the inspector is stacked below the ledger
+in a split under 800 px tall, however it was stacked, the ledger takes up to
+340 px, or half of a taller split, while the inspector keeps 220 px, and its
+chrome gives the rows their
+space: the control rows lose their spare padding, the timing strip waits
+behind the footer's **Time range** button unless a range is set, and the
+footer becomes one flow of items. Where the ledger is wide enough for the
+filter, the selected tab beside the `+N tabs` menu, and the Domain filter
+whole on one line, the tab and domain filters share the filter's line and the
+type chips share theirs with the flags; a narrower ledger, beside a widened
+dock or in a window just over 1000 px, keeps the tab and domain filters on
+their own line, so they never collide. At the 760 by 560 minimum window this
+keeps four rows in view beside an open request, and five at 1180 by 677 with
+the Agent dock open. The divider between the ledger and the inspector stops
+where the ledger's controls, its column headings, two rows and its footer
+still fit. A narrower list beside the inspector, as DevTools shows, would
+leave the inspector about 400 px for headers and bodies at those sizes, so the
+split stacks instead. With the split folded, the tab and domain filters sit on
+the first line but follow the type chips, flags and notice in Tab order. Native capture records the
+method, host, status and lifecycle timing of each request, and the request
+body's length, type and SHA-256. Initiator shows the request call stack natively recorded
 when the renderer or a dedicated, shared or service worker started the request
 or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
@@ -1950,13 +1969,21 @@ that order; Name always stays. Every cell with text has a tooltip.
 The timing strip above the table counts request starts in 120 buckets. Drag
 across it to filter to that time range; with it focused, Right or Left Arrow
 selects or moves a bucket, Shift+Arrow grows or shrinks the range, and Escape
-or **Clear range** removes it. The footer reads `N / M requests · X transferred
-· Y resources` for the matching requests of the whole session. Where the
-counts cannot share a row with the footer's buttons they take a row of their
-own, each count stays on one line, and an item that does not fit on the
-current line starts the next. Beside a short stacked inspector, where the list
-has no line to spare, they flow as text beside the buttons instead. A count's
-number always stays on the line of the word it counts.
+or **Clear range** removes it. Beside a short stacked inspector the strip
+waits behind the footer's **Time range** button, which shows it and hides it
+again (Return or Space, or a click) and keeps focus; a set range keeps the strip
+shown. Clearing a range hides a strip the button had not opened and moves
+focus to the button; a strip the button opened stays shown with focus on it.
+The footer reads `N / M requests · X transferred
+· Y resources` for the matching requests of the whole session. Each item
+stays whole: a count never breaks across lines, and a longer item, such as a
+count of traffic not recorded, wraps inside itself only when it is wider than
+the footer. Where the counts cannot share a row with the footer's buttons they
+take a row of their own, and an item that does not fit on the current line
+starts the next. Beside a short stacked inspector, where the list has no line
+to spare, the counts, the buttons and then the longer items flow as one row of
+whole items instead, with no separator between the last count and the buttons.
+A count's number always stays on the line of the word it counts.
 
 A content session keeps every body whole. When the artifact receiver refuses a
 body to keep its free-disk reserve, the browser still lists it and names it as
@@ -1979,12 +2006,12 @@ browser that recorded this session. Current capture keeps every body whole.`
   bound, and the loaded rows before the first read answers.
 - The Payload and Response tabs and the Request URL row name the same reason
   for one body; no line asks to raise a setting, since none exists.
-- In the short stacked layout (at most 1,100 by 650 px) with a request open, the
-  line becomes a one-line **Bodies not kept** button (or the one reason's
-  label) beside the footer's own, so the ledger keeps its rows. Return or
-  Space opens the whole sentence above the footer; Escape, focus leaving it, a
-  press anywhere else or closing the request closes it, so it never stays over
-  the rows unasked.
+- In the short stacked layout (an inspector stacked below the ledger in a split
+  under 800 px tall) with a request open, the line becomes a one-line **Bodies
+  not kept** button (or the one reason's label) among the footer's own, so the
+  ledger keeps its rows. Return or Space opens the whole sentence above the
+  footer; Escape, focus leaving it, a press anywhere else or closing the
+  request closes it, so it never stays over the rows unasked.
 
 The filter box matches the method, URL or host and status as literal,
 case-insensitive text. `-text` excludes rows that contain it. `domain:` (with

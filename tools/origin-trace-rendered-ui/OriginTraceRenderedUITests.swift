@@ -952,30 +952,121 @@ final class OriginTraceRenderedUITests: XCTestCase {
     }
   }
 
-  // Where the Traffic footer's counts are separate boxes, each, such as
-  // "98.0 kB transferred ·", stays on one line. The footer sits below the rows
-  // and inside the list, whatever its height.
+  // The Traffic footer's items break between each other in every layout: a
+  // count, such as "98.0 kB transferred ·", never breaks, and a longer item
+  // breaks only when it fills the width it flows in: the status's own, or
+  // the footer's where the status has no box and its items flow among the
+  // footer's buttons. The footer sits below the rows and inside the list,
+  // whatever its height.
   @MainActor
   private func assertFooterItemsWhole(_ ui: Harness, _ context: String) async throws {
     let footer = try await ui.json("""
-      (() => { const status = document.querySelector('#request-window-status'), width = status.getBoundingClientRect().width;
+      (() => { const status = document.querySelector('#request-window-status');
+        const flow = getComputedStyle(status).display === 'contents' ? status.parentElement : status, flowStyle = getComputedStyle(flow);
+        const width = flow.getBoundingClientRect().width - parseFloat(flowStyle.paddingLeft) - parseFloat(flowStyle.paddingRight)
+          - parseFloat(flowStyle.borderLeftWidth) - parseFloat(flowStyle.borderRightWidth);
         const lines = item => { const range = document.createRange(); range.selectNodeContents(item);
           return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size; };
-        const counts = [...status.querySelectorAll('.request-window-count')], box = selector => document.querySelector(selector).getBoundingClientRect();
+        const items = [...status.children], counts = items.filter(item => item.matches('.request-window-count'));
+        const box = selector => document.querySelector(selector).getBoundingClientRect();
         const rows = box('#request-rows'), bar = box('#screen-traffic .request-window'), pane = box('#screen-traffic .request-pane');
-        return {items: status.children.length, counts: counts.length, broken: counts.filter(item => lines(item) > 1).map(item => item.textContent),
-          lines: lines(status), text: status.textContent, display: getComputedStyle(status).display,
+        const broken = items.filter(item => lines(item) > 1 && (counts.includes(item) || item.getBoundingClientRect().width < width - 1));
+        return {items: items.length, counts: counts.length, broken: broken.map(item => item.textContent),
+          lines: lines(status), width, text: status.textContent, display: getComputedStyle(status).display,
           rowsBottom: rows.bottom, footerTop: bar.top, footerBottom: bar.bottom, paneBottom: pane.bottom}; })()
       """)
     print("RENDERED_UI_TRAFFIC_FOOTER \(context) \(footer)")
     XCTAssertEqual(footer["counts"] as? Int, 3, "\(context): requests, transferred and resources are separate counts: \(footer)")
-    if footer["display"] as? String == "flex" {
-      XCTAssertEqual(footer["broken"] as? [String] ?? ["unreadable"], [], "\(context): a footer count broke across lines: \(footer)")
-    }
+    XCTAssertEqual(footer["broken"] as? [String] ?? ["unreadable"], [], "\(context): a footer item broke across lines: \(footer)")
     XCTAssertLessThanOrEqual(footer["rowsBottom"] as? Double ?? .infinity, (footer["footerTop"] as? Double ?? 0) + 1,
       "\(context): the footer covers no row: \(footer)")
     XCTAssertLessThanOrEqual(footer["footerBottom"] as? Double ?? .infinity, (footer["paneBottom"] as? Double ?? 0) + 1,
       "\(context): the list cuts off its footer: \(footer)")
+  }
+
+  // A list stacked above an open request keeps whole rows in view, whether
+  // the window or a dock stacked it (#551): the short split compacts the
+  // list's chrome and gives it the larger share.
+  @MainActor
+  private func assertTrafficListRows(_ ui: Harness, _ context: String, shortSplit: Bool, atLeast minimum: Int) async throws {
+    let list = try await ui.json("""
+      (() => { const rows = document.querySelector('#request-rows'), row = rows.querySelector('.request-row');
+        const grid = document.querySelector('#screen-traffic .traffic-grid'), box = node => node.getBoundingClientRect();
+        return {shortSplit: grid.dataset.shortSplit ?? 'unset', split: box(grid).height, list: box(grid.querySelector('.request-pane')).height,
+          rowsHeight: rows.clientHeight, rowHeight: row?.offsetHeight ?? 0,
+          visible: row ? Math.floor((rows.clientHeight + 0.5) / row.offsetHeight) : 0}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_ROWS \(context) \(list)")
+    XCTAssertEqual(list["shortSplit"] as? String, String(shortSplit), "\(context): the split's compact state: \(list)")
+    XCTAssertGreaterThanOrEqual(list["visible"] as? Int ?? 0, minimum, "\(context): the list keeps \(minimum) whole rows in view: \(list)")
+  }
+
+  // The tab strip, its "+N tabs" menu and the Domain filter keep apart at any
+  // width a window or dock leaves the list, and the selected tab shows whole:
+  // a short split puts them on the filter's line only where they fit.
+  @MainActor
+  private func assertTrafficScopeClear(_ ui: Harness, _ context: String, inline: Bool? = nil, layout: Bool = true) async throws {
+    try await ui.settle()
+    let scope = try await ui.json("""
+      (() => { const box = node => { if (!node || !node.getClientRects().length) return null; const rect = node.getBoundingClientRect();
+          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}; };
+        const meet = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5);
+        const strip = document.querySelector('#request-tab-scopes'), chip = strip.querySelector('[aria-selected="true"]'), name = chip?.querySelector('strong');
+        const parts = {strip: box(strip), menu: box(document.querySelector('#request-tab-more')), domain: box(document.querySelector('#screen-traffic .request-domain-filter')),
+          chip: box(chip), list: box(document.querySelector('#screen-traffic .request-pane'))};
+        return {inline: document.querySelector('#screen-traffic .traffic-grid').dataset.scopeInline ?? 'unset',
+          list: parts.list ? Math.round(parts.list.right - parts.list.left) : 0, chip: chip?.textContent ?? '', menu: document.querySelector('#request-tab-more').hidden ? '' : 'shown',
+          collisions: [['strip', 'menu'], ['strip', 'domain'], ['menu', 'domain']].filter(([a, b]) => meet(parts[a], parts[b])).map(pair => pair.join(' and ')),
+          chipWhole: Boolean(parts.chip && parts.strip && parts.chip.left >= parts.strip.left - 0.5 && parts.chip.right <= parts.strip.right + 0.5
+            && name && name.scrollWidth <= name.clientWidth + 0.5),
+          domainInside: Boolean(parts.domain && parts.list && parts.domain.right <= parts.list.right + 0.5)}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_SCOPE \(context) \(scope)")
+    XCTAssertEqual(scope["collisions"] as? [String] ?? ["unreadable"], [], "\(context): the tab strip, its menu and Domain overlap: \(scope)")
+    XCTAssertEqual(scope["chipWhole"] as? Bool, true, "\(context): the selected tab shows whole: \(scope)")
+    XCTAssertEqual(scope["domainInside"] as? Bool, true, "\(context): Domain stays inside the list: \(scope)")
+    if let inline { XCTAssertEqual(scope["inline"] as? String, String(inline), "\(context): the tab filters' line: \(scope)") }
+    if layout { try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) list controls") }
+  }
+
+  // An open dock at its widest leaves the workspace the 420 px its divider
+  // keeps (pane_layout.js). The workspace track is set as the divider sets
+  // it; the tab filters then keep their own line, clear of each other.
+  @MainActor
+  private func widestDock(_ ui: Harness, _ dock: String, then checks: () async throws -> Void) async throws {
+    _ = try await ui.value("(document.querySelector('#workspace').style.gridTemplateColumns = '420px minmax(0, 1fr)', true)")
+    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width < 421", "\(dock): the workspace did not take its narrowest width")
+    try await assertTrafficScopeClear(ui, "\(dock) at its widest", inline: false)
+    try await checks()
+    _ = try await ui.value("(document.querySelector('#workspace').style.removeProperty('grid-template-columns'), true)")
+    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width > 430", "\(dock): the workspace did not come back")
+  }
+
+  // Beside a short stacked inspector the timing strip waits behind the
+  // footer's Time range button, which shows and hides it from the keyboard
+  // or a click; a range set on it keeps it shown.
+  @MainActor
+  private func assertTimeRangeReachable(_ ui: Harness, _ context: String) async throws {
+    let strip = "getComputedStyle(document.querySelector('#request-overview')).display"
+    let expanded = "document.querySelector('#request-overview-toggle').getAttribute('aria-expanded')"
+    let hiddenFirst = try await ui.value(strip) as? String
+    XCTAssertEqual(hiddenFirst, "none", "\(context): the strip waits behind its button")
+    try await assertFullyVisible(ui, "#request-overview-toggle", "\(context) Time range button")
+    try await ui.click("#request-overview-toggle")
+    try await ui.waitUntil("\(strip) !== 'none' && \(expanded) === 'true'", "\(context): Time range did not show the strip")
+    try await assertFullyVisible(ui, "#request-overview .overview-track", "\(context) timing strip")
+    try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) timing strip shown")
+    try await ui.screenshot("traffic-time-range-shown-\(context.replacingOccurrences(of: " ", with: "-"))")
+    _ = try await ui.value("document.querySelector('#request-overview .overview-track').focus()")
+    try await ui.key(124, "\u{F703}", modifiers: [.function, .numericPad])
+    try await ui.waitUntil("state.trafficRange !== null && document.querySelector('#request-overview-toggle').hidden", "\(context): a range on the shown strip did not hold it")
+    try await ui.key(53, "\u{1B}")
+    try await ui.waitUntil("state.trafficRange === null && \(strip) !== 'none'", "\(context): clearing the range closed a strip the button opened")
+    _ = try await ui.value("document.querySelector('#request-overview-toggle').focus()")
+    try await ui.key(36, "\r")
+    try await ui.waitUntil("\(strip) === 'none' && \(expanded) === 'false'", "\(context): Time range did not hide the strip from the keyboard")
+    let focused = try await ui.value("document.activeElement?.id") as? String
+    XCTAssertEqual(focused, "request-overview-toggle", "\(context): focus stays on the button")
   }
 
   // Columns fit the table, every cell with text has a tooltip, and Size, the
@@ -1093,6 +1184,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await assertInert(ui, "\(size.name) traffic detail")
       try await assertLayout(ui, "#screen-traffic", "\(size.name) traffic detail")
       try await assertFooterItemsWhole(ui, "\(size.name) traffic detail")
+      // Beside the inspector at the default window, below it at the narrowest.
+      try await assertTrafficListRows(ui, "\(size.name) traffic detail", shortSplit: size.name == "narrow", atLeast: size.name == "narrow" ? 4 : 8)
+      try await assertTrafficScopeClear(ui, "\(size.name) traffic detail", inline: size.name == "narrow")
       try await ui.screenshot("traffic-detail-\(size.name)")
 
       // End and Home reach the ends of the whole list through unmounted rows; focus follows the selection.
@@ -1105,6 +1199,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
             document.activeElement.getAttribute('aria-posinset') === \(position)
           """, "\(size.name): \(name) did not select and focus that end of the list")
       }
+      if size.name == "narrow" { try await assertTimeRangeReachable(ui, "narrow traffic detail") }
     }
   }
 
@@ -1724,6 +1819,14 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
       try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
       try await ui.waitUntil("document.querySelector('#xrefs-target').textContent.includes('scroll.test')", "the dock did not follow the selection")
+      // The list beside the dock keeps its tab filters clear, also with the
+      // dock at its widest, where its divider keeps the workspace 420 px. The
+      // narrow window lays the dock over the list, so only the normal one
+      // checks the list's controls for anything covering them.
+      try await assertTrafficScopeClear(ui, "\(size.name) cross-references dock", layout: size.name == "normal")
+      if size.name == "normal" {
+        try await widestDock(ui, "cross-references dock") { try await ui.screenshot("traffic-xrefs-dock-widest") }
+      }
 
       try await ui.click("#xrefs-close")
       try await ui.waitUntil("document.querySelector('#xrefs-dock').hidden && !document.querySelector('#workspace').dataset.xrefsOpen", "the dock did not close")
@@ -5259,6 +5362,21 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await ui.waitUntil("\(on) && __rebUiProbe.count('#agent-consent-accept') === 0", timeout: 20, "the agent did not turn on")
     try await ui.click("#screen-traffic .request-row", containing: expected.requestBodyHost)
     try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "request detail did not open")
+    // The dock stacks the Traffic split at this width; the list stays usable.
+    try await assertTrafficListRows(ui, "agent dock traffic detail", shortSplit: true, atLeast: 5)
+    try await assertFooterItemsWhole(ui, "agent dock traffic detail")
+    try await assertTrafficScopeClear(ui, "agent dock traffic detail")
+    // The dock at its widest: its divider keeps the workspace 420 px
+    // (pane_layout.js), set here as the divider sets it.
+    try await widestDock(ui, "agent dock") {
+      try await assertTrafficListRows(ui, "agent dock at its widest", shortSplit: true, atLeast: 2)
+      try await assertFooterItemsWhole(ui, "agent dock at its widest")
+      try await ui.screenshot("traffic-agent-dock-widest")
+    }
+    // A window 1,101 px wide beside the default dock leaves the list about 555 px.
+    try await ui.resize(width: 1101, height: windowSizes[0].height)
+    try await assertTrafficScopeClear(ui, "agent dock in a 1101 px window")
+    try await ui.resize(width: windowSizes[0].width, height: windowSizes[0].height)
     // The stand-in provider streams this answer a word at a time until the app hangs up.
     try await ui.click("#agent-input")
     try await ui.type("Stream slowly")
@@ -6037,7 +6155,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
         _ = try await traffic.value("(document.querySelector('#request-not-kept-toggle').focus(), true)")
         try await traffic.key(36, "\r")
         try await traffic.waitUntil("\(expanded) === 'true'", "\(size.name): Return did not open the sentence again")
-        try await traffic.click("#request-window-status")
+        // A footer count: beside a short stacked inspector the status itself
+        // has no box, its counts flowing among the footer's buttons.
+        try await traffic.click("#request-window-status > .request-window-count")
         try await traffic.waitUntil("\(expanded) === 'false'", "\(size.name): a press elsewhere did not close the sentence")
         // Closing the request closes it, and a request opened again starts closed.
         _ = try await traffic.value("(document.querySelector('#request-not-kept-toggle').focus(), true)")

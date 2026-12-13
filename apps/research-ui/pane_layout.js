@@ -110,8 +110,10 @@ function initializePaneLayout() {
       const minimum = [...configuration.minimum];
       if (configuration.id === 'traffic') {
         if (total > parent.getBoundingClientRect().height + 2) return null;
-        const controls = [...panes[0].children].filter(child => !child.matches('.request-table'))
-          .reduce((height, child) => height + child.getBoundingClientRect().height, 0);
+        // The list's controls are all it holds besides the table. A short
+        // split folds them onto shared lines (app.css), where the folded
+        // groups have no box of their own to measure.
+        const controls = panes[0].scrollHeight - panes[0].querySelector('.request-table').getBoundingClientRect().height;
         const emptyHeight = panes[0].querySelector('.request-empty')?.getBoundingClientRect().height ?? 0;
         minimum[0] = Math.max(minimum[0], Math.ceil(controls + panes[0].querySelector('.request-head').getBoundingClientRect().height + Math.max(56, emptyHeight) + panes[0].querySelector('.request-window').getBoundingClientRect().height + 2));
       }

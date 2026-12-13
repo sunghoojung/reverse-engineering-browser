@@ -876,8 +876,10 @@ fn gap_meaning(reason: &str) -> &'static str {
         "V8 used every dispatch activation ID of this renderer process, so later activations of armed dispatch sites were not recorded. A new session starts new renderer processes."
     } else if reason == "native_wasm_module_backlog" {
         "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is the refused records: the build that recorded this session named each one in its own sequence slot (protocol/native-wasm-dispatch-v1.md)."
+    } else if reason == "native_guest_module_backlog" {
+        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is guest adapter configurations, not records: an adapter names this once per configuration (protocol/native-wasm-guest-v1.md)."
     } else if reason.ends_with("_module_backlog") {
-        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is windows, not records: each Wasm stream names this once per second, a guest adapter once per configuration, and br_table and call_indirect keep the refused sites as overflow identities and an omitted count (protocol/native-wasm-dispatch-v1.md)."
+        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is sample windows, not records: each Wasm stream names this once per window (a second, or less when a budget reset or a new configuration opens the next one), and br_table and call_indirect keep the refused sites as overflow identities and an omitted count (protocol/native-wasm-dispatch-v1.md)."
     } else if reason.contains("filtered") {
         "A sample policy excluded these observations before a sample slot was taken. Retained observations are unchanged."
     } else if reason.contains("limit_or_invalid") || reason.contains("module_invalid") {
@@ -2406,10 +2408,13 @@ mod tests {
             assert!(meaning.contains("256 MiB"), "{reason}: {meaning}");
             // Not an exhausted credit: room for a smaller module may be left.
             assert!(meaning.contains("smaller module"), "{reason}: {meaning}");
-            assert!(
-                meaning.contains("windows, not records"),
-                "{reason}: {meaning}"
-            );
+            // A guest adapter counts configurations; each stream, windows.
+            let unit = if reason.starts_with("native_guest_") {
+                "guest adapter configurations, not records"
+            } else {
+                "sample windows, not records"
+            };
+            assert!(meaning.contains(unit), "{reason}: {meaning}");
         }
         // Evidence from builds that filled each refused record's own slot.
         let legacy = gap_meaning("native_wasm_module_backlog");

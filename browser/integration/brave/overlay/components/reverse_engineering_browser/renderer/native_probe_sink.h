@@ -1139,6 +1139,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<std::uint64_t> native_guest_capped_generation_{0};
   [[nodiscard]] std::optional<std::uint32_t> ClaimNativeGuestSample(std::uint64_t generation,
                                                                     std::uint32_t limit) noexcept;
+  // Whether a claim now would be refused, without claiming. A capture that
+  // must also charge a module checks this first, so a full budget is named
+  // as the sample limit and not as a module backlog.
+  [[nodiscard]] bool NativeGuestSampleLimitReached(std::uint64_t generation,
+                                                   std::uint32_t limit) const noexcept;
   void ReleaseNativeGuestSample(std::uint64_t generation, std::uint32_t index) noexcept;
   // Coalesced guest gaps, at most one of each per configuration. A refused
   // capture emit is not coalesced: it fills its own slots. A module the

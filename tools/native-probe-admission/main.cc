@@ -2542,6 +2542,7 @@ int main() {
   Run<&NativeWasmModuleBacklogIsCoalesced>();
   Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
   Run<&NativeGuestModuleBacklogIsCoalesced>();
+  Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();
   Run<&NativeJsInvocationRevisions>();

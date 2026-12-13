@@ -337,3 +337,34 @@ void NativeGuestModuleBacklogIsCoalesced() {
   std::cout << "PASS a guest capture the credit refuses spends no sample or sequence number and "
                "is named once per configuration\n";
 }
+
+// A spent sample limit is named as the limit even when the next capture
+// would also carry a module the credit cannot take.
+void NativeGuestSampleLimitIsNamedBeforeBacklog() {
+  const std::array<std::uint8_t, 11> module{0, 97, 115, 109, 1, 0, 0, 0, 0x0e, 0, 0};
+  const auto adapter = GuestTestAdapter(module);
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetEmitters(&RecordGuestQueue, &HoldBacklogArtifact, 56, reb::kAllNativeProbeCategoryMask,
+                   kForever, false, &GuestFrame);
+  sink.ConfigureNativeWasmGuest(adapter, &GuestCapture, &GuestHost);
+  sink.SetNativeWasmGuestRuntime(&GuestContext, nullptr);
+  guest_queue_events.clear();
+  guest_dispatches.clear();
+  guest_invocations.clear();
+  guest_module_sizes.clear();
+  guest_pc = 0;
+  reb::NativeWasmGuestStateView view{7, 80, 414, 8, 0, 0, nullptr, &GuestRead, &GuestCopy};
+  for (int n = 0; n < 3; ++n)
+    sink.RecordNativeWasmGuest(1, 8, "https://owned.test/module.wasm", module, view, 5, 6);
+  assert(guest_dispatches.size() == 3 && !GuestQueueHasGap("native_guest_sample_limit"));
+  // All the credit is in use; a new document's capture would need its module.
+  HoldArtifactCredit(kCredit - module.size());
+  view.invocation_id = 81;
+  sink.RecordNativeWasmGuest(1, 8, "https://owned.test/module.wasm", module, view, 5, 7);
+  assert(guest_dispatches.size() == 3 && GuestQueueHasGap("native_guest_sample_limit") &&
+         !GuestQueueHasGap("native_guest_module_backlog"));
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+  sink.SetNativeWasmGuestRuntime(nullptr, nullptr);
+  std::cout << "PASS a spent guest sample limit is named as the limit, not as a module backlog\n";
+}

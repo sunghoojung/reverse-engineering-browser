@@ -5336,6 +5336,14 @@ std::optional<std::uint32_t> NativeProbeSink::ClaimNativeGuestSample(
       return claimed;
   }
 }
+bool NativeProbeSink::NativeGuestSampleLimitReached(const std::uint64_t generation,
+                                                    const std::uint32_t limit) const noexcept {
+  // ClaimNativeGuestSample's refusal test, read once.
+  const auto word = native_guest_samples_.load(std::memory_order_acquire);
+  const auto ahead = static_cast<std::int32_t>(static_cast<std::uint32_t>(generation) -
+                                               static_cast<std::uint32_t>(word >> 32U));
+  return ahead < 0 || (ahead == 0 && static_cast<std::uint32_t>(word) >= limit);
+}
 void NativeProbeSink::ReleaseNativeGuestSample(const std::uint64_t generation,
                                                const std::uint32_t index) noexcept {
   // Only the newest claim is given back, so every index stays unique. If
@@ -5495,6 +5503,20 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
                             "native_guest_snapshot_reentry");
     return;
   }
+  const auto refuse_at_sample_limit = [&] {
+    auto previous = native_guest_capped_generation_.load(std::memory_order_acquire);
+    while (previous < generation && !native_guest_capped_generation_.compare_exchange_weak(
+                                        previous, generation, std::memory_order_acq_rel)) {
+    }
+    NoteNativeGuestOmission(generation, frame_id, kGuestSampleLimitGap,
+                            "native_guest_sample_limit");
+  };
+  // A spent sample limit refuses the capture whatever its module needs, so it
+  // is named before the credit is asked (protocol/native-wasm-guest-v1.md).
+  if (NativeGuestSampleLimitReached(generation, adapter->sample_limit)) {
+    refuse_at_sample_limit();
+    return;
+  }
   // A module the credit cannot take is refused before the snapshot, a sample
   // index or a sequence number, so it fills no slot, and it is named once per
   // configuration like the other guest omissions. The document stays unsent,
@@ -5517,13 +5539,9 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
   // A claim is one atomic step whatever the limit.
   const auto claimed = ClaimNativeGuestSample(generation, adapter->sample_limit);
   if (!claimed) {
+    // Another thread took the last sample after the check above.
     ReleaseArtifactCredit(module_copy.size());
-    auto previous = native_guest_capped_generation_.load(std::memory_order_acquire);
-    while (previous < generation && !native_guest_capped_generation_.compare_exchange_weak(
-                                        previous, generation, std::memory_order_acq_rel)) {
-    }
-    NoteNativeGuestOmission(generation, frame_id, kGuestSampleLimitGap,
-                            "native_guest_sample_limit");
+    refuse_at_sample_limit();
     return;
   }
   const std::uint32_t sample_index = *claimed;

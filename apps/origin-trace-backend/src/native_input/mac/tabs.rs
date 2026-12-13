@@ -110,7 +110,8 @@ pub fn switch_tab(pid: i32, index: usize, until: Instant) -> Result<Value> {
 }
 
 /// Presses a tab's own close button. A narrow inactive tab hides its
-/// button, so that tab is selected first.
+/// button, so that tab is selected first, and a refusal after that says the
+/// active tab moved.
 fn close(
     window: &Ax,
     tabs: &[(crate::browser_page::Tab, Ax)],
@@ -118,26 +119,43 @@ fn close(
     until: Instant,
 ) -> Result<()> {
     let mut button = crate::browser_page::close_button(&tabs[index].1);
-    if button.is_none() && !tabs[index].0.active && select(window, &tabs[index].1, index, until) {
+    let tried = button.is_none() && !tabs[index].0.active;
+    let selected = tried && select(window, &tabs[index].1, index, until);
+    if selected {
         button = crate::browser_page::close_button(&tabs[index].1);
     }
+    let moved = moved_note(tried, selected);
     if button.is_none() && Instant::now() >= until {
-        return Err(out_of_time("Nothing was closed."));
+        return Err(out_of_time(&format!("Nothing was closed.{moved}")));
     }
     let Some(button) = button else {
-        return Err(Error::conflict(
-            "No button in that tab is identified as its close button in the accessibility tree, so nothing was closed.",
-        )
+        return Err(Error::conflict(format!(
+            "No button in that tab is identified as its close button in the accessibility tree, so nothing was closed.{moved}"
+        ))
         .with_code(Code::DependencyUnavailable));
     };
     let status = button.perform("AXPress");
     if status != AX_SUCCESS {
-        return Err(Error::conflict(
-            "The browser refused to press that tab's close button, so nothing was closed.",
-        )
+        return Err(Error::conflict(format!(
+            "The browser refused to press that tab's close button, so nothing was closed.{moved}"
+        ))
         .with_code(Code::TargetUnavailable));
     }
     Ok(())
+}
+
+/// What a failed close adds when it had to select the tab first, so the
+/// caller knows the active tab is no longer the one it was.
+fn moved_note(tried: bool, selected: bool) -> &'static str {
+    match (tried, selected) {
+        (_, true) => {
+            " The tab was selected first to show its close button, so it is the active tab now."
+        }
+        (true, false) => {
+            " The tab was pressed to show its close button, so it may be the active tab now; call get_browser_tabs."
+        }
+        (false, false) => "",
+    }
 }
 
 pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value> {

@@ -755,7 +755,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   the close button of the tab at `index` or of the active tab, identified by
   its close subrole, identifier or localized Close name and never another
   button in the tab (409 `dependency_unavailable` when none is), and never
-  closes the last tab (409 `state_conflict`). `wait` polls the store every
+  closes the last tab (409 `state_conflict`). A narrow inactive tab hides
+  its button, so it is selected first, and a close that then fails says the
+  active tab moved. `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
   reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),

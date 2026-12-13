@@ -36,7 +36,9 @@ Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations
 and artifact capture success or failure records. Validation checks record shape,
 inline payload bounds, and sensitive HTTP metadata; it does not prove capture
-completeness. Keep its category and event-type allowlists aligned with
+completeness. Its record rules live in `evidence_store_validation/`, one module
+a protocol area. Keep the category and event-type allowlists in
+`evidence_store_validation/schema.py` aligned with
 [`include/reb/event.hpp`](../include/reb/event.hpp).
 
 The CDP candidate bridge, live browser debugger, and associated browser-control
@@ -109,7 +111,7 @@ Python brotli module or a `brotli` executable enables the brotli case.
 requests every fixture route, syntax-checks the page scripts and compares the
 expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
-and on differing evidence.
+and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
 ## Integrated browser inputs
 
@@ -121,9 +123,10 @@ integrated build and `advance-patch` share.
 build intents (`begin`) that let an interrupted init, sync or preparation
 resume; its explicit `adopt` mode accepts only verified tooling or
 byte-equivalent patch-routing handoffs, without changing the previous receipt.
-The bounded Git fixtures in `check-integrated-brave-state-test.py` exercise
-replay, added files, ownership, interrupted phases, out-of-order stacks, the
-lock, receipt preservation and rejected production/upstream changes. See the
+The bounded Git fixtures in `check-integrated-brave-state-test.py`, grouped by
+command in `integrated_brave_state_tests/`, exercise replay, added files,
+ownership, interrupted phases, out-of-order stacks, the lock, receipt
+preservation and rejected production/upstream changes. See the
 [integrated build guide](../docs/development/integrated-brave-build.md) for the
 complete command and remaining runtime gates.
 

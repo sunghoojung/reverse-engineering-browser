@@ -1,0 +1,186 @@
+"""JavaScript dispatch, invocation and compiled script records."""
+
+
+def valid_js_dispatch(event: dict, payload: bytes) -> bool:
+    """Rules of protocol/native-js-dispatch-v1.md, shared with C++, Rust and JS."""
+    if (event["protocol_version"] != 3 or event["category"] != "vm" or event["flags"] != 0
+            or event["payload_truncated"] or len(payload) != 128
+            or any(event[key] == "0" for key in (
+                "session_id", "sequence_number", "monotonic_time_ns", "frame_id"))
+            or any(event[key] != "0" for key in (
+                "artifact_id", "parent_event_id", "navigation_id", "request_id"))
+            or not 1 <= event["process_id"] <= 0xFFFFFFFF
+            or not 1 <= event["thread_id"] <= 0xFFFFFFFF):
+        return False
+
+    def at(offset: int, size: int) -> int:
+        return int.from_bytes(payload[offset:offset + size], "little")
+
+    shape, kind, slot, flags = payload[4], payload[5], payload[6], payload[7]
+    selector, activation, parent = at(20, 4), at(36, 4), at(40, 4)
+    handler = (at(24, 4), at(28, 4), at(32, 4))
+    # Version 2 has a u32 site ordinal at 44 and any one-byte slot. Version 1,
+    # from earlier builds, had 8 slots and u16 indexes below 64 and 256.
+    version = at(0, 2)
+    if (version not in (1, 2) or at(2, 2) != 128 or shape not in (1, 2) or not 1 <= kind <= 9
+            or (version == 1 and (slot >= 8 or at(44, 2) >= 64 or at(46, 2) >= 256))
+            or flags & ~0x0F or at(8, 4) == 0 or at(16, 4) == 0
+            or at(12, 4) >= at(16, 4) or activation == 0 or any(payload[80:])):
+        return False
+    if (kind == 7 and selector > 1) or (kind not in (1, 7) and selector != 0):
+        return False
+    if flags & 0x08:
+        if shape != 2 or handler[0] == 0 or handler[1] >= handler[2]:
+            return False
+    elif any(handler):
+        return False
+    return parent == 0 or (parent < activation and not flags & 0x06)
+
+
+def valid_invocation_context(state: int, invocation_id: int) -> bool:
+    """A consumer record's JavaScript invocation context: protocol/native-js-invocation-v1.md."""
+    return state <= 3 and (state == 2) == (invocation_id != 0)
+
+
+def invocation_envelope(event: dict, payload: bytes) -> bool:
+    return not (event["protocol_version"] != 3 or event["category"] != "vm" or event["flags"] != 0
+                or event["payload_truncated"] or len(payload) != 128
+                or any(event[key] == "0" for key in (
+                    "session_id", "sequence_number", "monotonic_time_ns"))
+                or any(event[key] != "0" for key in (
+                    "artifact_id", "parent_event_id", "navigation_id"))
+                or not 1 <= event["process_id"] <= 0xFFFFFFFF
+                or not 1 <= event["thread_id"] <= 0xFFFFFFFF)
+
+
+def valid_value_kind(kind: int, low32: int) -> bool:
+    return 1 <= kind <= 14 and (kind == 1 or (low32 <= 1 if kind == 7 else low32 == 0))
+
+
+def valid_js_invocation(event: dict, payload: bytes) -> bool:
+    """Rules of protocol/native-js-invocation-v1.md, shared with C++, Rust and JS."""
+    if not invocation_envelope(event, payload):
+        return False
+
+    def at(offset: int, size: int) -> int:
+        return int.from_bytes(payload[offset:offset + size], "little")
+
+    # Version 2 records every call of every site with u32 ordinals: byte 4 is
+    # zero and the u32 slot is at 112 (start) or 72 (settle). Version 1, from
+    # earlier builds, had 8 one-byte slots and sampled indexes.
+    version = at(0, 2)
+    if version not in (1, 2) or at(2, 2) != 128:
+        return False
+    v1 = version == 1
+
+    def reserved_from(wide: int) -> int | None:
+        if v1:
+            return wide if payload[4] < 8 else None
+        return wide + 4 if payload[4] == 0 else None
+
+    kind = event["type"]
+    if kind == "js_invocation_request":
+        state = payload[4]
+        return (event["request_id"] != "0" and int(event["request_id"]) <= 0xFFFFFFFF
+                and state in (2, 3) and valid_invocation_context(state, at(8, 4))
+                and (not v1 or (at(12, 2) < 256 and at(14, 2) == 0))
+                and not any(payload[5:8]) and not any(payload[16:]))
+    if event["frame_id"] == "0" or event["request_id"] != "0":
+        return False
+    if kind == "js_invocation_start":
+        reserved = reserved_from(112)
+        flags, argc = payload[5], at(6, 2)
+        invocation, parent = at(20, 4), at(24, 4)
+        if (reserved is None or (v1 and (at(28, 2) >= 64 or at(30, 2) >= 256))
+                or flags & ~0x03 or at(8, 4) == 0 or at(16, 4) == 0
+                or at(12, 4) >= at(16, 4) or invocation == 0 or at(104, 8) == 0
+                or any(payload[reserved:])):
+            return False
+        if parent != 0 and (parent >= invocation or flags & 0x01):
+            return False
+        if bool(flags & 0x02) != (argc > 8):
+            return False
+        for index in range(8):
+            arg_kind, low32 = payload[32 + index], at(40 + 4 * index, 4)
+            if index < argc:
+                if not valid_value_kind(arg_kind, low32):
+                    return False
+            elif arg_kind or low32:
+                return False
+        return True
+    # js_invocation_settle
+    reserved = reserved_from(72)
+    outcome, via, value_kind = payload[5], payload[6], payload[7]
+    length, state, encoding, flags = at(12, 4), payload[16], payload[17], payload[18]
+    byte_length, rolling = at(20, 4), at(24, 8)
+    fulfilled, rejected = outcome == 1, outcome == 2
+    if (reserved is None or not (fulfilled or rejected) or not 1 <= value_kind <= 14
+            or at(8, 4) == 0 or at(64, 8) == 0 or payload[19] != 0 or flags & ~0x01
+            or any(payload[reserved:])):
+        return False
+    if not ((via == 1 and fulfilled) or (via == 2 and rejected) or via == 3):
+        return False
+    is_string, is_bytes = value_kind == 3, value_kind in (12, 13)
+    if length and not (is_string or is_bytes or value_kind == 11):
+        return False
+    if state == 1:
+        return (fulfilled and byte_length <= 1 << 20
+                and ((is_string and encoding == 1) or (is_bytes and encoding == 2))
+                and (is_string or not flags & 0x01)
+                and (not is_string or byte_length >= length)
+                and (not is_bytes or byte_length == length)
+                and (byte_length != 0 or rolling == 0))
+    if encoding or byte_length or rolling or flags or any(payload[32:64]):
+        return False
+    if state == 0:
+        return True
+    if state == 2:
+        return not (fulfilled and (is_string or is_bytes))
+    if state == 3:
+        return fulfilled and (is_string or is_bytes)
+    if state == 4:
+        return fulfilled and is_bytes
+    return False
+
+
+def valid_script_compiled(event: dict, payload: bytes) -> bool:
+    if (
+        event["protocol_version"] != 3
+        or event["category"] != "artifact"
+        or event["flags"] != 0
+        or event["payload_truncated"]
+        or any(event[key] != "0" for key in ("artifact_id", "parent_event_id", "request_id"))
+        or any(event[key] == "0" for key in ("session_id", "sequence_number", "monotonic_time_ns"))
+        or not 1 <= event["process_id"] <= 0xFFFFFFFF
+        or not 1 <= event["thread_id"] <= 0xFFFFFFFF
+        or len(payload) != 128
+        or int.from_bytes(payload[0:2], "little") not in (1, 2)
+        or int.from_bytes(payload[2:4], "little") != 128
+    ):
+        return False
+    kind, retention = payload[4], payload[5]
+    creator, position = int.from_bytes(payload[20:24], "little"), int.from_bytes(payload[72:76], "little")
+    length = int.from_bytes(payload[32:40], "little")
+    digest_is_zero = not any(payload[40:72])
+    # Version 1 did not hash past 16 MiB and had a source budget (5) and a size
+    # limit (6); version 2 hashes every source and names a transfer backlog (8).
+    limited = payload[0] == 1
+    limit = 16 * 1024 * 1024
+    known = range(1, 8) if limited else (1, 2, 3, 4, 7, 8)
+    if retention == 6:
+        source_valid = length > limit and digest_is_zero
+    elif retention == 7:
+        source_valid = digest_is_zero
+    else:
+        source_valid = length != 0 and not digest_is_zero and (not limited or length <= limit)
+    return (
+        1 <= kind <= 5
+        and retention in known
+        and source_valid
+        and int.from_bytes(payload[8:12], "little") != 0
+        and int.from_bytes(payload[24:32], "little") != 0
+        and (kind >= 4 or (creator == 0 and position == 0))
+        and (creator != 0 or position == 0)
+        and not any(payload[6:8])
+        and not any(payload[76:])
+    )

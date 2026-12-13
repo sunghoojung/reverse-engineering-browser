@@ -1118,6 +1118,9 @@ accepts only a loopback stand-in, for tests; it never redirects a real key.
 - `test0bCopyWhileAgentStreams` copies a Traffic request as cURL five times
   while the stand-in provider streams an answer a word every 20 ms, each with a
   150 ms press, and reads every copy back from the pasteboard.
+- `test0cDataSharingThisSession` turns data sharing off in Settings and checks
+  that the titlebar label goes and the dock offers no way to turn the agent on,
+  then on again, which waits for the next session.
 
 ## Native console
 

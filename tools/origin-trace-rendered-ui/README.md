@@ -425,23 +425,30 @@ nothing, Return on Retry must start again, and after Continue Offline a reopen
 must start nothing. The main pass skips this test and it skips itself outside
 the launch pass.
 
-`testSettingsWindow` runs last in the main pass, because it leaves that session
-without data sharing. The driver saves data sharing on first
+`test0cDataSharingThisSession` runs right after the agent tests, because the
+session panel and the agent bridge answer only the document the app loaded,
+which later tests replace. The driver saves data sharing on first
 (`REB_SETTINGS_STORE`), so the agent tests may reach the stand-in provider and
-the titlebar shows **Data sharing on**, which must not clip at either size.
-**Settings…** must follow About with Command-comma. Command-comma, routed
-through the main menu as AppKit does once the key window declines it, must
-open Settings as the key window with its first control focused and drawing its
-focus ring. Plain Tab must reach every control in order and wrap, and
+the titlebar shows **Data sharing on**, which must not clip at either size and
+must open Settings. Data sharing off there must apply at once: the titlebar
+label goes, and the agent dock says data sharing is off, offers no way to turn
+the agent on, draws no clipped or overlapping control, and its
+**Open Settings** brings Settings forward. On again must apply only from the
+next session. No later test turns the agent on. Screenshots:
+`titlebar-data-sharing-*`, `agent-dock-sharing-off` and
+`settings-sharing-next-session`.
+
+`testSettingsWindow` runs last in the main pass, because the capture defaults
+it saves are what the launch pass reads. **Settings…** must follow About with
+Command-comma. Command-comma, routed through the main menu as AppKit does once
+the key window declines it, must open Settings as the key window with its
+first control focused and drawing its focus ring, and the note that a running
+session keeps its choices. Tab must reach every control in order and wrap, and
 Shift-Tab must go back. Space on Extension traffic must save it in the capture
 defaults, and the start panel must then start from it. Promise stacks must
-turn request stacks on. Data sharing off must apply at once: the titlebar label
-goes, and the agent dock says data sharing is off, offers no way to turn the
-agent on, and its **Open Settings** brings Settings forward. On again must
-apply only from the next session. Escape and Command-W must close Settings.
-Screenshots: `titlebar-data-sharing-*`, `settings-open`,
-`settings-option-focused`, `agent-dock-sharing-off` and
-`settings-sharing-next-session`.
+turn request stacks on. The menu item must bring Settings forward again, and
+Escape and Command-W must close it. Screenshots: `settings-open` and
+`settings-option-focused`.
 
 `testLaunchThenSettingsShowSavedChoices` runs in the launch pass after
 `testLaunchStartsWithoutStartPanel`, in the freshly launched app. The driver

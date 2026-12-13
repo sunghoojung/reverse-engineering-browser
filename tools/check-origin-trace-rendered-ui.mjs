@@ -225,8 +225,8 @@ fetch("/getcaptcha");
   const agentPreferences = join(temporary, 'agent-preferences-v1.json');
   await writeFile(agentPreferences, JSON.stringify({version: 1, provider: 'claude', auth: {claude: 'key'}, permission: 'full'}), {mode: 0o600});
   // Data sharing on, as Settings saves it (Preferences.swift), so the agent
-  // tests' session may reach the stand-in provider; testSettingsWindow turns
-  // it off and on again last.
+  // tests' session may reach the stand-in provider;
+  // test0cDataSharingThisSession turns it off and on again after them.
   const settingsStore = join(temporary, 'settings-v1.json');
   await writeFile(settingsStore, JSON.stringify({version: 1, data_sharing: true}), {mode: 0o600});
 

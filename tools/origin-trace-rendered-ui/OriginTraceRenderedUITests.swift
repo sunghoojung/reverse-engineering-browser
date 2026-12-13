@@ -5409,6 +5409,75 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await ui.click("#agent-close")
   }
 
+  // Data sharing in this session. The driver saved it on, so the titlebar
+  // says so at every size and its label opens Settings. Off there applies at
+  // once: the label goes, and the dock says nothing goes to a model provider
+  // and offers no way to turn the agent on. On again applies only from the
+  // next session. The session panel and the agent bridge answer only the
+  // document the app loaded, so this runs before any test opens the start
+  // panel, and after the only tests that turn the agent on.
+  @MainActor
+  func test0cDataSharingThisSession() async throws {
+    let ui = try await prepare(windowSizes[0])
+    let expected = try Expectations.load()
+    try await ui.waitUntil("document.getElementById('session-sharing').hidden === false", "the titlebar does not say data sharing is on")
+    let shown = try await ui.json("({text: document.getElementById('session-sharing').textContent, title: document.getElementById('session-sharing').title})")
+    XCTAssertEqual(shown["text"] as? String, "Data sharing on", "\(shown)")
+    XCTAssertTrue((shown["title"] as? String ?? "").contains("model provider"), "\(shown)")
+    for size in windowSizes {
+      try await ui.resize(width: size.width, height: size.height)
+      try await assertLayout(ui, ".titlebar", "\(size.name) titlebar with data sharing")
+      try await ui.screenshot("titlebar-data-sharing-\(size.name)")
+    }
+    try await ui.resize(width: windowSizes[0].width, height: windowSizes[0].height)
+
+    do {
+      try await ui.click("#session-sharing")
+      let settings = try await settingsWindow()
+      try await waitFor("the titlebar label did not bring Settings forward") { settings.isKeyWindow }
+      let sharing: NSButton = try settingsView(settings, "settings-data-sharing")
+      let status: NSTextField = try settingsView(settings, "settings-sharing-status")
+      XCTAssertEqual(sharing.state, .on)
+      XCTAssertTrue(status.stringValue.hasPrefix("On for this session"), status.stringValue)
+
+      settings.makeFirstResponder(sharing)
+      try nativeKey(settings, 49, " ")
+      try await waitFor("Space did not turn data sharing off") { sharing.state == .off }
+      XCTAssertEqual(status.stringValue, "Off for this session: nothing captured leaves this Mac.")
+      var stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
+      XCTAssertEqual(stored?["data_sharing"] as? Bool, false, "\(String(describing: stored))")
+      try await ui.waitUntil("document.getElementById('session-sharing').hidden", "the titlebar still names data sharing")
+      if try await ui.value("document.getElementById('agent-dock').hidden") as? Bool == true { try await ui.click("#agent-toggle") }
+      try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing is off')",
+        "the dock does not say data sharing is off")
+      let turnOn = try await ui.value("document.getElementById('agent-turn-on') === null") as? Bool
+      XCTAssertEqual(turnOn, true, "nothing can turn the agent on")
+      try await agentLayoutIsClean(ui, "data sharing off")
+      try await ui.screenshot("agent-dock-sharing-off")
+      // Its notice opens Settings.
+      try await ui.click("#agent-open-settings")
+      try await waitFor("Open Settings did not bring Settings forward") { settings.isKeyWindow }
+
+      settings.makeFirstResponder(sharing)
+      try nativeKey(settings, 49, " ")
+      try await waitFor("Space did not turn data sharing on") { sharing.state == .on }
+      XCTAssertEqual(status.stringValue, "This session started with data sharing off and keeps it off. It applies from the next session.")
+      stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
+      XCTAssertEqual(stored?["data_sharing"] as? Bool, true, "\(String(describing: stored))")
+      try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing starts next session')",
+        "the dock does not say sharing waits for the next session")
+      let still = try await ui.value("document.getElementById('session-sharing').hidden") as? Bool
+      XCTAssertEqual(still, true, "this session keeps sharing off")
+      try ui.screenshot(window: settings, "settings-sharing-next-session")
+      try nativeKey(settings, 53, "\u{1b}")
+      try await waitFor("Escape did not close Settings") { !settings.isVisible }
+      try await ui.click("#agent-close")
+    } catch {
+      NSApp.windows.first { $0.identifier?.rawValue == "origin-trace-settings" }?.close()
+      throw error
+    }
+  }
+
   // Earlier rows of this session come back after a reload, citations included,
   // so an answer is the cited row after the latest matching question.
   private func answered(_ question: String) -> String {
@@ -6355,13 +6424,12 @@ final class OriginTraceRenderedUITests: XCTestCase {
   }
 
   // Settings (Origin Trace > Settings..., Command-comma): opened by the
-  // shortcut and the menu, every control reached with plain Tab and drawing
-  // its focus ring, Space changing a capture default the start panel then
-  // starts from, data sharing off at once for this session (the dock and the
-  // titlebar follow) and on only from the next, and Escape and Command-W
-  // closing it. It runs last in the main pass because it leaves this session
-  // without data sharing; testLaunchThenSettingsShowSavedChoices reads what it
-  // saved after a relaunch.
+  // shortcut and the menu, every control reached with Tab and Shift-Tab and
+  // drawing its focus ring, Space changing a capture default the start panel
+  // then starts from, and Escape and Command-W closing it. Data sharing is
+  // test0cDataSharingThisSession's. This runs last in the main pass because
+  // the capture defaults it saves are what testLaunchThenSettingsShowSavedChoices
+  // reads after a relaunch.
   @MainActor
   func testSettingsWindow() async throws {
     let ui = try await prepare(windowSizes[0])
@@ -6372,20 +6440,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertEqual(item.keyEquivalent, ",", "Settings… is Command-comma")
     XCTAssertEqual(item.keyEquivalentModifierMask, .command)
     XCTAssertEqual(applicationMenu.index(of: item), 2, "Settings… follows About Origin Trace")
-
-    // The driver saved data sharing on before this run, so this session shares
-    // and the titlebar says so.
-    let label = "(() => { const node = document.getElementById('session-sharing'); return {hidden: node.hidden, text: node.textContent, title: node.title}; })()"
-    let shown = try await ui.json(label)
-    XCTAssertEqual(shown["hidden"] as? Bool, false, "\(shown)")
-    XCTAssertEqual(shown["text"] as? String, "Data sharing on", "\(shown)")
-    XCTAssertTrue((shown["title"] as? String ?? "").contains("model provider"), "\(shown)")
-    for size in windowSizes {
-      try await ui.resize(width: size.width, height: size.height)
-      try await assertLayout(ui, ".titlebar", "\(size.name) titlebar with data sharing")
-      try await ui.screenshot("titlebar-data-sharing-\(size.name)")
-    }
-    try await ui.resize(width: windowSizes[0].width, height: windowSizes[0].height)
 
     do {
       // Command-comma, as AppKit routes it once the key window declines it.
@@ -6405,7 +6459,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       XCTAssertTrue(note.stringValue.contains("apply when the next session starts"), note.stringValue)
       try ui.screenshot(window: settings, "settings-open")
 
-      // Plain Tab reaches every control in order and wraps; Shift-Tab goes back.
+      // Tab reaches every control in order and wraps; Shift-Tab goes back.
       let order = ["settings-mode-content", "settings-mode-metadata"]
         + ["request_stacks", "promise_stacks", "wasm_dispatch", "wasm_every_record", "ignore_debugger_statements", "canvas_images",
            "invocation_digests", "document_start", "browser_internal", "extension_traffic"].map { "settings-option-\($0)" }
@@ -6416,7 +6470,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
         XCTAssertEqual(focused?.identifier?.rawValue, id, "Tab order")
         XCTAssertEqual(focused?.cell?.showsFirstResponder, true, "\(id) draws its focus ring")
       }
-      try nativeKey(settings, 48, "\t", modifiers: .shift)
+      try nativeKey(settings, 48, "\u{19}", modifiers: .shift)
       XCTAssertEqual((settings.firstResponder as? NSButton)?.identifier?.rawValue, "settings-data-sharing", "Shift-Tab goes back")
 
       // Space changes a capture default, saved for later sessions and named
@@ -6459,43 +6513,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
       defer { backstop.invalidate() }
       try await waitFor("the menu item did not bring Settings forward") { settings.isKeyWindow }
 
-      // Data sharing off applies to this session at once: the titlebar label
-      // goes and the agent cannot be turned on.
-      let sharing: NSButton = try settingsView(settings, "settings-data-sharing")
-      let status: NSTextField = try settingsView(settings, "settings-sharing-status")
-      XCTAssertEqual(sharing.state, .on)
-      XCTAssertTrue(status.stringValue.hasPrefix("On for this session"), status.stringValue)
-      settings.makeFirstResponder(sharing)
-      try nativeKey(settings, 49, " ")
-      try await waitFor("Space did not turn data sharing off") { sharing.state == .off }
-      XCTAssertEqual(status.stringValue, "Off for this session: nothing captured leaves this Mac.")
-      var stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
-      XCTAssertEqual(stored?["data_sharing"] as? Bool, false, "\(String(describing: stored))")
-      try await ui.waitUntil("document.getElementById('session-sharing').hidden", "the titlebar still names data sharing")
-      if try await ui.value("document.getElementById('agent-dock').hidden") as? Bool == true { try await ui.click("#agent-toggle") }
-      try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing is off')",
-        "the dock does not say data sharing is off")
-      let turnOn = try await ui.value("document.getElementById('agent-turn-on') === null") as? Bool
-      XCTAssertEqual(turnOn, true, "nothing can turn the agent on")
-      try await assertLayout(ui, "#agent-dock", "agent dock with data sharing off")
-      try await ui.screenshot("agent-dock-sharing-off")
-      // Its notice opens Settings.
-      try await ui.click("#agent-open-settings")
-      try await waitFor("Open Settings did not bring Settings forward") { settings.isKeyWindow }
-
-      // On again applies only from the next session.
-      settings.makeFirstResponder(sharing)
-      try nativeKey(settings, 49, " ")
-      try await waitFor("Space did not turn data sharing on") { sharing.state == .on }
-      XCTAssertEqual(status.stringValue, "This session started with data sharing off and keeps it off. It applies from the next session.")
-      stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
-      XCTAssertEqual(stored?["data_sharing"] as? Bool, true, "\(String(describing: stored))")
-      try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing starts next session')",
-        "the dock does not say sharing waits for the next session")
-      let still = try await ui.value("document.getElementById('session-sharing').hidden") as? Bool
-      XCTAssertEqual(still, true, "this session keeps sharing off")
-      try ui.screenshot(window: settings, "settings-sharing-next-session")
-
       // Escape closes Settings; Command-comma opens it; Command-W closes it.
       try nativeKey(settings, 53, "\u{1b}")
       try await waitFor("Escape did not close Settings") { !settings.isVisible }
@@ -6506,7 +6523,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
         windowNumber: settings.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13))
       XCTAssertEqual(settings.performKeyEquivalent(with: close), true, "Command-W is Settings' own")
       try await waitFor("Command-W did not close Settings") { !settings.isVisible }
-      if try await ui.value("document.getElementById('agent-dock').hidden") as? Bool == false { try await ui.click("#agent-toggle") }
     } catch {
       NSApp.windows.first { $0.identifier?.rawValue == "origin-trace-settings" }?.close()
       try? await returnToHarness(ui, harnessURL)

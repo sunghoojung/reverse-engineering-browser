@@ -410,9 +410,6 @@ fi
 
 readonly socket_path="/tmp/origin-trace-${UID}-${session_id}.sock"
 readonly artifact_socket_path="/tmp/origin-trace-${UID}-${session_id}-artifacts.sock"
-# Set once cleanup can remove them, below.
-native_debugger_directory=""
-native_debugger_socket=""
 readonly broker_log="${session_directory}/broker.log"
 readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
 readonly ui_log="${session_directory}/research-ui.log"
@@ -766,6 +763,9 @@ artifact_receiver_pid=""
 analyzer_pid=""
 ui_pid=""
 brave_pid=""
+# The pausing debugger's socket directory, made below once cleanup can remove it.
+native_debugger_directory=""
+native_debugger_socket=""
 # The end of a wall-clock grace of $1 seconds that starts now. A loaded machine
 # stretches every poll, so a count of polls is no bound. /bin/bash 3.2 has only
 # whole-second SECONDS, which ticks on the wall clock: one more tick makes the
@@ -854,18 +854,6 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-
-# The debugger socket lives in a directory of its own that only this user can
-# enter, because the backend refuses a socket outside one. Brave binds it on
-# its first renderer launch and sets it 0600. A Unix socket path must fit
-# sun_path (104 bytes on macOS), so it stays under /tmp like the broker's.
-if [[ "${native_debugger}" == 1 ]]; then
-  native_debugger_directory="$(mktemp -d "/tmp/origin-trace-${UID}-${session_id}-debugger.XXXXXX")" ||
-    fail_live_session 1 "Could not create a private directory for the pausing debugger socket."
-  chmod 700 "${native_debugger_directory}"
-  native_debugger_socket="${native_debugger_directory}/socket"
-fi
-readonly native_debugger_directory native_debugger_socket
 
 "${broker_binary}" --store "${store_path}" --trace-store "${trace_store_path}" \
   --signal-store "${signal_store_path}" \
@@ -983,11 +971,20 @@ ui_arguments=(
 )
 
 ui_arguments+=(--native-console-live-directory "${native_console_directory}")
-# The only way the backend learns the debugger socket. Unset, every pausing
-# action is refused before anything is sent.
+# The debugger socket lives in a directory of its own that only this user can
+# enter, because the backend refuses a socket outside one. Brave binds it on
+# its first renderer launch and sets it 0600. A Unix socket path must fit
+# sun_path (104 bytes on macOS), so it stays under /tmp like the broker's.
+# This argument is the only way the backend learns the socket; without it
+# every pausing action is refused before anything is sent.
 if [[ "${native_debugger}" == 1 ]]; then
+  native_debugger_directory="$(mktemp -d "/tmp/origin-trace-${UID}-${session_id}-debugger.XXXXXX")" ||
+    fail_live_session 1 "Could not create a private directory for the pausing debugger socket."
+  chmod 700 "${native_debugger_directory}"
+  native_debugger_socket="${native_debugger_directory}/socket"
   ui_arguments+=(--native-debugger-socket "${native_debugger_socket}")
 fi
+readonly native_debugger_directory native_debugger_socket
 # Labels for the session context; they enable nothing in the backend.
 if [[ "${capture_request_content}" == 1 ]]; then
   ui_arguments+=(--session-request-content)

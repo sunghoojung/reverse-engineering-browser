@@ -1,0 +1,495 @@
+//! Folding store lines into index rows: event identities, gap totals, the
+//! summary's counts and debugger threads; edges by source; profiles by root.
+use super::{Event, PROFILE_BYTES, damage, duplicate_event, edge, event, number};
+use crate::{
+    broker_refusal::{self, RefusalCount},
+    error::{Error, Result},
+    event_window,
+    index_db::{self, SqlResult},
+    origin_trace::Reference,
+    session_summary,
+};
+use rusqlite::{OptionalExtension, Transaction, params};
+use serde_json::Value;
+use std::collections::{HashMap, hash_map::Entry};
+
+/// `kind` of an indexed event: another type, a `js_invocation_settle`, which
+/// value flow reads by renderer stream, or one of the record types the flow
+/// graph folds (`flow_graph::TYPES`), which it reads by session.
+const OTHER: i64 = 0;
+const SETTLE: i64 = 1;
+const FLOW: i64 = 2;
+
+/// One stream's sequence bounds and how many distinct sequences it holds.
+#[derive(Clone, Copy)]
+struct Stream {
+    low: u64,
+    high: u64,
+    seen: u64,
+}
+
+/// Folds event lines into identity rows, the gap totals and the summary's
+/// counts. Totals change in memory during one fold and are written back in
+/// `finish`, so they commit with the position they describe; `begin` drops
+/// what a failed fold left.
+#[derive(Default)]
+pub(super) struct EventFold {
+    streams: HashMap<(i64, i64), Stream>,
+    named: Vec<((String, String), u64)>,
+    refusals: Vec<RefusalCount>,
+    drops: u64,
+    drops_saturated: bool,
+    malformed: u64,
+    summary: session_summary::Fold,
+}
+
+impl EventFold {
+    fn stream(&mut self, transaction: &Transaction<'_>, key: (i64, i64)) -> Result<&mut Stream> {
+        Ok(match self.streams.entry(key) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => {
+                let stored = transaction
+                    .prepare_cached(
+                        "SELECT low, high, seen FROM streams WHERE session = ?1 AND process = ?2",
+                    )
+                    .sql()?
+                    .query_row(params![key.0, key.1], |row| {
+                        Ok(Stream {
+                            low: row.get::<_, i64>(0)? as u64,
+                            high: row.get::<_, i64>(1)? as u64,
+                            seen: row.get::<_, i64>(2)? as u64,
+                        })
+                    })
+                    .optional()
+                    .sql()?;
+                entry.insert(stored.unwrap_or(Stream {
+                    low: u64::MAX,
+                    high: 0,
+                    seen: 0,
+                }))
+            }
+        })
+    }
+
+    /// Counts one sequence of a stream as the window does: bounds widen, and
+    /// a sequence no earlier record of the stream held is one more seen.
+    fn sequence(
+        &mut self,
+        transaction: &Transaction<'_>,
+        reference: &Reference,
+        fresh: bool,
+    ) -> Result<()> {
+        let key = (number(&reference.0), i64::from(reference.1));
+        let sequence = number(&reference.2) as u64;
+        let stream = self.stream(transaction, key)?;
+        stream.low = stream.low.min(sequence);
+        stream.high = stream.high.max(sequence);
+        stream.seen += u64::from(fresh);
+        Ok(())
+    }
+
+    fn gap(
+        &mut self,
+        transaction: &Transaction<'_>,
+        reference: &Reference,
+        event: &Value,
+    ) -> Result<()> {
+        let identity = params![
+            number(&reference.0),
+            i64::from(reference.1),
+            number(&reference.2)
+        ];
+        // A marker shares the last event's identity, so it is seldom a new sequence.
+        let known = transaction
+            .prepare_cached(
+                "SELECT 1 FROM events WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+            )
+            .sql()?
+            .exists(identity)
+            .sql()?;
+        let fresh = !known
+            && transaction
+                .prepare_cached(
+                    "INSERT OR IGNORE INTO gap_sequences(session, process, sequence) VALUES (?1, ?2, ?3)",
+                )
+                .sql()?
+                .execute(identity)
+                .sql()?
+                == 1;
+        self.sequence(transaction, reference, fresh)?;
+        event_window::add(
+            &mut self.drops,
+            &mut self.drops_saturated,
+            event_window::drop_weight(event),
+        );
+        if let Some(named) = event_window::named_gap(event) {
+            match self.named.iter_mut().find(|(pair, _)| *pair == *named) {
+                Some((_, count)) => *count += 1,
+                None => self.named.push((*named, 1)),
+            }
+        }
+        Ok(())
+    }
+
+    fn record(
+        &mut self,
+        transaction: &Transaction<'_>,
+        reference: &Reference,
+        event: &Value,
+        start: u64,
+        end: u64,
+        counted: bool,
+    ) -> Result<()> {
+        let identity = params![
+            number(&reference.0),
+            i64::from(reference.1),
+            number(&reference.2)
+        ];
+        let duplicate = transaction
+            .prepare_cached(
+                "SELECT 1 FROM events WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+            )
+            .sql()?
+            .exists(identity)
+            .sql()?;
+        if duplicate {
+            if counted {
+                self.sequence(transaction, reference, false)?;
+            }
+            return damage(transaction, &duplicate_event());
+        }
+        if counted {
+            let after_marker = transaction
+                .prepare_cached(
+                    "SELECT 1 FROM gap_sequences WHERE session = ?1 AND process = ?2 AND sequence = ?3",
+                )
+                .sql()?
+                .exists(identity)
+                .sql()?;
+            self.sequence(transaction, reference, !after_marker)?;
+        }
+        let request = event["request_id"].as_str().map_or(0, number);
+        let kind = match event["type"].as_str() {
+            Some("js_invocation_settle") => SETTLE,
+            Some(kind) if crate::flow_graph::TYPES.contains(&kind) => FLOW,
+            _ => OTHER,
+        };
+        transaction
+            .prepare_cached(
+                "INSERT INTO events(start, end, session, process, sequence, request, kind)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            )
+            .sql()?
+            .execute(params![
+                start as i64,
+                end as i64,
+                number(&reference.0),
+                i64::from(reference.1),
+                number(&reference.2),
+                request,
+                kind
+            ])
+            .sql()?;
+        Ok(())
+    }
+}
+
+fn identifier(value: &Value) -> i64 {
+    value.as_str().map_or(0, number)
+}
+
+/// A valid debugger observation counts for its native frame, and a request a
+/// worker started counts for that worker; each keeps its newest record.
+fn thread_record(transaction: &Transaction<'_>, event: &Value, start: u64) -> Result<()> {
+    let kind = event["type"].as_str().unwrap_or("");
+    let (session, process) = (
+        identifier(&event["session_id"]),
+        event["process_id"].as_i64().unwrap_or(0),
+    );
+    let sequence = identifier(&event["sequence_number"]);
+    if let Some(position) = crate::debugger_observation::TYPES
+        .iter()
+        .position(|known| *known == kind)
+    {
+        if crate::debugger_observation::decode(event).is_none() {
+            return Ok(());
+        }
+        let frame = identifier(&event["frame_id"]);
+        transaction
+            .prepare_cached(
+                "INSERT INTO observed_kinds(session, process, frame, kind, records)
+                 VALUES (?1, ?2, ?3, ?4, 1)
+                 ON CONFLICT(session, process, frame, kind) DO UPDATE SET records = records + 1",
+            )
+            .sql()?
+            .execute(params![session, process, frame, position as i64])
+            .sql()?;
+        transaction
+            .prepare_cached(
+                "INSERT INTO observed_frames(session, process, frame, records, last_sequence, last_start)
+                 VALUES (?1, ?2, ?3, 1, ?4, ?5)
+                 ON CONFLICT(session, process, frame) DO UPDATE SET records = records + 1,
+                     last_sequence = excluded.last_sequence, last_start = excluded.last_start",
+            )
+            .sql()?
+            .execute(params![session, process, frame, sequence, start as i64])
+            .sql()?;
+    } else if kind == "request_initiated"
+        && let Some(worker @ 17..=19) = event["loader_kind"].as_i64()
+    {
+        transaction
+            .prepare_cached(
+                "INSERT INTO workers(process, context, session, kind, requests, last_sequence, last_start)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?6)
+                 ON CONFLICT(process, context) DO UPDATE SET session = excluded.session,
+                     kind = excluded.kind, requests = requests + 1,
+                     last_sequence = excluded.last_sequence, last_start = excluded.last_start",
+            )
+            .sql()?
+            .execute(params![process, identifier(&event["frame_id"]), session, worker, sequence, start as i64])
+            .sql()?;
+    }
+    Ok(())
+}
+
+/// A renderer that ran out of its observation budget leaves one named gap.
+fn budget_gap(transaction: &Transaction<'_>, event: &Value, start: u64) -> Result<()> {
+    if event_window::named_gap(event).is_some_and(|named| {
+        named.0 == "runtime" && named.1 == crate::debugger_observation::BUDGET_REASON
+    }) {
+        transaction
+            .prepare_cached(
+                "INSERT INTO observation_budget_gaps(start, session, process, frame, sequence)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+            )
+            .sql()?
+            .execute(params![
+                start as i64,
+                identifier(&event["session_id"]),
+                event["process_id"].as_i64().unwrap_or(0),
+                identifier(&event["frame_id"]),
+                identifier(&event["sequence_number"])
+            ])
+            .sql()?;
+    }
+    Ok(())
+}
+
+impl index_db::Fold for EventFold {
+    fn begin(&mut self) {
+        *self = Self::default();
+    }
+
+    fn line(
+        &mut self,
+        transaction: &Transaction<'_>,
+        line: &[u8],
+        start: u64,
+        end: u64,
+    ) -> Result<()> {
+        if line.iter().all(u8::is_ascii_whitespace) {
+            return Ok(());
+        }
+        // The totals skip what the polling window skips: a line that is not a
+        // valid event counts as unreadable, though a trace still reads it.
+        let counted = |event: &Value| crate::app::validate_event(event).is_ok();
+        match event(line) {
+            Ok(Event::Record(reference, event)) => {
+                let counted = counted(&event);
+                self.malformed += u64::from(!counted);
+                if counted {
+                    self.summary.record(&event);
+                    thread_record(transaction, &event, start)?;
+                    if let Some((category, reason)) = broker_refusal::reason(&event) {
+                        broker_refusal::count(&mut self.refusals, category, reason, 1);
+                    }
+                }
+                self.record(transaction, &reference, &event, start, end, counted)
+            }
+            Ok(Event::Gap {
+                reference,
+                event,
+                drop,
+            }) => {
+                if counted(&event) {
+                    self.summary.record(&event);
+                    self.gap(transaction, &reference, &event)?;
+                    budget_gap(transaction, &event, start)?;
+                } else {
+                    self.malformed += 1;
+                }
+                match drop {
+                    Ok(Some((session, process))) => {
+                        transaction
+                            .prepare_cached(
+                                "INSERT INTO markers(session, process, count) VALUES (?1, ?2, 1)
+                                 ON CONFLICT(session, process) DO UPDATE SET count = count + 1",
+                            )
+                            .sql()?
+                            .execute(params![number(&session), i64::from(process)])
+                            .sql()?;
+                        Ok(())
+                    }
+                    Ok(None) => Ok(()),
+                    Err(error) => damage(transaction, &error),
+                }
+            }
+            Err(error) => {
+                self.malformed += 1;
+                damage(transaction, &error)
+            }
+        }
+    }
+
+    fn finish(&mut self, transaction: &Transaction<'_>) -> Result<()> {
+        for ((session, process), stream) in self.streams.drain() {
+            transaction
+                .prepare_cached(
+                    "INSERT OR REPLACE INTO streams(session, process, low, high, seen)
+                     VALUES (?1, ?2, ?3, ?4, ?5)",
+                )
+                .sql()?
+                .execute(params![
+                    session,
+                    process,
+                    stream.low as i64,
+                    stream.high as i64,
+                    stream.seen as i64
+                ])
+                .sql()?;
+        }
+        // New pairs take the next ordinal, so the table keeps first-seen order.
+        for ((category, reason), count) in self.named.drain(..) {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO named_gaps(category, reason, count) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(category, reason) DO UPDATE SET count = count + excluded.count",
+                )
+                .sql()?
+                .execute(params![category, reason, count as i64])
+                .sql()?;
+        }
+        for refusal in self.refusals.drain(..) {
+            transaction
+                .prepare_cached(
+                    "INSERT INTO broker_refusals(category, reason, count) VALUES (?1, ?2, ?3)
+                     ON CONFLICT(category, reason) DO UPDATE SET count = count + excluded.count",
+                )
+                .sql()?
+                .execute(params![
+                    refusal.category,
+                    refusal.reason,
+                    refusal.count as i64
+                ])
+                .sql()?;
+        }
+        let (drops, saturated, malformed): (i64, bool, i64) = transaction
+            .query_row(
+                "SELECT drops, drops_saturated, malformed FROM totals WHERE id = 0",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .sql()?;
+        let (mut drops, mut saturated) = (drops as u64, saturated);
+        event_window::add(&mut drops, &mut saturated, self.drops);
+        transaction
+            .execute(
+                "UPDATE totals SET drops = ?1, drops_saturated = ?2, malformed = ?3 WHERE id = 0",
+                params![
+                    drops as i64,
+                    saturated || self.drops_saturated,
+                    (malformed as u64).saturating_add(self.malformed) as i64
+                ],
+            )
+            .sql()?;
+        self.summary.write(transaction)?;
+        *self = Self::default();
+        Ok(())
+    }
+}
+
+pub(super) fn fold_edge(
+    transaction: &rusqlite::Transaction<'_>,
+    line: &[u8],
+    start: u64,
+    end: u64,
+) -> Result<()> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    let (source, _) = match edge(line) {
+        Ok(edge) => edge,
+        Err(error) => return damage(transaction, &error),
+    };
+    transaction
+        .prepare_cached(
+            "INSERT INTO edges(start, end, session, process, sequence) VALUES (?1, ?2, ?3, ?4, ?5)",
+        )
+        .sql()?
+        .execute(params![
+            start as i64,
+            end as i64,
+            number(&source.0),
+            i64::from(source.1),
+            number(&source.2)
+        ])
+        .sql()?;
+    Ok(())
+}
+
+pub(super) fn malformed_profile() -> Error {
+    Error::new(
+        500,
+        "The evidence store contains a malformed request signal profile",
+    )
+}
+
+/// Indexes one profile by its request root. A damaged line stops every
+/// lookup, as it did when the newest profiles were read and validated whole.
+pub(super) fn fold_profile(
+    transaction: &rusqlite::Transaction<'_>,
+    line: &[u8],
+    start: u64,
+    end: u64,
+) -> Result<()> {
+    if line.iter().all(u8::is_ascii_whitespace) {
+        return Ok(());
+    }
+    if line.len() > PROFILE_BYTES {
+        return damage(
+            transaction,
+            &Error::new(
+                500,
+                "The evidence store contains an oversized request signal profile",
+            ),
+        );
+    }
+    let Ok(profile) = serde_json::from_slice::<Value>(line) else {
+        return damage(transaction, &malformed_profile());
+    };
+    let root = &profile["root_event"];
+    let (Some(session), Some(request), Some(process), Some(sequence)) = (
+        profile["session_id"].as_str(),
+        profile["request_id"].as_str(),
+        root["process_id"].as_u64(),
+        root["sequence_number"].as_str(),
+    ) else {
+        return damage(transaction, &malformed_profile());
+    };
+    transaction
+        .prepare_cached(
+            "INSERT OR REPLACE INTO profiles(session, request, process, sequence, start, end)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        )
+        .sql()?
+        .execute(params![
+            session,
+            request,
+            index_db::key(process),
+            sequence,
+            start as i64,
+            end as i64
+        ])
+        .sql()?;
+    Ok(())
+}

@@ -576,6 +576,46 @@ function paused(overrides = {}) {
   on.indicator.stop();
 }
 
+// A session context that does not answer, because the backend is still
+// starting or refused the read, is asked again on the indicator's schedule,
+// and nothing is shown until it answers.
+{
+  const {create, context} = load(async () => { throw new Error('unused'); });
+  const timers = new Map();
+  let nextTimer = 0;
+  const run = async () => { const pending = [...timers.values()]; timers.clear(); for (const fn of pending) fn(); await settle(); await settle(); };
+  const element = create('span', 'session-debugger');
+  element.hidden = true;
+  const asked = [];
+  const refused = Symbol('refused');
+  const contexts = [new Error('backend still starting'), refused, {capture_options: {native_debugger: true}}];
+  const indicator = context.RebDebuggerPause.indicator({element, live: () => true, visible: () => true,
+    setTimer: fn => { timers.set(++nextTimer, fn); return nextTimer; }, clearTimer: id => timers.delete(id),
+    fetch: async url => {
+      asked.push(url);
+      const next = url.startsWith('/api/session/context') ? contexts.shift()
+        : {availability: 'available', active_indication: null, document: null, paused: false};
+      if (next instanceof Error) throw next;
+      if (next === refused) return {ok: false, status: 503, json: async () => ({error: 'starting'})};
+      return {ok: true, status: 200, json: async () => next};
+    }});
+  await indicator.start();
+  await settle();
+  assert.equal(element.hidden, true, 'nothing is shown while the context has not answered');
+  assert.deepEqual(asked, ['/api/session/context']);
+  assert.equal(timers.size, 1, 'the context is asked again on the indicator schedule');
+  await run();
+  assert.equal(element.hidden, true, 'a refused read shows nothing either');
+  assert.deepEqual(asked, ['/api/session/context', '/api/session/context']);
+  await run();
+  assert.equal(element.hidden, false, 'the label appears once the context answers');
+  assert.equal(element.textContent, 'Pausing debugger on');
+  assert.deepEqual(asked, ['/api/session/context', '/api/session/context', '/api/session/context', '/api/native-debugger?limit=1']);
+  indicator.stop();
+  await run();
+  assert.equal(asked.length, 4, 'stopped, it asks nothing more');
+}
+
 // The active indication the state carries is what the interface shows, so a
 // client reading HTTP or MCP sees the same words.
 {

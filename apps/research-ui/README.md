@@ -478,8 +478,9 @@ Pausing statement, following
 [native debugger pause v1](../../protocol/native-debugger-pause-v1.md). They
 act only in a session started with **Pausing debugger (experiment)** in the
 start panel's Advanced options (`REB_NATIVE_DEBUGGER=1` for `make live`).
-For that session the title bar shows **Pausing debugger on**, read once from
-`/api/session/context`, and then follows `get_native_debugger` every
+For that session the title bar shows **Pausing debugger on**, read from
+`/api/session/context` (asked again every 2 seconds until it answers, and
+nothing shown before), and then follows `get_native_debugger` every
 2 seconds: the state's own "Debugger active (detectable)" once a document is
 selected, **Page paused (detectable)** in red while a page is stopped, and
 dimmed when a read fails. Other sessions never show it.

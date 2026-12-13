@@ -742,15 +742,30 @@ function createDebuggerIndicator({element, fetch: fetcher, live, visible = () =>
     }
     schedule();
   }
+  // The session context says whether this session turned the experiment on.
+  // Until it answers nothing is shown, since the label must never claim an
+  // experiment the session may not have, and it is asked again on the same
+  // schedule, so a backend that was still starting is not missed.
   async function start() {
-    if (!live()) return;
-    try {
-      const response = await fetcher('/api/session/context', {cache: 'no-store'});
-      const context = response.ok ? await response.json() : null;
-      on = context?.capture_options?.native_debugger === true;
-    } catch {
-      on = false;
+    timer = 0;
+    if (stopped || !live()) return;
+    let context = null;
+    if (visible()) {
+      try {
+        const response = await fetcher('/api/session/context', {cache: 'no-store'});
+        context = response.ok ? await response.json() : null;
+      } catch {
+        context = null;
+      }
     }
+    if (stopped) return;
+    if (!context || typeof context !== 'object') {
+      element.hidden = true;
+      clearTimer(timer);
+      timer = setTimer(start, DEBUGGER_PAUSE.indicatorInterval);
+      return;
+    }
+    on = context.capture_options?.native_debugger === true;
     if (!on) { element.hidden = true; return; }
     show({availability: 'available', document: null, paused: false});
     void read();

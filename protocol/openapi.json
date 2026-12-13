@@ -47243,7 +47243,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Selects the tab at index in the tab strip by pressing that tab, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 2.5 seconds is command_outcome_unknown.",
+              "notes": "Selects the tab at index in the tab strip by pressing that tab, and if the browser ignores the press, by marking it selected. A tab the browser did not select within 2.5 seconds, or before the action's 25 seconds ran out, is 409 command_outcome_unknown rather than 408 timeout, since the press was already sent.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",

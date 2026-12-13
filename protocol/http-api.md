@@ -568,9 +568,12 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
   backend process, never in its sandboxed analysis workers. They
   refuse with 409 `dependency_unavailable` when macOS has not granted
   Accessibility to the app that started the session, or off macOS; with 409
-  `target_unavailable` when there is no window, page, focus or match; and
-  with 503 `resource_limit` when another session holds the machine-wide input
-  lock for 15 seconds. Like `open_url`, they require recording capture.
+  `target_unavailable` when there is no window, page, focus or match; with
+  503 `resource_limit` when another session holds the machine-wide input lock
+  until the action's 25-second deadline; and with 408 `timeout` when a later
+  step runs out of that time, saying what was sent. `session_action` input
+  and every `browser_action` share that one deadline. Like `open_url`, they
+  require recording capture.
 
 `run-live-session.sh` passes `--brave-binary`, `--brave-profile` and
 `--launcher-pid` to the backend it starts. A backend started any other way
@@ -751,7 +754,9 @@ tab's, a link's or a frame's, is cut at 2048 characters and loses any
   menu item with key equivalent Command-[, Command-] or Command-R, matched by
   key equivalent with modifiers read as Command alone; when several items
   match, only one in the History or View menu is pressed, otherwise none is
-  (409 `dependency_unavailable`). `switch_tab` presses the tab at `index`; `close_tab` presses
+  (409 `dependency_unavailable`). `switch_tab` presses the tab at `index`,
+  and answers 409 `command_outcome_unknown` when the tab strip does not show
+  it selected in time, since the press was already sent; `close_tab` presses
   the close button of the tab at `index` or of the active tab, identified by
   its close subrole, identifier or localized Close name and never another
   button in the tab (409 `dependency_unavailable` when none is), and never

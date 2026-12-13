@@ -2452,6 +2452,11 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     let closeGuard = NativeCloseGuard(window: window, webView: webView)
     window.delegate = closeGuard
     self.closeGuard = closeGuard
+    // Settings closes with the workspace window, so closing that window still
+    // ends the app as the last window.
+    NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+      self?.settingsWindow?.window.close()
+    }
     let clientProjectExport = NativeClientProjectExport(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
       clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.handlerName

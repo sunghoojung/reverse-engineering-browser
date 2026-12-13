@@ -245,7 +245,7 @@ debugger observations. An agent connected with
 | Content session | An agent waits for the next fetch to `/api/x` and reads its stack, the next click handler and its position, and the next CSP violation; then it keeps the rules for the origin, a new tab's top document records from its first script while its same-origin iframe records nothing, and after `unwatch` a new document records nothing | #434 phase 1 |
 | Metadata session (the same start without `--request-content`, `--confirm-sensitive-capture` and `--canvas-images`) | No header, cookie or body value is recorded; an `eval` frame reports `source_not_retained` | #427, #429, #430 |
 | Session with `--request-stacks=false` in place of `--request-stacks` (request stacks are on unless a start turns them off) | No stack walk runs | #429 |
-| Not runnable from Origin Trace | The pausing debugger: conditional breakpoint, scopes, step, resume, navigation and idle disarm, the lease deadline and the review cases in [native-debugger-v1.md](../product/native-debugger-v1.md#acceptance-still-required) | #434 phase 3 |
+| Pausing debugger session (the start with `--native-debugger`, or **Pausing debugger (experiment)** in the start panel) | A conditional breakpoint, scopes, step, resume, navigation and idle disarm, the lease deadline, as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; what remains is in [native-debugger-v1.md](../product/native-debugger-v1.md#acceptance-still-required) | #434 phase 3 |
 
 One acceptance item needs a profiler rather than a fixture: "the inactive probe
 path costs one atomic load and allocates nothing" (#425, #427, #434, #436).

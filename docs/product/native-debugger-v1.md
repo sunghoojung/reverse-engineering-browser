@@ -343,5 +343,10 @@ What remains:
   `OnForeignPause` does not consult the pending pause request. The fix
   belongs with the next Brave build: any change under `browser/` makes the
   paired release check fail until a new Brave is pinned.
+- With that build, also update the pausing debugger part of
+  [`browser/integration/brave/README.md`](../../browser/integration/brave/README.md):
+  its sources are compiled into the v0.6.0 Brave, and `make live` and the app
+  now set `--reb-native-debugger` when a session opts in. It is held for the
+  same reason.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

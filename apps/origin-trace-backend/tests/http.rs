@@ -9731,15 +9731,29 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
         .await
         .unwrap();
     assert_eq!(caused["events"].as_array().unwrap().len(), 1, "{caused}");
-    // Everything else needs Accessibility (and the screenshot Screen
-    // Recording), which a test process never has, or a window this test
-    // process does not own. navigate checks them before it opens anything.
+    // A ref names an element of the latest snapshot and there is none, so
+    // the answer is a new snapshot, before any Accessibility check. Other
+    // platforms have no browser control at all.
     std::fs::remove_file(&record).unwrap();
+    let no_snapshot = if cfg!(target_os = "macos") {
+        "state_conflict"
+    } else {
+        "dependency_unavailable"
+    };
     for body in [
-        json!({"action":"navigate","url":"https://example.test/b"}),
         json!({"action":"click","ref":"e1"}),
         json!({"action":"type","text":"hello","ref":"e2","clear":true,"submit":true}),
         json!({"action":"scroll","ref":"e3"}),
+    ] {
+        let response = call(body.clone()).await;
+        let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+        assert_eq!(code(bytes), no_snapshot, "{body}");
+    }
+    // Everything else needs Accessibility (and the screenshot Screen
+    // Recording), which a test process never has, or a window this test
+    // process does not own. navigate checks them before it opens anything.
+    for body in [
+        json!({"action":"navigate","url":"https://example.test/b"}),
         json!({"action":"press","key":"Enter"}),
         json!({"action":"back"}),
         json!({"action":"reload"}),

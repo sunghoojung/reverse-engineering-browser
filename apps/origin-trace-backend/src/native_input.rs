@@ -1583,11 +1583,45 @@ mod mac {
         REFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    /// A ref the latest snapshot does not hold, or whose element has left
+    /// the page. The page is still there, so the answer is a new snapshot,
+    /// not a new session.
     fn stale(number: u64) -> Error {
-        lost(format!(
+        Error::conflict(format!(
             "{} is not in the latest page snapshot. Call get_browser_snapshot and use a ref from it. Nothing was sent.",
             crate::browser_page::ref_name(number)
         ))
+        .with_code(Code::StateConflict)
+    }
+
+    /// The ref an input names, if any.
+    fn named_ref(input: &Input) -> Option<u64> {
+        match input {
+            Input::Click {
+                target: Target::Ref(number),
+                ..
+            }
+            | Input::Type {
+                target: Some(number),
+                ..
+            }
+            | Input::Scroll {
+                target: Some(number),
+                ..
+            } => Some(*number),
+            _ => None,
+        }
+    }
+
+    /// Refuses a ref the latest snapshot of this browser does not hold,
+    /// before any accessibility call.
+    fn known(pid: i32, number: u64) -> Result<()> {
+        let refs = refs();
+        refs.stored
+            .as_ref()
+            .is_some_and(|stored| stored.pid == pid && stored.refs.contains(&number))
+            .then_some(())
+            .ok_or_else(|| stale(number))
     }
 
     /// The element a ref names in the latest snapshot of this browser.
@@ -1709,6 +1743,11 @@ mod mac {
     }
 
     pub fn act(pid: i32, input: Input) -> Result<Value> {
+        // Without a snapshot that holds it, a ref names nothing, whatever
+        // the Accessibility grant, so that answer comes first.
+        if let Some(number) = named_ref(&input) {
+            known(pid, number)?;
+        }
         ready()?;
         let (app, window) = browser(pid)?;
         if input == Input::List {

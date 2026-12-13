@@ -2207,13 +2207,27 @@ fn an_agent_drives_its_browser_and_reads_what_each_action_caused() {
     );
     assert_eq!(waited["result"]["isError"], false, "{}", tool_text(&waited));
     assert_eq!(waited["result"]["structuredContent"]["settled"], true);
+    // No snapshot was taken, so a ref is stale before any Accessibility
+    // check: the model is told to snapshot again, not to restart.
+    let stale = mcp.request(
+        "tools/call",
+        json!({"name": "browser_action", "arguments": {"body": {"action": "click", "ref": "e1"}}}),
+    );
+    assert_eq!(stale["result"]["isError"], true);
+    let expected = if cfg!(target_os = "macos") {
+        "state_conflict"
+    } else {
+        "dependency_unavailable"
+    };
+    let text = tool_text(&stale);
+    assert!(text.contains(expected), "{text}");
+    assert!(!text.contains("target_unavailable"), "{text}");
     // A test process has neither Accessibility nor Screen Recording, so
     // these are refused with a reason a model can act on.
     for call in [
         json!({"name": "get_browser_tabs"}),
         json!({"name": "get_browser_snapshot"}),
         json!({"name": "get_browser_screenshot", "arguments": {"refs": "1"}}),
-        json!({"name": "browser_action", "arguments": {"body": {"action": "click", "ref": "e1"}}}),
         json!({"name": "browser_action", "arguments": {"body": {
             "action": "navigate", "url": "https://example.test/other"
         }}}),

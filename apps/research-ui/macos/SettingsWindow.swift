@@ -75,6 +75,9 @@ final class SettingsWindow: NSObject {
     window.minSize = NSSize(width: Self.width, height: 360)
     window.maxSize = NSSize(width: Self.width, height: 4000)
     window.autorecalculatesKeyViewLoop = true
+    // A session can start or end while Settings is behind the workspace.
+    NotificationCenter.default.addObserver(
+      self, selector: #selector(windowBecameKey(_:)), name: NSWindow.didBecomeKeyNotification, object: window)
     build()
     refresh()
     window.center()
@@ -87,6 +90,10 @@ final class SettingsWindow: NSObject {
     let opening = !window.isVisible
     window.makeKeyAndOrderFront(nil)
     if opening, let first = firstControl() { window.makeFirstResponder(first) }
+  }
+
+  @objc private func windowBecameKey(_ notification: Notification) {
+    refresh()
   }
 
   private func firstControl() -> NSView? {
@@ -235,9 +242,7 @@ final class SettingsWindow: NSObject {
   }
 
   private static func value(id: String) -> NSTextField {
-    let value = label("", id: id, color: .labelColor)
-    value.lineBreakMode = .byCharWrapping
-    return value
+    label("", id: id, color: .labelColor)
   }
 
   private static func checkbox(_ title: String, id: String) -> NSButton {
@@ -407,6 +412,15 @@ private final class FlippedView: NSView {
 private final class SettingsPanelWindow: NSWindow {
   override func cancelOperation(_ sender: Any?) {
     performClose(sender)
+  }
+
+  // Escape reaches the window when no control takes it.
+  override func keyDown(with event: NSEvent) {
+    if event.keyCode == 53 {
+      performClose(nil)
+      return
+    }
+    super.keyDown(with: event)
   }
 
   override func performKeyEquivalent(with event: NSEvent) -> Bool {

@@ -2757,7 +2757,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     let profile = LiveSessionOptions.researchProfile(
       environment: environment, originTrace: originTraceSupportURL(), systemKeychain: false)
     return SettingsContext(
-      sessionRunning: liveSessionCoordinator.isRunning || showsExternalSession,
+      sessionRunning: liveSessionCoordinator.isRunning || (showsExternalSession && webView?.url?.scheme == "http"),
       sessionSharing: sessionSharing.allowed,
       agentDestination: "\(provider.label) (\(provider.vendor)), \(auth == .key ? "API key" : "subscription")"
         + (agent.provider == nil ? ", the agent dock's default" : ""),

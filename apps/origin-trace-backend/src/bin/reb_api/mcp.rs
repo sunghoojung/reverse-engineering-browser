@@ -113,9 +113,11 @@ fn shrunk_pages(
 /// the same-named mapping's field of the result being discarded, so a smaller
 /// page continues that document instead of asking for a new one: a browser
 /// snapshot paged again reads the stored walk rather than walking the page
-/// once per round. A field that is missing, or neither a string nor an
-/// unsigned integer, leaves the parameter as it was.
+/// once per round. A field is pinned only when its value is valid against
+/// that query parameter's declared schema; otherwise the parameter is left as
+/// it was, and the smaller page is asked for as a new request.
 fn pin_pages(
+    spec: &Value,
     extension: &str,
     definition: &Value,
     discarded: &[u8],
@@ -128,12 +130,25 @@ fn pin_pages(
         return;
     };
     for (parameter, field) in pins {
-        let value = match field.as_str().map(|field| &result[field]) {
-            Some(Value::String(text)) => text.clone(),
-            Some(Value::Number(number)) if number.is_u64() => number.to_string(),
+        let Some(value) = field.as_str().map(|field| &result[field]) else {
+            continue;
+        };
+        let valid = definition["parameters"]
+            .as_array()
+            .and_then(|list| {
+                list.iter().find(|declared| {
+                    declared["name"] == parameter.as_str() && declared["in"] == "query"
+                })
+            })
+            .and_then(|declared| client_schema(spec, &declared["schema"]).ok())
+            .and_then(|schema| jsonschema::validator_for(&schema).ok())
+            .is_some_and(|validator| validator.is_valid(value));
+        let text = match value {
+            Value::String(text) if valid => text.clone(),
+            Value::Number(number) if valid => number.to_string(),
             _ => continue,
         };
-        params.insert(parameter.clone(), value);
+        params.insert(parameter.clone(), text);
     }
 }
 
@@ -1509,6 +1524,7 @@ async fn call_tool(
                 shrunk_pages(&projection.page_extension, definition, &call_params)
         {
             pin_pages(
+                spec,
                 &projection.page_extension,
                 definition,
                 &completed.bytes,
@@ -2134,7 +2150,7 @@ fn write_message(message: &Value) -> std::io::Result<()> {
 mod tests {
     use super::super::{operations, read_only_eligible, specification};
     use super::{
-        Admission, Connection, Frame, call_tool, decode_request, dispatch, oversized,
+        Admission, Connection, Frame, call_tool, decode_request, dispatch, oversized, pin_pages,
         project_completed, project_success_body, read_frame, shrunk_pages, tools,
     };
     use serde_json::json;
@@ -2597,6 +2613,25 @@ mod tests {
         assert!(lines[2].contains("limit=50"), "{}", lines[2]);
         for line in &lines[1..] {
             assert!(line.contains("snapshot_id=7"), "{line}");
+        }
+        // A value the parameter's schema refuses is not pinned, so the
+        // smaller page is a new request rather than a refused one.
+        let definition = &ops["get_browser_snapshot"].2;
+        for (field, pinned) in [
+            (json!("7"), Some("7")),
+            (json!("0"), None),
+            (json!("7; drop"), None),
+            (json!(7), None),
+            (json!(null), None),
+        ] {
+            let mut params = BTreeMap::from([("limit".to_owned(), "100".to_owned())]);
+            let result = serde_json::to_vec(&json!({"snapshot_id": field})).unwrap();
+            pin_pages(&spec, "x-reb-mcp-page", definition, &result, &mut params);
+            assert_eq!(
+                params.get("snapshot_id").map(String::as_str),
+                pinned,
+                "{field}"
+            );
         }
     }
 

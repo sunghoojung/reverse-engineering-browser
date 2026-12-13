@@ -1,3 +1,5 @@
+//! Cross-references over fixture stores: request, reuse, Wasm function and VM
+//! handler selections, gaps, paging, malformed records and cancellation.
 use super::row::operation;
 use super::*;
 use crate::app::Query;

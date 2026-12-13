@@ -1,3 +1,6 @@
+//! Script cookie reads and writes: `document.cookie` reads joined by name,
+//! writes resolved through their walked stack, and service worker writes in
+//! the worker's isolate.
 use super::*;
 
 /// A `document.cookie` read: version 3 with `name`, else the whole jar.

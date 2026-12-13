@@ -1,3 +1,6 @@
+//! Cookie lists: hops, provenance and withheld values, and the lists and
+//! scripts the core rejects, with the record and payload builders the script
+//! tests share.
 use super::provenance::IndexedIdentities;
 use super::*;
 use crate::request_stack;

@@ -1,3 +1,5 @@
+//! The store builder and page helpers the request index tests share, and the
+//! Traffic parity golden `make request-index-check` runs.
 use super::*;
 use crate::app::Query;
 use body_fixtures::response_bodies;

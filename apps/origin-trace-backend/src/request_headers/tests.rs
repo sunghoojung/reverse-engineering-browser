@@ -1,3 +1,6 @@
+//! Header blocks: large version 2 blocks, hops joined by exact parents,
+//! withheld credential names and values, and blocks that disagree with their
+//! record.
 use super::lifecycle::MISSING_REASONS;
 use super::*;
 

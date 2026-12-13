@@ -38,7 +38,7 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-const UI_ASSETS: [&str; 90] = [
+const UI_ASSETS: [&str; 95] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -50,6 +50,11 @@ const UI_ASSETS: [&str; 90] = [
     "graph_layout_client.js",
     "flow_graph.css",
     "flow_graph.js",
+    "flow_graph_viewport.js",
+    "flow_graph_draw.js",
+    "flow_graph_select.js",
+    "flow_graph_details.js",
+    "flow_graph_input.js",
     "flow_graph_model.js",
     "flow_graph_layout.js",
     "flow_graph_worker.js",

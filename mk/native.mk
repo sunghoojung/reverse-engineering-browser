@@ -55,9 +55,14 @@ $(NATIVE_VM_FIXTURE_BINARY): $(BUILD_DIR)/apps/reb-native-vm-fixture/main.o $(BU
 	$(BUILD_DIR)/src/analysis/native_vm_recorder.o $(BUILD_DIR)/src/analysis/owned_vm_fixture.o \
 	$(BUILD_DIR)/src/capture/event.o $(BUILD_DIR)/src/capture/vm_dispatch.o $(BUILD_DIR)/src/capture/vm_finding.o
 
-$(DEMO_BINARY): $(BUILD_DIR)/apps/reb-event-demo/main.o \
+DEMO_OBJECTS := $(BUILD_DIR)/apps/reb-event-demo/main.o \
+	$(BUILD_DIR)/apps/reb-event-demo/native_queue_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_observation_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_source_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_transfer_checks.o
+$(DEMO_BINARY): $(DEMO_OBJECTS) \
 	$(BUILD_DIR)/src/capture/event.o $(NATIVE_CONSOLE_MESSAGES_OBJECT) $(NATIVE_PROBE_QUEUE_OBJECT) $(NATIVE_WORKER_SOURCE_OBJECT) $(NATIVE_WORKER_OBSERVATION_OBJECT) $(NATIVE_WORKER_TRANSFER_OBJECT) $(NATIVE_WORKER_AUTHORITY_OBJECT) $(NATIVE_WORKER_TRANSFER_GATE_OBJECT)
-$(BUILD_DIR)/apps/reb-event-demo/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(DEMO_OBJECTS): CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(PRODUCER_BINARY): $(BUILD_DIR)/apps/reb-event-producer/main.o \
 	$(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/transport/local_ipc.o \

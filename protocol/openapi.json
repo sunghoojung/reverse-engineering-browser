@@ -8903,7 +8903,7 @@
             "name": "refs",
             "in": "query",
             "required": false,
-            "description": "1 draws the latest snapshot's visible link and control refs as labeled boxes at their current positions. Needs a snapshot first. Default 0.",
+            "description": "1 draws the latest snapshot's visible link and control refs as labeled boxes at their current positions. Needs a snapshot of the page shown now: after switch_tab or a navigation, take a new one (otherwise 409 state_conflict). Default 0.",
             "schema": {
               "type": "string",
               "enum": [

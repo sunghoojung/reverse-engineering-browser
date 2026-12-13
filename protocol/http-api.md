@@ -720,7 +720,8 @@ session the connection started.
   `jpeg` (default) or `png`. JPEG quality, then width, steps down until the
   image is at most 1 MiB, otherwise 409 `resource_limit`. `refs=1` draws the
   latest snapshot's visible link and control refs, at their current
-  positions, as labeled boxes (409 `state_conflict` without a snapshot). The
+  positions, as labeled boxes (409 `state_conflict` without a snapshot of the
+  page shown now, as after `switch_tab`). The
   response is JSON with `image.base64`, `image.media_type`, size, `scale` and
   `refs_drawn`. It needs Screen Recording granted to the app that started the
   session; without it the request is refused with 409 `dependency_unavailable`

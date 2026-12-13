@@ -1581,6 +1581,9 @@ mod mac {
     struct Stored {
         pid: i32,
         id: u64,
+        /// The web area the snapshot read, so refs are drawn only on it and
+        /// never on a page another tab shows since.
+        page: Ax,
         snapshot: crate::browser_page::Snapshot,
         handles: Vec<Ax>,
         refs: Vec<u64>,
@@ -1680,6 +1683,7 @@ mod mac {
         }
         let (_, window) = browser(pid)?;
         let page = page(&window)?;
+        let read = page.retain();
         let (snapshot, handles) =
             crate::browser_page::snapshot(page, Some(Instant::now() + Duration::from_secs(6)))
                 .ok_or_else(|| lost("The page has no position on screen."))?;
@@ -1706,6 +1710,7 @@ mod mac {
         refs.stored = Some(Stored {
             pid,
             id,
+            page: read,
             snapshot,
             handles,
             refs: numbers,
@@ -2241,10 +2246,10 @@ mod mac {
             let stored = refs
                 .stored
                 .as_ref()
-                .filter(|stored| stored.pid == pid)
+                .filter(|stored| stored.pid == pid && stored.page.same(&page))
                 .ok_or_else(|| {
                     Error::conflict(
-                        "refs draws the latest page snapshot's refs; call get_browser_snapshot first.",
+                        "refs draws the latest page snapshot's refs, and there is none of the page shown now; call get_browser_snapshot first.",
                     )
                     .with_code(Code::StateConflict)
                 })?;

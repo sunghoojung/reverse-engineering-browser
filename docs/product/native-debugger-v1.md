@@ -336,7 +336,9 @@ What remains:
 - A `pause` aimed at a busy same-process iframe stops the next JavaScript the
   renderer runs, which is usually another document's, so it rarely lands in
   the selected one. The stop is ended at once, but the v0.6.0 Brave labels it
-  reason 5 (the page's own `debugger;`) even with quiet mode on. The overlay
-  now labels it reason 4; a Brave build from these inputs has to confirm it.
+  reason 5 (the page's own `debugger;`) even with quiet mode on, because
+  `OnForeignPause` does not consult the pending pause request. The fix
+  belongs with the next Brave build: any change under `browser/` makes the
+  paired release check fail until a new Brave is pinned.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

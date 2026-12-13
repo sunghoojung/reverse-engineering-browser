@@ -477,20 +477,11 @@ void NativeDebuggerPauseSession::OnForeignPause(const std::string& reason) {
   }
   foreign_lease_ = next_lease_++;
   foreign_started_ = base::TimeTicks::Now();
-  // Debugger.pause stops at the next statement anywhere in the context group,
-  // so a Pause asked for the selected document can land in a sibling. V8 calls
-  // that reason "other", as it does a page's own `debugger;`; this session's
-  // request tells the two apart, as it does in OnPaused.
-  const bool requested = pause_requested_;
   pause_requested_ = false;
-  std::uint8_t record_reason = kNativeDebuggerPauseReasonDebuggerStatement;
-  if (reason == "exception" || reason == "promiseRejection") {
-    record_reason = kNativeDebuggerPauseReasonException;
-  } else if (reason == "step") {
-    record_reason = kNativeDebuggerPauseReasonStep;
-  } else if (requested) {
-    record_reason = kNativeDebuggerPauseReasonPause;
-  }
+  const std::uint8_t record_reason =
+      (reason == "exception" || reason == "promiseRejection") ? kNativeDebuggerPauseReasonException
+      : reason == "step"                                      ? kNativeDebuggerPauseReasonStep
+                         : kNativeDebuggerPauseReasonDebuggerStatement;
   std::array<std::uint8_t, 48> stopped{};
   stopped[0] = record_reason;
   Put64(stopped, 8, foreign_lease_);

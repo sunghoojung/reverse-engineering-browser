@@ -1,0 +1,608 @@
+use super::declared::{csp_hosts, header_names, link_hosts};
+use super::document::DECLARED_CONFIDENCE;
+use super::rules::parse_prefix;
+use super::*;
+
+#[test]
+fn embedded_rules_compile_and_resolve() {
+    let rules = &*RULES;
+    assert!(rules.technologies.len() > 100);
+    assert!(rules.signals.iter().all(|signal| signal.weight > 0));
+    for provider in ["cloudflare", "fastly", "cloudfront", "aws", "gcp", "google"] {
+        assert!(
+            rules.providers.iter().any(|known| known.id == provider),
+            "{provider}"
+        );
+    }
+}
+
+#[test]
+fn review_mistakes_are_refused() {
+    let ranges = RANGES;
+    let file = |technologies: Value| {
+        json!({"format": RULES_FORMAT, "reviewed": "2026-11-25",
+            "categories": [{"id": "hosting", "label": "Hosting"}],
+            "technologies": technologies})
+        .to_string()
+    };
+    let signal = |extra: Value| {
+        let mut out = json!({"id": "s", "on": "response_header", "name": "server",
+            "weight": 50, "tier": "vendor", "description": "d"});
+        for (key, value) in extra.as_object().unwrap() {
+            out[key] = value.clone();
+        }
+        out
+    };
+    let one = |extra: Value| {
+        file(json!([{"id": "a", "name": "A", "category": "hosting", "signals": [signal(extra)]}]))
+    };
+    assert!(compile(&one(json!({})), ranges).is_ok());
+    for bad in [
+        json!({"name": "Server"}),
+        json!({"weight": 0}),
+        json!({"weight": 101}),
+        json!({"pattern": "("}),
+        json!({"pattern": "^a$", "capture": {"name": "x", "group": 1}}),
+        json!({"on": "cookie", "name": null, "pattern": "^(a)$", "capture": {"name": "x", "group": 1}}),
+        json!({"on": "remote_address", "name": null}),
+        json!({"on": "remote_address", "name": null, "ranges": "nobody"}),
+        json!({"mime": "html"}),
+        json!({"surprise": true}),
+    ] {
+        assert!(compile(&one(bad.clone()), ranges).is_err(), "{bad}");
+    }
+    let cycle = file(json!([
+        {"id": "a", "name": "A", "category": "hosting", "implies": ["b"], "signals": []},
+        {"id": "b", "name": "B", "category": "hosting", "implies": ["a"], "signals": []},
+    ]));
+    assert!(compile(&cycle, ranges).is_err());
+    let unknown = file(json!([{"id": "a", "name": "A", "category": "nope", "signals": []}]));
+    assert!(compile(&unknown, ranges).is_err());
+}
+
+#[test]
+fn ranges_match_by_prefix() {
+    let rules = &*RULES;
+    let of = |text: &str| -> Vec<&str> {
+        providers_of(rules, text.parse().unwrap())
+            .into_iter()
+            .map(|index| rules.providers[index].id.as_str())
+            .collect()
+    };
+    assert_eq!(of("104.16.1.1"), ["cloudflare"]);
+    assert_eq!(of("151.101.1.1"), ["fastly"]);
+    assert_eq!(of("2606:4700::1"), ["cloudflare"]);
+    assert!(of("192.0.2.1").is_empty());
+    assert!(parse_prefix("10.0.0.1/8").is_err());
+    assert!(parse_prefix("10.0.0.0/33").is_err());
+}
+
+#[test]
+fn identifiers_collapse_to_their_shape() {
+    assert_eq!(template("/api/users/42/orders"), "/api/users/{int}/orders");
+    assert_eq!(
+        template("/v1/items/3f2b8c1e-7a4d-4c2b-9f1e-2a3b4c5d6e7f"),
+        "/v1/items/{uuid}"
+    );
+    assert_eq!(
+        template("/posts/507f1f77bcf86cd799439011"),
+        "/posts/{objectid}"
+    );
+    assert_eq!(template("/x/01ARZ3NDEKTSV4RRFFQ69G5FAV"), "/x/{ulid}");
+    assert_eq!(
+        template("/customers/cus_NffrFeUfNV2Hib"),
+        "/customers/{cus_id}"
+    );
+    assert_eq!(
+        template("/blob/9f86d081884c7d659a2feaa0c55ad015"),
+        "/blob/{hex}"
+    );
+    assert_eq!(template("/day/2026-11-25"), "/day/{date}");
+    assert_eq!(template("/api/graphql"), "/api/graphql");
+    assert_eq!(template("/"), "/");
+    assert_eq!(
+        static_prefix("/_next/static/chunks/main-abc.js"),
+        "/_next/static"
+    );
+    assert_eq!(static_prefix("/favicon.ico"), "/");
+}
+
+fn entry(
+    url: &str,
+    request: Value,
+    response: Value,
+    address: Option<&str>,
+    body: Option<&str>,
+) -> Value {
+    let mut out = json!({
+        "request": {"method": "GET", "url": url, "headers": request},
+        "response": {"status": 200, "httpVersion": "h2", "headers": response, "content": {}},
+        "_reb": {"request_id": "17", "hop": 0, "outcome": "complete"},
+    });
+    if let Some(address) = address {
+        out["serverIPAddress"] = json!(address);
+    }
+    if let Some(body) = body {
+        out["response"]["content"]["text"] = json!(body);
+    }
+    out
+}
+
+#[test]
+fn a_vercel_next_supabase_session_maps_its_stack_without_values() {
+    let mut map = Map::default();
+    let document = json!({"id": "1", "type": "doc", "main_frame": true, "mime_type": "text/html"});
+    map.add_row(
+        &document,
+        &[entry(
+            "https://app.example.com/",
+            json!([{"name": "Cookie", "value": "sid=COOKIE-SECRET; __client_uat=1"}]),
+            json!([
+                {"name": "Server", "value": "Vercel"},
+                {"name": "X-Vercel-Id", "value": "iad1::fra1::abcde-1732560000000-0123456789ab"},
+                {"name": "X-Powered-By", "value": "Next.js"},
+                {"name": "Set-Cookie", "value": "__session=JWT-SECRET; Path=/"},
+                {"name": "X-Session-Token", "value": "HEADER-SECRET"},
+            ]),
+            Some("76.76.21.21"),
+            Some("<html><script>self.__next_f.push([1])</script></html>"),
+        )],
+    );
+    let api = json!({"id": "2", "type": "xhr", "mime_type": "application/json"});
+    map.add_row(
+        &api,
+        &[entry(
+            "https://abcdefghijklmnopqrst.supabase.co/rest/v1/todos?select=*&id=eq.4",
+            json!([{"name": "X-Client-Info", "value": "supabase-js-web/2.45.4"},
+                {"name": "Authorization", "value": "Bearer AUTH-SECRET"}]),
+            json!([{"name": "CF-Ray", "value": "8e1b2c3d4e5f6a7b-SJC"}, {"name": "Server", "value": "cloudflare"}]),
+            Some("104.18.38.10"),
+            None,
+        )],
+    );
+    let user = json!({"id": "3", "type": "xhr", "mime_type": "application/json"});
+    map.add_row(
+        &user,
+        &[entry(
+            "https://app.example.com/api/users/42",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    let text = out.to_string();
+    for secret in [
+        "COOKIE-SECRET",
+        "JWT-SECRET",
+        "HEADER-SECRET",
+        "AUTH-SECRET",
+        "1732560000000",
+    ] {
+        assert!(!text.contains(secret), "{secret} leaked");
+    }
+    let find = |id: &str| {
+        out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|technology| technology["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {id} in {out:#}"))
+    };
+    let vercel = find("vercel");
+    assert_eq!(vercel["confidence"], 100);
+    assert_eq!(vercel["party"], "first_party");
+    assert_eq!(vercel["details"]["edge_region"][0]["value"], "iad1");
+    assert_eq!(vercel["signals"][0]["hosts"][0]["first"]["row_id"], "1");
+    let next = find("nextjs");
+    assert_eq!(next["basis"], "direct");
+    let react = find("react");
+    assert_eq!(react["basis"], "implied");
+    assert_eq!(react["implied_by"], json!(["nextjs"]));
+    let supabase = find("supabase");
+    assert_eq!(supabase["party"], "third_party");
+    assert_eq!(
+        supabase["details"]["project"][0]["value"],
+        "abcdefghijklmnopqrst"
+    );
+    assert_eq!(supabase["details"]["client_version"][0]["value"], "2.45.4");
+    assert_eq!(find("postgresql")["basis"], "implied");
+    assert_eq!(vercel["scope"], "site");
+    assert_eq!(react["scope"], "site");
+    assert_eq!(supabase["scope"], "service");
+    assert_eq!(find("postgresql")["scope"], "service");
+    let cloudflare = find("cloudflare");
+    assert_eq!(cloudflare["details"]["pop"][0]["value"], "SJC");
+    assert!(
+        cloudflare["signals"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|signal| signal["on"] == "remote_address")
+    );
+    // Clerk is matched by its cookie name only.
+    assert_eq!(find("clerk")["signals"][0]["on"], "cookie");
+    assert_eq!(out["first_party"]["sites"], json!(["example.com"]));
+    let hosts = out["hosts"].as_array().unwrap();
+    assert_eq!(hosts[0]["host"], "app.example.com");
+    assert_eq!(hosts[0]["role"], "document");
+    let routes = hosts[0]["routes"].as_array().unwrap();
+    assert!(
+        routes
+            .iter()
+            .any(|route| route["template"] == "/api/users/{int}" && route["api_style"] == "json")
+    );
+    let supabase_host = hosts
+        .iter()
+        .find(|host| host["host"] == "abcdefghijklmnopqrst.supabase.co")
+        .unwrap();
+    assert_eq!(
+        supabase_host["routes"][0]["query_keys"],
+        json!(["id", "select"])
+    );
+    assert_eq!(
+        supabase_host["addresses"][0]["ranges"],
+        json!(["cloudflare"])
+    );
+    assert_eq!(out["coverage"]["credential_values_dropped"], 4);
+}
+
+#[test]
+fn policies_cors_and_bundles_declare_what_was_not_contacted() {
+    let mut map = Map::default();
+    let document = json!({"id": "1", "type": "doc", "main_frame": true, "mime_type": "text/html"});
+    map.add_row(
+        &document,
+        &[entry(
+            "https://www.shop.test/",
+            json!([]),
+            json!([
+                {"name": "Content-Security-Policy", "value": "default-src 'self'; connect-src 'self' https://*.supabase.co wss://ws-us3.pusher.com https://api.shop.test:8443; script-src 'nonce-abc' js.stripe.com https:"},
+                {"name": "Report-To", "value": "{\"group\":\"cf-nel\",\"max_age\":604800,\"endpoints\":[{\"url\":\"https://a.nel.cloudflare.com/report/v4?s=SIGNATURE\"}]}"},
+                {"name": "Link", "value": "<https://o1.ingest.sentry.io>; rel=preconnect, </style.css>; rel=preload"},
+                {"name": "Access-Control-Expose-Headers", "value": "Content-Range, X-Total-Count"},
+                {"name": "Access-Control-Allow-Headers", "value": "authorization, x-client-info, apikey, apollo-require-preflight"},
+                {"name": "X-Matched-Path", "value": "/products/[slug]"},
+                {"name": "ETag", "value": "\"5e1f1c2a-264\""},
+            ]),
+            None,
+            Some("<html><script>fetch('https://api.shop.test/v2/cart');fetch('https://docs.example.org/x')</script></html>"),
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    let text = out.to_string();
+    assert!(!text.contains("SIGNATURE"), "{text}");
+    let declared: Vec<&str> = out["declared_hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["host"].as_str().unwrap())
+        .collect();
+    for host in [
+        "supabase.co",
+        "ws-us3.pusher.com",
+        "api.shop.test",
+        "js.stripe.com",
+        "a.nel.cloudflare.com",
+        "o1.ingest.sentry.io",
+    ] {
+        assert!(
+            declared.contains(&host),
+            "{host} not declared: {declared:?}"
+        );
+    }
+    // A third-party URL in a page that no signal knows is not listed.
+    assert!(!declared.contains(&"docs.example.org"), "{declared:?}");
+    let supabase_host = out["declared_hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host"] == "supabase.co")
+        .unwrap();
+    assert_eq!(supabase_host["wildcard"], true);
+    assert_eq!(supabase_host["contacted"], false);
+    assert_eq!(supabase_host["sources"], json!(["csp:connect-src"]));
+    let find = |id: &str| {
+        out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .cloned()
+            .unwrap_or_else(|| panic!("no {id}: {text}"))
+    };
+    for id in ["supabase", "pusher", "stripe", "sentry"] {
+        let technology = find(id);
+        assert_eq!(technology["basis"], "declared", "{technology}");
+        assert!(technology["confidence"].as_u64().unwrap() <= u64::from(DECLARED_CONFIDENCE));
+        assert_eq!(technology["signals"][0]["hosts"][0]["declared"], true);
+    }
+    // CORS names alone point at the clients that send them.
+    assert_eq!(find("apollo")["basis"], "declared");
+    assert_eq!(
+        find("apollo")["signals"][0]["hosts"][0]["first"]["header"],
+        "Access-Control-Allow-Headers"
+    );
+    let host = &out["hosts"][0];
+    assert_eq!(
+        host["cors"]["exposed"],
+        json!(["content-range", "x-total-count"])
+    );
+    assert_eq!(
+        host["routes"][0]["matched_paths"],
+        json!(["/products/[slug]"])
+    );
+    // Cloudflare is declared by its NEL endpoint; nginx by its ETag shape.
+    assert_eq!(find("cloudflare")["basis"], "declared");
+    assert_eq!(find("nginx")["basis"], "direct");
+    assert_eq!(find("vercel")["basis"], "direct");
+    assert_eq!(find("vercel")["confidence"], 60);
+}
+
+#[test]
+fn csp_sources_parse_to_hosts() {
+    let hosts = csp_hosts(
+        "default-src 'self' data: blob:; img-src * https://cdn.a.test:443/x *.b.test; report-uri https://r.c.test/csp",
+    );
+    assert_eq!(
+        hosts,
+        vec![
+            ("img-src".to_owned(), "cdn.a.test".to_owned(), false),
+            ("img-src".to_owned(), "b.test".to_owned(), true),
+            ("report-uri".to_owned(), "r.c.test".to_owned(), false),
+        ]
+    );
+    assert_eq!(header_names("X-A, *, bad name, x-b"), ["x-a", "x-b"]);
+    assert_eq!(
+        link_hosts("<https://fonts.gstatic.test>; rel=\"preconnect\"; crossorigin"),
+        [("preconnect".to_owned(), "fonts.gstatic.test".to_owned())]
+    );
+}
+
+#[test]
+fn script_artifacts_are_read_for_bundle_signals() {
+    let mut map = Map::default();
+    let row = json!({"id": "1", "type": "doc", "main_frame": true});
+    map.add_row(
+        &row,
+        &[entry(
+            "https://app.example.com/",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        )],
+    );
+    let artifact = json!({"artifact_id": "19", "sha256": "ab".repeat(32), "url": "https://app.example.com/_next/static/main.js"});
+    map.add_script(
+        &artifact,
+        r#"window.next={version:"15.1.2",appDir:!0};const sb="https://abcdefghijklmnopqrst.supabase.co";const dsn="https://0123456789abcdef0123456789abcdef@o4505.ingest.us.sentry.io/4505";"#,
+    );
+    let out = map.document(json!({"complete": true}));
+    let find = |id: &str| {
+        out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["id"] == id)
+            .cloned()
+            .unwrap()
+    };
+    let next = find("nextjs");
+    assert_eq!(next["details"]["version"][0]["value"], "15.1.2");
+    assert_eq!(
+        next["signals"][0]["hosts"][0]["first"],
+        json!({"artifact_id": "19", "sha256": "ab".repeat(32)})
+    );
+    assert_eq!(
+        find("supabase")["details"]["project"][0]["value"],
+        "abcdefghijklmnopqrst"
+    );
+    assert_eq!(find("sentry")["basis"], "direct");
+    assert_eq!(out["coverage"]["scripts_read"], 1);
+    assert!(
+        !out.to_string().contains("0123456789abcdef0123456789abcdef"),
+        "the DSN key is not returned"
+    );
+}
+
+/// Review findings on PR #566: each input once produced a wrong answer.
+#[test]
+fn shared_names_ranges_and_unlinked_rows_read_as_what_they_are() {
+    let names = |out: &Value| -> Vec<String> {
+        out["technologies"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|technology| technology["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let mut map = Map::default();
+    let document = json!({"id": "1", "type": "doc", "main_frame": true});
+    // A GCE VM answering for itself, and an address Google serves from.
+    map.add_row(
+        &document,
+        &[entry(
+            "https://vm.example.com/",
+            json!([]),
+            json!([]),
+            Some("35.192.0.1"),
+            None,
+        )],
+    );
+    map.add_row(
+        &json!({"id": "2", "type": "other"}),
+        &[entry(
+            "https://www.google.com/x",
+            json!([]),
+            json!([]),
+            Some("142.250.80.46"),
+            None,
+        )],
+    );
+    // Clerk.io (e-commerce search) is not Clerk (auth).
+    map.add_row(
+        &json!({"id": "3", "type": "other"}),
+        &[entry(
+            "https://api.clerk.io/v2/search",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        )],
+    );
+    // A memory-cache reuse has no request start, so no request ID; its
+    // path holds a percent-encoded email; its request body was not kept.
+    let mut unlinked = entry(
+        "https://vm.example.com/api/users/john.doe%40example.com",
+        json!([]),
+        json!([]),
+        None,
+        None,
+    );
+    unlinked["_reb"] = json!({"row_id": "4", "hop": 0, "hops": 0, "outcome": "unlinked"});
+    unlinked["request"]["method"] = json!("POST");
+    unlinked["request"]["postData"] =
+        json!({"mimeType": "", "text": "", "_reb_state": "metadata_only"});
+    map.add_row(&json!({"id": "4", "type": "fetch"}), &[unlinked]);
+    let out = map.document(json!({"complete": true}));
+    let ids = names(&out);
+    assert!(ids.contains(&"google_cloud".to_owned()), "{ids:?}");
+    assert!(ids.contains(&"google_frontend".to_owned()), "{ids:?}");
+    let frontend = out["technologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|technology| technology["id"] == "google_frontend")
+        .unwrap();
+    let hosts: Vec<&str> = frontend["signals"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|signal| signal["hosts"].as_array().unwrap())
+        .map(|host| host["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        hosts,
+        ["www.google.com"],
+        "a Cloud customer is not Google's front end"
+    );
+    let clerk = out["technologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|technology| technology["id"] == "clerk");
+    assert!(clerk.is_none(), "{clerk:?}");
+    assert_eq!(out["coverage"]["request_bodies_read"], 0);
+    let host = out["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|host| host["host"] == "vm.example.com")
+        .unwrap();
+    let route = host["routes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|route| route["method"] == "POST")
+        .unwrap();
+    assert_eq!(route["template"], "/api/users/{email}");
+    assert_eq!(route["first"]["row_id"], "4");
+    assert!(route["first"].get("request_id").is_none(), "{route}");
+}
+
+/// A live capture of a large public site set `jwt-session`, which an
+/// `<app>-session` rule read as Laravel. Only framework defaults count.
+#[test]
+fn a_generic_session_cookie_names_no_framework() {
+    let mut map = Map::default();
+    let document = json!({"id": "1", "type": "doc", "main_frame": true});
+    map.add_row(
+        &document,
+        &[entry(
+            "https://www.example.com/",
+            json!([{"name": "Cookie", "value": "jwt-session=A; user_session=B"}]),
+            json!([{"name": "Set-Cookie", "value": "jwt-session=C; Path=/"}]),
+            None,
+            None,
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    let names: Vec<&str> = out["technologies"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|technology| technology["name"].as_str().unwrap())
+        .collect();
+    assert!(names.is_empty(), "{names:?}");
+}
+
+#[test]
+fn browser_pages_are_not_hosts() {
+    let mut map = Map::default();
+    let newtab = json!({"id": "1", "type": "doc", "main_frame": true, "host": "newtab"});
+    map.add_row(
+        &newtab,
+        &[entry("newtab/", json!([]), json!([]), None, None)],
+    );
+    let internal =
+        json!({"id": "2", "type": "other", "browser_internal": true, "host": "resources"});
+    map.add_row(
+        &internal,
+        &[entry(
+            "chrome://resources/x.js",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        )],
+    );
+    let site = json!({"id": "3", "type": "doc", "main_frame": true});
+    map.add_row(
+        &site,
+        &[entry(
+            "http://127.0.0.1:8080/",
+            json!([]),
+            json!([]),
+            None,
+            None,
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    let hosts: Vec<&str> = out["hosts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|host| host["host"].as_str().unwrap())
+        .collect();
+    assert_eq!(hosts, ["127.0.0.1:8080"]);
+    assert_eq!(out["coverage"]["internal_entries"], 2);
+    assert!(
+        network_host("localhost:3000")
+            && network_host("api.example.test")
+            && network_host("[::1]:8443")
+    );
+    assert!(!network_host("newtab") && !network_host("theme"));
+}
+
+#[test]
+fn a_long_capture_is_refused_not_returned() {
+    let mut map = Map::default();
+    let row = json!({"id": "1", "type": "doc", "main_frame": true});
+    let long = format!("{}-1", "a".repeat(60));
+    map.add_row(
+        &row,
+        &[entry(
+            "https://x.test/",
+            json!([]),
+            json!([{"name": "server", "value": format!("deno/{long}")}]),
+            None,
+            None,
+        )],
+    );
+    let out = map.document(json!({"complete": true}));
+    assert!(!out.to_string().contains(&long));
+    assert_eq!(out["coverage"]["captures_refused"], 1);
+}

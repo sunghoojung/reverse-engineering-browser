@@ -1378,8 +1378,9 @@ kept whole, a missing completion, coding order, the capture-end partial, media
 by default, metadata-only sessions and tee refusal, and the
 [partial body schedule](#partial-bodies).
 `make native-network-capture-check` covers the redirect and unavailable records.
-`tests/network_request_test.cpp` checks layout parity and every valid and
-malformed record. `tools/check-traffic-response-ui.mjs` and
+`tests/network_request_test_responses.cpp` (in the network-request-test binary,
+`make native-tests`) checks layout parity and every valid and malformed record.
+`tools/check-traffic-response-ui.mjs` and
 `make rendered-ui-check` cover the tabs.
 
 ### Acceptance

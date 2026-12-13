@@ -2237,7 +2237,7 @@ mod mac {
             .ok_or_else(|| lost("The page has no position on screen."))?;
         let mut layout = ScreenLayout {
             viewport,
-            url: page.url(),
+            url: page.url().map(|url| crate::browser_page::bounded_url(&url)),
             refs: Vec::new(),
             snapshot_id: None,
         };

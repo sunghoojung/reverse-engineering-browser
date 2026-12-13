@@ -169,7 +169,7 @@ pub fn snapshot<N: Node>(
     let viewport = page.frame()?;
     let mut snapshot = Snapshot {
         viewport,
-        url: page.url(),
+        url: page.url().map(|url| bounded_url(&url)),
         nodes: Vec::new(),
         truncated: None,
     };
@@ -320,7 +320,7 @@ fn describe<N: Node>(node: &N, kind: Kind, frame: Rect, clip: Rect, frame_depth:
 }
 
 /// Addresses are returned at every level, as elsewhere, but bounded.
-fn bounded_url(url: &str) -> String {
+pub(crate) fn bounded_url(url: &str) -> String {
     native_input::clean_text(url, 2048).0
 }
 
@@ -1020,6 +1020,18 @@ mod tests {
     fn snapshots_read_text_fields_and_frames_without_password_values() {
         let (snapshot, handles) = snapshot(page(), None).unwrap();
         assert_eq!(handles.len(), snapshot.nodes.len());
+        // The page's own address is bounded like every link's.
+        let long = Box::leak(format!("https://demo.example/{}", "a".repeat(9000)).into_boxed_str());
+        let (bounded, _) = super::snapshot(
+            Fake {
+                url: Some(long),
+                ..page()
+            },
+            None,
+        )
+        .unwrap();
+        let url = bounded.url.unwrap();
+        assert!(url.chars().count() <= 2048 && url.starts_with("https://demo.example/"));
         let roles = snapshot
             .nodes
             .iter()

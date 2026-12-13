@@ -357,8 +357,9 @@ capture mode must be the panel's only input; Content must name the free-disk
 reserve as the only bound and say nothing of a budget, a media switch or
 16 MiB, and Metadata must name no reserve. Native must refuse the removed
 `request_content_budget_mib`, `response_body_budget_mib` and `response_media`
-keys sent past the page as it refuses any other key, and start nothing; a
-Content start's failure (the missing Brave) names the mode and no limit. In
+keys sent past the page as it refuses any other key, and a start that names
+no capture defaults revision or a newer one than the panel showed, and start
+nothing; a Content start's failure (the missing Brave) names the mode and no limit. In
 Traffic, the fixture's `api.disk-reserve.test` row is a current content-session
 POST whose body and response the receiver refused to keep its disk reserve,
 and its `api.budget.test` row is a POST whose target past its first 116 bytes,

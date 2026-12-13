@@ -2785,10 +2785,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     selectedCaptureMode = panelChoseMode
       ? (LiveCaptureMode.heldBy(environment) == nil ? preferences.savedMode : .metadata)
       : LiveCaptureMode.configured(environment, saved: preferences.capture.mode)
-    if let sessionPanel, case .choose = sessionPanel.content {
-      sessionPanel.options = selectedOptions
-      sessionPanel.content = .choose(mode: selectedCaptureMode)
-    }
+    sessionPanel?.adoptSavedDefaults(mode: selectedCaptureMode, options: selectedOptions)
   }
 
   // Settings changed data sharing: off applies to the session on screen at

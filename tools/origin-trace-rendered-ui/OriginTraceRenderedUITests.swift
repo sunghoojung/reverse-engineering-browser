@@ -6106,12 +6106,20 @@ final class OriginTraceRenderedUITests: XCTestCase {
             return {request: await ask({mode: 'content', request_content_budget_mib: 256}),
               response: await ask({mode: 'content', response_body_budget_mib: 512}),
               media: await ask({mode: 'metadata', response_media: true}),
-              missing: await ask({})}; })()
+              missing: await ask({}),
+              stale: await ask({mode: 'metadata', defaults: panel.defaults + 1}),
+              unnamed: await ask({mode: 'metadata'})}; })()
           """)
         for key in ["request", "response", "media"] {
           XCTAssertEqual(native[key] as? String, "The start panel offers only the capture mode.", "\(name): \(key): \(native)")
         }
         XCTAssertEqual(native["missing"] as? String, "Choose Content or Metadata only.", "\(name): \(native)")
+        // A start must name the capture defaults the panel showed (Settings
+        // may have replaced them since).
+        for key in ["stale", "unnamed"] {
+          XCTAssertEqual(native[key] as? String,
+            "Settings changed the capture defaults, and the panel shows them now. Check them, then start again.", "\(name): \(key): \(native)")
+        }
         try await Task.sleep(nanoseconds: 500_000_000)
         let stillOpen = try await ui.json(panelState)
         XCTAssertEqual(stillOpen["state"] as? String, "choose", "\(name): a refused start launches nothing: \(stillOpen)")

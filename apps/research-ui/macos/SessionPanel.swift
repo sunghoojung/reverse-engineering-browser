@@ -98,6 +98,19 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   // answers a page that is already leaving.
   var decide: ((Choice) -> Void)?
 
+  // Settings saved new capture defaults. An open start choice shows them in
+  // place of what it showed, the page says so, and a Start sent before the
+  // page saw them is refused. Settings is the later choice, as for the
+  // session started at launch. Starting and failed panels keep the session
+  // they name: Retry repeats it.
+  func adoptSavedDefaults(mode: LiveCaptureMode, options: LiveSessionOptions) {
+    guard case .choose = content, !answered else { return }
+    self.options = options
+    content = .choose(mode: mode)
+    defaultsRevision += 1
+    publish()
+  }
+
   private weak var webView: WKWebView?
   private let siteStoreURL: URL
   private var trustedURL: URL?
@@ -110,6 +123,10 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   // A choice was accepted for the decision on screen; a second click or a
   // second page cannot answer it again before the app acts on the first.
   private var answered = false
+  // Counts the capture defaults Settings sent to an open start choice. The
+  // page adopts them when it changes and sends it back with Start, so a
+  // Start made with values Settings has since replaced is refused.
+  private var defaultsRevision = 0
 
   init(webView: WKWebView, siteStoreURL: URL) {
     self.webView = webView
@@ -204,10 +221,14 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
       case .success(let options): chosen = options
       case .failure(let refusal): throw SessionPanelRefusal(refusal.message)
       }
+      let seenDefaults = start.removeValue(forKey: "defaults")
       switch LivePanelStart.parse(start) {
       case .success(let start):
         guard !(modeHeld && start.mode == .content) else {
           throw SessionPanelRefusal("Metadata only is held for this app run; Settings says why.")
+        }
+        guard (seenDefaults as? NSNumber)?.intValue == defaultsRevision else {
+          throw SessionPanelRefusal("Settings changed the capture defaults, and the panel shows them now. Check them, then start again.")
         }
         return accept(.start(start.mode, chosen))
       case .failure(let refusal): throw SessionPanelRefusal(refusal.message)
@@ -293,7 +314,9 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
     case .starting(let session):
       return ["panel": "starting", "mode": session.mode.rawValue, "modes": modes, "options": options.panelState(held: held)]
     case .choose(let mode):
-      var value: [String: Any] = ["panel": "choose", "mode": mode.rawValue, "modes": modes, "sites": siteState()]
+      var value: [String: Any] = [
+        "panel": "choose", "mode": mode.rawValue, "modes": modes, "sites": siteState(), "defaults": defaultsRevision,
+      ]
       if let modeNote { value["modeNote"] = modeNote }
       if modeHeld { value["modeHeld"] = true }
       value["options"] = options.panelState(held: held)

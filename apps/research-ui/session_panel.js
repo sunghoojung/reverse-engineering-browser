@@ -76,7 +76,9 @@
   async function choose(op, body = {}) {
     if (view.busy) return;
     // Every start names all session options, as native requires.
-    if (op === 'start') body = {...body, options: {...session.options}};
+    // With the capture defaults revision it shows, so native refuses a start
+    // made before the page saw newer defaults from Settings.
+    if (op === 'start') body = {...body, options: {...session.options}, defaults: view.state?.defaults};
     view.busy = true;
     view.notice = null;
     render();
@@ -488,11 +490,15 @@
     if (!state || typeof state !== 'object') return;
     renderSharing(state.sharing);
     const previous = view.state?.panel;
-    if (state.panel === 'choose' && previous !== 'choose') {
+    // Settings saved new capture defaults while the panel was open
+    // (macos/SessionPanel.swift adoptSavedDefaults): it shows them in place
+    // of the choices so far and says so.
+    const adopted = state.panel === 'choose' && previous === 'choose' && state.defaults !== view.state?.defaults;
+    if (state.panel === 'choose' && (previous !== 'choose' || adopted)) {
       view.mode = state.mode === 'metadata' ? 'metadata' : 'content';
       view.confirmClear = false;
       session.options = optionsFrom(state.options);
-      session.advanced = false;
+      if (!adopted) session.advanced = false;
     }
     // What the environment holds follows native in every redraw.
     if (session.options && state.options) {
@@ -502,6 +508,7 @@
     }
     if (state.modeHeld === true) view.mode = 'metadata';
     if (!keepNotice && state.panel !== previous) view.notice = null;
+    if (adopted) view.notice = {kind: 'info', text: 'Settings changed the capture defaults, so the panel now shows them.'};
     view.state = state;
     render();
   }

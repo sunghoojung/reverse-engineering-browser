@@ -29,9 +29,11 @@ assert.equal(panel.hidden, true);
 assert.equal(panel.children.length, 0);
 
 const posted = [];
-// Every start also names all the session options. They are set aside here and
-// checked in their own section below.
+// Every start also names all the session options and the capture defaults
+// revision it shows. They are set aside here and checked in their own sections
+// below.
 const startOptions = [];
+const startDefaults = [];
 let answer = message => ({ok: true});
 // Native's outbox (NativePageOutbox): the page's one waiting request for
 // states, answered with every state posted for it.
@@ -50,7 +52,7 @@ context.webkit = {messageHandlers: {rebSession: {postMessage: async message => {
     return new Promise((resolve, reject) => { outbox.waiting = {resolve, reject}; flushOutbox(); });
   }
   const copy = JSON.parse(JSON.stringify(message));
-  if (copy.op === 'start') { startOptions.push(copy.options); delete copy.options; }
+  if (copy.op === 'start') { startOptions.push(copy.options); startDefaults.push(copy.defaults); delete copy.options; delete copy.defaults; }
   posted.push(copy);
   const reply = answer(message);
   if (reply instanceof Error) throw reply;
@@ -310,6 +312,45 @@ assert.equal(option('request_stacks'), null, 'a new decision collapses Advanced 
 buttonNamed('Start Session').click();
 await settle();
 assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true}, 'native’s values when nothing changed');
+
+// Settings saves new capture defaults while the panel is open
+// (macos/SessionPanel.swift adoptSavedDefaults): native republishes the
+// choice with a new defaults revision, and the panel replaces what it showed,
+// the researcher's own changes included, says so, and keeps Advanced options
+// as it was. Start names the revision it showed, which native compares.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(), defaults: 4}));
+panel.querySelector('#session-panel-advanced').click();
+toggle('request_stacks');
+radio('metadata').checked = true;
+radio('metadata').dispatchEvent(new window.Event('change'));
+// A redraw with the same revision (a Remove reply, a sharing change) keeps them.
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(), defaults: 4}));
+assert.equal(option('request_stacks').checked, false, 'a redraw keeps the researcher’s option');
+assert.equal(radio('metadata').checked, true, 'a redraw keeps the researcher’s mode');
+assert.equal(panel.querySelector('.session-panel-notice'), null, 'a redraw says nothing');
+const fromSettings = {wasm_dispatch: false, document_start: false, extension_traffic: true};
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: options(fromSettings), defaults: 5}));
+assert.equal(radio('content').checked, true, 'the panel shows the mode Settings saved');
+assert.deepEqual(['request_stacks', 'wasm_dispatch', 'document_start', 'extension_traffic'].map(key => option(key).checked),
+  [true, false, false, true], 'the panel shows the options Settings saved, in place of its own');
+assert(option('request_stacks'), 'Advanced options stays open');
+const adoptedNotice = panel.querySelector('.session-panel-notice');
+assert.equal(adoptedNotice?.textContent, 'Settings changed the capture defaults, so the panel now shows them.');
+assert.equal(adoptedNotice.getAttribute('role'), 'status', 'the change is announced, not an alert');
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'content'});
+assert.deepEqual(startOptions.at(-1), {...optionValues, ...fromSettings}, 'Start sends what Settings saved');
+assert.equal(startDefaults.at(-1), 5, 'Start names the defaults revision it showed');
+// Native refuses a Start sent before the page saw newer defaults; the refusal
+// stays on screen and the panel still offers the choice.
+answer = () => new Error('Settings changed the capture defaults, and the panel shows them now. Check them, then start again.');
+buttonNamed('Start Session').click();
+await settle();
+assert(panel.querySelector('[role="alert"]')?.textContent.includes('Settings changed the capture defaults'), text());
+assert.equal(buttonNamed('Start Session').disabled, false);
+answer = () => ({ok: true});
 
 // An environment variable holds an option for the app run, above the panel's
 // choice (macos/Preferences.swift): it is drawn held, stays reachable for its

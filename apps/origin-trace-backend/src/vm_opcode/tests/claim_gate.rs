@@ -1,7 +1,7 @@
 //! The opcode-claim gate: classification never changes tier or score, and
 //! opcode handlers come only from classified interpreter-candidate sites.
-use super::super::gate::GATE_DISABLED;
 use super::*;
+use crate::vm_opcode::gate::GATE_DISABLED;
 
 fn tier_and_score(bytes: &[u8], kind: &str, gate: bool) -> (Value, Value) {
     GATE_DISABLED.with(|disabled| disabled.set(!gate));

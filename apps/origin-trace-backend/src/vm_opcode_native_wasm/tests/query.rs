@@ -1,6 +1,7 @@
 //! Event-query decoding of native Wasm dispatch, call_indirect and overflow
 //! payloads without a module, including malformed payload rejection.
 use super::*;
+use crate::vm_opcode::annotate_wasm_observations;
 
 #[test]
 fn query_overflow_decodes_identities_and_rejects_an_artifact_id() {
@@ -29,11 +30,11 @@ fn query_overflow_decodes_identities_and_rejects_an_artifact_id() {
     assert!(query_overflow(&event).is_none());
     let mut events = vec![event];
     events[0]["artifact_id"] = json!("0");
-    super::super::super::annotate_wasm_observations(&mut events);
+    annotate_wasm_observations(&mut events);
     assert_eq!(events[0]["wasm_overflow"]["kind"], "identity");
     assert!(events[0].get("wasm_observation").is_none());
     events[0]["artifact_id"] = json!("1");
-    super::super::super::annotate_wasm_observations(&mut events);
+    annotate_wasm_observations(&mut events);
     assert_eq!(events[0]["wasm_overflow"], json!({"status":"invalid"}));
     let mut omitted = [0u8; 32];
     omitted[0] = 1;
@@ -243,7 +244,7 @@ fn assert_rejected(kind: &str, bytes: &[u8]) {
         "{kind} {}",
         hex::encode(bytes)
     );
-    super::super::super::annotate_wasm_observations(&mut events);
+    annotate_wasm_observations(&mut events);
     let observation = &events[0]["wasm_observation"];
     assert_eq!(observation, &json!({"status": "invalid"}), "{kind}");
     assert_eq!(observation.as_object().unwrap().len(), 1, "{kind}");
@@ -347,7 +348,7 @@ fn query_observation_rejects_malformed_payloads_without_partial_fields() {
         assert_rejected(kind, bytes);
     }
     let mut events = vec![payload_event("module_compiled", &reserved)];
-    super::super::super::annotate_wasm_observations(&mut events);
+    annotate_wasm_observations(&mut events);
     assert!(events[0].get("wasm_observation").is_none());
     let good = payload_event("wasm_dispatch_observation", &dispatch_bytes(2, 0, 0));
     for (field, value) in [
@@ -361,7 +362,7 @@ fn query_observation_rejects_malformed_payloads_without_partial_fields() {
         let payload = event["payload"].clone();
         assert!(query_observation(&event).is_none(), "{field}");
         let mut events = vec![event];
-        super::super::super::annotate_wasm_observations(&mut events);
+        annotate_wasm_observations(&mut events);
         assert_eq!(
             events[0]["wasm_observation"],
             json!({"status": "invalid"}),
@@ -374,7 +375,7 @@ fn query_observation_rejects_malformed_payloads_without_partial_fields() {
     truncated["payload_truncated"] = json!(true);
     assert!(query_observation(&truncated).is_none());
     let mut events = vec![truncated];
-    super::super::super::annotate_wasm_observations(&mut events);
+    annotate_wasm_observations(&mut events);
     assert_eq!(events[0]["wasm_observation"], json!({"status": "invalid"}));
     assert_eq!(events[0]["wasm_observation"].as_object().unwrap().len(), 1);
 }

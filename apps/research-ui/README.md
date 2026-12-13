@@ -1842,6 +1842,13 @@ and their `_browser_` counterparts) are sample-policy exclusions: the
 execution was not sampled and did not consume a sample slot. The notice chips
 and the status bar's gap chip count them separately from sampling budgets and
 from reported losses.
+Module backlog reasons from the next paired Brave build
+(`native_wasm_dispatch_module_backlog`, `native_wasm_indirect_module_backlog`,
+`native_wasm_execution_module_backlog` and `native_guest_module_backlog`) are
+their own class, `N module backlogs`: each count is one stream's sample window
+or one guest adapter configuration, not a record, and the glossary names each
+unit. `native_wasm_module_backlog`, which builds through v0.6.0 write once per
+refused record, stays a reported loss counted in records.
 Every other reason, including transport, input, document, module, expiry,
 compiled-before-arming, capacity and parent-link reasons and any reason this
 build does not know, is counted as reported lost evidence, and its reason chip
@@ -2388,8 +2395,9 @@ remain on disk. Detailed identifiers stay behind a disclosure. The
 captured-tab buttons are historical evidence, not an open-tab count. The status
 bar's gap chip separates missing per-process sequence IDs from reported queue
 drops, since a gap report can describe the same missing IDs. It counts named
-sampling budgets, sample-policy exclusions, and reported capture losses
-separately, with their categories, and never adds them to queue drops.
+sampling budgets, sample-policy exclusions, module backlogs and reported
+capture losses separately, with their categories, and never adds them to queue
+drops.
 The custom browser observes generated Web IDL callbacks for a selected native
 allowlist across all eight families, in addition to the lower-level Canvas,
 WebGL, and Web Audio hooks needed by internal Blink paths and selected V8 Math,

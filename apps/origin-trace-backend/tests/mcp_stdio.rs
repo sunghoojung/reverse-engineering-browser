@@ -2101,6 +2101,8 @@ wait "$backend"
                 self.root.path().join("app-profiles"),
             )
             .env("REB_FRESH_PROFILE", "1")
+            // Only a session that names the pausing debugger turns it on.
+            .env("REB_NATIVE_DEBUGGER", "1")
             .env("REB_CAPTURE_BROWSER_INTERNAL", "1")
             .env("REB_CAPTURE_EXTENSION_TRAFFIC", "1")
             .env(
@@ -2251,7 +2253,7 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
             "{} 0 unset 1 1 0 0 0\n",
             fixture.agent_sessions().join("research-profiles").display()
         ),
-        "the agent sessions' own profile, no time limit, no pausing debugger"
+        "the agent sessions' own profile, no time limit, and no pausing debugger from the shell"
     );
     // Nor may it read or change the app's saved invocation sites.
     let store = std::fs::read_to_string(fixture.session("4242").join("site-store")).unwrap();

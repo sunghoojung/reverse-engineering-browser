@@ -121,7 +121,7 @@ int main(int argc, char** argv) {
     return 2;
   native.inline_payload = reb::EncodeNativeWasmDispatchObservationPayload(payload);
   if (mode.starts_with("indirect-")) {
-    // INDIRECT_MODULE in vm_opcode_native_wasm.rs: function 1, table 0, offset 94.
+    // INDIRECT_MODULE in vm_opcode_native_wasm/tests.rs: function 1, table 0, offset 94.
     native.header.type = reb::NativeProbeType::kWasmIndirectObservation;
     reb::NativeWasmIndirectObservationPayload indirect;
     indirect.function_index = 1;

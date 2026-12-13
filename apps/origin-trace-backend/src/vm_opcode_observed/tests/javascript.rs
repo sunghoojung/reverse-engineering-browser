@@ -1,0 +1,483 @@
+//! Observed claims from JavaScript dispatch samples and native JavaScript
+//! dispatch rows, and native JavaScript nesting.
+use super::*;
+
+/// One native `vm_dispatch_sample` naming interpreter artifact `artifact`.
+fn dispatch_sample(seq: u64, artifact: u64, opcode: u32, handler: u32) -> Value {
+    let mut payload = vec![0u8; 128];
+    payload[..4].copy_from_slice(&[1, 0, 128, 0]);
+    put(&mut payload, 8, opcode.into(), 4);
+    put(&mut payload, 12, handler.into(), 4);
+    put(&mut payload, 16, seq, 4);
+    put(&mut payload, 24, 1, 8);
+    put(&mut payload, 32, 1, 8);
+    put(&mut payload, 40, artifact, 8);
+    let mut row = event("vm_dispatch_sample", seq, 0, artifact, &payload);
+    row["protocol_version"] = json!(2);
+    row
+}
+
+/// Owned synthetic interpreter. Its table is filled by a host callback
+/// at runtime, so recovery sees only the three literal entries.
+const RUNTIME_TABLE: &str = "function run(code,stack,install){var pc=0;var ops={1:function(){stack.push(code[pc++])},2:function(){stack.pop()},3:function(){pc=code.length}};install(ops);while(pc<code.length){ops[code[pc++]](stack);}return stack;}";
+
+#[test]
+fn javascript_runtime_table_claims_are_observed_and_compared() {
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", RUNTIME_TABLE.as_bytes(), 0, 0);
+    let other = artifact(root.path(), 9, "javascript", b"function other(){}", 0, 0);
+    let mut stale = dispatch_sample(20, 1, 4, 4);
+    stale["navigation_id"] = json!("8");
+    let mut truncated = dispatch_sample(21, 1, 4, 4);
+    truncated["payload_truncated"] = json!(true);
+    let events = [
+        dispatch_sample(10, 1, 1, 1),
+        dispatch_sample(11, 1, 3, 7),
+        dispatch_sample(12, 1, 3, 7),
+        dispatch_sample(13, 1, 5, 5),
+        // Never attached: another artifact, a stale navigation, a truncated record.
+        dispatch_sample(14, 9, 4, 4),
+        stale,
+        truncated,
+    ];
+    let workspace = analyze(root.path(), &[source, other], &events);
+    let claims = workspace["observed_claims"].as_array().unwrap();
+    let states = claims
+        .iter()
+        .map(|c| {
+            (
+                c["opcode"].as_u64().unwrap(),
+                c["handler"]["handler_index"].as_u64().unwrap(),
+                c["sample_count"].as_u64().unwrap(),
+                c["static_claim"]["state"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        states,
+        [
+            (1, 1, 1, "agrees"),
+            (3, 7, 2, "disagrees"),
+            (5, 5, 1, "absent")
+        ]
+    );
+    for claim in claims {
+        assert_eq!(claim["confidence"], "observed");
+        assert_eq!(claim["stream"], "dispatch-sample");
+        assert_eq!(claim["site_attribution"], "sole-interpreter-candidate");
+        assert!(claim["selector"].is_null());
+    }
+    assert_eq!(
+        claims[1]["events"],
+        json!([{"session_id":"41","process_id":41,"sequence_number":"11"},{"session_id":"41","process_id":41,"sequence_number":"12"}])
+    );
+    // The static row is unchanged and still names its own handler.
+    let three = workspace["handlers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["opcode"] == 3)
+        .unwrap();
+    assert_eq!(three["handler_index"], 3);
+    assert!(workspace["unknowns"].as_array().unwrap().iter().any(|u| {
+        u.as_str()
+            .unwrap()
+            .starts_with("1 observed dispatch claim disagrees")
+    }));
+    assert_eq!(workspace["sample_count"], 4);
+    // The viewer recomputes each comparison; a document cannot hide a contradiction.
+    let mut forged = document(root.path());
+    forged["workspaces"][0]["observed_claims"][1]["static_claim"]["state"] = json!("agrees");
+    assert!(!ui_accepts(&forged));
+}
+
+/// A one-shot header switch is withheld by the gate; the loop's table is
+/// built at runtime. Observed rows supply the claims and name the gap.
+#[test]
+fn withheld_static_claims_stay_withheld_beside_observed_claims() {
+    let source = "function run(code,stack,build){var pc=0;var ops=build();switch(code[pc]){case 1:stack.push(1);break;case 2:stack.pop();break;case 3:stack.length=0;break;}pc++;while(pc<code.length){ops[code[pc++]](stack);}return stack;}";
+    let root = tempfile::tempdir().unwrap();
+    let js = artifact(root.path(), 1, "javascript", source.as_bytes(), 0, 0);
+    let workspace = analyze(
+        root.path(),
+        &[js],
+        &[dispatch_sample(10, 1, 2, 2), dispatch_sample(11, 1, 6, 6)],
+    );
+    assert!(
+        omission(&workspace, "handler-withheld").is_some(),
+        "{workspace:#}"
+    );
+    let claims = workspace["observed_claims"].as_array().unwrap();
+    assert_eq!(
+        claims[0]["static_claim"],
+        json!({"state":"withheld","opcode":2,"handler_index":null,"byte_offset":null})
+    );
+    assert_eq!(claims[1]["static_claim"]["state"], "absent");
+}
+
+/// Owned two-level interpreter: an outer `switch` loop whose opcode 11
+/// handler runs an inner `ops[code[ip++]](s)` loop, plus a one-shot router
+/// that is not an interpreter. Opcode ranges are disjoint, so each site's
+/// static claims are its own.
+const TWO_LEVEL: &str = "function run(program,code,s){var pc=0;var ops=[function(t){t.acc+=1},function(t){t.acc*=2},function(t){t.halt=true}];function inner(){var ip=0;s.halt=false;while(!s.halt&&ip<code.length){ops[code[ip++]](s);}}while(pc<program.length){switch(program[pc++]){case 10:s.acc=0;break;case 11:inner();break;case 12:s.out.push(s.acc);break;case 13:return s.out;}}return s.out;}function name(k){switch(k){case 0:return 'a';case 1:return 'b';case 2:return 'c';}}";
+
+fn utf16(source: &str, byte: usize) -> u32 {
+    source[..byte].encode_utf16().count() as u32
+}
+
+/// V8's SharedFunctionInfo span of the `index`th `function(t)` of the
+/// inner table: its parameter `(` to just after its `}`.
+fn table_function(source: &str, index: usize) -> (u32, u32) {
+    let start = source.match_indices("function(t)").nth(index).unwrap().0 + "function".len();
+    let end = start + source[start..].find('}').unwrap() + 1;
+    (utf16(source, start), utf16(source, end))
+}
+
+/// A native JavaScript dispatch record of `source` in the test scope.
+#[allow(clippy::too_many_arguments)]
+fn js_row(
+    source: &str,
+    seq: u64,
+    anchor: usize,
+    indexed: bool,
+    selector: Option<u32>,
+    handler: Option<(u32, u32)>,
+    activation: u32,
+    parent: u32,
+    flags: u8,
+) -> Value {
+    let key = crate::vm_opcode::native_js::source_key(source.as_bytes()).unwrap();
+    let mut payload = [0u8; 128];
+    payload[..4].copy_from_slice(&[1, 0, 128, 0]);
+    payload[4] = if indexed { 2 } else { 1 };
+    payload[5] = if selector.is_some() { 1 } else { 3 };
+    payload[7] = flags | if handler.is_some() { 8 } else { 0 };
+    put(&mut payload, 8, 9, 4);
+    put(&mut payload, 12, utf16(source, anchor).into(), 4);
+    put(&mut payload, 16, key.length.into(), 4);
+    put(&mut payload, 20, selector.unwrap_or(0).into(), 4);
+    if let Some((start, end)) = handler {
+        put(&mut payload, 24, 9, 4);
+        put(&mut payload, 28, start.into(), 4);
+        put(&mut payload, 32, end.into(), 4);
+    }
+    put(&mut payload, 36, activation.into(), 4);
+    put(&mut payload, 40, parent.into(), 4);
+    put(&mut payload, 46, seq % 256, 2);
+    payload[48..80].copy_from_slice(&key.sha256);
+    let mut row = event("js_dispatch_observation", seq, 0, 0, &payload);
+    row["navigation_id"] = json!("0");
+    row
+}
+
+fn two_level_sites() -> (usize, usize, usize) {
+    (
+        TWO_LEVEL.find("switch(program").unwrap(),
+        TWO_LEVEL.find("ops[code").unwrap() + 3,
+        TWO_LEVEL.find("switch(k)").unwrap(),
+    )
+}
+
+#[test]
+fn native_javascript_claims_are_site_scoped_and_nesting_links_through_the_parent() {
+    let (outer, inner, router) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    let row = |seq, anchor, indexed, selector, handler, activation, parent, flags| {
+        js_row(
+            TWO_LEVEL, seq, anchor, indexed, selector, handler, activation, parent, flags,
+        )
+    };
+    let (add, double, halt) = (
+        table_function(TWO_LEVEL, 0),
+        table_function(TWO_LEVEL, 1),
+        table_function(TWO_LEVEL, 2),
+    );
+    let mut other = js_row("switch(z){}", 30, 0, false, Some(1), None, 9, 0, 1);
+    other["sequence_number"] = json!("30");
+    let events = [
+        row(10, outer, false, Some(10), None, 1, 0, 1),
+        row(11, outer, false, Some(11), None, 1, 0, 0),
+        row(12, inner, true, Some(0), Some(add), 2, 1, 1),
+        row(13, inner, true, Some(1), Some(double), 2, 1, 0),
+        row(14, inner, true, Some(2), Some(halt), 2, 1, 0),
+        // A runtime-replaced table entry: selector 1 ran the `add` handler.
+        row(15, inner, true, Some(1), Some(add), 2, 1, 0),
+        row(16, outer, false, Some(13), None, 1, 0, 0),
+        // A non-interpreter router, a position that is no site, and a
+        // string selector: retained and counted, never claimed.
+        row(17, router, false, Some(0), None, 3, 0, 1),
+        row(18, outer + 1, false, Some(10), None, 1, 0, 0),
+        row(19, outer, false, None, None, 1, 0, 0),
+        // Another script's record: not this workspace's evidence.
+        other,
+    ];
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    assert_eq!(workspace["native_js_observation_count"], 10);
+    let claims = workspace["observed_claims"].as_array().unwrap();
+    let summary = claims
+        .iter()
+        .map(|claim| {
+            (
+                claim["site"]["anchor_offset"].as_u64().unwrap() as usize,
+                claim["opcode"].as_u64().unwrap(),
+                claim["handler"]["kind"].as_str().unwrap(),
+                claim["sample_count"].as_u64().unwrap(),
+                claim["static_claim"]["state"].as_str().unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        summary,
+        [
+            (inner, 0, "handler-span", 1, "agrees"),
+            // Keyed by handler span: the replaced entry ran `add`.
+            (inner, 1, "handler-span", 1, "disagrees"),
+            (inner, 1, "handler-span", 1, "agrees"),
+            (inner, 2, "handler-span", 1, "agrees"),
+            (outer, 10, "switch-case", 1, "agrees"),
+            (outer, 11, "switch-case", 1, "agrees"),
+            (outer, 13, "switch-case", 1, "agrees"),
+        ]
+    );
+    for claim in claims {
+        assert_eq!(claim["stream"], "native-js");
+        assert_eq!(claim["site_attribution"], "exact");
+        assert_eq!(claim["selector"], claim["opcode"]);
+        assert!(claim["site"]["line"].is_u64());
+    }
+    assert!(workspace["unknowns"].as_array().unwrap().iter().any(|u| {
+        u.as_str()
+            .unwrap()
+            .starts_with("1 observed dispatch claim disagrees")
+    }));
+    for reason in [
+        "observed-claims-not-interpreter",
+        "native-js-observation-unsited",
+        "native-js-selector-not-integer",
+    ] {
+        assert!(omission(&workspace, reason).is_some(), "{reason}");
+    }
+    let nested = workspace["nested_guests"].as_array().unwrap();
+    assert_eq!(nested.len(), 1);
+    let guest = &nested[0];
+    assert_eq!(guest["runtime"], "javascript");
+    assert_eq!(guest["outer"]["activation_id"], 1);
+    assert_eq!(guest["outer"]["selector"], 11);
+    assert_eq!(guest["outer"]["dispatch_event"]["sequence_number"], "11");
+    assert_eq!(guest["outer"]["basis"], "contiguous-sequence");
+    assert_eq!(guest["outer"]["site"]["anchor_offset"], outer);
+    assert_eq!(guest["inner"]["site"]["anchor_offset"], inner);
+    assert_eq!(guest["inner"]["sample_count"], 4);
+    assert_eq!(
+        guest["inner"]["observed_opcodes"],
+        json!([{"opcode":0,"sample_count":1},{"opcode":1,"sample_count":2},{"opcode":2,"sample_count":1}])
+    );
+    // The record of other text is visible at the analysis input.
+    let analysis: Value = serde_json::from_slice(
+        &fs::read(root.path().join("analysis/vm-analysis-v1.json")).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        analysis["input_coverage"]["omissions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["reason"] == "native-js-observation-unmatched"
+                && row["observed_records"] == 1)
+    );
+    // The arming export names both interpreter sites, not the router.
+    let arming = &workspace["js_dispatch_arming"];
+    let anchors = arming["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| site["anchor_offset"].as_u64().unwrap() as usize)
+        .collect::<Vec<_>>();
+    assert_eq!(anchors, [inner, outer]);
+    let file = arming["file"].as_str().unwrap();
+    let key = crate::vm_opcode::native_js::source_key(TWO_LEVEL.as_bytes()).unwrap();
+    assert!(file.starts_with(&format!(
+        "{{\"sites\":[{{\"anchor_offset\":{inner},\"artifact_id\":\"1\",\"artifact_sha256\":\"{}\",\"byte_offset\":",
+        hex::encode(Sha256::digest(TWO_LEVEL.as_bytes()))
+    )));
+    assert!(file.contains(&format!(
+        "\"shape\":\"indexed-call\",\"source_length\":{},\"source_sha256\":\"{}\"",
+        key.length,
+        hex::encode(key.sha256)
+    )));
+    assert!(file.ends_with("],\"version\":1}"));
+    assert_eq!(arming["refused"], json!([]));
+}
+
+/// More nested guests, inner opcodes, and intervening events than
+/// producers before 2.21.0 kept (64 guests, 64 opcodes, and a 4096-event
+/// window for a contiguous outer dispatch) are kept whole.
+#[test]
+fn native_javascript_nesting_keeps_every_guest_opcode_and_window() {
+    let (outer, inner, _) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    let add = table_function(TWO_LEVEL, 0);
+    let row = |seq, anchor, indexed, selector, handler, activation, parent, flags| {
+        js_row(
+            TWO_LEVEL, seq, anchor, indexed, selector, handler, activation, parent, flags,
+        )
+    };
+    let mut seq = 10;
+    let mut next = || {
+        seq += 1;
+        seq
+    };
+    let mut events = vec![row(next(), outer, false, Some(10), None, 1, 0, 1)];
+    for guest in 0..70u32 {
+        events.push(row(next(), outer, false, Some(11), None, 1, 0, 0));
+        if guest == 69 {
+            // Another module's VM records between the outer dispatch and
+            // the inner activation keep the window contiguous.
+            for _ in 0..5000 {
+                events.push(event(
+                    "wasm_dispatch_observation",
+                    next(),
+                    0,
+                    999,
+                    &[0; 128],
+                ));
+            }
+        }
+        let opcodes = if guest == 0 { 70 } else { 1 };
+        for opcode in 0..opcodes {
+            let flags = u8::from(opcode == 0);
+            events.push(row(
+                next(),
+                inner,
+                true,
+                Some(opcode),
+                Some(add),
+                2 + guest,
+                1,
+                flags,
+            ));
+        }
+    }
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    let nested = workspace["nested_guests"].as_array().unwrap();
+    assert_eq!(nested.len(), 70);
+    let first = &nested[0]["inner"];
+    assert_eq!(first["observed_opcodes"].as_array().unwrap().len(), 70);
+    assert_eq!(first["omitted_opcode_count"], 0);
+    assert_eq!(first["sample_count"], 70);
+    assert_eq!(nested[69]["inner"]["activation_id"], 71);
+    assert!(
+        nested
+            .iter()
+            .all(|guest| guest["outer"]["basis"] == "contiguous-sequence")
+    );
+}
+
+/// A script with more interpreter candidates than one site file arms, as
+/// Turnstile's 32 do past 4 KiB, reaches the schema and the shipped UI
+/// with its whole file: the 256 sites the record's slot allows, and the
+/// rest refused at that limit.
+#[test]
+fn a_full_javascript_arming_export_is_accepted_whole() {
+    let source = (0..=crate::vm_opcode::native_js::SITE_LIMIT - 2)
+        .map(|n| format!("function more{n}(p){{var pc=0;while(pc<p.length){{switch(p[pc++]){{case 0:pc+=1;break;case 1:return pc;}}}}}}"))
+        .fold(TWO_LEVEL.to_owned(), |text, more| text + &more);
+    let root = tempfile::tempdir().unwrap();
+    let artifact = artifact(root.path(), 1, "javascript", source.as_bytes(), 0, 0);
+    let workspace = analyze(root.path(), std::slice::from_ref(&artifact), &[]);
+    let arming = &workspace["js_dispatch_arming"];
+    assert_eq!(
+        arming["sites"].as_array().unwrap().len(),
+        crate::vm_opcode::native_js::SITE_LIMIT
+    );
+    let refused = arming["refused"].as_array().unwrap();
+    assert_eq!(refused.len(), 1);
+    assert_eq!(refused[0]["reason"], "js-dispatch-site-limit");
+    let file = arming["file"].as_str().unwrap();
+    assert!(
+        (64 * 1024..128 * 1024).contains(&file.len()),
+        "{}",
+        file.len()
+    );
+}
+
+#[test]
+fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
+    let (outer, inner, _) = two_level_sites();
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", TWO_LEVEL.as_bytes(), 0, 0);
+    let add = table_function(TWO_LEVEL, 0);
+    let row = |seq, anchor, indexed, selector, handler, activation, parent, flags| {
+        js_row(
+            TWO_LEVEL, seq, anchor, indexed, selector, handler, activation, parent, flags,
+        )
+    };
+    let events = [
+        row(10, outer, false, Some(11), None, 1, 0, 1),
+        // parent unknown: never linked, not counted as unproven.
+        row(11, inner, true, Some(0), Some(add), 2, 0, 1 | 2),
+        // A reentrant activation at the outer site is not a nested guest.
+        row(12, outer, false, Some(10), None, 3, 1, 1),
+        // A parent that never dispatched in the retained rows.
+        row(13, inner, true, Some(0), Some(add), 5, 4, 1),
+    ];
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    assert!(workspace.get("nested_guests").is_none());
+    assert!(
+        omission(&workspace, "nested-guest-unproven")
+            .unwrap()
+            .starts_with("1 native JavaScript activation names")
+    );
+    // A threaded handler cycle is one guest, so a parent there is unproven.
+    let threaded =
+        include_str!("../../../../../tools/fixtures/dispatch-shapes/threaded-interpreter.js");
+    let roles = crate::vm::dispatch_roles("javascript", threaded.as_bytes()).unwrap();
+    let sites = roles
+        .js_sites()
+        .iter()
+        .filter(|site| site.kind == crate::vm::dispatch_shape::Kind::Threaded)
+        .map(|site| site.anchor.unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(sites.len(), 2);
+    let rows = [(1, sites[0], 1, 0), (2, sites[1], 2, 1)]
+        .map(|(seq, anchor, activation, parent)| {
+            let event = js_row(
+                threaded,
+                seq,
+                anchor,
+                true,
+                Some(0),
+                None,
+                activation,
+                parent,
+                1,
+            );
+            let artifact = json!({"kind":"javascript","session_id":"41","frame_id":"43"});
+            super::super::super::native_js::collect(&artifact, threaded.as_bytes(), &[event]).rows
+        })
+        .concat();
+    assert_eq!(rows.len(), 2);
+    let derived = super::super::derive(super::super::Inputs {
+        runtime: "javascript",
+        roles: Some(&roles),
+        classification: None,
+        handlers: &[],
+        withheld: &Default::default(),
+        samples: &[],
+        physical: &[],
+        guest: &[],
+        javascript: &rows,
+        indirect: &[],
+        tables: None,
+        events: &[],
+    });
+    assert!(derived.nested.is_empty());
+    assert!(
+        derived
+            .omissions
+            .iter()
+            .any(|row| row["reason"] == "nested-guest-unproven")
+    );
+}

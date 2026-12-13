@@ -62,7 +62,7 @@ const fixture = JSON.parse(await readFile(join(root, 'tests/research_ui/fixtures
 const workspace = fixture.workspaces[0];
 // Source-backed diagnostic copy, not runtime evidence. The Rust producer test
 // separately validates the actual emitted no-samples workspace.
-const opcodeSource = await readFile(join(root, 'apps/origin-trace-backend/src/vm_opcode.rs'), 'utf8');
+const opcodeSource = await readFile(join(root, 'apps/origin-trace-backend/src/vm_opcode/workspace.rs'), 'utf8');
 const samplerDetail = opcodeSource.match(/"reason":"sampler-unavailable", "detail":\s*("[^"\n]+")/);
 assert(samplerDetail, 'The no-samples producer diagnostic must be available to the UI regression');
 const samplerOmission = {reason: 'sampler-unavailable', detail: JSON.parse(samplerDetail[1])};

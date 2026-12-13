@@ -152,7 +152,7 @@ pub trait Node: Sized {
         None
     }
     /// A menu item's key equivalent and its modifier mask, where 0 means
-    /// Command alone.
+    /// Command alone; `None` unless both were read.
     fn key_equivalent(&self) -> Option<(String, i64)> {
         None
     }
@@ -1340,7 +1340,9 @@ mod mac {
         }
         fn key_equivalent(&self) -> Option<(String, i64)> {
             let character = self.text("AXMenuItemCmdChar")?;
-            let modifiers = self.number("AXMenuItemCmdModifiers").unwrap_or(0.0) as i64;
+            // A mask that could not be read (an accessibility timeout) is no
+            // key equivalent, never 0, which means Command alone.
+            let modifiers = self.number("AXMenuItemCmdModifiers")? as i64;
             Some((character, modifiers))
         }
         fn children(&self) -> Vec<Self> {
@@ -2123,7 +2125,7 @@ mod mac {
             .ok_or_else(|| lost("The capture browser shows no menu bar. Nothing was pressed."))?;
         let Some(item) = crate::browser_page::menu_item(bar, command) else {
             return Err(Error::conflict(format!(
-                "The capture browser's menus have no item with the {} key equivalent. Nothing was pressed.",
+                "The capture browser's menus have no single item with the {} key equivalent. Nothing was pressed.",
                 command.name()
             ))
             .with_code(Code::DependencyUnavailable));

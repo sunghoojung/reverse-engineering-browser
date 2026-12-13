@@ -47100,7 +47100,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-[ (History > Back), found by that key equivalent, never by title or typed shortcut. It brings the capture browser to the front first.",
+              "notes": "Presses the browser menu item whose key equivalent is Command-[ (History > Back), found by that key equivalent, never by title or typed shortcut. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -47145,7 +47145,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-] (History > Forward). It brings the capture browser to the front first.",
+              "notes": "Presses the browser menu item whose key equivalent is Command-] (History > Forward). It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -47190,7 +47190,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the browser menu item whose key equivalent is Command-R (View > Reload This Page); Shift-Command-R never matches. It brings the capture browser to the front first.",
+              "notes": "Presses the browser menu item whose key equivalent is Command-R (View > Reload This Page); Shift-Command-R never matches. It brings the capture browser to the front first. An item matches only when its modifiers read as Command alone, and when several match, only one in its own menu is pressed; otherwise nothing is (409 dependency_unavailable).",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",

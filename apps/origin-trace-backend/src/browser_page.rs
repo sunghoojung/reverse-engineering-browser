@@ -630,12 +630,28 @@ impl History {
             Self::Reload => ("r", 0),
         }
     }
+    /// The menu Chromium puts the command in, by its English title. Titles
+    /// are localized, so this only settles a tie between items that share
+    /// the key equivalent.
+    fn menu(self) -> &'static str {
+        match self {
+            Self::Back | Self::Forward => "History",
+            Self::Reload => "View",
+        }
+    }
 }
 
-/// The menu item with this key equivalent in the menu bar's top-level menus.
+/// The one menu item with this key equivalent in the menu bar's top-level
+/// menus. An item matches only when its modifier mask was read and is equal,
+/// so an unreadable mask never passes for Command alone. Several matches are
+/// narrowed to the command's own menu, and anything but exactly one left
+/// matches nothing, so no other command is ever pressed in its place.
 pub fn menu_item<N: Node>(menu_bar: N, command: History) -> Option<N> {
+    const MATCHES: usize = 8;
     let (key, modifiers) = command.key_equivalent();
+    let mut matches = Vec::new();
     for bar_item in menu_bar.children() {
+        let title = bar_item.name();
         for menu in bar_item.children() {
             for item in menu.children() {
                 if item.role().as_deref() != Some("AXMenuItem") {
@@ -644,12 +660,21 @@ pub fn menu_item<N: Node>(menu_bar: N, command: History) -> Option<N> {
                 if item.key_equivalent().is_some_and(|(character, mask)| {
                     character.eq_ignore_ascii_case(key) && mask == modifiers
                 }) {
-                    return Some(item);
+                    if matches.len() == MATCHES {
+                        return None;
+                    }
+                    matches.push((title.clone(), item));
                 }
             }
         }
     }
-    None
+    if matches.len() > 1 {
+        matches.retain(|(title, _)| title == command.menu());
+    }
+    match matches.len() {
+        1 => matches.pop().map(|(_, item)| item),
+        _ => None,
+    }
 }
 
 pub fn tabs_document(
@@ -1208,7 +1233,47 @@ mod tests {
             menu_item(bar.clone(), History::Back).unwrap().name,
             "Zurück"
         );
-        assert_eq!(menu_item(bar, History::Forward).unwrap().name, "Vor");
+        assert_eq!(
+            menu_item(bar.clone(), History::Forward).unwrap().name,
+            "Vor"
+        );
+        // An item whose mask could not be read is no match, not Command alone.
+        let mut unread = item("Force Reload", "R", 0);
+        unread.key = None;
+        let mut view = node("AXMenu", "", (0.0, 0.0, 1.0, 1.0));
+        view.children = vec![unread];
+        let only_unread = Fake {
+            children: vec![Fake {
+                children: vec![view],
+                ..node("AXMenuBarItem", "View", (0.0, 0.0, 1.0, 1.0))
+            }],
+            ..node("AXMenuBar", "", (0.0, 0.0, 1.0, 1.0))
+        };
+        assert!(menu_item(only_unread, History::Reload).is_none());
+        // Two items share Command-R: the one in the View menu is pressed, and
+        // with neither there, nothing is.
+        let bar_with = |titles: [&'static str; 2]| Fake {
+            children: titles
+                .into_iter()
+                .zip(["first", "second"])
+                .map(|(title, name)| {
+                    let mut menu = node("AXMenu", "", (0.0, 0.0, 1.0, 1.0));
+                    menu.children = vec![item(name, "R", 0)];
+                    Fake {
+                        children: vec![menu],
+                        ..node("AXMenuBarItem", title, (0.0, 0.0, 1.0, 1.0))
+                    }
+                })
+                .collect(),
+            ..node("AXMenuBar", "", (0.0, 0.0, 1.0, 1.0))
+        };
+        assert_eq!(
+            menu_item(bar_with(["Develop", "View"]), History::Reload)
+                .unwrap()
+                .name,
+            "second"
+        );
+        assert!(menu_item(bar_with(["Ansicht", "Entwickler"]), History::Reload).is_none());
     }
 
     #[test]

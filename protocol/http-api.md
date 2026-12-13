@@ -740,7 +740,9 @@ session the connection started.
   `previous_tab_kept` names why the old tab stayed, if it did. `new_tab`
   opens a URL beside the others. `back`, `forward` and `reload` press the
   menu item with key equivalent Command-[, Command-] or Command-R, matched by
-  key equivalent. `switch_tab` presses the tab at `index`; `close_tab` presses
+  key equivalent with modifiers read as Command alone; when several items
+  match, only one in the History or View menu is pressed, otherwise none is
+  (409 `dependency_unavailable`). `switch_tab` presses the tab at `index`; `close_tab` presses
   the close button of the tab at `index` or of the active tab, and never
   closes the last tab (409 `state_conflict`). `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`

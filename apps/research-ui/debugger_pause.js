@@ -696,10 +696,10 @@ function createDebuggerPause(hooks = {}) {
 
 /* The titlebar label (SAFETY.md): wherever the researcher is in the app, a
  * session that turned the experiment on says so, and so does a document the
- * debugger holds and a paused page. It reads the session context once, then
- * the debugger state while the window is visible, and only in a live window
- * whose session turned the experiment on; any other window shows nothing and
- * asks nothing. */
+ * debugger holds and a paused page. It reads the session context until it
+ * answers, then the debugger state while the window is visible, and only in a
+ * live window whose session turned the experiment on; any other window shows
+ * nothing and asks nothing. */
 function createDebuggerIndicator({element, fetch: fetcher, live, visible = () => true,
   setTimer = setTimeout, clearTimer = clearTimeout}) {
   let timer = 0, on = false, stopped = false;

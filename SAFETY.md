@@ -307,8 +307,9 @@ it.
   ran, never to Start Again after it ran) and is never saved or read from the
   app's environment, `REB_NATIVE_DEBUGGER=1` for `make live`, or
   `native_debugger` for an agent's `start_live_session` or
-  `reb-api session start`, which never inherit it from their environment. Only then does the launcher pass Brave
-  `--reb-native-debugger` and tell the backend its socket. Without it the
+  `reb-api session start`, which never inherit it from their environment.
+  Only then does the launcher pass Brave `--reb-native-debugger` and tell the
+  backend its socket. Without it the
   state is `availability: unsupported` and every action is refused before
   anything is sent, so nothing pauses, steps or resumes and no frames, scopes
   or values are invented. It is never turned on for a passive observation

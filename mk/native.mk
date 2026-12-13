@@ -96,15 +96,21 @@ $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot_graph.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot_json.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot_load.o
+DECODER_OBJECTS := $(BUILD_DIR)/src/analysis/decoder.o \
+	$(BUILD_DIR)/src/analysis/decoder_codecs.o \
+	$(BUILD_DIR)/src/analysis/decoder_inspect.o \
+	$(BUILD_DIR)/src/analysis/decoder_json.o \
+	$(BUILD_DIR)/src/analysis/decoder_jwt.o \
+	$(BUILD_DIR)/src/analysis/decoder_sha2.o
 $(DECODER_BINARY): $(BUILD_DIR)/apps/reb-decoder/main.o \
-	$(BUILD_DIR)/src/analysis/decoder.o
+	$(DECODER_OBJECTS)
 $(NATIVE_CONSOLE_BINARY): $(BUILD_DIR)/apps/native-console/main.o $(NATIVE_CONSOLE_IO_OBJECT)
 $(BUILD_DIR)/apps/native-console/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(DECODER_BINARY): LDLIBS += $(ZLIB_LIBS)
 
 # Authored sanitizer fixtures call the same parser through a test-only process.
 # Never package this driver.
-$(BUILD_DIR)/reb-decoder-test: $(BUILD_DIR)/tools/decoder-test-driver.o $(BUILD_DIR)/src/analysis/decoder.o mk/native.mk
+$(BUILD_DIR)/reb-decoder-test: $(BUILD_DIR)/tools/decoder-test-driver.o $(DECODER_OBJECTS) mk/native.mk
 	@mkdir -p $(@D)
 	$(CXX) $(filter %.o,$^) $(LDFLAGS) $(LDLIBS) $(ZLIB_LIBS) -o $@
 
@@ -145,7 +151,7 @@ $(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TE
 
 -include $(NATIVE_OBJECTS:.o=.d)
 
-$(BUILD_DIR)/check-decoder-scale: $(BUILD_DIR)/tools/check-decoder-scale.o $(BUILD_DIR)/src/analysis/decoder.o
+$(BUILD_DIR)/check-decoder-scale: $(BUILD_DIR)/tools/check-decoder-scale.o $(DECODER_OBJECTS)
 	@mkdir -p $(@D)
 	$(CXX) $(filter %.o,$^) $(LDFLAGS) $(LDLIBS) $(ZLIB_LIBS) -o $@
 -include $(BUILD_DIR)/tools/check-decoder-scale.d

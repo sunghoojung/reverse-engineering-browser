@@ -163,3 +163,4 @@ privacy, and implementation limits are documented in
 - Global, tab, frame, worker, origin, artifact, and session scopes.
 - Human, agent, and synthetic actions identified separately.
 - Local capability-based API for authorized agent access.
+- Browser use for agents on their own live sessions: a page snapshot with element refs, a screenshot with refs drawn, clicks and typing by ref, navigation, tabs and settle waits, each action naming where its evidence starts ([browser use](../../protocol/http-api.md#browser-use)).

@@ -185,6 +185,54 @@ or for public pages the researcher names under SAFETY.md's passive observation r
 See [SAFETY.md](../../SAFETY.md) and
 [live session control](../../protocol/http-api.md#live-session-control).
 
+### Browser use in an agent's own session
+
+With `--permission full` an agent can use its own session's capture browser
+like a browser-use agent and then read what each step caused. One command
+sets it up, run from the checkout on the Mac that runs Origin Trace:
+
+| Client | One-step setup |
+| --- | --- |
+| Claude Code | `claude mcp add --transport stdio origin-trace -- "$PWD/scripts/reb-api-mcp.sh" --permission full` |
+| Codex | `codex mcp add origin-trace -- "$PWD/scripts/reb-api-mcp.sh" --permission full` |
+| T3 Code | Run the Claude Code or Codex command above for the provider T3 Code launches; T3 Code providers read that agent's own MCP configuration |
+| Cursor, Grok Bot and others | `scripts/reb-api-mcp.sh --print-config cursor --permission full` (or `grok`, `claude`, `codex`, `t3`) prints the configuration to paste |
+
+macOS must grant two permissions to the app that started the session, which
+for these clients is the app at the top of the process tree: the terminal
+(Terminal, iTerm, Ghostty and so on) for a CLI, or T3 Code, Codex or Cursor
+for their own windows. Grant Accessibility in System Settings > Privacy &
+Security > Accessibility for every browser tool, and Screen & System Audio
+Recording for `get_browser_screenshot`, then quit and reopen that app. A
+missing grant is refused with `dependency_unavailable`, and the error names
+the app it found.
+
+The loop the tools are built for:
+
+1. `start_live_session` for the authorized target, with `url`.
+2. `get_browser_snapshot` reads the page as nodes with refs (`e1`, `e2`, ...)
+   for links, controls and frames; `get_browser_screenshot` with `refs` 1
+   shows the same refs drawn on the page.
+3. `browser_action` `click` or `type` with a `ref` (`clear` and `submit` for
+   forms), `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
+   `close_tab` or `scroll`, then `wait` for `network_idle` or `load`.
+4. `get_events` with `after` set to the action's `events_after` reads exactly
+   the records that action caused; `get_requests` and the other evidence
+   reads work as usual.
+5. `session_action` `end` with `confirm` true.
+
+`get_browser_tabs` lists tabs by index for `switch_tab` and `close_tab`. A
+ref stays with its element across snapshots while the element exists, and a
+ref whose element left the page is refused rather than clicked somewhere
+else. Below Full access the browser tools are not listed. With the raw flags
+`--allow-effects --allow-session-start` they are listed without the
+screenshot, and snapshots carry control names, link targets and positions but
+no page text. The tools send real input that pages cannot tell from a
+person's: use them only where the authorization covers interacting with the
+target, and do not use the Mac while an agent drives it.
+[Browser use](../../protocol/http-api.md#browser-use) has the details and
+[SAFETY.md](../../SAFETY.md) the browser UI actions that exist.
+
 ### Permission levels
 
 `--permission` is one ordered setting in place of the flags above, with the
@@ -203,7 +251,7 @@ scripts/reb-api-mcp.sh --print-config claude --permission auto
 | `read-only` | Structural reads; every result has captured content omitted | Any |
 | `ask` | Also every effectful operation except running captured Wasm, content still omitted | Keep the client asking before each `origin-trace` tool call, as Claude Code does by default for MCP tools |
 | `auto` | The same tools as `ask` | Let the client run `origin-trace` tools without asking: in Claude Code an allow rule for `mcp__origin-trace`; in other clients their own approval setting for this server |
-| `full` | Also `start_live_session`, `session_action`, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
+| `full` | Also `start_live_session`, `session_action`, the browser tools (`get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot`, `browser_action`), `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`, `export_requests_har`, `run_wasm_function`, `get_wasm_runs` and `get_wasm_run_memory`, with content in results | As for `auto`, if the agent should act without asking |
 
 The server cannot see whether the client asks, so `ask` and `auto` list the
 same tools; `get_session_context` reports the level in `mcp_admission` so the

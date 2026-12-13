@@ -169,7 +169,7 @@ stands for, and the server applies exactly those:
 | `read-only` | `--omit-content` | The read-only projection, content omitted |
 | `ask` | `--allow-effects --omit-content` | Also every effectful operation except `run_wasm_function`, which is a content read (`full` only) |
 | `auto` | `--allow-effects --omit-content` | The same as `ask`; whether a person approves each call is the client's setting |
-| `full` | `--allow-effects --allow-session-start --allow-content` | Also `start_live_session`, `session_action` and the content reads, with content in results |
+| `full` | `--allow-effects --allow-session-start --allow-content` | Also `start_live_session`, `session_action`, the [browser tools](#browser-use) and the content reads, with content in results |
 
 `--permission` cannot be combined with the individual flags, and those flags
 keep their meaning without it. `get_session_context` reports the connection's
@@ -184,9 +184,10 @@ authorization.
 
 `x-reb-mcp.content_reads` names the operations whose purpose is captured
 content, `get_artifact_text`, `search_artifact_text`, `search_wasm_inspection`
-and `export_requests_har`, and the offline Wasm runs `run_wasm_function`,
+and `export_requests_har`, the offline Wasm runs `run_wasm_function`,
 `get_wasm_runs` and `get_wasm_run_memory`, since running captured code
-discloses what it computes. They are listed only
+discloses what it computes, and `get_browser_screenshot`, whose pixels are
+the page. They are listed only
 with `--allow-content` (which `full` sets, and which conflicts with
 `--omit-content`), and a call without it is refused before any request. With
 it, `get_source_format` also lays out request and response bodies. Content is
@@ -661,10 +662,10 @@ the session directory, endpoint file and launch log; the MCP result omits
 them and shows the home folder in launcher errors as `~`.
 
 `reb-api mcp --allow-session-start` requires `--allow-effects`. It lists
-`start_live_session` and `session_action` (the operations named in
-`x-reb-mcp.session_start.operations`, hidden otherwise) and starts even when
-its endpoint is missing or not live. `session_action` is accepted only for a
-session this connection started; a connection bound to the researcher's
+`start_live_session`, `session_action` and the browser tools (the operations
+named in `x-reb-mcp.session_start.operations`, hidden otherwise) and starts
+even when its endpoint is missing or not live. These operations are accepted
+only for a session this connection started; a connection bound to the researcher's
 session gets a refusal without a request. Starting again first ends the
 session this connection started. Under `--require-live`, `session_action`
 `end` stays available when capture has expired or stopped.
@@ -674,6 +675,81 @@ successful start rebinds the connection to that session's own
 and any other endpoint or instance change still retires the connection. After
 a successful `session_action` `end`, the connection is unbound again (or, without
 `--allow-session-start`, retired).
+
+### Browser use
+
+Four operations let an agent use its own session's capture browser the way a
+person does, then read the evidence each step caused. They act only on the
+window of the process holding the session's `--brave-profile`, read it
+through the same accessibility tree as the input actions above, and need the
+same Accessibility grant. They return 409 `idle_backend` unless `capture_mode`
+is `live`, `target_unavailable` when no process holds the profile or no
+window, tab strip or page is found, and `dependency_unavailable` without
+Accessibility or off macOS. No DevTools protocol, extension or page JavaScript
+is used. Through MCP they are session operations, so only `--permission full`
+(or `--allow-effects --allow-session-start`) lists them, and only for a
+session the connection started.
+
+- `GET /api/browser/tabs` (`get_browser_tabs`) returns the window's tab strip
+  in order, each tab's `index`, `title` (bounded like a control name) and
+  `active`, plus `active_index`, the active page's `url` and whether it
+  `loaded`. The tab strip is the tab group outside every web area, so a page's
+  own tab widgets are never listed.
+- `GET /api/browser/snapshot` (`get_browser_snapshot`) walks the active page,
+  cross-origin frames included, into `nodes`: links (with `url`), every
+  control role `list_inputs` knows (with `name`, `checked`, `disabled`,
+  `focused`), frames (`frame_depth`), and, with `page_text=1`, headings
+  (`level`), text runs, image descriptions and field `value`s. Each node has
+  a viewport rectangle, `visible`, and a `ref` (`e1`, `e2`, ...). A ref stays
+  with its element across snapshots while the element exists, and `click`,
+  `type` and `scroll` accept it. Password fields are `masked` and their values
+  are never read. A walk keeps at most 2000 nodes, visits at most 10,000,
+  descends 96 levels and stops after 6 seconds; `truncated` and `truncation`
+  (`nodes`, `depth` or `time`) say which limit applied. One text value is cut
+  at 400 characters with `text_truncated`. A page returns `limit` nodes (1 to
+  1000, default 200) and stops early after 60,000 characters of page text;
+  `next_offset` with the same `snapshot_id` reads the next page from the
+  stored snapshot, so pages agree. Only the latest snapshot is kept; an older
+  `snapshot_id` is 409 `state_conflict`. Below `page_text=1`, text nodes are
+  left out and counted in `text_nodes_withheld`. `reb-api mcp` never lists
+  `page_text` and passes 1 only with `--allow-content`
+  (`x-reb-mcp.page_text`).
+- `GET /api/browser/screenshot` (`get_browser_screenshot`) captures only the
+  page rectangle of the capture browser's own window, scales it to
+  `max_width` (320 to 1920, default 1024; never up) and encodes `format`
+  `jpeg` (default) or `png`. JPEG quality, then width, steps down until the
+  image is at most 1 MiB, otherwise 409 `resource_limit`. `refs=1` draws the
+  latest snapshot's visible link and control refs, at their current
+  positions, as labeled boxes (409 `state_conflict` without a snapshot). The
+  response is JSON with `image.base64`, `image.media_type`, size, `scale` and
+  `refs_drawn`. It needs Screen Recording granted to the app that started the
+  session; without it the request is refused with 409 `dependency_unavailable`
+  naming that app and the System Settings pane. Nothing is written to disk.
+  `reb-api mcp` lists it only with `--allow-content` and returns the image as
+  an MCP image content block (`x-reb-mcp.image_results`), after checking its
+  declared type, signature and decoded size, with the rest of the result as
+  text.
+- `POST /api/browser/actions` (`browser_action`) takes one action object.
+  `click` (`ref`, or `x` and `y`, or `role` and `name`, plus `count`),
+  `type` (`text`, optional `ref` to click first, `clear` to select and delete
+  the field's text first, `submit` to press Enter after), `press` and
+  `scroll` (`dx` and `dy`, or `ref` to scroll that element into view) are the
+  input actions above with refs. `navigate` opens an HTTP(S) URL without
+  credentials in a new tab through the `open_url` relay, then presses the
+  replaced tab's own close button; the new page has no back history, and
+  `previous_tab_kept` names why the old tab stayed, if it did. `new_tab`
+  opens a URL beside the others. `back`, `forward` and `reload` press the
+  menu item with key equivalent Command-[, Command-] or Command-R, matched by
+  key equivalent. `switch_tab` presses the tab at `index`; `close_tab` presses
+  the close button of the tab at `index` or of the active tab, and never
+  closes the last tab (409 `state_conflict`). `wait` polls the store every
+  100 ms and returns `settled` once no network record arrived for `quiet_ms`
+  (100 to 10,000, default 500) and, with `until` `load`, the active page also
+  reports it loaded; at most `timeout_ms` (100 to 30,000, default 10,000).
+  Every action needs recording capture (409 `native_capture_unavailable`), and
+  every result carries `events_after`, the store position before the action:
+  pass it as `after` to `get_events` or `wait_for_events` to read exactly the
+  records the action caused. `session_action` keeps its own input actions.
 
 ### Native Console for agents
 

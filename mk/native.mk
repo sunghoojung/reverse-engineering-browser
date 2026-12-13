@@ -191,8 +191,12 @@ $(JS_INVOCATION_TEST): $(BUILD_DIR)/tests/js_invocation_test.o $(BUILD_DIR)/src/
 
 # Overlay producer and core consumer of the network request target/body records
 # and the request_body artifact policy of the production receiver.
-$(BUILD_DIR)/tests/network_request_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
-$(NETWORK_REQUEST_TEST): $(BUILD_DIR)/tests/network_request_test.o $(BUILD_DIR)/src/capture/event.o \
+NETWORK_REQUEST_TEST_OBJECTS := $(BUILD_DIR)/tests/network_request_test.o \
+	$(BUILD_DIR)/tests/network_request_test_bodies.o \
+	$(BUILD_DIR)/tests/network_request_test_headers.o \
+	$(BUILD_DIR)/tests/network_request_test_responses.o
+$(NETWORK_REQUEST_TEST_OBJECTS): CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(NETWORK_REQUEST_TEST): $(NETWORK_REQUEST_TEST_OBJECTS) $(BUILD_DIR)/src/capture/event.o \
 	$(ARTIFACT_OBJECTS)
 $(BUILD_DIR)/tests/network_scope_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(NETWORK_SCOPE_TEST): $(BUILD_DIR)/tests/network_scope_test.o $(BUILD_DIR)/src/capture/event.o

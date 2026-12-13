@@ -2631,10 +2631,14 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     guard !liveSessionCoordinator.isRunning else { return }
     // REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1 is the advanced route to the macOS
     // Keychain for these automatic sessions; the panel never offers it.
+    let options = selectedOptions
+    // The pausing debugger experiment is for the one session it was chosen
+    // for, so a reopen later in this run starts without it.
+    selectedOptions.nativeDebugger = false
     startAutomaticLiveSession(
       LiveCaptureContent.resolve(
         environment: ProcessInfo.processInfo.environment, mode: selectedCaptureMode, modeChosen: panelChoseMode),
-      options: selectedOptions,
+      options: options,
       useSystemKeychain: configuredAutomaticSystemKeychain()
     )
   }
@@ -2666,6 +2670,9 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       automaticSessionSuppressed = false
       selectedCaptureMode = mode
       selectedOptions = options
+      // The pausing debugger experiment holds for this session and its Retry
+      // only; the next session's panel and any reopen start without it.
+      selectedOptions.nativeDebugger = false
       panelChoseMode = true
       saveLiveSessionPreferences()
       let content = LiveCaptureContent.resolve(

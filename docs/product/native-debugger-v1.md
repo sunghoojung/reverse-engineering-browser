@@ -209,7 +209,7 @@ cannot get.
 
 - Off by default. The launcher passes `--reb-native-debugger` only to a
   session started with the experiment: the start panel's "Pausing debugger
-  (experiment)" option, which is never saved for the next session,
+  (experiment)" option, which applies to that one session and is never saved,
   `REB_NATIVE_DEBUGGER=1` for `make live`, or `native_debugger` for
   `reb-api session start` and `start_live_session`. The session context
   reports the choice as `capture_options.native_debugger`. Without the switch

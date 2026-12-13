@@ -302,8 +302,8 @@ it.
   socket (`get_native_debugger`, `native_debugger_action`), and the pausing
   debugger is an experiment, never a default. It is off unless one session
   turns it on by an explicit, visible action: **Pausing debugger
-  (experiment)** in the start panel's Advanced options, which is never saved
-  for a later run, `REB_NATIVE_DEBUGGER=1` for `make live`, or
+  (experiment)** in the start panel's Advanced options, which applies to that
+  one session and is never saved, `REB_NATIVE_DEBUGGER=1` for `make live`, or
   `native_debugger` for an agent's `start_live_session` or
   `reb-api session start`. Only then does the launcher pass Brave
   `--reb-native-debugger` and tell the backend its socket. Without it the

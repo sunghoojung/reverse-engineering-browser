@@ -130,6 +130,8 @@
       detail: 'Keep every br_table, call_indirect and execution record instead of up to 1024 a second. A hot loop can write millions; turns on Wasm dispatch sampling.'},
     {key: 'ignore_debugger_statements', name: 'Ignore debugger statements',
       detail: 'Pages cannot pause the browser with a debugger statement.'},
+    {key: 'native_debugger', name: 'Pausing debugger (experiment)',
+      detail: 'Lets you, or an agent allowed to take effects, stop a document you choose and read its values. Pausing changes the page’s timing and the page can detect it. For this session only; never for passive observation.'},
     {key: 'document_start', name: 'Allow document-start Console scripts',
       detail: 'A live Console may arm a script that runs before page scripts, after you confirm it there.'},
     {key: 'canvas_images', name: 'Canvas images', content: true,

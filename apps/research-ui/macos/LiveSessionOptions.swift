@@ -22,6 +22,10 @@ struct LiveSessionOptions: Equatable {
   // (protocol/native-wasm-dispatch-v1.md). It needs Wasm dispatch.
   var wasmEveryRecord = false
   var ignoreDebuggerStatements = true
+  // The pausing debugger experiment (protocol/native-debugger-pause-v1.md):
+  // off unless chosen, for this session only. It arms nothing by itself; a
+  // document is allowed later in the Sources debugger or by an agent.
+  var nativeDebugger = false
   // Content-mode capture: a Metadata session records neither.
   var canvasImages = true
   var invocationDigests = true
@@ -48,6 +52,7 @@ struct LiveSessionOptions: Equatable {
     ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH"),
     ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD"),
     ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE"),
+    ("native_debugger", \.nativeDebugger, "REB_NATIVE_DEBUGGER"),
     ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES"),
     ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS"),
     ("document_start", \.documentStart, "REB_CONSOLE_DOCUMENT_START"),
@@ -95,10 +100,11 @@ struct LiveSessionOptions: Equatable {
     })
   }
 
-  // Fresh profile is a choice for this app run only. Saved, it would start
-  // every later run's automatic session signed out, with no panel on screen
-  // to show why.
-  private static let savedFields = fields.filter { $0.key != "fresh_profile" }
+  // Fresh profile and the pausing debugger are choices for this app run only.
+  // Saved, the first would start every later run's automatic session signed
+  // out, and the second would turn an experiment on with no panel on screen
+  // to show it was chosen (SAFETY.md).
+  private static let savedFields = fields.filter { !["fresh_profile", "native_debugger"].contains($0.key) }
 
   var stored: [String: Bool] {
     Dictionary(uniqueKeysWithValues: Self.savedFields.map { ($0.key, self[keyPath: $0.path]) })
@@ -140,6 +146,7 @@ struct LiveSessionOptions: Equatable {
       "REB_NATIVE_WASM_CALL_INDIRECT": on(wasm),
       "REB_NATIVE_WASM_EVERY_RECORD": on(everyRecord),
       "REB_NATIVE_QUIET_MODE": on(ignoreDebuggerStatements),
+      "REB_NATIVE_DEBUGGER": on(nativeDebugger),
       "REB_CONSOLE_DOCUMENT_START": on(documentStart),
       "REB_CAPTURE_BROWSER_INTERNAL": on(browserInternal),
       "REB_CAPTURE_EXTENSION_TRAFFIC": on(extensionTraffic),

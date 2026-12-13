@@ -96,19 +96,51 @@ bool LoadSnapshot(const std::filesystem::path& snapshot_path,
 
 std::string BoundedText(std::string_view value, std::size_t limit = 256);
 
-std::string_view EdgeTypeAt(const SnapshotData& data,
-                            std::size_t edge_offset,
-                            std::size_t edge_type_field) noexcept;
+// The edge readers run once per edge in search, probe and the dominator pass,
+// so they are defined here, where every one of those sources can inline them.
+inline std::string_view EdgeTypeAt(const SnapshotData& data,
+                                   const std::size_t edge_offset,
+                                   const std::size_t edge_type_field) noexcept {
+  const std::uint64_t type_index = data.edges[edge_offset + edge_type_field];
+  return type_index < data.edge_types.size()
+             ? std::string_view(data.edge_types[static_cast<std::size_t>(type_index)])
+             : std::string_view("unknown");
+}
+
+inline bool IsWeakEdge(const SnapshotData& data,
+                       const std::size_t edge_offset,
+                       const std::size_t edge_type_field) noexcept {
+  return EdgeTypeAt(data, edge_offset, edge_type_field) == "weak";
+}
 
 bool BuildEdgeStarts(const SnapshotData& data,
                      const SnapshotLayout& layout,
                      std::vector<GraphIndex>& edge_starts,
                      std::string& error);
 
-bool EdgeTarget(const SnapshotData& data,
-                const SnapshotLayout& layout,
-                std::size_t edge_ordinal,
-                GraphIndex& target) noexcept;
+inline bool EdgeTarget(const SnapshotData& data,
+                       const SnapshotLayout& layout,
+                       const std::size_t edge_ordinal,
+                       GraphIndex& target) noexcept {
+  if (edge_ordinal >= layout.stored_edges) {
+    return false;
+  }
+  const std::size_t edge_offset = edge_ordinal * layout.edge_width;
+  if (IsWeakEdge(data, edge_offset, layout.edge_type_field)) {
+    return false;
+  }
+  const std::uint64_t raw_target = data.edges[edge_offset + layout.edge_target_field];
+  if (raw_target % layout.node_width != 0) {
+    return false;
+  }
+  const std::uint64_t target_ordinal = raw_target / layout.node_width;
+  if (target_ordinal >= layout.stored_nodes ||
+      target_ordinal >= std::numeric_limits<GraphIndex>::max()) {
+    return false;
+  }
+  target = static_cast<GraphIndex>(target_ordinal);
+  return true;
+}
 
 std::uint64_t SaturatingAdd(std::uint64_t left, std::uint64_t right, bool& saturated) noexcept;
 

@@ -14,6 +14,22 @@
 #include "heap_snapshot_internal.hpp"
 
 namespace reb {
+namespace heap_snapshot_detail {
+
+std::string BoundedText(const std::string_view value, const std::size_t limit) {
+  if (value.size() <= limit) {
+    return std::string(value);
+  }
+  if (limit <= 3) {
+    return std::string(value.substr(0, limit));
+  }
+  std::string output(value.substr(0, limit - 3));
+  output.append("...");
+  return output;
+}
+
+}  // namespace heap_snapshot_detail
+
 namespace {
 
 using heap_snapshot_detail::BoundedText;

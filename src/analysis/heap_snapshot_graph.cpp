@@ -6,19 +6,12 @@
 #include <filesystem>
 #include <limits>
 #include <string>
-#include <string_view>
 #include <utility>
 #include <vector>
 
 namespace reb {
 namespace heap_snapshot_detail {
 namespace {
-
-bool IsWeakEdge(const SnapshotData& data,
-                const std::size_t edge_offset,
-                const std::size_t edge_type_field) noexcept {
-  return EdgeTypeAt(data, edge_offset, edge_type_field) == "weak";
-}
 
 struct DfsFrame final {
   GraphIndex node = 0;
@@ -40,27 +33,6 @@ DfsFrame MakeDfsFrame(const SnapshotData& data,
 }
 
 }  // namespace
-
-std::string BoundedText(const std::string_view value, const std::size_t limit) {
-  if (value.size() <= limit) {
-    return std::string(value);
-  }
-  if (limit <= 3) {
-    return std::string(value.substr(0, limit));
-  }
-  std::string output(value.substr(0, limit - 3));
-  output.append("...");
-  return output;
-}
-
-std::string_view EdgeTypeAt(const SnapshotData& data,
-                            const std::size_t edge_offset,
-                            const std::size_t edge_type_field) noexcept {
-  const std::uint64_t type_index = data.edges[edge_offset + edge_type_field];
-  return type_index < data.edge_types.size()
-             ? std::string_view(data.edge_types[static_cast<std::size_t>(type_index)])
-             : std::string_view("unknown");
-}
 
 bool BuildEdgeStarts(const SnapshotData& data,
                      const SnapshotLayout& layout,
@@ -93,30 +65,6 @@ std::uint64_t SaturatingAdd(const std::uint64_t left,
     return std::numeric_limits<std::uint64_t>::max();
   }
   return left + right;
-}
-
-bool EdgeTarget(const SnapshotData& data,
-                const SnapshotLayout& layout,
-                const std::size_t edge_ordinal,
-                GraphIndex& target) noexcept {
-  if (edge_ordinal >= layout.stored_edges) {
-    return false;
-  }
-  const std::size_t edge_offset = edge_ordinal * layout.edge_width;
-  if (IsWeakEdge(data, edge_offset, layout.edge_type_field)) {
-    return false;
-  }
-  const std::uint64_t raw_target = data.edges[edge_offset + layout.edge_target_field];
-  if (raw_target % layout.node_width != 0) {
-    return false;
-  }
-  const std::uint64_t target_ordinal = raw_target / layout.node_width;
-  if (target_ordinal >= layout.stored_nodes ||
-      target_ordinal >= std::numeric_limits<GraphIndex>::max()) {
-    return false;
-  }
-  target = static_cast<GraphIndex>(target_ordinal);
-  return true;
 }
 
 bool BuildSnapshotSummary(const std::filesystem::path& snapshot_path,

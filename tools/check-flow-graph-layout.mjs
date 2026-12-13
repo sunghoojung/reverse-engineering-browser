@@ -12,7 +12,7 @@ import {readFile} from 'node:fs/promises';
 import {performance} from 'node:perf_hooks';
 import {runInThisContext} from 'node:vm';
 
-for (const file of ['graph_layout_client.js', 'flow_graph_layout.js']) {
+for (const file of ['graph_layout_client.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js']) {
   const url = new URL(`../apps/research-ui/${file}`, import.meta.url);
   runInThisContext(await readFile(url, 'utf8'), {filename: url.pathname});
 }

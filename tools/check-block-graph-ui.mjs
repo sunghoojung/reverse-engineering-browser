@@ -748,7 +748,7 @@ globalThis.create = createBlockGraphView;`, context);
     getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, innerWidth: 1180, devicePixelRatio: 1, dispatchEvent: () => true,
     URLSearchParams, AbortController, AbortSignal, DOMException, MessageChannel};
   // No Worker here, so the Graph pane's pipeline runs on this thread.
-  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
+  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
   runInNewContext(`${(await Promise.all(scripts.map(name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8')))).join('\n')}
 globalThis.create = createFlowGraphPanel;`, context);
   const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -817,7 +817,7 @@ globalThis.create = createFlowGraphPanel;`, context);
     getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, innerWidth: 1180, devicePixelRatio: 1, dispatchEvent: () => true,
     URLSearchParams, AbortController, AbortSignal, DOMException, MessageChannel};
   // No Worker here, so the Graph pane's pipeline runs on this thread.
-  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
+  const scripts = ['graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
   // The layouts the pipeline draws, for the drawing's size.
   runInNewContext(`${(await Promise.all(scripts.map(name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8')))).join('\n')}
 globalThis.laidOut = [];

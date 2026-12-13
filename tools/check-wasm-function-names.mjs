@@ -289,7 +289,7 @@ async function checkFlow() {
   const context = {document, window, Event, location: {protocol: 'http:'}, addEventListener: () => {}, fetch: fetcher,
     requestAnimationFrame: fn => setTimeout(() => fn(performance.now()), 0), cancelAnimationFrame: clearTimeout, performance, queueMicrotask, MessageChannel,
     getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, innerWidth: 1180, devicePixelRatio: 1, dispatchEvent: () => true, URLSearchParams, AbortSignal};
-  const scripts = ['wasm_function_names.js', 'graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
+  const scripts = ['wasm_function_names.js', 'graph_layout_client.js', 'block_graph.js', 'request_stack.js', 'flow_graph_model.js', 'flow_graph_layout_order.js', 'flow_graph_layout_place.js', 'flow_graph_layout_route.js', 'flow_graph_layout.js', 'flow_graph_worker.js', 'flow_graph.js', 'flow_graph_viewport.js', 'flow_graph_draw.js', 'flow_graph_select.js', 'flow_graph_details.js', 'flow_graph_input.js'];
   const extra = (await Promise.all(scripts.map(name => read(`apps/research-ui/${name}`)))).join('\n');
   const {api, validateLibrary, wasm, panel: createFlow, flowGraphKey} = await namesModels(root, context, extra, ', wasm: RebWasmFunctionNames, panel: createFlowGraphPanel, flowGraphKey: flowGraphNodeKey');
   const controller = api.mount({fetcher: store.fetcher, validateLibrary, onChange: () => wasm.changed()});

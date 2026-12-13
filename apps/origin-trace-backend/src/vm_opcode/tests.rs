@@ -1,8 +1,13 @@
 //! Tests of the opcode workspace document. Shared store, fixture and module
 //! builders live here; each child module holds the tests of one topic.
 use super::*;
+use super::{
+    gate::gate_handlers,
+    snapshots::{captured_module_preview, snapshots},
+    static_handlers::static_handlers,
+};
 use sha2::{Digest, Sha256};
-use std::{fs, path::PathBuf};
+use std::{collections::BTreeSet, fs, path::PathBuf};
 
 mod claim_gate;
 mod classifier_budget;

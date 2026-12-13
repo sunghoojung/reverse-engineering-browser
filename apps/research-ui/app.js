@@ -3488,16 +3488,25 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         const widths = chips.map(chip => chip.getBoundingClientRect().width);
         delete strip.dataset.measuring;
         const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
-        if (widths.reduce((sum, value) => sum + value, 0) + gap * Math.max(0, chips.length - 1) <= width + 0.5) return;
+        const selected = chips.findIndex(chip => chip.getAttribute('aria-selected') === 'true');
         // The menu is measured at its widest label before the chips are fitted,
         // and keeps that width: a closed select otherwise widens to its longest option.
-        more.hidden = false;
-        more.style.width = '';
-        more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
-        const menuWidth = more.getBoundingClientRect().width;
+        let menuWidth = 0;
+        if (chips.length > 1) {
+          more.hidden = false;
+          more.style.width = '';
+          more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
+          menuWidth = more.getBoundingClientRect().width;
+        }
+        // The strip at its narrowest: the selected tab whole and, beside other
+        // tabs, the menu. watchTrafficSplit (traffic_view.js) puts the strip on
+        // the filter's line only where this much fits.
+        const kept = selected >= 0 ? widths[selected] : chips.length === 1 ? widths[0] : 0;
+        const need = String(Math.ceil(kept + (menuWidth ? (kept ? gap : 0) + menuWidth : 0)));
+        if (strip.parentElement.dataset.need !== need) strip.parentElement.dataset.need = need;
+        if (widths.reduce((sum, value) => sum + value, 0) + gap * Math.max(0, chips.length - 1) <= width + 0.5) { more.hidden = true; return; }
         more.style.width = `${menuWidth}px`;
         const budget = width - menuWidth - gap;
-        const selected = chips.findIndex(chip => chip.getAttribute('aria-selected') === 'true');
         let used = selected >= 0 ? widths[selected] : -gap, full = false;
         const hidden = chips.filter((chip, index) => {
           if (index === selected) return false;

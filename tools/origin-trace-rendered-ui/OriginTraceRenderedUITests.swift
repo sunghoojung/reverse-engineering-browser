@@ -1001,6 +1001,47 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertGreaterThanOrEqual(list["visible"] as? Int ?? 0, minimum, "\(context): the list keeps \(minimum) whole rows in view: \(list)")
   }
 
+  // The tab strip, its "+N tabs" menu and the Domain filter keep apart at any
+  // width a window or dock leaves the list, and the selected tab shows whole:
+  // a short split puts them on the filter's line only where they fit.
+  @MainActor
+  private func assertTrafficScopeClear(_ ui: Harness, _ context: String, inline: Bool? = nil) async throws {
+    try await ui.settle()
+    let scope = try await ui.json("""
+      (() => { const box = node => { if (!node || !node.getClientRects().length) return null; const rect = node.getBoundingClientRect();
+          return {left: rect.left, right: rect.right, top: rect.top, bottom: rect.bottom}; };
+        const meet = (a, b) => Boolean(a && b && a.left < b.right - 0.5 && b.left < a.right - 0.5 && a.top < b.bottom - 0.5 && b.top < a.bottom - 0.5);
+        const strip = document.querySelector('#request-tab-scopes'), chip = strip.querySelector('[aria-selected="true"]'), name = chip?.querySelector('strong');
+        const parts = {strip: box(strip), menu: box(document.querySelector('#request-tab-more')), domain: box(document.querySelector('#screen-traffic .request-domain-filter')),
+          chip: box(chip), list: box(document.querySelector('#screen-traffic .request-pane'))};
+        return {inline: document.querySelector('#screen-traffic .traffic-grid').dataset.scopeInline ?? 'unset',
+          list: parts.list ? Math.round(parts.list.right - parts.list.left) : 0, chip: chip?.textContent ?? '', menu: document.querySelector('#request-tab-more').hidden ? '' : 'shown',
+          collisions: [['strip', 'menu'], ['strip', 'domain'], ['menu', 'domain']].filter(([a, b]) => meet(parts[a], parts[b])).map(pair => pair.join(' and ')),
+          chipWhole: Boolean(parts.chip && parts.strip && parts.chip.left >= parts.strip.left - 0.5 && parts.chip.right <= parts.strip.right + 0.5
+            && name && name.scrollWidth <= name.clientWidth + 0.5),
+          domainInside: Boolean(parts.domain && parts.list && parts.domain.right <= parts.list.right + 0.5)}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_SCOPE \(context) \(scope)")
+    XCTAssertEqual(scope["collisions"] as? [String] ?? ["unreadable"], [], "\(context): the tab strip, its menu and Domain overlap: \(scope)")
+    XCTAssertEqual(scope["chipWhole"] as? Bool, true, "\(context): the selected tab shows whole: \(scope)")
+    XCTAssertEqual(scope["domainInside"] as? Bool, true, "\(context): Domain stays inside the list: \(scope)")
+    if let inline { XCTAssertEqual(scope["inline"] as? String, String(inline), "\(context): the tab filters' line: \(scope)") }
+    try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) list controls")
+  }
+
+  // An open dock at its widest leaves the workspace the 420 px its divider
+  // keeps (pane_layout.js). The workspace track is set as the divider sets
+  // it; the tab filters then keep their own line, clear of each other.
+  @MainActor
+  private func widestDock(_ ui: Harness, _ dock: String, then checks: () async throws -> Void) async throws {
+    _ = try await ui.value("(document.querySelector('#workspace').style.gridTemplateColumns = '420px minmax(0, 1fr)', true)")
+    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width < 421", "\(dock): the workspace did not take its narrowest width")
+    try await assertTrafficScopeClear(ui, "\(dock) at its widest", inline: false)
+    try await checks()
+    _ = try await ui.value("(document.querySelector('#workspace').style.removeProperty('grid-template-columns'), true)")
+    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width > 430", "\(dock): the workspace did not come back")
+  }
+
   // Columns fit the table, every cell with text has a tooltip, and Size, the
   // waterfall and the timing strip follow the fixture's recorded lengths and
   // timestamps. The strip and the column menu work from the keyboard.
@@ -1118,6 +1159,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await assertFooterItemsWhole(ui, "\(size.name) traffic detail")
       // Beside the inspector at the default window, below it at the narrowest.
       try await assertTrafficListRows(ui, "\(size.name) traffic detail", shortSplit: size.name == "narrow", atLeast: size.name == "narrow" ? 4 : 8)
+      try await assertTrafficScopeClear(ui, "\(size.name) traffic detail", inline: size.name == "narrow")
       try await ui.screenshot("traffic-detail-\(size.name)")
 
       // End and Home reach the ends of the whole list through unmounted rows; focus follows the selection.
@@ -1749,6 +1791,12 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
       try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
       try await ui.waitUntil("document.querySelector('#xrefs-target').textContent.includes('scroll.test')", "the dock did not follow the selection")
+      // The list beside the dock keeps its tab filters clear, also with the
+      // dock at its widest, where its divider keeps the workspace 420 px.
+      try await assertTrafficScopeClear(ui, "\(size.name) cross-references dock")
+      if size.name == "normal" {
+        try await widestDock(ui, "cross-references dock") { try await ui.screenshot("traffic-xrefs-dock-widest") }
+      }
 
       try await ui.click("#xrefs-close")
       try await ui.waitUntil("document.querySelector('#xrefs-dock').hidden && !document.querySelector('#workspace').dataset.xrefsOpen", "the dock did not close")
@@ -5287,6 +5335,18 @@ final class OriginTraceRenderedUITests: XCTestCase {
     // The dock stacks the Traffic split at this width; the list stays usable.
     try await assertTrafficListRows(ui, "agent dock traffic detail", shortSplit: true, atLeast: 5)
     try await assertFooterItemsWhole(ui, "agent dock traffic detail")
+    try await assertTrafficScopeClear(ui, "agent dock traffic detail")
+    // The dock at its widest: its divider keeps the workspace 420 px
+    // (pane_layout.js), set here as the divider sets it.
+    try await widestDock(ui, "agent dock") {
+      try await assertTrafficListRows(ui, "agent dock at its widest", shortSplit: true, atLeast: 2)
+      try await assertFooterItemsWhole(ui, "agent dock at its widest")
+      try await ui.screenshot("traffic-agent-dock-widest")
+    }
+    // A window 1,101 px wide beside the default dock leaves the list about 555 px.
+    try await ui.resize(width: 1101, height: windowSizes[0].height)
+    try await assertTrafficScopeClear(ui, "agent dock in a 1101 px window")
+    try await ui.resize(width: windowSizes[0].width, height: windowSizes[0].height)
     // The stand-in provider streams this answer a word at a time until the app hangs up.
     try await ui.click("#agent-input")
     try await ui.type("Stream slowly")

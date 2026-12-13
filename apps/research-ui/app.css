@@ -2439,27 +2439,35 @@ var(--panel);
          set by watchTrafficSplit in traffic_view.js), whether a narrow window or
          the Agent or Cross-references dock stacked it. The list takes a larger
          share, up to 340 px while the inspector keeps its 220 px, and half of a
-         taller split as before. Its chrome folds into fewer lines so the rows
-         keep their space: the filter shares a line with the tab and domain
-         filters, and the type chips theirs with the flags, wrapping only when
-         the pane is too narrow for both. */
+         taller split as before. Its control rows lose their spare padding, and
+         the timing strip gives its line back unless a range is set. */
       #workspace #screen-traffic.screen .traffic-grid[data-detail-open="true"][data-short-split="true"] {
         grid-template-rows: minmax(0, max(50%, min(340px, 100% - 220px))) minmax(0, 1fr);
       }
-      #workspace #screen-traffic .traffic-grid[data-short-split="true"] .request-pane {
-        grid-template-columns: minmax(130px, 1fr) minmax(0, 1fr) auto; grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); column-gap: 8px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] :is(.network-tools, .request-scope) { display: contents; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .filter-box { grid-area: 1 / 1; margin: 3px 0 0 8px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-tab-row { grid-area: 1 / 2; margin-top: 3px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-domain-filter { grid-area: 1 / 3; margin: 3px 8px 0 0; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-filters { display: flex; grid-area: 2 / 1 / 3 / -1; padding: 3px 8px; border-bottom: 1px solid var(--line); }
-      #screen-traffic .traffic-grid[data-short-split="true"] .network-notice { grid-area: 3 / 1 / 4 / -1; min-height: 26px; padding-block: 2px; }
+      #workspace #screen-traffic .traffic-grid[data-short-split="true"] .request-pane { grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-tools { padding: 4px 8px; row-gap: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-scope { min-height: 0; padding-block: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-notice { min-height: 26px; padding-block: 2px; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-head { min-height: 26px; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-head > button { height: 26px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-overview { grid-area: 4 / 1 / 5 / -1; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-column: 1 / -1; grid-template-rows: 26px minmax(28px, 1fr) max-content; }
-      /* The strip gives its line back unless a range is set. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-template-rows: 26px minmax(28px, 1fr) max-content; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"] { display: none; }
+      /* Where the list is wide enough (data-scope-inline, set by the same
+         watcher), the filter shares its line with the tab and domain filters,
+         and the type chips share theirs with the flags, wrapping only when the
+         pane is too narrow for both. The tab column keeps the strip's need,
+         its selected tab whole beside the "+N tabs" menu, so the three never
+         collide. */
+      #workspace #screen-traffic .traffic-grid[data-scope-inline="true"] .request-pane {
+        grid-template-columns: minmax(130px, 1fr) minmax(var(--traffic-tab-need, 0px), 1fr) auto; column-gap: 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] :is(.network-tools, .request-scope) { display: contents; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .filter-box { grid-area: 1 / 1; margin: 3px 0 0 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-tab-row { grid-area: 1 / 2; margin-top: 3px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-domain-filter { grid-area: 1 / 3; margin: 3px 8px 0 0; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-filters { display: flex; grid-area: 2 / 1 / 3 / -1; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .network-notice { grid-area: 3 / 1 / 4 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-overview { grid-area: 4 / 1 / 5 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-table { grid-column: 1 / -1; }
       /* The footer is one flow of whole items: the counts, then the buttons,
          then any longer note, which alone may wrap inside itself and only when
          it is wider than the footer. A count never breaks, and the buttons

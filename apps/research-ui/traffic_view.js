@@ -1137,19 +1137,35 @@ function setTrafficHeaderGapsOpen(button, detail, open) {
 // The height is the split's, never the list's, so compacting the list cannot
 // change the answer.
 const TRAFFIC_SHORT_SPLIT_HEIGHT = 800;
+// In a short split the tab and domain filters share the filter's line only
+// where they fit whole beside it (data-scope-inline): the filter at its
+// 130 px floor, the strip at its need (data-need, the selected tab beside the
+// "+N tabs" menu, from fitRequestTabScopes in app.js), the Domain filter at
+// its own width, and the 8 px margins and gaps around the three. A docked
+// workspace can leave the list 420 px, too narrow for that line.
+const TRAFFIC_SCOPE_INLINE_SPACE = 130 + 4 * 8;
 function watchTrafficSplit(grid) {
   const list = grid?.querySelector('.request-pane'), detail = grid?.querySelector('.detail-pane');
-  if (!list || !detail || typeof ResizeObserver !== 'function') return;
+  const tabs = list?.querySelector('.request-tab-row'), domain = list?.querySelector('.request-domain-filter');
+  if (!list || !detail || !tabs || !domain || typeof ResizeObserver !== 'function') return;
   const update = () => {
     // A hidden screen has no layout to judge; it keeps the last answer.
     const height = grid.getBoundingClientRect().height;
     if (!height) return;
     const stacked = !detail.hidden && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1;
-    const short = String(stacked && height < TRAFFIC_SHORT_SPLIT_HEIGHT);
-    if (grid.dataset.shortSplit !== short) grid.dataset.shortSplit = short;
+    const short = stacked && height < TRAFFIC_SHORT_SPLIT_HEIGHT;
+    // Widths only, none of which the fold changes, so folding cannot change
+    // the answer. A strip not yet fitted has no need and stays on its line.
+    const need = tabs.dataset.need ? Number(tabs.dataset.need) : NaN;
+    const inline = short && need >= 0 &&
+      list.clientWidth >= TRAFFIC_SCOPE_INLINE_SPACE + need + domain.getBoundingClientRect().width;
+    if (inline) grid.style.setProperty('--traffic-tab-need', `${need}px`);
+    if (grid.dataset.shortSplit !== String(short)) grid.dataset.shortSplit = String(short);
+    if (grid.dataset.scopeInline !== String(inline)) grid.dataset.scopeInline = String(inline);
   };
   const observer = new ResizeObserver(update);
-  for (const node of [grid, list, detail]) observer.observe(node);
+  for (const node of [grid, list, detail, domain]) observer.observe(node);
+  new MutationObserver(update).observe(tabs, {attributes: true, attributeFilter: ['data-need']});
   update();
 }
 

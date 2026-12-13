@@ -3,13 +3,14 @@ mod frames;
 mod process;
 mod refusals;
 mod running;
+mod session;
 #[cfg(test)]
 mod tests;
 mod wire;
 
 use crate::{
     config::Options,
-    error::{Cause, Code, Error, Reason, Result},
+    error::{Code, Error, Result},
     validation, worker,
 };
 use document_start::{
@@ -19,8 +20,9 @@ use document_start::{
 };
 use process::{BridgeProcess, OwnedProcess};
 use refusals::{SESSION_CHANGED, already_open, not_selected, stale_document, stale_message};
-use running::{Running, RunningSlot};
+use running::RunningSlot;
 use serde_json::{Value, json};
+use session::{ConsoleDir, Session};
 use std::{
     collections::BTreeSet,
     ffi::CString,
@@ -34,268 +36,12 @@ use std::{
     },
     time::Duration,
 };
-use tempfile::TempDir;
-use tokio::{
-    io::{AsyncReadExt, AsyncWriteExt},
-    process::{ChildStdin, ChildStdout, Command},
-    sync::Mutex,
-};
-use wire::{
-    MAGIC, RECORD_LIMIT, ResponseHeader, VERSION, answer_deadline, read_moving, stalled, timed_out,
-    write_moving,
-};
+use tokio::{process::Command, sync::Mutex};
+use wire::RECORD_LIMIT;
 
 // Chromium refuses a URL longer than this (url::kMaxURLChars), so a Console
 // URL can be any URL the browser can open.
 const URL_LIMIT: usize = 2 * 1024 * 1024;
-
-enum ConsoleDir {
-    Disposable(TempDir),
-    // Only the short transport directory is owned here. The capture keeps its
-    // binding file and evidence directory when this console is retired.
-    Live(TempDir),
-}
-
-struct Session {
-    id: String,
-    // Public nonsecret generation, separate from the private authentication token.
-    binding_id: String,
-    bridge: OwnedProcess,
-    // None when this bridge is bound to the capture browser. Stop must not kill it.
-    browser: Option<OwnedProcess>,
-    // Shared with `interrupt`, which writes a Stop while an action holds the
-    // session for a running command.
-    input: Arc<Mutex<ChildStdin>>,
-    output: ChildStdout,
-    directory: ConsoleDir,
-    next_request: u64,
-    poisoned: bool,
-    live: bool,
-    live_target: Option<u64>,
-    // The selected document that a listing or the browser reported gone. It
-    // stays reported until the next connect_live or Stop, so a caller can tell
-    // "my document went stale" from "nothing was ever selected".
-    stale_target: Option<u64>,
-    native_targets: BTreeSet<u64>,
-    accessed_targets: BTreeSet<u64>,
-    // The browser advertises document-start support on its target listing. An
-    // older browser leaves it clear, so operation 4 is never sent to a browser
-    // that would reject it and retire this working session.
-    document_start: bool,
-    // The browser may hold an armed set. Raised before an arm is sent, because
-    // an ambiguous failure can still have armed it, and lowered only by a
-    // browser reply that lists no script. A live binding outlives each Console
-    // connection, so Stop must not hand it back while this is set.
-    document_start_armed: bool,
-    // The document and rules the renderer last confirmed armed through `watch`.
-    watch: Option<(u64, Value)>,
-    // The scope the browser confirmed it keeps for later documents, and the
-    // document it was armed from. It outlives that document's navigation, so
-    // Stop clears it through an `unwatch` even when the document is gone
-    // (protocol/native-debugger-observation-v1.md).
-    kept: Option<(u64, Value)>,
-    // The last live listing, which a state read reports while a command runs.
-    listing: Value,
-}
-impl Session {
-    async fn stop(mut self) {
-        match &self.directory {
-            ConsoleDir::Disposable(directory) => {
-                let _ = directory.path();
-            }
-            ConsoleDir::Live(directory) => {
-                let _ = directory.path();
-            }
-        }
-        self.bridge.stop().await;
-        if let Some(browser) = self.browser.as_mut() {
-            browser.stop().await;
-        }
-    }
-    // Why this session can no longer be used, decided without an exchange.
-    // An unreadable process status counts as ended.
-    fn ended(&mut self) -> Option<&'static str> {
-        let exited = |process: &mut OwnedProcess| !matches!(process.child.try_wait(), Ok(None));
-        if self.poisoned {
-            Some(LOST_EXCHANGE)
-        } else if exited(&mut self.bridge) || self.browser.as_mut().is_some_and(exited) {
-            Some(LOST_EXITED)
-        } else {
-            None
-        }
-    }
-    async fn list_live(&mut self) -> Result<Value> {
-        // The authenticated capture browser is the only document authority.
-        // URLs, titles and debugger target IDs are never execution identities.
-        let mut listing = self.exchange(1, 0, "").await?;
-        self.native_targets = listing["targets"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|target| target["id"].as_str()?.parse().ok())
-            .collect();
-        // Navigation disarms the renderer's rules with the document.
-        if self
-            .watch
-            .as_ref()
-            .is_some_and(|(armed, _)| !self.native_targets.contains(armed))
-        {
-            self.watch = None;
-        }
-        if let Some(target) = self
-            .live_target
-            .filter(|target| !self.native_targets.contains(target))
-        {
-            self.live_target = None;
-            self.stale_target = Some(target);
-        }
-        listing["document_source"] = json!("live_capture");
-        listing["binding_id"] = json!(self.binding_id);
-        listing["selected_target_id"] = self
-            .live_target
-            .map(|target| json!(target.to_string()))
-            .unwrap_or(Value::Null);
-        listing["selection"] = self.selection();
-        self.listing = listing.clone();
-        Ok(listing)
-    }
-    fn selection(&self) -> Value {
-        match (self.live_target, self.stale_target) {
-            (Some(target), _) => json!({"status":"selected","target_id":target.to_string()}),
-            (None, Some(target)) => json!({"status":"stale","target_id":target.to_string(),
-                "message":stale_message(target)}),
-            (None, None) => json!({"status":"none"}),
-        }
-    }
-    async fn release_live_values(&mut self) -> Result<()> {
-        // Watch rules outlive a listing's agent rebind, so Stop disarms them.
-        // The browser forgets a kept scope on any unwatch, even one whose
-        // document is gone, so the document it was armed from serves.
-        let armed = self.watch.take().map(|(target, _)| target);
-        let kept = self.kept.take().map(|(target, _)| target);
-        if let Some(target) = armed.or(kept) {
-            let result = self
-                .exchange(3, target, r#"{"operation":"unwatch"}"#)
-                .await?;
-            if result["runtime"]["status"] != "ok" && result["status"] != "stale_target" {
-                return Err(Error::conflict(
-                    "Watch rules were not confirmed disarmed; restart the capture binding",
-                ));
-            }
-        }
-        // Clear only documents used by this console connection. Stale native
-        // IDs fail closed; never find a replacement document for cleanup.
-        for target in self.accessed_targets.clone() {
-            let result = self.exchange(3, target, r#"{"operation":"clear"}"#).await?;
-            if result["runtime"]["status"] != "ok" && result["status"] != "stale_target" {
-                return Err(Error::conflict(
-                    "Live value cleanup was not confirmed; restart the capture binding",
-                ));
-            }
-        }
-        self.accessed_targets.clear();
-        Ok(())
-    }
-    // The browser clears its registry only when it is told to or when this wire
-    // connection ends. A live Stop keeps the connection for the next Console
-    // connection, so it clears explicitly and requires the browser to confirm
-    // that nothing is armed.
-    async fn clear_document_start(&mut self) -> Result<()> {
-        match self.exchange(4, 0, r#"{"operation":"clear"}"#).await {
-            Ok(result)
-                if result["document_start"]["status"] == "ok" && !self.document_start_armed =>
-            {
-                Ok(())
-            }
-            Ok(_) => Err(Error::conflict(DOCUMENT_START_UNCONFIRMED)),
-            Err(error) => {
-                Err(Error::conflict(DOCUMENT_START_UNCONFIRMED).with_reason(error.reason))
-            }
-        }
-    }
-    async fn exchange(&mut self, operation: u16, target: u64, source: &str) -> Result<Value> {
-        self.exchange_running(operation, target, source, None).await
-    }
-    // Commands (operations 2 and 3) run in the page until they return or are
-    // stopped, so their answer is awaited for as long, and `running` registers
-    // them for `interrupt`. Listings and document-start operations are browser
-    // work, so their answer must start within a short deadline. Either way a
-    // record of any size moves for as long as it keeps moving.
-    async fn exchange_running(
-        &mut self,
-        operation: u16,
-        target: u64,
-        source: &str,
-        running: Option<(&RunningSlot, Value)>,
-    ) -> Result<Value> {
-        // If the HTTP future is cancelled mid-exchange, the session stays
-        // poisoned. Never retry an expression or reuse an ambiguous pipe.
-        self.poisoned = true;
-        let id = self.next_request;
-        self.next_request = id.checked_add(1).ok_or_else(|| {
-            Error::conflict("Native request IDs exhausted").with_code(Code::ResourceLimit)
-        })?;
-        let mut header = [0u8; 32];
-        header[0..4].copy_from_slice(&MAGIC.to_le_bytes());
-        header[4..6].copy_from_slice(&VERSION.to_le_bytes());
-        header[6..8].copy_from_slice(&operation.to_le_bytes());
-        header[8..16].copy_from_slice(&id.to_le_bytes());
-        header[16..24].copy_from_slice(&target.to_le_bytes());
-        header[24..28].copy_from_slice(&(source.len() as u32).to_le_bytes());
-        let answer = running
-            .is_none()
-            .then(|| answer_deadline(id == 1, source.len()));
-        let (session_id, shared) = (self.id.clone(), self.input.clone());
-        let result = async {
-            let mut input = shared.lock().await;
-            if let Some((slot, state)) = running {
-                *slot.running.lock().unwrap() = Some(Running {
-                    session_id,
-                    request_id: id,
-                    input: shared.clone(),
-                    stopping: false,
-                    state,
-                });
-                slot.registered.notify_waiters();
-            }
-            write_moving(&mut input, &header).await?;
-            write_moving(&mut input, source.as_bytes()).await?;
-            stalled(input.flush()).await??;
-            drop(input);
-            let mut response = [0u8; 32];
-            match answer {
-                Some(deadline) => tokio::time::timeout(deadline, self.output.read_exact(&mut response))
-                    .await
-                    .map_err(|_| timed_out())??,
-                None => self.output.read_exact(&mut response).await?,
-            };
-            let parsed = ResponseHeader::parse(&response, id, operation)?;
-            let payload = read_moving(&mut self.output, parsed.bytes).await?;
-            let mut value = parsed.value(&payload, &self.id)?;
-            if parsed.kind == 11 { value["request_id"] = json!(id.to_string()); }
-            Ok(value)
-        }.await
-          .map_err(|mut e: Error| {
-              if e.status == 500 { e.message = "Native browser or console disconnected; rebuild Brave with native console support".to_owned(); }
-              if e.reason.code != Code::CommandOutcomeUnknown {
-                  let cause = if e.reason.code == Code::ProtocolError { Cause::InvalidReply } else { Cause::TransportFailure };
-                  e = e.with_reason(Reason::uncertain(cause));
-              }
-              e
-          })?;
-        self.poisoned = false;
-        if operation == 1 {
-            self.document_start = result["document_start_supported"] == json!(true);
-        }
-        // Every document-start reply, including a refusal, lists what is armed.
-        if operation == 4
-            && let Some(scripts) = result["document_start"]["scripts"].as_array()
-        {
-            self.document_start_armed = !scripts.is_empty();
-        }
-        Ok(result)
-    }
-}
 
 pub struct NativeConsole {
     // Every operation runs to completion on its own task. An HTTP client that

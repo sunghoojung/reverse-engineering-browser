@@ -1,7 +1,10 @@
 //! The processes a Console session owns. Each runs in its own process group
 //! and is killed with it, and the bridge's authenticated socket and token are
 //! created here.
-use super::{ConsoleDir, Inner, Session};
+use super::{
+    Inner,
+    session::{ConsoleDir, Session},
+};
 use crate::error::{Code, Error, Result};
 use serde_json::Value;
 use std::{

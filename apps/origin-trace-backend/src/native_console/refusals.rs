@@ -1,7 +1,7 @@
 //! Refusals that name the caller's next step: a session_id that no longer
 //! names the open connection, a connection already open, and a document that
 //! went stale or that this connection never selected.
-use super::Session;
+use super::session::Session;
 use crate::error::{Code, Reason};
 use serde_json::{Value, json};
 

@@ -2,7 +2,8 @@
 //! runs, a read reports its state instead of waiting for the session, and
 //! interrupt writes a Stop that names it.
 use super::{
-    Inner, LIVE_CAPTURE_MESSAGE, Session,
+    Inner, LIVE_CAPTURE_MESSAGE,
+    session::Session,
     wire::{MAGIC, VERSION},
 };
 use crate::error::{Error, Result};

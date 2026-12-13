@@ -5468,6 +5468,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
         "the dock does not say sharing waits for the next session")
       let still = try await ui.value("document.getElementById('session-sharing').hidden") as? Bool
       XCTAssertEqual(still, true, "this session keeps sharing off")
+      try await scrollIntoView(sharing, in: settings)
       try ui.screenshot(window: settings, "settings-sharing-next-session")
       try nativeKey(settings, 53, "\u{1b}")
       try await waitFor("Escape did not close Settings") { !settings.isVisible }
@@ -6483,6 +6484,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       settings.makeFirstResponder(extensionTraffic)
       try nativeKey(settings, 49, " ")
       try await waitFor("Space did not turn extension traffic on") { extensionTraffic.state == .on }
+      try await scrollIntoView(extensionTraffic, in: settings)
       try ui.screenshot(window: settings, "settings-option-focused")
       let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.sessionPreferences))) as? [String: Any]
       XCTAssertEqual((saved?["options"] as? [String: Bool])?["extension_traffic"], true, "\(String(describing: saved))")
@@ -6541,6 +6543,15 @@ final class OriginTraceRenderedUITests: XCTestCase {
   private func settingsView<View: NSView>(_ window: NSWindow, _ id: String) throws -> View {
     let found = views(try XCTUnwrap(window.contentView)).first { $0.identifier?.rawValue == id || $0.accessibilityIdentifier() == id }
     return try XCTUnwrap(found as? View, "Settings has no \(id)")
+  }
+
+  // Window captures read what the window server last composited, so the
+  // scrolled position must be drawn and flushed first.
+  @MainActor
+  private func scrollIntoView(_ view: NSView, in window: NSWindow) async throws {
+    view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -24))
+    window.displayIfNeeded()
+    try await Task.sleep(nanoseconds: 300_000_000)
   }
 
   // A key press sent to a native window other than the workspace, which

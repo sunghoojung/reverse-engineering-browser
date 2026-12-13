@@ -124,8 +124,9 @@ build intents (`begin`) that let an interrupted init, sync or preparation
 resume; its explicit `adopt` mode accepts only verified tooling or
 byte-equivalent patch-routing handoffs, without changing the previous receipt.
 The bounded Git fixtures in `check-integrated-brave-state-test.py`, grouped by
-command in `integrated_brave_state_tests/`, exercise replay, added files, ownership, interrupted phases, out-of-order stacks, the
-lock, receipt preservation and rejected production/upstream changes. See the
+command in `integrated_brave_state_tests/`, exercise replay, added files,
+ownership, interrupted phases, out-of-order stacks, the lock, receipt
+preservation and rejected production/upstream changes. See the
 [integrated build guide](../docs/development/integrated-brave-build.md) for the
 complete command and remaining runtime gates.
 

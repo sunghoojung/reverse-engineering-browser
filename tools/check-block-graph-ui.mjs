@@ -9,8 +9,9 @@ import {performance} from 'node:perf_hooks';
 import {runInNewContext, runInThisContext} from 'node:vm';
 const require = createRequire(import.meta.url);
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
-// The layout worker loads the Triskel client with importScripts; here it is a global first.
+// The layout worker loads the Triskel client and the graph model with importScripts; here they are globals first.
 runInThisContext(await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8'));
+runInThisContext(await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8'));
 const layoutModule = require('../apps/research-ui/block_graph_layout.js');
 const {BLOCK_GRAPH_KIND: KIND, blockGraphFailure, blockGraphClipSegment, blockGraphRowInView, graphBoundView} = require('../apps/research-ui/block_graph.js');
 const vmStatic = require('../apps/research-ui/vm_static.js');
@@ -399,6 +400,7 @@ assert.throws(() => layoutModule.wasmGraph({schema: 'other'}), /invalid document
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}),
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
@@ -488,6 +490,7 @@ globalThis.create = createBlockGraphView;`, context);
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
@@ -531,6 +534,7 @@ globalThis.create = createBlockGraphView;`, context);
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
@@ -580,6 +584,7 @@ globalThis.create = createBlockGraphView;`, context);
     Path2D: class { constructor() { this.ops = []; } rect() {} moveTo(...a) { this.ops.push(['M', ...a]); } lineTo(...a) { this.ops.push(['L', ...a]); } arcTo(...a) { this.ops.push(['A', ...a]); } closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
@@ -647,6 +652,7 @@ globalThis.create = createBlockGraphView;`, context);
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
@@ -685,6 +691,7 @@ globalThis.create = createBlockGraphView;`, context);
   const context = {document, window, Event, location: {protocol: 'http:'}, performance, getComputedStyle: () => ({getPropertyValue: () => ''}), Path2D: class { rect() {} moveTo() {} lineTo() {} arcTo() {} closePath() {} },
     requestAnimationFrame: fn => { frames.push(fn); return frames.length; }, cancelAnimationFrame: () => {}, devicePixelRatio: 1, console, ResizeObserver: class { observe() {} disconnect() {} }};
   runInNewContext(`${await readFile(new URL('../apps/research-ui/graph_layout_client.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);

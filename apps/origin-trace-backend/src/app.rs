@@ -38,12 +38,13 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-const UI_ASSETS: [&str; 101] = [
+const UI_ASSETS: [&str; 102] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
     "wasm_readable.js",
     "wasm_readable.css",
+    "block_graph_model.js",
     "block_graph_layout.js",
     "wasm_diff_view.css",
     "wasm_diff_view.js",

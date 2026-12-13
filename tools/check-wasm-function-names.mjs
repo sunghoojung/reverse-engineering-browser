@@ -367,7 +367,7 @@ async function checkGraphFocus() {
   window.HTMLElement.prototype.focus = function focus() { focused = this; };
   const context = {document, window, Event, location: {protocol: 'http:'}, addEventListener: () => {}, requestAnimationFrame: fn => setTimeout(fn, 0),
     cancelAnimationFrame: clearTimeout, getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, dispatchEvent: () => true, devicePixelRatio: 1};
-  const extra = ['wasm_function_names.js', 'block_graph_layout.js', 'block_graph.js'];
+  const extra = ['wasm_function_names.js', 'block_graph_model.js', 'block_graph_layout.js', 'block_graph.js'];
   const {api, validateLibrary, global, panel: createPanel, layout} = await namesModels(root, context,
     (await Promise.all(extra.map(name => read(`apps/research-ui/${name}`)))).join('\n'), ', panel: createSourceGraphPanel, layout: blockGraphLayout');
   const store = server(library());

@@ -786,21 +786,24 @@ for (const row of withoutInvocation.workspaces[0].native_wasm_indirect_observati
   delete row.js_invocation;
 assert(validateModule(withoutInvocation),'native rows without js_invocation validate');
 assert(validateModule(invocationDocument),'every native row kind may carry js_invocation');
-for (const [name,rows] of [['indirect',iw.native_wasm_indirect_observations],['guest',iw.native_guest_samples]]) {
+const invocationRows={br_table:'native_wasm_observations',indirect:'native_wasm_indirect_observations',guest:'native_guest_samples'};
+for (const [name,list] of Object.entries(invocationRows)) {
+  const rows=iw[list];
   assert(runInNewContext(`${model}\nvmNativeRowIdentityText(row, [])`,{row:rows[0],TextEncoder}).endsWith(' · inside JS invocation 1'),`${name} row names its invocation`);
-  for (const context of [{invocation_id:'0',state:'none'},{invocation_id:'0',state:'unknown'},{invocation_id:'4294967295',state:'inside'}]) {
+  for (const context of [{invocation_id:'0',state:'none'},{invocation_id:'0',state:'unknown'},{invocation_id:'4294967295',state:'inside'},
+    {invocation_id:'9999999999',state:'inside'}]) {
     const valid=structuredClone(invocationDocument);
-    valid.workspaces[0][name==='indirect'?'native_wasm_indirect_observations':'native_guest_samples'][0].js_invocation=context;
+    valid.workspaces[0][list][0].js_invocation=context;
     assert(validateModule(valid),`${name} row accepts ${JSON.stringify(context)}`);
   }
   for (const context of [{invocation_id:'0',state:'inside'},{invocation_id:'1',state:'none'},{invocation_id:1,state:'inside'},
-    {invocation_id:'01',state:'inside'},{invocation_id:'1',state:'inside',extra:true},{state:'inside'},{invocation_id:'1',state:'outside'},null,'1']) {
+    {invocation_id:'01',state:'inside'},{invocation_id:'10000000000',state:'inside'},{invocation_id:'1',state:'inside',extra:true},{state:'inside'},{invocation_id:'1',state:'outside'},null,'1']) {
     const invalid=structuredClone(invocationDocument);
-    invalid.workspaces[0][name==='indirect'?'native_wasm_indirect_observations':'native_guest_samples'][0].js_invocation=context;
+    invalid.workspaces[0][list][0].js_invocation=context;
     assert(!validateModule(invalid),`${name} row rejects ${JSON.stringify(context)}`);
   }
 }
-console.log('PASS indirect and guest rows accept the optional js_invocation the producer adds and reject a malformed one');
+console.log('PASS every native row kind accepts the optional js_invocation the producer adds and rejects a malformed one');
 // A site file arms up to 256 sites at about 275 canonical characters each, so
 // 15 sites already pass 4096 characters (#559). Sites mirror the Rust export.
 const armingSite=index=>({anchor_offset:600000+index*97,artifact_id:hostSource.interpreter_artifact_id,

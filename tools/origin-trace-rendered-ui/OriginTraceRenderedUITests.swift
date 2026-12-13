@@ -5532,8 +5532,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await clearSavedSites(ui)
     let focus = { try await ui.json("__rebUiProbe.focusState()") }
     let checked = "Object.fromEntries([...document.querySelectorAll('#session-panel input[id^=\"session-panel-option-\"]')].map(box => [box.id.replace('session-panel-option-', ''), box.checked]))"
-    let advancedKeys = ["request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "document-start",
-                        "canvas-images", "browser-internal", "extension-traffic"]
+    let advancedKeys = ["request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "native-debugger",
+                        "document-start", "canvas-images", "browser-internal", "extension-traffic"]
     let startFails = { (name: String) in
       try await ui.click("#session-panel-start")
       try await ui.waitUntil("document.querySelector('#session-panel')?.dataset.state === 'failed'", "\(name): Start did not report its failure")
@@ -5583,7 +5583,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
         let defaults = try await ui.json(checked)
         XCTAssertEqual(defaults as? [String: Bool], ["fresh-profile": false, "request-stacks": true, "promise-stacks": false, "wasm-dispatch": true,
           "wasm-every-record": false,
-          "ignore-debugger-statements": true, "document-start": true, "canvas-images": true, "browser-internal": false, "extension-traffic": false],
+          "ignore-debugger-statements": true, "native-debugger": false, "document-start": true, "canvas-images": true, "browser-internal": false,
+          "extension-traffic": false],
           "\(name): app sessions start with the defaults: \(defaults)")
         let text = try await panelText(ui)
         XCTAssertFalse(text.contains("REB_"), "\(name): the panel names no environment variable: \(text)")
@@ -5602,7 +5603,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
       }
 
       // Choose: Promise stacks brings request stacks with it, and loses them
-      // with them; Wasm off, browser-internal traffic on, and Fresh profile.
+      // with them; Wasm off, browser-internal traffic on, Fresh profile, and
+      // the pausing debugger experiment, which says what pausing does.
       try await openStartPanel(ui)
       try await ui.click("#session-panel-advanced")
       try await ui.click("#session-panel-option-request-stacks")
@@ -5612,13 +5614,15 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await ui.click("#session-panel-option-request-stacks")
       chosen = try await ui.json(checked)
       XCTAssertEqual(chosen["promise-stacks"] as? Bool, false, "request stacks off takes Promise stacks with them: \(chosen)")
-      for key in ["request-stacks", "promise-stacks", "wasm-dispatch", "browser-internal", "fresh-profile"] {
+      for key in ["request-stacks", "promise-stacks", "wasm-dispatch", "browser-internal", "native-debugger", "fresh-profile"] {
         try await ui.click("#session-panel-option-\(key)")
       }
       let count = try await ui.value("document.querySelector('#session-panel-advanced').innerText") as? String ?? ""
-      XCTAssertTrue(count.contains("3 changed"), "the toggle counts the changed options: \(count)")
+      XCTAssertTrue(count.contains("4 changed"), "the toggle counts the changed options: \(count)")
       let fresh = try await panelText(ui)
       XCTAssertTrue(fresh.contains("The research profile is left as it is"), "Fresh profile says what it leaves: \(fresh)")
+      XCTAssertTrue(fresh.contains("Pausing debugger (experiment)") && fresh.contains("the page can detect it")
+        && fresh.contains("never for passive observation"), "the experiment says what pausing does: \(fresh)")
       try await assertStartPanelFits(ui, "start panel chosen options")
       try await ui.screenshot("start-panel-options-chosen")
       try await ui.click("#session-panel .session-panel-mode[data-mode='metadata']")
@@ -5626,6 +5630,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
       // Saved for the next app run as chosen, except Fresh profile, which is
       // for this run only: a later run's automatic session keeps the sign-ins.
+      // The pausing debugger experiment is never saved.
       let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.sessionPreferences))) as? [String: Any]
       XCTAssertEqual(saved?["version"] as? Int, 1, "\(String(describing: saved))")
       XCTAssertEqual(saved?["mode"] as? String, "metadata", "\(String(describing: saved))")
@@ -5640,6 +5645,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
       let held = try await ui.json("({mode: document.querySelector('#session-panel input[name=\"session-panel-mode\"]:checked')?.value, options: \(checked), toggle: document.querySelector('#session-panel-advanced').innerText})")
       XCTAssertEqual(held["mode"] as? String, "metadata", "\(held)")
       XCTAssertEqual((held["options"] as? [String: Bool])?["fresh-profile"], true, "\(held)")
+      XCTAssertEqual((held["options"] as? [String: Bool])?["native-debugger"], false,
+        "the pausing debugger experiment held only for the session it was chosen for: \(held)")
       XCTAssertTrue((held["toggle"] as? String ?? "").contains("changed"), "\(held)")
 
       // The defaults again, saved, for the tests that follow.

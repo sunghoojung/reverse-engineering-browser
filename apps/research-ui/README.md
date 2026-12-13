@@ -1103,7 +1103,14 @@ accepts only a loopback stand-in, for tests; it never redirects a real key.
   environment, own process group, reads, Allow once and Deny, refusals, Stop
   with helpers killed, unreadable output and Grok's MCP stubs. It runs the
   ChatGPT sign-in against a loopback issuer that checks PKCE, state and nonce,
-  and covers renewal, refusal, a forged issuer and sign out. Its waits count
+  and covers renewal, refusal, a forged issuer and sign out. With
+  `tools/check-agent-sharing.swift` it drives the real bridge's operations
+  with data sharing off (each refused, nothing reaches the stand-in provider
+  or a CLI) and takes sharing away from a held stream with a tool call in
+  flight, a Claude CLI turn with helpers, a CLI model list and a Grok launch
+  still checking its setup: each ends, and nothing reaches the provider
+  afterwards. It also checks that a provider request gated before a cancel
+  never starts after it. Its waits count
   only time the Mac is awake, so a sleep during a run (a closed lid, or a dark
   wake that load ends) does not fail it.
 - `node tools/check-agent-panel.mjs` (`make native-only-check`) checks the

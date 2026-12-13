@@ -208,9 +208,10 @@ smoke "${swiftc[@]}" -parse-as-library \
   -o "${repo_root}/build/check-live-session-failure"
 smoke "${repo_root}/build/check-live-session-failure"
 
-"${swiftc[@]}" -parse-as-library \
-  "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${repo_root}/tools/check-agent-core.swift" \
-  "${repo_root}/tools/check-agent-subscriptions.swift" "${repo_root}/tools/agent-cli-stand-in.swift" \
+"${swiftc[@]}" -parse-as-library -framework Cocoa -framework WebKit \
+  "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${page_outbox_source}" \
+  "${repo_root}/tools/check-agent-core.swift" "${repo_root}/tools/check-agent-subscriptions.swift" \
+  "${repo_root}/tools/check-agent-sharing.swift" "${repo_root}/tools/agent-cli-stand-in.swift" \
   -o "${repo_root}/build/check-agent-core"
 smoke "${repo_root}/build/check-agent-core" "${repo_root}/apps/origin-trace-backend/target/release/reb-api"
 

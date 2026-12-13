@@ -12,6 +12,7 @@ final class StandIn: @unchecked Sendable {
   struct Received { let path: String; let headers: [String: String]; let body: [String: Any] }
   private let lock = NSLock()
   private var received: [Received] = []
+  private var closedHolds = 0
   private var script: [(status: Int, lines: [String], hold: Bool)] = []
   private let listenFD: Int32
   let port: UInt16
@@ -39,6 +40,8 @@ final class StandIn: @unchecked Sendable {
 
   var url: URL { URL(string: "http://127.0.0.1:\(port)")! }
   var requests: [Received] { lock.lock(); defer { lock.unlock() }; return received }
+  // Held replies whose client closed the connection before the 30 s hold ended.
+  var holdsClosedByClient: Int { lock.lock(); defer { lock.unlock() }; return closedHolds }
 
   func enqueue(status: Int = 200, lines: [String], hold: Bool = false) {
     lock.lock(); script.append((status, lines, hold)); lock.unlock()
@@ -85,7 +88,13 @@ final class StandIn: @unchecked Sendable {
     let contentType = reply.status == 200 ? "text/event-stream" : "application/json"
     send(client, Data("HTTP/1.1 \(statusLine)\r\nContent-Type: \(contentType)\r\nConnection: close\r\n\r\n".utf8))
     send(client, Data(reply.lines.joined(separator: "\n").utf8 + [0x0A]))
-    if reply.hold { Thread.sleep(forTimeInterval: 30) }
+    if reply.hold {
+      // Holds until the client goes away, as a cancelled stream does.
+      var limit = timeval(tv_sec: 30, tv_usec: 0)
+      setsockopt(client, SOL_SOCKET, SO_RCVTIMEO, &limit, socklen_t(MemoryLayout<timeval>.size))
+      let count = read(client, &chunk, chunk.count)
+      if count == 0 || (count < 0 && errno == ECONNRESET) { lock.lock(); closedHolds += 1; lock.unlock() }
+    }
   }
 
   private func send(_ fd: Int32, _ data: Data) {
@@ -209,6 +218,37 @@ enum AgentCoreChecks {
     proxy.cancel("f3")
     for _ in 0..<200 where proxy.inFlight > 0 { try? await Task.sleep(nanoseconds: 10_000_000) }
     check(proxy.inFlight == 0, "cancel stops the stream")
+    for _ in 0..<300 where standIn.holdsClosedByClient < 1 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    check(standIn.holdsClosedByClient == 1, "cancel closes the provider connection")
+
+    // A request whose gate (data sharing, the agent being on) passed before a
+    // cancelAll never starts after it, stream or model list: what turning
+    // sharing off relies on across an await or the hop into the proxy.
+    let stale = proxy.ticket
+    proxy.cancelAll()
+    let sentBeforeStale = standIn.requests.count
+    let staleStream = (try? await proxy.start(id: "f4", ticket: stale, request: request) { _ in }) == nil
+    let staleList = (try? await proxy.data(ticket: stale, request: request)) == nil
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    check(staleStream && staleList, "a request gated before cancelAll is refused")
+    check(standIn.requests.count == sentBeforeStale && proxy.inFlight == 0, "a request gated before cancelAll sends nothing")
+
+    // A running id is not started twice, and an id reused after a cancel
+    // stays registered, so cancelAll still reaches it.
+    let holding = ["event: message_start\ndata: {\"type\":\"message_start\"}\n"]
+    standIn.enqueue(lines: holding, hold: true)
+    _ = try! await proxy.start(id: "f5", ticket: proxy.ticket, request: request) { _ in }
+    check((try? await proxy.start(id: "f5", ticket: proxy.ticket, request: request) { _ in }) == nil && proxy.inFlight == 1,
+      "a running id is not started twice")
+    proxy.cancel("f5")
+    standIn.enqueue(lines: holding, hold: true)
+    _ = try! await proxy.start(id: "f5", ticket: proxy.ticket, request: request) { _ in }
+    for _ in 0..<300 where standIn.holdsClosedByClient < 2 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    try? await Task.sleep(nanoseconds: 100_000_000)
+    check(proxy.inFlight == 1, "the cancelled request's end leaves the reused id registered")
+    proxy.cancelAll()
+    for _ in 0..<300 where standIn.holdsClosedByClient < 3 { try? await Task.sleep(nanoseconds: 10_000_000) }
+    check(proxy.inFlight == 0 && standIn.holdsClosedByClient == 3, "cancelAll reaches the reused id")
 
     // The real tool server on a real backend, with --omit-content.
     let root = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("reb-agent-core-\(UUID().uuidString)")
@@ -287,6 +327,18 @@ enum AgentCoreChecks {
     agent.disable()
     check(!agent.isOn && !agent.childIsRunning, "turning off stops the tool server")
 
+    // Turned off while its tool server starts (as data sharing taken away
+    // does), the agent stays off: the enable fails and no child is left.
+    let racing = AgentSession(emit: { _ in })
+    let starting = Task { try await racing.enable(configuration(.readOnly), sessionKey: "test-race") }
+    for _ in 0..<200 where racing.statusPayload()["phase"] as? String != "starting" { await Task.yield() }
+    check(racing.statusPayload()["phase"] as? String == "starting", "the racing enable is starting")
+    racing.disable()
+    let raced: Void? = try? await starting.value
+    check(raced == nil, "an enable turned off while it started fails")
+    try? await Task.sleep(nanoseconds: 200_000_000)
+    check(!racing.isOn && !racing.childIsRunning, "an agent turned off while it started stays off with no tool server")
+
     // Ask for actions: listed, and never run without Allow once.
     let actions = AgentSession(emit: { events.add($0) })
     actions.setPanelVisible(true)
@@ -340,6 +392,7 @@ enum AgentCoreChecks {
     full.disable()
 
     await AgentSubscriptionChecks.run(api: api, endpoint: URL(string: endpoint)!, root: root)
+    await AgentSharingChecks.run(api: api, endpoint: URL(string: endpoint)!, root: root, standIn: standIn)
 
     backendProcess.terminate()
     backendProcess.waitUntilExit()

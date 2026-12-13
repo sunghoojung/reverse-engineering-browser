@@ -5468,8 +5468,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
         "the dock does not say sharing waits for the next session")
       let still = try await ui.value("document.getElementById('session-sharing').hidden") as? Bool
       XCTAssertEqual(still, true, "this session keeps sharing off")
-      try await scrollIntoView(sharing, in: settings)
-      try ui.screenshot(window: settings, "settings-sharing-next-session")
+      try await settingsScreenshot(ui, settings, "settings-sharing-next-session", showing: sharing)
       try nativeKey(settings, 53, "\u{1b}")
       try await waitFor("Escape did not close Settings") { !settings.isVisible }
       try await ui.click("#agent-close")
@@ -6403,7 +6402,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertTrue(brave.stringValue.contains("REB_BRAVE_BINARY") && brave.stringValue.contains("used exactly"), brave.stringValue)
     let destination: NSTextField = try settingsView(settings, "settings-agent-destination")
     XCTAssertEqual(destination.stringValue, "Claude (Anthropic), API key")
-    try ui.screenshot(window: settings, "settings-after-relaunch")
+    try await settingsScreenshot(ui, settings, "settings-after-relaunch")
 
     // A change saves a valid file, and the notice goes.
     settings.makeFirstResponder(sharing)
@@ -6458,7 +6457,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       let note: NSTextField = try settingsView(settings, "settings-session-note")
       XCTAssertFalse(note.isHiddenOrHasHiddenAncestor, "a session runs, so changes wait for the next one")
       XCTAssertTrue(note.stringValue.contains("apply when the next session starts"), note.stringValue)
-      try ui.screenshot(window: settings, "settings-open")
+      try await settingsScreenshot(ui, settings, "settings-open")
 
       // Tab reaches every control in order and wraps; Shift-Tab goes back.
       let order = ["settings-mode-content", "settings-mode-metadata"]
@@ -6484,8 +6483,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       settings.makeFirstResponder(extensionTraffic)
       try nativeKey(settings, 49, " ")
       try await waitFor("Space did not turn extension traffic on") { extensionTraffic.state == .on }
-      try await scrollIntoView(extensionTraffic, in: settings)
-      try ui.screenshot(window: settings, "settings-option-focused")
+      try await settingsScreenshot(ui, settings, "settings-option-focused", showing: extensionTraffic)
       let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.sessionPreferences))) as? [String: Any]
       XCTAssertEqual((saved?["options"] as? [String: Bool])?["extension_traffic"], true, "\(String(describing: saved))")
       XCTAssertEqual(saved?["mode"] as? String, "content", "\(String(describing: saved))")
@@ -6545,13 +6543,20 @@ final class OriginTraceRenderedUITests: XCTestCase {
     return try XCTUnwrap(found as? View, "Settings has no \(id)")
   }
 
-  // Window captures read what the window server last composited, so the
-  // scrolled position must be drawn and flushed first.
+  // Window captures read what the window server last composited: a window
+  // still ordering in has nothing to capture yet, and a scrolled position
+  // shows only once it is drawn and flushed. So the control a screenshot is
+  // about is scrolled into view and drawn, and the capture is retried
+  // briefly.
   @MainActor
-  private func scrollIntoView(_ view: NSView, in window: NSWindow) async throws {
-    view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -24))
+  private func settingsScreenshot(_ ui: Harness, _ window: NSWindow, _ name: String, showing view: NSView? = nil) async throws {
+    if let view { view.scrollToVisible(view.bounds.insetBy(dx: 0, dy: -24)) }
     window.displayIfNeeded()
-    try await Task.sleep(nanoseconds: 300_000_000)
+    let deadline = Date().addingTimeInterval(5)
+    while true {
+      try await Task.sleep(nanoseconds: 300_000_000)
+      do { return try ui.screenshot(window: window, name) } catch where Date() < deadline { continue }
+    }
   }
 
   // A key press sent to a native window other than the workspace, which

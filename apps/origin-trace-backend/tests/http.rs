@@ -1000,7 +1000,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     }
     // browser_page::parse_action dispatches on one arm per line at its
     // first indent; the inner matches of wait sit deeper.
-    let browser = include_str!("../src/browser_page.rs")
+    let browser = include_str!("../src/browser_page/actions.rs")
         .split_once("pub fn parse_action(")
         .unwrap()
         .1

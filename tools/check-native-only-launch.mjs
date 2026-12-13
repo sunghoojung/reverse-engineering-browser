@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import {readFile, readdir, access, mkdir, mkdtemp, realpath, writeFile, rm, symlink} from 'node:fs/promises';
+import {readFile, readdir, access, mkdir, mkdtemp, realpath, stat, writeFile, rm, symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
@@ -333,6 +333,59 @@ ${quick}echo started`, 'holder', profile], {encoding:'utf8'});
     await rm(profiles, {recursive:true, force:true});
   }
   console.log('PASS held profile: a closing holder is waited out, a held one is refused, a fresh profile is never checked');
+}
+
+// The pausing debugger is an experiment a session must ask for. Only
+// REB_NATIVE_DEBUGGER=1 makes the private socket directory, hands the backend
+// its socket and gives Brave the switch; cleanup removes the socket and the
+// directory. The three launcher pieces run as they are written.
+{
+  const directoryCode = section('# This argument is the only way the backend learns the socket;',
+    'readonly native_debugger_directory native_debugger_socket');
+  const switchCode = section('# The renderer receives the switch without its value;', 'if [[ "${use_system_keychain}"');
+  const cleanupCode = section('  if [[ -n "${native_debugger_directory}" && -d "${native_debugger_directory}" ]]; then',
+    '  if [[ "${embedded_session}" == 1');
+  const sessionId = `check-native-debugger-${process.pid}`;
+  const made = [];
+  try {
+    for (const value of ['0', '1']) {
+      const started = spawnSync(shell, ['-c', `set -eu; fail_live_session() { shift; printf '%s' "$*" >&2; exit 2; }
+native_debugger=${value}; session_id=${sessionId}; ui_arguments=(--ui-directory ui); brave_arguments=(--first-run)
+native_debugger_directory=""; native_debugger_socket=""
+${directoryCode}
+${switchCode}
+printf '%s\\n' "\${ui_arguments[*]}" "\${brave_arguments[*]}" "\${native_debugger_directory}" "\${native_debugger_socket}"`],
+        {encoding:'utf8'});
+      assert.equal(started.status, 0, started.stderr);
+      const [ui, brave, directory, socket] = started.stdout.split('\n');
+      if (directory) made.push(directory);
+      if (value === '0') {
+        assert.equal(ui, '--ui-directory ui', 'without the experiment the backend gets no debugger socket');
+        assert.equal(brave, '--first-run', 'without the experiment Brave gets no debugger switch');
+        assert.equal(directory, '', 'without the experiment no socket directory is made');
+        assert.equal(socket, '');
+        continue;
+      }
+      assert.match(directory, new RegExp(`^/tmp/origin-trace-\\d+-${sessionId}-debugger\\.[A-Za-z0-9]+$`));
+      assert.equal(socket, `${directory}/socket`);
+      assert.equal(ui, `--ui-directory ui --native-debugger-socket ${socket}`);
+      assert.equal(brave, `--first-run --reb-native-debugger=${socket}`);
+      assert.equal((await stat(directory)).mode & 0o777, 0o700, 'the socket directory is private to the user');
+      await writeFile(socket, '');
+      const cleaned = spawnSync(shell, ['-c', `set -eu
+native_debugger_directory="$1"; native_debugger_socket="$2"
+${cleanupCode}`, 'cleanup', directory, socket], {encoding:'utf8'});
+      assert.equal(cleaned.status, 0, cleaned.stderr);
+      await assert.rejects(access(directory), {code:'ENOENT'}, 'cleanup removes the socket and its directory');
+    }
+    const refused = spawnSync(shell, [join(root, 'scripts/run-live-session.sh')],
+      {env:{...process.env, REB_NATIVE_DEBUGGER:'yes'}, encoding:'utf8'});
+    assert.equal(refused.status, 2, refused.stderr);
+    assert.match(refused.stderr, /REB_NATIVE_DEBUGGER must be 0 or 1/);
+  } finally {
+    await Promise.all(made.map(directory => rm(directory, {recursive:true, force:true})));
+  }
+  console.log('PASS pausing debugger: only REB_NATIVE_DEBUGGER=1 makes the private socket directory, the backend argument and the Brave switch; cleanup removes them');
 }
 
 // An app session's summary says which start panel option turns a switch on;

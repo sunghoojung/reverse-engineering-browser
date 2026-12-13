@@ -70,7 +70,8 @@ pub(crate) fn url_label(value: &Value) -> Value {
 
 /// What this session's launcher passed to Brave, as labels: whether request
 /// content and Canvas images are retained, whether document-start Console
-/// scripts are permitted, and what invocation capture armed. Counts and
+/// scripts are permitted, whether the pausing debugger experiment is on, and
+/// what invocation capture armed. Counts and
 /// switches only; site labels and source URLs stay in get_js_invocation_sites.
 pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> Value {
     let live = options.capture_mode() == crate::config::CaptureMode::Live;
@@ -84,6 +85,9 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
         } else {
             "not_permitted"
         },
+        // The launcher passes the debugger socket only when the session turned
+        // the experiment on, so the flag is the label.
+        "native_debugger": live && options.native_debugger_socket.is_some(),
         "js_invocation": {
             "state": invocation["state"],
             "live": invocation["live"],

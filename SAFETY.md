@@ -35,7 +35,8 @@ it.
   - send no request the page itself would not send, and do not replay,
     modify, fuzz or probe requests;
   - do not run Console commands or document-start scripts, arm debugger watch
-    rules, or otherwise change what the page runs, stores or sends;
+    rules, turn on the pausing debugger, or otherwise change what the page
+    runs, stores or sends;
   - do not run the page's captured code, rebuild or emulate its bot
     protection, signing or token logic, or build a client for its endpoints;
   - do not bypass bot protection, a CAPTCHA, a rate limit or an access
@@ -86,7 +87,9 @@ it.
   `br_table` and `call_indirect` dispatch instrumentation and ignore page
   `debugger;` statements by default; turn them off in the start panel's
   Advanced options, or set `REB_NATIVE_WASM_DISPATCH`,
-  `REB_NATIVE_WASM_CALL_INDIRECT` or `REB_NATIVE_QUIET_MODE` to `0`.
+  `REB_NATIVE_WASM_CALL_INDIRECT` or `REB_NATIVE_QUIET_MODE` to `0`. The
+  pausing debugger experiment is off unless a session turns it on (see
+  Observation and experiments).
   Wasm dispatch needs a rebuilt browser. Native guest-program
   capture is a further opt-in on top of it: it needs a researcher-supplied
   adapter recipe file and records typed local values and bounded bytecode
@@ -296,24 +299,46 @@ it.
   implement that peer. Other Wasm evidence comes from native capture and stored
   artifacts. The owned VM debugger controls only the project's own native
   fixture helper. Confirmed pausing debugger commands are a third local
-  socket (`get_native_debugger`, `native_debugger_action`), behind the same
-  effect, confirmation and content gates: a selection needs explicit
-  confirmation, every pausing action is effectful, and values read out of a
-  paused page, with the page-derived names they are keyed by, reach a model
-  only at Full access. No Brave build implements that peer. Without one the
+  socket (`get_native_debugger`, `native_debugger_action`), and the pausing
+  debugger is an experiment, never a default. It is off unless one session
+  turns it on by an explicit, visible action: **Pausing debugger
+  (experiment)** in the start panel's Advanced options, which applies to that
+  one session (and to Retry of its start if that failed before the session
+  ran, never to Start Again after it ran) and is never saved or read from the
+  app's environment, `REB_NATIVE_DEBUGGER=1` for `make live`, or
+  `native_debugger` for an agent's `start_live_session` or
+  `reb-api session start`, which never inherit it from their environment.
+  Only then does the launcher pass Brave `--reb-native-debugger` and tell the
+  backend its socket. Without it the
   state is `availability: unsupported` and every action is refused before
   anything is sent, so nothing pauses, steps or resumes and no frames, scopes
-  or values are invented. What a browser implementation must do, and what it
-  can and cannot confine, is written in
-  [Native debugger pause v1](protocol/native-debugger-pause-v1.md) and
-  [Native debugger v1](docs/product/native-debugger-v1.md): a pause stops a
-  whole renderer main thread, a lease the browser itself holds ends it, and
-  an authorization ends on navigation, replacement, a lost renderer
-  connection or five minutes without a command. Those rules become policy
-  here only when a compiled, live-verified browser half lands with maintainer
-  approval; until then they are a specification, not a description of this
-  product. Pausing would be detectable, and hiding it from the page is a
-  non-goal.
+  or values are invented. It is never turned on for a passive observation
+  session. Turning it on arms nothing: a document can be stopped only after
+  it is selected with explicit confirmation (`confirm_pause`), by Allow
+  pausing in the Sources debugger or by an agent. Every pausing action is
+  effectful, so an agent needs `--allow-effects` as well as a session that
+  turned the experiment on, and values read out of a paused page, with the
+  page-derived names they are keyed by, reach a model only at Full access.
+  Pausing changes the page's timing and the page can observe it: a stopped
+  main thread, slower code and an attached debugger are all detectable, and
+  hiding that is a non-goal. Every same-process document of the renderer,
+  the parent page and sibling frames included, stops with the selected one.
+  The interface labels it wherever the researcher is: the title bar says
+  **Pausing debugger on** for such a session, the state's own **Debugger
+  active (detectable)** once a document is selected, and **Page paused
+  (detectable)** while a page is stopped, and every state read and action
+  result carries the same notice for HTTP and MCP clients. A pause ends on
+  resume, a step, a released lease or the browser's own lease of at most 60
+  seconds; an authorization ends on navigation, release, replacement, a lost
+  renderer connection or five minutes without a command. Quiet mode is
+  unchanged by the experiment: while it is on, as it is by default, the
+  page's own `debugger;` never pauses; it pauses only in a session that also
+  turns **Ignore debugger statements** off (`REB_NATIVE_QUIET_MODE=0`). The
+  commands are the project's own socket to an in-process inspector session,
+  not the Chrome DevTools Protocol, and no remote debugging port is opened.
+  What the browser half does, and what it can and cannot confine, is written
+  in [Native debugger pause v1](protocol/native-debugger-pause-v1.md) and
+  [Native debugger v1](docs/product/native-debugger-v1.md).
 - An agent starts, drives and ends a live capture session only through the
   session tools: `start_live_session` or `reb-api session start`, and
   `session_action` with `open_url` or `end`. They stay hidden until the

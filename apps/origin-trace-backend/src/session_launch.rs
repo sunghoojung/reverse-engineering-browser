@@ -66,6 +66,10 @@ pub struct StartOptions {
     /// Permit document-start Console scripts in this capture browser. Arming
     /// one stays a separate confirmed Console action.
     pub document_start: bool,
+    /// The pausing debugger experiment (protocol/native-debugger-pause-v1.md).
+    /// Off unless named; it arms nothing, since a pause still needs a
+    /// confirmed select_document through native_debugger_action.
+    pub native_debugger: bool,
     /// Record browser-internal pages (chrome:, devtools: and WebUI), which are
     /// otherwise excluded and counted.
     pub browser_internal: bool,
@@ -211,6 +215,7 @@ impl StartOptions {
             extension_traffic: flag("extension_traffic"),
             fresh_profile: flag("fresh_profile"),
             promise_stacks: flag("promise_stacks"),
+            native_debugger: flag("native_debugger"),
             js_invocation_sites: path("js_invocation_sites"),
             js_invocation_saved_sites: flag("js_invocation_saved_sites"),
             confirm_sensitive_capture: flag("confirm_sensitive_capture"),
@@ -416,6 +421,7 @@ impl StartOptions {
             "request_stacks": self.request_stacks,
             "promise_stacks": self.promise_stacks,
             "document_start": self.document_start,
+            "native_debugger": self.native_debugger,
             "browser_internal": self.browser_internal,
             "extension_traffic": self.extension_traffic,
             "fresh_profile": self.fresh_profile,
@@ -647,6 +653,7 @@ fn with_option_names(cause: &str) -> String {
         ("REB_NATIVE_REQUEST_STACKS", "request_stacks"),
         ("REB_NATIVE_PROMISE_STACKS", "promise_stacks"),
         ("REB_CONSOLE_DOCUMENT_START", "document_start"),
+        ("REB_NATIVE_DEBUGGER", "native_debugger"),
         ("REB_CAPTURE_BROWSER_INTERNAL", "browser_internal"),
         ("REB_CAPTURE_EXTENSION_TRAFFIC", "extension_traffic"),
         ("REB_FRESH_PROFILE", "fresh_profile"),
@@ -1001,6 +1008,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // The browser-session permission comes only from document_start, never
         // from an inherited switch, and it arms nothing by itself.
         .env("REB_CONSOLE_DOCUMENT_START", switch(options.document_start))
+        // A page can be paused only in a session that named the experiment,
+        // never because the caller's environment had it on.
+        .env("REB_NATIVE_DEBUGGER", switch(options.native_debugger))
         // Settled-value digests are sensitive capture and need named sites.
         .env(
             "REB_NATIVE_JS_INVOCATION_DIGESTS",
@@ -1305,9 +1315,14 @@ mod tests {
             ("extension_traffic", false),
             ("fresh_profile", false),
             ("promise_stacks", false),
+            ("native_debugger", false),
         ] {
             assert_eq!(effective[key], on, "{key}");
         }
+        // The pausing debugger is on only when a start names it.
+        let pausing = StartOptions::from_json(&json!({"native_debugger":true}));
+        assert!(pausing.validate().is_ok());
+        assert_eq!(pausing.effective()["native_debugger"], true);
         assert!(
             effective.get("duration_seconds").is_none(),
             "a session runs until it is ended"

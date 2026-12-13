@@ -3,9 +3,10 @@
 //! The HTTP routes speak a bounded private socket to the browser. This module
 //! also holds the contract peer the tests drive: a deterministic fixture page
 //! that really pauses, steps and resumes, so the backend, the projection and
-//! the interface are exercised against the exact contract. No Brave build
-//! serves the real peer yet, so without a socket the state is `unsupported`
-//! and every action is refused before anything is sent.
+//! the interface are exercised against the exact contract. The real peer is
+//! the Brave half, which opens its socket only in a session the launcher
+//! started with the experiment (`--reb-native-debugger`); without a socket the
+//! state is `unsupported` and every action is refused before anything is sent.
 
 use crate::{
     error::{Cause, Code, Error, Reason, Result},
@@ -215,7 +216,7 @@ impl NativeDebuggerPause {
         let Some(socket) = &self.socket else {
             return Err(Error::new(
                 503,
-                "No Brave build serves the native debugger. Nothing was sent; no page paused, stepped or resumed.",
+                "This session did not turn on the pausing debugger experiment. Nothing was sent; no page paused, stepped or resumed.",
             )
             .with_code(Code::DependencyUnavailable));
         };

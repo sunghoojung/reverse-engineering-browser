@@ -3,21 +3,17 @@
 Status: phase 1 (observe without pausing) and phase 2 (policy) are settled.
 Phase 1 is a source candidate with every hook patched; phase 2 is approved and
 written into [SAFETY.md](../../SAFETY.md). Phase 3, the pausing debugger, is
-specified by [native debugger pause v1](../../protocol/native-debugger-pause-v1.md),
-and its two halves are separate changes. The backend half, the contract, the
-records, the projection and the interface are implemented and tested. The
-browser half is in the tracked overlay and patches as a source candidate,
-merged by maintainer decision without `make brave-probe-check`, a compile or
-a live run. Three rounds of review each found code in it that did not
-compile; a host harness now compiles it against stand-in declarations, which
-checks names and conversions but is not a Chromium build. Its `BUILD.gn`
-edits add those sources to every Brave build from these inputs whether or not
-the experiment is on, so the first such build is also the first compile of
-this half. No Brave build serves the peer yet, so `get_native_debugger`
-reports the pausing debugger unsupported and every action is refused before
-anything is sent, and the engine and control-path sections below are a
-specification read from the pinned sources rather than a description of
-shipped code.
+specified by [native debugger pause v1](../../protocol/native-debugger-pause-v1.md)
+and implemented. Its browser half merged by maintainer decision without a
+compile; the v0.6.0 Brave was the first build to include it, and on
+2026-12-13 the whole path ran live against that build on an owned loopback
+fixture (the contract's
+[Live verification](../../protocol/native-debugger-pause-v1.md#live-verification)
+lists each result). It runs only in a session that turned on the "Pausing
+debugger (experiment)" capture option (`native_debugger`); every other
+session reports the pausing debugger unsupported and refuses each action
+before anything is sent. The engine and control-path sections below were
+written from the pinned sources before that build and still describe it.
 
 ## Phase 1: observe without pausing
 
@@ -50,7 +46,9 @@ on one says so.
 **Debugger** in the Sources toolbar opens the sidebar
 ([Origin Trace guide](../../apps/research-ui/README.md#debugger-sidebar)). It
 reads `get_native_debugger` only while open and visible, polling in a live
-window and reading once in the stored-evidence window, and never pauses.
+window and reading once in the stored-evidence window. Its phase 1 sections
+never pause; the paused-state sections below act only in a session that turned
+on the experiment.
 
 - **Threads** is the Threads view. It lists every thread with its kind, origin,
   frame, process and state. An observed frame (the session, renderer and frame
@@ -68,12 +66,14 @@ window and reading once in the stored-evidence window, and never pauses.
   watched request in Traffic through Traffic's own row selection. Traffic
   marks a watched request on its row and in General, with its rule, and
   links back to this record (`RebDebuggerSidebar.showObservation`).
-- **Pausing** states the availability `get_native_debugger` reports and offers
-  no control. Phase 3 adds its paused-state sections through the sidebar's
+- **Pausing** states the availability `get_native_debugger` reports, says
+  whether this session turned the experiment on, and offers no control
+  itself. Phase 3 adds its paused-state sections through the sidebar's
   section registry (`RebDebuggerSidebar.addSection` with `native: 'pausing'`);
   they follow the statement (ids of their own, order 50 and above), which
   names them, and keep every control disabled while the debugger is not
-  available or the last read is not ready.
+  available or the last read is not ready. The sidebar header reads "Pausing
+  debugger on" in such a session and "Observes, never pauses" otherwise.
 
 Phase 1 stays useful after phase 3: it records evidence without stopping the
 page, and it is the only one of the two that works on workers.
@@ -207,9 +207,17 @@ cannot get.
 
 ### Guard rails
 
-- Off by default. `--reb-native-debugger` is never set by the packaged app or
-  by `make live`. Without it the renderer creates no agent and no inspector
-  session and the browser opens no command socket. This experiment adds no
+- Off by default. The launcher passes `--reb-native-debugger` only to a
+  session started with the experiment: the start panel's "Pausing debugger
+  (experiment)" option, which applies to that one session and to Retry of its
+  start when the start failed before the session ran, is dropped by Start
+  Again after a session that ran, and is never saved or read from the app's
+  environment; `REB_NATIVE_DEBUGGER=1` for `make live`; or `native_debugger`
+  for `reb-api session start` and `start_live_session`, which never inherit
+  it from their environment. The session context
+  reports the choice as `capture_options.native_debugger`. Without the switch
+  the renderer creates no agent and no inspector session and the browser
+  opens no command socket. This experiment adds no
   probe to a hot path, because V8's own breakpoint machinery does the pausing,
   so the only cost when the switch is absent is one command-line check per
   frame.
@@ -240,8 +248,10 @@ cannot get.
   evaluation results are capped per value and per page, held only while the
   pause lasts, and never written to the event store, the artifact store or an
   export.
-- Labeled. While a document is selected, the interface, every state read and
-  every command result all say "Debugger active (detectable)".
+- Labeled. A session with the experiment on says "Pausing debugger on" in
+  the title bar for its whole life, "Page paused (detectable)" while a page
+  is stopped. While a document is selected, the interface, every state read
+  and every command result all say "Debugger active (detectable)".
 
 ### Features
 
@@ -286,8 +296,9 @@ Full access the in-app agent may send them to its model, but its transcript
 file keeps a debugger result without that result body, so no paused value
 outlives the pause in a file.
 
-Until a Brave build serves the peer both report `availability: unsupported`,
-the way the live Wasm peer does, and invent no frames, scopes or values.
+A session that did not turn on the experiment, or whose Brave does not serve
+the peer, makes both report `availability: unsupported`, the way the live
+Wasm peer does, and invent no frames, scopes or values.
 
 ### Interface
 
@@ -297,10 +308,26 @@ generation, what quiet mode does, the lease countdown and the step controls;
 Breakpoints; Call stack; Scope, read in pages when a scope is opened; and
 Watch. They register through the sidebar's section registry, so they exist
 only once that sidebar does and they do not touch its phase 1 sections.
-`tools/check-debugger-pause-ui.mjs` drives them offline; the rendered
-attestation waits for the sidebar to land.
+Pause offers one "Allow pausing" consent per document the Console lists, the
+three exception modes and Release document; Breakpoints adds line,
+conditional and logpoint breakpoints from a form; Call stack chooses the
+frame Scope and Watch read and sets "Break here" on any frame; Scope expands
+nested objects on demand. `tools/check-debugger-pause-ui.mjs` drives them
+offline, and the live run drove them in a browser against a real session.
+The packaged app's rendered test covers the statement and the disabled
+sections; no rendered test drives the paused sections against a peer.
 
 ## Acceptance still required
+
+Phase 3 ran live on the v0.6.0 Brave on 2026-12-13, which retired most of what
+this section listed: a conditional breakpoint, scopes, step and resume;
+navigation clearing authorization; the browser's own deadline and the idle
+bound; a second selection disarming the first; a same-process iframe
+selected; a sibling's `debugger;` ended at once with no usable lease; an
+iframe detached from an evaluation and from a breakpoint condition without
+crashing the renderer; the experiment off; and the 200 ms evaluation timeout,
+which does fire inside a pause (an endless loop answered after 0.21 s).
+What remains:
 
 - Phase 1 on a live fixture: wait for the next fetch to `/api/x` and read its
   stack; the next click handler and its position; the next CSP violation; and
@@ -309,26 +336,17 @@ attestation waits for the sidebar to land.
   (`an_agent_waits_on_observation_records_and_reads_their_positions` in
   `apps/origin-trace-backend/tests/mcp_stdio.rs`); a Brave build from these
   inputs has to produce the records.
-- Phase 3 on an owned fixture, on a Brave built from these inputs: a
-  conditional breakpoint, scopes, step and resume; navigation clears
-  authorization; a pause nobody asks about is resumed by the browser's own
-  deadline; an authorization left idle ends; selecting a second document
-  disarms the first; a same-process iframe can be selected; a `debugger;` in a
-  sibling frame of the group is ended at once and leaves no lease; detaching
-  the selected iframe from inside an evaluation does not crash the renderer;
-  and the experiment off leaves no agent and no inspector session created.
-- Phase 3 in the packaged app, once the Sources debugger sidebar is merged: a
-  rendered test of the paused sections and its screenshots.
-- Phase 3's browser half compiled and run live. It merged without either, by
-  maintainer decision, so this comes first: `make brave-probe-check` on an
-  initialized toolchain, then the phase 3 checks above and three more from
-  that half's review: a `pause` while a same-process sibling frame runs is
-  recorded, reported and ended at once; a logpoint or condition whose own
-  code detaches the selected iframe tears down as cleanly as an evaluation
-  that does; and whether the 200 ms evaluation timeout can fire inside a
-  pause at all, given that `DebugScope` holds a `PostponeInterruptsScope`. If
-  it cannot, the contract's evaluation deadline needs saying differently.
-  Policy in [SAFETY.md](../../SAFETY.md) describes the pausing commands and
-  what an implementation must do; it says so as a specification, and becomes
-  a description of this product only when that half has been compiled,
-  verified live and approved.
+- A `pause` aimed at a busy same-process iframe stops the next JavaScript the
+  renderer runs, which is usually another document's, so it rarely lands in
+  the selected one. The stop is ended at once, but the v0.6.0 Brave labels it
+  reason 5 (the page's own `debugger;`) even with quiet mode on, because
+  `OnForeignPause` does not consult the pending pause request. The fix
+  belongs with the next Brave build: any change under `browser/` makes the
+  paired release check fail until a new Brave is pinned.
+- With that build, also update the pausing debugger part of
+  [`browser/integration/brave/README.md`](../../browser/integration/brave/README.md):
+  its sources are compiled into the v0.6.0 Brave, and `make live` and the app
+  now set `--reb-native-debugger` when a session opts in. It is held for the
+  same reason.
+- Phase 3 in the packaged app: a rendered test of the paused sections against
+  a peer, and its screenshots.

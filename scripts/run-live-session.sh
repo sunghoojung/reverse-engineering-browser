@@ -84,6 +84,11 @@ readonly native_js_invocation_if_supported="${REB_NATIVE_JS_INVOCATION_IF_SUPPOR
 # revision to its running renderers (protocol/native-js-invocation-v1.md#revisions).
 readonly native_js_invocation_live="${REB_NATIVE_JS_INVOCATION_LIVE:-0}"
 readonly console_document_start="${REB_CONSOLE_DOCUMENT_START:-1}"
+# The pausing debugger experiment (protocol/native-debugger-pause-v1.md), off
+# unless a session names it. On, Brave opens one private command socket and
+# the backend is told its path; a page can then be paused, which it can
+# detect. Quiet mode still decides whether the page's own debugger; pauses.
+readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).
 # Body length, type and digest are recorded whenever Network capture is on.
@@ -186,6 +191,9 @@ if [[ "${native_wasm_dispatch}" == 1 ]] &&
 fi
 if [[ "${console_document_start}" != 0 && "${console_document_start}" != 1 ]]; then
   fail_live_session 2 "REB_CONSOLE_DOCUMENT_START must be 0 or 1."
+fi
+if [[ "${native_debugger}" != 0 && "${native_debugger}" != 1 ]]; then
+  fail_live_session 2 "REB_NATIVE_DEBUGGER must be 0 or 1."
 fi
 if [[ "${native_wasm_call_indirect}" != 0 && "${native_wasm_call_indirect}" != 1 ]]; then
   fail_live_session 2 "REB_NATIVE_WASM_CALL_INDIRECT must be 0 or 1."
@@ -755,6 +763,9 @@ artifact_receiver_pid=""
 analyzer_pid=""
 ui_pid=""
 brave_pid=""
+# The pausing debugger's socket directory, made below once cleanup can remove it.
+native_debugger_directory=""
+native_debugger_socket=""
 # The end of a wall-clock grace of $1 seconds that starts now. A loaded machine
 # stretches every poll, so a count of polls is no bound. /bin/bash 3.2 has only
 # whole-second SECONDS, which ticks on the wall clock: one more tick makes the
@@ -830,6 +841,10 @@ cleanup() {
   fi
   if [[ -S "${artifact_socket_path}" ]]; then
     rm -f "${artifact_socket_path}"
+  fi
+  if [[ -n "${native_debugger_directory}" && -d "${native_debugger_directory}" ]]; then
+    rm -f "${native_debugger_socket}"
+    rmdir "${native_debugger_directory}" 2>/dev/null || true
   fi
   if [[ "${embedded_session}" == 1 && -n "${session_handshake}" ]]; then
     rm -f "${session_handshake}"
@@ -956,6 +971,20 @@ ui_arguments=(
 )
 
 ui_arguments+=(--native-console-live-directory "${native_console_directory}")
+# The debugger socket lives in a directory of its own that only this user can
+# enter, because the backend refuses a socket outside one. Brave binds it on
+# its first renderer launch and sets it 0600. A Unix socket path must fit
+# sun_path (104 bytes on macOS), so it stays under /tmp like the broker's.
+# This argument is the only way the backend learns the socket; without it
+# every pausing action is refused before anything is sent.
+if [[ "${native_debugger}" == 1 ]]; then
+  native_debugger_directory="$(mktemp -d "/tmp/origin-trace-${UID}-${session_id}-debugger.XXXXXX")" ||
+    fail_live_session 1 "Could not create a private directory for the pausing debugger socket."
+  chmod 700 "${native_debugger_directory}"
+  native_debugger_socket="${native_debugger_directory}/socket"
+  ui_arguments+=(--native-debugger-socket "${native_debugger_socket}")
+fi
+readonly native_debugger_directory native_debugger_socket
 # Labels for the session context; they enable nothing in the backend.
 if [[ "${capture_request_content}" == 1 ]]; then
   ui_arguments+=(--session-request-content)
@@ -1122,6 +1151,11 @@ fi
 if [[ "${capture_extension_traffic}" == 1 ]]; then
   brave_arguments+=(--reb-capture-extension-traffic)
 fi
+# The renderer receives the switch without its value; only the browser
+# process learns the socket path.
+if [[ "${native_debugger}" == 1 ]]; then
+  brave_arguments+=("--reb-native-debugger=${native_debugger_socket}")
+fi
 if [[ "${use_system_keychain}" == 0 ]]; then
   brave_arguments+=(--use-mock-keychain)
 fi
@@ -1184,6 +1218,23 @@ else
     --ui-url "${live_ui_url}"
 fi
 
+# Brave opens the debugger socket when it launches its first renderer. A
+# Brave that predates the experiment never does, and the summary says so
+# instead of the session failing: the debugger then reports peer_unavailable.
+native_debugger_state=off
+if [[ "${native_debugger}" == 1 ]]; then
+  native_debugger_state=no_socket
+  native_debugger_deadline=$((SECONDS + 10))
+  while ((SECONDS < native_debugger_deadline)); do
+    if [[ -S "${native_debugger_socket}" ]]; then
+      native_debugger_state=on
+      break
+    fi
+    sleep 0.1
+  done
+fi
+readonly native_debugger_state
+
 # How the summary says to turn a switch on: an app session's switches come
 # from the start panel, so it names the panel option; make live names the
 # environment setting.
@@ -1244,13 +1295,18 @@ elif [[ "${console_document_start}" == 1 ]]; then
 else
   echo "Console document-start scripts: not permitted; $(switch_hint 'Allow document-start Console scripts' REB_CONSOLE_DOCUMENT_START=1) to permit them for one session"
 fi
+case "${native_debugger_state}" in
+  on) echo "Pausing debugger: experiment on for this session; nothing is armed until a document is selected and confirmed, and a paused page can detect it" ;;
+  no_socket) echo "Pausing debugger: requested, but Brave at ${brave_binary} opened no debugger socket, so the debugger reports peer_unavailable; this Brave may predate the experiment" ;;
+  *) echo "Pausing debugger: off; $(switch_hint 'Pausing debugger (experiment)' REB_NATIVE_DEBUGGER=1) to turn it on for one session" ;;
+esac
 if [[ "${request_stacks_state}" == browser_unsupported ]]; then
   echo "Request call stacks: unavailable; this Brave does not define --reb-request-stacks"
 fi
 if [[ "${promise_stacks_state}" == browser_unsupported ]]; then
   echo "Promise registration stacks: unavailable; this Brave does not define --reb-promise-stacks"
 fi
-echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0)"
+echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0) native_debugger=${native_debugger}"
 echo "Wasm sample budgets: every_record=${native_wasm_every_record} per_function=${native_wasm_samples_per_function:-unset} per_indirect_site=${native_wasm_samples_per_indirect_site:-unset} function_allow=${native_wasm_function_allow:-unset} function_deny=${native_wasm_function_deny:-unset} module_allowlist=$([[ -n "${native_wasm_module_allowlist:-}" ]] && echo 1 || echo 0) reset_file=${wasm_budget_reset_file:-unset}"
 if [[ "${native_js_invocation_live}" == 1 && "${js_invocation_live}" == 0 &&
       "${js_invocation_session_state}" != browser_unsupported ]]; then

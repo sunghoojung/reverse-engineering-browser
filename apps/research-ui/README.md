@@ -20,7 +20,8 @@ broker events, retained artifacts and analyzer documents:
   sequence identities, linked origin traces and local exports.
 - **Sources** shows retained artifacts, static facts, decoding and formatting;
   it never fetches or executes source. Its debugger sidebar shows native
-  observation records and never pauses the page.
+  observation records without pausing the page, and drives the pausing
+  debugger only in a session that turned on that experiment.
 - **VM** shows analyzer findings, the opcode workspace, native Wasm dispatch and
   guest observations, the owned native fixture, static bytecode, packs and the
   opcode ledger.
@@ -37,7 +38,8 @@ call stack, step over and the like) appear only inside the debugger sidebar:
 in its statement of the pausing availability `get_native_debugger` reports,
 which is text and never a control, and in sections registered as presenting
 that debugger (`native: 'pausing'`), whose every control stays disabled while
-the backend reports it unsupported. `make native-only-check` and the rendered
+the backend reports it unsupported, as it does in every session that did not
+turn on the pausing debugger experiment. `make native-only-check` and the rendered
 suite check both.
 
 The Findings **Native observations** tab displays native Wasm module offsets,
@@ -332,7 +334,9 @@ so opening one closes the other; below a 1,112 px window it overlays the editor
 as Details does. It is phase 1 of [native debugger v1](../../docs/product/native-debugger-v1.md):
 native observation records that never pause the page, read from
 `get_native_debugger` ([native debugger observation v1](../../protocol/native-debugger-observation-v1.md)).
-The header says "Observes, never pauses". One status line below it gives a
+The header says "Observes, never pauses", or "Pausing debugger on" in a
+session that turned on the pausing debugger experiment
+([below](#pausing-debugger-experiment)). One status line below it gives a
 dot and a word for the state (**Live**, **Stored evidence**, **Reading…**,
 **Disconnected:**, **Not answered:** or **Malformed answer:** with the reason,
 or that no backend serves the window) and the time of the last read; its
@@ -455,15 +459,56 @@ text. Each section is a collapsible pane:
   meanwhile keeps it, and the record is still chosen.
 - **Pausing**: one short statement of the availability `get_native_debugger`
   reports, with the reason, policy, experiment flag, pause lease and whether a
-  page can detect the debugger listed below it. Today it is unsupported, so
-  the sidebar offers no control to stop, step or inspect a paused frame. When
-  sections registered with `native: 'pausing'` exist, the statement names
-  them: available, their controls are there; unsupported, those controls stay
-  disabled, and each of those sections says in one line that no browser
-  serves the pausing debugger.
+  page can detect the debugger listed below it. **Available** means this
+  session turned on the experiment and its browser answers; **Off** means the
+  session did not turn it on, so nothing is attached or paused; and
+  **Unavailable** means it did, but the browser's debugger did not answer.
+  The statement itself offers no control. When sections registered with
+  `native: 'pausing'` exist, the statement names them: available, their
+  controls are there; otherwise those controls stay disabled, and each of
+  those sections says in one line why.
 
 Threads and Observations mount only the rows in view, and captured names such
 as event types and hosts are inserted as text.
+
+### Pausing debugger (experiment)
+
+`debugger_pause.js` registers five `native: 'pausing'` sections after the
+Pausing statement, following
+[native debugger pause v1](../../protocol/native-debugger-pause-v1.md). They
+act only in a session started with **Pausing debugger (experiment)** in the
+start panel's Advanced options (`REB_NATIVE_DEBUGGER=1` for `make live`).
+For that session the title bar shows **Pausing debugger on**, read from
+`/api/session/context` (asked again every 2 seconds until it answers, and
+nothing shown before), and then follows `get_native_debugger` every
+2 seconds: the state's own "Debugger active (detectable)" once a document is
+selected, **Page paused (detectable)** in red while a page is stopped, and
+dimmed when a read fails. Other sessions never show it.
+
+- **Pause** lists the documents the Console sees, each with **Allow
+  pausing**, which says first that pausing changes the page's timing and that
+  the page can detect it. Nothing can stop a page until one is allowed. Once
+  a document is selected it shows that document and its generation, what
+  quiet mode does to the page's own `debugger;`, the three exception modes
+  (**None**, **Uncaught**, **All**), **Pause**, **Release document**, the
+  lease countdown while paused, and **Resume**, **Step over**, **Step into**
+  and **Step out**. A Pause aimed at an iframe says it stops the next
+  JavaScript the renderer runs, which is often another document's.
+- **Breakpoints** lists the armed breakpoints with their hits and adds one
+  from a form: script id, line, column, and **Line**, **Conditional** or
+  **Logpoint** with its text (at most 1,024 UTF-8 bytes). A logpoint never
+  pauses.
+- **Call stack** lists the paused frames; choosing one sets the frame Scope
+  and Watch read, and **Break here** adds a line breakpoint at that frame's
+  position.
+- **Scope** reads the chosen frame's scopes in pages and expands nested
+  objects on demand, up to six levels.
+- **Watch** evaluates expressions on the chosen frame while paused; a
+  throwing expression shows its error.
+
+Every value is captured page data inserted as text, held only while the
+pause lasts and never stored. `tools/check-debugger-pause-ui.mjs` drives the
+sections offline.
 
 Sections come from one registry, so a later change adds its own; the pausing
 debugger adds its sections here. `debugger_sidebar.js` loads right after
@@ -1270,7 +1315,14 @@ The start panel saves its capture mode and Advanced options for later app runs
 in `~/Library/Application Support/Origin Trace/live-session-preferences-v1.json`
 (user-only; `REB_LIVE_SESSION_PREFERENCES` names another path), and opens with
 them. **Fresh profile** is not saved: it holds for the rest of that app run,
-and the next run's automatic session opens the research profile again. While any choice differs from its
+and the next run's automatic session opens the research profile again.
+**Pausing debugger (experiment)** is not saved either, and the app never
+takes it from its environment. It holds only for the session it was chosen
+for, and for Retry of that session's start when the start failed before the
+session ran. **Start Again** after a session that ran (the ended and failed
+panels say so), the next panel, and any automatic session later in the run
+start with it off, so each session that can pause a page is one the
+researcher chose in the panel. While any choice differs from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
 selects Metadata for the automatic launch and preselects it in the start panel.
@@ -1280,7 +1332,9 @@ in the same app run, including one a Dock reopen starts.
 
 **Advanced options** holds the session switches that were otherwise only
 environment variables. Each starts from its default, or from a saved choice,
-and an environment variable set to `0` or `1` seeds it for that app run:
+and an environment variable set to `0` or `1` seeds it for that app run.
+The pausing debugger has no seed: an inherited `REB_NATIVE_DEBUGGER` never
+turns it on in the app, only in `make live`.
 
 | Option | Default | Environment seed |
 | --- | --- | --- |
@@ -1295,6 +1349,7 @@ and an environment variable set to `0` or `1` seeds it for that app run:
 | **Record settled-value digests** (Content, with saved sites) | On | `REB_NATIVE_JS_INVOCATION_DIGESTS` |
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
+| **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch.
@@ -2064,6 +2119,7 @@ capture, fetch anything or change a row.
 | `captured_client.js`, `captured_export_formats.js` | Saved-capture identity, local export dialog, and the client-project/HAR/SDL generators shared with offline commands |
 | `source_tree.js` | The Sources navigator: frame, group, origin and folder model, hand-parsed non-special URLs, mounted-window rows, keyboard, type-ahead and filter; `app.js` supplies the catalog and the open path |
 | `debugger_sidebar.js`, `debugger_sidebar.css` | The Sources debugger sidebar: its section registry, the Threads view, Watch rules, Observations and Pausing, and their reads of `get_native_debugger` and `get_request_stack` |
+| `debugger_pause.js`, `debugger_pause.css` | The pausing debugger experiment: its five sidebar sections (Pause, Breakpoints, Call stack, Scope, Watch), their `native_debugger_action` commands and the title bar's **Pausing debugger on** label |
 | `wasm_diff_view.js`, `wasm_diff_view.css` | Compare with: the module picker, status filters and paged function match table read from `/api/wasm/diff`, with jumps to Graph on either module |
 | `value_flow_view.js`, `value_flow_view.css` | Trace value: the Inspect row it follows, cancellable paged value-flow reads, the seed-rooted tree of sources, sinks, paths and callers with offset links, a virtual row window and the role marks on Inspect rows; the analysis is `../origin-trace-backend/src/wasm_value_flow.rs` and `wasm_value_slice.rs` over `wasm_def_use.rs` |
 | `xrefs_view.js`, `xrefs_view.css` | The cross-references dock: selection following, the paged and virtualized list, and links to existing rows; the projection is [`/api/xrefs`](../../protocol/http-api.md#cross-references) in `../origin-trace-backend/src/xrefs.rs` |

@@ -228,8 +228,8 @@ assert(!/limit|budget/i.test(text()), 'a failed session names no limit');
 // profile and Advanced options, a dependency kept in step, and every option
 // sent with Start. The profile folder is native text.
 const optionValues = {fresh_profile: false, invocation_digests: true, request_stacks: true, promise_stacks: false,
-  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, document_start: true, canvas_images: true,
-  browser_internal: false, extension_traffic: false};
+  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, document_start: true,
+  canvas_images: true, browser_internal: false, extension_traffic: false};
 const options = (changes = {}) => Object.fromEntries(Object.entries(optionValues)
   .map(([key, value]) => [key, {value: changes[key] ?? value, default: value}]));
 const option = key => panel.querySelector(`#session-panel-option-${key.replaceAll('_', '-')}`);
@@ -259,10 +259,14 @@ assert(!/REB_/.test(text()), 'the options name no environment variable');
 assert.deepEqual([...panel.querySelectorAll('#session-panel-advanced-options input')].map(box => [box.id, box.checked]), [
   ['session-panel-option-request-stacks', true], ['session-panel-option-promise-stacks', false],
   ['session-panel-option-wasm-dispatch', true], ['session-panel-option-wasm-every-record', false],
-  ['session-panel-option-ignore-debugger-statements', true],
+  ['session-panel-option-ignore-debugger-statements', true], ['session-panel-option-native-debugger', false],
   ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
   ['session-panel-option-browser-internal', true], ['session-panel-option-extension-traffic', false]],
   'native’s values, a saved choice included, in a fixed order');
+// The pausing debugger is labeled an experiment, off by default, and says
+// what it allows and that the page can tell.
+assert(text().includes('Pausing debugger (experiment)'));
+assert(text().includes('Pausing changes the page’s timing and the page can detect it.'));
 // Promise stacks need request stacks: turning one on turns on the other, and
 // turning request stacks off takes promise stacks with it.
 toggle('promise_stacks');
@@ -338,6 +342,21 @@ assert(buttonNamed('Review Session') && buttonNamed('Start Again'));
 push({panel: 'failed', mode: 'content', modes, options: options(), failure: {title: 'Live session ended',
   message: 'The live capture coordinator stopped unexpectedly.', afterStartup: true, reviewable: false, endedNormally: false}});
 assert.deepEqual([...panel.querySelectorAll('footer button')].map(button => button.textContent), ['Continue Offline', 'Retry']);
+// A session that ran with the pausing debugger experiment: Start Again and
+// Retry start a new session, which native starts without it, and the panel
+// says so. A start that never ran keeps it for its Retry, and says nothing.
+const dropped = 'The new session starts without the pausing debugger experiment; choose it again in New Live Session to pause a page.';
+assert(!text().includes(dropped), 'nothing is said when the experiment was off');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}),
+  failure: {title: 'Live session ended', message: ended, afterStartup: true, reviewable: true, endedNormally: true}});
+assert(text().includes('Start Again starts a new session with the same choices.') && text().includes(dropped),
+  'Start Again after a session with the experiment says it is not carried over');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}), failure: {title: 'Live session ended',
+  message: 'The live capture coordinator stopped unexpectedly.', afterStartup: true, reviewable: false, endedNormally: false}});
+assert(text().includes(dropped), 'Retry after a session that ran says the same');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}),
+  failure: {title: 'Live session unavailable', message: 'Brave did not start.', afterStartup: false, reviewable: false, endedNormally: false}});
+assert(!text().includes(dropped), 'a Retry of a start that never ran keeps the experiment');
 
 // Native's states come as the answers to one request the page keeps waiting,
 // started by its first request to native; states posted together arrive in order.

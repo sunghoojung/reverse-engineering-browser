@@ -7,6 +7,12 @@ state and action routes, whose records [v4](native-console-v4.md) carries whole,
 confirmed reads, writes, and calls on an already attached instance. They do
 not restore the retired `/api/debugger` routes. Without a command peer they
 report the command unavailable and invent no memory bytes or return values.
+The [pausing debugger](native-debugger-pause-v1.md) routes
+(`/api/native-debugger`, `/api/native-debugger/actions`) are the project's
+own socket to an in-process inspector session, not CDP, and serve only a
+session started with the `native_debugger` experiment; any other session
+reports them unsupported and refuses each action with 503 before anything is
+sent.
 It is OpenAPI 3.1 with JSON Schema 2020-12. Stable `operationId` values drive the
 included Rust CLI. The routes and stored evidence contracts are unchanged by
 the implementation migration.
@@ -453,9 +459,12 @@ every live session (agent, app or `make live`): `request_content`,
 `canvas_images`, `request_stacks`, `document_start`
 (`permitted` or `not_permitted`; whether
 this Brave honors it is `document_start_supported` in `get_native_console`),
-and `js_invocation` with `state` (`not_armed`, `armed`, `browser_unsupported`
-or `unreadable`), `count` and `digests`. `run-live-session.sh` passes the
-backend `--session-request-content`, `--session-canvas-images`,
+`native_debugger` (the session turned on the pausing debugger experiment and
+its backend was given the debugger socket; whether the browser answers is
+`availability` in `get_native_debugger`), and `js_invocation` with `state`
+(`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
+`digests`. `run-live-session.sh` passes the backend
+`--session-request-content`, `--session-canvas-images`,
 `--session-request-stacks` and `--session-document-start`; they grant and
 enable nothing. Idle and demo
 backends report `source: not_live` with everything off. Site labels and
@@ -571,8 +580,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `js_invocation_sites`, `js_invocation_saved_sites`,
-`js_invocation_digests`, `confirm_sensitive_capture`,
+`extension_traffic`, `fresh_profile`, `native_debugger`, `js_invocation_sites`,
+`js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
 `wasm_samples_per_indirect_site`, `wasm_function_allow`, `wasm_function_deny`
@@ -588,7 +597,7 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic` and `fresh_profile` are off. A switch whose bits the mask
+`extension_traffic`, `fresh_profile` and `native_debugger` are off. A switch whose bits the mask
 lacks stays off. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
@@ -611,6 +620,7 @@ agent session.
 | `browser_internal` | `REB_CAPTURE_BROWSER_INTERNAL=1` | Records requests of browser pages such as `brave://settings` and DevTools, which are otherwise counted and not recorded. |
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
+| `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |

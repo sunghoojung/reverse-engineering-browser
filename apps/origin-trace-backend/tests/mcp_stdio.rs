@@ -1995,7 +1995,7 @@ printf '%s\n' "$REB_NATIVE_WASM_DISPATCH $REB_CAPTURE_CATEGORY_MASK $REB_USE_SYS
 printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_IF_SUPPORTED-unset}} ${{REB_JS_INVOCATION_SITE_STORE-unset}}" > "$dir/site-store"
 printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_LIVE-unset}}" > "$dir/live"
 printf '%s\n' "${{REB_NATIVE_REQUEST_STACKS-unset}} ${{REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED-unset}} ${{REB_NATIVE_PROMISE_STACKS-unset}}" > "$dir/stacks"
-printf '%s\n' "${{REB_RESEARCH_PROFILE_ROOT-unset}} ${{REB_FRESH_PROFILE-unset}} ${{REB_CAPTURE_DURATION_SECONDS-unset}} ${{REB_NATIVE_QUIET_MODE-unset}} ${{REB_CAPTURE_CANVAS_IMAGES-unset}} ${{REB_CAPTURE_BROWSER_INTERNAL-unset}} ${{REB_CAPTURE_EXTENSION_TRAFFIC-unset}}" > "$dir/session"
+printf '%s\n' "${{REB_RESEARCH_PROFILE_ROOT-unset}} ${{REB_FRESH_PROFILE-unset}} ${{REB_CAPTURE_DURATION_SECONDS-unset}} ${{REB_NATIVE_QUIET_MODE-unset}} ${{REB_CAPTURE_CANVAS_IMAGES-unset}} ${{REB_CAPTURE_BROWSER_INTERNAL-unset}} ${{REB_CAPTURE_EXTENSION_TRAFFIC-unset}} ${{REB_NATIVE_DEBUGGER-unset}}" > "$dir/session"
 labels=()
 if [[ -n "${{REB_NATIVE_JS_INVOCATION_SITES-}}" ]]; then
   cp "$REB_NATIVE_JS_INVOCATION_SITES" "$dir/sites"
@@ -2101,6 +2101,8 @@ wait "$backend"
                 self.root.path().join("app-profiles"),
             )
             .env("REB_FRESH_PROFILE", "1")
+            // Only a session that names the pausing debugger turns it on.
+            .env("REB_NATIVE_DEBUGGER", "1")
             .env("REB_CAPTURE_BROWSER_INTERNAL", "1")
             .env("REB_CAPTURE_EXTENSION_TRAFFIC", "1")
             .env(
@@ -2214,6 +2216,7 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
         ("extension_traffic", json!(false)),
         ("fresh_profile", json!(false)),
         ("promise_stacks", json!(false)),
+        ("native_debugger", json!(false)),
         ("confirm_sensitive_capture", json!(true)),
     ] {
         assert_eq!(session["options"][option], value, "{option}");
@@ -2247,10 +2250,10 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("session")).unwrap(),
         format!(
-            "{} 0 unset 1 1 0 0\n",
+            "{} 0 unset 1 1 0 0 0\n",
             fixture.agent_sessions().join("research-profiles").display()
         ),
-        "the agent sessions' own profile, no time limit"
+        "the agent sessions' own profile, no time limit, and no pausing debugger from the shell"
     );
     // Nor may it read or change the app's saved invocation sites.
     let store = std::fs::read_to_string(fixture.session("4242").join("site-store")).unwrap();
@@ -2438,7 +2441,8 @@ fn agent_session_options_are_named_never_inherited() {
             "request_stacks": true, "promise_stacks": true,
             "js_invocation_sites": agent_file, "js_invocation_digests": false,
             "canvas_images": false, "wasm_dispatch": false, "duration_seconds": 7200,
-            "fresh_profile": true, "browser_internal": true, "timeout_seconds": 30}),
+            "fresh_profile": true, "browser_internal": true, "native_debugger": true,
+            "timeout_seconds": 30}),
     );
     assert_eq!(
         started["result"]["isError"],
@@ -2461,13 +2465,14 @@ fn agent_session_options_are_named_never_inherited() {
         ("fresh_profile", json!(true)),
         ("browser_internal", json!(true)),
         ("extension_traffic", json!(false)),
+        ("native_debugger", json!(true)),
     ] {
         assert_eq!(result["options"][option], value, "{option}");
     }
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("session")).unwrap(),
         format!(
-            "{} 1 7200 1 0 1 0\n",
+            "{} 1 7200 1 0 1 0 1\n",
             fixture.agent_sessions().join("research-profiles").display()
         )
     );
@@ -2505,7 +2510,7 @@ fn agent_session_options_are_named_never_inherited() {
         json!({"source":"launcher","request_content":true,
             "canvas_images":false,"request_stacks":true,"document_start":"permitted",
             "js_invocation":{"state":"armed","live":false,"count":1,"digests":false},
-            "wasm_sampling":null})
+            "wasm_sampling":null,"native_debugger":false})
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("live")).unwrap(),

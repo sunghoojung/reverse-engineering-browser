@@ -541,7 +541,7 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
   const statement = sidebar.querySelector(nativeAvailability);
   assert.equal(statement.dataset.availability, 'unsupported');
   assert.equal(statement.closest('[data-debugger-section]').dataset.debuggerSection, 'pausing');
-  assert.match(statement.textContent, /^Unsupported\. No Brave build serves the pausing debugger, so nothing is attached or paused\./);
+  assert.match(statement.textContent, /^Off\. This session did not turn on the pausing debugger experiment, so nothing is attached or paused\./);
   // The reason code stays readable beside the policy, not inside the sentence.
   const reason = [...statement.closest('.debugger-section-body').querySelectorAll('.debugger-fields dt')].find(term => term.textContent === 'Reason');
   assert.equal(reason?.nextElementSibling?.textContent, 'browser_debugger_unsupported');

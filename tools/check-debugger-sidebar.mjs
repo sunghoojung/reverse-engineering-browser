@@ -457,9 +457,11 @@ await check('pausing statement names registered pausing sections', async () => {
   const statement = () => ui.text('[data-debugger-native="availability"]');
   await until(() => statement(), 'the statement');
   assert.match(statement(), /but this sidebar has no controls for it yet\.$/);
+  // The head says the session can pause once the experiment answers.
+  assert.equal(ui.text('.debugger-sidebar-mode'), 'Pausing debugger on');
   const remove = ui.context.RebDebuggerSidebar.addSection({id: 'breakpoints', title: 'Breakpoints', order: 45, native: 'pausing', render(body) { body.textContent = 'list'; }});
   await settle();
-  assert.match(statement(), /^Available\. A Brave build serves the pausing debugger; its controls are in the Breakpoints section\.$/);
+  assert.match(statement(), /^Available\. This session turned on the pausing debugger experiment; its controls are in the Breakpoints section\.$/);
   const more = ['call-stack', 'scope'].map((id, index) => ui.context.RebDebuggerSidebar.addSection({id, title: ['Call stack', 'Scope'][index],
     order: 46 + index, native: 'pausing', render(body) { body.textContent = 'list'; }}));
   await settle();
@@ -467,6 +469,11 @@ await check('pausing statement names registered pausing sections', async () => {
   for (const removal of [remove, ...more]) removal();
   await settle();
   assert.match(statement(), /no controls for it yet/);
+  // Off is the default, and the head goes back to observing only.
+  store.availability = 'unsupported';
+  await until(() => /^Off\./.test(statement()), 'the experiment-off statement');
+  assert.match(statement(), /^Off\. This session did not turn on the pausing debugger experiment, so nothing is attached or paused\./);
+  assert.equal(ui.text('.debugger-sidebar-mode'), 'Observes, never pauses');
   ui.close();
 });
 

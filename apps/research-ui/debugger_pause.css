@@ -17,6 +17,24 @@
   background: var(--panel-3);
 }
 
+.debugger-pause-active[data-paused="yes"] {
+  background: var(--red);
+}
+
+.debugger-pause-stopped {
+  margin: 0 0 6px;
+  color: var(--red);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.debugger-pause-consent {
+  margin: 6px 0 4px;
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.5;
+}
+
 .debugger-pause-unsupported,
 .debugger-pause-empty {
   margin: 0;
@@ -87,7 +105,9 @@
 .debugger-pause-remove,
 .debugger-pause-more,
 .debugger-pause-watch-add,
-.debugger-pause-scope-title {
+.debugger-pause-scope-title,
+.debugger-pause-expand,
+.debugger-pause-frame-select {
   padding: 3px 7px;
   border: 1px solid var(--line);
   border-radius: 4px;
@@ -102,7 +122,8 @@
 .debugger-pause-read:disabled,
 .debugger-pause-remove:disabled,
 .debugger-pause-more:disabled,
-.debugger-pause-watch-add:disabled {
+.debugger-pause-watch-add:disabled,
+.debugger-pause-field:disabled {
   color: var(--faint);
   cursor: default;
   opacity: 0.6;
@@ -113,7 +134,9 @@
 .debugger-pause-remove:focus-visible,
 .debugger-pause-more:focus-visible,
 .debugger-pause-watch-add:focus-visible,
-.debugger-pause-scope-title:focus-visible {
+.debugger-pause-scope-title:focus-visible,
+.debugger-pause-expand:focus-visible,
+.debugger-pause-frame-select:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
@@ -135,7 +158,8 @@
 }
 
 .debugger-pause-frame {
-  display: block;
+  display: flex;
+  gap: 4px;
   color: var(--text);
   font-family: var(--code-font);
   overflow-wrap: anywhere;
@@ -173,3 +197,93 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
+
+/* The current exception mode and kind are the pressed, disabled button. */
+.debugger-pause-control[aria-pressed="true"]:disabled {
+  color: var(--text);
+  border-color: var(--accent);
+  opacity: 1;
+}
+
+.debugger-pause-exceptions .debugger-pause-label {
+  flex: 1 0 100%;
+}
+
+.debugger-pause-kinds {
+  display: flex;
+  gap: 4px;
+  margin-bottom: 4px;
+}
+
+.debugger-pause-field {
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: var(--code-font);
+  font-size: 11px;
+}
+
+.debugger-pause-number {
+  flex: 1 1 0;
+  width: 0;
+}
+
+.debugger-pause-field:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.debugger-pause-document .debugger-pause-value {
+  flex: 1 1 100%;
+}
+
+/* A frame row keeps Break here beside its frame, however long the name. */
+.debugger-pause-list .debugger-pause-frame {
+  flex-wrap: nowrap;
+  align-items: center;
+}
+
+.debugger-pause-frame .debugger-pause-read {
+  flex: 0 0 auto;
+  white-space: nowrap;
+}
+
+.debugger-pause-frame-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  border-color: transparent;
+  background: transparent;
+  font-family: var(--code-font);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.debugger-pause-frame[data-selected="true"] .debugger-pause-frame-select {
+  border-color: var(--accent);
+  background: var(--panel-2);
+}
+
+.debugger-pause-expand {
+  flex: 0 0 38%;
+  padding: 0 4px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--cyan);
+  font-family: var(--code-font);
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.debugger-pause-nested {
+  flex: 1 0 100%;
+  padding-left: 10px;
+}
+
+/* The titlebar label of a session that turned the experiment on. */
+.session-mode[data-kind="debugger"] { color: var(--amber); }
+.session-mode[data-kind="debugger"][data-state="paused"] { color: var(--red); font-weight: 600; }
+.session-mode[data-kind="debugger"][data-stale="true"] { opacity: 0.6; }

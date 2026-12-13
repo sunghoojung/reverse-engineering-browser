@@ -1,17 +1,19 @@
 /* Paused-state sections of the Sources debugger sidebar
  * (protocol/native-debugger-pause-v1.md). They register themselves with
  * RebDebuggerSidebar.addSection, so this file adds Breakpoints, Call stack,
- * Scope, Watch, the step controls and the lease without touching the phase 1
- * sections. Every value the page can see reaches the DOM as text, is bounded
- * by the backend, and is dropped when the pause ends: nothing here is stored,
- * exported or added to evidence. */
+ * Scope, Watch, the document choice, the step controls and the lease without
+ * touching the phase 1 sections. Every value the page can see reaches the DOM
+ * as text, is bounded by the backend, and is dropped when the pause ends:
+ * nothing here is stored, exported or added to evidence. The titlebar
+ * indicator at the end labels the whole window while the experiment is on. */
 const DEBUGGER_PAUSE = Object.freeze({
-  order: 50, watchLimit: 16, expressionBytes: 8192, propertyPage: 64, deadline: 10000, frameRows: 64
+  order: 50, watchLimit: 16, expressionBytes: 8192, propertyPage: 64, deadline: 10000, frameRows: 64,
+  documentRows: 32, depth: 6, textBytes: 1024, indicatorInterval: 2000
 });
 
 const DEBUGGER_PAUSE_REASONS = Object.freeze({
-  breakpoint: 'breakpoint', exception: 'exception', step: 'step', pause: 'pause',
-  debugger_statement: 'the page’s own debugger statement'
+  breakpoint: 'paused at a breakpoint', exception: 'paused at an exception', step: 'paused after a step',
+  pause: 'paused by Pause', debugger_statement: 'paused at the page’s own debugger statement'
 });
 // The kinds an inspector session can serve. XHR, event listener, DOM and CSP
 // breakpoints are Blink's DOMDebugger domain, which it does not dispatch;
@@ -19,9 +21,14 @@ const DEBUGGER_PAUSE_REASONS = Object.freeze({
 const DEBUGGER_PAUSE_KINDS = Object.freeze({
   line: 'Line', conditional: 'Conditional', logpoint: 'Logpoint'
 });
+const DEBUGGER_PAUSE_EXCEPTIONS = Object.freeze({
+  none: 'None', uncaught: 'Uncaught', all: 'All'
+});
+// The experiment is off unless the session turned it on, so "off" is the
+// common answer and says how to turn it on; the reason codes stay the API's.
 const DEBUGGER_PAUSE_UNSUPPORTED = Object.freeze({
-  browser_debugger_unsupported: 'No browser serves the pausing debugger.',
-  peer_unavailable: 'The debugger peer did not answer.'
+  browser_debugger_unsupported: 'The pausing debugger experiment is off for this session, so nothing can attach or pause. Start a session with Pausing debugger (experiment) turned on to use it.',
+  peer_unavailable: 'The experiment is on, but the browser’s debugger did not answer. This Brave may predate the experiment, or it has closed.'
 });
 
 function pauseNode(tag, className, text) {
@@ -40,6 +47,16 @@ function pauseButton(text, className, onClick, disabled = false) {
   return button;
 }
 
+function pauseField(className, placeholder, label, maxLength) {
+  const field = pauseNode('input', className);
+  field.type = 'text';
+  field.placeholder = placeholder;
+  field.setAttribute('aria-label', label);
+  field.maxLength = maxLength;
+  field.spellcheck = false;
+  return field;
+}
+
 function pauseRow(label, value) {
   const row = pauseNode('div', 'debugger-pause-row');
   row.append(pauseNode('span', 'debugger-pause-label', label),
@@ -49,6 +66,17 @@ function pauseRow(label, value) {
 
 function pauseDocument(answer) {
   return answer && typeof answer === 'object' ? answer : null;
+}
+
+/* Puts exactly `nodes` in `body`, in order, moving only what is out of place.
+ * A kept form that is already where it belongs is never detached, so the
+ * field a researcher is typing in keeps its text and focus through the
+ * sidebar's repaints. */
+function pauseMount(body, nodes) {
+  for (const child of [...body.children]) if (!nodes.includes(child)) child.remove();
+  nodes.forEach((node, index) => {
+    if (body.children[index] !== node) body.insertBefore(node, body.children[index] ?? null);
+  });
 }
 
 /* Nothing in these sections may be operated unless the last read is good and
@@ -115,12 +143,28 @@ function pauseFrameText(frame) {
   return `${name || '(anonymous)'} · script ${frame.script_id} line ${frame.line}:${frame.column}`;
 }
 
-/* Local, ephemeral state: watch expressions the researcher typed and the
- * property pages read while this pause lasts. A new lease clears both, so a
- * value from one pause can never be shown as if it belonged to the next. */
+const pauseUtf8 = text => {
+  let bytes = 0;
+  for (const char of text) {
+    const code = char.codePointAt(0);
+    bytes += code < 0x80 ? 1 : code < 0x800 ? 2 : code < 0x10000 ? 3 : 4;
+  }
+  return bytes;
+};
+const pauseInteger = (text, minimum) => {
+  const value = String(text ?? '').trim();
+  if (!/^[0-9]{1,10}$/.test(value)) return null;
+  const number = Number(value);
+  return number >= minimum && number <= 2147483647 ? number : null;
+};
+
+/* Local, ephemeral state: watch expressions the researcher typed, the frame
+ * they chose and the property pages read while this pause lasts. A new lease
+ * clears the values, so a value from one pause can never be shown as if it
+ * belonged to the next. */
 function createPauseState() {
   return {lease: null, watches: [], watchResults: new Map(), expanded: new Map(), notice: '', busy: false,
-    allFrames: false};
+    allFrames: false, frameIndex: 0, kind: 'line', current: new Map()};
 }
 
 function pauseSync(state, answer) {
@@ -130,13 +174,29 @@ function pauseSync(state, answer) {
     state.watchResults = new Map();
     state.expanded = new Map();
     state.allFrames = false;
+    state.frameIndex = 0;
   }
+}
+
+// The frame Scope and Watch read: the one chosen in Call stack, else the
+// innermost.
+function pauseFrame(state, answer) {
+  const frames = answer?.paused ? answer.pause?.frames ?? [] : [];
+  return frames.find(frame => frame.index === state.frameIndex) ?? frames[0] ?? null;
 }
 
 function createDebuggerPause(hooks = {}) {
   const fetcher = hooks.fetch ?? ((...args) => globalThis.fetch(...args));
   const state = createPauseState();
+  const kept = new WeakMap();
   let repaint = () => {};
+
+  // A form built once per section body; its handlers read the answer of the
+  // latest render, never the one they were built under.
+  function keptForm(body, build) {
+    if (!kept.has(body)) kept.set(body, build());
+    return kept.get(body);
+  }
 
   async function send(body) {
     if (!body) return null;
@@ -162,12 +222,16 @@ function createDebuggerPause(hooks = {}) {
     } finally {
       state.busy = false;
       repaint();
+      // The sidebar reads the state again soon, so a document chosen or a
+      // page resumed shows without waiting for its next poll.
+      for (const {view} of painted.values()) { view?.refresh?.(); break; }
     }
   }
 
   async function runWatch(answer, index) {
     const expression = state.watches[index];
-    const command = pauseCommand(answer, 'evaluate_on_frame', {call_frame_index: 0, expression});
+    const frame = pauseFrame(state, answer);
+    const command = pauseCommand(answer, 'evaluate_on_frame', {call_frame_index: frame?.index ?? 0, expression});
     if (!command) return;
     const value = await send(command);
     if (!value?.value) return;
@@ -190,46 +254,131 @@ function createDebuggerPause(hooks = {}) {
     repaint();
   }
 
-  function notice(body) {
-    if (state.notice) body.append(pauseNode('p', 'debugger-pause-notice', state.notice));
+  function toggle(answer, objectId) {
+    if (state.expanded.has(objectId)) { state.expanded.delete(objectId); repaint(); return; }
+    void expand(answer, objectId, 0);
   }
 
-  // Availability, the detectable label, the document, quiet mode, the lease
-  // and the step controls.
+  /* One property page, and the objects in it the researcher opened, to
+   * DEBUGGER_PAUSE.depth levels. Each level is read only when opened. */
+  function properties(answer, objectId, frozen, depth) {
+    const page = state.expanded.get(objectId);
+    const nodes = [];
+    if (!page) return nodes;
+    const list = pauseNode('ul', 'debugger-pause-list');
+    for (const item of page.items) {
+      const row = pauseNode('li', 'debugger-pause-property');
+      const value = item.truncated ? `${item.text} (cut)` : item.text;
+      if (item.object_id && depth < DEBUGGER_PAUSE.depth) {
+        const open = state.expanded.has(item.object_id);
+        row.append(pauseButton(`${open ? '▼' : '▶'} ${item.name}`, 'debugger-pause-expand',
+          () => toggle(answer, item.object_id), frozen));
+      } else {
+        row.append(pauseNode('span', 'debugger-pause-name', item.name));
+      }
+      row.append(pauseNode('span', 'debugger-pause-value', value));
+      if (item.object_id && depth < DEBUGGER_PAUSE.depth) {
+        const nested = properties(answer, item.object_id, frozen, depth + 1);
+        if (nested.length) {
+          const inner = pauseNode('div', 'debugger-pause-nested');
+          inner.append(...nested);
+          row.append(inner);
+        }
+      }
+      list.append(row);
+    }
+    nodes.push(list);
+    if (page.next !== null) {
+      nodes.push(pauseButton(`Show more of ${page.total}`, 'debugger-pause-more',
+        () => { void expand(answer, objectId, Number(page.next)); }, frozen));
+    }
+    return nodes;
+  }
+
+  function notice(nodes) {
+    if (state.notice) nodes.push(pauseNode('p', 'debugger-pause-notice', state.notice));
+  }
+
+  /* No document is authorized: the documents the Console lists, each with
+   * one explicit action that authorizes it. That click is the confirmation
+   * the contract requires, so the words beside it say what it allows. */
+  function documentChoice(answer, frozen) {
+    const nodes = [pauseNode('p', 'debugger-pause-consent',
+      'Allowing a document lets your breakpoints, exception pauses and Pause stop it. Pausing changes the page’s timing, the page can detect the debugger, and every same-process frame stops with it.')];
+    const frames = Array.isArray(answer?.threads?.frames) ? answer.threads.frames : [];
+    if (!frames.length) {
+      nodes.push(pauseNode('p', 'debugger-pause-empty',
+        'No document is listed yet. Documents appear once the Console connects to this session’s browser.'));
+      return nodes;
+    }
+    const list = pauseNode('ul', 'debugger-pause-list');
+    for (const frame of frames.slice(0, DEBUGGER_PAUSE.documentRows)) {
+      const row = pauseNode('li', 'debugger-pause-document');
+      const name = `${frame.label ?? `${frame.frame} #${frame.target_id}`}${frame.out_of_process ? ' · another process' : ''}`;
+      row.append(pauseNode('span', 'debugger-pause-value', name),
+        pauseNode('span', 'debugger-pause-state', String(frame.origin ?? '')));
+      const command = {action: 'select_document', target_id: String(frame.target_id), confirm_pause: true};
+      row.append(pauseButton('Allow pausing', 'debugger-pause-control', () => { void send(command); }, frozen));
+      list.append(row);
+    }
+    nodes.push(list);
+    if (frames.length > DEBUGGER_PAUSE.documentRows) {
+      nodes.push(pauseNode('p', 'debugger-pause-state',
+        `${frames.length - DEBUGGER_PAUSE.documentRows} more documents are listed in the Console.`));
+    }
+    return nodes;
+  }
+
+  // Availability, the detectable label, the document, quiet mode, the lease,
+  // the exception mode and the step controls.
   function renderPause(body, view) {
     const answer = pauseDocument(view?.document);
     pauseSync(state, answer);
-    body.replaceChildren();
-    const unread = pauseUnread(view);
-    if (unread) { body.append(unread); return; }
-    if (answer.availability !== 'available') {
-      body.append(pauseNode('p', 'debugger-pause-unsupported',
-        DEBUGGER_PAUSE_UNSUPPORTED[answer.reason] ?? 'The pausing debugger is unsupported.'));
-      return;
-    }
+    const unread = pauseUnread(view) ?? pauseUnsupported(view);
+    if (unread) { body.replaceChildren(unread); return; }
+    const nodes = [];
+    const frozen = !pauseLive(view) || state.busy;
     // The words the state itself carries, so the interface and an HTTP or
     // MCP client say the same thing about a page that can tell either way.
     const label = pauseNode('p', 'debugger-pause-active',
       answer.active_indication ?? 'Debugger attached to no document');
     label.dataset.active = answer.document ? 'yes' : 'no';
-    body.append(label);
+    label.dataset.paused = answer.paused ? 'yes' : 'no';
+    nodes.push(label);
+    if (answer.paused) nodes.push(pauseNode('p', 'debugger-pause-stopped', 'The page is paused.'));
     if (answer.document) {
-      body.append(pauseRow('Document',
+      nodes.push(pauseRow('Document',
         `target ${answer.document.target_id}, ${answer.document.frame === 'child' ? 'a same-process iframe' : 'the top frame'}`));
     } else if (answer.last_clear) {
-      body.append(pauseRow('Last authorization', `cleared: ${answer.last_clear}`));
+      nodes.push(pauseRow('Last authorization', `cleared: ${answer.last_clear}`));
     }
-    body.append(pauseRow('Page debugger statements',
+    nodes.push(pauseRow('Page debugger statements',
       answer.quiet_mode === true ? 'ignored (quiet mode); only breakpoints you set pause'
         : answer.quiet_mode === false ? 'pause the page' : 'not reported'));
-    body.append(pauseRow('Pause on exceptions', String(answer.exceptions ?? 'none')));
-    body.append(pauseRow('Lease', pauseLeaseText(answer.lease)));
-    body.append(pauseRow('State', answer.paused
-      ? `paused at a ${DEBUGGER_PAUSE_REASONS[answer.pause?.reason] ?? 'pause'}`
+    nodes.push(pauseRow('Lease', pauseLeaseText(answer.lease)));
+    nodes.push(pauseRow('State', answer.paused
+      ? DEBUGGER_PAUSE_REASONS[answer.pause?.reason] ?? 'paused'
       : 'running'));
+    if (!answer.document) {
+      nodes.push(...documentChoice(answer, frozen));
+      notice(nodes);
+      pauseMount(body, nodes);
+      return;
+    }
+
+    const exceptions = pauseNode('div', 'debugger-pause-controls debugger-pause-exceptions');
+    exceptions.append(pauseNode('span', 'debugger-pause-label', 'Pause on exceptions'));
+    for (const [mode, text] of Object.entries(DEBUGGER_PAUSE_EXCEPTIONS)) {
+      const current = (answer.exceptions ?? 'none') === mode;
+      const command = pauseCommand(answer, 'pause_on_exceptions', {mode, confirm_pause: true});
+      const button = pauseButton(text, 'debugger-pause-control', () => { void send(command); },
+        frozen || current || !command);
+      button.setAttribute('aria-pressed', String(current));
+      exceptions.append(button);
+    }
+    nodes.push(exceptions);
 
     const controls = pauseNode('div', 'debugger-pause-controls');
-    const frozen = !pauseLive(view) || state.busy;
     const paused = Boolean(answer.paused);
     for (const [text, action] of [['Resume', 'resume'], ['Step over', 'step_over'], ['Step into', 'step_into'],
       ['Step out', 'step_out'], ['Release lease', 'release_lease']]) {
@@ -240,20 +389,99 @@ function createDebuggerPause(hooks = {}) {
     const pauseNow = pauseCommand(answer, 'pause', {confirm_pause: true});
     controls.append(pauseButton('Pause', 'debugger-pause-control',
       () => { void send(pauseNow); }, frozen || paused || !pauseNow));
-    body.append(controls);
-    notice(body);
+    const release = pauseCommand(answer, 'release_document');
+    controls.append(pauseButton('Release document', 'debugger-pause-control',
+      () => { void send(release); }, frozen || !release));
+    nodes.push(controls);
+    // Pause stops at the next statement the renderer runs. In a busy iframe
+    // that is often its parent or a sibling, a stop the browser ends at once
+    // because it is not the selected document's.
+    if (answer.document.frame === 'child') {
+      nodes.push(pauseNode('p', 'debugger-pause-empty',
+        'In an iframe, Pause stops at the next JavaScript this renderer runs. When that is the parent or a sibling, the browser ends that stop at once, so a breakpoint or an exception pause is the reliable way to stop here.'));
+    }
+    notice(nodes);
+    pauseMount(body, nodes);
+  }
+
+  /* Adding a breakpoint: script id, one-based line, zero-based column (V8's
+   * columnNumber), and the kind. A condition or a log message is at most
+   * 1,024 bytes; a log message is one literal console.log argument. */
+  function breakpointForm() {
+    const form = pauseNode('div', 'debugger-pause-breakpoint-form');
+    const script = pauseField('debugger-pause-field debugger-pause-number', 'Script', 'Script id', 10);
+    const line = pauseField('debugger-pause-field debugger-pause-number', 'Line', 'Line, from 1', 10);
+    const column = pauseField('debugger-pause-field debugger-pause-number', 'Column', 'Column, from 0', 10);
+    column.value = '0';
+    for (const field of [script, line, column]) field.inputMode = 'numeric';
+    const text = pauseField('debugger-pause-field debugger-pause-watch-input', '', 'Condition or log message', DEBUGGER_PAUSE.textBytes);
+    const kinds = pauseNode('div', 'debugger-pause-kinds');
+    const kindButtons = Object.entries(DEBUGGER_PAUSE_KINDS).map(([kind, name]) => {
+      const button = pauseButton(name, 'debugger-pause-control', () => { state.kind = kind; repaint(); });
+      button.dataset.kind = kind;
+      return button;
+    });
+    kinds.append(...kindButtons);
+    const add = pauseButton('Add breakpoint', 'debugger-pause-watch-add', () => {
+      const answer = state.current.get('breakpoints');
+      const values = {script_id: pauseInteger(script.value, 1), line: pauseInteger(line.value, 1),
+        column: pauseInteger(column.value, 0)};
+      const message = String(text.value ?? '').trim();
+      const missing = Object.entries(values).filter(([, value]) => value === null).map(([name]) => name.replace('_', ' '));
+      if (missing.length) { state.notice = `${missing.join(', ')} must be a whole number; nothing was sent`; repaint(); return; }
+      if (state.kind !== 'line' && !message) {
+        state.notice = `a ${state.kind === 'logpoint' ? 'log message' : 'condition'} is needed; nothing was sent`;
+        repaint();
+        return;
+      }
+      if (pauseUtf8(message) > DEBUGGER_PAUSE.textBytes) {
+        state.notice = `the text is over ${DEBUGGER_PAUSE.textBytes} bytes; nothing was sent`;
+        repaint();
+        return;
+      }
+      const extra = {...values, confirm_pause: true};
+      if (state.kind === 'conditional') extra.condition = message;
+      if (state.kind === 'logpoint') extra.log_message = message;
+      const command = pauseCommand(answer, 'set_breakpoint', extra);
+      if (command) { text.value = ''; void send(command); }
+    });
+    const row = pauseNode('div', 'debugger-pause-watch-form');
+    row.append(script, line, column);
+    const second = pauseNode('div', 'debugger-pause-watch-form');
+    second.append(text, add);
+    form.append(row, kinds, second);
+    return {form, fields: [script, line, column, text], text, kindButtons, add};
   }
 
   function renderBreakpoints(body, view) {
     const answer = pauseDocument(view?.document);
     pauseSync(state, answer);
-    body.replaceChildren();
+    state.current.set('breakpoints', answer);
     const unread = pauseUnread(view) ?? pauseUnsupported(view);
-    if (unread) { body.append(unread); return; }
+    if (unread) { body.replaceChildren(unread); return; }
     const frozen = !pauseLive(view) || state.busy;
+    const nodes = [];
+    if (answer.document) {
+      const parts = keptForm(body, breakpointForm);
+      for (const field of parts.fields) field.disabled = frozen;
+      parts.text.disabled = frozen || state.kind === 'line';
+      parts.text.placeholder = state.kind === 'logpoint' ? 'Log message, sent as literal text'
+        : state.kind === 'conditional' ? 'Condition, evaluated where it is set' : 'No text for a line';
+      for (const button of parts.kindButtons) {
+        const current = button.dataset.kind === state.kind;
+        button.disabled = frozen || current;
+        button.setAttribute('aria-pressed', String(current));
+      }
+      parts.add.disabled = frozen;
+      nodes.push(parts.form, pauseNode('p', 'debugger-pause-state',
+        'A script id comes from a pause: each frame in Call stack names its script, and Break here sets a line breakpoint where a frame stands.'));
+    }
     const breakpoints = Array.isArray(answer?.breakpoints) ? answer.breakpoints : [];
     if (!breakpoints.length) {
-      body.append(pauseNode('p', 'debugger-pause-empty', 'No breakpoint is set on this document.'));
+      nodes.push(pauseNode('p', 'debugger-pause-empty', answer.document ? 'No breakpoint is set on this document.'
+        : 'No breakpoint is set. Allow pausing on a document in the Pause section to set one.'));
+      notice(nodes);
+      pauseMount(body, nodes);
       return;
     }
     const list = pauseNode('ul', 'debugger-pause-list');
@@ -269,8 +497,9 @@ function createDebuggerPause(hooks = {}) {
         () => { void send(command); }, frozen || !command));
       list.append(row);
     }
-    body.append(list);
-    notice(body);
+    nodes.push(list);
+    notice(nodes);
+    pauseMount(body, nodes);
   }
 
   function renderCallStack(body, view) {
@@ -289,10 +518,24 @@ function createDebuggerPause(hooks = {}) {
     // use are mounted until they ask for the rest.
     const frames = pause.frames ?? [];
     const shown = state.allFrames ? frames : frames.slice(0, DEBUGGER_PAUSE.frameRows);
+    const chosen = pauseFrame(state, answer);
     const list = pauseNode('ol', 'debugger-pause-list');
     for (const frame of shown) {
-      const row = pauseNode('li', 'debugger-pause-frame', pauseFrameText(frame));
+      const row = pauseNode('li', 'debugger-pause-frame');
       row.dataset.index = String(frame.index);
+      row.dataset.selected = String(frame === chosen);
+      const pick = pauseButton(pauseFrameText(frame), 'debugger-pause-frame-select', () => {
+        if (state.frameIndex === frame.index) return;
+        state.frameIndex = frame.index;
+        // A watch result belongs to the frame it was read on.
+        state.watchResults = new Map();
+        repaint();
+      }, frozen);
+      pick.setAttribute('aria-pressed', String(frame === chosen));
+      const breakHere = pauseCommand(answer, 'set_breakpoint',
+        {script_id: frame.script_id, line: frame.line, column: frame.column, confirm_pause: true});
+      row.append(pick, pauseButton('Break here', 'debugger-pause-read', () => { void send(breakHere); },
+        frozen || !breakHere || !(frame.script_id > 0 && frame.line > 0)));
       list.append(row);
     }
     body.append(list);
@@ -303,8 +546,11 @@ function createDebuggerPause(hooks = {}) {
     const counts = [`${pause.frames_recorded} recorded`];
     if (pause.async_frames) counts.push(`${pause.async_frames} async`);
     if (pause.frames_truncated) counts.push('deeper than the 1,024 frame bound');
+    if (pause.frames_omitted) counts.push('frames left out of this read to keep it within its bound');
     body.append(pauseNode('p', 'debugger-pause-state', counts.join(' · ')));
-    notice(body);
+    const nodes = [];
+    notice(nodes);
+    body.append(...nodes);
   }
 
   function renderScope(body, view) {
@@ -314,54 +560,31 @@ function createDebuggerPause(hooks = {}) {
     const unread = pauseUnread(view) ?? pauseUnsupported(view);
     if (unread) { body.append(unread); return; }
     const frozen = !pauseLive(view) || state.busy;
-    const frame = answer?.paused ? answer.pause?.frames?.[0] : null;
+    const frame = pauseFrame(state, answer);
     if (!frame) {
       body.append(pauseNode('p', 'debugger-pause-empty', 'The page is not paused, so there are no scopes.'));
       return;
     }
+    body.append(pauseNode('p', 'debugger-pause-state', `Frame ${frame.index}: ${pauseFrameText(frame)}`));
     for (const scope of frame.scopes ?? []) {
       const block = pauseNode('div', 'debugger-pause-scope');
       const title = [scope.type, scope.name].filter(Boolean).join(' · ');
-      const page = state.expanded.get(scope.object_id);
-      block.append(pauseButton(`${page ? '▼' : '▶'} ${title}`, 'debugger-pause-scope-title',
-        () => {
-          if (page) state.expanded.delete(scope.object_id);
-          else void expand(answer, scope.object_id, 0);
-          repaint();
-        }, frozen));
-      if (page) {
-        const list = pauseNode('ul', 'debugger-pause-list');
-        for (const item of page.items) {
-          const row = pauseNode('li', 'debugger-pause-property');
-          row.append(pauseNode('span', 'debugger-pause-name', item.name),
-            pauseNode('span', 'debugger-pause-value',
-              item.truncated ? `${item.text} (cut)` : item.text));
-          list.append(row);
-        }
-        block.append(list);
-        if (page.next !== null) {
-          block.append(pauseButton(`Show more of ${page.total}`, 'debugger-pause-more',
-            () => { void expand(answer, scope.object_id, Number(page.next)); }, frozen));
-        }
-      }
+      const open = state.expanded.has(scope.object_id);
+      block.append(pauseButton(`${open ? '▼' : '▶'} ${title}`, 'debugger-pause-scope-title',
+        () => toggle(answer, scope.object_id), frozen));
+      block.append(...properties(answer, scope.object_id, frozen, 1));
       body.append(block);
     }
-    notice(body);
+    const nodes = [];
+    notice(nodes);
+    body.append(...nodes);
   }
 
-  function renderWatch(body, view) {
-    const answer = pauseDocument(view?.document);
-    pauseSync(state, answer);
-    body.replaceChildren();
-    const unread = pauseUnread(view) ?? pauseUnsupported(view);
-    if (unread) { body.append(unread); return; }
-    const frozen = !pauseLive(view) || state.busy;
-    const field = pauseNode('input', 'debugger-pause-watch-input');
-    field.type = 'text';
-    field.placeholder = 'Expression on the innermost paused frame';
-    field.maxLength = DEBUGGER_PAUSE.expressionBytes;
-    field.disabled = frozen;
+  function watchForm() {
+    const field = pauseField('debugger-pause-watch-input', 'Expression on the chosen frame', 'Watch expression',
+      DEBUGGER_PAUSE.expressionBytes);
     const add = pauseButton('Watch', 'debugger-pause-watch-add', () => {
+      const answer = state.current.get('watch');
       const expression = String(field.value ?? '').trim();
       if (!expression || state.watches.length >= DEBUGGER_PAUSE.watchLimit ||
         state.watches.includes(expression)) return;
@@ -369,36 +592,66 @@ function createDebuggerPause(hooks = {}) {
       field.value = '';
       void runWatch(answer, state.watches.length - 1);
       repaint();
-    }, frozen);
+    });
     const form = pauseNode('div', 'debugger-pause-watch-form');
     form.append(field, add);
-    body.append(form);
+    return {form, field, add};
+  }
+
+  function renderWatch(body, view) {
+    const answer = pauseDocument(view?.document);
+    pauseSync(state, answer);
+    state.current.set('watch', answer);
+    const unread = pauseUnread(view) ?? pauseUnsupported(view);
+    if (unread) { body.replaceChildren(unread); return; }
+    const frozen = !pauseLive(view) || state.busy;
+    const parts = keptForm(body, watchForm);
+    parts.field.disabled = frozen;
+    parts.add.disabled = frozen;
+    const nodes = [parts.form];
     if (!state.watches.length) {
-      body.append(pauseNode('p', 'debugger-pause-empty', 'No watch expression. A result is read while the page is paused and kept only until it resumes.'));
-      notice(body);
+      nodes.push(pauseNode('p', 'debugger-pause-empty', 'No watch expression. A result is read while the page is paused and kept only until it resumes.'));
+      notice(nodes);
+      pauseMount(body, nodes);
       return;
     }
+    const frame = pauseFrame(state, answer);
     const list = pauseNode('ul', 'debugger-pause-list');
     state.watches.forEach((expression, index) => {
       const row = pauseNode('li', 'debugger-pause-watch');
-      row.append(pauseNode('span', 'debugger-pause-name', expression));
       const result = state.watchResults.get(expression);
+      if (result?.object_id && !result.threw) {
+        const open = state.expanded.has(result.object_id);
+        row.append(pauseButton(`${open ? '▼' : '▶'} ${expression}`, 'debugger-pause-expand',
+          () => toggle(answer, result.object_id), frozen));
+      } else {
+        row.append(pauseNode('span', 'debugger-pause-name', expression));
+      }
       row.append(pauseNode('span', result?.threw ? 'debugger-pause-threw' : 'debugger-pause-value',
         result ? (result.truncated ? `${result.text} (cut)` : result.text)
           : answer?.paused ? 'not read yet' : 'the page is running'));
       row.append(pauseButton('Read', 'debugger-pause-read',
         () => { void runWatch(answer, index); },
         frozen || !answer?.paused ||
-        !pauseCommand(answer, 'evaluate_on_frame', {call_frame_index: 0, expression})));
+        !pauseCommand(answer, 'evaluate_on_frame', {call_frame_index: frame?.index ?? 0, expression})));
       row.append(pauseButton('Remove', 'debugger-pause-remove', () => {
         state.watches.splice(index, 1);
         state.watchResults.delete(expression);
         repaint();
       }, frozen));
+      if (result?.object_id && !result.threw) {
+        const nested = properties(answer, result.object_id, frozen, 1);
+        if (nested.length) {
+          const inner = pauseNode('div', 'debugger-pause-nested');
+          inner.append(...nested);
+          row.append(inner);
+        }
+      }
       list.append(row);
     });
-    body.append(list);
-    notice(body);
+    nodes.push(list);
+    notice(nodes);
+    pauseMount(body, nodes);
   }
 
   /* The sidebar repaints on its own poll. An action a researcher just took
@@ -441,8 +694,87 @@ function createDebuggerPause(hooks = {}) {
   };
 }
 
+/* The titlebar label (SAFETY.md): wherever the researcher is in the app, a
+ * session that turned the experiment on says so, and so does a document the
+ * debugger holds and a paused page. It reads the session context until it
+ * answers, then the debugger state while the window is visible, and only in a
+ * live window whose session turned the experiment on; any other window shows
+ * nothing and asks nothing. */
+function createDebuggerIndicator({element, fetch: fetcher, live, visible = () => true,
+  setTimer = setTimeout, clearTimer = clearTimeout}) {
+  let timer = 0, on = false, stopped = false;
+  const words = {
+    on: ['Pausing debugger on', 'This session turned on the pausing debugger experiment. Nothing is attached until a document is allowed in the Sources debugger or by an agent.'],
+    active: [null, 'The pausing debugger holds a document. Its breakpoints and exception pauses can stop the page, and the page can detect the debugger.'],
+    paused: ['Page paused (detectable)', 'The pausing debugger has stopped a page in this session. It runs again on resume, a step, a released lease, or after the lease of at most 60 seconds.'],
+    unavailable: ['Pausing debugger on', 'This session turned on the pausing debugger experiment, but the browser’s debugger did not answer, so nothing is attached or paused.']
+  };
+  function show(answer) {
+    if (!on) return;
+    const kind = answer?.availability !== 'available' ? 'unavailable'
+      : answer.paused ? 'paused' : answer.document ? 'active' : 'on';
+    const [text, title] = words[kind];
+    element.textContent = text ?? answer.active_indication ?? 'Debugger active (detectable)';
+    element.title = title;
+    element.setAttribute('aria-label', `${element.textContent}. ${title}`);
+    element.dataset.state = kind;
+    element.hidden = false;
+  }
+  function schedule() {
+    clearTimer(timer);
+    if (!stopped && on) timer = setTimer(read, DEBUGGER_PAUSE.indicatorInterval);
+  }
+  // The last state stays shown, marked stale, until a read answers.
+  function stale() {
+    if (element.dataset.stale === 'true') return;
+    element.dataset.stale = 'true';
+    element.title = `${element.title} The last read failed, so this may be out of date.`;
+  }
+  async function read() {
+    timer = 0;
+    if (!visible()) { schedule(); return; }
+    try {
+      const response = await fetcher('/api/native-debugger?limit=1', {cache: 'no-store'});
+      const answer = response.ok ? await response.json() : null;
+      if (answer && typeof answer === 'object') { delete element.dataset.stale; show(answer); } else stale();
+    } catch {
+      stale();
+    }
+    schedule();
+  }
+  // The session context says whether this session turned the experiment on.
+  // Until it answers nothing is shown, since the label must never claim an
+  // experiment the session may not have, and it is asked again on the same
+  // schedule, so a backend that was still starting is not missed.
+  async function start() {
+    timer = 0;
+    if (stopped || !live()) return;
+    let context = null;
+    if (visible()) {
+      try {
+        const response = await fetcher('/api/session/context', {cache: 'no-store'});
+        context = response.ok ? await response.json() : null;
+      } catch {
+        context = null;
+      }
+    }
+    if (stopped) return;
+    if (!context || typeof context !== 'object') {
+      element.hidden = true;
+      clearTimer(timer);
+      timer = setTimer(start, DEBUGGER_PAUSE.indicatorInterval);
+      return;
+    }
+    on = context.capture_options?.native_debugger === true;
+    if (!on) { element.hidden = true; return; }
+    show({availability: 'available', document: null, paused: false});
+    void read();
+  }
+  return {start, stop() { stopped = true; clearTimer(timer); }};
+}
+
 // The sidebar owns the registry; without it these sections simply do not
-// exist, and nothing here polls, fetches or holds a timer on its own.
+// exist, and nothing in them polls, fetches or holds a timer on its own.
 function registerDebuggerPause(registry = globalThis.RebDebuggerSidebar) {
   if (!registry?.addSection) return null;
   const panel = createDebuggerPause();
@@ -450,5 +782,13 @@ function registerDebuggerPause(registry = globalThis.RebDebuggerSidebar) {
   return {panel, remove: () => { for (const remove of removals) remove(); }};
 }
 
-globalThis.RebDebuggerPause = Object.freeze({create: createDebuggerPause, register: registerDebuggerPause});
+globalThis.RebDebuggerPause = Object.freeze({create: createDebuggerPause, register: registerDebuggerPause,
+  indicator: createDebuggerIndicator});
 registerDebuggerPause();
+(() => {
+  const element = typeof document.querySelector === 'function' ? document.querySelector('#session-debugger') : null;
+  if (!element || typeof location !== 'object') return;
+  createDebuggerIndicator({element, fetch: (...args) => globalThis.fetch(...args),
+    live: () => location.protocol === 'http:' || location.protocol === 'https:',
+    visible: () => document.visibilityState !== 'hidden'}).start();
+})();

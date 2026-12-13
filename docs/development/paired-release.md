@@ -245,7 +245,7 @@ debugger observations. An agent connected with
 | Content session | An agent waits for the next fetch to `/api/x` and reads its stack, the next click handler and its position, and the next CSP violation; then it keeps the rules for the origin, a new tab's top document records from its first script while its same-origin iframe records nothing, and after `unwatch` a new document records nothing | #434 phase 1 |
 | Metadata session (the same start without `--request-content`, `--confirm-sensitive-capture` and `--canvas-images`) | No header, cookie or body value is recorded; an `eval` frame reports `source_not_retained` | #427, #429, #430 |
 | Session with `--request-stacks=false` in place of `--request-stacks` (request stacks are on unless a start turns them off) | No stack walk runs | #429 |
-| Not runnable from Origin Trace | The pausing debugger: conditional breakpoint, scopes, step, resume, navigation and idle disarm, the lease deadline and the review cases in [native-debugger-v1.md](../product/native-debugger-v1.md#acceptance-still-required) | #434 phase 3 |
+| Pausing debugger session (the start with `--native-debugger`, or **Pausing debugger (experiment)** in the start panel) | A conditional breakpoint, scopes, step, resume, navigation and idle disarm, the lease deadline, as the contract's [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification) ran them on the v0.6.0 Brave; what remains is in [native-debugger-v1.md](../product/native-debugger-v1.md#acceptance-still-required) | #434 phase 3 |
 
 One acceptance item needs a profiler rather than a fixture: "the inactive probe
 path costs one atomic load and allocates nothing" (#425, #427, #434, #436).
@@ -262,10 +262,13 @@ neither alone measures capture. The uploads are strings: a typed array the
 page built would also be a VM typed-array snapshot, which the browser holds
 against the renderer's 256 MiB artifact credit rather than the in-flight pool.
 
-The pausing debugger has no launch path: nothing in `run-live-session.sh` or the
-app passes `--reb-native-debugger` to Brave or `--native-debugger-socket` to the
-backend, by the policy in [native-debugger-v1.md](../product/native-debugger-v1.md#guard-rails).
-Running phase 3 needs a reviewed experiment switch first; v0.6.0 ships it off.
+The pausing debugger runs only in a session started with the "Pausing debugger
+(experiment)" option (`REB_NATIVE_DEBUGGER=1`); only then does
+`run-live-session.sh` pass `--reb-native-debugger` to Brave and
+`--native-debugger-socket` to the backend, by the policy in
+[native-debugger-v1.md](../product/native-debugger-v1.md#guard-rails). The
+v0.6.0 Brave serves it; its live checks are in the contract's
+[Live verification](../../protocol/native-debugger-pause-v1.md#live-verification).
 
 ### 8. Package, pin and publish
 

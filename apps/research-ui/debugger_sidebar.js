@@ -752,6 +752,14 @@ function createDebuggerSidebar({root, toggle, screen, hooks}) {
     status.dataset.kind = view.status;
     status.dataset.mode = kind;
     root.dataset.state = view.status;
+    // The head says what this debugger can do in this session: observe only,
+    // or pause too once the session turned the experiment on.
+    const pausing = view.document?.availability === 'available';
+    mode.textContent = pausing ? 'Pausing debugger on' : 'Observes, never pauses';
+    mode.title = pausing
+      ? 'This session turned on the pausing debugger experiment. A document you allow can be stopped; pausing changes its timing and the page can detect it.'
+      : 'Native observation records only. Nothing here pauses, steps or reads a value.';
+    mode.dataset.pausing = String(pausing);
   }
 
   function sections() {
@@ -1719,10 +1727,13 @@ function debuggerPausingSection() {
       const state = debuggerNode('p', 'debugger-note debugger-pausing-state');
       state.dataset.debuggerNative = 'availability';
       state.dataset.availability = answer.availability;
-      state.append(debuggerNode('strong', '', available ? 'Available. ' : 'Unsupported. '), available
-        ? others.length ? `A Brave build serves the pausing debugger; its controls are in ${where}.`
-          : 'A Brave build serves the pausing debugger, but this sidebar has no controls for it yet.'
-        : `No Brave build serves the pausing debugger, so nothing is attached or paused.${others.length ? ` The controls in ${where} stay disabled.` : ''}`);
+      // Off is the default: only a session started with the experiment has a
+      // debugger peer, and a peer that does not answer is its own case.
+      const off = answer.reason === 'browser_debugger_unsupported';
+      state.append(debuggerNode('strong', '', available ? 'Available. ' : off ? 'Off. ' : 'Unavailable. '), available
+        ? others.length ? `This session turned on the pausing debugger experiment; its controls are in ${where}.`
+          : 'This session turned on the pausing debugger experiment, but this sidebar has no controls for it yet.'
+        : `${off ? 'This session did not turn on the pausing debugger experiment' : 'The browser’s pausing debugger did not answer'}, so nothing is attached or paused.${others.length ? ` The controls in ${where} stay disabled.` : ''}`);
       const fields = debuggerNode('dl', 'debugger-fields');
       for (const [label, value] of [
         ...(available ? [] : [['Reason', answer.reason]]),

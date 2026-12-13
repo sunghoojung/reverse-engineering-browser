@@ -1328,7 +1328,9 @@ in the same app run, including one a Dock reopen starts.
 
 **Advanced options** holds the session switches that were otherwise only
 environment variables. Each starts from its default, or from a saved choice,
-and an environment variable set to `0` or `1` seeds it for that app run:
+and an environment variable set to `0` or `1` seeds it for that app run.
+The pausing debugger has no seed: an inherited `REB_NATIVE_DEBUGGER` never
+turns it on in the app, only in `make live`.
 
 | Option | Default | Environment seed |
 | --- | --- | --- |
@@ -1343,7 +1345,7 @@ and an environment variable set to `0` or `1` seeds it for that app run:
 | **Record settled-value digests** (Content, with saved sites) | On | `REB_NATIVE_JS_INVOCATION_DIGESTS` |
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
-| **Pausing debugger (experiment)** | Off | `REB_NATIVE_DEBUGGER` |
+| **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
 defaults always have, instead of failing the launch.

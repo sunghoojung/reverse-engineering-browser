@@ -44,15 +44,18 @@ struct LiveSessionOptions: Equatable {
   }
 
   // The page's names, in the order the panel lists them, with the field each
-  // one sets and the environment switch it seeds from.
-  private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String)] = [
+  // one sets and the environment switch it seeds from. The pausing debugger
+  // has no seed: an inherited REB_NATIVE_DEBUGGER would turn the experiment on
+  // for the automatic launch with no panel on screen (SAFETY.md), so only the
+  // panel turns it on, for one session.
+  private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?)] = [
     ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE"),
     ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS"),
     ("promise_stacks", \.promiseStacks, "REB_NATIVE_PROMISE_STACKS"),
     ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH"),
     ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD"),
     ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE"),
-    ("native_debugger", \.nativeDebugger, "REB_NATIVE_DEBUGGER"),
+    ("native_debugger", \.nativeDebugger, nil),
     ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES"),
     ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS"),
     ("document_start", \.documentStart, "REB_CONSOLE_DOCUMENT_START"),
@@ -67,7 +70,8 @@ struct LiveSessionOptions: Equatable {
   static func configured(_ environment: [String: String], saved: LiveSessionOptions? = nil) -> LiveSessionOptions {
     var options = saved ?? defaults
     for field in fields {
-      switch environment[field.seed] {
+      guard let seed = field.seed else { continue }
+      switch environment[seed] {
       case "1": options[keyPath: field.path] = true
       case "0": options[keyPath: field.path] = false
       default: break

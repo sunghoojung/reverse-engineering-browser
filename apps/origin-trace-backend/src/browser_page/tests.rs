@@ -154,6 +154,15 @@ fn snapshots_read_text_fields_and_frames_without_password_values() {
         ),
         ("https://demo.example/#me@x", "https://demo.example/#me@x"),
         ("mailto:me@demo.example", "mailto:me@demo.example"),
+        (
+            "view-source:https://u:p@demo.example/",
+            "view-source:https://demo.example/",
+        ),
+        (
+            "blob:https://u:p@demo.example/1",
+            "blob:https://demo.example/1",
+        ),
+        ("javascript:alert('x://u@y')", "javascript:alert('x://u@y')"),
     ] {
         assert_eq!(super::bounded_url(given), returned, "{given}");
     }

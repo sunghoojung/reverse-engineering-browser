@@ -326,17 +326,20 @@ pub(crate) fn bounded_url(url: &str) -> String {
 /// The address with any `user:pass@` before its host removed and nothing
 /// else changed, so an address without credentials comes back as it was.
 /// The authority ends at the first `/`, `\`, `?` or `#`, as URL parsers end
-/// it, so text after the host is never taken for credentials.
+/// it, so text after the host is never taken for credentials. A nested
+/// address such as `view-source:https://` or `blob:https://` is a chain of
+/// schemes and is stripped the same way.
 fn without_userinfo(url: &str) -> std::borrow::Cow<'_, str> {
     let Some(scheme_end) = url.find("://") else {
         return url.into();
     };
-    let scheme = &url[..scheme_end];
-    let valid_scheme = scheme.starts_with(|c: char| c.is_ascii_alphabetic())
-        && scheme
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
-    if !valid_scheme {
+    let valid_scheme = |scheme: &str| {
+        scheme.starts_with(|c: char| c.is_ascii_alphabetic())
+            && scheme
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    if !url[..scheme_end].split(':').all(valid_scheme) {
         return url.into();
     }
     let host_start = scheme_end + 3;

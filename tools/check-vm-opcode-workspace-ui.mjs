@@ -801,6 +801,25 @@ for (const [name,rows] of [['indirect',iw.native_wasm_indirect_observations],['g
   }
 }
 console.log('PASS indirect and guest rows accept the optional js_invocation the producer adds and reject a malformed one');
+// A site file arms up to 256 sites at about 275 canonical characters each, so
+// 15 sites already pass 4096 characters (#559). Sites mirror the Rust export.
+const armingSite=index=>({anchor_offset:600000+index*97,artifact_id:hostSource.interpreter_artifact_id,
+  artifact_sha256:hostSource.source_artifact_sha256,byte_offset:610000+index*97,shape:index%2?'indexed-call':'switch',
+  source_length:643000,source_sha256:'c'.repeat(64)});
+const armedDocument=count=>{
+  const value=structuredClone(hostWorkspace), sites=Array.from({length:count},(_,index)=>armingSite(index));
+  value.workspaces[0].js_dispatch_arming={version:1,source_sha256:'c'.repeat(64),source_length:643000,sites,refused:[],omitted_refused_count:0,
+    file:runInNewContext(`${model}\nvmCanonicalJson(value)`,{value:{sites,version:1},TextEncoder})};
+  return value;
+};
+assert(validateModule(hostWorkspace),'the JavaScript workspace without an arming export validates');
+assert(armedDocument(15).workspaces[0].js_dispatch_arming.file.length>4096);
+for (const count of [1,14,15,32,256]) assert(validateModule(armedDocument(count)),`an arming export of ${count} sites validates`);
+assert(armedDocument(256).workspaces[0].js_dispatch_arming.file.length<=131072,'256 sites stay inside a site file');
+assert(!validateModule(armedDocument(257)),'a site file arms at most 256 sites');
+const editedFile=armedDocument(32);editedFile.workspaces[0].js_dispatch_arming.file+=' ';
+assert(!validateModule(editedFile),'the file stays the canonical rendering of its sites');
+console.log('PASS a JavaScript arming export of up to 256 sites validates whole');
 if (process.env.REB_NATIVE_WASM_WORKSPACE_INPUT) {
   const actual=JSON.parse(await readFile(process.env.REB_NATIVE_WASM_WORKSPACE_INPUT,'utf8'));
   assert(validateModule(actual),'actual C++ → Rust workspace accepted by shipped viewer');

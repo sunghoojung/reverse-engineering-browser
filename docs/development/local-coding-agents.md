@@ -198,14 +198,15 @@ sets it up, run from the checkout on the Mac that runs Origin Trace:
 | T3 Code | Run the Claude Code or Codex command above for the provider T3 Code launches; T3 Code providers read that agent's own MCP configuration |
 | Cursor, Grok Bot and others | `scripts/reb-api-mcp.sh --print-config cursor --permission full` (or `grok`, `claude`, `codex`, `t3`) prints the configuration to paste |
 
-macOS must grant two permissions to the app that started the session, which
-for these clients is the app at the top of the process tree: the terminal
-(Terminal, iTerm, Ghostty and so on) for a CLI, or T3 Code, Codex or Cursor
-for their own windows. Grant Accessibility in System Settings > Privacy &
-Security > Accessibility for every browser tool, and Screen & System Audio
-Recording for `get_browser_screenshot`, then quit and reopen that app. A
-missing grant is refused with `dependency_unavailable`, and the error names
-the app it found.
+macOS must grant two permissions to the process it holds responsible for
+the session: the terminal app (Terminal, iTerm, Ghostty and so on) for a CLI
+started in one, the client app for an agent in its own window, and for T3
+Code agents its runtime program under `~/.t3/runtime/versions/`, which is not
+an app bundle and is added with the + button. Grant Accessibility in System
+Settings > Privacy & Security > Accessibility for every browser tool, and
+Screen & System Audio Recording for `get_browser_screenshot`, then quit and
+reopen that app. A missing grant is refused with `dependency_unavailable`,
+and the error names exactly what macOS asks about, so grant that.
 
 The loop the tools are built for:
 

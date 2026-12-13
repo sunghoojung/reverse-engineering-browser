@@ -20,7 +20,7 @@ pub(super) struct Trace<'a> {
 /// stand for the call's arguments.
 type Frame<'a> = (&'a CallExpression<'a>, NodeId);
 /// Nested helper calls followed for one selector.
-pub(super) const MAX_HELPER_FRAMES: usize = 4;
+const MAX_HELPER_FRAMES: usize = 4;
 impl Trace<'_> {
     pub(super) fn new(source: Source) -> Self {
         Self {

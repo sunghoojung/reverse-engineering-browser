@@ -85,6 +85,8 @@ static_assert(reb::kRequestBodyRead == reb::kNativeRequestBodyRead);
 static_assert(reb::kRequestBodyCredentialForm == reb::kNativeRequestBodyCredentialForm);
 static_assert(static_cast<std::uint8_t>(reb::RequestBodyState::kNotCapturedCredentialForm) ==
               static_cast<std::uint8_t>(reb::NativeRequestBodyState::kNotCapturedCredentialForm));
+static_assert(static_cast<std::uint8_t>(reb::RequestBodyState::kNotCapturedDiskReserve) ==
+              static_cast<std::uint8_t>(reb::NativeRequestBodyState::kNotCapturedDiskReserve));
 static_assert(static_cast<std::uint8_t>(reb::RequestBodyKind::kUnknown) ==
               static_cast<std::uint8_t>(reb::NativeRequestBodyKind::kUnknown));
 static_assert(reb::kRequestBodyContentTypeOmitted == reb::kNativeRequestBodyContentTypeOmitted);

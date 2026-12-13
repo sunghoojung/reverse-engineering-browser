@@ -6,12 +6,10 @@
 #include <string>
 #include <string_view>
 
-#include "components/reverse_engineering_browser/common/native_network_request.h"
 #include "components/reverse_engineering_browser/common/native_network_response_body.h"
 #include "components/reverse_engineering_browser/common/native_probe_event.h"
 #include "network_request_test_support.hpp"
 #include "reb/event.hpp"
-#include "reb/network_request.hpp"
 #include "reb/network_response_body.hpp"
 
 namespace network_request_test {
@@ -21,8 +19,6 @@ static_assert(static_cast<std::uint16_t>(reb::EventType::kResponseBody) ==
 static_assert(reb::kResponseBodyPayloadVersion == reb::kNativeResponseBodyPayloadVersion);
 static_assert(static_cast<std::uint8_t>(reb::ResponseBodyState::kNotCapturedDiskReserve) ==
               static_cast<std::uint8_t>(reb::NativeResponseBodyState::kNotCapturedDiskReserve));
-static_assert(static_cast<std::uint8_t>(reb::RequestBodyState::kNotCapturedDiskReserve) ==
-              static_cast<std::uint8_t>(reb::NativeRequestBodyState::kNotCapturedDiskReserve));
 static_assert(static_cast<std::uint8_t>(reb::ResponseBodyState::kPartial) ==
               static_cast<std::uint8_t>(reb::NativeResponseBodyState::kPartial));
 static_assert(reb::kResponseBodyContentTypePresent == reb::kNativeResponseBodyContentTypePresent);

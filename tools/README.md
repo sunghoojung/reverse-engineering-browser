@@ -36,7 +36,9 @@ Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations
 and artifact capture success or failure records. Validation checks record shape,
 inline payload bounds, and sensitive HTTP metadata; it does not prove capture
-completeness. Keep its category and event-type allowlists aligned with
+completeness. Its record rules live in `evidence_store_validation/`, one module
+a protocol area. Keep the category and event-type allowlists in
+`evidence_store_validation/schema.py` aligned with
 [`include/reb/event.hpp`](../include/reb/event.hpp).
 
 The CDP candidate bridge, live browser debugger, and associated browser-control

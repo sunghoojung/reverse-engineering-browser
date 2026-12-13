@@ -94,9 +94,11 @@ pub use endpoint::{PublishedEndpoint, has_live_publisher};
 
 pub use durable::{NoclobberFile, write_private_noclobber};
 
+mod browser_page;
 mod js_worker_alloc;
 mod live_browser;
 mod native_input;
+mod native_screen;
 #[doc(hidden)]
 pub use js_worker_alloc::JavaScriptWorkerAllocator;
 #[doc(hidden)]

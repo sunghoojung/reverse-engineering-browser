@@ -3,10 +3,12 @@
 //! profile and launcher this backend was started with. Neither touches another
 //! browser, and neither runs page JavaScript.
 use crate::{
+    browser_page::{self, Action, PageRequest, Until},
     config::Options,
     error::{Code, Error, Result},
-    event_query, native_input, validation,
+    event_query, native_input, native_screen, validation,
 };
+use base64::Engine;
 use serde_json::{Value, json};
 use std::{
     path::{Path, PathBuf},
@@ -135,15 +137,18 @@ impl LiveBrowser {
 
     async fn open_url(&self, request: &Value) -> Result<Value> {
         validation::fields(request, &["action", "url"], "Open URL")?;
-        let text = validation::text(&request["url"], "URL", 4096, false, false)?;
-        let url = url::Url::parse(text)
-            .ok()
-            .filter(|url| {
-                ["http", "https"].contains(&url.scheme())
-                    && url.username().is_empty()
-                    && url.password().is_none()
-            })
-            .ok_or_else(|| Error::bad("URL must be HTTP or HTTPS without embedded credentials"))?;
+        let url = browser_page::web_url(&request["url"])?;
+        let observed = self.relay(&url).await?;
+        Ok(
+            json!({"ok": true, "action": "open_url", "opened": "new_tab",
+            "capture_observed": observed}),
+        )
+    }
+
+    /// Hands a validated URL to this session's running capture browser, which
+    /// opens it in a new tab, and reports whether a new record reached the
+    /// store within `OBSERVE_DEADLINE`. Nothing types into the address bar.
+    async fn relay(&self, url: &url::Url) -> Result<bool> {
         let (Some(binary), Some(profile)) = (&self.binary, &self.profile) else {
             return Err(Error::conflict(
                 "This backend was not started with its capture browser and profile. Restart the session with a current launcher.",
@@ -204,10 +209,190 @@ impl LiveBrowser {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         };
-        Ok(
-            json!({"ok": true, "action": "open_url", "opened": "new_tab",
-            "capture_observed": observed}),
-        )
+        Ok(observed)
+    }
+
+    /// The process holding this session's profile: its capture browser.
+    fn browser_pid(&self, nothing: &str) -> Result<i32> {
+        let Some(profile) = &self.profile else {
+            return Err(Error::conflict(format!(
+                "This backend was not started with its capture browser profile. {nothing}"
+            ))
+            .with_code(Code::DependencyUnavailable));
+        };
+        Self::holder(profile).ok_or_else(|| {
+            Error::conflict(format!("The capture browser is not running. {nothing}"))
+                .with_code(Code::TargetUnavailable)
+        })
+    }
+
+    async fn blocking<T: Send + 'static>(
+        work: impl FnOnce() -> Result<T> + Send + 'static,
+    ) -> Result<T> {
+        tokio::task::spawn_blocking(work)
+            .await
+            .map_err(|_| Error::new(500, "Browser task failed"))?
+    }
+
+    /// The tab strip of this session's capture browser.
+    pub async fn tabs(&self) -> Result<Value> {
+        let pid = self.browser_pid("Nothing was read.")?;
+        Self::blocking(move || native_input::tabs(pid)).await
+    }
+
+    /// A page snapshot of the active tab, or another page of the latest one.
+    pub async fn snapshot(&self, request: PageRequest) -> Result<Value> {
+        let pid = self.browser_pid("Nothing was read.")?;
+        Self::blocking(move || native_input::snapshot(pid, &request)).await
+    }
+
+    /// A bounded screenshot of the active tab's page, as base64 in JSON.
+    pub async fn screenshot(&self, request: native_screen::ShotRequest) -> Result<Value> {
+        let pid = self.browser_pid("Nothing was captured.")?;
+        let (layout, shot) = Self::blocking(move || {
+            native_screen::granted()?;
+            let layout = native_input::screen_layout(pid, request.refs)?;
+            let shot = native_screen::capture(pid, layout.viewport, &request, &layout.refs)?;
+            Ok((layout, shot))
+        })
+        .await?;
+        let round = |value: f64| value.round();
+        Ok(json!({
+            "ok": true,
+            "action": "screenshot",
+            "url": layout.url,
+            "viewport": {"width": round(layout.viewport.width), "height": round(layout.viewport.height)},
+            "scale": (f64::from(shot.width) / layout.viewport.width.max(1.0) * 1000.0).round() / 1000.0,
+            "refs_drawn": layout.refs.len(),
+            "snapshot_id": layout.snapshot_id.map(|id| id.to_string()),
+            "image": {
+                "media_type": shot.media_type,
+                "width": shot.width,
+                "height": shot.height,
+                "bytes": shot.bytes.len(),
+                "base64": base64::engine::general_purpose::STANDARD.encode(&shot.bytes),
+            },
+        }))
+    }
+
+    /// One `browser_action`. Every result carries `events_after`, the store
+    /// boundary before the action, so the caller reads exactly the records
+    /// it caused with get_events or wait_for_events after it.
+    pub async fn browser_action(&self, request: &Value, recording: bool) -> Result<Value> {
+        let action = browser_page::parse_action(request)?;
+        // Driving the browser while nothing records it would produce
+        // activity with no evidence.
+        if !recording {
+            return Err(Error::conflict(
+                "Native capture is not running, so the browser was not driven. Nothing was sent.",
+            )
+            .with_code(Code::NativeCaptureUnavailable));
+        }
+        let pid = self.browser_pid("Nothing was sent.")?;
+        let before = event_query::current_boundary(&self.store).unwrap_or(0);
+        let mut result = match action {
+            Action::Input(_) => {
+                let request = request.clone();
+                Self::blocking(move || {
+                    native_input::act(pid, &request, native_input::Surface::Browser)
+                })
+                .await?
+            }
+            Action::NewTab(url) => {
+                let observed = self.relay(&url).await?;
+                json!({"ok": true, "action": "new_tab", "opened": "new_tab", "capture_observed": observed})
+            }
+            Action::Navigate(url) => {
+                // Accessibility and the tab strip are checked before anything
+                // opens, so a refusal changes nothing.
+                let replaced = Self::blocking(move || native_input::navigation_start(pid)).await?;
+                let observed = self.relay(&url).await?;
+                let (closed, reason, count) =
+                    Self::blocking(move || Ok(native_input::navigation_finish(pid, replaced)))
+                        .await?;
+                json!({
+                    "ok": true,
+                    "action": "navigate",
+                    "opened": "new_tab",
+                    "capture_observed": observed,
+                    "previous_tab_closed": closed,
+                    "previous_tab_kept": reason,
+                    "tab_count": count,
+                })
+            }
+            Action::History(command) => {
+                Self::blocking(move || native_input::history(pid, command)).await?
+            }
+            Action::SwitchTab(index) => {
+                Self::blocking(move || native_input::switch_tab(pid, index)).await?
+            }
+            Action::CloseTab(index) => {
+                Self::blocking(move || native_input::close_tab(pid, index)).await?
+            }
+            Action::Wait {
+                until,
+                quiet_ms,
+                timeout_ms,
+            } => self.wait(pid, until, quiet_ms, timeout_ms, before).await?,
+        };
+        result["events_after"] = json!(before.to_string());
+        Ok(result)
+    }
+
+    /// Waits until the page settles: for `load`, the active tab's page says
+    /// it loaded, and for both, no network record reaches the store for
+    /// `quiet_ms`; at most `timeout_ms`.
+    async fn wait(
+        &self,
+        pid: i32,
+        until: Until,
+        quiet_ms: u64,
+        timeout_ms: u64,
+        start: u64,
+    ) -> Result<Value> {
+        let began = tokio::time::Instant::now();
+        let deadline = began + Duration::from_millis(timeout_ms);
+        let quiet = Duration::from_millis(quiet_ms);
+        let mut cursor = start;
+        let mut last_network = Duration::ZERO;
+        let mut network_records = 0u64;
+        let mut loaded = None;
+        let settled = loop {
+            let path = self.store.clone();
+            let (count, end) = Self::blocking(move || network_after(&path, cursor)).await?;
+            let now = began.elapsed();
+            if count > 0 {
+                last_network = now;
+                network_records += count;
+            }
+            cursor = end;
+            if until == Until::Load {
+                loaded = Self::blocking(move || native_input::page_loaded(pid)).await?;
+            }
+            if browser_page::settled(now, last_network, quiet)
+                && (until == Until::NetworkIdle || loaded == Some(true))
+            {
+                break true;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                break false;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        let mut result = json!({
+            "ok": true,
+            "action": "wait",
+            "until": match until { Until::Load => "load", Until::NetworkIdle => "network_idle" },
+            "settled": settled,
+            "waited_ms": began.elapsed().as_millis() as u64,
+            "network_records": network_records,
+            "quiet_ms": quiet_ms,
+            "timeout_ms": timeout_ms,
+        });
+        if until == Until::Load {
+            result["loaded"] = json!(loaded);
+        }
+        Ok(result)
     }
 
     /// Trusted input to this session's own capture browser, found by the
@@ -233,9 +418,11 @@ impl LiveBrowser {
             );
         };
         let request = request.clone();
-        tokio::task::spawn_blocking(move || native_input::act(pid, &request))
-            .await
-            .map_err(|_| Error::new(500, "Input task failed"))?
+        tokio::task::spawn_blocking(move || {
+            native_input::act(pid, &request, native_input::Surface::Session)
+        })
+        .await
+        .map_err(|_| Error::new(500, "Input task failed"))?
     }
 
     /// Asks the launcher that started this backend to stop the session. The
@@ -272,6 +459,24 @@ impl LiveBrowser {
         });
         Ok(json!({"ok": true, "action": "end", "ending": true}))
     }
+}
+
+/// Network records stored after `cursor`, and where the read stopped. One
+/// bounded page per call; a wait reads the rest on its next poll.
+fn network_after(path: &Path, cursor: u64) -> Result<(u64, u64)> {
+    let page = event_query::read_page(
+        path,
+        event_query::Cursor::After(cursor),
+        5000,
+        event_query::SCAN_BYTES,
+        event_query::DAMAGED_LINE_BYTES,
+        |line| {
+            let network = serde_json::from_slice::<Value>(line)
+                .is_ok_and(|event| event["category"] == "network");
+            Ok(network.then_some(Value::Null))
+        },
+    )?;
+    Ok((page.records.len() as u64, page.scan_end))
 }
 
 /// Writes the next generation beside the file and renames it into place. The

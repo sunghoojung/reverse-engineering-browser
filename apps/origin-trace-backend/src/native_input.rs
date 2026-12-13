@@ -114,19 +114,51 @@ pub struct Listing {
     pub truncated: bool,
 }
 
-/// What the accessibility tree must answer for one node.
+/// What the accessibility tree must answer for one node. The attributes with
+/// a default are read only by the page snapshot, tab strip and menu lookups
+/// in `browser_page`.
 pub trait Node: Sized {
     fn role(&self) -> Option<String>;
     fn subrole(&self) -> Option<String>;
     fn name(&self) -> String;
     fn frame(&self) -> Option<Rect>;
     fn checked(&self) -> Option<bool>;
-    /// The document address of a web area.
+    /// The document address of a web area, or a link's target.
     fn url(&self) -> Option<String>;
     fn children(&self) -> Vec<Self>;
+    /// Another reference to the same element, kept for refs.
+    fn clone_handle(&self) -> Self;
+    /// `AXValue` when it is text: static text, a field's value, a pop-up's
+    /// selected item.
+    fn value_text(&self) -> Option<String> {
+        None
+    }
+    /// `AXValue` when it is a number: a slider, or 1 for a selected tab.
+    fn value_number(&self) -> Option<f64> {
+        None
+    }
+    /// A heading's level, from 1.
+    fn level(&self) -> Option<u32> {
+        None
+    }
+    fn enabled(&self) -> Option<bool> {
+        None
+    }
+    fn focused(&self) -> Option<bool> {
+        None
+    }
+    /// Whether a web area has finished loading (`AXLoaded`).
+    fn loaded(&self) -> Option<bool> {
+        None
+    }
+    /// A menu item's key equivalent and its modifier mask, where 0 means
+    /// Command alone.
+    fn key_equivalent(&self) -> Option<(String, i64)> {
+        None
+    }
 }
 
-fn short_role(role: &str, subrole: Option<&str>) -> Option<&'static str> {
+pub(crate) fn short_role(role: &str, subrole: Option<&str>) -> Option<&'static str> {
     ROLES
         .iter()
         .find(|(apple, refined, _)| {
@@ -136,19 +168,40 @@ fn short_role(role: &str, subrole: Option<&str>) -> Option<&'static str> {
 }
 
 /// Page text is untrusted data: keep it short, single-line and printable.
-fn clean_name(text: &str) -> String {
-    text.chars()
+pub(crate) fn clean_name(text: &str) -> String {
+    clean_text(text, NAME_CHARS).0
+}
+
+/// Single-line printable text of at most `limit` characters, and whether
+/// any was cut.
+pub(crate) fn clean_text(text: &str, limit: usize) -> (String, bool) {
+    let mut out = String::new();
+    let mut count = 0usize;
+    for word in text
+        .chars()
         .map(|c| if c.is_control() { ' ' } else { c })
         .collect::<String>()
         .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-        .chars()
-        .take(NAME_CHARS)
-        .collect()
+    {
+        let separator = usize::from(count > 0);
+        let length = word.chars().count();
+        if count + separator + length > limit {
+            if count < limit {
+                out.extend(std::iter::repeat_n(' ', separator));
+                out.extend(word.chars().take(limit - count - separator));
+            }
+            return (out.trim_end().to_owned(), true);
+        }
+        if separator == 1 {
+            out.push(' ');
+        }
+        out.push_str(word);
+        count += separator + length;
+    }
+    (out, false)
 }
 
-fn expired(deadline: Option<std::time::Instant>) -> bool {
+pub(crate) fn expired(deadline: Option<std::time::Instant>) -> bool {
     deadline.is_some_and(|deadline| std::time::Instant::now() > deadline)
 }
 
@@ -295,15 +348,57 @@ pub enum Target {
         name: Option<String>,
         nth: Option<usize>,
     },
+    /// An element ref from the latest page snapshot (`browser_page`).
+    Ref(u64),
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Input {
     List,
-    Click { target: Target, count: u8 },
-    Type(String),
+    Click {
+        target: Target,
+        count: u8,
+    },
+    /// `target` clicks that element first; `clear` selects the field's text
+    /// and deletes it before typing; `submit` presses Enter after.
+    Type {
+        text: String,
+        target: Option<u64>,
+        clear: bool,
+        submit: bool,
+    },
     Press(&'static str, u16),
-    Scroll { dx: i32, dy: i32 },
+    /// With `target`, scrolls that element into view instead of by an amount.
+    Scroll {
+        dx: i32,
+        dy: i32,
+        target: Option<u64>,
+    },
+}
+
+/// Which operation an input request came through. `session_action` keeps
+/// its original fields; `browser_action` adds element refs and typing
+/// options.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Surface {
+    Session,
+    Browser,
+}
+
+/// An element ref as `browser_page` writes it: `e` and a decimal number.
+pub fn parse_ref(value: &Value) -> Result<u64> {
+    value
+        .as_str()
+        .and_then(|text| text.strip_prefix('e'))
+        .filter(|digits| {
+            (1..=9).contains(&digits.len())
+                && !digits.starts_with('0')
+                && digits.bytes().all(|byte| byte.is_ascii_digit())
+        })
+        .and_then(|digits| digits.parse().ok())
+        .ok_or_else(|| {
+            Error::bad("ref must be an element ref such as e12 from get_browser_snapshot")
+        })
 }
 
 fn keys(request: &Value, allowed: &[&str]) -> Result<()> {
@@ -325,28 +420,38 @@ fn coordinate(value: &Value, label: &str) -> Result<f64> {
         .ok_or_else(|| Error::bad(format!("{label} must be a viewport coordinate")))
 }
 
-/// Validates an input action before anything platform specific runs.
+/// Validates a `session_action` input action before anything platform
+/// specific runs.
 pub fn parse(request: &Value) -> Result<Input> {
+    parse_on(request, Surface::Session)
+}
+
+/// Validates an input action from either operation.
+pub fn parse_on(request: &Value, surface: Surface) -> Result<Input> {
+    let browser = surface == Surface::Browser;
     match request["action"].as_str() {
-        Some("list_inputs") => {
+        Some("list_inputs") if !browser => {
             keys(request, &["action"])?;
             Ok(Input::List)
         }
         Some("click") => {
-            keys(
-                request,
-                &["action", "x", "y", "role", "name", "nth", "count"],
-            )?;
+            let mut allowed = vec!["action", "x", "y", "role", "name", "nth", "count"];
+            if browser {
+                allowed.push("ref");
+            }
+            keys(request, &allowed)?;
             let point = request.get("x").is_some() || request.get("y").is_some();
             let element = ["role", "name", "nth"]
                 .iter()
                 .any(|key| request.get(*key).is_some());
-            let target = match (point, element) {
-                (true, false) => Target::Point(
+            let by_ref = request.get("ref").is_some();
+            let target = match (point, element, by_ref) {
+                (false, false, true) => Target::Ref(parse_ref(&request["ref"])?),
+                (true, false, false) => Target::Point(
                     coordinate(&request["x"], "x")?,
                     coordinate(&request["y"], "y")?,
                 ),
-                (false, true) => {
+                (false, true, false) => {
                     let role = request["role"].as_str().map(str::to_owned);
                     if request.get("role").is_some()
                         && !role
@@ -378,6 +483,11 @@ pub fn parse(request: &Value) -> Result<Input> {
                     };
                     Target::Element { role, name, nth }
                 }
+                _ if browser => {
+                    return Err(Error::bad(
+                        "Click needs exactly one of: ref from get_browser_snapshot, x and y, or a role or name",
+                    ));
+                }
                 _ => {
                     return Err(Error::bad(
                         "Click needs either x and y, or a role or name from list_inputs",
@@ -395,7 +505,11 @@ pub fn parse(request: &Value) -> Result<Input> {
             Ok(Input::Click { target, count })
         }
         Some("type") => {
-            keys(request, &["action", "text"])?;
+            if browser {
+                keys(request, &["action", "text", "ref", "clear", "submit"])?;
+            } else {
+                keys(request, &["action", "text"])?;
+            }
             // Line breaks and other controls are keys with meaning; use press.
             let text = request["text"]
                 .as_str()
@@ -408,7 +522,20 @@ pub fn parse(request: &Value) -> Result<Input> {
                         "text must be 1 to {MAX_TEXT} characters without line breaks or control characters"
                     ))
                 })?;
-            Ok(Input::Type(text.to_owned()))
+            let flag = |key: &str| match request.get(key) {
+                None => Ok(false),
+                Some(Value::Bool(value)) => Ok(*value),
+                Some(_) => Err(Error::bad(format!("{key} must be true or false"))),
+            };
+            Ok(Input::Type {
+                text: text.to_owned(),
+                target: match request.get("ref") {
+                    None => None,
+                    Some(value) => Some(parse_ref(value)?),
+                },
+                clear: flag("clear")?,
+                submit: flag("submit")?,
+            })
         }
         Some("press") => {
             keys(request, &["action", "key"])?;
@@ -427,7 +554,21 @@ pub fn parse(request: &Value) -> Result<Input> {
                 })
         }
         Some("scroll") => {
-            keys(request, &["action", "dx", "dy"])?;
+            if browser {
+                keys(request, &["action", "dx", "dy", "ref"])?;
+                if request.get("ref").is_some() {
+                    if request.get("dx").is_some() || request.get("dy").is_some() {
+                        return Err(Error::bad("Scroll takes either ref or dx and dy"));
+                    }
+                    return Ok(Input::Scroll {
+                        dx: 0,
+                        dy: 0,
+                        target: Some(parse_ref(&request["ref"])?),
+                    });
+                }
+            } else {
+                keys(request, &["action", "dx", "dy"])?;
+            }
             let amount = |key: &str| match request.get(key) {
                 None => Ok(0),
                 Some(value) => value
@@ -440,7 +581,11 @@ pub fn parse(request: &Value) -> Result<Input> {
             if dx == 0 && dy == 0 {
                 return Err(Error::bad("Scroll needs a nonzero dx or dy"));
             }
-            Ok(Input::Scroll { dx, dy })
+            Ok(Input::Scroll {
+                dx,
+                dy,
+                target: None,
+            })
         }
         _ => Err(Error::bad("Input action is invalid")),
     }
@@ -500,6 +645,9 @@ pub fn resolve(listing: &Listing, target: &Target) -> Result<((f64, f64), Option
                 Some(index),
             ))
         }
+        Target::Ref(_) => Err(Error::bad(
+            "An element ref is resolved against the latest page snapshot, not the control list",
+        )),
     }
 }
 
@@ -517,10 +665,63 @@ pub fn path(from: (f64, f64), to: (f64, f64), steps: usize) -> Vec<(f64, f64)> {
         .collect()
 }
 
+/// The app macOS asks about for a permission: the outermost application
+/// bundle among this process's ancestors, such as Origin Trace, T3 Code or
+/// a terminal. macOS decides by the responsible process, which this
+/// approximates, so callers say "appears to be".
+pub fn responsible_app() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut pid = std::process::id() as i32;
+        let mut found = None;
+        for _ in 0..64 {
+            if pid <= 1 {
+                break;
+            }
+            let mut path = [0u8; 4096];
+            let length =
+                unsafe { libc::proc_pidpath(pid, path.as_mut_ptr().cast(), path.len() as u32) };
+            if length > 0 {
+                let path = String::from_utf8_lossy(&path[..length as usize]).into_owned();
+                if let Some(end) = path.find(".app/") {
+                    let bundle = &path[..end];
+                    let name = bundle.rsplit('/').next().unwrap_or(bundle);
+                    if !name.is_empty() {
+                        found = Some(name.to_owned());
+                    }
+                }
+            }
+            let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+            let size = std::mem::size_of::<libc::proc_bsdinfo>() as i32;
+            let read = unsafe {
+                libc::proc_pidinfo(
+                    pid,
+                    libc::PROC_PIDTBSDINFO,
+                    0,
+                    (&mut info as *mut libc::proc_bsdinfo).cast(),
+                    size,
+                )
+            };
+            if read != size {
+                break;
+            }
+            pid = info.pbi_ppid as i32;
+        }
+        found
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 fn untrusted() -> Error {
-    Error::conflict(
-        "macOS has not granted Accessibility to the app that started this session, so no input was sent. Grant it in System Settings > Privacy & Security > Accessibility: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Then retry.",
-    )
+    let named = responsible_app()
+        .map(|app| format!(" (it appears to be {app})"))
+        .unwrap_or_default();
+    Error::conflict(format!(
+        "macOS has not granted Accessibility to the app that started this session{named}, so nothing was sent to the browser. Grant it in System Settings > Privacy & Security > Accessibility: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Then retry.",
+    ))
     .with_code(Code::DependencyUnavailable)
 }
 
@@ -528,9 +729,15 @@ fn lost(message: impl Into<String>) -> Error {
     Error::conflict(message).with_code(Code::TargetUnavailable)
 }
 
+#[cfg(not(target_os = "macos"))]
+fn unsupported() -> Error {
+    Error::conflict("Browser control is available only on macOS. Nothing was sent.")
+        .with_code(Code::DependencyUnavailable)
+}
+
 /// Runs one validated input action against the capture browser `pid`.
-pub fn act(pid: i32, request: &Value) -> Result<Value> {
-    let input = parse(request)?;
+pub fn act(pid: i32, request: &Value, surface: Surface) -> Result<Value> {
+    let input = parse_on(request, surface)?;
     #[cfg(target_os = "macos")]
     {
         mac::act(pid, input)
@@ -538,10 +745,141 @@ pub fn act(pid: i32, request: &Value) -> Result<Value> {
     #[cfg(not(target_os = "macos"))]
     {
         let _ = (pid, input);
-        Err(
-            Error::conflict("Native input is available only on macOS. No input was sent.")
-                .with_code(Code::DependencyUnavailable),
-        )
+        Err(unsupported())
+    }
+}
+
+/// A new snapshot of the page, or another page of the latest one.
+pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::snapshot(pid, request)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, request);
+        Err(unsupported())
+    }
+}
+
+/// The tab strip, and the active tab's address and load state.
+pub fn tabs(pid: i32) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::tabs(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Err(unsupported())
+    }
+}
+
+pub fn switch_tab(pid: i32, index: usize) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::switch_tab(pid, index)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, index);
+        Err(unsupported())
+    }
+}
+
+pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::close_tab(pid, index)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, index);
+        Err(unsupported())
+    }
+}
+
+pub fn history(pid: i32, command: crate::browser_page::History) -> Result<Value> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::history(pid, command)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, command);
+        Err(unsupported())
+    }
+}
+
+/// Whether the active tab's web page reports it has loaded; `None` when the
+/// tab shows no HTTP(S) page.
+pub fn page_loaded(pid: i32) -> Result<Option<bool>> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::page_loaded(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Err(unsupported())
+    }
+}
+
+/// The tab a `navigate` replaces, held across the relay that opens the new
+/// one.
+pub struct Replaced {
+    #[cfg(target_os = "macos")]
+    tab: mac::Handle,
+    pub count: usize,
+}
+
+/// Checks Accessibility and the tab strip before a `navigate` opens anything.
+pub fn navigation_start(pid: i32) -> Result<Replaced> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::navigation_start(pid)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        Err(unsupported())
+    }
+}
+
+/// After the new tab opened: closes the tab it replaces with that tab's own
+/// close button. Returns whether it closed and the tab count.
+pub fn navigation_finish(pid: i32, replaced: Replaced) -> (bool, Option<&'static str>, usize) {
+    #[cfg(target_os = "macos")]
+    {
+        mac::navigation_finish(pid, replaced)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pid;
+        (false, Some("unsupported"), replaced.count)
+    }
+}
+
+/// Where the page is on screen, for a screenshot, and the refs to draw.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScreenLayout {
+    /// The page viewport in screen points.
+    pub viewport: Rect,
+    pub url: Option<String>,
+    /// Ref numbers and their current frames relative to the viewport.
+    pub refs: Vec<(u64, Rect)>,
+    pub snapshot_id: Option<u64>,
+}
+
+pub fn screen_layout(pid: i32, refs: bool) -> Result<ScreenLayout> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::screen_layout(pid, refs)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (pid, refs);
+        Err(unsupported())
     }
 }
 
@@ -569,6 +907,13 @@ mod mac {
     const CLICK_STATE: u32 = 1;
     const SCROLL_PIXELS: u32 = 0;
     const ESCAPE: u16 = 53;
+    const NUMBER_FLOAT64: CFIndex = 6;
+    const KEY_A: u16 = 0;
+    const BACKSPACE: u16 = 51;
+    const ENTER: u16 = 36;
+    const FLAG_COMMAND: u64 = 0x0010_0000;
+    const AX_SUCCESS: i32 = 0;
+    const AX_ACTION_UNSUPPORTED: i32 = -25206;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -608,8 +953,10 @@ mod mac {
         cg_unicode: unsafe extern "C" fn(CFTypeRef, c_ulong, *const u16),
         cg_scroll: unsafe extern "C" fn(CFTypeRef, u32, u32, i32, ...) -> CFTypeRef,
         cg_field: unsafe extern "C" fn(CFTypeRef, u32, i64),
+        cg_flags: unsafe extern "C" fn(CFTypeRef, u64),
         cg_post: unsafe extern "C" fn(u32, CFTypeRef),
         cf_release: unsafe extern "C" fn(CFTypeRef),
+        cf_hash: unsafe extern "C" fn(CFTypeRef) -> usize,
         cf_retain: unsafe extern "C" fn(CFTypeRef) -> CFTypeRef,
         cf_equal: unsafe extern "C" fn(CFTypeRef, CFTypeRef) -> u8,
         cf_type: unsafe extern "C" fn(CFTypeRef) -> usize,
@@ -696,8 +1043,10 @@ mod mac {
                 cg_unicode: f!("CGEventKeyboardSetUnicodeString"),
                 cg_scroll: f!("CGEventCreateScrollWheelEvent"),
                 cg_field: f!("CGEventSetIntegerValueField"),
+                cg_flags: f!("CGEventSetFlags"),
                 cg_post: f!("CGEventPost"),
                 cf_release: f!("CFRelease"),
+                cf_hash: f!("CFHash"),
                 cf_retain: f!("CFRetain"),
                 cf_equal: f!("CFEqual"),
                 cf_type: f!("CFGetTypeID"),
@@ -727,6 +1076,11 @@ mod mac {
 
     /// An owned Core Foundation reference.
     struct Cf(CFTypeRef);
+    // Core Foundation retains and releases atomically, and accessibility
+    // clients may message an element from any thread, so a kept element (a
+    // snapshot ref, the tab a navigation replaces) can move between the
+    // blocking tasks that use it.
+    unsafe impl Send for Cf {}
     impl Drop for Cf {
         fn drop(&mut self) {
             if !self.0.is_null() {
@@ -765,7 +1119,23 @@ mod mac {
         }
     }
 
+    /// A number value as a double.
+    fn number(value: CFTypeRef) -> Option<f64> {
+        let a = api();
+        unsafe {
+            if value.is_null() || (a.cf_type)(value) != (a.cf_number_type)() {
+                return None;
+            }
+            let mut number = 0f64;
+            ((a.cf_number)(value, NUMBER_FLOAT64, (&mut number as *mut f64).cast()) != 0)
+                .then_some(number)
+                .filter(|number| number.is_finite())
+        }
+    }
+
     struct Ax(Cf);
+    /// A kept accessibility element, for the tab a navigation replaces.
+    pub struct Handle(Ax);
     impl Ax {
         fn retain(&self) -> Ax {
             Ax(Cf(unsafe { (api().cf_retain)((self.0).0) }))
@@ -786,11 +1156,27 @@ mod mac {
             let key = cfstr(name);
             unsafe { (api().ax_set)((self.0).0, key.0, api().boolean_true) == 0 }
         }
-        fn perform(&self, action: &str) {
+        fn perform(&self, action: &str) -> i32 {
             let key = cfstr(action);
+            unsafe { (api().ax_perform)((self.0).0, key.0) }
+        }
+        fn hash(&self) -> u64 {
+            unsafe { (api().cf_hash)((self.0).0) as u64 }
+        }
+        /// A Boolean attribute, which Chromium answers as a Boolean or a
+        /// number.
+        fn boolean(&self, name: &str) -> Option<bool> {
+            let value = self.attribute(name)?;
+            let a = api();
             unsafe {
-                (api().ax_perform)((self.0).0, key.0);
+                if (a.cf_type)(value.0) == (a.cf_boolean_type)() {
+                    return Some((a.cf_boolean)(value.0) != 0);
+                }
             }
+            number(value.0).map(|number| number != 0.0)
+        }
+        fn number(&self, name: &str) -> Option<f64> {
+            self.attribute(name).and_then(|value| number(value.0))
         }
         fn pid(&self) -> Option<i32> {
             let mut pid = 0;
@@ -873,6 +1259,38 @@ mod mac {
                 }
             }
             string(value.0)
+        }
+        fn clone_handle(&self) -> Self {
+            self.retain()
+        }
+        fn value_text(&self) -> Option<String> {
+            self.text("AXValue")
+        }
+        fn value_number(&self) -> Option<f64> {
+            self.number("AXValue").or_else(|| {
+                self.boolean("AXValue")
+                    .map(|value| if value { 1.0 } else { 0.0 })
+            })
+        }
+        /// Chromium exposes a heading's level as the 0-based disclosure level.
+        fn level(&self) -> Option<u32> {
+            self.number("AXDisclosureLevel")
+                .filter(|level| (0.0..9.0).contains(level))
+                .map(|level| level as u32 + 1)
+        }
+        fn enabled(&self) -> Option<bool> {
+            self.boolean("AXEnabled")
+        }
+        fn focused(&self) -> Option<bool> {
+            self.boolean("AXFocused")
+        }
+        fn loaded(&self) -> Option<bool> {
+            self.boolean("AXLoaded")
+        }
+        fn key_equivalent(&self) -> Option<(String, i64)> {
+            let character = self.text("AXMenuItemCmdChar")?;
+            let modifiers = self.number("AXMenuItemCmdModifiers").unwrap_or(0.0) as i64;
+            Some((character, modifiers))
         }
         fn children(&self) -> Vec<Self> {
             let Some(array) = self.attribute("AXChildren") else {
@@ -996,7 +1414,7 @@ mod mac {
     fn activate(app: &Ax, window: &Ax, pid: i32) -> Result<()> {
         for _ in 0..3 {
             app.set_true("AXFrontmost");
-            window.perform("AXRaise");
+            let _ = window.perform("AXRaise");
             sleep(Duration::from_millis(250));
             if focused_app(pid) {
                 return Ok(());
@@ -1050,6 +1468,11 @@ mod mac {
         }
     }
     fn key(code: u16, text: Option<&[u16]>) {
+        key_with(code, text, 0);
+    }
+    /// A key with modifier flags; only Command-A (select all in a field)
+    /// uses one.
+    fn key_with(code: u16, text: Option<&[u16]>, flags: u64) {
         for down in [1u8, 0] {
             unsafe {
                 let event = (api().cg_key)(null(), code, down);
@@ -1057,6 +1480,9 @@ mod mac {
                     && !event.is_null()
                 {
                     (api().cg_unicode)(event, text.len() as c_ulong, text.as_ptr());
+                }
+                if flags != 0 && !event.is_null() {
+                    (api().cg_flags)(event, flags);
                 }
                 post(event);
             }
@@ -1070,10 +1496,11 @@ mod mac {
         hit(point).is_some_and(|element| element.pid() == Some(pid) && element.within(scope))
     }
 
-    pub fn act(pid: i32, input: Input) -> Result<Value> {
+    /// Loads the frameworks and checks Accessibility before any browser call.
+    fn ready() -> Result<()> {
         if API.get_or_init(load).is_none() {
             return Err(Error::conflict(
-                "The macOS input frameworks could not be loaded. No input was sent.",
+                "The macOS accessibility frameworks could not be loaded. Nothing was sent to the browser.",
             )
             .with_code(Code::DependencyUnavailable));
         }
@@ -1083,6 +1510,160 @@ mod mac {
         unsafe {
             (api().ax_timeout)((system().0).0, 1.0);
         }
+        Ok(())
+    }
+
+    /// The latest page snapshot of this backend's capture browser: its nodes,
+    /// their accessibility elements and their refs.
+    struct Stored {
+        pid: i32,
+        id: u64,
+        snapshot: crate::browser_page::Snapshot,
+        handles: Vec<Ax>,
+        refs: Vec<u64>,
+    }
+    struct Refs {
+        next_ref: u64,
+        next_id: u64,
+        stored: Option<Stored>,
+    }
+    static REFS: std::sync::Mutex<Refs> = std::sync::Mutex::new(Refs {
+        next_ref: 1,
+        next_id: 1,
+        stored: None,
+    });
+
+    fn refs() -> std::sync::MutexGuard<'static, Refs> {
+        REFS.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn stale(number: u64) -> Error {
+        lost(format!(
+            "{} is not in the latest page snapshot. Call get_browser_snapshot and use a ref from it. Nothing was sent.",
+            crate::browser_page::ref_name(number)
+        ))
+    }
+
+    /// The element a ref names in the latest snapshot of this browser.
+    fn element(pid: i32, number: u64) -> Result<Ax> {
+        let refs = refs();
+        let stored = refs
+            .stored
+            .as_ref()
+            .filter(|stored| stored.pid == pid)
+            .ok_or_else(|| stale(number))?;
+        stored
+            .refs
+            .iter()
+            .position(|item| *item == number)
+            .map(|index| stored.handles[index].retain())
+            .ok_or_else(|| stale(number))
+    }
+
+    pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<Value> {
+        ready()?;
+        if let Some(id) = request.snapshot_id {
+            let refs = refs();
+            let stored = refs
+                .stored
+                .as_ref()
+                .filter(|stored| stored.pid == pid && stored.id == id)
+                .ok_or_else(|| {
+                    Error::conflict(format!(
+                        "Snapshot {id} is not the latest one. Call get_browser_snapshot without snapshot_id for a new snapshot."
+                    ))
+                    .with_code(Code::StateConflict)
+                })?;
+            return Ok(crate::browser_page::render_page(
+                &stored.snapshot,
+                &stored.refs,
+                id,
+                request,
+            ));
+        }
+        let (_, window) = browser(pid)?;
+        let page = page(&window)?;
+        let (snapshot, handles) =
+            crate::browser_page::snapshot(page, Some(Instant::now() + Duration::from_secs(6)))
+                .ok_or_else(|| lost("The page has no position on screen."))?;
+        let mut refs = refs();
+        let previous = refs
+            .stored
+            .take()
+            .filter(|stored| stored.pid == pid)
+            .map(|stored| {
+                stored
+                    .handles
+                    .into_iter()
+                    .zip(stored.refs)
+                    .collect::<Vec<_>>()
+            })
+            .unwrap_or_default();
+        let mut next = refs.next_ref;
+        let numbers =
+            crate::browser_page::assign_refs(&previous, &handles, &mut next, Ax::hash, Ax::same);
+        refs.next_ref = next;
+        let id = refs.next_id;
+        refs.next_id += 1;
+        let document = crate::browser_page::render_page(&snapshot, &numbers, id, request);
+        refs.stored = Some(Stored {
+            pid,
+            id,
+            snapshot,
+            handles,
+            refs: numbers,
+        });
+        Ok(document)
+    }
+
+    /// Clicks the element a ref names: scrolled into view by accessibility if
+    /// it is outside the viewport, then hit-tested like a named control.
+    fn click_ref(pid: i32, page: &Ax, number: u64, count: u8) -> Result<((f64, f64), Rect)> {
+        let element = element(pid, number)?;
+        if !element.within(page) {
+            return Err(stale(number));
+        }
+        let viewport = page
+            .frame()
+            .ok_or_else(|| lost("The page has no position on screen. No input was sent."))?;
+        let center = |frame: &Rect| (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+        let mut frame = element.frame().ok_or_else(|| stale(number))?;
+        if !viewport.contains(center(&frame).0, center(&frame).1) {
+            let _ = element.perform("AXScrollToVisible");
+            sleep(Duration::from_millis(350));
+            frame = element.frame().ok_or_else(|| stale(number))?;
+        }
+        let point = center(&frame);
+        if frame.width <= 0.0 || frame.height <= 0.0 || !viewport.contains(point.0, point.1) {
+            return Err(lost(format!(
+                "{} is not inside the page viewport and could not be scrolled into view. No input was sent.",
+                crate::browser_page::ref_name(number)
+            )));
+        }
+        move_to(point);
+        if !focused_app(pid) || !hits(point, pid, &element) {
+            return Err(lost(
+                "Something else is under that element now, so no click was sent.",
+            ));
+        }
+        for click in 1..=i64::from(count) {
+            mouse(LEFT_DOWN, point, click);
+            sleep(Duration::from_millis(70));
+            mouse(LEFT_UP, point, click);
+            sleep(Duration::from_millis(90));
+        }
+        Ok((point, viewport))
+    }
+
+    fn focused_role(pid: i32) -> Option<String> {
+        system()
+            .element("AXFocusedUIElement")
+            .filter(|focused| focused.pid() == Some(pid))
+            .and_then(|focused| focused.role())
+    }
+
+    pub fn act(pid: i32, input: Input) -> Result<Value> {
+        ready()?;
         let (app, window) = browser(pid)?;
         if input == Input::List {
             let (listing, _) = controls(&page(&window)?)?;
@@ -1091,11 +1672,57 @@ mod mac {
             document["action"] = json!("list_inputs");
             return Ok(document);
         }
+        // Scrolling an element into view is an accessibility action: it
+        // moves no pointer and needs no focus.
+        if let Input::Scroll {
+            target: Some(number),
+            ..
+        } = input
+        {
+            let page = page(&window)?;
+            let element = element(pid, number)?;
+            if !element.within(&page) {
+                return Err(stale(number));
+            }
+            let status = element.perform("AXScrollToVisible");
+            if status == AX_ACTION_UNSUPPORTED {
+                return Err(lost(
+                    "The browser does not scroll that element into view. Scroll by dx and dy instead.",
+                ));
+            }
+            sleep(Duration::from_millis(250));
+            let viewport = page.frame();
+            let visible = element
+                .frame()
+                .zip(viewport)
+                .is_some_and(|(frame, viewport)| {
+                    viewport.contains(frame.x + frame.width / 2.0, frame.y + frame.height / 2.0)
+                });
+            return Ok(json!({
+                "ok": true,
+                "action": "scroll",
+                "ref": crate::browser_page::ref_name(number),
+                "visible": visible,
+            }));
+        }
         let _lock = InputLock::acquire()?;
         activate(&app, &window, pid)?;
         let page = page(&window)?;
         match input {
             Input::List => unreachable!("handled above"),
+            Input::Click {
+                target: Target::Ref(number),
+                count,
+            } => {
+                let (point, viewport) = click_ref(pid, &page, number, count)?;
+                Ok(json!({
+                    "ok": true,
+                    "action": "click",
+                    "x": point.0 - viewport.x,
+                    "y": point.1 - viewport.y,
+                    "ref": crate::browser_page::ref_name(number),
+                }))
+            }
             Input::Click { target, count } => {
                 let (listing, nodes) = controls(&page)?;
                 let (point, index) = resolve(&listing, &target)?;
@@ -1125,7 +1752,29 @@ mod mac {
                     }),
                 }))
             }
-            Input::Type(text) => {
+            Input::Type {
+                text,
+                target,
+                clear,
+                submit,
+            } => {
+                if let Some(number) = target {
+                    click_ref(pid, &page, number, 1)?;
+                    sleep(Duration::from_millis(150));
+                }
+                if clear {
+                    let editable = focused_role(pid).is_some_and(|role| {
+                        ["AXTextField", "AXTextArea", "AXComboBox"].contains(&role.as_str())
+                    });
+                    if !focus_in_page(pid, &page) || !editable {
+                        return Err(lost(
+                            "clear needs the keyboard focus in a text field of the page, so nothing was typed. Click the field or pass its ref.",
+                        ));
+                    }
+                    // Select the field's text and delete it, as a person does.
+                    key_with(KEY_A, None, FLAG_COMMAND);
+                    key(BACKSPACE, None);
+                }
                 let total = text.chars().count();
                 let mut units = [0u16; 2];
                 for (sent, character) in text.chars().enumerate() {
@@ -1137,7 +1786,25 @@ mod mac {
                     key(0, Some(character.encode_utf16(&mut units)));
                     sleep(Duration::from_millis(20));
                 }
-                Ok(json!({"ok": true, "action": "type", "characters": total}))
+                if submit {
+                    if !focus_in_page(pid, &page) {
+                        return Err(lost(
+                            "The keyboard focus left the page after typing, so Enter was not pressed.",
+                        ));
+                    }
+                    key(ENTER, None);
+                }
+                let mut result = json!({"ok": true, "action": "type", "characters": total});
+                if let Some(number) = target {
+                    result["ref"] = json!(crate::browser_page::ref_name(number));
+                }
+                if clear {
+                    result["cleared"] = json!(true);
+                }
+                if submit {
+                    result["submitted"] = json!(true);
+                }
+                Ok(result)
             }
             Input::Press(name, code) => {
                 // Escape only closes things, so it is allowed anywhere in the
@@ -1155,7 +1822,7 @@ mod mac {
                 key(code, None);
                 Ok(json!({"ok": true, "action": "press", "key": name}))
             }
-            Input::Scroll { dx, dy } => {
+            Input::Scroll { dx, dy, .. } => {
                 let viewport = page.frame().ok_or_else(|| {
                     lost("The page has no position on screen. No input was sent.")
                 })?;
@@ -1174,6 +1841,325 @@ mod mac {
                 Ok(json!({"ok": true, "action": "scroll", "dx": dx, "dy": dy}))
             }
         }
+    }
+
+    fn strip(window: &Ax) -> Result<Vec<(crate::browser_page::Tab, Ax)>> {
+        let tabs = crate::browser_page::tab_strip(
+            window.retain(),
+            Some(Instant::now() + Duration::from_secs(3)),
+        );
+        if tabs.is_empty() {
+            return Err(lost(
+                "The capture browser's window shows no tab strip, so its tabs could not be read.",
+            ));
+        }
+        Ok(tabs)
+    }
+
+    /// The active tab's HTTP(S) page, if it shows one.
+    fn active_page(window: &Ax) -> Option<Ax> {
+        find_page(
+            window.retain(),
+            Some(Instant::now() + Duration::from_secs(2)),
+        )
+    }
+
+    pub fn tabs(pid: i32) -> Result<Value> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        let tabs = strip(&window)?;
+        let page = active_page(&window);
+        let url = page.as_ref().and_then(Node::url);
+        let loaded = page.as_ref().and_then(Node::loaded);
+        let mut document = crate::browser_page::tabs_document(&tabs, url, loaded);
+        document["action"] = json!("tabs");
+        Ok(document)
+    }
+
+    /// Polls the tab strip until `done` holds, for at most `limit`.
+    fn wait_for_strip(
+        window: &Ax,
+        limit: Duration,
+        done: impl Fn(&[(crate::browser_page::Tab, Ax)]) -> bool,
+    ) -> Option<Vec<(crate::browser_page::Tab, Ax)>> {
+        let deadline = Instant::now() + limit;
+        loop {
+            let tabs = crate::browser_page::tab_strip(
+                window.retain(),
+                Some(Instant::now() + Duration::from_secs(2)),
+            );
+            if done(&tabs) {
+                return Some(tabs);
+            }
+            if Instant::now() >= deadline {
+                return None;
+            }
+            sleep(Duration::from_millis(150));
+        }
+    }
+
+    /// Selects a tab with the tab element's own press action, and if the
+    /// browser ignores that, by setting it selected, which Chromium maps to
+    /// the same tab selection.
+    fn select(window: &Ax, tab: &Ax, index: usize) -> bool {
+        let selected = |tabs: &[(crate::browser_page::Tab, Ax)]| {
+            tabs.get(index).is_some_and(|(tab, _)| tab.active)
+        };
+        let _ = tab.perform("AXPress");
+        if wait_for_strip(window, Duration::from_millis(1500), selected).is_some() {
+            return true;
+        }
+        tab.set_true("AXValue");
+        wait_for_strip(window, Duration::from_millis(1000), selected).is_some()
+    }
+
+    pub fn switch_tab(pid: i32, index: usize) -> Result<Value> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        let _lock = InputLock::acquire()?;
+        let tabs = strip(&window)?;
+        let Some((tab, element)) = tabs.get(index) else {
+            return Err(Error::bad(format!(
+                "index {index} is past the {} tabs. Nothing was changed.",
+                tabs.len()
+            )));
+        };
+        if !tab.active && !select(&window, element, index) {
+            return Err(Error::conflict(
+                "The browser did not select that tab. Call get_browser_tabs to see which tab is active.",
+            )
+            .with_code(Code::CommandOutcomeUnknown));
+        }
+        Ok(json!({
+            "ok": true,
+            "action": "switch_tab",
+            "index": index,
+            "title": tab.title,
+            "already_active": tab.active,
+        }))
+    }
+
+    /// Presses a tab's own close button. A narrow inactive tab hides its
+    /// button, so that tab is selected first.
+    fn close(window: &Ax, tabs: &[(crate::browser_page::Tab, Ax)], index: usize) -> Result<()> {
+        let mut button = crate::browser_page::close_button(&tabs[index].1);
+        if button.is_none() && !tabs[index].0.active && select(window, &tabs[index].1, index) {
+            button = crate::browser_page::close_button(&tabs[index].1);
+        }
+        let Some(button) = button else {
+            return Err(Error::conflict(
+                "That tab shows no close button to the accessibility tree, so nothing was closed.",
+            )
+            .with_code(Code::DependencyUnavailable));
+        };
+        let status = button.perform("AXPress");
+        if status != AX_SUCCESS {
+            return Err(Error::conflict(
+                "The browser refused to press that tab's close button, so nothing was closed.",
+            )
+            .with_code(Code::TargetUnavailable));
+        }
+        Ok(())
+    }
+
+    pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        let _lock = InputLock::acquire()?;
+        let tabs = strip(&window)?;
+        // Closing the last tab closes the window, and with it what the
+        // session captures.
+        if tabs.len() < 2 {
+            return Err(Error::conflict(
+                "The capture browser has one tab, and closing it would close its window. Nothing was closed; open another tab first or end the session.",
+            )
+            .with_code(Code::StateConflict));
+        }
+        let index = match index {
+            Some(index) if index < tabs.len() => index,
+            Some(index) => {
+                return Err(Error::bad(format!(
+                    "index {index} is past the {} tabs. Nothing was closed.",
+                    tabs.len()
+                )));
+            }
+            None => tabs
+                .iter()
+                .position(|(tab, _)| tab.active)
+                .ok_or_else(|| lost("No tab is active, so pass the index of the tab to close."))?,
+        };
+        let title = tabs[index].0.title.clone();
+        let count = tabs.len();
+        close(&window, &tabs, index)?;
+        let closed = wait_for_strip(&window, Duration::from_secs(2), |tabs| {
+            !tabs.is_empty() && tabs.len() < count
+        });
+        Ok(json!({
+            "ok": true,
+            "action": "close_tab",
+            "index": index,
+            "title": title,
+            "closed": closed.is_some(),
+            "tab_count": closed.map_or(count, |tabs| tabs.len()),
+        }))
+    }
+
+    pub fn history(pid: i32, command: crate::browser_page::History) -> Result<Value> {
+        ready()?;
+        let (app, window) = browser(pid)?;
+        let _lock = InputLock::acquire()?;
+        // A menu command acts on the key window, so the capture browser is
+        // brought to the front first, as for input.
+        activate(&app, &window, pid)?;
+        let bar = app
+            .element("AXMenuBar")
+            .ok_or_else(|| lost("The capture browser shows no menu bar. Nothing was pressed."))?;
+        let Some(item) = crate::browser_page::menu_item(bar, command) else {
+            return Err(Error::conflict(format!(
+                "The capture browser's menus have no item with the {} key equivalent. Nothing was pressed.",
+                command.name()
+            ))
+            .with_code(Code::DependencyUnavailable));
+        };
+        let enabled = item.enabled();
+        let status = item.perform("AXPress");
+        if status != AX_SUCCESS {
+            return Err(Error::conflict(format!(
+                "The browser refused the {} command{}. Nothing changed.",
+                command.name(),
+                if enabled == Some(false) {
+                    ": there may be no page to go to"
+                } else {
+                    ""
+                }
+            ))
+            .with_code(Code::TargetUnavailable));
+        }
+        Ok(json!({"ok": true, "action": command.name(), "pressed": true}))
+    }
+
+    pub fn page_loaded(pid: i32) -> Result<Option<bool>> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        Ok(active_page(&window).map(|page| page.loaded().unwrap_or(false)))
+    }
+
+    pub fn navigation_start(pid: i32) -> Result<Replaced> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        let tabs = strip(&window)?;
+        let (_, element) = tabs.iter().find(|(tab, _)| tab.active).ok_or_else(|| {
+            lost("No tab is active, so there is no tab to navigate. Nothing was opened.")
+        })?;
+        Ok(Replaced {
+            tab: Handle(element.retain()),
+            count: tabs.len(),
+        })
+    }
+
+    pub fn navigation_finish(pid: i32, replaced: Replaced) -> (bool, Option<&'static str>, usize) {
+        let count = replaced.count;
+        if ready().is_err() {
+            return (false, Some("accessibility_unavailable"), count);
+        }
+        let Ok((_, window)) = browser(pid) else {
+            return (false, Some("window_unavailable"), count);
+        };
+        let _lock = match InputLock::acquire() {
+            Ok(lock) => lock,
+            Err(_) => return (false, Some("input_busy"), count),
+        };
+        // The relay returns once the browser took the URL; the tab can
+        // appear a moment later.
+        let Some(tabs) = wait_for_strip(&window, Duration::from_secs(5), |tabs| tabs.len() > count)
+        else {
+            return (false, Some("new_tab_not_seen"), count);
+        };
+        let Some(index) = tabs
+            .iter()
+            .position(|(_, element)| element.same(&replaced.tab.0))
+        else {
+            return (false, Some("previous_tab_gone"), tabs.len());
+        };
+        if tabs[index].0.active {
+            return (false, Some("previous_tab_still_active"), tabs.len());
+        }
+        // The replaced tab is inactive now; a hidden close button is left
+        // alone rather than selecting it away from the new page.
+        let Some(button) = crate::browser_page::close_button(&tabs[index].1) else {
+            return (false, Some("no_close_button"), tabs.len());
+        };
+        if button.perform("AXPress") != AX_SUCCESS {
+            return (false, Some("close_refused"), tabs.len());
+        }
+        let total = tabs.len();
+        match wait_for_strip(&window, Duration::from_secs(2), |tabs| {
+            !tabs.is_empty() && tabs.len() < total
+        }) {
+            Some(tabs) => (true, None, tabs.len()),
+            None => (false, Some("close_not_seen"), total),
+        }
+    }
+
+    pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
+        ready()?;
+        let (_, window) = browser(pid)?;
+        let page = page(&window)?;
+        let viewport = page
+            .frame()
+            .ok_or_else(|| lost("The page has no position on screen."))?;
+        let mut layout = ScreenLayout {
+            viewport,
+            url: page.url(),
+            refs: Vec::new(),
+            snapshot_id: None,
+        };
+        if with_refs {
+            let refs = refs();
+            let stored = refs
+                .stored
+                .as_ref()
+                .filter(|stored| stored.pid == pid)
+                .ok_or_else(|| {
+                    Error::conflict(
+                        "refs draws the latest page snapshot's refs; call get_browser_snapshot first.",
+                    )
+                    .with_code(Code::StateConflict)
+                })?;
+            layout.snapshot_id = Some(stored.id);
+            // Current frames, so a page scrolled since the snapshot is still
+            // labeled where its elements are now.
+            for ((node, handle), number) in stored
+                .snapshot
+                .nodes
+                .iter()
+                .zip(&stored.handles)
+                .zip(&stored.refs)
+            {
+                if layout.refs.len() == crate::browser_page::DRAWN_REFS {
+                    break;
+                }
+                if !node.kind.actionable() {
+                    continue;
+                }
+                let Some(frame) = handle.frame() else {
+                    continue;
+                };
+                let (x, y) = (frame.x + frame.width / 2.0, frame.y + frame.height / 2.0);
+                if frame.width > 0.0 && frame.height > 0.0 && viewport.contains(x, y) {
+                    layout.refs.push((
+                        *number,
+                        Rect {
+                            x: frame.x - viewport.x,
+                            y: frame.y - viewport.y,
+                            width: frame.width,
+                            height: frame.height,
+                        },
+                    ));
+                }
+            }
+        }
+        Ok(layout)
     }
 }
 
@@ -1212,6 +2198,9 @@ mod tests {
         }
         fn children(&self) -> Vec<Self> {
             self.children.clone()
+        }
+        fn clone_handle(&self) -> Self {
+            self.clone()
         }
     }
     fn node(role: &'static str, name: &'static str, frame: (f64, f64, f64, f64)) -> Fake {
@@ -1394,7 +2383,12 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_macos_frameworks_load_and_untrusted_callers_send_nothing() {
-        let error = act(std::process::id() as i32, &json!({"action":"list_inputs"})).unwrap_err();
+        let error = act(
+            std::process::id() as i32,
+            &json!({"action":"list_inputs"}),
+            Surface::Session,
+        )
+        .unwrap_err();
         assert!(
             !error.message.contains("could not be loaded"),
             "{}",

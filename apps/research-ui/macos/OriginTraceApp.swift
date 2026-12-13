@@ -2681,6 +2681,9 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     // Start Again after a session that ran drops the pausing debugger.
     case (.retry, .failed(let failure, let content)):
       let options = sessionPanel.options.retried(afterStartup: failure.afterStartup)
+      // Held before the start, which can fail before it records them: a
+      // later Retry must not bring the dropped experiment back.
+      sessionPanel.options = options
       sessionPanel.content = .starting(content)
       liveSessionCoordinator.stop()
       startAutomaticLiveSession(content, options: options, useSystemKeychain: false)

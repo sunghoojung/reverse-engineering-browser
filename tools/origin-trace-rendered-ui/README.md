@@ -131,6 +131,20 @@ must move to Hosts, and Down Arrow on the first host must select the next.
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
 
+`test47WorkspaceDividers` opens the Console at both window sizes, and the
+Cross-references and Agent docks beside it in the normal window. Each divider
+must sit centered in the 6 px gap between the panels and take the pointer
+there. A native drag past each end must stop at the minimums (the workspace
+keeps 180 px above the Console and 420 px beside a dock; the Console keeps
+240 px, Cross-references 260 px and Agent 300 px). Tab from the control before
+the divider must give it visible focus; an arrow must move it 10 px, Shift 50
+px, the arrows must stop at the workspace minimum, and Home must restore the
+default split and forget it. A dock's divider must run beside the Console, and
+dragging it must move the Console's divider. In the narrow window a dock lies
+over the workspace edge with no divider and covers the Console's divider.
+Screenshots are `workspace-divider-*`. The widest-dock checks in
+`test24CrossReferencesDock` and `test0AgentPanel` drag the same dividers.
+
 `test45ConsoleTranscriptKeepsEveryEntry` connects the Console to a live
 capture document that the test's own page `fetch` stands in for. That document
 logs twelve thousand messages, every 97th of them two lines tall, in pages of

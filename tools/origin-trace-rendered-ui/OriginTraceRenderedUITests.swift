@@ -1029,17 +1029,103 @@ final class OriginTraceRenderedUITests: XCTestCase {
     if layout { try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) list controls") }
   }
 
-  // An open dock at its widest leaves the workspace the 420 px its divider
-  // keeps (pane_layout.js). The workspace track is set as the divider sets
-  // it; the tab filters then keep their own line, clear of each other.
+  // An open dock dragged to its widest leaves the workspace the 420 px its
+  // divider keeps (pane_layout.js); the tab filters then keep their own line,
+  // clear of each other. Home on the divider forgets the drag.
   @MainActor
-  private func widestDock(_ ui: Harness, _ dock: String, then checks: () async throws -> Void) async throws {
-    _ = try await ui.value("(document.querySelector('#workspace').style.gridTemplateColumns = '420px minmax(0, 1fr)', true)")
-    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width < 421", "\(dock): the workspace did not take its narrowest width")
+  private func widestDock(_ ui: Harness, _ dock: String, divider: String, then checks: () async throws -> Void) async throws {
+    try await ui.waitUntil("!document.querySelector('#pane-divider-\(divider)').hidden", "\(dock): the dock has no divider")
+    try await dragWorkspaceDivider(ui, divider, toWorkspace: true, dock)
+    try await ui.waitUntil("Math.abs(document.querySelector('.main').getBoundingClientRect().width - 420) < 1", "\(dock): the workspace did not take its narrowest width")
     try await assertTrafficScopeClear(ui, "\(dock) at its widest", inline: false)
     try await checks()
-    _ = try await ui.value("(document.querySelector('#workspace').style.removeProperty('grid-template-columns'), true)")
-    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width > 430", "\(dock): the workspace did not come back")
+    _ = try await ui.value("(document.querySelector('#pane-divider-\(divider)').focus(), 1)")
+    try await ui.key(115, "\u{F729}")
+    try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width > 430 && !('\(divider)' in JSON.parse(localStorage.getItem('origin-trace.layout.v1') || '{}'))",
+      "\(dock): Home on the divider did not bring the workspace back")
+  }
+
+  // Drags a workspace divider from its middle to past its limit: toward the
+  // workspace, or toward the window edge past the Console or dock. Nothing
+  // may cover the divider where the pointer takes it.
+  @MainActor
+  private func dragWorkspaceDivider(_ ui: Harness, _ divider: String, toWorkspace: Bool, _ context: String,
+                                    file: StaticString = #filePath, line: UInt = #line) async throws {
+    let points = try await ui.json("""
+      (() => { const d = document.querySelector('#pane-divider-\(divider)'), r = d.getBoundingClientRect(), w = document.querySelector('#workspace').getBoundingClientRect();
+        const x = r.left + r.width / 2, y = r.top + r.height / 2, horizontal = d.dataset.axis === 'x';
+        const to = \(toWorkspace) ? (horizontal ? w.left + 20 : w.top + 20) : (horizontal ? innerWidth - 2 : innerHeight - 2);
+        return {x, y, toX: horizontal ? to : x, toY: horizontal ? y : to, taken: !d.hidden && document.elementFromPoint(x, y) === d}; })()
+      """)
+    XCTAssertEqual(points["taken"] as? Bool, true, "\(context): the \(divider) divider takes the pointer: \(points)", file: file, line: line)
+    try await ui.drag(from: NSPoint(x: points["x"] as? Double ?? 0, y: points["y"] as? Double ?? 0),
+                      to: NSPoint(x: points["toX"] as? Double ?? 0, y: points["toY"] as? Double ?? 0))
+  }
+
+  // A workspace divider sits centered in the 6 px gap between the workspace
+  // and `pane` and follows the pointer to both minimums. Tab reaches it with
+  // visible focus; arrows move it 10 px, 50 px with Shift, and stop at the
+  // minimum; Home restores the default split and forgets the change.
+  @MainActor
+  private func assertWorkspaceDivider(_ ui: Harness, _ divider: String, beside pane: String, minimums: (Double, Double), _ context: String,
+                                      shot: String, file: StaticString = #filePath, line: UInt = #line) async throws {
+    let id = "#pane-divider-\(divider)"
+    try await ui.waitUntil("!document.querySelector('\(id)').hidden", "\(context): the \(divider) divider is missing")
+    let state = """
+      (() => { const d = document.querySelector('\(id)'), r = d.getBoundingClientRect(), horizontal = d.dataset.axis === 'x';
+        const a = document.querySelector('#workspace > .main').getBoundingClientRect(), b = document.querySelector('\(pane)').getBoundingClientRect();
+        const middle = horizontal ? r.left + r.width / 2 : r.top + r.height / 2, edges = horizontal ? [a.right, b.left] : [a.bottom, b.top];
+        return {shown: !d.hidden, now: Number(d.getAttribute('aria-valuenow')), min: Number(d.getAttribute('aria-valuemin')), max: Number(d.getAttribute('aria-valuemax')),
+          workspace: horizontal ? a.width : a.height, pane: horizontal ? b.width : b.height, gap: edges[1] - edges[0], offset: middle - (edges[0] + edges[1]) / 2,
+          saved: '\(divider)' in JSON.parse(localStorage.getItem('origin-trace.layout.v1') || '{}')}; })()
+      """
+    func number(_ values: [String: Any], _ key: String) -> Double { values[key] as? Double ?? .nan }
+    let start = try await ui.json(state)
+    print("RENDERED_UI_WORKSPACE_DIVIDER \(context) \(start)")
+    XCTAssertEqual(number(start, "gap"), 6, accuracy: 0.5, "\(context): the panels keep their gap: \(start)", file: file, line: line)
+    XCTAssertEqual(number(start, "offset"), 0, accuracy: 0.5, "\(context): the divider is centered in the gap: \(start)", file: file, line: line)
+    XCTAssertEqual(number(start, "min"), minimums.0, "\(context): the workspace keeps its minimum: \(start)", file: file, line: line)
+
+    try await dragWorkspaceDivider(ui, divider, toWorkspace: true, context, file: file, line: line)
+    let narrowest = try await ui.json(state)
+    XCTAssertEqual(number(narrowest, "workspace"), minimums.0, accuracy: 1, "\(context): a drag stops at the workspace minimum: \(narrowest)", file: file, line: line)
+    XCTAssertEqual(number(narrowest, "now"), number(narrowest, "min"), accuracy: 1, "\(context): the divider reports the minimum: \(narrowest)", file: file, line: line)
+    try await ui.screenshot("\(shot)-workspace-minimum")
+    try await dragWorkspaceDivider(ui, divider, toWorkspace: false, context, file: file, line: line)
+    let widest = try await ui.json(state)
+    XCTAssertEqual(number(widest, "pane"), minimums.1, accuracy: 1, "\(context): a drag stops at the \(pane) minimum: \(widest)", file: file, line: line)
+    XCTAssertEqual(number(widest, "now"), number(widest, "max"), accuracy: 1, "\(context): the divider reports its maximum: \(widest)", file: file, line: line)
+
+    // Tab from the control before the divider reaches it, as a keyboard
+    // user does; the drag above focused it with the pointer.
+    let previous = try await ui.value("""
+      (() => { const d = document.querySelector('\(id)');
+        const stops = [...document.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter(element =>
+          element.tabIndex >= 0 && !element.disabled && element.getClientRects().length && getComputedStyle(element).visibility === 'visible' && !element.closest('[inert]'));
+        const before = stops[stops.indexOf(d) - 1]; before?.focus({preventScroll: true}); return before ? __rebUiProbe.describe(before) : 'none'; })()
+      """) as? String ?? "none"
+    try await ui.tab()
+    let focus = try await ui.json("__rebUiProbe.focusState()")
+    XCTAssertEqual(focus["id"] as? String, "pane-divider-\(divider)", "\(context): Tab from \(previous) reaches the divider: \(focus)", file: file, line: line)
+    XCTAssertEqual(focus["focusVisible"] as? Bool, true, "\(context): the divider matches :focus-visible: \(focus)", file: file, line: line)
+    XCTAssertNotEqual(focus["indicator"] as? String, "none", "\(context): the divider shows a focus indicator: \(focus)", file: file, line: line)
+    // Up or Left moves the divider toward the workspace.
+    let arrow: (UInt16, String) = divider == "native-console" ? (126, "\u{F700}") : (123, "\u{F702}")
+    try await ui.key(arrow.0, arrow.1, modifiers: [.function, .numericPad])
+    let step = try await ui.json(state)
+    XCTAssertEqual(number(step, "now"), number(widest, "now") - 10, accuracy: 1, "\(context): an arrow moves the divider 10 px: \(step)", file: file, line: line)
+    try await ui.key(arrow.0, arrow.1, modifiers: [.shift, .function, .numericPad])
+    let shifted = try await ui.json(state)
+    XCTAssertEqual(number(shifted, "now"), number(step, "now") - 50, accuracy: 1, "\(context): Shift moves the divider 50 px: \(shifted)", file: file, line: line)
+    try await ui.screenshot("\(shot)-focus")
+    let remaining = max(0, Int(((number(shifted, "now") - number(shifted, "min")) / 50).rounded(.up))) + 1
+    for _ in 0..<min(remaining, 40) { try await ui.key(arrow.0, arrow.1, modifiers: [.shift, .function, .numericPad]) }
+    let floor = try await ui.json(state)
+    XCTAssertEqual(number(floor, "workspace"), minimums.0, accuracy: 1, "\(context): the keyboard stops at the workspace minimum: \(floor)", file: file, line: line)
+    try await ui.key(115, "\u{F729}")
+    let reset = try await ui.json(state)
+    XCTAssertEqual(number(reset, "now"), number(start, "now"), accuracy: 1, "\(context): Home restores the default split: \(reset)", file: file, line: line)
+    XCTAssertEqual(reset["saved"] as? Bool, false, "\(context): Home forgets the saved split: \(reset)", file: file, line: line)
   }
 
   // Beside a short stacked inspector the timing strip waits behind the
@@ -1825,12 +1911,67 @@ final class OriginTraceRenderedUITests: XCTestCase {
       // checks the list's controls for anything covering them.
       try await assertTrafficScopeClear(ui, "\(size.name) cross-references dock", layout: size.name == "normal")
       if size.name == "normal" {
-        try await widestDock(ui, "cross-references dock") { try await ui.screenshot("traffic-xrefs-dock-widest") }
+        try await widestDock(ui, "cross-references dock", divider: "xrefs") { try await ui.screenshot("traffic-xrefs-dock-widest") }
       }
 
       try await ui.click("#xrefs-close")
       try await ui.waitUntil("document.querySelector('#xrefs-dock').hidden && !document.querySelector('#workspace').dataset.xrefsOpen", "the dock did not close")
       try await assertLayout(ui, "#screen-traffic", "\(size.name) traffic after dock")
+    }
+  }
+
+  // The Console, Cross-references and Agent dividers sit in the gap between
+  // the workspace panels (#585). Each moves its pane by pointer and keyboard
+  // and stops at the minimums. A dock's divider runs beside the open Console
+  // and moves it too. A narrow window lays a dock over the workspace edge,
+  // with no divider, above the Console's.
+  @MainActor
+  func test47WorkspaceDividers() async throws {
+    for size in windowSizes {
+      let ui = try await prepare(size)
+      try await show(ui, "traffic")
+      try await ui.click("#native-console-toggle")
+      try await ui.waitUntil("!document.querySelector('#native-console-panel').hidden", "\(size.name): the Console did not open")
+      try await assertWorkspaceDivider(ui, "native-console", beside: "#native-console-panel", minimums: (180, 240),
+        "\(size.name) Console divider", shot: "workspace-divider-console-\(size.name)")
+      if size.name == "narrow" {
+        try await ui.click("#xrefs-toggle")
+        try await ui.waitUntil("!document.querySelector('#xrefs-dock').hidden", "narrow: the dock did not open")
+        let overlay = try await ui.json("""
+          (() => { const bar = document.querySelector('#pane-divider-native-console').getBoundingClientRect(), dock = document.querySelector('#xrefs-dock').getBoundingClientRect();
+            const hit = document.elementFromPoint((dock.left + dock.right) / 2, bar.top + bar.height / 2);
+            return {divider: document.querySelector('#pane-divider-xrefs').hidden, covered: Boolean(hit?.closest('#xrefs-dock'))}; })()
+          """)
+        XCTAssertEqual(overlay["divider"] as? Bool, true, "narrow: a dock laid over the workspace has no divider: \(overlay)")
+        XCTAssertEqual(overlay["covered"] as? Bool, true, "narrow: the dock covers the Console divider under it: \(overlay)")
+        try await ui.screenshot("workspace-divider-overlay-narrow")
+        try await ui.click("#xrefs-toggle")
+      } else {
+        for (toggle, dock, divider, minimum) in [("#xrefs-toggle", "#xrefs-dock", "xrefs", 260.0), ("#agent-toggle", "#agent-dock", "agent", 300.0)] {
+          try await ui.click(toggle)
+          try await ui.waitUntil("!document.querySelector('\(dock)').hidden", "\(size.name): \(dock) did not open")
+          try await assertWorkspaceDivider(ui, divider, beside: dock, minimums: (420, minimum),
+            "\(size.name) \(divider) divider", shot: "workspace-divider-\(divider)-\(size.name)")
+          // The dock's divider runs beside the Console, and a drag moves the
+          // Console's divider with the workspace edge.
+          try await dragWorkspaceDivider(ui, divider, toWorkspace: true, "\(size.name) \(divider) beside the Console")
+          let beside = try await ui.json("""
+            (() => { const d = document.querySelector('#pane-divider-\(divider)').getBoundingClientRect(), dock = document.querySelector('\(dock)').getBoundingClientRect();
+              const bar = document.querySelector('#pane-divider-native-console').getBoundingClientRect(), main = document.querySelector('#workspace > .main').getBoundingClientRect();
+              return {dividerBottom: d.bottom, dockBottom: dock.bottom, consoleRight: bar.right, mainRight: main.right}; })()
+            """)
+          XCTAssertEqual(beside["dividerBottom"] as? Double ?? 0, beside["dockBottom"] as? Double ?? 1, accuracy: 1, "\(size.name): the \(divider) divider runs beside the Console: \(beside)")
+          XCTAssertEqual(beside["consoleRight"] as? Double ?? 0, beside["mainRight"] as? Double ?? 1, accuracy: 1, "\(size.name): the Console divider follows the dock: \(beside)")
+          _ = try await ui.value("(document.querySelector('#pane-divider-\(divider)').focus(), 1)")
+          try await ui.key(115, "\u{F729}")
+          try await ui.click(toggle)
+          try await ui.waitUntil("document.querySelector('\(dock)').hidden && document.querySelector('#pane-divider-\(divider)').hidden", "\(size.name): \(dock) did not close")
+        }
+      }
+      try await ui.click("#native-console-toggle")
+      try await ui.waitUntil("document.querySelector('#native-console-panel').hidden && document.querySelector('#pane-divider-native-console').hidden", "\(size.name): the Console did not close")
+      let saved = try await ui.value("Object.keys(JSON.parse(localStorage.getItem('origin-trace.layout.v1') || '{}')).filter(key => ['native-console', 'xrefs', 'agent'].includes(key)).join()") as? String ?? "?"
+      XCTAssertEqual(saved, "", "\(size.name): no workspace split stays saved for later tests")
     }
   }
 
@@ -5366,9 +5507,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await assertTrafficListRows(ui, "agent dock traffic detail", shortSplit: true, atLeast: 5)
     try await assertFooterItemsWhole(ui, "agent dock traffic detail")
     try await assertTrafficScopeClear(ui, "agent dock traffic detail")
-    // The dock at its widest: its divider keeps the workspace 420 px
-    // (pane_layout.js), set here as the divider sets it.
-    try await widestDock(ui, "agent dock") {
+    // The dock dragged to its widest: its divider keeps the workspace 420 px.
+    try await widestDock(ui, "agent dock", divider: "agent") {
       try await assertTrafficListRows(ui, "agent dock at its widest", shortSplit: true, atLeast: 2)
       try await assertFooterItemsWhole(ui, "agent dock at its widest")
       try await ui.screenshot("traffic-agent-dock-widest")

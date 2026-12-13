@@ -2540,6 +2540,7 @@ int main() {
   Run<&NativeWasmScopeGaps>();
   Run<&NativeWasmExecutionOutcomes>();
   Run<&NativeWasmModuleBacklogIsCoalesced>();
+  Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
   Run<&NativeGuestModuleBacklogIsCoalesced>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();

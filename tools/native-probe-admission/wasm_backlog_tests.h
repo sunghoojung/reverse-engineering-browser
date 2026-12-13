@@ -227,6 +227,67 @@ void NativeWasmModuleBacklogIsCoalesced() {
                "hole, no allocation and the credit exact to the byte\n";
 }
 
+// A refused site of a module past 16 MiB keeps its real offset in the
+// identity. V8's largest module bounds that offset, as it does a full
+// observation's; every reader checks the same bound (#572).
+void NativeWasmBacklogIdentityKeepsAFarOffset() {
+  constexpr std::uint32_t kFar = 16U * 1024U * 1024U;
+  std::vector<std::uint8_t> module(kFar + 16, 0);
+  constexpr std::array<std::uint8_t, 8> magic{0, 97, 115, 109, 1, 0, 0, 0};
+  std::copy(magic.begin(), magic.end(), module.begin());
+  // br_table at 16 Mi - 1, whose arm count is the next byte (0x0e, 14 arms);
+  // that byte is also a br_table, with 2 arms, at 16 Mi.
+  module[kFar - 1] = 0x0e;
+  module[kFar] = 0x0e;
+  module[kFar + 1] = 2;
+  module[kFar + 4] = 0x11;  // call_indirect, type 0, table 0
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetEmitters(&RecordBacklogEvent, &HoldBacklogArtifact, 50, reb::kAllNativeProbeCategoryMask,
+                   kForever, false, &BacklogFrame);
+  sink.SetNativeWasmDispatchEmitter(&BacklogDispatch);
+  sink.SetNativeWasmIndirectEmitter(&BacklogIndirect);
+  sink.ResetNativeWasmSampleBudgets();
+  backlog_events.clear();
+  backlog_dispatches.clear();
+  backlog_indirects.clear();
+  HoldArtifactCredit(kCredit - 1);
+  sink.RecordNativeWasmDispatch(7, 8, "https://owned.test/far.wasm", module, 3, kFar - 1, 5, 14, 9,
+                                10);
+  sink.RecordNativeWasmDispatch(7, 8, "https://owned.test/far.wasm", module, 3, kFar, 6, 2, 9, 10);
+  reb::NativeWasmIndirectObservation indirect;
+  indirect.header.frame_id = 8;
+  indirect.execution_context_id = 7;
+  indirect.document_token_high = 9;
+  indirect.document_token_low = 10;
+  indirect.source_url = "https://owned.test/far.wasm";
+  indirect.module_bytes = module;
+  indirect.module_byte_offset = kFar + 4;
+  indirect.function_index = 3;
+  indirect.slot = 1;
+  indirect.resolution = reb::NativeWasmIndirectResolution::kNull;
+  assert(reb::IsValidNativeWasmIndirectInput(indirect));
+  sink.RecordNativeWasmIndirect(indirect);
+  assert(backlog_dispatches.empty() && backlog_indirects.empty());
+  assert(backlog_events.size() == 5);
+  assert(BacklogGapReason(backlog_events[0]) == "native_wasm_dispatch_module_backlog");
+  const auto last_in_bound = ReadDispatchOverflow(backlog_events[1]);
+  const auto far = ReadDispatchOverflow(backlog_events[2]);
+  assert(last_in_bound.kind == reb::kWasmOverflowKindIdentity &&
+         last_in_bound.module_byte_offset == kFar - 1 && last_in_bound.selector == 5);
+  assert(far.kind == reb::kWasmOverflowKindIdentity && far.module_byte_offset == kFar &&
+         far.selector == 6 && far.ring_index == 1 && far.function_index == 3);
+  assert(BacklogGapReason(backlog_events[3]) == "native_wasm_indirect_module_backlog");
+  const auto far_indirect = ReadIndirectOverflow(backlog_events[4]);
+  assert(far_indirect.kind == reb::kWasmOverflowKindIdentity &&
+         far_indirect.module_byte_offset == kFar + 4 && far_indirect.function_index == 3 &&
+         far_indirect.slot == 1);
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetNativeWasmDispatchEmitter(nullptr);
+  sink.SetNativeWasmIndirectEmitter(nullptr);
+  sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+  std::cout << "PASS a refused site past 16 MiB keeps its real module offset in the identity\n";
+}
+
 // A guest capture whose module the credit cannot take spends no sample and
 // takes no sequence number, and is named once per configuration.
 void NativeGuestModuleBacklogIsCoalesced() {

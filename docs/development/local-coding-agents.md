@@ -188,7 +188,8 @@ See [SAFETY.md](../../SAFETY.md) and
 ### Browser use in an agent's own session
 
 With `--permission full` an agent can use its own session's capture browser
-like a browser-use agent and then read what each step caused. One command
+like a browser-use agent and then read the evidence recorded after each
+step. One command
 sets it up, run from the checkout on the Mac that runs Origin Trace:
 
 | Client | One-step setup |
@@ -217,9 +218,10 @@ The loop the tools are built for:
 3. `browser_action` `click` or `type` with a `ref` (`clear` and `submit` for
    forms), `navigate`, `new_tab`, `back`, `forward`, `reload`, `switch_tab`,
    `close_tab` or `scroll`, then `wait` for `network_idle` or `load`.
-4. `get_events` with `after` set to the action's `events_after` reads exactly
-   the records that action caused; `get_requests` and the other evidence
-   reads work as usual.
+4. `get_events` with `after` set to the action's `events_after` reads the
+   records stored since that action started, which can include other tabs,
+   timers and late records of earlier steps; `get_requests` and the other
+   evidence reads work as usual.
 5. `session_action` `end` with `confirm` true.
 
 `get_browser_tabs` lists tabs by index for `switch_tab` and `close_tab`. A

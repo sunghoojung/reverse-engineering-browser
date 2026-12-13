@@ -9022,7 +9022,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read exactly what the action caused. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read the records stored since the action started, which can include other tabs, timers and late records of earlier actions. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -47422,7 +47422,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47463,7 +47463,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47506,7 +47506,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47543,7 +47543,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47609,7 +47609,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47643,7 +47643,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47676,7 +47676,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47714,7 +47714,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47758,7 +47758,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           },
@@ -47821,7 +47821,7 @@
               "events_after": {
                 "type": "string",
                 "pattern": "^(0|[1-9][0-9]*)$",
-                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records the action caused."
+                "description": "The event store position before the action. Pass it as after to get_events or wait_for_events to read the records stored since the action started. Other tabs, timers and late records of earlier actions can be among them."
               }
             }
           }

@@ -893,7 +893,7 @@ exception pause there. With quiet mode on, as it is by default, the page's own
 ## 33. Use the capture browser like a browser-use agent
 
 Full access, on a session this connection started (recipe 14). Read the page,
-act on a ref, then read exactly what that action caused:
+act on a ref, then read what was recorded after it:
 
 ```text
 get_browser_snapshot {"limit": 100}
@@ -917,7 +917,10 @@ clickable refs drawn on it.
 
 Every `browser_action` result has `events_after`, the store position before
 it. Pass it as `after` to `get_events` or `wait_for_events` to see the
-requests, scripts and Wasm samples that action caused, and nothing earlier. `wait` returns `settled` false when
+requests, scripts and Wasm samples stored since it started, and nothing
+earlier. Other tabs, timers, polling and late records of earlier actions can
+be among them, so read a record's frame, tab and request before tying it to
+the action. `wait` returns `settled` false when
 `timeout_ms` passed first; that is an answer, not an error.
 
 Tabs and navigation:

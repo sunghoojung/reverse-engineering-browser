@@ -2140,8 +2140,8 @@ wait "$backend"
 
 /// Browser use end to end on a session this connection started: the
 /// browser tools are listed at full, page text is never a model parameter,
-/// an action reports where its evidence starts and get_events reads exactly
-/// what it caused, and what needs Accessibility or Screen Recording is
+/// an action reports where its evidence starts and get_events reads what
+/// was stored after it, and what needs Accessibility or Screen Recording is
 /// refused by name rather than half done.
 #[cfg(unix)]
 #[test]

@@ -9732,7 +9732,7 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
     assert!((400..1400).contains(&waited), "{unsettled}");
     let longest = json!({"action":"wait","timeout_ms":20001});
     assert_contract_response(call(longest).await, "post", "/api/browser/actions", 400).await;
-    // new_tab is the open_url relay, and events_after finds what it caused.
+    // new_tab is the open_url relay, and events_after finds what was stored after it.
     let opened = call(json!({"action":"new_tab","url":"https://example.test/a"})).await;
     let opened = assert_contract_response(opened, "post", "/api/browser/actions", 200).await;
     let opened = serde_json::from_slice::<Value>(&opened).unwrap();

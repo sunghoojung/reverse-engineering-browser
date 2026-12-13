@@ -287,8 +287,9 @@ impl LiveBrowser {
     }
 
     /// One `browser_action`. Every result carries `events_after`, the store
-    /// boundary before the action, so the caller reads exactly the records
-    /// it caused with get_events or wait_for_events after it.
+    /// boundary before the action, from which get_events or wait_for_events
+    /// read what was stored since. That is a position, not an attribution:
+    /// other tabs and timers write there too.
     pub async fn browser_action(&self, request: &Value, recording: bool) -> Result<Value> {
         let action = browser_page::parse_action(request)?;
         // Driving the browser while nothing records it would produce

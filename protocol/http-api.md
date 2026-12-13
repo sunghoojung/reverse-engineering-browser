@@ -679,7 +679,7 @@ a successful `session_action` `end`, the connection is unbound again (or, withou
 ### Browser use
 
 Four operations let an agent use its own session's capture browser the way a
-person does, then read the evidence each step caused. They act only on the
+person does, then read the evidence recorded after each step. They act only on the
 window of the process holding the session's `--brave-profile`, read it
 through the same accessibility tree as the input actions above, and need the
 same Accessibility grant. They return 409 `idle_backend` unless `capture_mode`
@@ -753,8 +753,9 @@ session the connection started.
   `input_busy` or `new_tab_not_seen`), and `type` stops with 408 `timeout`,
   saying how many characters it sent. Every action needs recording capture (409 `native_capture_unavailable`), and
   every result carries `events_after`, the store position before the action:
-  pass it as `after` to `get_events` or `wait_for_events` to read exactly the
-  records the action caused. `session_action` keeps its own input actions.
+  pass it as `after` to `get_events` or `wait_for_events` to read the records
+  stored since the action started. Other tabs, timers, polling and late records of earlier actions land there too: the boundary is a store position, not an attribution. `session_action` keeps its
+  own input actions.
 
 ### Native Console for agents
 

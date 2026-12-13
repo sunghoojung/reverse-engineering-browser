@@ -204,10 +204,10 @@ assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'}, 'a Metadata sta
 // An inherited opt-out preselects Metadata, and the panel says why beside the mode.
 push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 8, limit: 8, items: []}, {mode: 'metadata',
-  modeNote: 'Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
 assert.equal(radio('metadata').checked, true, 'the opt-out preselects Metadata');
 const modeNote = panel.querySelector('#session-panel-mode-note');
-assert.equal(modeNote?.textContent, 'Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set.');
+assert.equal(modeNote?.textContent, 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.');
 assert(modeNote.closest('.session-panel-modes'), 'the note sits with the mode control');
 assert.equal(panel.querySelector('.session-panel-modes').getAttribute('aria-describedby'), 'session-panel-mode-note');
 buttonNamed('Start Session').click();
@@ -311,6 +311,66 @@ buttonNamed('Start Session').click();
 await settle();
 assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true}, 'native’s values when nothing changed');
 
+// An environment variable holds an option for the app run, above the panel's
+// choice (macos/Preferences.swift): it is drawn held, stays reachable for its
+// note, never changes, and holds what needs it off with it. The panel names
+// no variable; Settings does.
+const heldOptions = (changes = {}, held = []) => Object.fromEntries(Object.entries(options(changes))
+  .map(([key, value]) => [key, {...value, held: held.includes(key)}]));
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 11, limit: 8, items: []},
+  {options: heldOptions({request_stacks: false, browser_internal: true}, ['request_stacks', 'browser_internal'])}));
+panel.querySelector('#session-panel-advanced').click();
+for (const key of ['request_stacks', 'browser_internal', 'promise_stacks']) {
+  assert.equal(option(key).getAttribute('aria-disabled'), 'true', `${key} is held`);
+  assert.equal(option(key).disabled, false, `${key} stays reachable by Tab`);
+  assert.equal(option(key).closest('label').dataset.held, 'true');
+}
+assert.equal(option('wasm_dispatch').getAttribute('aria-disabled'), null, 'an option nothing holds stays free');
+assert(text().includes('Set for this app run when Origin Trace was opened; Settings shows how.'), text());
+assert(!/REB_/.test(text()), 'a held option names no environment variable');
+toggle('browser_internal');
+assert.equal(option('browser_internal').checked, true, 'a held option does not change');
+toggle('promise_stacks');
+assert.equal(option('promise_stacks').checked, false, 'what needs a held-off option stays off');
+assert.equal(option('request_stacks').checked, false);
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(startOptions.at(-1), {...optionValues, request_stacks: false, browser_internal: true},
+  'Start sends the held values');
+// REB_CAPTURE_REQUEST_CONTENT=0 holds Metadata only: Content cannot be chosen.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {mode: 'metadata', modeHeld: true,
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+assert.equal(radio('content').disabled, true, 'a held mode disables Content');
+assert.equal(radio('metadata').checked, true);
+radio('content').checked = true;
+radio('content').dispatchEvent(new window.Event('change'));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {mode: 'metadata', modeHeld: true,
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+assert.equal(radio('metadata').checked, true, 'a redraw keeps the held mode');
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'}, 'a held mode starts Metadata');
+
+// Data sharing rides on every state: the titlebar names it while the session
+// on screen has it on, and the label opens Settings.
+const sharingLabel = document.getElementById('session-sharing');
+assert(sharingLabel, 'index.html declares the data sharing label');
+assert.equal(sharingLabel.hidden, true, 'hidden until native says sharing is on');
+push({panel: 'hidden', sharing: {on: true, saved: true}});
+assert.equal(sharingLabel.hidden, false, 'the titlebar names data sharing while it is on');
+assert.equal(sharingLabel.textContent, 'Data sharing on');
+assert.match(sharingLabel.title, /model provider/);
+assert.match(sharingLabel.getAttribute('aria-label'), /^Data sharing on\. /);
+sharingLabel.click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'openSettings'}, 'the label opens Settings');
+push({panel: 'hidden', sharing: {on: false, saved: true}});
+assert.equal(sharingLabel.hidden, true, 'a session without sharing shows no label');
+push({panel: 'hidden'});
+assert.equal(sharingLabel.hidden, true, 'a state without sharing changes nothing');
+
 // A session that ended after it started, with its folder: Review Session opens
 // its evidence, Start Again repeats the choices. A close the researcher chose
 // is not drawn as a fault.
@@ -392,7 +452,7 @@ const native = readFileSync(new URL('../apps/research-ui/macos/SessionPanel.swif
 // A script native ran in the page would take the activation of a click it
 // landed in; states go only as answers to the page's request (NativePageOutbox).
 assert.doesNotMatch(native, /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
-for (const op of ['state', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites']) {
+for (const op of ['state', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites', 'openSettings']) {
   assert(native.includes(`case "${op}"`) || native.includes(`"${op}"`), `native handles ${op}`);
 }
 // A start is accepted only through LivePanelStart.parse, whose rules (the mode

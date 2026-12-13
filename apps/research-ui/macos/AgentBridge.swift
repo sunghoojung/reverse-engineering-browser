@@ -55,6 +55,41 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))
   private lazy var preferences = AgentPreferences.load(preferencesURL)
 
+  // The dock's saved provider, payment and level, which Settings shows.
+  var savedChoices: AgentPreferences { preferences }
+
+  // Data sharing (Preferences.swift). `sharingAllowed` is the running
+  // session's SessionSharing, held by the app: off, the agent cannot be turned
+  // on and no model request, CLI turn or tool call leaves for a provider.
+  // `sharingSaved` is the saved setting, which the dock and the titlebar name
+  // when it differs. Both are read at each use.
+  var sharingAllowed: () -> Bool = { false }
+  var sharingSaved: () -> Bool = { false }
+  // Opens Settings from the dock's notice or the titlebar label.
+  var openSettings: (() -> Void)?
+
+  // The app changed data sharing. Taken away from the running session, it
+  // ends a running agent at once, as lowering a level does. An open dock
+  // reads its status again; the titlebar label comes from the session panel.
+  func sharingChanged() {
+    if !sharingAllowed() && engine.isOn {
+      proxy.cancelAll()
+      stopCLI()
+      engine.disable()
+    }
+    deliver(sharingEvent())
+  }
+
+  private func sharingEvent() -> [String: Any] {
+    ["type": "sharing", "on": sharingAllowed(), "saved": sharingSaved()]
+  }
+
+  private func requireSharing() throws {
+    guard sharingAllowed() else {
+      throw AgentFailure(message: "Data sharing is off for this session, so nothing goes to a model provider. Settings turns it on for the next session.")
+    }
+  }
+
   // A choice that cannot be saved still applies for this run.
   private func savePreferences(_ change: (inout AgentPreferences) -> Void) {
     var next = preferences
@@ -152,7 +187,10 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
   private func handle(_ op: String, _ body: [String: Any]) async throws -> Any? {
     switch op {
     case "status": return status()
+    // Off, nothing contacts a provider: not even a model list or a sign-in.
+    // Signing out stays available, as it only revokes what was granted.
     case "models":
+      try requireSharing()
       let kind = try provider(body)
       let mode = try auth(body, kind)
       let result = await models(kind, mode)
@@ -160,6 +198,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     case "subscriptionStatus":
       return await subscriptionStatus(try provider(body))
     case "subscriptionSignIn":
+      try requireSharing()
       let kind = try provider(body)
       guard kind == .chatgpt else {
         throw AgentFailure(message: "Sign in with the \(AgentCLILocator.name(kind)) CLI in Terminal, then check again.")
@@ -179,7 +218,12 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       if let message = await chatgpt.signOut() { result["notice"] = message }
       result.merge(chatgpt.status()) { _, new in new }
       return result
+    case "sharing": return sharingEvent()
+    case "openSettings":
+      openSettings?()
+      return ["ok": true]
     case "cliSend":
+      try requireSharing()
       guard let cli, let turnId = body["turnId"] as? String, turnId.count <= 128, let text = body["text"] as? String else {
         throw AgentFailure(message: "The agent is off.")
       }
@@ -219,11 +263,14 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
       stopCLI()
       engine.disable()
       return status()
-    case "providerFetch": return try await providerFetch(body)
+    case "providerFetch":
+      try requireSharing()
+      return try await providerFetch(body)
     case "fetchCancel":
       if let id = body["id"] as? String { proxy.cancel(id) }
       return ["ok": true]
     case "toolCall":
+      try requireSharing()
       guard let name = body["name"] as? String, let arguments = body["arguments"] as? [String: Any] else {
         throw AgentFailure(message: "Malformed tool call.")
       }
@@ -250,9 +297,11 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
 
   private func status() -> [String: Any] {
     let live = trustedURL?.scheme == "http"
+    let sharing = sharingAllowed()
     return [
-      "available": live && apiExecutable != nil,
-      "reason": live ? (apiExecutable == nil ? "tool-server-missing" : "") : "offline-workspace",
+      "available": live && apiExecutable != nil && sharing,
+      "reason": live ? (apiExecutable == nil ? "tool-server-missing" : sharing ? "" : "sharing-off") : "offline-workspace",
+      "sharing": ["on": sharing, "saved": sharingSaved()],
       "standIn": standIn != nil,
       "providers": AgentProviderKind.allCases.map { kind -> [String: Any] in
         [
@@ -331,6 +380,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
   }
 
   private func enable(_ body: [String: Any]) async throws -> [String: Any] {
+    try requireSharing()
     let kind = try provider(body)
     let mode = try auth(body, kind)
     guard let apiExecutable, let apiBaseURL else {

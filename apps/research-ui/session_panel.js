@@ -152,6 +152,17 @@
 
   function optionDefault(key) { return view.state?.options?.[key]?.default === true; }
 
+  // An environment variable the app was opened with holds this option for the
+  // whole app run, above this panel's choice (macos/Preferences.swift). It is
+  // shown held, still reachable by Tab so its note can be read, and never
+  // changes; an option whose prerequisite is held off is held off with it.
+  // Settings names the switch; the panel names none.
+  const HELD_NOTE = 'Set for this app run when Origin Trace was opened; Settings shows how.';
+  function optionHeld(option) {
+    const held = key => view.state?.options?.[key]?.held === true;
+    return held(option.key) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
+  }
+
   function optionCheck(option) {
     const row = element('label', 'session-panel-check');
     const box = element('input');
@@ -159,7 +170,14 @@
     box.id = `session-panel-option-${option.key.replaceAll('_', '-')}`;
     box.dataset.focusKey = `option:${option.key}`;
     box.checked = session.options?.[option.key] === true;
+    const held = optionHeld(option);
+    if (held) {
+      row.dataset.held = 'true';
+      box.setAttribute('aria-disabled', 'true');
+      box.addEventListener('click', event => event.preventDefault());
+    }
     box.addEventListener('change', () => {
+      if (held) { box.checked = session.options[option.key] === true; return; }
       session.options[option.key] = box.checked;
       // A dependent option turns on what it needs, and loses it with that.
       if (option.needs && box.checked) session.options[option.needs] = true;
@@ -169,7 +187,8 @@
       render();
     });
     const text = element('span', 'session-panel-mode-text');
-    text.append(element('span', 'session-panel-mode-name', option.name), element('span', 'session-panel-mode-detail', option.detail));
+    text.append(element('span', 'session-panel-mode-name', option.name),
+      element('span', 'session-panel-mode-detail', held ? `${option.detail} ${HELD_NOTE}` : option.detail));
     row.append(box, text);
     return row;
   }
@@ -235,6 +254,9 @@
       input.id = `session-panel-mode-${id}`;
       input.dataset.focusKey = `mode:${id}`;
       input.checked = view.mode === id;
+      // An environment opt-out holds Metadata only for the app run; the note
+      // above says why.
+      if (id === 'content' && view.state?.modeHeld === true) input.dataset.locked = 'true';
       input.addEventListener('change', () => {
         if (!input.checked) return;
         view.mode = id;
@@ -428,7 +450,7 @@
     if (scrolled) root.querySelector('.session-panel-body').scrollTop = scrolled;
     root.dataset.state = panel;
     root.setAttribute('aria-busy', String(view.busy || panel === 'starting'));
-    for (const control of root.querySelectorAll('button, input')) control.disabled = view.busy;
+    for (const control of root.querySelectorAll('button, input')) control.disabled = view.busy || control.dataset.locked === 'true';
     root.hidden = false;
     shown = panel;
     const decision = Boolean(DEFAULT_FOCUS[panel]);
@@ -445,8 +467,26 @@
     (target ?? root.querySelector(`[data-focus-key="${defaultKey}"]`) ?? root).focus();
   }
 
+  // Data sharing for the session on screen (macos/Preferences.swift): while
+  // it is on, the titlebar says so for the whole session, as it names the
+  // functions a capture tracks, and the label opens Settings. Native sends it
+  // with every state. The stored workspace (reb:) has no agent, so nothing
+  // there can be shared and the label stays hidden.
+  const sharingLabel = document.getElementById('session-sharing');
+  function renderSharing(sharing) {
+    if (!sharingLabel || !sharing || typeof sharing !== 'object') return;
+    const on = sharing.on === true && globalThis.location?.protocol !== 'reb:';
+    sharingLabel.hidden = !on;
+    if (!on) return;
+    sharingLabel.title = 'Data sharing is on for this session: once you turn the agent on, what its permission level allows goes to its model provider. '
+      + 'Open Settings to turn sharing off, which applies at once.';
+    sharingLabel.setAttribute('aria-label', `Data sharing on. ${sharingLabel.title}`);
+  }
+  sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
+
   function receive(state, {keepNotice = false} = {}) {
     if (!state || typeof state !== 'object') return;
+    renderSharing(state.sharing);
     const previous = view.state?.panel;
     if (state.panel === 'choose' && previous !== 'choose') {
       view.mode = state.mode === 'metadata' ? 'metadata' : 'content';
@@ -454,6 +494,13 @@
       session.options = optionsFrom(state.options);
       session.advanced = false;
     }
+    // What the environment holds follows native in every redraw.
+    if (session.options && state.options) {
+      for (const [key, value] of Object.entries(state.options)) {
+        if (value?.held === true && Object.hasOwn(session.options, key)) session.options[key] = value.value === true;
+      }
+    }
+    if (state.modeHeld === true) view.mode = 'metadata';
     if (!keepNotice && state.panel !== previous) view.notice = null;
     view.state = state;
     render();

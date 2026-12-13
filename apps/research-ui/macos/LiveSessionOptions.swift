@@ -44,40 +44,82 @@ struct LiveSessionOptions: Equatable {
   }
 
   // The page's names, in the order the panel lists them, with the field each
-  // one sets and the environment switch it seeds from. The pausing debugger
-  // has no seed: an inherited REB_NATIVE_DEBUGGER would turn the experiment on
-  // for the automatic launch with no panel on screen (SAFETY.md), so only the
-  // panel turns it on, for one session.
-  private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?)] = [
-    ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE"),
-    ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS"),
-    ("promise_stacks", \.promiseStacks, "REB_NATIVE_PROMISE_STACKS"),
-    ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH"),
-    ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD"),
-    ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE"),
-    ("native_debugger", \.nativeDebugger, nil),
-    ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES"),
-    ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS"),
-    ("document_start", \.documentStart, "REB_CONSOLE_DOCUMENT_START"),
-    ("browser_internal", \.browserInternal, "REB_CAPTURE_BROWSER_INTERNAL"),
-    ("extension_traffic", \.extensionTraffic, "REB_CAPTURE_EXTENSION_TRAFFIC"),
+  // one sets, the environment switch that holds it, and the name the start
+  // panel and Settings both show (session_panel.js, SettingsWindow.swift).
+  // The pausing debugger has no switch: an inherited REB_NATIVE_DEBUGGER would
+  // turn the experiment on for the automatic launch with no panel on screen
+  // (SAFETY.md), so only the panel turns it on, for one session.
+  private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?, title: String)] = [
+    ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE", "Fresh profile"),
+    ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS", "Request stacks"),
+    ("promise_stacks", \.promiseStacks, "REB_NATIVE_PROMISE_STACKS", "Promise stacks"),
+    ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH", "Wasm dispatch sampling"),
+    ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD", "Every Wasm record"),
+    ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE", "Ignore debugger statements"),
+    ("native_debugger", \.nativeDebugger, nil, "Pausing debugger (experiment)"),
+    ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES", "Canvas images"),
+    ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS", "Record settled-value digests"),
+    ("document_start", \.documentStart, "REB_CONSOLE_DOCUMENT_START", "Allow document-start Console scripts"),
+    ("browser_internal", \.browserInternal, "REB_CAPTURE_BROWSER_INTERNAL", "Browser-internal traffic"),
+    ("extension_traffic", \.extensionTraffic, "REB_CAPTURE_EXTENSION_TRAFFIC", "Extension traffic"),
   ]
   static let keys = fields.map(\.key)
 
-  // What a launch starts from: the choices the start panel last saved, else
-  // the defaults, with each switch the app environment sets to 0 or 1 in
-  // their place, as an explicit launch setting.
-  static func configured(_ environment: [String: String], saved: LiveSessionOptions? = nil) -> LiveSessionOptions {
-    var options = saved ?? defaults
+  // An option that needs another one on: turning it on turns that one on, and
+  // turning that one off turns it off, in the start panel and in Settings.
+  static let needs = ["promise_stacks": "request_stacks", "wasm_every_record": "wasm_dispatch"]
+
+  // What Settings lists for each saved option: its name and its switch.
+  static var savedDescriptors: [(key: String, title: String, variable: String)] {
+    savedFields.compactMap { field in field.seed.map { (field.key, field.title, $0) } }
+  }
+
+  // An explicit 0 or 1 in the app's environment holds that option for every
+  // session of the app run, above the start panel's choice and the saved one
+  // (Preferences.swift has the whole order). Any other value holds nothing.
+  static func held(_ environment: [String: String]) -> [String: (variable: String, value: Bool)] {
+    var held: [String: (variable: String, value: Bool)] = [:]
     for field in fields {
       guard let seed = field.seed else { continue }
       switch environment[seed] {
-      case "1": options[keyPath: field.path] = true
-      case "0": options[keyPath: field.path] = false
+      case "1": held[field.key] = (seed, true)
+      case "0": held[field.key] = (seed, false)
       default: break
       }
     }
+    return held
+  }
+
+  // What a session starts with: `saved`, which is the start panel's choice for
+  // the session it starts, else the saved choices, else the defaults, with
+  // each option the environment holds in its place.
+  static func configured(_ environment: [String: String], saved: LiveSessionOptions? = nil) -> LiveSessionOptions {
+    var options = saved ?? defaults
+    for (key, hold) in held(environment) {
+      options.set(key, hold.value)
+    }
     return options
+  }
+
+  func value(_ key: String) -> Bool? {
+    Self.fields.first { $0.key == key }.map { self[keyPath: $0.path] }
+  }
+
+  mutating func set(_ key: String, _ value: Bool) {
+    guard let field = Self.fields.first(where: { $0.key == key }) else { return }
+    self[keyPath: field.path] = value
+  }
+
+  // What to save from a session's options: an option the environment holds
+  // keeps the value saved before, so a launch setting decides only its own
+  // app run and never becomes the researcher's saved choice.
+  func keepingSaved(_ saved: LiveSessionOptions?, environment: [String: String]) -> LiveSessionOptions {
+    var stored = self
+    let previous = saved ?? Self.defaults
+    for key in Self.held(environment).keys {
+      if let value = previous.value(key) { stored.set(key, value) }
+    }
+    return stored
   }
 
   // A start message's options: exactly the known names, each true or false.
@@ -97,10 +139,13 @@ struct LiveSessionOptions: Equatable {
     return .success(options)
   }
 
-  // What the page draws: each value with its default.
-  var panelState: [String: Any] {
+  // What the page draws: each value with its default, and whether the
+  // environment holds it, which the panel shows without naming the switch.
+  var panelState: [String: Any] { panelState(held: []) }
+
+  func panelState(held: Set<String>) -> [String: Any] {
     Dictionary(uniqueKeysWithValues: Self.fields.map {
-      ($0.key, ["value": self[keyPath: $0.path], "default": Self.defaults[keyPath: $0.path]] as [String: Any])
+      ($0.key, ["value": self[keyPath: $0.path], "default": Self.defaults[keyPath: $0.path], "held": held.contains($0.key)] as [String: Any])
     })
   }
 
@@ -191,10 +236,11 @@ struct LiveSessionOptions: Equatable {
   }
 }
 
-// The start panel's last choices, saved for the next app run: the capture
-// mode and the session options other than Fresh profile. A file the app
-// cannot read is ignored, and the panel starts from the environment and the
-// defaults instead.
+// The capture defaults, saved for the next app run: the capture mode and the
+// session options other than Fresh profile. The start panel saves its choices
+// here when it starts a session, and Settings edits the same values
+// (PreferencesStore). A file the app cannot read is ignored, the panel starts
+// from the environment and the defaults instead, and Settings says why.
 struct LiveSessionPreferences: Equatable {
   var mode: LiveCaptureMode?
   var options: LiveSessionOptions?
@@ -209,14 +255,33 @@ struct LiveSessionPreferences: Equatable {
     return applicationSupport.appendingPathComponent(fileName)
   }
 
-  static func load(_ url: URL) -> LiveSessionPreferences {
-    guard let data = try? Data(contentsOf: url),
-      let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-      (object["version"] as? NSNumber)?.intValue == 1
-    else { return LiveSessionPreferences() }
-    return LiveSessionPreferences(
-      mode: (object["mode"] as? String).flatMap(LiveCaptureMode.init(rawValue:)),
-      options: (object["options"] as? [String: Any]).map(LiveSessionOptions.init(stored:)))
+  static func load(_ url: URL) -> LiveSessionPreferences { read(url).preferences }
+
+  // The saved choices and, when the file exists but cannot be used as it is,
+  // what is wrong with it, which Settings shows. A value it cannot use keeps
+  // its default; a file it cannot read at all leaves every default.
+  static func read(_ url: URL) -> (preferences: LiveSessionPreferences, problem: String?) {
+    let (found, problem) = PreferenceFile.object(at: url)
+    guard let object = found else { return (LiveSessionPreferences(), problem) }
+    var problems: [String] = []
+    var mode: LiveCaptureMode?
+    if let raw = object["mode"] {
+      mode = (raw as? String).flatMap(LiveCaptureMode.init(rawValue:))
+      if mode == nil { problems.append("its capture mode is not content or metadata") }
+    }
+    var options: LiveSessionOptions?
+    if let raw = object["options"] {
+      if let stored = raw as? [String: Any] {
+        options = LiveSessionOptions(stored: stored)
+        let unusable = LiveSessionOptions.savedDescriptors.map(\.key).filter {
+          stored[$0] != nil && !PreferenceFile.isBoolean(stored[$0])
+        }
+        if !unusable.isEmpty { problems.append("\(unusable.joined(separator: ", ")) is not true or false") }
+      } else {
+        problems.append("its options are not a list of names")
+      }
+    }
+    return (LiveSessionPreferences(mode: mode, options: options), problems.isEmpty ? nil : problems.joined(separator: "; "))
   }
 
   func write(to url: URL) throws {

@@ -806,6 +806,14 @@
     if (!view.native) return {kind: 'message', title: 'Available in the macOS app', text: 'The agent runs in the native app, which holds your key and the local tool server. Open this workspace in Origin Trace.'};
     if (!view.status) return {kind: 'loading'};
     if (view.status.available === false) {
+      // Data sharing (Settings) is held per session: off means nothing goes
+      // to a model provider, so the agent cannot be turned on. Turning it on
+      // applies from the next session.
+      if (view.status.reason === 'sharing-off') {
+        return view.status.sharing?.saved
+          ? {kind: 'message', title: 'Data sharing starts next session', text: 'Data sharing was off when this session started, so nothing goes to a model provider here. It is on in Settings and applies from the next session.', action: 'settings'}
+          : {kind: 'message', title: 'Data sharing is off', text: 'Nothing from this session goes to a model provider, so the agent cannot be turned on. Data sharing in Settings turns it on from the next session. This session\'s transcript stays on this Mac.', action: 'settings'};
+      }
       return view.status.reason === 'offline-workspace'
         ? {kind: 'message', title: 'Needs a live or opened session', text: 'The agent reads evidence through a session\'s local API. This offline workspace has none. Start a live capture to use it.'}
         : {kind: 'message', title: 'Tool server missing', text: 'This build has no OriginTraceAPI helper. Rebuild the app with make app-build.'};
@@ -854,6 +862,11 @@
   function messageSurface(state) {
     const node = welcome('agent-message', state.tone === 'error' ? 'error' : 'agent', state.title, state.text);
     if (state.tone) node.dataset.tone = state.tone;
+    if (state.action === 'settings') {
+      const open = button('agent-button agent-open-settings', 'Open Settings', () => { call('openSettings').catch(() => {}); });
+      open.id = 'agent-open-settings';
+      node.append(open);
+    }
     return node;
   }
 
@@ -2224,6 +2237,8 @@
       render();
       return;
     }
+    // Settings changed data sharing: availability comes from status again.
+    if (event.type === 'sharing') { refreshStatus(); return; }
     if (event.type === 'text') {
       if (!transcript.get(event.rowId)) transcript.add({id: event.rowId, role: 'assistant', text: ''});
       transcript.appendText(event.rowId, event.delta);

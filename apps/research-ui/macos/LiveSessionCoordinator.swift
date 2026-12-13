@@ -35,8 +35,10 @@ enum LiveCaptureMode: String {
     environment["REB_CAPTURE_REQUEST_CONTENT"] == "0"
   }
 
-  // The start panel's line beside the mode while that opt-out decides it.
-  static let optOutNote = "Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set."
+  // The start panel's line beside the mode while that opt-out holds it: an
+  // explicit environment variable holds its setting for the whole app run
+  // (Preferences.swift, Precedence), so the panel offers Metadata only.
+  static let optOutNote = "Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set."
 
 }
 

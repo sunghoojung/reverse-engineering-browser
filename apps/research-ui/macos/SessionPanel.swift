@@ -59,6 +59,30 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
     didSet { if options != oldValue, content != .hidden { publish() } }
   }
 
+  // The options and the mode an environment variable holds for this app run
+  // (Preferences.swift, Precedence). The page shows them held, without naming
+  // the switch, and a start cannot change them.
+  var held: Set<String> = [] {
+    didSet { if held != oldValue, content != .hidden { publish() } }
+  }
+  var modeHeld = false {
+    didSet { if modeHeld != oldValue, isChoosing(content) { publish() } }
+  }
+
+  // Data sharing for the session on screen, which the page names in the
+  // titlebar while it is on, as it names the saved invocation sites
+  // (Preferences.swift, SessionSharing). It rides on every state, the hidden
+  // one included, because this page always keeps a request waiting.
+  struct Sharing: Equatable {
+    var on = false
+    var saved = false
+  }
+  var sharing = Sharing() {
+    didSet { if sharing != oldValue { publish() } }
+  }
+  // The titlebar label opens Settings.
+  var openSettings: (() -> Void)?
+
   // The persistent research profile the next session opens unless Fresh
   // profile is chosen, shown so the researcher knows where logins live.
   var researchProfile: URL?
@@ -168,6 +192,9 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
     switch op {
     case "state":
       return (state(), nil)
+    case "openSettings":
+      openSettings?()
+      return (["ok": true], nil)
     case "start":
       guard case .choose = content else { throw SessionPanelRefusal("This start choice is no longer open.") }
       // The session options, then the mode alone (LivePanelStart.parse).
@@ -178,7 +205,11 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
       case .failure(let refusal): throw SessionPanelRefusal(refusal.message)
       }
       switch LivePanelStart.parse(start) {
-      case .success(let start): return accept(.start(start.mode, chosen))
+      case .success(let start):
+        guard !(modeHeld && start.mode == .content) else {
+          throw SessionPanelRefusal("Metadata only is held for this app run; Settings says why.")
+        }
+        return accept(.start(start.mode, chosen))
       case .failure(let refusal): throw SessionPanelRefusal(refusal.message)
       }
     case "retry":
@@ -249,16 +280,23 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   }
 
   private func state() -> [String: Any] {
+    var value = panelState()
+    value["sharing"] = ["on": sharing.on, "saved": sharing.saved]
+    return value
+  }
+
+  private func panelState() -> [String: Any] {
     let modes = [LiveCaptureMode.content, .metadata].map { ["id": $0.rawValue, "title": $0.title] }
     switch content {
     case .hidden:
       return ["panel": "hidden"]
     case .starting(let session):
-      return ["panel": "starting", "mode": session.mode.rawValue, "modes": modes, "options": options.panelState]
+      return ["panel": "starting", "mode": session.mode.rawValue, "modes": modes, "options": options.panelState(held: held)]
     case .choose(let mode):
       var value: [String: Any] = ["panel": "choose", "mode": mode.rawValue, "modes": modes, "sites": siteState()]
       if let modeNote { value["modeNote"] = modeNote }
-      value["options"] = options.panelState
+      if modeHeld { value["modeHeld"] = true }
+      value["options"] = options.panelState(held: held)
       if let researchProfile { value["researchProfile"] = (researchProfile.path as NSString).abbreviatingWithTildeInPath }
       return value
     case .failed(let failure, let session):
@@ -270,7 +308,7 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
           "reviewable": failure.afterStartup && failure.sessionDirectory != nil,
           "endedNormally": failure.endedNormally,
         ],
-        "options": options.panelState,
+        "options": options.panelState(held: held),
       ]
     }
   }

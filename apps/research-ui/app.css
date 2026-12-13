@@ -2483,6 +2483,8 @@ var(--panel);
       #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > .request-window-count { order: 0; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-window > :not(#request-window-status) { order: 1; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-window > #request-header-gaps-detail { order: 3; }
+      /* The buttons follow the last count here, so its separator goes. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window-separator[data-last-count="true"] { display: none; }
       /* The not-kept line becomes a one-line button among the footer's own; it
          opens the whole sentence over the rows without moving them. The
          sentence is fixed to the window beside its button (placeTrafficNotKept

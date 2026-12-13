@@ -3680,13 +3680,25 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
         // Each item is its own span, so a narrow footer breaks lines between
         // items and never inside a count, such as "98.0 kB transferred". The
         // text is the items joined by " · ", each separator ending the item
-        // before it.
+        // before it in a span of its own. Beside a short stacked inspector the
+        // footer's buttons follow the counts (app.css), which hides the last
+        // count's separator.
         const status = document.querySelector('#request-window-status');
         if (status.textContent !== items.map(([text]) => text).join(' · ')) {
+          const lastCount = items.findLastIndex(([, count]) => count);
           status.replaceChildren(...items.map(([text, count], index) => {
             const span = document.createElement('span');
             if (count) span.className = 'request-window-count';
-            span.textContent = index < items.length - 1 ? `${text} · ` : text;
+            const label = document.createElement('span');
+            label.textContent = text;
+            span.append(label);
+            if (index < items.length - 1) {
+              const separator = document.createElement('span');
+              separator.className = 'request-window-separator';
+              if (index === lastCount) separator.dataset.lastCount = 'true';
+              separator.textContent = ' · ';
+              span.append(separator);
+            }
             return span;
           }));
         }

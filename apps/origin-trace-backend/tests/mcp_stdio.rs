@@ -828,7 +828,8 @@ async fn openapi_mcp_matches_the_live_loopback_api() {
             "run_wasm_function",
             "get_wasm_runs",
             "get_wasm_run_memory",
-            "export_requests_har"
+            "export_requests_har",
+            "get_browser_screenshot"
         ])
     );
     let mut mcp = Mcp::start(&server.url, false);

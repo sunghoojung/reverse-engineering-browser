@@ -64,6 +64,15 @@ function index in this module. A slot is not a guest opcode. These rows never
 change a handler row or `sample_count`. See
 [native Wasm dispatch](native-wasm-dispatch-v1.md#call_indirect-observations).
 
+A module byte offset in `native_wasm_observations`,
+`native_wasm_indirect_observations`, `native_guest_samples` (and their
+`host_import_call_offsets`) and `nested_guests` is at least 8 and below 1 GiB,
+V8's largest module; function and table indexes stay below 16 Mi. The schema
+capped those offsets at 16 Mi after the producers, decoders and the UI had
+moved to 1 GiB, so the backend's own schema check refused a document with a
+site past 16 MiB. The contract version stays 2: the bound now matches what
+every producer writes, and no document that validated before changes meaning.
+
 Each `native_wasm_observations` and `native_guest_samples` row carries
 `monotonic_time_ns`, the accepted native event's monotonic time as a canonical
 unsigned decimal string, like the other 64-bit identifiers. A consumer can show

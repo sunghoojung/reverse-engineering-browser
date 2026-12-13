@@ -17746,7 +17746,7 @@
               "module_byte_offset": {
                 "type": "integer",
                 "minimum": 8,
-                "maximum": 16777215
+                "maximum": 1073741823
               },
               "selector": {
                 "type": "integer",
@@ -17856,7 +17856,7 @@
               "module_byte_offset": {
                 "type": "integer",
                 "minimum": 8,
-                "maximum": 16777215
+                "maximum": 1073741823
               },
               "instruction": {
                 "enum": [
@@ -18102,7 +18102,7 @@
               "module_byte_offset": {
                 "type": "integer",
                 "minimum": 8,
-                "maximum": 16777215
+                "maximum": 1073741823
               },
               "selector": {
                 "type": "integer",
@@ -18211,7 +18211,7 @@
                 "items": {
                   "type": "integer",
                   "minimum": 8,
-                  "maximum": 16777215
+                  "maximum": 1073741823
                 }
               },
               "js_invocation": {
@@ -19553,7 +19553,7 @@
                       "module_byte_offset": {
                         "type": "integer",
                         "minimum": 8,
-                        "maximum": 16777215
+                        "maximum": 1073741823
                       },
                       "memory_index": {
                         "type": "integer",
@@ -19638,7 +19638,7 @@
                       "module_byte_offset": {
                         "type": "integer",
                         "minimum": 8,
-                        "maximum": 16777215
+                        "maximum": 1073741823
                       },
                       "memory_index": {
                         "type": "integer",
@@ -22302,7 +22302,7 @@
               "module_byte_offset": {
                 "type": "integer",
                 "minimum": 8,
-                "maximum": 16777215
+                "maximum": 1073741823
               },
               "selector": {
                 "type": "integer",
@@ -22358,7 +22358,7 @@
               "module_byte_offset": {
                 "type": "integer",
                 "minimum": 8,
-                "maximum": 16777215
+                "maximum": 1073741823
               },
               "table_index": {
                 "type": "integer",

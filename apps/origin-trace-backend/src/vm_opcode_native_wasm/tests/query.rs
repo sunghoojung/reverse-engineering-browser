@@ -271,6 +271,43 @@ fn assert_rejected(kind: &str, bytes: &[u8]) {
     assert_eq!(observation.as_object().unwrap().len(), 1, "{kind}");
     assert_eq!(events[0]["payload"], payload);
 }
+/// A decoded observation past 16 MiB in its module matches the OpenAPI shape
+/// get_events returns; 1 GiB, V8's largest module, is refused before decode.
+#[test]
+fn query_observation_offsets_past_16_mib_match_the_openapi_shape() {
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../../protocol/openapi.json")).unwrap();
+    let validator = jsonschema::validator_for(
+        &json!({"$ref":"#/components/schemas/WasmObservationDecode","components":spec["components"]}),
+    )
+    .unwrap();
+    for (offset, valid) in [
+        (16_777_215, true),
+        (16_777_216, true),
+        (OFFSET_LIMIT - 1, true),
+        (OFFSET_LIMIT, false),
+    ] {
+        let mut dispatch = dispatch_bytes(2, 2, 11);
+        put_u32(&mut dispatch, 8, offset);
+        let mut indirect = indirect_bytes(0, 3, 1, 0);
+        put_u32(&mut indirect, 8, offset);
+        for event in [
+            payload_event("wasm_dispatch_observation", &dispatch),
+            payload_event("wasm_indirect_observation", &indirect),
+        ] {
+            let row = query_observation(&event);
+            assert_eq!(row.is_some(), valid, "{offset}");
+            if let Some(row) = row {
+                assert_eq!(row["module_byte_offset"], offset);
+                let errors = validator
+                    .iter_errors(&row)
+                    .map(|error| error.to_string())
+                    .collect::<Vec<_>>();
+                assert!(errors.is_empty(), "{offset}: {errors:?}");
+            }
+        }
+    }
+}
 #[test]
 fn query_observation_rejects_malformed_payloads_without_partial_fields() {
     let mut rejected: Vec<(&str, Vec<u8>)> = Vec::new();

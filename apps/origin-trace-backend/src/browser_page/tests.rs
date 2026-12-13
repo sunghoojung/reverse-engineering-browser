@@ -462,16 +462,26 @@ fn history_commands_match_key_equivalents_not_titles() {
         })
         .collect();
     assert_eq!(
-        menu_item(bar.clone(), History::Reload).unwrap().name,
+        menu_item(bar.clone(), History::Reload, None).unwrap().name,
         "Recharger"
     );
     assert_eq!(
-        menu_item(bar.clone(), History::Back).unwrap().name,
+        menu_item(bar.clone(), History::Back, None).unwrap().name,
         "Zurück"
     );
     assert_eq!(
-        menu_item(bar.clone(), History::Forward).unwrap().name,
+        menu_item(bar.clone(), History::Forward, None).unwrap().name,
         "Vor"
+    );
+    // A search that reaches its deadline matches nothing, since an item it
+    // did not read could be a second match.
+    assert!(
+        menu_item(
+            bar.clone(),
+            History::Reload,
+            Some(std::time::Instant::now())
+        )
+        .is_none()
     );
     // An item whose mask could not be read is no match, not Command alone.
     let mut unread = item("Force Reload", "R", 0);
@@ -485,7 +495,7 @@ fn history_commands_match_key_equivalents_not_titles() {
         }],
         ..node("AXMenuBar", "", (0.0, 0.0, 1.0, 1.0))
     };
-    assert!(menu_item(only_unread, History::Reload).is_none());
+    assert!(menu_item(only_unread, History::Reload, None).is_none());
     // Two items share Command-R: the one in the View menu is pressed, and
     // with neither there, nothing is.
     let bar_with = |titles: [&'static str; 2]| Fake {
@@ -504,12 +514,12 @@ fn history_commands_match_key_equivalents_not_titles() {
         ..node("AXMenuBar", "", (0.0, 0.0, 1.0, 1.0))
     };
     assert_eq!(
-        menu_item(bar_with(["Develop", "View"]), History::Reload)
+        menu_item(bar_with(["Develop", "View"]), History::Reload, None)
             .unwrap()
             .name,
         "second"
     );
-    assert!(menu_item(bar_with(["Ansicht", "Entwickler"]), History::Reload).is_none());
+    assert!(menu_item(bar_with(["Ansicht", "Entwickler"]), History::Reload, None).is_none());
 }
 
 #[test]

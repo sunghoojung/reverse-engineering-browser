@@ -49,8 +49,9 @@ fn focused_role(pid: i32) -> Option<String> {
         .and_then(|focused| focused.role())
 }
 
-pub fn act(pid: i32, input: Input) -> Result<Value> {
-    let until = Instant::now() + crate::browser_page::ACTION_BUDGET;
+/// Every step, the wait for another session's input included, stops at
+/// `until`.
+pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
     // Without a snapshot that holds it, a ref names nothing, whatever
     // the Accessibility grant, so that answer comes first.
     if let Some(number) = named_ref(&input) {
@@ -59,7 +60,7 @@ pub fn act(pid: i32, input: Input) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
     if input == Input::List {
-        let (listing, _) = controls(&page(&window)?)?;
+        let (listing, _) = controls(&page(&window, Some(until))?, until)?;
         let mut document = listing.document();
         document["ok"] = json!(true);
         document["action"] = json!("list_inputs");
@@ -72,7 +73,7 @@ pub fn act(pid: i32, input: Input) -> Result<Value> {
         ..
     } = input
     {
-        let page = page(&window)?;
+        let page = page(&window, Some(until))?;
         let element = element(pid, number)?;
         if !element.within(&page) {
             return Err(stale(number));
@@ -98,9 +99,9 @@ pub fn act(pid: i32, input: Input) -> Result<Value> {
             "visible": visible,
         }));
     }
-    let _lock = InputLock::acquire()?;
-    activate(&app, &window, pid)?;
-    let page = page(&window)?;
+    let _lock = InputLock::acquire_until(until)?;
+    activate(&app, &window, pid, until)?;
+    let page = page(&window, Some(until))?;
     match input {
         Input::List => unreachable!("handled above"),
         Input::Click {
@@ -117,7 +118,7 @@ pub fn act(pid: i32, input: Input) -> Result<Value> {
             }))
         }
         Input::Click { target, count } => {
-            let (listing, nodes) = controls(&page)?;
+            let (listing, nodes) = controls(&page, until)?;
             let (point, index) = resolve(&listing, &target)?;
             move_to(point);
             let scope = index.map_or(&page, |index| &nodes[index]);

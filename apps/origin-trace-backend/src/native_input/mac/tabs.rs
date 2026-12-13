@@ -2,11 +2,17 @@
 //! the two halves of navigate.
 use super::*;
 
-fn strip(window: &Ax) -> Result<Vec<(crate::browser_page::Tab, Ax)>> {
+/// The tab strip, read for up to three seconds and never past an action's
+/// deadline `until`.
+fn strip(window: &Ax, until: Option<Instant>) -> Result<Vec<(crate::browser_page::Tab, Ax)>> {
+    let limit = Instant::now() + Duration::from_secs(3);
     let tabs = crate::browser_page::tab_strip(
         window.retain(),
-        Some(Instant::now() + Duration::from_secs(3)),
+        Some(until.map_or(limit, |until| until.min(limit))),
     );
+    if until.is_some_and(|until| Instant::now() >= until) {
+        return Err(out_of_time("Nothing was changed."));
+    }
     if tabs.is_empty() {
         return Err(lost(
             "The capture browser's window shows no tab strip, so its tabs could not be read.",
@@ -28,7 +34,7 @@ fn active_page(window: &Ax, until: Option<Instant>) -> Option<Ax> {
 pub fn tabs(pid: i32) -> Result<Value> {
     ready()?;
     let (_, window) = browser(pid)?;
-    let tabs = strip(&window)?;
+    let tabs = strip(&window, None)?;
     let page = active_page(&window, None);
     let url = page.as_ref().and_then(Node::url);
     let loaded = page.as_ref().and_then(Node::loaded);
@@ -61,31 +67,34 @@ fn wait_for_strip(
 
 /// Selects a tab with the tab element's own press action, and if the
 /// browser ignores that, by setting it selected, which Chromium maps to
-/// the same tab selection.
-fn select(window: &Ax, tab: &Ax, index: usize) -> bool {
+/// the same tab selection. Neither wait runs past `until`.
+fn select(window: &Ax, tab: &Ax, index: usize, until: Instant) -> bool {
     let selected = |tabs: &[(crate::browser_page::Tab, Ax)]| {
         tabs.get(index).is_some_and(|(tab, _)| tab.active)
     };
     let _ = tab.perform("AXPress");
-    if wait_for_strip(window, Duration::from_millis(1500), selected).is_some() {
+    if wait_for_strip(window, left(until, Duration::from_millis(1500)), selected).is_some() {
         return true;
     }
+    if Instant::now() >= until {
+        return false;
+    }
     tab.set_true("AXValue");
-    wait_for_strip(window, Duration::from_millis(1000), selected).is_some()
+    wait_for_strip(window, left(until, Duration::from_millis(1000)), selected).is_some()
 }
 
-pub fn switch_tab(pid: i32, index: usize) -> Result<Value> {
+pub fn switch_tab(pid: i32, index: usize, until: Instant) -> Result<Value> {
     ready()?;
     let (_, window) = browser(pid)?;
-    let _lock = InputLock::acquire()?;
-    let tabs = strip(&window)?;
+    let _lock = InputLock::acquire_until(until)?;
+    let tabs = strip(&window, Some(until))?;
     let Some((tab, element)) = tabs.get(index) else {
         return Err(Error::bad(format!(
             "index {index} is past the {} tabs. Nothing was changed.",
             tabs.len()
         )));
     };
-    if !tab.active && !select(&window, element, index) {
+    if !tab.active && !select(&window, element, index, until) {
         return Err(Error::conflict(
             "The browser did not select that tab. Call get_browser_tabs to see which tab is active.",
         )
@@ -102,10 +111,18 @@ pub fn switch_tab(pid: i32, index: usize) -> Result<Value> {
 
 /// Presses a tab's own close button. A narrow inactive tab hides its
 /// button, so that tab is selected first.
-fn close(window: &Ax, tabs: &[(crate::browser_page::Tab, Ax)], index: usize) -> Result<()> {
+fn close(
+    window: &Ax,
+    tabs: &[(crate::browser_page::Tab, Ax)],
+    index: usize,
+    until: Instant,
+) -> Result<()> {
     let mut button = crate::browser_page::close_button(&tabs[index].1);
-    if button.is_none() && !tabs[index].0.active && select(window, &tabs[index].1, index) {
+    if button.is_none() && !tabs[index].0.active && select(window, &tabs[index].1, index, until) {
         button = crate::browser_page::close_button(&tabs[index].1);
+    }
+    if button.is_none() && Instant::now() >= until {
+        return Err(out_of_time("Nothing was closed."));
     }
     let Some(button) = button else {
         return Err(Error::conflict(
@@ -123,11 +140,11 @@ fn close(window: &Ax, tabs: &[(crate::browser_page::Tab, Ax)], index: usize) -> 
     Ok(())
 }
 
-pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
+pub fn close_tab(pid: i32, index: Option<usize>, until: Instant) -> Result<Value> {
     ready()?;
     let (_, window) = browser(pid)?;
-    let _lock = InputLock::acquire()?;
-    let tabs = strip(&window)?;
+    let _lock = InputLock::acquire_until(until)?;
+    let tabs = strip(&window, Some(until))?;
     // Closing the last tab closes the window, and with it what the
     // session captures.
     if tabs.len() < 2 {
@@ -151,8 +168,8 @@ pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
     };
     let title = tabs[index].0.title.clone();
     let count = tabs.len();
-    close(&window, &tabs, index)?;
-    let closed = wait_for_strip(&window, Duration::from_secs(2), |tabs| {
+    close(&window, &tabs, index, until)?;
+    let closed = wait_for_strip(&window, left(until, Duration::from_secs(2)), |tabs| {
         !tabs.is_empty() && tabs.len() < count
     });
     Ok(json!({
@@ -165,17 +182,21 @@ pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
     }))
 }
 
-pub fn history(pid: i32, command: crate::browser_page::History) -> Result<Value> {
+pub fn history(pid: i32, command: crate::browser_page::History, until: Instant) -> Result<Value> {
     ready()?;
     let (app, window) = browser(pid)?;
-    let _lock = InputLock::acquire()?;
+    let _lock = InputLock::acquire_until(until)?;
     // A menu command acts on the key window, so the capture browser is
     // brought to the front first, as for input.
-    activate(&app, &window, pid)?;
+    activate(&app, &window, pid, until)?;
     let bar = app
         .element("AXMenuBar")
         .ok_or_else(|| lost("The capture browser shows no menu bar. Nothing was pressed."))?;
-    let Some(item) = crate::browser_page::menu_item(bar, command) else {
+    let item = crate::browser_page::menu_item(bar, command, Some(until));
+    if item.is_none() && Instant::now() >= until {
+        return Err(out_of_time("Nothing was pressed."));
+    }
+    let Some(item) = item else {
         return Err(Error::conflict(format!(
             "The capture browser's menus have no single item with the {} key equivalent. Nothing was pressed.",
             command.name()
@@ -205,10 +226,10 @@ pub fn page_loaded(pid: i32, until: Instant) -> Result<Option<bool>> {
     Ok(active_page(&window, Some(until)).map(|page| page.loaded().unwrap_or(false)))
 }
 
-pub fn navigation_start(pid: i32) -> Result<Replaced> {
+pub fn navigation_start(pid: i32, until: Instant) -> Result<Replaced> {
     ready()?;
     let (_, window) = browser(pid)?;
-    let tabs = strip(&window)?;
+    let tabs = strip(&window, Some(until))?;
     let (_, element) = tabs.iter().find(|(tab, _)| tab.active).ok_or_else(|| {
         lost("No tab is active, so there is no tab to navigate. Nothing was opened.")
     })?;
@@ -224,7 +245,6 @@ pub fn navigation_finish(
     until: Instant,
 ) -> (bool, Option<&'static str>, usize) {
     let count = replaced.count;
-    let left = |most: Duration| most.min(until.saturating_duration_since(Instant::now()));
     if ready().is_err() {
         return (false, Some("accessibility_unavailable"), count);
     }
@@ -237,7 +257,7 @@ pub fn navigation_finish(
     };
     // The relay returns once the browser took the URL; the tab can
     // appear a moment later.
-    let Some(tabs) = wait_for_strip(&window, left(Duration::from_secs(5)), |tabs| {
+    let Some(tabs) = wait_for_strip(&window, left(until, Duration::from_secs(5)), |tabs| {
         tabs.len() > count
     }) else {
         return (false, Some("new_tab_not_seen"), count);
@@ -260,7 +280,7 @@ pub fn navigation_finish(
         return (false, Some("close_refused"), tabs.len());
     }
     let total = tabs.len();
-    match wait_for_strip(&window, left(Duration::from_secs(2)), |tabs| {
+    match wait_for_strip(&window, left(until, Duration::from_secs(2)), |tabs| {
         !tabs.is_empty() && tabs.len() < total
     }) {
         Some(tabs) => (true, None, tabs.len()),

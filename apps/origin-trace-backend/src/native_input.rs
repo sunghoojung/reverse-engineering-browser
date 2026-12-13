@@ -367,16 +367,23 @@ fn unsupported() -> Error {
         .with_code(Code::DependencyUnavailable)
 }
 
-/// Runs one validated input action against the capture browser `pid`.
-pub fn act(pid: i32, request: &Value, surface: Surface) -> Result<Value> {
+/// Runs one validated input action against the capture browser `pid`. Each
+/// step, the wait for another session's input included, gives up at `until`
+/// with 408 `timeout`.
+pub fn act(
+    pid: i32,
+    request: &Value,
+    surface: Surface,
+    until: std::time::Instant,
+) -> Result<Value> {
     let input = parse_on(request, surface)?;
     #[cfg(target_os = "macos")]
     {
-        mac::act(pid, input)
+        mac::act(pid, input, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, input);
+        let _ = (pid, input, until);
         Err(unsupported())
     }
 }
@@ -407,38 +414,45 @@ pub fn tabs(pid: i32) -> Result<Value> {
     }
 }
 
-pub fn switch_tab(pid: i32, index: usize) -> Result<Value> {
+/// Selects a tab, giving up at `until`.
+pub fn switch_tab(pid: i32, index: usize, until: std::time::Instant) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
-        mac::switch_tab(pid, index)
+        mac::switch_tab(pid, index, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, index);
+        let _ = (pid, index, until);
         Err(unsupported())
     }
 }
 
-pub fn close_tab(pid: i32, index: Option<usize>) -> Result<Value> {
+/// Closes a tab with its own close button, giving up at `until`.
+pub fn close_tab(pid: i32, index: Option<usize>, until: std::time::Instant) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
-        mac::close_tab(pid, index)
+        mac::close_tab(pid, index, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, index);
+        let _ = (pid, index, until);
         Err(unsupported())
     }
 }
 
-pub fn history(pid: i32, command: crate::browser_page::History) -> Result<Value> {
+/// Presses one history menu command, giving up at `until`.
+pub fn history(
+    pid: i32,
+    command: crate::browser_page::History,
+    until: std::time::Instant,
+) -> Result<Value> {
     #[cfg(target_os = "macos")]
     {
-        mac::history(pid, command)
+        mac::history(pid, command, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = (pid, command);
+        let _ = (pid, command, until);
         Err(unsupported())
     }
 }
@@ -465,15 +479,16 @@ pub struct Replaced {
     pub count: usize,
 }
 
-/// Checks Accessibility and the tab strip before a `navigate` opens anything.
-pub fn navigation_start(pid: i32) -> Result<Replaced> {
+/// Checks Accessibility and the tab strip before a `navigate` opens
+/// anything, giving up at `until`.
+pub fn navigation_start(pid: i32, until: std::time::Instant) -> Result<Replaced> {
     #[cfg(target_os = "macos")]
     {
-        mac::navigation_start(pid)
+        mac::navigation_start(pid, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = pid;
+        let _ = (pid, until);
         Err(unsupported())
     }
 }

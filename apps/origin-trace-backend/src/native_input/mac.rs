@@ -442,13 +442,28 @@ fn system() -> Ax {
     Ax(Cf(unsafe { (api().ax_system)() }))
 }
 
+/// What is left of `most` before an action's deadline.
+fn left(until: Instant, most: Duration) -> Duration {
+    most.min(until.saturating_duration_since(Instant::now()))
+}
+
+/// The answer when an action's deadline passed before a step could finish.
+/// `done` says what was or was not sent.
+fn out_of_time(done: &str) -> Error {
+    Error::new(
+        408,
+        format!(
+            "The browser answered too slowly for this action to finish within its 25 seconds. {done}"
+        ),
+    )
+    .with_code(Code::Timeout)
+}
+
 /// One input at a time on this machine: it moves the shared pointer.
 struct InputLock(std::fs::File);
 impl InputLock {
-    fn acquire() -> Result<Self> {
-        Self::acquire_until(Instant::now() + Duration::from_secs(15))
-    }
-
+    /// Waits for another session's input to finish, but never past the
+    /// action's own deadline.
     fn acquire_until(deadline: Instant) -> Result<Self> {
         use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
         let path = format!("/tmp/origin-trace-input-{}.lock", unsafe { libc::getuid() });
@@ -496,25 +511,39 @@ fn browser(pid: i32) -> Result<(Ax, Ax)> {
 }
 
 /// The tab's web page. Its tree can take a moment to appear the first
-/// time it is requested.
-fn page(window: &Ax) -> Result<Ax> {
-    let deadline = Instant::now() + Duration::from_secs(3);
+/// time it is requested, so it is looked for up to three seconds, never past
+/// an action's deadline `until`.
+fn page(window: &Ax, until: Option<Instant>) -> Result<Ax> {
+    let limit = Instant::now() + Duration::from_secs(3);
+    let deadline = until.map_or(limit, |until| until.min(limit));
     loop {
         if let Some(page) = find_page(window.retain(), Some(deadline)) {
             return Ok(page);
+        }
+        if until.is_some_and(|until| Instant::now() >= until) {
+            return Err(out_of_time("No input was sent."));
         }
         if Instant::now() >= deadline {
             return Err(lost(
                 "The capture browser's tab shows no HTTP(S) page. Open one with open_url. No input was sent.",
             ));
         }
-        sleep(Duration::from_millis(200));
+        sleep(Duration::from_millis(200).min(deadline.saturating_duration_since(Instant::now())));
     }
 }
 
-fn controls(page: &Ax) -> Result<(Listing, Vec<Ax>)> {
-    collect(page.retain(), Some(Instant::now() + Duration::from_secs(4)))
-        .ok_or_else(|| lost("The page has no position on screen. No input was sent."))
+/// The page's controls, read for up to four seconds and never past `until`.
+/// A listing cut short by the deadline is not resolved against, so a name
+/// is never matched in part of the page.
+fn controls(page: &Ax, until: Instant) -> Result<(Listing, Vec<Ax>)> {
+    let listing = collect(
+        page.retain(),
+        Some((Instant::now() + Duration::from_secs(4)).min(until)),
+    );
+    if Instant::now() >= until {
+        return Err(out_of_time("No input was sent."));
+    }
+    listing.ok_or_else(|| lost("The page has no position on screen. No input was sent."))
 }
 
 fn focused_app(pid: i32) -> bool {
@@ -541,12 +570,16 @@ fn hit(point: (f64, f64)) -> Option<Ax> {
     (error == 0 && !value.is_null()).then(|| Ax(Cf(value)))
 }
 
-/// Brings the capture browser to the front and confirms it has the focus.
-fn activate(app: &Ax, window: &Ax, pid: i32) -> Result<()> {
+/// Brings the capture browser to the front and confirms it has the focus,
+/// trying at most three times and never past `until`.
+fn activate(app: &Ax, window: &Ax, pid: i32, until: Instant) -> Result<()> {
     for _ in 0..3 {
+        if Instant::now() >= until {
+            return Err(out_of_time("No input was sent."));
+        }
         app.set_true("AXFrontmost");
         let _ = window.perform("AXRaise");
-        sleep(Duration::from_millis(250));
+        sleep(left(until, Duration::from_millis(250)));
         if focused_app(pid) {
             return Ok(());
         }

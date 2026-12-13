@@ -16,8 +16,10 @@ pub enum Until {
 /// 30-second client timeout, so the agent receives the outcome (settled,
 /// events_after, why a replaced tab stayed open) instead of a client timeout
 /// while the work goes on without it. The work runs on blocking threads that
-/// cannot be stopped from outside, so each step takes its share of this
-/// deadline instead.
+/// cannot be stopped from outside, so it is one deadline that every step
+/// stops at: the wait for another session's input, bringing the browser to
+/// the front, finding the page, its controls, the tab strip or a menu item,
+/// and each poll after.
 pub const ACTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
 pub const WAIT_DEFAULT_MS: u64 = 10_000;
 /// The longest wait, its final poll included, well inside `ACTION_BUDGET`.

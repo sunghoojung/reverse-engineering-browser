@@ -759,10 +759,11 @@ session the connection started.
   reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
   its last poll included. Every action answers within 25 seconds, below
   `reb-api`'s default 30-second client timeout, since its work cannot be
-  stopped once the client has gone: `navigate` gives up waiting for the input
-  lock or the new tab when the time runs out (`previous_tab_kept`
-  `input_busy` or `new_tab_not_seen`), and `type` stops with 408 `timeout`,
-  saying how many characters it sent. Every action needs recording capture (409 `native_capture_unavailable`), and
+  stopped once the client has gone. It is one deadline that every step
+  stops at, the wait for another session's input included: that wait ends
+  with 503 `resource_limit`, a slow browser with 408 `timeout` saying what
+  was sent, `navigate` reports `previous_tab_kept` `input_busy` or
+  `new_tab_not_seen`, and `type` says how many characters it sent. Every action needs recording capture (409 `native_capture_unavailable`), and
   every result carries `events_after`, the store position before the action:
   pass it as `after` to `get_events` or `wait_for_events` to read the records
   stored since the action started. Other tabs, timers, polling and late records of earlier actions land there too: the boundary is a store position, not an attribution. `session_action` keeps its

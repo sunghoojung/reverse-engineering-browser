@@ -108,7 +108,7 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
         ));
     }
     let (_, window) = browser(pid)?;
-    let page = page(&window)?;
+    let page = page(&window, None)?;
     let read = page.retain();
     let (snapshot, handles) =
         crate::browser_page::snapshot(page, Some(Instant::now() + Duration::from_secs(6)))
@@ -147,7 +147,7 @@ pub fn snapshot(pid: i32, request: &crate::browser_page::PageRequest) -> Result<
 pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
     ready()?;
     let (_, window) = browser(pid)?;
-    let page = page(&window)?;
+    let page = page(&window, None)?;
     let viewport = page
         .frame()
         .ok_or_else(|| lost("The page has no position on screen."))?;

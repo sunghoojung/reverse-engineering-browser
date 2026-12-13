@@ -42,8 +42,14 @@ impl History {
 /// menus. An item matches only when its modifier mask was read and is equal,
 /// so an unreadable mask never passes for Command alone. Several matches are
 /// narrowed to the command's own menu, and anything but exactly one left
-/// matches nothing, so no other command is ever pressed in its place.
-pub fn menu_item<N: Node>(menu_bar: N, command: History) -> Option<N> {
+/// matches nothing, so no other command is ever pressed in its place. A
+/// search that reaches `deadline` matches nothing too: an item not yet read
+/// could be a second match.
+pub fn menu_item<N: Node>(
+    menu_bar: N,
+    command: History,
+    deadline: Option<std::time::Instant>,
+) -> Option<N> {
     const MATCHES: usize = 8;
     let (key, modifiers) = command.key_equivalent();
     let mut matches = Vec::new();
@@ -51,6 +57,9 @@ pub fn menu_item<N: Node>(menu_bar: N, command: History) -> Option<N> {
         let title = bar_item.name();
         for menu in bar_item.children() {
             for item in menu.children() {
+                if deadline.is_some_and(|deadline| std::time::Instant::now() >= deadline) {
+                    return None;
+                }
                 if item.role().as_deref() != Some("AXMenuItem") {
                     continue;
                 }

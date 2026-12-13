@@ -220,6 +220,7 @@ fn the_macos_frameworks_load_and_untrusted_callers_send_nothing() {
         std::process::id() as i32,
         &json!({"action":"list_inputs"}),
         Surface::Session,
+        std::time::Instant::now() + std::time::Duration::from_secs(5),
     )
     .unwrap_err();
     assert!(

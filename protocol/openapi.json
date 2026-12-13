@@ -515,7 +515,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The bounded request-body read deadline expired, or (timeout) the action's 25 seconds ran out before a step finished; the message says what was sent.",
             "content": {
               "application/json": {
                 "schema": {
@@ -9069,7 +9069,7 @@
             }
           },
           "408": {
-            "description": "The bounded request-body read deadline expired.",
+            "description": "The bounded request-body read deadline expired, or (timeout) the action's 25 seconds ran out before a step finished; the message says what was sent.",
             "content": {
               "application/json": {
                 "schema": {

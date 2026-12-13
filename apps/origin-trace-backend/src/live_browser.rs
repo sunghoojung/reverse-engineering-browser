@@ -308,7 +308,7 @@ impl LiveBrowser {
             Action::Input(_) => {
                 let request = request.clone();
                 Self::blocking(move || {
-                    native_input::act(pid, &request, native_input::Surface::Browser)
+                    native_input::act(pid, &request, native_input::Surface::Browser, budget)
                 })
                 .await?
             }
@@ -322,7 +322,8 @@ impl LiveBrowser {
             Action::Navigate(url) => {
                 // Accessibility and the tab strip are checked before anything
                 // opens, so a refusal changes nothing.
-                let replaced = Self::blocking(move || native_input::navigation_start(pid)).await?;
+                let replaced =
+                    Self::blocking(move || native_input::navigation_start(pid, budget)).await?;
                 let (start, handed) = self.hand_over(&url).await?;
                 // The old tab is closed within the budget, and the store is
                 // checked after, by when the new page has usually recorded.
@@ -344,13 +345,13 @@ impl LiveBrowser {
                 })
             }
             Action::History(command) => {
-                Self::blocking(move || native_input::history(pid, command)).await?
+                Self::blocking(move || native_input::history(pid, command, budget)).await?
             }
             Action::SwitchTab(index) => {
-                Self::blocking(move || native_input::switch_tab(pid, index)).await?
+                Self::blocking(move || native_input::switch_tab(pid, index, budget)).await?
             }
             Action::CloseTab(index) => {
-                Self::blocking(move || native_input::close_tab(pid, index)).await?
+                Self::blocking(move || native_input::close_tab(pid, index, budget)).await?
             }
             Action::Wait {
                 until,
@@ -444,8 +445,11 @@ impl LiveBrowser {
             );
         };
         let request = request.clone();
+        // The same deadline as a browser_action, so a session input answers
+        // before the client gives up too.
+        let until = std::time::Instant::now() + browser_page::ACTION_BUDGET;
         tokio::task::spawn_blocking(move || {
-            native_input::act(pid, &request, native_input::Surface::Session)
+            native_input::act(pid, &request, native_input::Surface::Session, until)
         })
         .await
         .map_err(|_| Error::new(500, "Input task failed"))?

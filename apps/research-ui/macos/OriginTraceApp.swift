@@ -2666,8 +2666,8 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       automaticSessionSuppressed = false
       selectedCaptureMode = mode
       selectedOptions = options
-      // The pausing debugger experiment holds for this session and its Retry
-      // only; the next session's panel and any reopen start without it.
+      // The pausing debugger experiment holds for this session only, and a
+      // Retry of its start; the next panel and any reopen start without it.
       selectedOptions.nativeDebugger = false
       panelChoseMode = true
       saveLiveSessionPreferences()
@@ -2677,9 +2677,10 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       sessionPanel.content = .starting(content)
       startAutomaticLiveSession(content, options: options, useSystemKeychain: false)
     // Exactly the failed start's content switches and options, never a new
-    // reading of the environment, so the session is the one the panel names.
-    case (.retry, .failed(_, let content)):
-      let options = sessionPanel.options
+    // reading of the environment, so the session is the one the panel names;
+    // Start Again after a session that ran drops the pausing debugger.
+    case (.retry, .failed(let failure, let content)):
+      let options = sessionPanel.options.retried(afterStartup: failure.afterStartup)
       sessionPanel.content = .starting(content)
       liveSessionCoordinator.stop()
       startAutomaticLiveSession(content, options: options, useSystemKeychain: false)

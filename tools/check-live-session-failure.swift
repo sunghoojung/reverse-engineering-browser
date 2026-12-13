@@ -380,10 +380,16 @@ enum LiveSessionFailureChecks {
       && !LiveSessionOptions.configured(["REB_CAPTURE_EXTENSION_TRAFFIC": "0"], saved: allOn).extensionTraffic, "saved choices")
     // The pausing debugger is the one option no environment seeds: an
     // inherited REB_NATIVE_DEBUGGER would turn it on for the automatic launch
-    // with no panel on screen.
+    // with no panel on screen. Only the panel turns it on, for one session: a
+    // Retry of a start that never ran keeps it, Start Again after a session
+    // that ran does not.
     precondition(LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"]) == optionDefaults
       && LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"], saved: LiveSessionOptions(stored: allOn.stored)) == allOnSaved,
       "an inherited REB_NATIVE_DEBUGGER seeds nothing")
+    var allOnStartedAgain = allOn
+    allOnStartedAgain.nativeDebugger = false
+    precondition(allOn.retried(afterStartup: false) == allOn && allOn.retried(afterStartup: true) == allOnStartedAgain
+      && optionDefaults.retried(afterStartup: true) == optionDefaults, "Start Again after a session that ran drops the pausing debugger")
     let switchCases: [(UInt32, LiveSessionOptions, [String: String])] = [
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
@@ -456,7 +462,7 @@ enum LiveSessionFailureChecks {
       == "/owned/p/default", "one research profile per Keychain mode, under an explicit root when one is set")
     precondition(RecordedSession.root(environment: [:], originTrace: profiles).path == "/owned/Origin Trace/sessions/live"
       && RecordedSession.root(environment: ["REB_LIVE_SESSION_ROOT": "/owned/s"], originTrace: profiles).path == "/owned/s", "session root")
-    print("PASS native session options: defaults, exact start messages, environment seeds over saved choices but never the pausing debugger, switches only where the mask allows, inherited switches replaced, the saved mode, and one research profile per Keychain mode")
+    print("PASS native session options: defaults, exact start messages, environment seeds over saved choices but never the pausing debugger, which Start Again drops, switches only where the mask allows, inherited switches replaced, the saved mode, and one research profile per Keychain mode")
 
     // The panel's choices survive an app run in a user-only file; anything
     // unreadable starts from the defaults.

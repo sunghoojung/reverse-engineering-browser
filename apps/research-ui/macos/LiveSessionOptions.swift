@@ -104,10 +104,19 @@ struct LiveSessionOptions: Equatable {
     })
   }
 
-  // Fresh profile and the pausing debugger are choices for this app run only.
-  // Saved, the first would start every later run's automatic session signed
-  // out, and the second would turn an experiment on with no panel on screen
-  // to show it was chosen (SAFETY.md).
+  // A Retry repeats a start that never ran, so it keeps every choice. Start
+  // Again after a session that ran starts a new one, and the pausing debugger
+  // experiment holds only for the session it was chosen for.
+  func retried(afterStartup: Bool) -> LiveSessionOptions {
+    var options = self
+    if afterStartup { options.nativeDebugger = false }
+    return options
+  }
+
+  // Fresh profile is a choice for this app run and the pausing debugger for
+  // one session, so neither is saved. Saved, the first would start every later
+  // run's automatic session signed out, and the second would turn an
+  // experiment on with no panel on screen to show it was chosen (SAFETY.md).
   private static let savedFields = fields.filter { !["fresh_profile", "native_debugger"].contains($0.key) }
 
   var stored: [String: Bool] {

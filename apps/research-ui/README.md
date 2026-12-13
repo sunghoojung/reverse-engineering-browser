@@ -1315,10 +1315,13 @@ in `~/Library/Application Support/Origin Trace/live-session-preferences-v1.json`
 (user-only; `REB_LIVE_SESSION_PREFERENCES` names another path), and opens with
 them. **Fresh profile** is not saved: it holds for the rest of that app run,
 and the next run's automatic session opens the research profile again.
-**Pausing debugger (experiment)** is not saved either, and it holds only for
-the session it was chosen for and that session's Retry: the next panel, and
-any automatic session later in the run, start with it off, so each session
-that can pause a page is one the researcher chose. While any choice differs from its
+**Pausing debugger (experiment)** is not saved either, and the app never
+takes it from its environment. It holds only for the session it was chosen
+for, and for Retry of that session's start when the start failed before the
+session ran. **Start Again** after a session that ran (the ended and failed
+panels say so), the next panel, and any automatic session later in the run
+start with it off, so each session that can pause a page is one the
+researcher chose in the panel. While any choice differs from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
 selects Metadata for the automatic launch and preselects it in the start panel.

@@ -342,6 +342,21 @@ assert(buttonNamed('Review Session') && buttonNamed('Start Again'));
 push({panel: 'failed', mode: 'content', modes, options: options(), failure: {title: 'Live session ended',
   message: 'The live capture coordinator stopped unexpectedly.', afterStartup: true, reviewable: false, endedNormally: false}});
 assert.deepEqual([...panel.querySelectorAll('footer button')].map(button => button.textContent), ['Continue Offline', 'Retry']);
+// A session that ran with the pausing debugger experiment: Start Again and
+// Retry start a new session, which native starts without it, and the panel
+// says so. A start that never ran keeps it for its Retry, and says nothing.
+const dropped = 'The new session starts without the pausing debugger experiment; choose it again in New Live Session to pause a page.';
+assert(!text().includes(dropped), 'nothing is said when the experiment was off');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}),
+  failure: {title: 'Live session ended', message: ended, afterStartup: true, reviewable: true, endedNormally: true}});
+assert(text().includes('Start Again starts a new session with the same choices.') && text().includes(dropped),
+  'Start Again after a session with the experiment says it is not carried over');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}), failure: {title: 'Live session ended',
+  message: 'The live capture coordinator stopped unexpectedly.', afterStartup: true, reviewable: false, endedNormally: false}});
+assert(text().includes(dropped), 'Retry after a session that ran says the same');
+push({panel: 'failed', mode: 'content', modes, options: options({native_debugger: true}),
+  failure: {title: 'Live session unavailable', message: 'Brave did not start.', afterStartup: false, reviewable: false, endedNormally: false}});
+assert(!text().includes(dropped), 'a Retry of a start that never ran keeps the experiment');
 
 // Native's states come as the answers to one request the page keeps waiting,
 // started by its first request to native; states posted together arrive in order.

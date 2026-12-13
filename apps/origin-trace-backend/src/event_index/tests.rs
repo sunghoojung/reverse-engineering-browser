@@ -1,0 +1,408 @@
+use super::*;
+use crate::origin_trace::{RequestBodies, Retained, RetainedBody, check_selectors, trace};
+use serde_json::json;
+use std::sync::atomic::AtomicBool;
+
+fn write(path: &Path, rows: &[Value], terminated: bool) {
+    let mut text = rows
+        .iter()
+        .map(Value::to_string)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if terminated && !rows.is_empty() {
+        text.push('\n');
+    }
+    std::fs::write(path, text).unwrap();
+}
+
+fn far() -> Instant {
+    Instant::now() + Duration::from_secs(60)
+}
+
+type Query = (String, Option<String>, Option<u32>, Option<String>);
+
+fn query(case: &Value) -> Query {
+    let query = &case["query"];
+    let text = |key: &str| {
+        query.get(key).map(|value| {
+            value
+                .as_str()
+                .map_or_else(|| value.to_string(), str::to_owned)
+        })
+    };
+    (
+        text("request_id").unwrap(),
+        text("session_id"),
+        query
+            .get("root_process_id")
+            .and_then(Value::as_u64)
+            .map(|n| n as u32),
+        text("root_sequence_number"),
+    )
+}
+
+fn run(
+    evidence: Result<impl origin_trace::Evidence>,
+    bodies: &RequestBodies,
+    query: &Query,
+) -> Result<Value> {
+    let (request, session, process, sequence) = query;
+    check_selectors(request, session.as_deref(), *process, sequence.as_deref())?;
+    trace(
+        &mut evidence?,
+        bodies,
+        request,
+        session.as_deref(),
+        *process,
+        sequence.as_deref(),
+        &AtomicBool::new(false),
+    )
+}
+
+/// Every shared case traces the same through the indexed stores as through
+/// slices, refusals included, with the last records terminated or not.
+#[test]
+fn shared_cases_trace_the_same_through_the_stores() {
+    let root = tempfile::tempdir().unwrap();
+    let (events_path, edges_path) = (
+        root.path().join("events.jsonl"),
+        root.path().join("trace.jsonl"),
+    );
+    let mut cases = 0;
+    for fixture in [
+        include_str!("../../assets/origin-trace-gap-cases.json"),
+        include_str!("../../assets/origin-trace-invocation-cases.json"),
+    ] {
+        let fixture: Value = serde_json::from_str(fixture).unwrap();
+        for case in fixture["cases"].as_array().unwrap() {
+            let name = case["name"].as_str().unwrap();
+            let pick = |kind: &str| -> Vec<Value> {
+                case[kind]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|key| fixture[kind][key.as_str().unwrap()].clone())
+                    .collect()
+            };
+            let (events, edges) = (pick("events"), pick("edges"));
+            let mut bodies = RequestBodies::new();
+            for body in case["bodies"].as_array().into_iter().flatten() {
+                let body = &fixture["bodies"][body.as_str().unwrap()];
+                let parts: Vec<&str> = body["event"].as_str().unwrap().split(':').collect();
+                bodies.insert(
+                    (parts[0].into(), parts[1].parse().unwrap(), parts[2].into()),
+                    RetainedBody::Read(hex::decode(body["hex"].as_str().unwrap()).unwrap()),
+                );
+            }
+            let query = query(case);
+            let sliced = run(Retained::new(&events, &edges, &[]), &bodies, &query);
+            for terminated in [true, false] {
+                write(&events_path, &events, terminated);
+                write(&edges_path, &edges, terminated);
+                let mut indexes = Indexes::new(
+                    &events_path,
+                    &edges_path,
+                    &root.path().join("signals.jsonl"),
+                );
+                let stored = run(indexes.trace(root.path(), far()), &bodies, &query);
+                match (&stored, &sliced) {
+                    (Ok(stored), Ok(sliced)) => assert_eq!(stored, sliced, "{name}"),
+                    (Err(stored), Err(sliced)) => {
+                        assert_eq!(
+                            (stored.status, &stored.message),
+                            (sliced.status, &sliced.message),
+                            "{name}"
+                        )
+                    }
+                    _ => panic!("{name}: stores {stored:?}, slices {sliced:?}"),
+                }
+                indexes.discard().unwrap();
+            }
+            cases += 1;
+        }
+    }
+    assert!(cases > 50);
+}
+
+fn network(sequence: u64, request: u64, kind: &str) -> Value {
+    json!({"protocol_version":3,"session_id":"7","sequence_number":sequence.to_string(),
+        "monotonic_time_ns":(sequence * 10).to_string(),"process_id":42,"thread_id":0,"tab_id":0,
+        "navigation_id":"0","frame_id":"0","artifact_id":"0","parent_event_id":"0",
+        "request_id":request.to_string(),"payload_truncated":false,"category":"network",
+        "type":kind,"payload_size":10,"payload_encoding":"hex","payload":hex::encode("GET a.test")})
+}
+
+fn parent(from: u64, to: u64, request: u64) -> Value {
+    json!({"protocol_version":1,"session_id":"7","from_process_id":42,
+        "from_sequence_number":from.to_string(),"to_process_id":42,
+        "to_sequence_number":to.to_string(),"relation":"parent_event",
+        "confidence":"observed","request_id":request.to_string(),"artifact_id":"0"})
+}
+
+fn steps(indexes: &mut Indexes, root: &Path, request: u64) -> Vec<String> {
+    let mut evidence = indexes.trace(root, far()).unwrap();
+    let document = origin_trace::build(
+        &mut evidence,
+        &request.to_string(),
+        None,
+        None,
+        None,
+        root,
+        &AtomicBool::new(false),
+    )
+    .unwrap();
+    document["steps"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|step| {
+            step["event"]["sequence_number"]
+                .as_str()
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// The oldest request of a long store traces whole, appends are read on
+/// the next trace, and a rewritten store is reindexed rather than misread.
+#[test]
+fn the_oldest_request_of_a_long_store_traces_and_the_index_follows_the_store() {
+    let root = tempfile::tempdir().unwrap();
+    let (events_path, edges_path) = (
+        root.path().join("events.jsonl"),
+        root.path().join("trace.jsonl"),
+    );
+    let mut events = vec![
+        network(1, 0, "runtime_read"),
+        network(2, 1, "request_started"),
+    ];
+    events[0]["category"] = json!("runtime");
+    events.extend((3..40_003).map(|sequence| network(sequence, sequence, "request_started")));
+    write(&events_path, &events, true);
+    write(&edges_path, &[parent(2, 1, 1)], true);
+    let mut indexes = Indexes::new(
+        &events_path,
+        &edges_path,
+        &root.path().join("signals.jsonl"),
+    );
+    assert_eq!(steps(&mut indexes, root.path(), 1), ["2", "1"]);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&events_path)
+        .unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        format!("{}\n", network(40_003, 50_000, "request_started")).as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(steps(&mut indexes, root.path(), 50_000), ["40003"]);
+
+    write(&events_path, &[network(9, 1, "request_started")], true);
+    assert_eq!(steps(&mut indexes, root.path(), 1), ["9"]);
+    assert!(steps(&mut indexes, root.path(), 50_000).is_empty());
+
+    indexes.discard().unwrap();
+    for suffix in [EVENTS_SUFFIX, EDGES_SUFFIX] {
+        assert!(!root.path().join(format!("events.jsonl{suffix}")).exists());
+        assert!(!root.path().join(format!("trace.jsonl{suffix}")).exists());
+    }
+}
+
+/// Past its deadline a trace refuses with how far indexing got and keeps
+/// that progress; damage folded once refuses every later trace.
+#[test]
+fn an_unindexed_store_is_refused_and_damage_is_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let (events_path, edges_path) = (
+        root.path().join("events.jsonl"),
+        root.path().join("trace.jsonl"),
+    );
+    let events: Vec<Value> = (1..20_000)
+        .map(|sequence| network(sequence, sequence, "request_started"))
+        .collect();
+    write(&events_path, &events, true);
+    let mut indexes = Indexes::new(
+        &events_path,
+        &edges_path,
+        &root.path().join("signals.jsonl"),
+    );
+    let refused = indexes.trace(root.path(), Instant::now()).err().unwrap();
+    assert_eq!(refused.status, 503);
+    assert!(
+        refused.message.contains("still indexing"),
+        "{}",
+        refused.message
+    );
+    assert_eq!(steps(&mut indexes, root.path(), 7), ["7"]);
+
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&events_path)
+        .unwrap();
+    std::io::Write::write_all(&mut file, b"{not json\n").unwrap();
+    std::io::Write::write_all(
+        &mut file,
+        format!("{}\n", network(30_000, 30_000, "request_started")).as_bytes(),
+    )
+    .unwrap();
+    for _ in 0..2 {
+        let damaged = indexes.trace(root.path(), far()).err().unwrap();
+        assert_eq!(
+            (damaged.status, damaged.message.as_str()),
+            (500, "The evidence store contains a malformed event")
+        );
+    }
+    let mut reopened = Indexes::new(
+        &events_path,
+        &edges_path,
+        &root.path().join("signals.jsonl"),
+    );
+    assert_eq!(
+        reopened.trace(root.path(), far()).err().unwrap().status,
+        500
+    );
+}
+
+/// The index's totals are the polling window's counts over the same whole
+/// store, folded in several passes: sequence gaps per stream (a marker's
+/// fresh sequence counts once, a duplicate never), queue drops with named
+/// weights, every named pair in first-seen order and unreadable lines.
+#[test]
+fn gap_totals_match_the_window_over_the_whole_store() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let event = |process: u64, sequence: u64, kind: &str, payload: &str| {
+        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+            "monotonic_time_ns":"1","navigation_id":"1","frame_id":"1","artifact_id":"0",
+            "request_id":"1","process_id":process,"category":"vm","type":kind,
+            "payload_encoding":"hex","payload":hex::encode(payload),"payload_size":payload.len()})
+    };
+    let mut rows = vec![
+        event(7, 1, "api_call", ""),
+        event(7, 2, "api_call", ""),
+        event(7, 2, "gap", "3"),
+        event(7, 6, "api_call", ""),
+        // A marker with a sequence of its own, and the record that repeats it.
+        event(7, 9, "gap", "native_reason_a"),
+        event(7, 9, "api_call", ""),
+        event(8, 40, "api_call", ""),
+        event(8, 40, "api_call", ""),
+        event(8, 45, "gap", "native_reason_b"),
+        event(8, 46, "gap", "native_reason_a"),
+    ];
+    rows.extend((0..300u64).map(|n| event(9, 2 * n + 1, "api_call", "")));
+    let mut text = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        text.push_str(&row.to_string());
+        text.push('\n');
+        if index == 3 {
+            text.push_str("{\"not\":\"an event\"}\n");
+        }
+    }
+    std::fs::write(&store, &text).unwrap();
+    let mut indexes = Indexes::new(
+        &store,
+        &root.path().join("trace.jsonl"),
+        &root.path().join("signals.jsonl"),
+    );
+    // A store the index has not folded yet has no totals.
+    assert_eq!(indexes.event_totals(Instant::now()).unwrap(), None);
+    let totals = indexes.event_totals(far()).unwrap().unwrap();
+    let window = crate::event_window::EventWindowCache::default()
+        .read(&store, 1, crate::app::validate_event, None)
+        .unwrap();
+    assert_eq!(window.coverage["scope"], "store");
+    assert_eq!(
+        (totals.sequence_gaps, totals.sequence_gaps_saturated),
+        (window.sequence_gaps, window.sequence_gaps_saturated)
+    );
+    assert_eq!(totals.sequence_gaps, 3 + 1 + 5 + 299, "{totals:?}");
+    assert_eq!(
+        (totals.queue_drops, totals.queue_drops_saturated),
+        (window.queue_drops, window.queue_drops_saturated)
+    );
+    assert_eq!(totals.queue_drops, 6);
+    assert_eq!(totals.named_gaps, window.named_gaps);
+    assert_eq!(totals.named_gaps[0].reason, "native_reason_a");
+    assert_eq!(totals.named_gaps[0].count, 2);
+    assert_eq!(totals.malformed_lines, 1);
+    assert_eq!(totals.indexed_to, text.len() as u64);
+    // Appended records fold into the same totals.
+    let mut more = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&store)
+        .unwrap();
+    use std::io::Write;
+    writeln!(more, "{}", event(7, 12, "api_call", "")).unwrap();
+    let grown = indexes.event_totals(far()).unwrap().unwrap();
+    assert_eq!(grown.sequence_gaps, totals.sequence_gaps + 2);
+    let window = crate::event_window::EventWindowCache::default()
+        .read(&store, 1, crate::app::validate_event, None)
+        .unwrap();
+    assert_eq!(grown.sequence_gaps, window.sequence_gaps);
+}
+
+/// Broker refusals count by category and reason in first-seen order, in
+/// the index as in the window, and a refusal in the refused record's place
+/// leaves no sequence hole. A refusal whose fields disagree counts nothing.
+#[test]
+fn broker_refusals_match_the_window_and_fill_their_place() {
+    use crate::broker_refusal::tests::record;
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let call = |sequence: u64| {
+        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+            "monotonic_time_ns":"1","navigation_id":"0","frame_id":"0","artifact_id":"0",
+            "request_id":"0","process_id":7,"category":"canvas","type":"api_call",
+            "payload_encoding":"hex","payload":"","payload_size":0})
+    };
+    let mut invalid = record(6, 5, "canvas");
+    invalid["thread_id"] = json!(9);
+    let rows = [
+        call(1),
+        record(2, 5, "canvas"),
+        call(3),
+        record(4, 1, "canvas"),
+        record(5, 6, "webgl"),
+        invalid,
+        call(7),
+    ];
+    let text: String = rows.iter().map(|row| format!("{row}\n")).collect();
+    std::fs::write(&store, &text).unwrap();
+    let mut indexes = Indexes::new(
+        &store,
+        &root.path().join("trace.jsonl"),
+        &root.path().join("signals.jsonl"),
+    );
+    let totals = indexes.event_totals(far()).unwrap().unwrap();
+    let window = crate::event_window::EventWindowCache::default()
+        .read(&store, 1, crate::app::validate_event, None)
+        .unwrap();
+    assert_eq!(totals.broker_refusals, window.broker_refusals);
+    let counted: Vec<_> = totals
+        .broker_refusals
+        .iter()
+        .map(|refusal| (refusal.category.as_str(), refusal.reason, refusal.count))
+        .collect();
+    assert_eq!(
+        counted,
+        [
+            ("canvas", "reserved", 1),
+            ("canvas", "protocol_version", 1),
+            ("unknown", "category", 1)
+        ]
+    );
+    // Process 7 holds 1 to 7 but 4, whose refusal took the broker's stream.
+    assert_eq!((totals.sequence_gaps, window.sequence_gaps), (1, 1));
+    let mut more = std::fs::OpenOptions::new()
+        .append(true)
+        .open(&store)
+        .unwrap();
+    use std::io::Write;
+    writeln!(more, "{}", record(8, 5, "canvas")).unwrap();
+    let grown = indexes.event_totals(far()).unwrap().unwrap();
+    assert_eq!(grown.broker_refusals[0].count, 2);
+    assert_eq!(grown.sequence_gaps, 1);
+}

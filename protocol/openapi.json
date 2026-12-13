@@ -9154,7 +9154,7 @@
               "symbol": "evidence_package::export_bytes_cancellable"
             },
             {
-              "path": "apps/origin-trace-backend/src/evidence.rs",
+              "path": "apps/origin-trace-backend/src/evidence/frozen.rs",
               "symbol": "evidence::frozen::Store::event"
             }
           ]

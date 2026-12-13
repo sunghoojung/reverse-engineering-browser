@@ -219,7 +219,8 @@ assert.throws(() => layoutModule.wasmGraph({schema: 'other'}), /invalid document
 {
   // Shipped-source rules: inert captured text, no animation timers, tokens only.
   const ui = new URL('../apps/research-ui/', import.meta.url);
-  const [view, css, html] = await Promise.all(['block_graph.js', 'block_graph.css', 'index.html'].map(name => readFile(new URL(name, ui), 'utf8')));
+  const [graph, graphView, graphPanels, css, html] = await Promise.all(['block_graph.js', 'block_graph_view.js', 'block_graph_panels.js', 'block_graph.css', 'index.html'].map(name => readFile(new URL(name, ui), 'utf8')));
+  const view = `${graph}\n${graphView}\n${graphPanels}`;
   assert(!/innerHTML|insertAdjacentHTML|document\.write|outerHTML/.test(view), 'captured text is never inserted as HTML');
   assert(!/setInterval|setTimeout/.test(view), 'the view runs no timers, so nothing fires while it is hidden');
   assert(!/#[0-9a-fA-F]{3,8}\b|\brgba?\(|\bhsla?\(/.test(css), 'colors come from design tokens');
@@ -403,6 +404,8 @@ assert.throws(() => layoutModule.wasmGraph({schema: 'other'}), /invalid document
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const calls = [], skips = [], found = [];
   let answer = null;
@@ -493,6 +496,8 @@ globalThis.create = createBlockGraphView;`, context);
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;
@@ -537,6 +542,8 @@ globalThis.create = createBlockGraphView;`, context);
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;
@@ -587,6 +594,8 @@ globalThis.create = createBlockGraphView;`, context);
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;
@@ -655,6 +664,8 @@ globalThis.create = createBlockGraphView;`, context);
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;
@@ -694,6 +705,8 @@ globalThis.create = createBlockGraphView;`, context);
 ${await readFile(new URL('../apps/research-ui/block_graph_model.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph_layout.js', import.meta.url), 'utf8')}
 ${await readFile(new URL('../apps/research-ui/block_graph.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_view.js', import.meta.url), 'utf8')}
+${await readFile(new URL('../apps/research-ui/block_graph_panels.js', import.meta.url), 'utf8')}
 globalThis.create = createBlockGraphView;`, context);
   const host = document.querySelector('#host');
   host.getBoundingClientRect = () => rect;

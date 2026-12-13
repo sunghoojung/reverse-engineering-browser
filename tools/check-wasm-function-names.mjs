@@ -105,7 +105,7 @@ async function checkSurfaces() {
   const context = {document, window, Event, getSelection: () => caret ? {rangeCount: 1, anchorNode: caret} : {rangeCount: 0, anchorNode: null},
     location: {protocol: 'http:'}, addEventListener: () => {}, requestAnimationFrame: fn => setTimeout(fn, 0),
     cancelAnimationFrame: clearTimeout, getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, dispatchEvent: () => true};
-  const extra = `${await read('apps/research-ui/wasm_function_names.js')}\n${await read('apps/research-ui/block_graph.js')}`;
+  const extra = `${await read('apps/research-ui/wasm_function_names.js')}\n${await read('apps/research-ui/block_graph.js')}\n${await read('apps/research-ui/block_graph_view.js')}\n${await read('apps/research-ui/block_graph_panels.js')}`;
   const {api, validateLibrary, global, wasm, panel: createPanel} = await namesModels(root, context, extra, ', wasm: RebWasmFunctionNames, panel: createSourceGraphPanel');
   const store = server(library());
   let renders = 0;
@@ -367,7 +367,7 @@ async function checkGraphFocus() {
   window.HTMLElement.prototype.focus = function focus() { focused = this; };
   const context = {document, window, Event, location: {protocol: 'http:'}, addEventListener: () => {}, requestAnimationFrame: fn => setTimeout(fn, 0),
     cancelAnimationFrame: clearTimeout, getComputedStyle: () => ({getPropertyValue: () => ''}), innerHeight: 800, dispatchEvent: () => true, devicePixelRatio: 1};
-  const extra = ['wasm_function_names.js', 'block_graph_model.js', 'block_graph_layout.js', 'block_graph.js'];
+  const extra = ['wasm_function_names.js', 'block_graph_model.js', 'block_graph_layout.js', 'block_graph.js', 'block_graph_view.js', 'block_graph_panels.js'];
   const {api, validateLibrary, global, panel: createPanel, layout} = await namesModels(root, context,
     (await Promise.all(extra.map(name => read(`apps/research-ui/${name}`)))).join('\n'), ', panel: createSourceGraphPanel, layout: blockGraphLayout');
   const store = server(library());

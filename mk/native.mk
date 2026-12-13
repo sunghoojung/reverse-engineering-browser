@@ -67,8 +67,12 @@ $(EVENT_TEST_BINARY): $(BUILD_DIR)/tests/event_test.o \
 $(EVENT_BROKER_TEST_BINARY): $(BUILD_DIR)/tests/event_broker_test.o \
 	$(BUILD_DIR)/src/evidence/event_broker.o \
 	$(BUILD_DIR)/src/capture/event.o
+ARTIFACT_OBJECTS := $(BUILD_DIR)/src/evidence/artifact.o \
+	$(BUILD_DIR)/src/evidence/artifact_manifest.o \
+	$(BUILD_DIR)/src/evidence/artifact_store.o \
+	$(BUILD_DIR)/src/evidence/artifact_stream.o
 $(ARTIFACT_TEST_BINARY): $(BUILD_DIR)/tests/artifact_test.o \
-	$(BUILD_DIR)/src/evidence/artifact.o
+	$(ARTIFACT_OBJECTS)
 $(VM_DISPATCH_TEST_BINARY): $(BUILD_DIR)/tests/vm_dispatch_test.o \
 	$(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/capture/vm_dispatch.o
@@ -85,10 +89,10 @@ $(BROKER_BINARY): $(BUILD_DIR)/services/event-broker/main.o \
 	$(BUILD_DIR)/src/evidence/origin_trace.o \
 	$(BUILD_DIR)/src/evidence/request_signal_profile.o
 $(ARTIFACT_PRODUCER_BINARY): $(BUILD_DIR)/apps/reb-artifact-producer/main.o \
-	$(BUILD_DIR)/src/evidence/artifact.o \
+	$(ARTIFACT_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(ARTIFACT_RECEIVER_BINARY): $(BUILD_DIR)/services/artifact-receiver/main.o \
-	$(BUILD_DIR)/src/evidence/artifact.o \
+	$(ARTIFACT_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot.o \
@@ -189,7 +193,7 @@ $(JS_INVOCATION_TEST): $(BUILD_DIR)/tests/js_invocation_test.o $(BUILD_DIR)/src/
 # and the request_body artifact policy of the production receiver.
 $(BUILD_DIR)/tests/network_request_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(NETWORK_REQUEST_TEST): $(BUILD_DIR)/tests/network_request_test.o $(BUILD_DIR)/src/capture/event.o \
-	$(BUILD_DIR)/src/evidence/artifact.o
+	$(ARTIFACT_OBJECTS)
 $(BUILD_DIR)/tests/network_scope_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(NETWORK_SCOPE_TEST): $(BUILD_DIR)/tests/network_scope_test.o $(BUILD_DIR)/src/capture/event.o
 $(BUILD_DIR)/tests/tab_link_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
@@ -198,7 +202,7 @@ $(TAB_LINK_TEST): $(BUILD_DIR)/tests/tab_link_test.o $(BUILD_DIR)/src/capture/ev
 # Overlay producer and core consumer of request stack records and artifacts.
 $(BUILD_DIR)/tests/request_stack_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(REQUEST_STACK_TEST): $(BUILD_DIR)/tests/request_stack_test.o $(BUILD_DIR)/src/capture/event.o \
-	$(BUILD_DIR)/src/evidence/artifact.o $(BUILD_DIR)/src/evidence/origin_trace.o
+	$(ARTIFACT_OBJECTS) $(BUILD_DIR)/src/evidence/origin_trace.o
 $(BUILD_DIR)/tests/debugger_observation_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(DEBUGGER_OBSERVATION_TEST): $(BUILD_DIR)/tests/debugger_observation_test.o $(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/evidence/event_broker.o $(BUILD_DIR)/src/evidence/origin_trace.o

@@ -40,7 +40,7 @@ impl Identity {
 
 /// The retained source of a frame's script, which `find` looks up by the
 /// script's identity and digest, or the first reason there is none.
-pub(crate) fn find_source<'a, T>(
+pub(super) fn find_source<'a, T>(
     identity: Option<&'a Identity>,
     find: impl FnOnce(&'a Identity, &[u8; 32]) -> Option<T>,
 ) -> std::result::Result<(&'a Identity, T), &'static str> {

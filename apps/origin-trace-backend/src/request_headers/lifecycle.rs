@@ -12,7 +12,7 @@ use crate::event_window;
 /// Why a hop of a content session's request has no `network` request block,
 /// from the request's own browser lifecycle records ("Missing final blocks"
 /// in protocol/native-network-v3.md), in the order they are decided.
-pub(crate) const MISSING_REASONS: [(&str, &str); 9] = [
+pub(super) const MISSING_REASONS: [(&str, &str); 9] = [
     (
         "in_progress",
         "the request has not ended, so the network service may still report what it sent",

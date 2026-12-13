@@ -14,14 +14,14 @@ use crate::request_stack;
 
 /// A renderer's script identities from the request index, and whether an
 /// identity absent from them is absent from the store.
-pub type IndexedIdentities = (
+pub(super) type IndexedIdentities = (
     HashMap<request_stack::IdentityKey, request_stack::Identity>,
     bool,
 );
 
 /// The manifest records of artifact IDs, keyed by ID and absent when the
 /// manifest has none; `Err` when it could not be read in time.
-pub type ArtifactLookup<'a> = dyn Fn(&[&str]) -> Result<HashMap<String, Value>, ()> + 'a;
+pub(super) type ArtifactLookup<'a> = dyn Fn(&[&str]) -> Result<HashMap<String, Value>, ()> + 'a;
 
 /// List records resolved together: the manifest is caught up once per batch
 /// and their distinct contents are read in parallel. Every list is read; the

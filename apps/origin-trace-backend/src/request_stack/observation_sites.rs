@@ -19,7 +19,7 @@ use tokio::sync::Mutex;
 /// Distinct scripts one event page reads to resolve its sites. Each is one
 /// source read and one walk over it for every site it holds, up to 16 MiB;
 /// the number of sites in a script costs nothing more.
-pub const PAGE_SOURCES: usize = 4;
+pub(super) const PAGE_SOURCES: usize = 4;
 
 /// An observation's own frame before a read resolves it: its raw identity and
 /// why this read did not. `eval` comes from the script identity, so it is

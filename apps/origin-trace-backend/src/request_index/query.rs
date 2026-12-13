@@ -7,7 +7,7 @@ use crate::{
 };
 use serde_json::json;
 
-pub const QUERY_KEYS: [&str; 18] = [
+pub(super) const QUERY_KEYS: [&str; 18] = [
     "limit",
     "offset",
     "through",
@@ -165,7 +165,7 @@ pub(super) fn glob(pattern: &str, text: &str) -> bool {
     text.len() >= at + last.len() && text.ends_with(last)
 }
 /// The keys an export takes: a whole selection in list order, never a page.
-pub const EXPORT_KEYS: [&str; 14] = [
+pub(super) const EXPORT_KEYS: [&str; 14] = [
     "through",
     "sort",
     "order",

@@ -119,9 +119,7 @@ pub fn label_cells(number: u64) -> (Vec<(u32, u32)>, u32, u32) {
 }
 
 fn denied() -> Error {
-    let named = crate::native_input::responsible_app()
-        .map(|app| format!(" (it appears to be {app})"))
-        .unwrap_or_default();
+    let named = crate::native_input::grant_subject();
     Error::conflict(format!(
         "macOS has not granted Screen Recording to the app that started this session{named}, so no screenshot was taken. Grant it in System Settings > Privacy & Security > Screen & System Audio Recording: Origin Trace for app sessions, or the terminal or T3 Code app for sessions started from reb-api. Then quit and reopen that app and retry. Browser control also needs Accessibility for the same app.",
     ))

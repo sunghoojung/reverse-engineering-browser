@@ -1,3 +1,6 @@
+//! Module diff tests, grouped by topic in the child files, with the report
+//! helpers and modules they share, the checked-in fixture test and the
+//! fixture writer `make wasm-diff-fixtures` runs.
 mod budget;
 mod contract;
 mod fuzz;

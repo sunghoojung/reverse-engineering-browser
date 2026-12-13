@@ -71,7 +71,7 @@ limits:
 
 | Layer | Gate |
 | --- | --- |
-| Session | Off unless one session names it: the start panel's Pausing debugger (experiment), never saved for a later run; `REB_NATIVE_DEBUGGER=1` for `make live`; `native_debugger` for `start_live_session` and `reb-api session start`. Never in a passive observation session. The session context reports it as `capture_options.native_debugger`. |
+| Session | Off unless one session names it: the start panel's Pausing debugger (experiment), for that session and Retry of its start when the start failed before the session ran, never saved, never read from the app's environment and dropped by Start Again after a session that ran; `REB_NATIVE_DEBUGGER=1` for `make live`; `native_debugger` for `start_live_session` and `reb-api session start`, never inherited from their environment. Never in a passive observation session. The session context reports it as `capture_options.native_debugger`. |
 | Browser | `--reb-native-debugger=<socket path>`, which the launcher passes only for such a session, with the socket in a fresh 0700 directory. Absent, nothing is created: no agent, no inspector session, no socket. The renderer receives the switch without its value. |
 | Backend | `--native-debugger-socket`, passed by the same launcher. Unset, every action is `503` and the state is `availability: unsupported`, `reason: browser_debugger_unsupported`. |
 | Document | `select_document` with `confirm_pause`, naming one Console document id. |

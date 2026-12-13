@@ -209,9 +209,12 @@ cannot get.
 
 - Off by default. The launcher passes `--reb-native-debugger` only to a
   session started with the experiment: the start panel's "Pausing debugger
-  (experiment)" option, which applies to that one session and is never saved,
-  `REB_NATIVE_DEBUGGER=1` for `make live`, or `native_debugger` for
-  `reb-api session start` and `start_live_session`. The session context
+  (experiment)" option, which applies to that one session and to Retry of its
+  start when the start failed before the session ran, is dropped by Start
+  Again after a session that ran, and is never saved or read from the app's
+  environment; `REB_NATIVE_DEBUGGER=1` for `make live`; or `native_debugger`
+  for `reb-api session start` and `start_live_session`, which never inherit
+  it from their environment. The session context
   reports the choice as `capture_options.native_debugger`. Without the switch
   the renderer creates no agent and no inspector session and the browser
   opens no command socket. This experiment adds no

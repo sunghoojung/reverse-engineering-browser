@@ -303,9 +303,11 @@ it.
   debugger is an experiment, never a default. It is off unless one session
   turns it on by an explicit, visible action: **Pausing debugger
   (experiment)** in the start panel's Advanced options, which applies to that
-  one session and is never saved, `REB_NATIVE_DEBUGGER=1` for `make live`, or
+  one session (and to Retry of its start if that failed before the session
+  ran, never to Start Again after it ran) and is never saved or read from the
+  app's environment, `REB_NATIVE_DEBUGGER=1` for `make live`, or
   `native_debugger` for an agent's `start_live_session` or
-  `reb-api session start`. Only then does the launcher pass Brave
+  `reb-api session start`, which never inherit it from their environment. Only then does the launcher pass Brave
   `--reb-native-debugger` and tell the backend its socket. Without it the
   state is `availability: unsupported` and every action is refused before
   anything is sent, so nothing pauses, steps or resumes and no frames, scopes

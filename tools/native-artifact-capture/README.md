@@ -15,6 +15,9 @@ retains an inspectable corpus and refuses an existing directory. With no optiona
 binaries, the native sinks and in-process production receiver are still compiled
 and executed; omitted stages are explicitly reported as skipped.
 `REB_PROBE_TEST_SANITIZERS=address,undefined` enables instrumented component builds.
+The stages live in `tools/native_artifact_capture_check/`: `drivers.py` compiles
+the C++ drivers, `services.py` drives the receiver and broker executables, and
+`stores.py` checks what they stored.
 
 ## What actually executes
 

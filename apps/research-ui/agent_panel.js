@@ -1493,7 +1493,7 @@
     const mark = row.state === 'running' ? element('span', 'agent-tool-mark agent-spinner')
       : icon({done: 'check', error: 'error'}[row.state] ?? 'denied', 'agent-tool-mark');
     summary.append(mark, element('span', 'agent-tool-name', row.name));
-    const args = compactArguments(row.arguments);
+    const args = plainAction(row.name, row.arguments) || compactArguments(row.arguments);
     if (args) summary.append(element('span', 'agent-tool-args', args));
     const size = row.resultBytes ? formatBytes(row.resultBytes) : '';
     const state = row.state === 'done' ? size || 'Done' : row.state === 'error' && size ? `Failed · ${size}` : TOOL_STATES[row.state] ?? row.state;
@@ -1539,6 +1539,47 @@
     } catch { return ''; }
   }
 
+  // A browser or session action in words, so the researcher deciding on it,
+  // or reading the log, sees what it does to the capture browser. Typed text
+  // is counted, not repeated; the arguments stay one click away.
+  function plainAction(name, raw) {
+    if (name !== 'browser_action' && name !== 'session_action') return '';
+    let body;
+    try { body = JSON.parse(raw || '{}')?.body; } catch { return ''; }
+    if (!body || typeof body !== 'object') return '';
+    const url = String(body.url ?? '').slice(0, 120);
+    const ref = typeof body.ref === 'string' ? body.ref.slice(0, 12) : '';
+    switch (body.action) {
+      case 'click':
+        if (ref) return `Click element ${ref} in the capture browser`;
+        if (body.name || body.role) return `Click the ${String(body.role ?? 'control').slice(0, 20)}${body.name ? ` named '${String(body.name).slice(0, 60)}'` : ''} in the capture browser`;
+        return `Click at ${Number(body.x) || 0}, ${Number(body.y) || 0} in the capture browser page`;
+      case 'type': {
+        const count = [...String(body.text ?? '')].length;
+        return `Type ${count} character${count === 1 ? '' : 's'}${ref ? ` into ${ref}` : ''}${body.clear === true ? ' after clearing it' : ''}${body.submit === true ? ', then press Enter' : ''}`;
+      }
+      case 'press': return `Press ${String(body.key ?? '').slice(0, 20)} in the capture browser page`;
+      case 'scroll': {
+        if (ref) return `Scroll element ${ref} into view`;
+        const dy = Number(body.dy) || 0, dx = Number(body.dx) || 0;
+        const parts = [dy && `${dy > 0 ? 'down' : 'up'} ${Math.abs(dy)}`, dx && `${dx > 0 ? 'right' : 'left'} ${Math.abs(dx)}`].filter(Boolean);
+        return `Scroll the page ${parts.join(' and ') || 'by 0'} points`;
+      }
+      case 'navigate': return `Open ${url} in place of the active tab`;
+      case 'new_tab': case 'open_url': return `Open ${url} in a new tab`;
+      case 'back': return 'Go back in the active tab';
+      case 'forward': return 'Go forward in the active tab';
+      case 'reload': return 'Reload the active tab';
+      case 'switch_tab': return `Switch to tab ${Number(body.index) || 0}`;
+      case 'close_tab': return Number.isInteger(body.index) ? `Close tab ${body.index}` : 'Close the active tab';
+      case 'wait': return body.until === 'load' ? 'Wait for the page to load and its network to go quiet' : 'Wait for the page\'s network to go quiet';
+      case 'list_inputs': return 'List the controls on the capture browser page';
+      case 'reset_wasm_sample_budgets': return 'Reset both Wasm sample budgets';
+      case 'end': return 'End this live capture session and close its browser';
+      default: return '';
+    }
+  }
+
   function approvalRow(row) {
     const card = element('div', `agent-approval agent-approval-${row.state}`);
     const titleId = domId('agent-approval', row.callId);
@@ -1549,6 +1590,8 @@
     title.id = titleId;
     top.append(icon('shield', 'agent-approval-icon'), title);
     card.append(top);
+    const plain = plainAction(row.name, row.arguments);
+    if (plain) card.append(element('p', 'agent-approval-text', `${plain}.`));
     if (row.state === 'pending') {
       card.tabIndex = -1;
       card.dataset.focusKey = 'card';

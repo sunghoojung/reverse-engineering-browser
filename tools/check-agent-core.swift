@@ -316,7 +316,10 @@ enum AgentCoreChecks {
     let full = AgentSession(emit: { events.add($0) })
     full.setPanelVisible(true)
     try! await full.enable(configuration(.full), sessionKey: "test-4")
-    for name in ["get_artifact_text", "search_artifact_text", "start_live_session", "session_action", "get_health"] {
+    for name in [
+      "get_artifact_text", "search_artifact_text", "start_live_session", "session_action", "get_health",
+      "get_browser_tabs", "get_browser_snapshot", "get_browser_screenshot", "browser_action",
+    ] {
       check(full.toolNames.contains(name), "Full access offers \(name)")
     }
     let page = try! await full.callTool(name: "get_artifact_text", arguments: ["artifact_id": "5"], approved: false)
@@ -394,6 +397,14 @@ enum AgentCoreChecks {
       // gated behind a second consent.
       ("start_live_session", false, .full, ["request_content": true, "canvas_images": true], .run),
       ("session_action", false, .auto, [:], refuse),
+      // The browser tools drive the agent's own session, and the screenshot
+      // and page text are captured content: Full access only, even to read.
+      ("get_browser_tabs", false, .ask, [:], refuse),
+      ("get_browser_snapshot", false, .auto, [:], refuse),
+      ("get_browser_screenshot", false, .auto, [:], refuse),
+      ("browser_action", false, .auto, ["action": "click", "ref": "e1"], refuse),
+      ("get_browser_snapshot", false, .full, [:], .run),
+      ("browser_action", false, .full, ["action": "navigate", "url": "https://example.test/"], .run),
       ("run_wasm_function", false, .ask, [:], refuse),
       ("run_wasm_function", false, .auto, [:], refuse),
       ("run_wasm_function", false, .full, [:], .run),

@@ -340,10 +340,11 @@ enum LiveSessionFailureChecks {
     precondition(!optionDefaults.freshProfile && optionDefaults.requestStacks && !optionDefaults.promiseStacks
       && optionDefaults.wasmDispatch && !optionDefaults.wasmEveryRecord && optionDefaults.ignoreDebuggerStatements && optionDefaults.canvasImages
       && optionDefaults.invocationDigests && optionDefaults.documentStart && !optionDefaults.browserInternal
-      && !optionDefaults.extensionTraffic, "session option defaults")
+      && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger, "session option defaults")
     let every = Dictionary(uniqueKeysWithValues: LiveSessionOptions.keys.map { ($0, yes as Any) })
     guard case .success(let allOn) = LiveSessionOptions.parse(every) else { preconditionFailure("every option on") }
-    precondition(allOn.freshProfile && allOn.promiseStacks && allOn.browserInternal && allOn.extensionTraffic, "options parse")
+    precondition(allOn.freshProfile && allOn.promiseStacks && allOn.browserInternal && allOn.extensionTraffic
+      && allOn.nativeDebugger, "options parse")
     let optionRefusals: [(String, Any?)] = [
       ("missing", nil), ("not an object", "fresh"), ("one name missing", every.filter { $0.key != "fresh_profile" }),
       ("an unknown name", every.merging(["duration_seconds": yes]) { a, _ in a }),
@@ -354,13 +355,18 @@ enum LiveSessionFailureChecks {
       guard case .failure = LiveSessionOptions.parse(value) else { preconditionFailure("options refused: \(name)") }
     }
     // Fresh profile is never saved, so a later app run starts in the research
-    // profile; every other choice round trips.
+    // profile, and neither is the pausing debugger experiment, so every
+    // session that can pause a page is one the researcher chose; every other
+    // choice round trips.
     var allOnSaved = allOn
     allOnSaved.freshProfile = false
-    precondition(allOn.stored["fresh_profile"] == nil && LiveSessionOptions(stored: allOn.stored) == allOnSaved
+    allOnSaved.nativeDebugger = false
+    precondition(allOn.stored["fresh_profile"] == nil && allOn.stored["native_debugger"] == nil
+      && LiveSessionOptions(stored: allOn.stored) == allOnSaved
       && LiveSessionOptions(stored: ["fresh_profile": yes]) == optionDefaults
+      && LiveSessionOptions(stored: ["native_debugger": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["wasm_dispatch": NSNumber(value: 0), "later": yes]) == optionDefaults,
-      "a saved record keeps known booleans other than Fresh profile and defaults the rest")
+      "a saved record keeps known booleans other than Fresh profile and the pausing debugger, and defaults the rest")
     let state = optionDefaults.panelState["request_stacks"] as? [String: Any]
     precondition(state?["value"] as? Bool == true && state?["default"] as? Bool == true
       && optionDefaults.panelState.count == LiveSessionOptions.keys.count, "panel state")
@@ -376,11 +382,11 @@ enum LiveSessionFailureChecks {
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
         "REB_NATIVE_QUIET_MODE": "1", "REB_CONSOLE_DOCUMENT_START": "1", "REB_CAPTURE_BROWSER_INTERNAL": "0",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0"]),
       (4095, allOn, ["REB_FRESH_PROFILE": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "1",
         "REB_NATIVE_WASM_EVERY_RECORD": "1", "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "",
         "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": "", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "1"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1"]),
       // Every Wasm record needs Wasm dispatch.
       (4095, LiveSessionOptions(stored: ["wasm_every_record": yes, "wasm_dispatch": no]),
         ["REB_NATIVE_WASM_DISPATCH": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),
@@ -410,12 +416,14 @@ enum LiveSessionFailureChecks {
       && countsDefaults(allOn)["REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE"] == "", "every record replaces inherited counts")
     // Every option replaces an inherited switch, and the profile and duration
     // never come from the environment.
-    let panelEnvironment = ["REB_NATIVE_REQUEST_STACKS": "0", "REB_FRESH_PROFILE": "1", "REB_CAPTURE_BROWSER_INTERNAL": "1"]
+    let panelEnvironment = ["REB_NATIVE_REQUEST_STACKS": "0", "REB_FRESH_PROFILE": "1", "REB_CAPTURE_BROWSER_INTERNAL": "1",
+      "REB_NATIVE_DEBUGGER": "1"]
     let chosenDefaults = LiveSessionCoordinator.captureDefaults(
       environment: panelEnvironment, content: LiveCaptureContent.resolve(environment: panelEnvironment, mode: .content, modeChosen: true),
       options: optionDefaults)
     precondition(chosenDefaults["REB_NATIVE_REQUEST_STACKS"] == "1" && chosenDefaults["REB_FRESH_PROFILE"] == "0"
-      && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0", "the panel's options replace inherited switches")
+      && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0" && chosenDefaults["REB_NATIVE_DEBUGGER"] == "0",
+      "the panel's options replace inherited switches")
     // call_indirect sites have no option of their own: an explicit 0 turns
     // off just them, and an inherited 1 never outlasts Wasm dispatch off.
     let callIndirect = { (inherited: String, options: LiveSessionOptions) -> [String: String] in
@@ -467,7 +475,7 @@ enum LiveSessionFailureChecks {
     precondition(LiveSessionPreferences.storeURL(environment: ["REB_LIVE_SESSION_PREFERENCES": "/a/p.json"], applicationSupport: preferenceFolder).path == "/a/p.json"
       && LiveSessionPreferences.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == LiveSessionPreferences.fileName,
       "preferences location")
-    print("PASS native saved start choices: round trip without Fresh profile, user-only file, unreadable or other-version files ignored, unknown values defaulted, explicit location")
+    print("PASS native saved start choices: round trip without Fresh profile or the pausing debugger, user-only file, unreadable or other-version files ignored, unknown values defaulted, explicit location")
 
     // Open Recent Session lists recorded sessions newest first and leaves out
     // one a broker still writes.

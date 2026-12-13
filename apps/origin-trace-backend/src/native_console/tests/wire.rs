@@ -1,6 +1,7 @@
 //! The Console record format: answer deadlines, reply headers, and the
 //! reasons a reply status carries without copying page content.
 use super::*;
+use crate::native_console::wire::{MAGIC, ResponseHeader, VERSION, answer_deadline};
 
 #[test]
 fn browser_work_deadline_grows_with_the_command() {

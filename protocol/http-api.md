@@ -703,9 +703,12 @@ session the connection started.
   a viewport rectangle, `visible`, and a `ref` (`e1`, `e2`, ...). A ref stays
   with its element across snapshots while the element exists, and `click`,
   `type` and `scroll` accept it. Password fields are `masked` and their values
-  are never read. A walk keeps at most 2000 nodes, visits at most 10,000,
-  descends 96 levels and stops after 6 seconds; `truncated` and `truncation`
-  (`nodes`, `depth` or `time`) say which limit applied. One text value is cut
+  are never read. A walk keeps at most 2000 links, controls and frames, and
+  apart from them at most 2000 headings, texts and images, so a page of text
+  never takes refs from the controls after it. It visits at most 10,000
+  nodes, descends 96 levels and stops after 6 seconds; `truncated` and
+  `truncation` (`nodes`, `depth`, `time`, or with `page_text=1` `text` when
+  text past its budget was left out) say which limit applied. One text value is cut
   at 400 characters with `text_truncated`. A page returns `limit` nodes (1 to
   1000, default 200) and stops early after 60,000 characters of page text;
   `next_offset` with the same `snapshot_id` reads the next page from the

@@ -22,9 +22,14 @@ use crate::{
 use serde_json::{Value, json};
 use std::collections::{HashMap, HashSet};
 
-/// Nodes kept for one snapshot. Paging serves them from memory, so a later
-/// page of the same snapshot sees exactly the same nodes and refs.
+/// Links, controls and frames kept for one snapshot. Paging serves them from
+/// memory, so a later page of the same snapshot sees exactly the same nodes
+/// and refs.
 pub const SNAPSHOT_NODES: usize = 2000;
+/// Headings, text and images, the nodes page_text gates, kept apart from
+/// `SNAPSHOT_NODES`, so a page of text never takes refs from the controls
+/// after it, whether or not the text is returned.
+pub const TEXT_NODES: usize = 2000;
 /// Accessibility nodes visited before a snapshot stops with a marker.
 const WALK_NODES: usize = 10_000;
 const WALK_DEPTH: usize = 96;
@@ -134,6 +139,8 @@ pub struct Snapshot {
     pub nodes: Vec<PageNode>,
     /// Why the walk stopped before the end of the page, if it did.
     pub truncated: Option<&'static str>,
+    /// Text kinds past `TEXT_NODES` were left out while the walk went on.
+    pub text_dropped: bool,
 }
 
 /// Text from a nameless heading's or link's static text descendants.
@@ -172,8 +179,10 @@ pub fn snapshot<N: Node>(
         url: page.url().map(|url| bounded_url(&url)),
         nodes: Vec::new(),
         truncated: None,
+        text_dropped: false,
     };
     let mut handles = Vec::new();
+    let mut texts = 0;
     // (node, depth, frame depth, clip, root, inside a named node)
     let mut stack = vec![(page, 0usize, 0u32, viewport, true, false)];
     let mut visited = 0;
@@ -214,15 +223,22 @@ pub fn snapshot<N: Node>(
             if matches!(kind, Kind::Heading | Kind::Link | Kind::Control(_)) {
                 inside_named = true;
             }
-            let keep = match kind {
+            let mut keep = match kind {
                 Kind::Text | Kind::Image => item.text.as_ref().is_some_and(|t| !t.is_empty()),
                 _ => true,
             };
-            if keep {
-                if snapshot.nodes.len() == SNAPSHOT_NODES {
-                    snapshot.truncated = Some("nodes");
-                    break;
+            if keep && kind.is_text() {
+                if texts == TEXT_NODES {
+                    snapshot.text_dropped = true;
+                    keep = false;
+                } else {
+                    texts += 1;
                 }
+            } else if keep && snapshot.nodes.len() - texts == SNAPSHOT_NODES {
+                snapshot.truncated = Some("nodes");
+                break;
+            }
+            if keep {
                 snapshot.nodes.push(item);
                 handles.push(node.clone_handle());
             }
@@ -424,6 +440,10 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         .filter(|(node, _)| request.page_text || !node.kind.is_text())
         .collect::<Vec<_>>();
     let withheld = snapshot.nodes.len() - shown.len();
+    // Dropped text is a truncation only to a caller that reads text.
+    let truncation = snapshot
+        .truncated
+        .or((request.page_text && snapshot.text_dropped).then_some("text"));
     let mut nodes = Vec::new();
     let mut characters = 0usize;
     let mut next = None;
@@ -498,8 +518,8 @@ pub fn render_page(snapshot: &Snapshot, refs: &[u64], id: u64, request: &PageReq
         "total": shown.len(),
         "next_offset": next,
         "text_nodes_withheld": withheld,
-        "truncated": snapshot.truncated.is_some(),
-        "truncation": snapshot.truncated,
+        "truncated": truncation.is_some(),
+        "truncation": truncation,
     })
 }
 
@@ -1132,6 +1152,39 @@ mod tests {
     }
 
     #[test]
+    fn text_has_its_own_budget_so_late_controls_keep_their_refs() {
+        let mut page = node("AXWebArea", "Long", (0.0, 0.0, 800.0, 600.0));
+        page.children = (0..TEXT_NODES + 50)
+            .map(|_| text("Paragraph", (0.0, 0.0, 100.0, 10.0)))
+            .collect();
+        page.children
+            .push(node("AXButton", "Submit", (0.0, 500.0, 80.0, 20.0)));
+        let (snapshot, handles) = super::snapshot(page, None).unwrap();
+        assert_eq!(handles.len(), TEXT_NODES + 1);
+        assert_eq!(snapshot.truncated, None);
+        assert!(snapshot.text_dropped);
+        let submit = snapshot.nodes.last().unwrap();
+        assert_eq!(
+            (submit.kind.role(), submit.name.as_str()),
+            ("button", "Submit")
+        );
+        let refs = (1..=handles.len() as u64).collect::<Vec<_>>();
+        let request = |page_text| PageRequest {
+            snapshot_id: None,
+            offset: 0,
+            limit: PAGE_MAX,
+            page_text,
+        };
+        // Without page text the dropped text was never going to be shown.
+        let hidden = render_page(&snapshot, &refs, 1, &request(false));
+        assert_eq!(hidden["truncated"], false);
+        assert_eq!(hidden["nodes"][0]["name"], "Submit");
+        let shown = render_page(&snapshot, &refs, 1, &request(true));
+        assert_eq!(shown["truncated"], true);
+        assert_eq!(shown["truncation"], "text");
+    }
+
+    #[test]
     fn pages_continue_by_offset_and_stop_at_the_character_budget() {
         let mut nodes = Vec::new();
         for index in 0..300 {
@@ -1172,6 +1225,7 @@ mod tests {
             url: None,
             nodes,
             truncated: Some("nodes"),
+            text_dropped: false,
         };
         let refs = (1..=300).collect::<Vec<_>>();
         let request = PageRequest {

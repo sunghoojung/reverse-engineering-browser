@@ -8706,7 +8706,7 @@
       "get": {
         "operationId": "get_browser_snapshot",
         "summary": "Read the active page as an accessibility snapshot with element refs",
-        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name, checked, disabled and focused state, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 nodes are kept per snapshot and 10,000 visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "A bounded snapshot of the active tab's web page from the browser's accessibility tree, including cross-origin frames: links with their URLs, form controls with role, name, checked, disabled and focused state, frames, and with page_text headings, text and field values. Every node has a ref (e1, e2, ...) that browser_action click, type and scroll accept, and an element keeps its ref across later snapshots while it exists. Positions are viewport points. Password fields are reported as masked and their values are never read. At most 2000 links, controls and frames are kept per snapshot, with up to 2000 headings, texts and images apart from them, and 10,000 nodes visited; truncated and truncation say a limit was reached. Pages continue with snapshot_id and next_offset and are served from the stored snapshot, so they agree with each other. Nothing is clicked and no page JavaScript runs. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -48114,11 +48114,12 @@
                 "enum": [
                   "nodes",
                   "depth",
-                  "time"
+                  "time",
+                  "text"
                 ]
               }
             ],
-            "description": "Which limit stopped the walk: nodes (2000 kept or 10,000 visited), depth (96 levels) or time (the 6 second deadline)."
+            "description": "Which limit applied: nodes (2000 links, controls and frames kept, or 10,000 visited), depth (96 levels) or time (the 6 second deadline) stopped the walk, or text (past 2000 headings, texts and images, more were left out while every link and control was still kept; reported only with page_text=1)."
           }
         }
       },

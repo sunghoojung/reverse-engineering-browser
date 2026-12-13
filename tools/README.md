@@ -111,7 +111,7 @@ Python brotli module or a `brotli` executable enables the brotli case.
 requests every fixture route, syntax-checks the page scripts and compares the
 expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
-and on differing evidence.
+and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
 ## Integrated browser inputs
 

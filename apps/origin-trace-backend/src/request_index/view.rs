@@ -1,0 +1,370 @@
+//! How a folded row reads in Traffic: its outcome, name, initiator, site,
+//! domain and response body case, ported from the Traffic model.
+use super::{BodyChild, Row, TYPES, UNIDENTIFIED, View, js_space, text};
+use serde_json::{Value, json};
+
+/// What the page received: failed, interrupted, status code and error. A
+/// renderer completion with from_service_worker decides over the browser's
+/// records, which on such a row are a race network request; port of the
+/// worker-answer pass in `requestsFromEvents`.
+pub(super) fn outcome(row: &Row) -> (bool, bool, i64, i64) {
+    match row.worker_answer {
+        Some((failed, code, error)) => {
+            (failed, false, if code > 0 { code } else { row.code }, error)
+        }
+        None => (row.failed, row.interrupted, row.code, row.error),
+    }
+}
+
+/// Last path segment plus query; port of `trafficShortName`.
+fn short_name(target: &str) -> String {
+    let (path, query) = target
+        .find('?')
+        .map_or((target, ""), |at| (&target[..at], &target[at..]));
+    let trimmed = path.strip_suffix('/').unwrap_or(path);
+    let segment = if trimmed.is_empty() {
+        ""
+    } else {
+        &path[trimmed.rfind('/').map_or(0, |at| at + 1)..]
+    };
+    format!("{segment}{query}")
+}
+
+pub(super) fn initiator(row: &Row) -> Option<&'static str> {
+    if row.worker_started {
+        Some("worker")
+    } else if row.renderer && (2..=4).contains(&row.stack_thread) && row.stack_state != 3 {
+        // A version 3 stack from a worker's isolate (protocol/native-network-v3.md).
+        Some(match row.stack_state {
+            2 => "worker_loader",
+            6 => "worker_unwalked",
+            _ => "worker_script",
+        })
+    } else if row.navigation_script || (row.renderer && matches!(row.stack_state, 1 | 4 | 5)) {
+        // A walked request_initiator_stack (protocol/native-network-v3.md).
+        Some("script")
+    } else if row.renderer && row.stack_state == 2 {
+        Some("parser")
+    } else if row.renderer {
+        Some("renderer")
+    } else if row.loader {
+        Some("browser")
+    } else {
+        None
+    }
+}
+pub(super) fn initiator_label(row: &Row) -> Option<&'static str> {
+    initiator(row).map(|kind| match kind {
+        "worker" => "Service worker",
+        "worker_script" => "Worker script",
+        "worker_loader" => "Worker loader",
+        "worker_unwalked" => "Worker, not walked",
+        "script" => "Script",
+        "parser" => "Parser",
+        "renderer" => "Renderer",
+        _ => "Browser",
+    })
+}
+pub(super) fn host_of(domain: &str) -> &str {
+    match domain.rsplit_once(':') {
+        Some((host, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => domain,
+    }
+}
+/// Approximate site without a public suffix list; port of `trafficSite`.
+pub(crate) fn site(domain: &str) -> Option<String> {
+    let host = host_of(domain).to_lowercase();
+    if host.is_empty() || host == "unknown" {
+        return None;
+    }
+    if host.starts_with('[')
+        || !host.contains('.')
+        || host.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+    {
+        return Some(host);
+    }
+    let labels = host.split('.').collect::<Vec<_>>();
+    let count = labels.len();
+    let keep = if count >= 3 && labels[count - 1].len() == 2 && labels[count - 2].len() <= 3 {
+        3
+    } else {
+        2
+    };
+    Some(labels[count.saturating_sub(keep)..].join("."))
+}
+
+const BODY_STATES: [&str; 13] = [
+    "captured",
+    "captured_truncated",
+    "partial",
+    "aborted",
+    "cancelled",
+    "empty",
+    "not_modified",
+    "redirected",
+    "not_captured_type",
+    "not_captured_artifact_unavailable",
+    "not_captured_transfer_refused",
+    "not_captured_session_budget",
+    "not_captured_disk_reserve",
+];
+/// Why a row's response body is or is not retained: its final response's
+/// newest `response_body` record, else why there is none. Port of
+/// `responseBodyCase` (protocol/native-network-v3.md "Bodies the proxy never
+/// sees"); `request-index-check` holds the two equal.
+pub(super) fn body_case(row: &Row) -> (&'static str, Option<&BodyChild>) {
+    let (failed, interrupted, _, error) = outcome(row);
+    let body = row
+        .response
+        .as_ref()
+        .and_then(|response| row.bodies.iter().find(|body| body.parent == *response));
+    if let Some(body) = body {
+        let case = body.record.as_ref().map_or("malformed", |record| {
+            BODY_STATES[usize::from(record.state) - 1]
+        });
+        return (case, Some(body));
+    }
+    let case = if row.response.is_some() {
+        if matches!(row.resource.as_str(), "js" | "wasm") {
+            "source_artifact"
+        } else {
+            "no_record"
+        }
+    } else if row.memory_cache {
+        "memory_cache"
+    } else if row.worker_served && !failed && !interrupted && row.rank >= 5 {
+        "service_worker"
+    // A failure, an ended observation or an open request after a redirect is
+    // that, not a redirect whose body was discarded.
+    } else if failed {
+        if error == -3 {
+            "cancelled_before_response"
+        } else {
+            "failed_before_response"
+        }
+    } else if interrupted {
+        "interrupted"
+    } else if row.end_lost {
+        "end_lost"
+    } else if row.rank < 5 {
+        "pending"
+    } else if row.redirected {
+        "redirected"
+    } else if !row.browser {
+        "renderer_answered"
+    } else {
+        "no_response"
+    };
+    (case, None)
+}
+/// Why a reuse's named source row is not its load. A renderer request ID names
+/// a row only within its process and session, so a process ID reused within
+/// the session can name another renderer's request: the source must have the
+/// reuse's web host (a 120-byte reuse host is a prefix) and have started first.
+pub(super) fn source_mismatch(reuse: &Row, source: &Row) -> Option<&'static str> {
+    if reuse_host_differs(reuse.scheme_class, &reuse.path, &source.path) {
+        return Some("host_differs");
+    }
+    (source.first_ns > reuse.first_ns).then_some("started_after")
+}
+/// Whether a web reuse's host and its named source's host are known and
+/// differ; a 120-byte reuse host is a prefix. `get_xrefs` applies the same rule.
+pub(crate) fn reuse_host_differs(scheme_class: u8, reuse: &str, source: &str) -> bool {
+    let (host, other) = (reuse.to_ascii_lowercase(), source.to_ascii_lowercase());
+    let known = |name: &str| !name.is_empty() && name != UNIDENTIFIED.to_ascii_lowercase();
+    (1..=4).contains(&scheme_class)
+        && known(&host)
+        && known(&other)
+        && host != other
+        && !(host.len() == 120 && other.starts_with(&host))
+}
+
+/// The `response_body` answer of a row: its case and, for a record, what it names.
+pub(super) fn body_document(row: &Row) -> Value {
+    let (case, body) = body_case(row);
+    let record = body.and_then(|body| body.record.as_ref().map(|record| (body, record)));
+    json!({
+        "case": case,
+        "artifact_id": record.and_then(|(_, record)| (record.artifact != "0").then(|| record.artifact.clone())),
+        "body_length": record.map(|(_, record)| record.body_length.to_string()),
+        "captured_length": record.map(|(_, record)| record.captured.to_string()),
+        "partial_index": record.map(|(_, record)| record.partial_index),
+        "shared": record.is_some_and(|(_, record)| record.flags & 1 != 0),
+        // Version 2 bit 7: a byte bound withheld a snapshot the spacing allowed.
+        "snapshots_withheld": record.is_some_and(|(_, record)| record.flags & 0x80 != 0),
+        "sha256": record.and_then(|(_, record)| record.sha256.clone()),
+        "record_sequence": body.map(|body| body.sequence.to_string()),
+        "record_time_ns": body.map(|body| body.time.to_string()),
+        "response_started": row.response.as_ref().map(|(session, process, sequence)| json!({
+            "session_id": session, "process_id": process, "sequence_number": sequence.to_string()})),
+        // A refusal, or any newest record without bytes, does not hide a
+        // snapshot of the same response the receiver still holds.
+        "earlier_snapshot": body
+            .filter(|body| body.record.as_ref().is_none_or(|record| record.artifact == "0"))
+            .and_then(|body| body.snapshot.as_ref())
+            .map(|(sequence, time, snapshot)| json!({
+                "artifact_id": snapshot.artifact, "body_length": snapshot.body_length.to_string(),
+                "captured_length": snapshot.captured.to_string(), "partial_index": snapshot.partial_index,
+                "sha256": snapshot.sha256, "record_sequence": sequence.to_string(), "record_time_ns": time.to_string()})),
+    })
+}
+
+/// Port of `trafficRequestDomain`.
+fn domain(path: &str) -> String {
+    let target = path.trim_matches(js_space);
+    if target.is_empty() || target == UNIDENTIFIED {
+        return "unknown".into();
+    }
+    match url::Url::parse(target) {
+        Ok(url) => match url.host_str() {
+            Some(host) if !host.is_empty() => match url.port() {
+                Some(port) => format!("{host}:{port}"),
+                None => host.into(),
+            },
+            _ => "unknown".into(),
+        },
+        Err(_) => {
+            let first = target
+                .strip_prefix("//")
+                .unwrap_or(target)
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if first.is_empty() {
+                "unknown".into()
+            } else {
+                first.into()
+            }
+        }
+    }
+}
+pub(super) fn view(row: &Row) -> View {
+    let mut path = row.path.clone();
+    let mut target_kind = if row.target_event.is_some() {
+        "host"
+    } else {
+        "unknown"
+    };
+    let (mut host, mut target, mut url_truncated, mut target_length) = (None, None, false, None);
+    let child = row
+        .target_event
+        .as_ref()
+        .and_then(|parent| row.children.iter().find(|child| child.parent == *parent));
+    let target_malformed = child.is_some_and(|child| child.target.is_none());
+    if let (Some(found), "host") = (child.and_then(|child| child.target.as_ref()), target_kind) {
+        let base = path.clone();
+        let port = if found.port != 0 {
+            format!(":{}", found.port)
+        } else {
+            String::new()
+        };
+        host = Some(format!("{base}{port}"));
+        path = match &found.scheme {
+            Some(scheme) => format!("{scheme}://{base}{port}{}", found.text),
+            None => format!("{base}{}", found.text),
+        };
+        target_kind = if found.scheme.is_some() || row.scheme_only {
+            "url"
+        } else {
+            "path"
+        };
+        target = Some(found.text.clone());
+        url_truncated = found.length > 116;
+        target_length = Some(found.length);
+    }
+    let (failed, interrupted, code, _) = outcome(row);
+    let status = if failed {
+        json!("failed")
+    } else if interrupted || (row.end_lost && row.rank < 5) {
+        json!("incomplete")
+    } else if code > 0 {
+        json!(code)
+    } else if row.memory_cache {
+        // A reuse is a finished load; an MHTML archive resource has no HTTP status.
+        json!("finished")
+    } else {
+        json!("pending")
+    };
+    let trimmed = path.trim_matches(js_space);
+    let more = if url_truncated { "…" } else { "" };
+    // The root path names the request by its host.
+    let named = |target: &str, host: &str| match short_name(target) {
+        short if short.is_empty() => {
+            format!("{}{more}", if host.is_empty() { target } else { host })
+        }
+        short => format!("{short}{more}"),
+    };
+    let name = if target_kind == "host" {
+        if trimmed.is_empty() {
+            "Unknown host".into()
+        } else {
+            trimmed.into()
+        }
+    } else if let Some(target) = &target {
+        named(target, host.as_deref().unwrap_or(""))
+    } else {
+        match url::Url::parse(trimmed) {
+            Ok(url) if ["http", "https", "ws", "wss"].contains(&url.scheme()) => named(
+                &format!(
+                    "{}{}",
+                    url.path(),
+                    url.query()
+                        .filter(|q| !q.is_empty())
+                        .map(|q| format!("?{q}"))
+                        .unwrap_or_default()
+                ),
+                &match (url.host_str(), url.port()) {
+                    (Some(host), Some(port)) => format!("{host}:{port}"),
+                    (Some(host), None) => host.into(),
+                    _ => String::new(),
+                },
+            ),
+            _ if trimmed.is_empty() => "Unidentified request".into(),
+            _ => trimmed.into(),
+        }
+    };
+    // A recorded scheme class decides. Before scheme classes, WebUI loads
+    // (chrome://resources, newtab) never reached the browser loader proxy.
+    let internal = if row.scheme_class != 0 {
+        (16..=20).contains(&row.scheme_class)
+    } else {
+        !row.loader
+            && target_kind == "host"
+            && !trimmed.is_empty()
+            && trimmed
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            && !trimmed.eq_ignore_ascii_case("localhost")
+    };
+    View {
+        internal,
+        haystack: format!("{} {path} {}", row.method, text(&status)).to_lowercase(),
+        domain: domain(&path),
+        name,
+        method: row.method.clone(),
+        path,
+        target_kind,
+        host,
+        target,
+        url_truncated,
+        target_length,
+        target_malformed,
+        status,
+    }
+}
+pub(super) fn duration(row: &Row) -> Option<u64> {
+    (row.rank >= 5).then(|| row.last_ns.saturating_sub(row.first_ns))
+}
+pub(super) fn milliseconds(nanoseconds: u64) -> String {
+    format!(
+        "{}.{:03} ms",
+        nanoseconds / 1_000_000,
+        nanoseconds % 1_000_000 / 1000
+    )
+}
+pub(super) fn type_label(kind: &str) -> &'static str {
+    TYPES
+        .iter()
+        .find(|(id, _)| *id == kind)
+        .map_or("Other", |t| t.1)
+}

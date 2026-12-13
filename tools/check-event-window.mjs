@@ -462,6 +462,34 @@ console.log('PASS named vm sampling budgets are scoped capture limits, not queue
 }
 console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, per-window and per-configuration reasons are their own class with their unit');
 
+// The Flow timeline reads the same reasons in gap_meaning's order
+// (flow_timeline.js flowGapMeaning) and names an overflow record by the sample
+// window that refused it: a budget, a policy or, from the next paired Brave
+// build, a module the artifact credit could not take.
+{
+  const flowSource = await readFile(new URL('../apps/research-ui/flow_timeline.js', import.meta.url), 'utf8');
+  const flow = runInNewContext(`${flowSource};({flowGapMeaning, flowGapNotes, flowGapMarkText})`, context);
+  const credit = 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent';
+  assert.equal(flow.flowGapMeaning('native_wasm_module_backlog'), `${credit}; the count is records`);
+  for (const reason of ['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog', 'native_wasm_execution_module_backlog'])
+    assert.equal(flow.flowGapMeaning(reason), `${credit}; the count is sample windows, not records`, reason);
+  assert.equal(flow.flowGapMeaning('native_guest_module_backlog'), `${credit}; the count is guest adapter configurations, not records`);
+  assert.equal(flow.flowGapMeaning('native_wasm_dispatch_budget_incomplete'),
+    'the Wasm br_table dispatch sampling budget filled; later executions were not sampled');
+  assert.equal(flow.flowGapMarkText({reason: 'native_guest_module_backlog'}),
+    `native_guest_module_backlog (${credit}; the count is guest adapter configurations, not records)`);
+  assert.equal(flow.flowGapMarkText({kind: 'br_table', function_index: 9, offset: 16777216}),
+    'br_table execution its sample window refused at func 9 +0x1000000');
+  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions their sample window omitted');
+  const tally = () => ({identities: 0, omitted: 0, undecoded: 0});
+  assert.deepEqual(Array.from(flow.flowGapNotes({records: 3, dropped: 0n,
+    named: [{reason: 'native_wasm_dispatch_module_backlog', count: 2}],
+    overflow: {br_table: {...tally(), identities: 1}, call_indirect: tally()}})),
+  [`native_wasm_dispatch_module_backlog ×2 (${credit}; the count is sample windows, not records)`,
+    'br_table executions their sample window refused: 1 named in overflow records']);
+}
+console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
+
 // Numeric gap payloads remain queue drops beside named markers in the same total.
 api.acceptEventWindow({...liveResponse, queue_drops: '7', named_gaps: [...liveResponse.named_gaps,
   {category: 'vm', reason: 'native_wasm_dispatch_transport_unavailable', count: '2'}]});

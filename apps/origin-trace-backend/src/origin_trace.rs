@@ -139,8 +139,10 @@ fn overflow_u32(bytes: &[u8], offset: usize) -> u32 {
 /// V8's kV8MaxWasmModuleSize bounds an identity's module offset, as it does a
 /// full observation's (include/reb/wasm_dispatch.hpp kWasmModuleByteOffsetLimit).
 const WASM_MODULE_OFFSET_LIMIT: u32 = 1 << 30;
-/// Compact identity for a Wasm sample a budget refused. None is a malformed
-/// record, which the caller rejects instead of showing the bytes as text.
+/// Compact identity for a Wasm execution its sample window refused: a budget,
+/// a sample policy or, from the next paired Brave build, a module the
+/// renderer's artifact credit could not take. None is a malformed record,
+/// which the caller rejects instead of showing the bytes as text.
 fn overflow_summary(value: &Value) -> Option<String> {
     let kind = value["type"].as_str()?;
     let indirect = kind == "wasm_indirect_overflow";

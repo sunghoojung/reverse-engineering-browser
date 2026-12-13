@@ -3,6 +3,7 @@
 //! live tests share; each child module holds the tests of one topic.
 use super::*;
 use clap::Parser;
+use std::time::Duration;
 use tempfile::TempDir;
 
 mod document_start;

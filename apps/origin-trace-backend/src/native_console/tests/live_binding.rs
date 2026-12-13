@@ -1,6 +1,7 @@
 //! The live capture's Console binding: exact document ids, selection and
 //! its staleness, reconnecting, the first handshake, and a missing binding.
 use super::*;
+use crate::native_console::live::{LOST_EXITED, LOST_HANDSHAKE};
 
 #[tokio::test]
 async fn connect_live_does_not_launch_a_browser_when_the_capture_has_no_binding() {

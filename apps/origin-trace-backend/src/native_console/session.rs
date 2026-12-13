@@ -2,8 +2,8 @@
 //! listed, the one selected, the values and watch rules it armed, and the
 //! exchange that sends a command and reads its reply.
 use super::{
-    LOST_EXCHANGE, LOST_EXITED,
     document_start::DOCUMENT_START_UNCONFIRMED,
+    live::{LOST_EXCHANGE, LOST_EXITED},
     process::OwnedProcess,
     refusals::stale_message,
     running::{Running, RunningSlot},

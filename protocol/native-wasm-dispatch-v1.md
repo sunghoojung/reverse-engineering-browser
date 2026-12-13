@@ -369,6 +369,10 @@ field is not a parent edge, and guest positions remain unproven.
 `make check` includes actual C++ encoding → Rust verified artifact/workspace →
 shipped JavaScript validation, including malformed and maximum-width goldens.
 Portable native tests cover admission, expiry, masks, cap/drop, ACK and lifecycle.
+`make native-probe-admission-check` holds the whole artifact credit while
+100,000 executions per stream run and checks the named gaps, overflow
+identities and omitted counts above, that no sequence number or sample index
+was spent, that nothing was allocated, and that the credit is exact to the byte.
 These do not prove that a full Brave browser builds or the native V8 cctests run.
 Before live acceptance, replay complete stacks on the pinned Brave-initialized
 tree, compile the browser and run an owned two-selector Wasm fixture, including

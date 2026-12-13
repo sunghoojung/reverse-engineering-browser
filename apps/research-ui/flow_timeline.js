@@ -84,6 +84,8 @@ function flowGapMeaning(reason) {
   if (slot) return slot[2] === 'compiled_before_arming' ? `site slot ${slot[1]} compiled before arming, so its calls were not recorded` : `site slot ${slot[1]} is a generator, constructor or initializer, so it was not tracked`;
   if (reason === 'native_js_invocation_ids_exhausted') return 'V8 used every invocation ID of this renderer process, so its later calls were not recorded';
   if (reason === 'native_js_dispatch_ids_exhausted') return 'V8 used every dispatch activation ID of this renderer process, so its later activations were not recorded';
+  if (reason === 'native_wasm_module_backlog') return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is records';
+  if (reason.endsWith('_module_backlog')) return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is windows, not records';
   if (samplePolicyFilterGapLabels.has(reason) || reason.includes('filtered')) return 'the sample policy excluded these executions before they took a sample slot';
   if (reason.includes('limit_or_invalid') || reason.includes('module_invalid')) return 'records were refused as malformed or outside a structural bound';
   if (samplingBudgetGapLabels.has(reason)) return `the ${samplingBudgetGapLabels.get(reason)} sampling budget filled; later executions were not sampled`;

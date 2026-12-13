@@ -713,12 +713,83 @@ through the normal selection paths. See the
 [names contract](../../docs/product/evidence-names-v1.md) for identities, bounds and
 concurrency.
 
+## Settings
+
+**Origin Trace > Settings…** (⌘,) opens a native window
+([`SettingsWindow.swift`](macos/SettingsWindow.swift)) with three sections:
+
+- **Capture defaults**: the capture mode and every saved session option, the
+  values the start panel starts from and a session started at launch uses.
+  Beside each one Settings names the start-panel option and the environment
+  variable it mirrors.
+- **Agent and data sharing**: **Share captured data with the agent's model
+  provider**, off by default, and the agent dock's saved destination and
+  permission level, shown read-only because the dock chooses them.
+- **Profile**: the research profile, the mock Keychain and the Brave in use,
+  shown read-only. They are launch settings: the start panel and Settings
+  offer no Keychain choice, `REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1` stays the
+  only route to the macOS Keychain, and an explicit `REB_BRAVE_BINARY` is used
+  exactly.
+
+Settings keeps two small versioned files under
+`~/Library/Application Support/Origin Trace/`, both user-only (`0600`, written
+atomically) and holding no key, token or captured value
+([`Preferences.swift`](macos/Preferences.swift)):
+
+| File | Holds | Other path |
+| --- | --- | --- |
+| `live-session-preferences-v1.json` | The capture mode and session options other than Fresh profile; the start panel saves here too | `REB_LIVE_SESSION_PREFERENCES` |
+| `settings-v1.json` | `data_sharing` only | `REB_SETTINGS_STORE` |
+
+Provider keys stay in the macOS Keychain, and the dock's provider, payment and
+level stay in `agent-preferences-v1.json`.
+
+For each value a session starts with, the first of these that is set wins:
+
+1. An explicit environment variable Origin Trace was opened with, such as
+   `REB_NATIVE_QUIET_MODE=0` or `REB_CAPTURE_REQUEST_CONTENT=0`. It holds its
+   setting for every session of that app run. The start panel shows it held
+   and Settings disables it and names the variable. It is never saved, so the
+   saved choice is unchanged for later runs.
+2. The start panel's choice, for the session it starts.
+3. The saved setting: what Settings saved, or the start panel's last Start.
+4. The built-in default.
+
+`REB_AUTOMATIC_CAPTURE_MODE` has a narrower reach, as its name says: it decides
+the session started at launch or reopen, and the start panel only preselects
+it, so Metadata only stays one choice away. Data sharing has no environment
+variable and no start-panel option; only Settings sets it.
+
+A change saved while a session runs applies when the next session starts, and
+Settings says so while one runs. A file that exists but cannot be used (not
+JSON, not version 1, or a value of the wrong type) falls back to the defaults.
+Settings names the file and the reason, and the next change saves a valid
+file. Plain Tab reaches every control, with its focus ring drawn whether or
+not the system's keyboard navigation setting is on. Space changes the focused
+control, and Escape or ⌘W closes the window.
+
+**Data sharing** decides whether captured evidence may leave this Mac for the
+in-app agent's model provider, the only destination the app controls. Off,
+the default, nothing does: the dock says so and cannot turn the agent on, and
+native refuses enabling it, model requests, CLI turns, model lists, sign-in and
+tool calls ([`AgentBridge.swift`](macos/AgentBridge.swift)). On, each session
+still asks before the agent turns on, and the
+[permission level](#permission-levels) decides what it reads. Each session
+takes the saved setting when it starts: turning sharing on applies from the
+next session, and turning it off applies at once and stops a running agent.
+While the live session on screen shares, the titlebar shows **Data sharing
+on**, and clicking it opens Settings. Coding agents you connect yourself with
+`scripts/reb-api-mcp.sh` follow their own `--permission` flags, not this
+setting.
+
 ## In-app agent
 
 The **Agent** dock (the button at the titlebar's right edge, or ⌘⇧A) puts Claude, ChatGPT or Grok
 beside the evidence. It is closed by default, and the agent in it is off by
 default. Turning it on is an explicit action for the current session, behind a
-disclosure, and stops completely when it is turned off.
+disclosure, and stops completely when it is turned off. It needs
+[data sharing](#settings) on for the session: while it is off, the dock says so
+and offers **Open Settings** instead.
 
 The header is one row: **Agent**, a status chip with the running model and how
 it is paid for (for example *Claude Opus 5.5 · API key*, or *Off*), a badge
@@ -973,7 +1044,8 @@ refused the clipboard write the click made.
 
 ### What leaves the machine
 
-As the disclosure says: the question, excerpts the researcher pins, and every
+Nothing, while [data sharing](#settings) is off for the session. Otherwise, as
+the disclosure says: the question, excerpts the researcher pins, and every
 tool result, including its URLs, hosts, identifiers and counts. Tool calls and
 full results are visible in the transcript. Below Full access the level
 includes `--omit-content`, which makes every response structural: rows and
@@ -1285,12 +1357,14 @@ that capture ignores the switch, and each Traffic row and Payload tab still show
 was actually captured. **Metadata only** is the
 opt-out: Traffic stays host-only and no Canvas image is kept. Every mode records
 each request body's length, type and SHA-256. An inherited
-`REB_CAPTURE_REQUEST_CONTENT=0` selects Metadata only for the automatic launch
-and preselects it in the start panel, which says so beside the mode, so
-pressing Start keeps no request content; choosing Content there captures it.
+`REB_CAPTURE_REQUEST_CONTENT=0` holds Metadata only for the whole app run, as
+any explicit environment variable holds its setting
+([precedence](#settings)): the automatic launch uses it, the start panel
+selects it, disables Content and says why beside the mode, native refuses a
+Content start, and Settings names the variable.
 `REB_CAPTURE_CANVAS_IMAGES=0` turns Canvas images off. Once the start panel has
 chosen a mode, that mode decides request content for the rest of the run, over
-an inherited `REB_CAPTURE_REQUEST_CONTENT`. Metadata only, from the panel or
+an inherited `REB_CAPTURE_REQUEST_CONTENT=1`. Metadata only, from the panel or
 `REB_AUTOMATIC_CAPTURE_MODE`, decides every content-derived switch: the
 launcher gets `REB_CAPTURE_REQUEST_CONTENT=0`, `REB_CAPTURE_CANVAS_IMAGES=0`
 and `REB_NATIVE_JS_INVOCATION_DIGESTS=0` whatever the environment holds
@@ -1314,15 +1388,17 @@ failed panels name the mode.
 The start panel saves its capture mode and Advanced options for later app runs
 in `~/Library/Application Support/Origin Trace/live-session-preferences-v1.json`
 (user-only; `REB_LIVE_SESSION_PREFERENCES` names another path), and opens with
-them. **Fresh profile** is not saved: it holds for the rest of that app run,
-and the next run's automatic session opens the research profile again.
-**Pausing debugger (experiment)** is not saved either, and the app never
-takes it from its environment. It holds only for the session it was chosen
-for, and for Retry of that session's start when the start failed before the
-session ran. **Start Again** after a session that ran (the ended and failed
+them. These are the capture defaults [Settings](#settings) shows and edits, so
+the two never disagree. **Fresh profile** is not saved: it holds for the rest
+of that app run, and the next run's automatic session opens the research
+profile again. **Pausing debugger (experiment)** is not saved either, and the
+app never takes it from its environment. It holds only for the session it was
+chosen for, and for Retry of that session's start when the start failed before
+the session ran. **Start Again** after a session that ran (the ended and failed
 panels say so), the next panel, and any automatic session later in the run
 start with it off, so each session that can pause a page is one the
-researcher chose in the panel. While any choice differs from its
+researcher chose in the panel. Settings lists neither: both are per-session
+choices. While any choice differs from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
 selects Metadata for the automatic launch and preselects it in the start panel.
@@ -1331,12 +1407,14 @@ turns content capture on. A mode chosen in the panel holds for later sessions
 in the same app run, including one a Dock reopen starts.
 
 **Advanced options** holds the session switches that were otherwise only
-environment variables. Each starts from its default, or from a saved choice,
-and an environment variable set to `0` or `1` seeds it for that app run.
-The pausing debugger has no seed: an inherited `REB_NATIVE_DEBUGGER` never
-turns it on in the app, only in `make live`.
+environment variables. Each starts from its default, or from a saved choice.
+An environment variable set to `0` or `1` holds it for that app run: the panel
+shows it held (still reachable by Tab, with a note that names no variable),
+Start keeps the held value, it is never saved, and Settings names the
+variable. The pausing debugger has no such variable: an inherited
+`REB_NATIVE_DEBUGGER` never turns it on in the app, only in `make live`.
 
-| Option | Default | Environment seed |
+| Option | Default | Environment variable |
 | --- | --- | --- |
 | **Fresh profile** | Off | `REB_FRESH_PROFILE` |
 | **Request stacks** | On | `REB_NATIVE_REQUEST_STACKS` |
@@ -2105,7 +2183,7 @@ capture, fetch anything or change a row.
 | `backend_map.js`, `backend_map.css` | The Backend screen: Stack by scope with cited signals, Hosts & routes with declared-only hosts, read from `get_backend_map`; citations open Traffic rows through the request index |
 | `entropy_map.js`, `entropy_map.css` | Sources Map: the fixed-size canvas view, its segmented modes, summary and states; the only color tokens the map uses |
 | `invocation_sites.js` | Track calls: the saved invocation site pane, byte offsets of Sources positions and the titlebar tracking chip |
-| `session_panel.js`, `session_panel.css` | The live session start panel: start choices, startup, failure with Retry; the decision itself is native (`macos/SessionPanel.swift`) |
+| `session_panel.js`, `session_panel.css` | The live session start panel: start choices, startup, failure with Retry; the decision itself is native (`macos/SessionPanel.swift`). It also draws the titlebar **Data sharing on** label from native's state |
 | `request_stack.js` | Initiator tab: the native request or navigation call stack and task chain from `get_request_stack`, opening Sources at a frame, and the initiator chain |
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
 | `evidence_chips.js`, `evidence_chips.css` | The shared [evidence chips](#evidence-chips): count, reason and evidence-class chips with their panels, keyed reconciliation, limits, empty states, notices, count grouping and session-relative evidence time |

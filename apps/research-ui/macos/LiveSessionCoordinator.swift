@@ -95,8 +95,9 @@ struct LiveCaptureContent: Equatable {
   var retainsRequestContent: Bool { switches[Self.requestContent] == "1" }
 
   // `modeChosen` says the start panel chose the mode, which then decides
-  // request content over an inherited REB_CAPTURE_REQUEST_CONTENT; otherwise an
-  // explicit value wins in Content mode. Each default also needs its
+  // request content over an inherited REB_CAPTURE_REQUEST_CONTENT=1 (an
+  // inherited 0 holds Metadata only, so the panel cannot choose Content);
+  // otherwise an explicit value wins in Content mode. Each default also needs its
   // categories in the mask, read with the launcher's grammar, so a narrower
   // mask leaves it off rather than failing the launch, and an unreadable mask
   // turns nothing on.

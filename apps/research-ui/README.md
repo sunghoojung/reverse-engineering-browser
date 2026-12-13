@@ -1604,7 +1604,8 @@ panes stay within the available workspace height; the request ledger and
 inspector body scroll independently. Captured-tab and domain filters share a
 compact row at narrow widths. When the inspector is stacked below the ledger
 in a split under 800 px tall, however it was stacked, the ledger takes up to
-340 px while the inspector keeps 220 px, and its chrome gives the rows their
+340 px, or half of a taller split, while the inspector keeps 220 px, and its
+chrome gives the rows their
 space: the control rows lose their spare padding, the timing strip waits
 behind the footer's **Time range** button unless a range is set, and the
 footer becomes one flow of items. Where the ledger is wide enough for the
@@ -1971,7 +1972,8 @@ selects or moves a bucket, Shift+Arrow grows or shrinks the range, and Escape
 or **Clear range** removes it. Beside a short stacked inspector the strip
 waits behind the footer's **Time range** button, which shows it and hides it
 again (Return or Space, or a click) and keeps focus; a set range keeps the strip
-shown, and clearing a range there hides it again and moves focus to the button.
+shown. Clearing a range hides a strip the button had not opened and moves
+focus to the button; a strip the button opened stays shown with focus on it.
 The footer reads `N / M requests · X transferred
 · Y resources` for the matching requests of the whole session. Each item
 stays whole: a count never breaks across lines, and a longer item, such as a

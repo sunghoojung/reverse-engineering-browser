@@ -6413,6 +6413,12 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertFalse(browserInternal.isEnabled, "a held option cannot be changed here")
     XCTAssertTrue(browserNote.stringValue.contains("REB_CAPTURE_BROWSER_INTERNAL=1") && browserNote.stringValue.contains("saved choice, off"),
       browserNote.stringValue)
+    // REB_NATIVE_WASM_CALL_INDIRECT=0 has no option of its own; Settings names it beside Wasm dispatch sampling.
+    let dispatchNote: NSTextField = try settingsView(settings, "settings-option-wasm_dispatch-note")
+    XCTAssertTrue(dispatchNote.stringValue.contains("call_indirect sites are held off for this app run by REB_NATIVE_WASM_CALL_INDIRECT=0"),
+      dispatchNote.stringValue)
+    let dispatch: NSButton = try settingsView(settings, "settings-option-wasm_dispatch")
+    XCTAssertTrue(dispatch.isEnabled, "Wasm dispatch sampling itself stays a saved choice")
     let keychain: NSTextField = try settingsView(settings, "settings-keychain")
     XCTAssertTrue(keychain.stringValue.contains("mock Keychain"), keychain.stringValue)
     let brave: NSTextField = try settingsView(settings, "settings-brave")

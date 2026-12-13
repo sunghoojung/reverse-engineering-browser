@@ -90,6 +90,18 @@ struct LiveSessionOptions: Equatable {
     return held
   }
 
+  // A switch narrower than an option, held the same way: an explicit
+  // REB_NATIVE_WASM_CALL_INDIRECT=0 turns off call_indirect sampling only,
+  // under Wasm dispatch sampling, for every session of the app run
+  // (LiveSessionCoordinator.captureDefaults). It has no saved setting of its
+  // own; Settings names it beside that option. Any other value holds nothing,
+  // because Wasm dispatch off turns call_indirect sampling off with it.
+  static let callIndirectVariable = "REB_NATIVE_WASM_CALL_INDIRECT"
+
+  static func callIndirectHeldOff(_ environment: [String: String]) -> Bool {
+    environment[callIndirectVariable] == "0"
+  }
+
   // What a session starts with: `saved`, which is the start panel's choice for
   // the session it starts, else the saved choices, else the defaults, with
   // each option the environment holds in its place.

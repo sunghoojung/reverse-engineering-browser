@@ -766,7 +766,9 @@ A change saved while a session runs applies when the next session starts, and
 Settings says so while one runs. An open start panel takes a saved capture
 change at once, in place of what it showed, and says so; a Start sent before
 it saw the change is refused, so a session never starts from values Settings
-replaced. A file that exists but cannot be used (not
+replaced. `REB_NATIVE_WASM_CALL_INDIRECT=0` has no saved setting: it holds
+call_indirect sampling off for the app run, and Settings names it beside
+**Wasm dispatch sampling**. A file that exists but cannot be used (not
 JSON, not version 1, or a value of the wrong type) falls back to the defaults.
 Settings names the file and the reason, and the next change saves a valid
 file. Plain Tab reaches every control, with its focus ring drawn whether or

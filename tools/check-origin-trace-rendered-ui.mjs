@@ -365,7 +365,8 @@ fetch("/getcaptcha");
   // in the main pass, copied here once it has run (as it saves them when run
   // alone), and a settings file that cannot be used, which must leave data
   // sharing off with a notice. REB_CAPTURE_BROWSER_INTERNAL=1 holds its option
-  // for the run above the saved choice.
+  // for the run above the saved choice, and REB_NATIVE_WASM_CALL_INDIRECT=0
+  // holds call_indirect sampling off, which Settings names beside Wasm dispatch.
   const launchPreferences = join(launchStores, 'live-session-preferences-v1.json');
   await writeFile(launchPreferences, JSON.stringify({version: 1, mode: 'content', options: {extension_traffic: true}}), {mode: 0o600});
   await writeFile(join(launchStores, 'settings-v1.json'), JSON.stringify({version: 1, data_sharing: 'yes'}), {mode: 0o600});
@@ -377,7 +378,7 @@ fetch("/getcaptcha");
     REB_REQUEST_SIGNAL_STORE: join(launchStores, 'request-signals.jsonl'), REB_ARTIFACT_STORE: join(launchStores, 'artifacts'),
     REB_JS_INVOCATION_SITE_STORE: join(launchStores, 'js-invocation-sites-v1.json'),
     REB_LIVE_SESSION_PREFERENCES: launchPreferences, REB_SETTINGS_STORE: join(launchStores, 'settings-v1.json'),
-    REB_CAPTURE_BROWSER_INTERNAL: '1'};
+    REB_CAPTURE_BROWSER_INTERNAL: '1', REB_NATIVE_WASM_CALL_INDIRECT: '0'};
   launchTarget.OnlyTestIdentifiers = (launchOnly ? [only] : launchTests).map(name => `OriginTraceRenderedUITests/${name}`);
   const hostedLaunch = join(products, 'hosted-origin-trace-launch.xctestrun');
   await writeFile(hostedLaunch, '');

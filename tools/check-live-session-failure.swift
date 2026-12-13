@@ -452,6 +452,11 @@ enum LiveSessionFailureChecks {
     precondition(callIndirect("0", optionDefaults)["REB_NATIVE_WASM_CALL_INDIRECT"] == "0"
       && callIndirect("0", optionDefaults)["REB_NATIVE_WASM_DISPATCH"] == "1"
       && callIndirect("1", wasmOff)["REB_NATIVE_WASM_CALL_INDIRECT"] == "0", "call_indirect opt-out")
+    // Settings names that hold beside Wasm dispatch sampling: only an explicit 0 holds.
+    precondition(LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "0"])
+      && !LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "1"])
+      && !LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "no"])
+      && !LiveSessionOptions.callIndirectHeldOff([:]), "the call_indirect hold Settings names")
     // The saved mode applies unless the environment decides it.
     precondition(LiveCaptureMode.configured([:], saved: .metadata) == .metadata
       && LiveCaptureMode.configured(["REB_AUTOMATIC_CAPTURE_MODE": "content"], saved: .metadata) == .content

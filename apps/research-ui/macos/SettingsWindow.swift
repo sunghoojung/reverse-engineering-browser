@@ -330,6 +330,10 @@ final class SettingsWindow: NSObject {
       }
       if let need = LiveSessionOptions.needs[descriptor.key], let title = names[need] { text += " Needs \(title)." }
       if ["canvas_images", "invocation_digests"].contains(descriptor.key) { text += " Content mode only." }
+      if descriptor.key == "wasm_dispatch", LiveSessionOptions.callIndirectHeldOff(environment) {
+        text += " Its call_indirect sites are held off for this app run by \(LiveSessionOptions.callIndirectVariable)=0, "
+          + "which has no saved setting; br_table sites follow this choice."
+      }
       note.stringValue = text
     }
 

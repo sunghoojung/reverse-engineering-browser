@@ -458,10 +458,12 @@ Escape and Command-W must close it. Screenshots: `settings-open` and
 copies the capture defaults the main pass saved into the launch pass's
 `REB_LIVE_SESSION_PREFERENCES`, or saves the same Extension traffic choice
 when the launch pass runs alone. It also writes a `settings-v1.json` whose
-`data_sharing` is not a boolean, and sets `REB_CAPTURE_BROWSER_INTERNAL=1`.
-Settings must show the saved Extension traffic after the relaunch, show
-browser-internal traffic held on (disabled, naming the variable and the saved
-choice), and name the unusable settings file with data sharing off. Turning
+`data_sharing` is not a boolean, and sets `REB_CAPTURE_BROWSER_INTERNAL=1`
+and `REB_NATIVE_WASM_CALL_INDIRECT=0`. Settings must show the saved Extension
+traffic after the relaunch, show browser-internal traffic held on (disabled,
+naming the variable and the saved choice), name the call_indirect hold beside
+Wasm dispatch sampling, which stays enabled, and name the unusable settings
+file with data sharing off. Turning
 sharing on must save a valid user-only file holding only `version` and
 `data_sharing`, and the notice must go. The held value must never be saved.
 Screenshot: `settings-after-relaunch`.
@@ -618,8 +620,8 @@ Environment passed to the hosted bundle through the `.xctestrun`:
 - `REB_RENDERED_UI_PROBES`: absolute path of `probes.js`
 - `REB_RENDERED_UI_EXPECT`: JSON with the fixture's hostile markers and counts
 - `REB_DISABLE_AUTOMATIC_LIVE_SESSION=1` (`0` in the launch pass, which also
-  sets `REB_RENDERED_UI_LAUNCH=1`, the `REB_*_STORE` overrides and
-  `REB_CAPTURE_BROWSER_INTERNAL=1`)
+  sets `REB_RENDERED_UI_LAUNCH=1`, the `REB_*_STORE` overrides,
+  `REB_CAPTURE_BROWSER_INTERNAL=1` and `REB_NATIVE_WASM_CALL_INDIRECT=0`)
 - `REB_LIVE_SESSION_PREFERENCES` and `REB_SETTINGS_STORE`: the capture defaults
   and the data sharing setting, in the run's temporary directory, so no run
   reads or writes the researcher's own

@@ -1,5 +1,7 @@
 .DS_Store
 build/
+# A Rust module named build keeps its children here; build output never does.
+!/apps/origin-trace-backend/src/flow_graph/build/
 target/
 compile_commands.json
 *.o

@@ -101,6 +101,8 @@ function mountTrafficOverview(root, {onRange}) {
 
   function describe() {
     const range = model?.range;
+    // Read before Clear range hides: Chrome reports BODY once a focused button is hidden.
+    const held = root.contains(document.activeElement);
     const total = model ? ms(model.last - model.first) : '';
     label.textContent = !model ? 'No request timeline yet'
       : range ? `${ms(range.from - model.first)} – ${ms(range.to - model.first)} of ${total}` : `${total} · drag to filter by time`;
@@ -109,7 +111,7 @@ function mountTrafficOverview(root, {onRange}) {
     if (toggle) toggle.hidden = Boolean(range);
     // Clearing a range hides a strip the button had not opened; focus held
     // in it moves to the button that brings it back.
-    if (!range && root.contains(document.activeElement) && !root.getClientRects().length) toggle?.focus({preventScroll: true});
+    if (!range && held && !root.getClientRects().length) toggle?.focus({preventScroll: true});
     track.setAttribute('aria-valuemin', '0');
     track.setAttribute('aria-valuemax', String(Math.max(0, (model?.buckets.length ?? 1) - 1)));
     track.setAttribute('aria-valuenow', String(range ? bucketOf(range.from) : 0));

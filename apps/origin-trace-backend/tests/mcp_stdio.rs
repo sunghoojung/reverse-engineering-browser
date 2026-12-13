@@ -2137,6 +2137,107 @@ wait "$backend"
     }
 }
 
+/// Browser use end to end on a session this connection started: the
+/// browser tools are listed at full, page text is never a model parameter,
+/// an action reports where its evidence starts and get_events reads exactly
+/// what it caused, and what needs Accessibility or Screen Recording is
+/// refused by name rather than half done.
+#[cfg(unix)]
+#[test]
+fn an_agent_drives_its_browser_and_reads_what_each_action_caused() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp_with(&["--permission", "full"]);
+    let listed = mcp.request("tools/list", json!({}));
+    let tools = listed["result"]["tools"].as_array().unwrap();
+    let tool = |name: &str| {
+        tools
+            .iter()
+            .find(|tool| tool["name"] == name)
+            .unwrap_or_else(|| panic!("{name} is listed at full"))
+    };
+    for name in [
+        "get_browser_tabs",
+        "get_browser_snapshot",
+        "get_browser_screenshot",
+        "browser_action",
+    ] {
+        assert_eq!(tool(name)["annotations"]["readOnlyHint"], false, "{name}");
+    }
+    let snapshot = &tool("get_browser_snapshot")["inputSchema"]["properties"];
+    assert!(snapshot.get("page_text").is_none() && snapshot.get("limit").is_some());
+    let started = mcp.request(
+        "tools/call",
+        json!({"name": "start_live_session", "arguments": {"timeout_seconds": 30}}),
+    );
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    let opened = mcp.request(
+        "tools/call",
+        json!({"name": "browser_action", "arguments": {"body": {
+            "action": "new_tab", "url": "https://example.test/next"
+        }}}),
+    );
+    assert_eq!(opened["result"]["isError"], false, "{}", tool_text(&opened));
+    let opened = &opened["result"]["structuredContent"];
+    assert_eq!(opened["capture_observed"], true);
+    let after = opened["events_after"].as_str().unwrap();
+    let caused = mcp.request(
+        "tools/call",
+        json!({"name": "get_events", "arguments": {"after": after}}),
+    );
+    assert_eq!(caused["result"]["isError"], false, "{}", tool_text(&caused));
+    assert_eq!(
+        caused["result"]["structuredContent"]["events"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1,
+        "the new tab's one stored record"
+    );
+    let waited = mcp.request(
+        "tools/call",
+        json!({"name": "browser_action", "arguments": {"body": {
+            "action": "wait", "quiet_ms": 100, "timeout_ms": 3000
+        }}}),
+    );
+    assert_eq!(waited["result"]["isError"], false, "{}", tool_text(&waited));
+    assert_eq!(waited["result"]["structuredContent"]["settled"], true);
+    // A test process has neither Accessibility nor Screen Recording, so
+    // these are refused with a reason a model can act on.
+    for call in [
+        json!({"name": "get_browser_tabs"}),
+        json!({"name": "get_browser_snapshot"}),
+        json!({"name": "get_browser_screenshot", "arguments": {"refs": "1"}}),
+        json!({"name": "browser_action", "arguments": {"body": {"action": "click", "ref": "e1"}}}),
+        json!({"name": "browser_action", "arguments": {"body": {
+            "action": "navigate", "url": "https://example.test/other"
+        }}}),
+    ] {
+        let refused = mcp.request("tools/call", call.clone());
+        assert_eq!(refused["result"]["isError"], true, "{call}");
+        let text = tool_text(&refused);
+        assert!(
+            text.contains("dependency_unavailable") || text.contains("target_unavailable"),
+            "{call}: {text}"
+        );
+    }
+    let arguments = std::fs::read_to_string(&fixture.record).unwrap();
+    assert!(
+        !arguments.contains("https://example.test/other"),
+        "a refused navigate opens nothing"
+    );
+    let end = mcp.request(
+        "tools/call",
+        json!({"name": "session_action", "arguments": {"body": {"action": "end", "confirm": true}}}),
+    );
+    assert_eq!(end["result"]["isError"], false, "{}", tool_text(&end));
+    fixture.wait_ended("4242");
+}
+
 /// The agent path end to end: an unbound connection starts a session with
 /// named options, is moved to that exact backend, opens a URL in its capture
 /// browser, ends it, and is unbound again.
@@ -2778,6 +2879,35 @@ fn session_tools_need_their_flag_and_a_session_started_here() {
     let refused = starter.request("tools/call", end);
     assert_eq!(refused["result"]["isError"], true);
     assert!(tool_text(&refused).contains("acts only on a session this connection started"));
+    // The browser tools follow the same gate, and the screenshot is a
+    // content read on top of it.
+    let names = tool_names(&starter.request("tools/list", json!({})));
+    for name in ["get_browser_tabs", "get_browser_snapshot", "browser_action"] {
+        assert!(names.iter().any(|listed| listed == name), "{name}");
+    }
+    assert!(
+        !names
+            .iter()
+            .any(|listed| listed == "get_browser_screenshot")
+    );
+    for call in [
+        json!({"name": "browser_action", "arguments": {"body": {"action": "back"}}}),
+        json!({"name": "get_browser_tabs"}),
+    ] {
+        let refused = starter.request("tools/call", call);
+        assert_eq!(refused["result"]["isError"], true);
+        let text = tool_text(&refused);
+        assert!(
+            text.contains("acts only on a session this connection started"),
+            "{text}"
+        );
+    }
+    for call in [
+        json!({"name": "browser_action", "arguments": {"body": {"action": "back"}}}),
+        json!({"name": "get_browser_snapshot"}),
+    ] {
+        assert_eq!(mcp.request("tools/call", call)["error"]["code"], -32602);
+    }
 }
 
 /// `--permission` is one ordered setting over the individual flags. Each level
@@ -2815,6 +2945,10 @@ fn permission_levels_list_their_tools_and_gate_content() {
         assert_eq!(has("search_artifact_text"), content, "{level}");
         assert_eq!(has("start_live_session"), session, "{level}");
         assert_eq!(has("session_action"), session, "{level}");
+        for browser in ["get_browser_tabs", "get_browser_snapshot", "browser_action"] {
+            assert_eq!(has(browser), session, "{level} {browser}");
+        }
+        assert_eq!(has("get_browser_screenshot"), content && session, "{level}");
         assert!(has("get_artifacts") && has("inspect_wasm"), "{level}");
         let context = mcp.request("tools/call", json!({"name":"get_session_context"}));
         let admission = &context["result"]["structuredContent"]["mcp_admission"];

@@ -174,19 +174,6 @@ DecoderResult Base64Decode(std::span<const std::uint8_t> input, const bool url_s
   return Success(std::move(output));
 }
 
-int HexValue(const std::uint8_t byte) noexcept {
-  if (byte >= '0' && byte <= '9') {
-    return byte - '0';
-  }
-  if (byte >= 'a' && byte <= 'f') {
-    return byte - 'a' + 10;
-  }
-  if (byte >= 'A' && byte <= 'F') {
-    return byte - 'A' + 10;
-  }
-  return -1;
-}
-
 DecoderResult HexDecode(std::span<const std::uint8_t> input) {
   std::vector<std::uint8_t> digits;
   digits.reserve(input.size());

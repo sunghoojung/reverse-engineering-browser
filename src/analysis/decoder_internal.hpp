@@ -23,7 +23,21 @@ std::vector<std::uint8_t> Base64Encode(std::span<const std::uint8_t> input,
                                        bool url_safe,
                                        bool include_padding);
 DecoderResult Base64Decode(std::span<const std::uint8_t> input, bool url_safe);
-int HexValue(std::uint8_t byte) noexcept;
+
+// Called per digit by the hex, URL and JSON escape decoders.
+inline int HexValue(const std::uint8_t byte) noexcept {
+  if (byte >= '0' && byte <= '9') {
+    return byte - '0';
+  }
+  if (byte >= 'a' && byte <= 'f') {
+    return byte - 'a' + 10;
+  }
+  if (byte >= 'A' && byte <= 'F') {
+    return byte - 'A' + 10;
+  }
+  return -1;
+}
+
 DecoderResult HexDecode(std::span<const std::uint8_t> input);
 DecoderResult UrlEncode(std::span<const std::uint8_t> input);
 DecoderResult UrlDecode(std::span<const std::uint8_t> input);

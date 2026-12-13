@@ -61,6 +61,16 @@ the transport refuses frees its sample index and fills each sequence slot it
 took with a gap, as refused Wasm dispatch and call_indirect records do; and
 that a module verdict overwritten in the 256-entry ring is detected and resent.
 
+Wasm module backlog cases (`wasm_backlog_tests.h`, issue #561) hold the whole
+256 MiB artifact credit while 100,000 `br_table`, `call_indirect` and trap
+executions run on one thread. Each stream writes one named `_module_backlog`
+gap per window; `br_table` and `call_indirect` add their 32 overflow
+identities and, when the window closes, the omitted count. No refused record
+reaches the browser, takes a sequence number or a sample index, or allocates,
+a record whose module the window already carried is still kept, and the
+credit is exact to the byte when it frees. A guest capture the credit refuses
+spends no sample or sequence number and is named once per configuration.
+
 For ASan/UBSan, run:
 
 ```sh

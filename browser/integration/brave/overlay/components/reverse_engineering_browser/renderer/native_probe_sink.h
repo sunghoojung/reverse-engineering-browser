@@ -734,12 +734,20 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                              std::string_view source_url,
                              std::span<const std::uint8_t> content,
                              bool charged) noexcept;
-  // Sends one Wasm observation or guest capture with the module copy it
-  // carries, of any size, charged to the artifact credit; the browser releases
-  // it once it has copied the bytes out. Returns the reason for the gap the
-  // caller fills when nothing was sent, or empty.
+  // Charges the module copy a Wasm record or guest capture carries, of any
+  // size, to the artifact credit; the browser releases it once it has copied
+  // the bytes out. False when the credit cannot take it. The caller asks
+  // before the record takes a sample index or a sequence slot and counts a
+  // refusal with its window's other refusals, so a credit shortage under a hot
+  // loop writes a bounded number of records, not one gap per execution.
+  [[nodiscard]] bool ChargeWasmModule(std::span<const std::uint8_t> module_bytes) noexcept;
+  // Sends one Wasm record or guest capture whose module ChargeWasmModule
+  // charged. A retired caller sends nothing. A record not sent returns its
+  // credit, and the result is the reason for the gap the caller fills in the
+  // slot the record took; empty when it was sent.
   template <typename Emitter, typename Observation>
-  std::string_view SendWasmObservation(Emitter emitter,
+  std::string_view SendWasmObservation(bool retired,
+                                       Emitter emitter,
                                        const Observation& observation,
                                        std::uint64_t generation,
                                        std::string_view unavailable) noexcept;
@@ -776,16 +784,20 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
 
   // Coalesced per budget epoch, so once per sample window. A refused
   // transport emit is not: it fills the sequence slot its record took. A
-  // filter, per-function cap, per-site cap, or a full window records an
-  // overflow identity and does not stop the rest of the stream. The hook
-  // stays enabled until the omitted counter saturates.
+  // filter, per-function cap, per-site cap, a full window, or a module the
+  // artifact credit cannot take records an overflow identity and does not
+  // stop the rest of the stream. The hook stays enabled until the omitted
+  // counter saturates.
   enum class NativeWasmOmission : std::size_t {
     kInput,
     kBudget,
     kFiltered,
     kFunctionBudget,
-    kSiteBudget
+    kSiteBudget,
+    kModuleBacklog
   };
+  static constexpr std::size_t kNativeWasmOmissionCount =
+      static_cast<std::size_t>(NativeWasmOmission::kModuleBacklog) + 1;
   // kRecorded: this epoch's gap is already in the queue, or this call just
   // enqueued it. kBusy: another thread holds the in-flight claim. kRefused:
   // the emit was refused, or a newer budget epoch already owns the slot.
@@ -954,7 +966,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<std::uint64_t> native_wasm_window_claims_{0};
   std::atomic<std::uint64_t> native_wasm_next_sample_{0};
   std::atomic<std::uint64_t> native_wasm_window_started_ns_{0};
-  std::array<std::atomic<std::uint64_t>, 5> native_wasm_gap_epochs_{};
+  std::array<std::atomic<std::uint64_t>, kNativeWasmOmissionCount> native_wasm_gap_epochs_{};
   // Saturation of the overflow omitted count, not a full window and not a
   // per-function, per-module, or per-site refusal. The hook stays enabled
   // after those refusals so later executions can be named. The next window
@@ -990,7 +1002,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<NativeWasmIndirectEmitter> native_wasm_indirect_emitter_{nullptr};
   std::atomic<std::uint64_t> native_wasm_indirect_window_claims_{0};
   std::atomic<std::uint64_t> native_wasm_indirect_next_sample_{0};
-  std::array<std::atomic<std::uint64_t>, 5> native_wasm_indirect_gap_epochs_{};
+  std::array<std::atomic<std::uint64_t>, kNativeWasmOmissionCount>
+      native_wasm_indirect_gap_epochs_{};
   // Same saturation rule as native_wasm_capped_epoch_.
   std::atomic<std::uint64_t> native_wasm_indirect_capped_epoch_{0};
   std::array<std::atomic<std::uint64_t>, kNativeWasmOverflowRingLimit>
@@ -1032,8 +1045,13 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<NativeWasmExecutionEmitter> native_wasm_execution_emitter_{nullptr};
   std::atomic<NativeWasmExecutionNudge> native_wasm_execution_nudge_{nullptr};
   std::atomic<std::uint64_t> native_wasm_execution_window_claims_{0};
-  // Per budget epoch, like native_wasm_gap_epochs_.
-  std::array<std::atomic<std::uint64_t>, 2> native_wasm_execution_gap_epochs_{};
+  // Per budget epoch, like native_wasm_gap_epochs_: input, a full window, and
+  // a module the artifact credit cannot take.
+  static constexpr std::size_t kNativeWasmExecutionInputGap = 0, kNativeWasmExecutionBudgetGap = 1,
+                               kNativeWasmExecutionModuleBacklogGap = 2,
+                               kNativeWasmExecutionGapCount = 3;
+  std::array<std::atomic<std::uint64_t>, kNativeWasmExecutionGapCount>
+      native_wasm_execution_gap_epochs_{};
   // Configuration generation to interrupt, or 0 when no request is waiting.
   // A stack check consumes it only when that thread has an open host call
   // for the same generation.
@@ -1122,13 +1140,14 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   [[nodiscard]] std::optional<std::uint32_t> ClaimNativeGuestSample(std::uint64_t generation,
                                                                     std::uint32_t limit) noexcept;
   void ReleaseNativeGuestSample(std::uint64_t generation, std::uint32_t index) noexcept;
-  // Coalesced guest gaps, at most one of each per configuration.
-  // A refused capture emit is not coalesced: it fills its own slots.
+  // Coalesced guest gaps, at most one of each per configuration. A refused
+  // capture emit is not coalesced: it fills its own slots. A module the
+  // artifact credit cannot take is refused before any slot is taken.
   static constexpr std::size_t kGuestSampleLimitGap = 0, kGuestInvocationLimitGap = 1,
                                kGuestSnapshotGap = 2, kGuestHostTransportGap = 3,
                                kGuestAdapterRestartGap = 4, kGuestRuntimeIdentityGap = 5,
                                kGuestModuleUnavailableGap = 6, kGuestParentUnresolvedGap = 7,
-                               kGuestGapCount = 8;
+                               kGuestModuleBacklogGap = 8, kGuestGapCount = 9;
   std::array<std::atomic<std::uint64_t>, kGuestGapCount> native_guest_gap_generations_{};
   // Recent module verdicts, (token << 1) | accepted. Tokens are process-unique
   // renderer sequence numbers, so a stale verdict can never match a new send.

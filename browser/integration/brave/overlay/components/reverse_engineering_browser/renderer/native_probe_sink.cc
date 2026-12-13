@@ -1979,17 +1979,18 @@ bool NativeProbeSink::TryChargeArtifactCredit(const std::uint64_t bytes) noexcep
   return true;
 }
 
+bool NativeProbeSink::ChargeWasmModule(const std::span<const std::uint8_t> module_bytes) noexcept {
+  return module_bytes.empty() || TryChargeArtifactCredit(module_bytes.size());
+}
+
 template <typename Emitter, typename Observation>
-std::string_view NativeProbeSink::SendWasmObservation(const Emitter emitter,
+std::string_view NativeProbeSink::SendWasmObservation(const bool retired,
+                                                      const Emitter emitter,
                                                       const Observation& observation,
                                                       const std::uint64_t generation,
                                                       const std::string_view unavailable) noexcept {
-  const std::uint64_t bytes = observation.module_bytes.size();
-  if (bytes != 0 && !TryChargeArtifactCredit(bytes)) {
-    return "native_wasm_module_backlog";
-  }
-  if (!emitter || !emitter(observation, generation)) {
-    ReleaseArtifactCredit(bytes);
+  if (retired || !emitter || !emitter(observation, generation)) {
+    ReleaseArtifactCredit(observation.module_bytes.size());
     return unavailable;
   }
   return {};
@@ -3458,10 +3459,13 @@ NativeProbeSink::NativeWasmGapClaim NativeProbeSink::NoteNativeWasmDispatchOmiss
   // The odd value is an in-flight claim; a newer budget epoch is left alone.
   while (previous < budget_epoch - 1) {
     if (slot.compare_exchange_weak(previous, budget_epoch - 1, std::memory_order_acq_rel)) {
-      constexpr std::array<std::string_view, 5> reasons{
-          "native_wasm_dispatch_input_unavailable", "native_wasm_dispatch_budget_incomplete",
-          "native_wasm_dispatch_filtered", "native_wasm_dispatch_function_budget_incomplete",
-          "native_wasm_dispatch_site_budget_incomplete"};
+      constexpr std::array<std::string_view, kNativeWasmOmissionCount> reasons{
+          "native_wasm_dispatch_input_unavailable",
+          "native_wasm_dispatch_budget_incomplete",
+          "native_wasm_dispatch_filtered",
+          "native_wasm_dispatch_function_budget_incomplete",
+          "native_wasm_dispatch_site_budget_incomplete",
+          "native_wasm_dispatch_module_backlog"};
       const bool retained = RecordRuntimeBufferEvent(NativeProbeType::kGap, admission.frame_id,
                                                      reasons[static_cast<std::size_t>(reason)],
                                                      admission.generation) != 0;
@@ -3570,45 +3574,58 @@ void NativeProbeSink::RecordNativeWasmDispatch(std::uint64_t execution_context_i
   const auto claim = every_record ? WasmWindowClaim::kClaimed
                                   : ClaimWasmWindow(native_wasm_window_claims_, epoch,
                                                     kNativeWasmDispatchSampleBudget);
-  const auto ordinal = claim == WasmWindowClaim::kClaimed
-                           ? native_wasm_next_sample_.fetch_add(1, std::memory_order_relaxed)
-                           : 0;
-  if (claim != WasmWindowClaim::kClaimed || ordinal > kNativeWasmLastSampleIndex) {
+  if (claim != WasmWindowClaim::kClaimed) {
     // A full window keeps this execution as a compact identity, or, past the
     // ring, the omitted count. The per-function key is released: an overflow
     // identity is not a retained sample. The stream stays enabled so later
     // executions can still be named.
-    if (claim == WasmWindowClaim::kClaimed)
-      release_window();
     release_keys();
     if (claim != WasmWindowClaim::kClosed)
       RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
     return;
   }
-  // A window that turns over from here keeps this claim: the sample index
-  // and the module binding stay valid. A retired configuration does not.
-  if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
-    release_window();
-    release_keys();
-    return;
-  }
-  observation.sample_index = static_cast<std::uint32_t>(ordinal);
   const auto module =
       DescribeWasmModule(admission.generation, epoch, frame_id, execution_context_id,
                          document_token_high, document_token_low, module_bytes);
   observation.module_token = BoundWasmModuleToken(module);
   if (observation.module_token)
     observation.module_bytes = {};
+  // A record whose module the credit cannot take is refused before it takes
+  // a sample index or a sequence slot, so it leaves no hole to fill. It is
+  // counted like a full window: one named gap per window, then an overflow
+  // identity or the omitted count. Its claim and key go back for a record
+  // whose module this window already carried, and the module stays unbound,
+  // so the thread's next record that names it offers the bytes again.
+  if (!ChargeWasmModule(observation.module_bytes)) {
+    release_window();
+    release_keys();
+    RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kModuleBacklog, observation);
+    return;
+  }
+  const auto ordinal = native_wasm_next_sample_.fetch_add(1, std::memory_order_relaxed);
+  if (ordinal > kNativeWasmLastSampleIndex) {
+    ReleaseArtifactCredit(observation.module_bytes.size());
+    release_window();
+    release_keys();
+    RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
+    return;
+  }
+  // A window that turns over from here keeps this claim: the sample index
+  // and the module binding stay valid. A retired configuration does not.
+  if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
+    ReleaseArtifactCredit(observation.module_bytes.size());
+    release_window();
+    release_keys();
+    return;
+  }
+  observation.sample_index = static_cast<std::uint32_t>(ordinal);
   observation.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   constexpr std::string_view kUnavailable = "native_wasm_dispatch_transport_unavailable";
-  const std::string_view refused =
-      config_generation_.load(std::memory_order_acquire) != admission.generation
-          ? kUnavailable
-          : SendWasmObservation(native_wasm_emitter_.load(std::memory_order_acquire), observation,
-                                admission.generation, kUnavailable);
+  const std::string_view refused = SendWasmObservation(
+      config_generation_.load(std::memory_order_acquire) != admission.generation,
+      native_wasm_emitter_.load(std::memory_order_acquire), observation, admission.generation,
+      kUnavailable);
   if (!refused.empty()) {
-    // Unbound, so a module the credit refused is offered again with the next
-    // sample.
     release_window();
     release_keys();
     FillSequenceGap(observation.header, refused, admission.generation);
@@ -3706,10 +3723,13 @@ NativeProbeSink::NativeWasmGapClaim NativeProbeSink::NoteNativeWasmIndirectOmiss
   auto previous = slot.load(std::memory_order_acquire);
   while (previous < budget_epoch - 1) {
     if (slot.compare_exchange_weak(previous, budget_epoch - 1, std::memory_order_acq_rel)) {
-      constexpr std::array<std::string_view, 5> reasons{
-          "native_wasm_indirect_input_unavailable", "native_wasm_indirect_budget_incomplete",
-          "native_wasm_indirect_filtered", "native_wasm_indirect_function_budget_incomplete",
-          "native_wasm_indirect_site_budget_incomplete"};
+      constexpr std::array<std::string_view, kNativeWasmOmissionCount> reasons{
+          "native_wasm_indirect_input_unavailable",
+          "native_wasm_indirect_budget_incomplete",
+          "native_wasm_indirect_filtered",
+          "native_wasm_indirect_function_budget_incomplete",
+          "native_wasm_indirect_site_budget_incomplete",
+          "native_wasm_indirect_module_backlog"};
       const bool retained = RecordRuntimeBufferEvent(NativeProbeType::kGap, admission.frame_id,
                                                      reasons[static_cast<std::size_t>(reason)],
                                                      admission.generation) != 0;
@@ -3851,40 +3871,47 @@ void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation obs
   const auto claim = every_record ? WasmWindowClaim::kClaimed
                                   : ClaimWasmWindow(native_wasm_indirect_window_claims_, epoch,
                                                     kNativeWasmIndirectSampleBudget);
-  const auto ordinal =
-      claim == WasmWindowClaim::kClaimed
-          ? native_wasm_indirect_next_sample_.fetch_add(1, std::memory_order_relaxed)
-          : 0;
-  if (claim != WasmWindowClaim::kClaimed || ordinal > kNativeWasmLastSampleIndex) {
-    if (claim == WasmWindowClaim::kClaimed)
-      release_window();
+  if (claim != WasmWindowClaim::kClaimed) {
     release_keys();
     if (claim != WasmWindowClaim::kClosed)
       RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
     return;
   }
-  if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
-    release_window();
-    release_keys();
-    return;
-  }
-  observation.sample_index = static_cast<std::uint32_t>(ordinal);
   const auto module = DescribeWasmModule(
       admission.generation, epoch, frame_id, observation.execution_context_id,
       observation.document_token_high, observation.document_token_low, observation.module_bytes);
   observation.module_token = BoundWasmModuleToken(module);
   if (observation.module_token)
     observation.module_bytes = {};
+  // Refused before a sample index or a sequence slot, as on br_table.
+  if (!ChargeWasmModule(observation.module_bytes)) {
+    release_window();
+    release_keys();
+    RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kModuleBacklog, observation);
+    return;
+  }
+  const auto ordinal = native_wasm_indirect_next_sample_.fetch_add(1, std::memory_order_relaxed);
+  if (ordinal > kNativeWasmLastSampleIndex) {
+    ReleaseArtifactCredit(observation.module_bytes.size());
+    release_window();
+    release_keys();
+    RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
+    return;
+  }
+  if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
+    ReleaseArtifactCredit(observation.module_bytes.size());
+    release_window();
+    release_keys();
+    return;
+  }
+  observation.sample_index = static_cast<std::uint32_t>(ordinal);
   observation.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   constexpr std::string_view kUnavailable = "native_wasm_indirect_transport_unavailable";
-  const std::string_view refused =
-      config_generation_.load(std::memory_order_acquire) != admission.generation
-          ? kUnavailable
-          : SendWasmObservation(native_wasm_indirect_emitter_.load(std::memory_order_acquire),
-                                observation, admission.generation, kUnavailable);
+  const std::string_view refused = SendWasmObservation(
+      config_generation_.load(std::memory_order_acquire) != admission.generation,
+      native_wasm_indirect_emitter_.load(std::memory_order_acquire), observation,
+      admission.generation, kUnavailable);
   if (!refused.empty()) {
-    // Unbound, so a module the credit refused is offered again with the next
-    // sample.
     release_window();
     release_keys();
     FillSequenceGap(observation.header, refused, admission.generation);
@@ -4034,8 +4061,9 @@ bool NativeProbeSink::NoteNativeWasmExecutionOmission(const VmAdmission& admissi
   auto previous = slot.load(std::memory_order_acquire);
   while (previous < budget_epoch - 1) {
     if (slot.compare_exchange_weak(previous, budget_epoch - 1, std::memory_order_acq_rel)) {
-      constexpr std::array<std::string_view, 2> reasons{"native_wasm_execution_input_unavailable",
-                                                        "native_wasm_execution_budget_incomplete"};
+      constexpr std::array<std::string_view, kNativeWasmExecutionGapCount> reasons{
+          "native_wasm_execution_input_unavailable", "native_wasm_execution_budget_incomplete",
+          "native_wasm_execution_module_backlog"};
       const bool retained = RecordRuntimeBufferEvent(NativeProbeType::kGap, admission.frame_id,
                                                      reasons[reason], admission.generation) != 0;
       auto claimed = budget_epoch - 1;
@@ -4215,13 +4243,13 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
   if (epoch < 2 || (epoch & 1U) != 0)
     return false;
   if (!IsValidNativeWasmExecutionInput(observation)) {
-    NoteNativeWasmExecutionOmission(admission, 0, epoch);
+    NoteNativeWasmExecutionOmission(admission, kNativeWasmExecutionInputGap, epoch);
     return false;
   }
   const bool every_record = native_wasm_every_record_.load(std::memory_order_relaxed);
   if (!every_record && ClaimWasmWindow(native_wasm_execution_window_claims_, epoch,
                                        kNativeWasmExecutionBudget) != WasmWindowClaim::kClaimed) {
-    NoteNativeWasmExecutionOmission(admission, 1, epoch);
+    NoteNativeWasmExecutionOmission(admission, kNativeWasmExecutionBudgetGap, epoch);
     return false;
   }
   // Bytes go once per window per module, like the observation streams.
@@ -4231,13 +4259,20 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
   observation.module_token = BoundWasmModuleToken(module);
   if (observation.module_token)
     observation.module_bytes = {};
+  // Refused before a sequence slot and named once per window, like a full
+  // window. This stream keeps no overflow identities.
+  if (!ChargeWasmModule(observation.module_bytes)) {
+    if (!every_record)
+      ReleaseWasmWindow(native_wasm_execution_window_claims_, epoch);
+    NoteNativeWasmExecutionOmission(admission, kNativeWasmExecutionModuleBacklogGap, epoch);
+    return false;
+  }
   observation.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   constexpr std::string_view kUnavailable = "native_wasm_execution_transport_unavailable";
-  const std::string_view refused =
-      config_generation_.load(std::memory_order_acquire) != admission.generation
-          ? kUnavailable
-          : SendWasmObservation(native_wasm_execution_emitter_.load(std::memory_order_acquire),
-                                observation, admission.generation, kUnavailable);
+  const std::string_view refused = SendWasmObservation(
+      config_generation_.load(std::memory_order_acquire) != admission.generation,
+      native_wasm_execution_emitter_.load(std::memory_order_acquire), observation,
+      admission.generation, kUnavailable);
   if (!refused.empty()) {
     if (!every_record)
       ReleaseWasmWindow(native_wasm_execution_window_claims_, epoch);
@@ -5428,9 +5463,20 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
                             "native_guest_snapshot_reentry");
     return;
   }
+  // A module the credit cannot take is refused before the snapshot, a sample
+  // index or a sequence number, so it fills no slot, and it is named once per
+  // configuration like the other guest omissions. The document stays unsent,
+  // so its next sample offers the bytes again.
+  const auto module_copy = send_module ? module_bytes : std::span<const std::uint8_t>{};
+  if (!ChargeWasmModule(module_copy)) {
+    NoteNativeGuestOmission(generation, frame_id, kGuestModuleBacklogGap,
+                            "native_guest_module_backlog");
+    return;
+  }
   GuestSnapshotGuard snapshot_guard(guest_thread);
   auto& snapshot = guest_thread.snapshot;
   if (!ResolveNativeGuestSnapshot(*site, view, snapshot) || guest_thread.snapshot_cancelled) {
+    ReleaseArtifactCredit(module_copy.size());
     NoteNativeGuestOmission(generation, frame_id, kGuestSnapshotGap,
                             "native_guest_state_unavailable");
     return;
@@ -5439,6 +5485,7 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
   // A claim is one atomic step whatever the limit.
   const auto claimed = ClaimNativeGuestSample(generation, adapter->sample_limit);
   if (!claimed) {
+    ReleaseArtifactCredit(module_copy.size());
     auto previous = native_guest_capped_generation_.load(std::memory_order_acquire);
     while (previous < generation && !native_guest_capped_generation_.compare_exchange_weak(
                                         previous, generation, std::memory_order_acq_rel)) {
@@ -5511,22 +5558,20 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
   capture.document_token_low = document_token_low;
   capture.source_url = source_url;
   capture.adapter_json = adapter->json;
-  capture.module_bytes = send_module ? module_bytes : std::span<const std::uint8_t>{};
+  capture.module_bytes = module_copy;
   capture.bytecode_bytes = std::span(snapshot.bytes.data(), snapshot.memory_length);
   const auto writes_before_send =
       send_module ? native_guest_module_status_next_.load(std::memory_order_acquire) : 0;
   const auto emit = native_guest_capture_.load(std::memory_order_acquire);
   constexpr std::string_view kUnavailable = "native_guest_transport_unavailable";
   const std::string_view refused =
-      guest_thread.snapshot_cancelled ||
-              config_generation_.load(std::memory_order_acquire) != generation
-          ? kUnavailable
-          : SendWasmObservation(emit, capture, generation, kUnavailable);
+      SendWasmObservation(guest_thread.snapshot_cancelled ||
+                              config_generation_.load(std::memory_order_acquire) != generation,
+                          emit, capture, generation, kUnavailable);
   if (!refused.empty()) {
     // Nothing reached the browser. The sample index is free again, and each
     // sequence number this sample took becomes a gap in its own slot; a new
     // marker is dropped so the next sample of the activation takes another.
-    // A module the credit refused is offered again with that next sample.
     ReleaseNativeGuestSample(generation, sample_index);
     FillSequenceGap(event.header, refused, generation);
     if (new_marker) {

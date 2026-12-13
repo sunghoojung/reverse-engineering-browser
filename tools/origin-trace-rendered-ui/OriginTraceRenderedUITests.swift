@@ -978,6 +978,23 @@ final class OriginTraceRenderedUITests: XCTestCase {
       "\(context): the list cuts off its footer: \(footer)")
   }
 
+  // A list stacked above an open request keeps whole rows in view, whether
+  // the window or a dock stacked it (#551): the short split compacts the
+  // list's chrome and gives it the larger share.
+  @MainActor
+  private func assertTrafficListRows(_ ui: Harness, _ context: String, shortSplit: Bool, atLeast minimum: Int) async throws {
+    let list = try await ui.json("""
+      (() => { const rows = document.querySelector('#request-rows'), row = rows.querySelector('.request-row');
+        const grid = document.querySelector('#screen-traffic .traffic-grid'), box = node => node.getBoundingClientRect();
+        return {shortSplit: grid.dataset.shortSplit ?? 'unset', split: box(grid).height, list: box(grid.querySelector('.request-pane')).height,
+          rowsHeight: rows.clientHeight, rowHeight: row?.offsetHeight ?? 0,
+          visible: row ? Math.floor((rows.clientHeight + 0.5) / row.offsetHeight) : 0}; })()
+      """)
+    print("RENDERED_UI_TRAFFIC_ROWS \(context) \(list)")
+    XCTAssertEqual(list["shortSplit"] as? String, String(shortSplit), "\(context): the split's compact state: \(list)")
+    XCTAssertGreaterThanOrEqual(list["visible"] as? Int ?? 0, minimum, "\(context): the list keeps \(minimum) whole rows in view: \(list)")
+  }
+
   // Columns fit the table, every cell with text has a tooltip, and Size, the
   // waterfall and the timing strip follow the fixture's recorded lengths and
   // timestamps. The strip and the column menu work from the keyboard.
@@ -1093,6 +1110,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await assertInert(ui, "\(size.name) traffic detail")
       try await assertLayout(ui, "#screen-traffic", "\(size.name) traffic detail")
       try await assertFooterItemsWhole(ui, "\(size.name) traffic detail")
+      // Beside the inspector at the default window, below it at the narrowest.
+      try await assertTrafficListRows(ui, "\(size.name) traffic detail", shortSplit: size.name == "narrow", atLeast: size.name == "narrow" ? 4 : 8)
       try await ui.screenshot("traffic-detail-\(size.name)")
 
       // End and Home reach the ends of the whole list through unmounted rows; focus follows the selection.
@@ -5259,6 +5278,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await ui.waitUntil("\(on) && __rebUiProbe.count('#agent-consent-accept') === 0", timeout: 20, "the agent did not turn on")
     try await ui.click("#screen-traffic .request-row", containing: expected.requestBodyHost)
     try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "request detail did not open")
+    // The dock stacks the Traffic split at this width; the list stays usable.
+    try await assertTrafficListRows(ui, "agent dock traffic detail", shortSplit: true, atLeast: 5)
     // The stand-in provider streams this answer a word at a time until the app hangs up.
     try await ui.click("#agent-input")
     try await ui.type("Stream slowly")

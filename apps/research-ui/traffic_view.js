@@ -1130,5 +1130,28 @@ function setTrafficHeaderGapsOpen(button, detail, open) {
   detail.hidden = !open;
 }
 
+// A split shorter than this, with the inspector stacked below the list, leaves
+// the list's filters, notices and footer most of its half. app.css keys the
+// compact list, and a larger share for it, to data-short-split, whatever
+// stacked the split: a narrow window or the Agent or Cross-references dock.
+// The height is the split's, never the list's, so compacting the list cannot
+// change the answer.
+const TRAFFIC_SHORT_SPLIT_HEIGHT = 800;
+function watchTrafficSplit(grid) {
+  const list = grid?.querySelector('.request-pane'), detail = grid?.querySelector('.detail-pane');
+  if (!list || !detail || typeof ResizeObserver !== 'function') return;
+  const update = () => {
+    // A hidden screen has no layout to judge; it keeps the last answer.
+    const height = grid.getBoundingClientRect().height;
+    if (!height) return;
+    const stacked = !detail.hidden && detail.getBoundingClientRect().top >= list.getBoundingClientRect().bottom - 1;
+    const short = String(stacked && height < TRAFFIC_SHORT_SPLIT_HEIGHT);
+    if (grid.dataset.shortSplit !== short) grid.dataset.shortSplit = short;
+  };
+  const observer = new ResizeObserver(update);
+  for (const node of [grid, list, detail]) observer.observe(node);
+  update();
+}
+
 // Reuse the explicit export-copy policy from the offline client-project command.
 if (typeof module === 'object' && module?.exports && typeof require === 'function') module.exports = {trafficCaptureDocument};

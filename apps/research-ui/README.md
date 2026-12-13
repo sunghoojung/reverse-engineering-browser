@@ -1599,11 +1599,21 @@ sortable columns (see [Traffic columns and filters](#traffic-columns-and-filters
 **Capture order** restores the evidence order. The selected request opens
 General, Headers, Payload, Preview, Response, Cookies, Initiator, Timing,
 Signals and Evidence beside the ledger above 1100 px, or below it in narrow
-windows. Both panes stay within the available workspace height; the request
-ledger and inspector body scroll independently. Captured-tab and domain filters
-share a compact row at narrow widths. Native capture records the method, host,
-status and lifecycle timing of each request, and the request body's length,
-type and SHA-256. Initiator shows the request call stack natively recorded
+windows and beside an open Agent or Cross-references dock up to 1520 px. Both
+panes stay within the available workspace height; the request ledger and
+inspector body scroll independently. Captured-tab and domain filters share a
+compact row at narrow widths. When the inspector is stacked below the ledger
+in a split under 800 px tall, however it was stacked, the ledger takes up to
+340 px while the inspector keeps 220 px, and folds its chrome so the rows keep
+their space: the filter shares a line with the tab and domain filters, the
+type chips share theirs with the flags, the timing strip hides unless a range
+is set, and the footer's counts flow beside its buttons. At the 760 by 560 minimum
+window this keeps four rows in view beside an open request, and five at 1180
+by 677 with the Agent dock open. A narrower list beside the inspector, as
+DevTools shows, would leave the inspector about 400 px for headers and bodies
+at those sizes, so the split stacks instead. Native capture records the
+method, host, status and lifecycle timing of each request, and the request
+body's length, type and SHA-256. Initiator shows the request call stack natively recorded
 when the renderer or a dedicated, shared or service worker started the request
 or a script navigation, innermost first with `await` separators, an
 omitted-frames marker, and each async task it came from (`setTimeout`,
@@ -1979,12 +1989,12 @@ browser that recorded this session. Current capture keeps every body whole.`
   bound, and the loaded rows before the first read answers.
 - The Payload and Response tabs and the Request URL row name the same reason
   for one body; no line asks to raise a setting, since none exists.
-- In the short stacked layout (at most 1,100 by 650 px) with a request open, the
-  line becomes a one-line **Bodies not kept** button (or the one reason's
-  label) beside the footer's own, so the ledger keeps its rows. Return or
-  Space opens the whole sentence above the footer; Escape, focus leaving it, a
-  press anywhere else or closing the request closes it, so it never stays over
-  the rows unasked.
+- In the short stacked layout (an inspector stacked below the ledger in a split
+  under 800 px tall) with a request open, the line becomes a one-line **Bodies
+  not kept** button (or the one reason's label) beside the footer's own, so the
+  ledger keeps its rows. Return or Space opens the whole sentence above the
+  footer; Escape, focus leaving it, a press anywhere else or closing the
+  request closes it, so it never stays over the rows unasked.
 
 The filter box matches the method, URL or host and status as literal,
 case-insensitive text. `-text` excludes rows that contain it. `domain:` (with

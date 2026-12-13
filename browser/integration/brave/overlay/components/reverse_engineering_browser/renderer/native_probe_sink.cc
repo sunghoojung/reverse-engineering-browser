@@ -3119,6 +3119,20 @@ constexpr std::uint64_t WasmOverflowOmittedWord(const std::uint64_t generation,
   return (static_cast<std::uint64_t>(static_cast<std::uint32_t>(generation)) << 32) | count;
 }
 
+// Generations and budget epochs only grow, so a scope installed for a later
+// one belongs to a newer window. Wasm records can come from more than one
+// thread (the sink does not require the main thread), and a producer can
+// stop between its epoch check and the scope installation while another
+// thread turns the window over and counts refusals. That stale producer must
+// not replace the newer scope: its zero count would erase the newer window's.
+constexpr bool IsNewerWasmOverflowScope(const std::uint64_t installed_generation,
+                                        const std::uint64_t installed_epoch,
+                                        const std::uint64_t generation,
+                                        const std::uint64_t epoch) noexcept {
+  return installed_generation > generation ||
+         (installed_generation == generation && installed_epoch > epoch);
+}
+
 void NativeProbeSink::RememberNativeWasmOverflowScope(NativeWasmOverflowAccount& account,
                                                       const VmAdmission& admission,
                                                       const std::uint64_t budget_epoch) noexcept {
@@ -3140,9 +3154,17 @@ void NativeProbeSink::RememberNativeWasmOverflowScope(NativeWasmOverflowAccount&
   }
   const auto current = account.scope_sequence.load(std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_acquire);
-  if ((current & 1U) != 0 ||
-      account.generation.load(std::memory_order_relaxed) != admission.generation ||
-      account.epoch.load(std::memory_order_relaxed) != budget_epoch) {
+  const auto installed_generation = account.generation.load(std::memory_order_relaxed);
+  const auto installed_epoch = account.epoch.load(std::memory_order_relaxed);
+  // Only writers change the scope and this one holds `writing`, so an even
+  // sequence here is a complete scope: a newer one stays.
+  if ((current & 1U) == 0 && IsNewerWasmOverflowScope(installed_generation, installed_epoch,
+                                                      admission.generation, budget_epoch)) {
+    account.writing.store(0, std::memory_order_release);
+    return;
+  }
+  if ((current & 1U) != 0 || installed_generation != admission.generation ||
+      installed_epoch != budget_epoch) {
     const auto sequence = account.scope_sequence.load(std::memory_order_relaxed);
     // An odd sequence here means a previous writer stopped before publishing.
     // Step from the last even value so this publish ends even.
@@ -3175,9 +3197,19 @@ void NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
   for (int attempt = 0; attempt < 64; ++attempt) {
     const auto sequence = account.scope_sequence.load(std::memory_order_relaxed);
     std::atomic_thread_fence(std::memory_order_acquire);
-    if ((sequence & 1U) != 0 ||
-        account.generation.load(std::memory_order_relaxed) != admission.generation ||
-        account.epoch.load(std::memory_order_relaxed) != budget_epoch) {
+    const auto installed_generation = account.generation.load(std::memory_order_relaxed);
+    const auto installed_epoch = account.epoch.load(std::memory_order_relaxed);
+    if ((sequence & 1U) != 0 || installed_generation != admission.generation ||
+        installed_epoch != budget_epoch) {
+      // A newer window owns the account: this execution raced the turnover
+      // and stays uncounted, which the omitted count, a lower bound, allows.
+      if ((sequence & 1U) == 0 && IsNewerWasmOverflowScope(installed_generation, installed_epoch,
+                                                           admission.generation, budget_epoch)) {
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (account.scope_sequence.load(std::memory_order_relaxed) == sequence)
+          return;
+        continue;
+      }
       RememberNativeWasmOverflowScope(account, admission, budget_epoch);
       continue;
     }

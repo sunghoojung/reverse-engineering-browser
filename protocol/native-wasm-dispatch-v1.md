@@ -787,7 +787,9 @@ The count is not incremented until that admission is visible, so the record
 cannot mix two executions or name an older epoch. The counter word is tagged
 with that admission's budget epoch. Installing a later epoch's scope stores a
 new tag and a zero count, so a late increment cannot be added to the next
-epoch. A probe queue that cannot take the coalesced budget gap does not also
+epoch. A producer still holding an earlier window's admission, on another
+thread, never replaces a later window's scope, so it cannot reset that
+window's count; its own execution stays uncounted. A probe queue that cannot take the coalesced budget gap does not also
 push the identity; that execution is one queue drop, and it does not consume
 a ring slot. A probe queue that cannot take an identity does not consume a
 ring slot either; that loss stays a queue drop. A probe queue that cannot

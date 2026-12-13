@@ -952,26 +952,27 @@ final class OriginTraceRenderedUITests: XCTestCase {
     }
   }
 
-  // Where the Traffic footer's counts are separate boxes, each, such as
-  // "98.0 kB transferred ·", stays on one line. The footer sits below the rows
-  // and inside the list, whatever its height.
+  // The Traffic footer's items break between each other in every layout: a
+  // count, such as "98.0 kB transferred ·", never breaks, and a longer item
+  // breaks only when it fills the footer's width. The footer sits below the
+  // rows and inside the list, whatever its height.
   @MainActor
   private func assertFooterItemsWhole(_ ui: Harness, _ context: String) async throws {
     let footer = try await ui.json("""
       (() => { const status = document.querySelector('#request-window-status'), width = status.getBoundingClientRect().width;
         const lines = item => { const range = document.createRange(); range.selectNodeContents(item);
           return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size; };
-        const counts = [...status.querySelectorAll('.request-window-count')], box = selector => document.querySelector(selector).getBoundingClientRect();
+        const items = [...status.children], counts = items.filter(item => item.matches('.request-window-count'));
+        const box = selector => document.querySelector(selector).getBoundingClientRect();
         const rows = box('#request-rows'), bar = box('#screen-traffic .request-window'), pane = box('#screen-traffic .request-pane');
-        return {items: status.children.length, counts: counts.length, broken: counts.filter(item => lines(item) > 1).map(item => item.textContent),
-          lines: lines(status), text: status.textContent, display: getComputedStyle(status).display,
+        const broken = items.filter(item => lines(item) > 1 && (counts.includes(item) || item.getBoundingClientRect().width < width - 1));
+        return {items: items.length, counts: counts.length, broken: broken.map(item => item.textContent),
+          lines: lines(status), width, text: status.textContent, display: getComputedStyle(status).display,
           rowsBottom: rows.bottom, footerTop: bar.top, footerBottom: bar.bottom, paneBottom: pane.bottom}; })()
       """)
     print("RENDERED_UI_TRAFFIC_FOOTER \(context) \(footer)")
     XCTAssertEqual(footer["counts"] as? Int, 3, "\(context): requests, transferred and resources are separate counts: \(footer)")
-    if footer["display"] as? String == "flex" {
-      XCTAssertEqual(footer["broken"] as? [String] ?? ["unreadable"], [], "\(context): a footer count broke across lines: \(footer)")
-    }
+    XCTAssertEqual(footer["broken"] as? [String] ?? ["unreadable"], [], "\(context): a footer item broke across lines: \(footer)")
     XCTAssertLessThanOrEqual(footer["rowsBottom"] as? Double ?? .infinity, (footer["footerTop"] as? Double ?? 0) + 1,
       "\(context): the footer covers no row: \(footer)")
     XCTAssertLessThanOrEqual(footer["footerBottom"] as? Double ?? .infinity, (footer["paneBottom"] as? Double ?? 0) + 1,
@@ -5280,6 +5281,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "request detail did not open")
     // The dock stacks the Traffic split at this width; the list stays usable.
     try await assertTrafficListRows(ui, "agent dock traffic detail", shortSplit: true, atLeast: 5)
+    try await assertFooterItemsWhole(ui, "agent dock traffic detail")
     // The stand-in provider streams this answer a word at a time until the app hangs up.
     try await ui.click("#agent-input")
     try await ui.type("Stream slowly")

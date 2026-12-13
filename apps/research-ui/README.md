@@ -1607,7 +1607,7 @@ in a split under 800 px tall, however it was stacked, the ledger takes up to
 340 px while the inspector keeps 220 px, and folds its chrome so the rows keep
 their space: the filter shares a line with the tab and domain filters, the
 type chips share theirs with the flags, the timing strip hides unless a range
-is set, and the footer's counts flow beside its buttons. At the 760 by 560 minimum
+is set, and the footer becomes one flow of items. At the 760 by 560 minimum
 window this keeps four rows in view beside an open request, and five at 1180
 by 677 with the Agent dock open. A narrower list beside the inspector, as
 DevTools shows, would leave the inspector about 400 px for headers and bodies
@@ -1961,12 +1961,15 @@ The timing strip above the table counts request starts in 120 buckets. Drag
 across it to filter to that time range; with it focused, Right or Left Arrow
 selects or moves a bucket, Shift+Arrow grows or shrinks the range, and Escape
 or **Clear range** removes it. The footer reads `N / M requests · X transferred
-· Y resources` for the matching requests of the whole session. Where the
-counts cannot share a row with the footer's buttons they take a row of their
-own, each count stays on one line, and an item that does not fit on the
-current line starts the next. Beside a short stacked inspector, where the list
-has no line to spare, they flow as text beside the buttons instead. A count's
-number always stays on the line of the word it counts.
+· Y resources` for the matching requests of the whole session. Each item
+stays whole: a count never breaks across lines, and a longer item, such as a
+count of traffic not recorded, wraps inside itself only when it is wider than
+the footer. Where the counts cannot share a row with the footer's buttons they
+take a row of their own, and an item that does not fit on the current line
+starts the next. Beside a short stacked inspector, where the list has no line
+to spare, the counts, the buttons and then the longer items flow as one row of
+whole items instead. A count's number always stays on the line of the word it
+counts.
 
 A content session keeps every body whole. When the artifact receiver refuses a
 body to keep its free-disk reserve, the browser still lists it and names it as
@@ -1991,7 +1994,7 @@ browser that recorded this session. Current capture keeps every body whole.`
   for one body; no line asks to raise a setting, since none exists.
 - In the short stacked layout (an inspector stacked below the ledger in a split
   under 800 px tall) with a request open, the line becomes a one-line **Bodies
-  not kept** button (or the one reason's label) beside the footer's own, so the
+  not kept** button (or the one reason's label) among the footer's own, so the
   ledger keeps its rows. Return or Space opens the whole sentence above the
   footer; Escape, focus leaving it, a press anywhere else or closing the
   request closes it, so it never stays over the rows unasked.

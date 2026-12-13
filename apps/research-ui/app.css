@@ -2460,18 +2460,22 @@ var(--panel);
       #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-column: 1 / -1; grid-template-rows: 26px minmax(28px, 1fr) max-content; }
       /* The strip gives its line back unless a range is set. */
       #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"] { display: none; }
-      /* The counts flow as text beside the buttons, as the ledger has no line
-         to spare. Kept whole here, they took a width that pushed a button to
-         a row the list cut off. */
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-window { padding-block: 1px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status { display: block; flex: 1 1 150px; }
-      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > .request-window-count { white-space: normal; }
-      /* The not-kept line becomes a one-line button beside the footer's own; it
+      /* The footer is one flow of whole items: the counts, then the buttons,
+         then any longer note, which alone may wrap inside itself and only when
+         it is wider than the footer. A count never breaks, and the buttons
+         take the first line's room before a note does. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window { row-gap: 0; padding-block: 1px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status { display: contents; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > span { order: 2; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > .request-window-count { order: 0; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > :not(#request-window-status) { order: 1; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > #request-header-gaps-detail { order: 3; }
+      /* The not-kept line becomes a one-line button among the footer's own; it
          opens the whole sentence over the rows without moving them. The
          sentence is fixed to the window beside its button (placeTrafficNotKept
          in app.js), so a ledger shorter than the sentence, or a footer an open
          breakdown has grown, cannot clip it. */
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > .request-not-kept { order: 0; flex: 0 0 auto; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > .request-not-kept { flex: 0 0 auto; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept-toggle { display: inline-block; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="false"] .request-not-kept-text { display: none; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="true"] .request-not-kept-text {

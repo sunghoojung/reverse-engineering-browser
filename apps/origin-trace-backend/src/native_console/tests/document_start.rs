@@ -1,6 +1,7 @@
 //! Document-start rules, the browser's origin grammar, the published read
 //! contract, and reads that never start or retire a session.
 use super::*;
+use crate::native_console::document_start::{document_start_limits, document_start_unsupported};
 
 #[test]
 fn document_start_rules_refuse_anything_that_could_widen_their_scope() {

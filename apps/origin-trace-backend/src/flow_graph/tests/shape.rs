@@ -117,7 +117,7 @@ fn paths_are_served_by_node_request_and_digest_a_page_at_a_time() {
     );
     // The union lights both stacks; one page holds one of them.
     let page = |cursor: u32| {
-        let bytes = super::super::paths(
+        let bytes = super::paths(
             &graphs,
             &inputs,
             9,
@@ -144,7 +144,7 @@ fn paths_are_served_by_node_request_and_digest_a_page_at_a_time() {
         &inputs,
         &g["generation"],
         PathQuery::Digest {
-            digest: super::super::digest(digest).unwrap(),
+            digest: super::digest(digest).unwrap(),
             process: Some(41),
         },
     );
@@ -154,13 +154,13 @@ fn paths_are_served_by_node_request_and_digest_a_page_at_a_time() {
         &inputs,
         &g["generation"],
         PathQuery::Digest {
-            digest: super::super::digest(digest).unwrap(),
+            digest: super::digest(digest).unwrap(),
             process: Some(42),
         },
     );
     assert_eq!(none["total"], 0);
     // IDs of another generation are refused, never read against this graph.
-    let stale = super::super::paths(
+    let stale = super::paths(
         &graphs,
         &inputs,
         9,
@@ -174,7 +174,7 @@ fn paths_are_served_by_node_request_and_digest_a_page_at_a_time() {
     )
     .unwrap_err();
     assert_eq!(stale.status, 409);
-    let missing = super::super::paths(
+    let missing = super::paths(
         &graphs,
         &inputs,
         9,
@@ -188,7 +188,7 @@ fn paths_are_served_by_node_request_and_digest_a_page_at_a_time() {
     )
     .unwrap_err();
     assert_eq!(missing.status, 400);
-    assert!(super::super::digest(&digest.to_uppercase()).is_err());
+    assert!(super::digest(&digest.to_uppercase()).is_err());
 }
 
 #[test]

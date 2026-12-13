@@ -2,7 +2,7 @@
 //! ranking, handler recovery and the content cache shared by identical bytes.
 use super::{
     ANTI, Runtime, dispatch_shape, document, event_node, event_value, failure, finding, input,
-    javascript::js, rank, runtime_weights, webassembly::wasm,
+    js_rules::js, rank, runtime_weights, wasm_rules::wasm,
 };
 use crate::error::Result;
 use serde_json::{Value, json};

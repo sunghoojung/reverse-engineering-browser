@@ -26,9 +26,9 @@ pub(crate) use input::Runtime;
 
 mod artifact;
 mod build;
-mod javascript;
+mod js_rules;
 mod publish;
-mod webassembly;
+mod wasm_rules;
 
 pub(crate) use artifact::finish_classification;
 #[cfg(test)]
@@ -37,9 +37,8 @@ pub(crate) use artifact::{
     javascript_classification,
 };
 use build::build_documents;
-pub(crate) use javascript::{closings, mask};
+pub(crate) use js_rules::{closings, mask};
 use publish::publish;
-use webassembly::Instruction;
 
 const PROFILE: &str = "anti-bot-vm-detection-v1";
 static CONFIG: LazyLock<Value> = LazyLock::new(|| {

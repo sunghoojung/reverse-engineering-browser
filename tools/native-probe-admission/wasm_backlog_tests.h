@@ -13,6 +13,7 @@ reb::NativeProbeEmitStatus RecordBacklogEvent(const NativeProbeEvent& event,
 }
 // The harness plays a browser that has copied nothing out yet: content sent
 // as an artifact keeps its credit until the test releases it.
+std::uint64_t backlog_artifacts_taken = 0;
 void HoldBacklogArtifact(reb::NativeArtifactKind,
                          reb::NativeArtifactCaptureOrigin,
                          std::uint64_t,
@@ -21,7 +22,9 @@ void HoldBacklogArtifact(reb::NativeArtifactKind,
                          std::string_view,
                          std::span<const std::uint8_t>,
                          const reb::NativeRuntimeScript&,
-                         std::uint64_t) noexcept {}
+                         std::uint64_t) noexcept {
+  ++backlog_artifacts_taken;
+}
 std::uint64_t BacklogFrame() noexcept {
   return 8;
 }
@@ -31,20 +34,28 @@ struct BacklogRecord final {
   std::size_t module_size = 0;
 };
 std::vector<BacklogRecord> backlog_dispatches, backlog_indirects, backlog_executions;
+// False plays a transport that refuses each Wasm record handed to it.
+bool backlog_accept = true;
 bool BacklogDispatch(const reb::NativeWasmDispatchObservation& observation,
                      std::uint64_t) noexcept {
+  if (!backlog_accept)
+    return false;
   backlog_dispatches.push_back({observation.header.sequence_number, observation.sample_index,
                                 observation.module_bytes.size()});
   return true;
 }
 bool BacklogIndirect(const reb::NativeWasmIndirectObservation& observation,
                      std::uint64_t) noexcept {
+  if (!backlog_accept)
+    return false;
   backlog_indirects.push_back({observation.header.sequence_number, observation.sample_index,
                                observation.module_bytes.size()});
   return true;
 }
 bool BacklogExecution(const reb::NativeWasmExecutionObservation& observation,
                       std::uint64_t) noexcept {
+  if (!backlog_accept)
+    return false;
   backlog_executions.push_back(
       {observation.header.sequence_number, 0, observation.module_bytes.size()});
   return true;
@@ -58,6 +69,22 @@ void HoldArtifactCredit(const std::uint64_t bytes) {
   sink.CaptureGeneratedArtifact(
       reb::NativeArtifactKind::kWasm, reb::NativeArtifactCaptureOrigin::kWebAssemblyCompile, 7, 8,
       "https://owned.test/held.wasm", std::span<const std::uint8_t>(held.get(), bytes));
+}
+// Whether the credit takes `bytes` now; taken bytes are released again. A
+// credit with nothing in use takes any size, so callers keep some in use:
+// then taking n bytes and not n + 1 means exactly n are free.
+bool CreditTakes(const std::uint64_t bytes) {
+  const auto before = backlog_artifacts_taken;
+  HoldArtifactCredit(bytes);
+  if (backlog_artifacts_taken == before)
+    return false;
+  sink.ReleaseArtifactCredit(bytes);
+  return true;
+}
+void AssertCreditFree(const std::uint64_t bytes) {
+  const bool takes = bytes == 0 || CreditTakes(bytes);
+  const bool takes_more = CreditTakes(bytes + 1);
+  assert(takes && !takes_more);
 }
 std::string_view BacklogGapReason(const NativeProbeEvent& event) {
   assert(event.header.type == reb::NativeProbeType::kGap);
@@ -182,12 +209,15 @@ void NativeWasmModuleBacklogIsCoalesced() {
   assert(BacklogGapReason(backlog_events[at++]) == "native_wasm_execution_module_backlog");
   assert(backlog_events.size() == at && backlog_dispatches.size() == 2);
 
-  // Credit returned to the byte: a refusal neither charged nor released any.
-  // With exactly one module's room the next record carries it and the one
-  // after is refused again.
+  // Credit exact to the byte: 300,000 refusals neither charged nor released
+  // any. One byte short of the module, the record is still refused; with
+  // exactly its size free it carries the module, and nothing is left.
   sink.ReleaseArtifactCredit(kCredit - bound.size());
-  HoldArtifactCredit(kCredit - 2 * bound.size());
+  HoldArtifactCredit(kCredit - 2 * bound.size() + 1);
   dispatch(waiting, 4);
+  assert(backlog_dispatches.size() == 2);
+  sink.ReleaseArtifactCredit(1);
+  dispatch(waiting, 5);
   assert(backlog_dispatches.size() == 3 && backlog_dispatches[2].module_size == waiting.size());
   sink.RecordNativeWasmIndirect(indirect);
   assert(backlog_indirects.empty());
@@ -288,6 +318,86 @@ void NativeWasmBacklogIdentityKeepsAFarOffset() {
   std::cout << "PASS a refused site past 16 MiB keeps its real module offset in the identity\n";
 }
 
+// A record charged for its module and then refused returns every byte, and
+// one handed to the browser keeps them until the browser releases them. A
+// dropped return would shrink the renderer's credit for its lifetime. The
+// sink holds each charge in a WasmModuleCredit, so the paths no host test
+// reaches (a sample index past 2^32 - 2, a configuration retired between the
+// charge and the send) return it the same way as the refused send here.
+void NativeWasmCreditReturnsOnEveryRefusal() {
+  constexpr std::array<std::uint8_t, 12> module{0, 97, 115, 109, 1, 0, 0, 0, 0x0e, 2, 0, 0};
+  constexpr std::array<std::uint8_t, 24> indirect_module{
+      0, 97, 115, 109, 1, 0, 0, 0, 0x11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetEmitters(&RecordBacklogEvent, &HoldBacklogArtifact, 52, reb::kAllNativeProbeCategoryMask,
+                   kForever, false, &BacklogFrame);
+  sink.SetNativeWasmDispatchEmitter(&BacklogDispatch);
+  sink.SetNativeWasmIndirectEmitter(&BacklogIndirect);
+  sink.SetNativeWasmExecutionEmitter(&BacklogExecution);
+  sink.ResetNativeWasmSampleBudgets();
+  backlog_events.clear();
+  backlog_dispatches.clear();
+  backlog_indirects.clear();
+  backlog_executions.clear();
+  reb::NativeWasmIndirectObservation indirect;
+  indirect.header.frame_id = 8;
+  indirect.execution_context_id = 7;
+  indirect.document_token_high = 9;
+  indirect.document_token_low = 10;
+  indirect.source_url = "https://owned.test/indirect.wasm";
+  indirect.module_bytes = indirect_module;
+  indirect.module_byte_offset = 8;
+  indirect.function_index = 1;
+  indirect.slot = 1;
+  indirect.resolution = reb::NativeWasmIndirectResolution::kNull;
+  const auto dispatch = [&] {
+    sink.RecordNativeWasmDispatch(7, 8, "https://owned.test/module.wasm", module, 0, 8, 1, 2, 9,
+                                  10);
+  };
+  const auto trap = [&] {
+    sink.NoteWasmHostCallEntered(true, true, 4);
+    sink.ReportWasmTrap(reb::NativeWasmExecutionReason::kSignatureMismatch,
+                        reb::NativeWasmExecutionBounds::kNone, true, 4, true, 20, 7, 8,
+                        "https://owned.test/indirect.wasm", 9, 10, indirect_module);
+  };
+  // Some credit stays in use, so the free amount is exact, not open.
+  HoldArtifactCredit(kCredit - indirect_module.size());
+  AssertCreditFree(indirect_module.size());
+  backlog_accept = false;
+  dispatch();
+  AssertCreditFree(indirect_module.size());
+  sink.RecordNativeWasmIndirect(indirect);
+  AssertCreditFree(indirect_module.size());
+  trap();
+  AssertCreditFree(indirect_module.size());
+  assert(backlog_dispatches.empty() && backlog_indirects.empty() && backlog_executions.empty());
+  // Each refused record filled the sequence slot it took.
+  for (const std::string_view reason :
+       {"native_wasm_dispatch_transport_unavailable", "native_wasm_indirect_transport_unavailable",
+        "native_wasm_execution_transport_unavailable"})
+    assert(std::any_of(backlog_events.begin(), backlog_events.end(), [&](const auto& event) {
+      return event.header.type == reb::NativeProbeType::kGap && PayloadText(event) == reason;
+    }));
+  // Sent, the module's bytes stay charged until the browser releases them,
+  // and no refusal returned a byte twice.
+  backlog_accept = true;
+  dispatch();
+  assert(backlog_dispatches.size() == 1 && backlog_dispatches[0].module_size == module.size());
+  AssertCreditFree(indirect_module.size() - module.size());
+  sink.ReleaseArtifactCredit(module.size());
+  sink.RecordNativeWasmIndirect(indirect);
+  assert(backlog_indirects.size() == 1 &&
+         backlog_indirects[0].module_size == indirect_module.size());
+  AssertCreditFree(0);
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetNativeWasmDispatchEmitter(nullptr);
+  sink.SetNativeWasmIndirectEmitter(nullptr);
+  sink.SetNativeWasmExecutionEmitter(nullptr);
+  sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+  std::cout << "PASS a Wasm record the transport refuses returns its module credit to the byte; "
+               "a sent one keeps it for the browser\n";
+}
+
 // A guest capture whose module the credit cannot take spends no sample and
 // takes no sequence number, and is named once per configuration.
 void NativeGuestModuleBacklogIsCoalesced() {
@@ -336,6 +446,91 @@ void NativeGuestModuleBacklogIsCoalesced() {
   sink.SetNativeWasmGuestRuntime(nullptr, nullptr);
   std::cout << "PASS a guest capture the credit refuses spends no sample or sequence number and "
                "is named once per configuration\n";
+}
+
+// A guest capture charged for its module and then refused returns every
+// byte: when its snapshot fails, when the transport refuses it, when its
+// configuration retires during the snapshot, and when another thread takes
+// the last sample between the limit check and the claim.
+void NativeGuestCreditReturnsOnEveryRefusal() {
+  const std::array<std::uint8_t, 11> module{0, 97, 115, 109, 1, 0, 0, 0, 0x0e, 0, 0};
+  const auto adapter = GuestTestAdapter(module);
+  const auto configure = [&](std::uint64_t session) {
+    sink.SetEmitters(&RecordGuestQueue, &HoldBacklogArtifact, session,
+                     reb::kAllNativeProbeCategoryMask, kForever, false, &GuestFrame);
+    sink.ConfigureNativeWasmGuest(adapter, &GuestCapture, &GuestHost);
+  };
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  configure(53);
+  sink.SetNativeWasmGuestRuntime(&GuestContext, nullptr);
+  guest_queue_events.clear();
+  guest_dispatches.clear();
+  guest_invocations.clear();
+  guest_module_sizes.clear();
+  guest_pc = 0;
+  guest_memory[0] = 0x41;
+  reb::NativeWasmGuestStateView view{7, 61, 414, 8, 0, 0, nullptr, &GuestRead, &GuestCopy};
+  // Each capture is a new activation; `document` picks the binding, and a
+  // document whose module was never sent carries it.
+  const auto record = [&](std::uint64_t document, std::uint64_t invocation) {
+    view.invocation_id = invocation;
+    sink.RecordNativeWasmGuest(1, 8, "https://owned.test/module.wasm", module, view, 5, document);
+  };
+  HoldArtifactCredit(kCredit - module.size());
+  AssertCreditFree(module.size());
+
+  guest_read_ok = false;
+  record(6, 61);
+  guest_read_ok = true;
+  assert(guest_dispatches.empty() && GuestQueueHasGap("native_guest_state_unavailable"));
+  AssertCreditFree(module.size());
+
+  guest_capture_accept = false;
+  record(6, 62);
+  guest_capture_accept = true;
+  assert(guest_dispatches.empty() && GuestQueueHasGap("native_guest_transport_unavailable"));
+  AssertCreditFree(module.size());
+
+  record(6, 63);
+  assert(guest_dispatches.size() == 1 && guest_module_sizes.back() == module.size());
+  AssertCreditFree(0);
+  // The browser copied that module out; room for two more copies.
+  sink.ReleaseArtifactCredit(2 * module.size());
+
+  // Another thread takes the last two samples while this capture, carrying a
+  // new document's module, is in its snapshot. Its claim then fails.
+  guest_reenter = [&] {
+    // Its own view: the paused capture still reads `view`.
+    std::thread([&] {
+      auto other = view;
+      for (const std::uint64_t invocation : {64U, 65U}) {
+        other.invocation_id = invocation;
+        sink.RecordNativeWasmGuest(1, 8, "https://owned.test/module.wasm", module, other, 5, 8);
+      }
+    }).join();
+  };
+  record(7, 66);
+  assert(guest_dispatches.size() == 3 && GuestQueueHasGap("native_guest_sample_limit"));
+  assert(!GuestQueueHasGap("native_guest_module_backlog"));
+  AssertCreditFree(module.size());
+
+  // The configuration retires while the capture is in its snapshot.
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  configure(54);
+  HoldArtifactCredit(kCredit - module.size());
+  guest_reenter = [&] { configure(55); };
+  record(6, 70);
+  assert(guest_dispatches.size() == 3);
+  AssertCreditFree(module.size());
+  record(6, 71);
+  assert(guest_dispatches.size() == 4 && guest_module_sizes.back() == module.size());
+
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+  sink.SetEmitters(nullptr, nullptr, 0, 0, 0);
+  sink.SetNativeWasmGuestRuntime(nullptr, nullptr);
+  std::cout << "PASS a guest capture refused after its module charge returns it to the byte: "
+               "snapshot failure, refused transport, retired configuration and a lost last "
+               "sample\n";
 }
 
 // A spent sample limit is named as the limit even when the next capture

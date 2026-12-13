@@ -2542,6 +2542,8 @@ int main() {
   Run<&NativeWasmModuleBacklogIsCoalesced>();
   Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
   Run<&NativeGuestModuleBacklogIsCoalesced>();
+  Run<&NativeWasmCreditReturnsOnEveryRefusal>();
+  Run<&NativeGuestCreditReturnsOnEveryRefusal>();
   Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();

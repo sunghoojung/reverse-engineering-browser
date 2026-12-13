@@ -1988,11 +1988,11 @@ std::string_view NativeProbeSink::SendWasmObservation(const bool retired,
                                                       const Emitter emitter,
                                                       const Observation& observation,
                                                       const std::uint64_t generation,
-                                                      const std::string_view unavailable) noexcept {
-  if (retired || !emitter || !emitter(observation, generation)) {
-    ReleaseArtifactCredit(observation.module_bytes.size());
+                                                      const std::string_view unavailable,
+                                                      WasmModuleCredit& credit) noexcept {
+  if (retired || !emitter || !emitter(observation, generation))
     return unavailable;
-  }
+  credit.HandToBrowser();
   return {};
 }
 
@@ -3634,9 +3634,9 @@ void NativeProbeSink::RecordNativeWasmDispatch(std::uint64_t execution_context_i
     RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kModuleBacklog, observation);
     return;
   }
+  WasmModuleCredit credit(*this, observation.module_bytes.size());
   const auto ordinal = native_wasm_next_sample_.fetch_add(1, std::memory_order_relaxed);
   if (ordinal > kNativeWasmLastSampleIndex) {
-    ReleaseArtifactCredit(observation.module_bytes.size());
     release_window();
     release_keys();
     RecordDispatchBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
@@ -3645,7 +3645,6 @@ void NativeProbeSink::RecordNativeWasmDispatch(std::uint64_t execution_context_i
   // A window that turns over from here keeps this claim: the sample index
   // and the module binding stay valid. A retired configuration does not.
   if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
-    ReleaseArtifactCredit(observation.module_bytes.size());
     release_window();
     release_keys();
     return;
@@ -3656,7 +3655,7 @@ void NativeProbeSink::RecordNativeWasmDispatch(std::uint64_t execution_context_i
   const std::string_view refused = SendWasmObservation(
       config_generation_.load(std::memory_order_acquire) != admission.generation,
       native_wasm_emitter_.load(std::memory_order_acquire), observation, admission.generation,
-      kUnavailable);
+      kUnavailable, credit);
   if (!refused.empty()) {
     release_window();
     release_keys();
@@ -3922,16 +3921,15 @@ void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation obs
     RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kModuleBacklog, observation);
     return;
   }
+  WasmModuleCredit credit(*this, observation.module_bytes.size());
   const auto ordinal = native_wasm_indirect_next_sample_.fetch_add(1, std::memory_order_relaxed);
   if (ordinal > kNativeWasmLastSampleIndex) {
-    ReleaseArtifactCredit(observation.module_bytes.size());
     release_window();
     release_keys();
     RecordIndirectBudgetOverflow(admission, epoch, NativeWasmOmission::kBudget, observation);
     return;
   }
   if (config_generation_.load(std::memory_order_acquire) != admission.generation) {
-    ReleaseArtifactCredit(observation.module_bytes.size());
     release_window();
     release_keys();
     return;
@@ -3942,7 +3940,7 @@ void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation obs
   const std::string_view refused = SendWasmObservation(
       config_generation_.load(std::memory_order_acquire) != admission.generation,
       native_wasm_indirect_emitter_.load(std::memory_order_acquire), observation,
-      admission.generation, kUnavailable);
+      admission.generation, kUnavailable, credit);
   if (!refused.empty()) {
     release_window();
     release_keys();
@@ -4299,12 +4297,13 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
     NoteNativeWasmExecutionOmission(admission, kNativeWasmExecutionModuleBacklogGap, epoch);
     return false;
   }
+  WasmModuleCredit credit(*this, observation.module_bytes.size());
   observation.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   constexpr std::string_view kUnavailable = "native_wasm_execution_transport_unavailable";
   const std::string_view refused = SendWasmObservation(
       config_generation_.load(std::memory_order_acquire) != admission.generation,
       native_wasm_execution_emitter_.load(std::memory_order_acquire), observation,
-      admission.generation, kUnavailable);
+      admission.generation, kUnavailable, credit);
   if (!refused.empty()) {
     if (!every_record)
       ReleaseWasmWindow(native_wasm_execution_window_claims_, epoch);
@@ -5527,10 +5526,10 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
                             "native_guest_module_backlog");
     return;
   }
+  WasmModuleCredit credit(*this, module_copy.size());
   GuestSnapshotGuard snapshot_guard(guest_thread);
   auto& snapshot = guest_thread.snapshot;
   if (!ResolveNativeGuestSnapshot(*site, view, snapshot) || guest_thread.snapshot_cancelled) {
-    ReleaseArtifactCredit(module_copy.size());
     NoteNativeGuestOmission(generation, frame_id, kGuestSnapshotGap,
                             "native_guest_state_unavailable");
     return;
@@ -5540,7 +5539,6 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
   const auto claimed = ClaimNativeGuestSample(generation, adapter->sample_limit);
   if (!claimed) {
     // Another thread took the last sample after the check above.
-    ReleaseArtifactCredit(module_copy.size());
     refuse_at_sample_limit();
     return;
   }
@@ -5617,7 +5615,7 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
   const std::string_view refused =
       SendWasmObservation(guest_thread.snapshot_cancelled ||
                               config_generation_.load(std::memory_order_acquire) != generation,
-                          emit, capture, generation, kUnavailable);
+                          emit, capture, generation, kUnavailable, credit);
   if (!refused.empty()) {
     // Nothing reached the browser. The sample index is free again, and each
     // sequence number this sample took becomes a gap in its own slot; a new

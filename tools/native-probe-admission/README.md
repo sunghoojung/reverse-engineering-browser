@@ -68,8 +68,15 @@ gap per window; `br_table` and `call_indirect` add their 32 overflow
 identities and, when the window closes, the omitted count. No refused record
 reaches the browser, takes a sequence number or a sample index, or allocates,
 a record whose module the window already carried is still kept, and the
-credit is exact to the byte when it frees. A guest capture the credit refuses
-spends no sample or sequence number and is named once per configuration.
+credit is exact to the byte when it frees: one byte short of a module the
+record is still refused, with exactly its size free it is sent. A refused site
+past 16 MiB in its module keeps its real offset. A record charged and then
+refused by the transport returns its credit to the byte, while a sent one keeps
+it for the browser. A guest capture the credit refuses spends no sample or
+sequence number and is named once per configuration; a capture whose snapshot
+fails, whose send is refused, whose configuration retires during the copy or
+that loses the last sample to another thread returns its credit too, and a
+spent sample limit is named before a module backlog.
 
 For ASan/UBSan, run:
 

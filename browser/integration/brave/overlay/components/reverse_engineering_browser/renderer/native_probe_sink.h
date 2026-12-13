@@ -17,6 +17,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest.h"
 
 #include "base/component_export.h"
+#include "base/memory/raw_ref.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
@@ -741,16 +742,36 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // refusal with its window's other refusals, so a credit shortage under a hot
   // loop writes a bounded number of records, not one gap per execution.
   [[nodiscard]] bool ChargeWasmModule(std::span<const std::uint8_t> module_bytes) noexcept;
-  // Sends one Wasm record or guest capture whose module ChargeWasmModule
-  // charged. A retired caller sends nothing. A record not sent returns its
-  // credit, and the result is the reason for the gap the caller fills in the
-  // slot the record took; empty when it was sent.
+  // The credit ChargeWasmModule took for one record, held while the record is
+  // still in the renderer. Every path that refuses the record after the
+  // charge returns it when the hold ends, so no refusal can keep credit for
+  // the renderer's lifetime. Once the emitter takes the record the browser
+  // returns it after copying the bytes out.
+  class WasmModuleCredit final {
+   public:
+    WasmModuleCredit(NativeProbeSink& sink, std::size_t bytes) noexcept
+        : sink_(sink), bytes_(bytes) {}
+    ~WasmModuleCredit() { sink_->ReleaseArtifactCredit(bytes_); }
+    WasmModuleCredit(const WasmModuleCredit&) = delete;
+    WasmModuleCredit& operator=(const WasmModuleCredit&) = delete;
+    void HandToBrowser() noexcept { bytes_ = 0; }
+
+   private:
+    const raw_ref<NativeProbeSink> sink_;
+    std::size_t bytes_;
+  };
+  // Sends one Wasm record or guest capture whose module credit the caller
+  // holds. A retired caller sends nothing. A record sent hands its credit to
+  // the browser; the result is then empty. Otherwise the credit returns with
+  // the caller's hold, and the result is the reason for the gap the caller
+  // fills in the slot the record took.
   template <typename Emitter, typename Observation>
   std::string_view SendWasmObservation(bool retired,
                                        Emitter emitter,
                                        const Observation& observation,
                                        std::uint64_t generation,
-                                       std::string_view unavailable) noexcept;
+                                       std::string_view unavailable,
+                                       WasmModuleCredit& credit) noexcept;
   std::uint64_t RecordRuntimeBufferEvent(
       NativeProbeType type,
       std::uint64_t frame_id,

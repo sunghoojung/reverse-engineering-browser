@@ -1042,6 +1042,33 @@ final class OriginTraceRenderedUITests: XCTestCase {
     try await ui.waitUntil("document.querySelector('.main').getBoundingClientRect().width > 430", "\(dock): the workspace did not come back")
   }
 
+  // Beside a short stacked inspector the timing strip waits behind the
+  // footer's Time range button, which shows and hides it from the keyboard
+  // or a click; a range set on it keeps it shown.
+  @MainActor
+  private func assertTimeRangeReachable(_ ui: Harness, _ context: String) async throws {
+    let strip = "getComputedStyle(document.querySelector('#request-overview')).display"
+    let expanded = "document.querySelector('#request-overview-toggle').getAttribute('aria-expanded')"
+    let hiddenFirst = try await ui.value(strip) as? String
+    XCTAssertEqual(hiddenFirst, "none", "\(context): the strip waits behind its button")
+    try await assertFullyVisible(ui, "#request-overview-toggle", "\(context) Time range button")
+    try await ui.click("#request-overview-toggle")
+    try await ui.waitUntil("\(strip) !== 'none' && \(expanded) === 'true'", "\(context): Time range did not show the strip")
+    try await assertFullyVisible(ui, "#request-overview .overview-track", "\(context) timing strip")
+    try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) timing strip shown")
+    try await ui.screenshot("traffic-time-range-shown-\(context.replacingOccurrences(of: " ", with: "-"))")
+    _ = try await ui.value("document.querySelector('#request-overview .overview-track').focus()")
+    try await ui.key(124, "\u{F703}", modifiers: [.function, .numericPad])
+    try await ui.waitUntil("state.trafficRange !== null && document.querySelector('#request-overview-toggle').hidden", "\(context): a range on the shown strip did not hold it")
+    try await ui.key(53, "\u{1B}")
+    try await ui.waitUntil("state.trafficRange === null && \(strip) !== 'none'", "\(context): clearing the range closed a strip the button opened")
+    _ = try await ui.value("document.querySelector('#request-overview-toggle').focus()")
+    try await ui.key(36, "\r")
+    try await ui.waitUntil("\(strip) === 'none' && \(expanded) === 'false'", "\(context): Time range did not hide the strip from the keyboard")
+    let focused = try await ui.value("document.activeElement?.id") as? String
+    XCTAssertEqual(focused, "request-overview-toggle", "\(context): focus stays on the button")
+  }
+
   // Columns fit the table, every cell with text has a tooltip, and Size, the
   // waterfall and the timing strip follow the fixture's recorded lengths and
   // timestamps. The strip and the column menu work from the keyboard.
@@ -1161,6 +1188,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await assertTrafficListRows(ui, "\(size.name) traffic detail", shortSplit: size.name == "narrow", atLeast: size.name == "narrow" ? 4 : 8)
       try await assertTrafficScopeClear(ui, "\(size.name) traffic detail", inline: size.name == "narrow")
       try await ui.screenshot("traffic-detail-\(size.name)")
+      if size.name == "narrow" { try await assertTimeRangeReachable(ui, "narrow traffic detail") }
 
       // End and Home reach the ends of the whole list through unmounted rows; focus follows the selection.
       let ends: [(UInt16, String, String, String)] = [

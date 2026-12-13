@@ -2382,6 +2382,9 @@ var(--panel);
       /* Its own line under the counts, after the buttons, only while a budget refused something. */
       .request-window > .request-not-kept { order: 1; flex: 1 1 100%; color: var(--amber); overflow-wrap: anywhere; }
       .request-window .request-not-kept-toggle { display: none; color: var(--amber); white-space: nowrap; }
+      /* Only a short stacked split hides the timing strip, so only it shows the button that brings it back. */
+      .request-window #request-overview-toggle { display: none; white-space: nowrap; }
+      .request-window #request-overview-toggle[aria-expanded="true"] { color: var(--text); text-decoration: underline; }
       .request-window .request-not-kept-toggle:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
       /* A placeholder is one line across the whole row, not text in the Name track. */
       .request-row.request-placeholder { display: block; padding: 0 8px; overflow: hidden; color: var(--muted); line-height: 28px; white-space: nowrap; text-overflow: ellipsis; }
@@ -2440,7 +2443,8 @@ var(--panel);
          the Agent or Cross-references dock stacked it. The list takes a larger
          share, up to 340 px while the inspector keeps its 220 px, and half of a
          taller split as before. Its control rows lose their spare padding, and
-         the timing strip gives its line back unless a range is set. */
+         the timing strip waits behind the footer's Time range button unless a
+         range is set. */
       #workspace #screen-traffic.screen .traffic-grid[data-detail-open="true"][data-short-split="true"] {
         grid-template-rows: minmax(0, max(50%, min(340px, 100% - 220px))) minmax(0, 1fr);
       }
@@ -2451,7 +2455,8 @@ var(--panel);
       #screen-traffic .traffic-grid[data-short-split="true"] .request-head { min-height: 26px; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-head > button { height: 26px; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-template-rows: 26px minmax(28px, 1fr) max-content; }
-      #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"] { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"]:not([data-open="true"]) { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-overview-toggle { display: inline-block; }
       /* Where the list is wide enough (data-scope-inline, set by the same
          watcher), the filter shares its line with the tab and domain filters,
          and the type chips share theirs with the flags, wrapping only when the

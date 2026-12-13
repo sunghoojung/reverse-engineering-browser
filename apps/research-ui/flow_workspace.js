@@ -46,22 +46,6 @@ function flowWorkspacePanes(entry) {
   return panes;
 }
 
-/** The block of a decoded Wasm graph that holds a module byte offset, or -1. */
-function flowBlockAt(graph, offset) {
-  if (!graph || !Number.isFinite(offset)) return -1;
-  for (let block = 0; block < graph.count; block += 1) if (graph.offsets[block] <= offset && offset < graph.ends[block]) return block;
-  return -1;
-}
-/** The absolute row of that block whose instruction starts at the offset, or -1. */
-function flowRowAt(graph, starts, block, offset) {
-  if (block < 0 || !graph?.rows || !starts) return -1;
-  for (let row = graph.firstRow[block]; row < graph.firstRow[block] + graph.rowCount[block]; row += 1) {
-    const text = graph.rows.slice(starts[row], starts[row + 1] - 1);
-    if (Number.parseInt(text.slice(0, text.indexOf(' ')), 16) === offset) return row;
-  }
-  return -1;
-}
-
 /** Trail crumbs, outermost first. Each names the pane that explains it. */
 function flowTrailCrumbs(selection) {
   const crumbs = [];
@@ -73,51 +57,6 @@ function flowTrailCrumbs(selection) {
   return crumbs;
 }
 const flowSelectionKey = selection => JSON.stringify([selection.request?.id ?? null, selection.call?.key ?? null, selection.fn?.key ?? null, selection.site?.offset ?? null, selection.sample?.key ?? null, selection.step ?? null, selection.graphKey ?? null]);
-
-/** The workspace chord a key is, or null, never with Command, Control or
- * Option: 1 to 4 a pane, Z focus mode, Shift with C, L or T a pane toggle,
- * Backspace and Shift+Backspace back and forward along the trail, Enter
- * (with Shift too) follow, and J and K the next and previous sample. A letter or digit
- * matches by its physical key or by what it types, so a layout that moves
- * it keeps the chord. */
-function flowWorkspaceChord(event) {
-  if (event.metaKey || event.ctrlKey || event.altKey) return null;
-  const physical = /^(?:Key|Digit)(\w)$/.exec(event.code ?? '')?.[1].toLowerCase();
-  const typed = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-  const is = name => physical === name || typed === name;
-  if (event.shiftKey) {
-    if (is('c')) return 'toggle-cfg';
-    if (is('l')) return 'toggle-lineage';
-    if (is('t')) return 'toggle-timeline';
-    if (is('Backspace')) return 'forward';
-    if (is('Enter')) return 'follow';
-    return null;
-  }
-  const pane = ['1', '2', '3', '4'].findIndex(is);
-  if (pane >= 0) return FLOW_PANES[pane];
-  if (is('z')) return 'focus';
-  if (is('Backspace')) return 'back';
-  if (is('Enter')) return 'follow';
-  if (is('j')) return 'next-sample';
-  if (is('k')) return 'previous-sample';
-  return null;
-}
-/* The chords the flow graph canvas leaves to the workspace (its hostKeys);
- * its own Enter, Backspace, J and K stay the graph's. */
-const FLOW_HOST_CHORDS = new Set([...FLOW_PANES, 'focus', 'toggle-cfg', 'toggle-lineage', 'toggle-timeline', 'forward']);
-const flowWorkspaceKey = event => FLOW_HOST_CHORDS.has(flowWorkspaceChord(event));
-
-/* A lineage link's colour says what it is, from the step's relation; its
- * line style says how sure it is, from the confidence, which reads as shared
- * identifiers when unknown, as traceLinkClass does. */
-const FLOW_LINK_KINDS = {parent_event: 'call', trace_target: 'request', request_initiator: 'request', request_lifecycle: 'request',
-  temporal_adjacency: 'cross', issued_during_invocation: 'tracked', invocation_settlement: 'tracked', invocation_value_flow: 'data', artifact_request: 'plain'};
-const FLOW_LINK_LINES = {observed: 'observed', correlated: 'correlated', time_adjacent: 'adjacent'};
-/** The `data-kind` and `data-line` of a lineage link's sample; a gap is a cut. */
-function flowLinkKind(model) {
-  if (!model?.step) return {line: 'cut', kind: 'plain'};
-  return {line: FLOW_LINK_LINES[model.step.confidence] ?? 'correlated', kind: FLOW_LINK_KINDS[model.step.relation] ?? 'plain'};
-}
 
 /**
  * Builds the workspace on `root` (the Flow screen) and its Graph pane, the
@@ -177,205 +116,6 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     clearTimeout(flashTimer);
     flashTimer = setTimeout(() => { status.textContent = ''; status.hidden = true; }, 4000);
   };
-
-  // CFG pane: one Wasm function's basic blocks, read and drawn as Sources
-  // does. Each function's read is idle (not in `reads`), loading, ready or
-  // failed. A read starts only while the pane is shown, the read of a
-  // function already loading is reused, and the last few results are kept,
-  // so returning to a function needs no read. A pick from the graph waits a
-  // moment first, so moving across cards reads only the card it stops on.
-  const cfg = {fn: null, mark: null, reads: new Map(), shown: null, active: false, abort: null, timer: 0, view: null, runner: null, names: new Map()};
-  const cfgKey = fn => `${fn.artifact_id}:${fn.function_index}`;
-  function cfgView() {
-    if (cfg.view) return cfg.view;
-    cfg.view = createBlockGraphView(cfgHost, {
-      onSelect: (offset, block, graphDoc) => cfgPicked(offset, block, graphDoc),
-      onReveal: (offset, block, graphDoc) => cfgPicked(offset, block, graphDoc),
-      retry: () => { cfg.reads.delete(cfgKey(cfg.fn)); ensureCfg(); },
-      titleOf: graphDoc => cfg.fn?.name || `func ${graphDoc.functionIndex}`,
-      statsPrefix: graphDoc => (cfg.fn?.name ? `func ${graphDoc.functionIndex}` : '')
-    });
-    cfg.runner = createBlockGraphRunner();
-    // The view's own head is the pane head: the identity mark, Sources and focus.
-    const head = cfg.view.tools.parentElement;
-    head.prepend(flowElement('span', 'flow-pane-mark', '', {'aria-hidden': 'true'}));
-    head.dataset.flowHead = 'cfg';
-    const open = flowButton('source-tool block-graph-tool flow-cfg-source', 'Sources', 'Open this function in Sources');
-    open.title = 'Open the module in Sources at this function';
-    open.addEventListener('click', () => { if (cfg.fn) openSource({artifact_id: cfg.fn.artifact_id, offset: cfgFirstByte()}); });
-    cfg.view.tools.append(open, focusButton('cfg'));
-    renderCfgChrome();
-    return cfg.view;
-  }
-  /** The shown function's laid-out graph while the view draws it, else null. */
-  function cfgDrawn() {
-    const key = cfg.fn ? cfgKey(cfg.fn) : null;
-    return key && cfg.shown === `${key}:ready` ? cfg.reads.get(key).result : null;
-  }
-  /** The function's first byte: its body's start in the module, which the
-   * graph document names, else its lowest block start; null before a read. */
-  function cfgFirstByte() {
-    const graph = cfgDrawn()?.graph;
-    if (!graph) return null;
-    if (Number.isSafeInteger(graph.byteOffset)) return graph.byteOffset;
-    let first = null;
-    for (let block = 0; block < graph.count; block += 1) if (first === null || graph.offsets[block] < first) first = graph.offsets[block];
-    return first;
-  }
-  /** A block the researcher picked: the site is that block, unless it is the
-   * block that holds the picked sample, which then stays. */
-  function cfgPicked(offset, block, graphDoc) {
-    const start = graphDoc?.offsets?.[block] ?? offset;
-    const keepSample = selection.sample && selection.site && flowBlockAt(graphDoc, selection.site.offset) === block;
-    if (keepSample) {
-      setSelection({site: selection.site, sample: selection.sample});
-    } else {
-      setSelection({site: {offset: start, kind: 'block', label: `loc_${Number(start).toString(16)}`}, sample: null});
-      graph.setMark(cfg.fn ? {artifact_id: cfg.fn.artifact_id, function_index: cfg.fn.function_index, offset: start} : null);
-    }
-    renderCfgSamples();
-  }
-  /** Function names from the module's name section, read once per module as
-   * Sources does; a module without names, or a failed read, names nothing. */
-  const nameReads = new Map();
-  function functionNames(artifactId) {
-    if (!nameReads.has(artifactId)) {
-      if (nameReads.size >= 8) nameReads.delete(nameReads.keys().next().value);
-      nameReads.set(artifactId, readWasmFunctionIndex(artifactId).then(index => index.names, () => new Map()));
-    }
-    return nameReads.get(artifactId);
-  }
-  /** Names a Wasm function once its module's names are read; a read from an
-   * earlier session names nothing. Resolves when the name is applied. */
-  function nameCfgFunction(fn) {
-    if (fn.name) return Promise.resolve();
-    const names = functionNames(fn.artifact_id);
-    return names.then(found => { if (nameReads.get(fn.artifact_id) === names) nameFunction(fn, found.get(fn.function_index)?.slice(0, 128)); });
-  }
-  function nameFunction(fn, name) {
-    if (!name || cfg.names.get(cfgKey(fn)) === name) return;
-    cfg.names.set(cfgKey(fn), name);
-    if (cfg.fn?.key === fn.key) { cfg.fn = {...cfg.fn, name, label: name}; renderCfgChrome(); }
-    // A name changes no selection key, so the trail is redrawn here.
-    if (selection.fn?.key === fn.key) { selection = {...selection, fn: {...selection.fn, name, label: name}}; renderTrail(); renderTabs(); }
-  }
-  /** Shows a function in the CFG pane, marking the block that holds
-   * `offset`. In the split the pane opens beside the graph when `open`,
-   * unless the researcher hid it; `wait` delays the read for a graph pick. */
-  function showCfg(fn, offset = null, {open = false, wait = false} = {}) {
-    if (!isWasmFn(fn)) return;
-    const opened = open && !cfgUserHidden && !split.cfg;
-    if (opened) { split.cfg = true; savePrefs(); }
-    // Only the shown function's read runs: another one in flight stops.
-    if (!cfg.fn || cfgKey(cfg.fn) !== cfgKey(fn)) cancelCfgRead();
-    cfg.fn = fn; cfg.mark = Number.isFinite(offset) ? offset : null;
-    nameCfgFunction(fn);
-    clearTimeout(cfg.timer);
-    cfg.timer = wait && !cfgDrawn() ? setTimeout(() => { cfg.timer = 0; ensureCfg(); }, 150) : 0;
-    renderCfgChrome(); renderCfgSamples(); renderTabs();
-    if (cfgDrawn()) markCfg();
-    if (opened) applyLayout(); else ensureCfg();
-  }
-  /** Draws the shown function while the pane is shown: a kept result, the
-   * read in flight or its failure, else a new read. */
-  function ensureCfg() {
-    if (!cfg.fn || !visible || !paneVisible('cfg')) return;
-    const key = cfgKey(cfg.fn), view = cfgView();
-    if (!cfg.active) { view.activate(); cfg.active = true; }
-    if (!cfg.reads.has(key) && !cfg.timer) readCfg(key, cfg.fn);
-    // A pick still waiting reads as loading.
-    const read = cfg.reads.get(key) ?? {status: 'loading'};
-    if (cfg.shown === `${key}:${read.status}`) return;
-    cfg.shown = `${key}:${read.status}`;
-    if (read.status === 'ready') {
-      cfg.reads.delete(key); cfg.reads.set(key, read);
-      view.setResult(read.result);
-      markCfg();
-      return;
-    }
-    view.setTitle(cfg.fn.name || `func ${cfg.fn.function_index}`);
-    if (read.status === 'error') view.setState('error', read.error, true);
-    else view.setState('loading', 'Decoding basic blocks…');
-  }
-  async function readCfg(key, fn) {
-    const read = {status: 'loading'}, abort = new AbortController();
-    cfg.reads.set(key, read); cfg.abort = abort;
-    try {
-      const [result] = await Promise.all([loadWasmFunctionGraph({artifactId: fn.artifact_id, functionIndex: fn.function_index, view: cfg.view, runner: cfg.runner, signal: abort.signal}), nameCfgFunction(fn)]);
-      Object.assign(read, {status: 'ready', result});
-    } catch (error) {
-      Object.assign(read, error?.name === 'AbortError' ? {status: 'aborted'} : {status: 'error', error: graphReadMessage(error)});
-    } finally {
-      if (cfg.abort === abort) cfg.abort = null;
-    }
-    // A read cancelled, or forgotten with its session, changes nothing.
-    if (cfg.reads.get(key) !== read) return;
-    if (read.status === 'aborted') { cfg.reads.delete(key); return; }
-    // Keep the last four results and failures, the most recent last.
-    const settled = [...cfg.reads.keys()].filter(item => cfg.reads.get(item).status !== 'loading');
-    for (const old of settled.slice(0, -4)) cfg.reads.delete(old);
-    ensureCfg();
-  }
-  /** Stops the read in flight and a pick still waiting; neither is kept. */
-  function cancelCfgRead() {
-    clearTimeout(cfg.timer); cfg.timer = 0;
-    cfg.abort?.abort(); cfg.abort = null; cfg.runner?.cancel();
-  }
-  /** Marks the block (and row) that holds the shown mark, silently. */
-  function markCfg() {
-    const result = cfgDrawn();
-    if (!result || cfg.mark === null) return;
-    const block = flowBlockAt(result.graph, cfg.mark);
-    if (block >= 0) cfg.view.select(block, flowRowAt(result.graph, result.starts, block, cfg.mark));
-  }
-  /** Leaves the view: the canvas and drawing resources go, the kept results
-   * stay, so returning needs no read. */
-  function releaseCfg() {
-    cancelCfgRead();
-    cfg.view?.release();
-    cfg.active = false; cfg.shown = null;
-  }
-  /** A new session: nothing read in the old one is drawn or reused. */
-  function forgetCfg() {
-    releaseCfg();
-    cfg.reads.clear(); cfg.names.clear(); nameReads.clear();
-    cfg.fn = null; cfg.mark = null;
-    renderCfgChrome();
-  }
-  function renderCfgChrome() {
-    const hasFn = Boolean(cfg.fn);
-    cfgEmpty.hidden = hasFn;
-    cfgHost.hidden = !hasFn;
-    cfgHead.dataset.hasView = String(hasFn && Boolean(cfg.view));
-    cfgMeta.textContent = hasFn ? `${cfg.fn.name || `func ${cfg.fn.function_index}`} · func ${cfg.fn.function_index}` : 'no function';
-  }
-  /** The sampled sites of the CFG's function, and a stepper for the chosen sample. */
-  function renderCfgSamples() {
-    const sites = cfg.fn ? timeline.samplesFor(cfg.fn.artifact_id, cfg.fn.function_index) : [];
-    const chosen = timeline.selection();
-    cfgSamples.hidden = !sites.length;
-    if (!sites.length) { cfgSamples.replaceChildren(); return; }
-    const nodes = [];
-    if (chosen?.type === 'sample' && chosen.sample.function_index === cfg.fn.function_index && chosen.sample.artifact_id === cfg.fn.artifact_id) {
-      const sample = chosen.sample;
-      const text = flowElement('span', 'flow-cfg-sample-text');
-      text.append(flowElement('b', '', chosen.count), flowElement('span', '', flowSampleLine(chosen)));
-      const keys = flowElement('span', 'flow-keys'); keys.append(flowElement('kbd', '', 'K'), flowElement('kbd', '', 'J'), flowElement('span', '', 'step samples'));
-      const previous = flowButton('secondary-button', 'Previous', 'Previous sample at this site'); previous.disabled = sample.ordinal <= 1;
-      const next = flowButton('secondary-button', 'Next', 'Next sample at this site'); next.disabled = sample.ordinal >= chosen.site.samples.length;
-      previous.addEventListener('click', () => timeline.stepSample(-1));
-      next.addEventListener('click', () => timeline.stepSample(1));
-      nodes.push(text, keys, previous, next);
-    } else {
-      nodes.push(flowElement('span', 'flow-cfg-sample-text', 'Sampled here:'));
-      for (const site of sites) {
-        const jump = flowButton('flow-chip', `${flowHex(site.offset)} ${site.kind} ×${site.samples.length}`, `Pick the first ${site.kind} sample at ${flowHex(site.offset)}`);
-        jump.addEventListener('click', () => { const first = site.samples[0]; if (first) timeline.select(`sample:${first.key}`, {silent: false}); });
-        nodes.push(jump);
-      }
-    }
-    cfgSamples.replaceChildren(...nodes);
-  }
 
   // Timeline pane.
   const timeline = createFlowTimeline({
@@ -914,133 +654,6 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     if (pane) active = pane === 'lineage' && currentSideTab() === 'cfg' && event.target.closest('#flow-pane-cfg') ? 'cfg' : pane;
   });
 
-  // Related rail (focus mode): what is linked to the selection, each entry a
-  // jump. It is rebuilt only when what it lists changes, so an evidence poll
-  // neither redraws it nor moves keyboard focus out of it.
-  let relatedKey = null;
-  function renderRelated() {
-    if (related.hidden) { relatedKey = null; return; }
-    const key = JSON.stringify([lineageModels.map(model => model.key), flowSelectionKey(selection), selection.request?.label ?? null, graphInfo,
-      timeline.selection()?.key ?? null, timeline.summary(), cfg.fn?.key ?? null, cfg.fn?.label ?? null]);
-    if (key === relatedKey) return;
-    relatedKey = key;
-    const title = selection.sample?.label ? `${selection.site?.label ?? ''} ${selection.sample.label}`.trim() : selection.site?.label ?? selection.fn?.label ?? selection.request?.label ?? 'nothing yet';
-    const heading = flowElement('p', 'flow-related-title', 'Related to ');
-    heading.append(flowElement('b', '', title));
-    const sections = [relatedLineage(), relatedSamples(), relatedSites(), relatedCard()].filter(Boolean);
-    // Related to nothing, the rail gives its column to the focused pane.
-    body.toggleAttribute('data-related-empty', !sections.length);
-    related.replaceChildren(heading, ...sections);
-  }
-  /** One section of the rail: its pane's mark and title, an Open button
-   * that shows the pane, and its entries. */
-  function relatedSection(title, pane, entries, {label = 'Open', key, aria}) {
-    const block = flowElement('section', 'flow-related-section');
-    block.dataset.pane = pane;
-    const name = flowElement('h3', '', title);
-    name.prepend(flowElement('span', 'flow-pane-mark'));
-    const open = flowButton('flow-related-open', label, aria);
-    open.append(flowElement('kbd', '', key));
-    open.addEventListener('click', () => {
-      if (pane === 'timeline') timelineOpen = true;
-      reveal(pane, {focus: true});
-    });
-    const head = flowElement('div', 'flow-related-head');
-    head.append(name, open);
-    // Every entry is listed; a long section scrolls in place.
-    const list = flowElement('div', 'flow-related-list');
-    list.append(...entries);
-    block.append(head, list);
-    return block;
-  }
-  function relatedEntry(text, note, run, className = '') {
-    const item = flowButton(`flow-related-item ${className}`.trim());
-    item.append(flowElement('span', 'flow-related-text', text));
-    if (note) item.append(flowElement('span', 'flow-related-note', note));
-    item.addEventListener('click', run);
-    return item;
-  }
-  /** The selected request's lineage links; each is picked as its row is. */
-  function relatedLineage() {
-    if (!lineageModels.length) return null;
-    const links = lineageModels.filter(model => model.step);
-    const entries = links.map(model => {
-      const item = relatedEntry(model.title, model.confidence, () => {
-        if (selectTraceRow(model)) lineagePicked(model);
-        reveal('lineage', {focus: true});
-      }, 'flow-related-link');
-      const sample = flowElement('span', 'flow-link-line', '', {'aria-hidden': 'true'});
-      Object.assign(sample.dataset, flowLinkKind(model));
-      item.prepend(sample);
-      return item;
-    });
-    return relatedSection(`Lineage${selection.request?.renderer ? ` · #${selection.request.renderer}` : ''}`, 'lineage', entries, {key: '3', aria: 'Open Lineage'});
-  }
-  /** The samples at the picked sample's site, or of the picked call. */
-  function relatedSamples() {
-    const chosen = timeline.selection();
-    const samples = chosen?.type === 'sample' ? chosen.site.samples : chosen?.track ? chosen.track.samples : [];
-    if (!samples.length) return null;
-    const strip = flowElement('div', 'flow-related-strip');
-    strip.setAttribute('role', 'group');
-    strip.setAttribute('aria-label', 'Samples');
-    for (const sample of samples) {
-      const br = sample.kind === 'br_table';
-      const dot = flowButton('flow-related-sample', br ? String(sample.selector ?? '?') : 'ci', `Sample ${sample.ordinal}${br ? `, selector ${sample.selector}` : ''}${sample.invocation ? `, call #${sample.invocation}` : ''}`);
-      dot.setAttribute('aria-pressed', String(chosen.sample?.key === sample.key));
-      dot.addEventListener('click', () => timeline.select(`sample:${sample.key}`, {silent: false}));
-      strip.append(dot);
-    }
-    return relatedSection(`Timeline · ${chosen.type === 'sample' ? chosen.count : chosen.label}`, 'timeline', [strip], {key: '4', aria: 'Open Timeline'});
-  }
-  /** The sampled sites of the CFG's function; each marks its block. */
-  function relatedSites() {
-    if (!cfg.fn) return null;
-    const sites = timeline.samplesFor(cfg.fn.artifact_id, cfg.fn.function_index);
-    if (!sites.length) return null;
-    const entries = sites.map(site => {
-      const label = `${flowHex(site.offset)} ${site.kind}`;
-      return relatedEntry(label, `×${site.samples.length}`, () => {
-        setSelection({site: {offset: site.offset, kind: site.kind, label}});
-        showCfg(cfg.fn, site.offset);
-        reveal('cfg', {focus: true});
-      });
-    });
-    return relatedSection(`CFG · ${cfg.fn.label}`, 'cfg', entries, {key: '2', aria: 'Open CFG'});
-  }
-  /** The graph's card: its row, its callers and callees when the graph
-   * says, and the request it made. */
-  function relatedCard() {
-    if (!graphInfo) return null;
-    const entries = [relatedEntry(graphInfo.name || graphInfo.kind || 'card', [graphInfo.kind, graphInfo.location].filter(Boolean).join(' · '), () => pickCard(graphInfo.key))];
-    if (graphInfo.row) entries.push(relatedEntry(`${graphInfo.row.op ?? 'call'} ${graphInfo.row.target ?? ''}`.trim(), graphInfo.row.site ?? '', () => reveal('graph', {focus: true})));
-    for (const [label, list] of [['called by', graphInfo.callers], ['calls', graphInfo.callees]]) {
-      for (const item of list ?? []) entries.push(relatedEntry(`${label} ${item.name ?? item.key ?? ''}`.trim(), item.note ?? '', () => pickCard(item.key)));
-    }
-    if (graphInfo.request) {
-      const known = findRendererRequest(graphInfo.request.process, graphInfo.request.request);
-      entries.push(relatedEntry(known?.label ?? `request #${graphInfo.request.request}`, known ? 'trace its lineage' : 'not in the request list', () => {
-        if (!known) { flash('This request is not in the captured request list.'); return; }
-        // The card made this request, so its crumbs stay beside it.
-        change(() => {
-          setSelection(requestPatch(showAppRequest(known.id), known.id));
-          reveal('lineage', {focus: true});
-        });
-      }));
-    }
-    return relatedSection('Graph', 'graph', entries, {label: 'In graph', key: '1', aria: 'Open the graph'});
-  }
-  /** A card entry is a pick: the graph selects the card and the workspace
-   * follows. A graph still laying out selects it once drawn, as the host's. */
-  function pickCard(key) {
-    change(() => {
-      const info = key ? graph.select(key) : null;
-      if (info) graphPicked(info);
-      else if (key) flash('The graph has not drawn this card yet; it is selected once the graph is drawn.');
-      reveal('graph', {focus: true});
-    });
-  }
-
   // Dividers: drag, arrow keys (Shift for a larger step), Home or double-click resets.
   for (const handle of root.querySelectorAll('.flow-divider[data-size]')) {
     const axis = handle.dataset.axis === 'y' ? 'y' : 'x';
@@ -1113,61 +726,6 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     cfgUserHidden = entry?.cfgHidden === true && !split.cfg;
   }
 
-  // Keys. They never fire while typing, never with Command, Control or
-  // Option (the app's shortcuts), and the graph and block graph canvases keep
-  // every key they handle (they stop it or mark it handled first).
-  const typing = target => Boolean(target?.closest?.('input, textarea, select, [contenteditable="true"], [contenteditable=""]'));
-  // Opening Flow from the sidebar leaves focus on its button, so keys also
-  // come from the page itself and the sidebar while Flow is shown; docks such
-  // as the Console and the agent keep their own keys.
-  const inScope = target => !target || target === doc.body || target === doc.documentElement || root.contains(target) || Boolean(target.closest?.('.sidebar'));
-  /** Whether a key is the workspace's to read: Flow is shown, the key comes
-   * from Flow, the page or the sidebar, nothing handled it, and no one is
-   * typing or holding a modal dialog. */
-  function ownsKey(event) {
-    if (!visible || root.hidden || event.defaultPrevented || event.isComposing) return false;
-    if (!inScope(event.target) || typing(event.target)) return false;
-    return !doc.querySelector('dialog:modal');
-  }
-  /** Acts on a chord; false leaves the key to whoever else reads it. */
-  function runChord(chord, event) {
-    switch (chord) {
-      case 'graph': case 'cfg': case 'lineage': case 'timeline':
-        reveal(chord, {focus: true});
-        return true;
-      case 'focus':
-        if (event.repeat) return false;
-        focusOrReturn(active);
-        return true;
-      case 'toggle-cfg': case 'toggle-lineage': case 'toggle-timeline':
-        if (event.repeat) return false;
-        togglePane(chord.slice('toggle-'.length));
-        return true;
-      case 'back':
-        back();
-        return true;
-      case 'forward':
-        forward();
-        return true;
-      case 'follow':
-        // Enter on a control, a tab or a canvas stays that element's.
-        if (event.target.closest?.('button, a, summary, [role="tab"], canvas, [role="application"]')) return false;
-        follow();
-        return true;
-      case 'next-sample': case 'previous-sample':
-        if (!event.target.closest?.('#flow-pane-cfg')) return false;
-        if (!timeline.stepSample(chord === 'next-sample' ? 1 : -1)) flash('No sample to step: pick one in the timeline.');
-        return true;
-      default:
-        return false;
-    }
-  }
-  doc.addEventListener('keydown', event => {
-    if (!ownsKey(event) || !runChord(flowWorkspaceChord(event), event)) return;
-    event.preventDefault();
-    event.stopPropagation();
-  });
-
   // The app's side: the session, its selected request and its request card.
   /** A new session: nothing of the old one's selection, trail or CFG stays,
    * and the app's request in it is a pick of its own. */
@@ -1208,6 +766,33 @@ function createFlowWorkspace({root, openFrame, graphAvailable, storage = null, g
     requestMeta.textContent = parts.filter(Boolean).join(' · ');
     requestMeta.hidden = !requestMeta.textContent;
   }
+
+  // The CFG pane, the Related rail and the keys are parts, each a function
+  // of `workspace`, made in this order: createFlowCfgPane
+  // (flow_workspace_cfg.js), createFlowRelatedRail (flow_workspace_related.js)
+  // and createFlowWorkspaceKeys (flow_workspace_keys.js). `workspace` reads,
+  // and where a part assigns one writes, this closure's variables, and holds
+  // the constants and functions the parts call. They are made here, before
+  // the first layout, so nothing runs before every part exists.
+  const workspace = {
+    get visible() { return visible; },
+    get active() { return active; },
+    get split() { return split; },
+    get cfgUserHidden() { return cfgUserHidden; },
+    get timelineOpen() { return timelineOpen; }, set timelineOpen(value) { timelineOpen = value; },
+    get selection() { return selection; }, set selection(value) { selection = value; },
+    get graphInfo() { return graphInfo; },
+    get lineageModels() { return lineageModels; },
+    root, findRendererRequest, selectTraceRow, openSource, doc, graph, body, related, cfgHost, cfgEmpty, cfgSamples, cfgMeta, cfgHead, flash,
+    timeline, showAppRequest, requestPatch, graphPicked, lineagePicked, setSelection, change, back, forward, renderTrail, follow, applyLayout,
+    renderTabs, reveal, paneVisible, focusOrReturn, togglePane, focusButton, savePrefs
+  };
+  const cfgPane = createFlowCfgPane(workspace);
+  Object.assign(workspace, cfgPane);
+  const {cfg, showCfg, ensureCfg, releaseCfg, forgetCfg, renderCfgChrome, renderCfgSamples} = cfgPane;
+  const relatedRail = createFlowRelatedRail(workspace);
+  const {renderRelated} = relatedRail;
+  createFlowWorkspaceKeys(workspace);
 
   new ResizeObserver(() => { if (visible) applyLayout(); }).observe(body);
   applyLayout();

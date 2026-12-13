@@ -77,11 +77,11 @@ async function checkDocument() {
   full.wasm_modules[0].functions.pop();
   assert(api.validate(full));
   // The Rust validator and this one must agree; the backend's own unit tests
-  // pin the same cases (wasm_names.rs).
+  // pin the same cases (wasm_names/tests.rs).
   const file = content => ({id: 1, folder_id: 1, name: 'Evidence names.reb-names.json', kind: 'scratchpad', language: 'json', content});
   assert.equal(api.locate({files: [file(JSON.stringify(named))]}).status, 'ready');
   assert.equal(api.locate({files: [file('{"document_kind":"reb-evidence-names","contract_version":9}')]}).status, 'malformed');
-  // Shared with wasm_names.rs `numbers_are_integers_written_as_integers`:
+  // Shared with wasm_names/tests.rs `numbers_are_integers_written_as_integers`:
   // a fraction or exponent is refused even where it equals an integer.
   const text = JSON.stringify(named);
   for (const [from, to] of [['"function":5', '"function":5.0'], ['"contract_version":2', '"contract_version":2.0'], ['"function":5', '"function":5e0']]) {

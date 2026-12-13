@@ -52,7 +52,7 @@ Version 2 of that closed document adds one member:
 - A malformed, unsupported or ambiguous document (more than one candidate)
   shows no names anywhere and is never overwritten or repaired.
 
-The backend (`apps/origin-trace-backend/src/wasm_names.rs`) and the UI
+The backend (`apps/origin-trace-backend/src/wasm_names/document.rs`) and the UI
 (`apps/research-ui/evidence_names.js`) apply the same validation, so a
 document one refuses joins no name in the other either.
 

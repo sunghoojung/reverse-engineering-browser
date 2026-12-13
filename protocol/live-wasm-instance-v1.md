@@ -25,7 +25,8 @@ be used returns the same availability with `reason: peer_unavailable`.
 nothing. The API does not invent a guest PC, a dispatch sample, memory
 bytes, or a return value.
 
-The peer in `apps/origin-trace-backend/src/live_wasm.rs` is the contract
+The peer in `apps/origin-trace-backend/src/live_wasm/peer.rs` (with its
+interpreter in `live_wasm/engine.rs` and `live_wasm/body.rs`) is the contract
 implementation the tests drive. It parses one real core Wasm module and runs
 a closed interpreter with no host imports. A future browser adapter has to
 enter the real instance the dispatch hooks are already attached to, so those

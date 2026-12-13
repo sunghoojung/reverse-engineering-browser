@@ -55,7 +55,7 @@ fn a_run_id_is_random_not_derived_from_the_inputs() {
 /// Whether no 8-hex-digit window of `nonce` appears anywhere in `digest`.
 /// Any slice of the digest, not only its prefix, would let a reader test
 /// guesses at the inputs; a random nonce matches one with odds near 1e-7.
-pub(super) fn shares_no_window(nonce: &str, digest: &str) -> bool {
+fn shares_no_window(nonce: &str, digest: &str) -> bool {
     (0..=nonce.len().saturating_sub(8)).all(|start| !digest.contains(&nonce[start..start + 8]))
 }
 

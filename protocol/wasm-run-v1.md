@@ -245,7 +245,8 @@ counter. `provenance.run_id_source` says which (`os_random` or
 
 ## Validation
 
-Rust unit tests in `apps/origin-trace-backend/src/wasm_run.rs` run the
+Rust unit tests in `apps/origin-trace-backend/src/wasm_run/tests.rs` and
+`wasm_run/tests/` run the
 synthetic fixtures in `tools/fixtures/wasm-runs/` through a return, traps,
 fuel exhaustion, a deadline, a start function that never returns, supplied and
 missing import stubs, a sequence that runs out, memory writes, in-bounds and

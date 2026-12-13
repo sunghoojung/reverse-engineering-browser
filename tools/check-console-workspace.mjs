@@ -87,6 +87,8 @@ export function createConsoleFixture() {
 // divider temporarily expands a scrollport during restore/measure/reapply.
 async function checkConsolePaneScroll(root) {
   let total=620, mainSize=360, trackWrites=0, serial=0, visible=true;const mutations=[],extraOwners=[];
+  // The workspace panels stand 6 px apart (app.css); the divider sits in that gap.
+  const gap=6;
   const queue=new Map(), documentEvents={}, windowEvents={}, parents=new Map();
   const scrollOwner=(contentHeight,extent)=>{let top=0,left=0;return {isConnected:true,contentHeight,
     get scrollTop(){return top;},set scrollTop(value){top=Math.max(0,Math.min(value,this.contentHeight-extent()));},
@@ -100,7 +102,7 @@ async function checkConsolePaneScroll(root) {
   const main=node(),panel=node();main.id='main';panel.id='native-console-panel';
   main.getClientRects=panel.getClientRects=()=>visible?[{}]:[];main.parentElement=panel.parentElement=workspace;
   main.getBoundingClientRect=()=>({left:0,right:360,top:0,bottom:mainSize,width:360,height:mainSize});
-  panel.getBoundingClientRect=()=>({left:0,right:360,top:mainSize,bottom:total,width:360,height:total-mainSize});
+  panel.getBoundingClientRect=()=>({left:0,right:360,top:mainSize+gap,bottom:total+gap,width:360,height:total-mainSize});
   workspace.querySelector=selector=>selector==='.main'?main:panel;
   parents.set('#workspace',workspace);parents.set('main',main);parents.set('#native-console-panel',panel);
   const document={body,querySelector:selector=>{if(!parents.has(selector))parents.set(selector,node());return parents.get(selector);},createElement:()=>node(),addEventListener:(name,fn)=>documentEvents[name]=fn};
@@ -110,7 +112,7 @@ async function checkConsolePaneScroll(root) {
     localStorage:{getItem:()=>JSON.stringify({'native-console':.33}),setItem(){}},isPlainObject:value=>!!value&&typeof value==='object',
     requestAnimationFrame:enqueue,cancelAnimationFrame:cancel,setTimeout:enqueue,clearTimeout:cancel,
     MutationObserver:class{constructor(fn){mutations.push(fn);}observe(){}},ResizeObserver:class{observe(){}},
-    getComputedStyle:element=>({display:element===workspace?'grid':'block',overflowX:'visible',overflowY:'visible',getPropertyValue:name=>name==='--pane-divider-reach'?'4px':`${mainSize}px ${total-mainSize}px`})};
+    getComputedStyle:element=>({display:element===workspace?'grid':'block',rowGap:element===workspace?`${gap}px`:'normal',overflowX:'visible',overflowY:'visible',getPropertyValue:name=>name==='--pane-divider-reach'?'4px':`${mainSize}px ${total-mainSize}px`})};
   runInNewContext(await readFile(join(root,'apps/research-ui/pane_layout.js'),'utf8')+';initializePaneLayout();',context);flush();
   assert(mainSize<reading.contentHeight,'Saved dock must create the short scrollable upper pane');
   const initialWrites=trackWrites;reading.scrollTop=60;innerReading.scrollTop=40;consoleReading.scrollTop=50;
@@ -137,7 +139,7 @@ async function checkConsolePaneScroll(root) {
   total=700;windowEvents.resize({type:'resize'});documentEvents.scroll({target:reading});flush();assert(trackWrites>initialWrites,'A coalesced resize still requires full layout');
   const resizedWrites=trackWrites;documentEvents.scroll({target:reading});windowEvents.resize({type:'resize'});flush();assert(trackWrites>resizedWrites,'A resize after scroll must upgrade the pending refresh');
   const handle=body.children.find(child=>child.id==='pane-divider-native-console'),beforeKey=mainSize;
-  handle.listeners.keydown({key:'ArrowDown',preventDefault(){},stopPropagation(){}});assert.equal(mainSize,beforeKey+10,'Divider keyboard resize must remain active');assert.equal(handle.style.top,`${mainSize-4}px`,'Divider hit target follows its split');
+  handle.listeners.keydown({key:'ArrowDown',preventDefault(){},stopPropagation(){}});assert.equal(mainSize,beforeKey+10,'Divider keyboard resize must remain active');assert.equal(handle.style.top,`${mainSize+gap/2-4}px`,'Divider hit target follows its split, centered in the panel gap');assert.equal(handle.dataset.gap,'','A divider across a gap is marked for its resting style');
   visible=false;mutations[0]([{attributeName:'hidden'}]);flush();assert.equal(handle.hidden,true,'Visibility changes must retire the divider');visible=true;mutations[0]([{attributeName:'hidden'}]);flush();assert.equal(handle.hidden,false,'Reopening must restore full layout measurement');
   // Counterexample for the old reopen -> immediate summary click sequence:
   // the strict pre-input hit test can pass, then the scheduled real pane refresh

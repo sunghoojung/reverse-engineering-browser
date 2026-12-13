@@ -1,17 +1,18 @@
 // Shared pane geometry is a local UI preference, independent of captured evidence.
 function initializePaneLayout() {
   const storageKey = 'origin-trace.layout.v1';
+  // The workspace splits come first: they size the panes the others divide.
   const configurations = [
     { id: 'native-console', parent: '#workspace', panes: ['.main', '#native-console-panel'], axis: 'y', minimum: [180, 240], label: 'workspace and console' },
-    { id: 'xrefs', parent: '#workspace', panes: ['.main', '#xrefs-dock'], axis: 'x', minimum: [420, 260], label: 'workspace and cross-references' },
+    { id: 'xrefs', parent: '#workspace', panes: ['.main', '#xrefs-dock'], axis: 'x', minimum: [420, 260], label: 'workspace and cross-references', along: '#native-console-panel' },
+    { id: 'agent', parent: '#workspace', panes: ['.main', '#agent-dock'], axis: 'x', minimum: [420, 300], label: 'workspace and agent', along: '#native-console-panel' },
     { id: 'traffic', parent: '.traffic-grid', panes: ['.request-pane', '.detail-pane'], axis: 'y', minimum: [220, 220], label: 'Traffic list and inspector' },
     { id: 'traffic-columns', parent: '.traffic-grid', panes: ['.request-pane', '.detail-pane'], axis: 'x', minimum: [380, 360], label: 'Traffic list and inspector' },
     { id: 'sources', parent: '#screen-sources', panes: ['.sources-navigator', '.sources-editor'], axis: 'x', minimum: [140, 320], label: 'Source navigator and editor' },
     { id: 'source-graph', parent: '#source-view-split', panes: ['#source-graph-host', '#source-code-wrap'], axis: 'y', minimum: [180, 72], label: 'block graph and linear view' },
     // Only once a trace is shown: an empty panel keeps its own small height.
     { id: 'value-flow', parent: '#source-view-split', panes: ['#source-code-wrap', '#value-flow:not([data-empty])'], axis: 'y', minimum: [72, 80], label: 'Inspect listing and Trace value' },
-    { id: 'decoder', parent: '.decoder-grid', panes: ['.decoder-column:first-child', '.decoder-column:last-child'], axis: 'x', minimum: [340, 300], label: 'Decoder pipeline and output' },
-    { id: 'agent', parent: '#workspace', panes: ['.main', '#agent-dock'], axis: 'x', minimum: [420, 300], label: 'workspace and agent' }
+    { id: 'decoder', parent: '.decoder-grid', panes: ['.decoder-column:first-child', '.decoder-column:last-child'], axis: 'x', minimum: [340, 300], label: 'Decoder pipeline and output' }
   ];
   // How far each handle reaches into both panes. app.css owns the length so the
   // panes that keep it clear of controls use the same value.
@@ -68,8 +69,12 @@ function initializePaneLayout() {
       scheduled = false;
       const positionOnly = !layoutRequired; layoutRequired = false;
       const update = () => layouts.forEach(layout => layout.refresh(positionOnly));
-      if (positionOnly) update();
-      else if (preserveScroll(update)) layouts.forEach(layout => layout.refresh(true));
+      if (positionOnly) { update(); return; }
+      // Layouts can share one grid (the workspace's Console and docks): all
+      // measure from the CSS defaults before any applies its split, and every
+      // handle is placed again once the last split has moved its panes.
+      preserveScroll(() => { layouts.forEach(layout => layout.restore()); update(); });
+      layouts.forEach(layout => layout.refresh(true));
     };
     frame = requestAnimationFrame(refresh);
     // WebKit can suspend animation frames for an inactive native window while
@@ -104,8 +109,11 @@ function initializePaneLayout() {
           !tracks.every(track => /^\d+(?:\.\d+)?px$/.test(track))) return null;
       const [a, b] = panes.map(pane => pane.getBoundingClientRect());
       const horizontal = configuration.axis === 'x';
-      if (horizontal ? Math.abs(a.right - b.left) > 2 || Math.abs(a.top - b.top) > 2
-        : Math.abs(a.bottom - b.top) > 2 || Math.abs(a.left - b.left) > 2) return null;
+      // The workspace panels stand apart by the grid's gap (app.css); panes
+      // that far apart still share the split, and its handle sits in the gap.
+      const gap = parseFloat(horizontal ? style.columnGap : style.rowGap) || 0;
+      if (horizontal ? Math.abs(b.left - a.right - gap) > 2 || Math.abs(a.top - b.top) > 2
+        : Math.abs(b.top - a.bottom - gap) > 2 || Math.abs(a.left - b.left) > 2) return null;
       const total = horizontal ? a.width + b.width : a.height + b.height;
       const minimum = [...configuration.minimum];
       if (configuration.id === 'traffic') {
@@ -126,11 +134,16 @@ function initializePaneLayout() {
         if (overflow.overflowX !== 'visible') { clip.left = Math.max(clip.left, rect.left); clip.right = Math.min(clip.right, rect.right); }
         if (overflow.overflowY !== 'visible') { clip.top = Math.max(clip.top, rect.top); clip.bottom = Math.min(clip.bottom, rect.bottom); }
       }
-      const position = horizontal ? a.right : a.bottom;
+      const position = horizontal ? (a.right + b.left) / 2 : (a.bottom + b.top) / 2;
+      // A dock's split also sizes the open Console below the workspace, so its
+      // handle runs beside both.
+      const along = configuration.along && parent.querySelector(configuration.along);
+      const alongRect = along?.getClientRects().length ? along.getBoundingClientRect() : null;
+      const bottom = alongRect && Math.abs(alongRect.right - a.right) <= 2 ? Math.max(a.bottom, alongRect.bottom) : a.bottom;
       const start = horizontal ? Math.max(a.top, b.top, clip.top) : Math.max(a.left, b.left, clip.left);
-      const end = horizontal ? Math.min(a.bottom, b.bottom, clip.bottom) : Math.min(a.right, b.right, clip.right);
+      const end = horizontal ? Math.min(bottom, b.bottom, clip.bottom) : Math.min(a.right, b.right, clip.right);
       if (end - start < 24 || position < (horizontal ? clip.left : clip.top) || position > (horizontal ? clip.right : clip.bottom)) return null;
-      return { panes, tracks, total, minimum, size: horizontal ? a.width : a.height, position, start, end };
+      return { panes, tracks, total, minimum, size: horizontal ? a.width : a.height, position, start, end, gap };
     };
     const apply = ratio => {
       if (!geometry) return;
@@ -167,6 +180,7 @@ function initializePaneLayout() {
       handle.setAttribute('aria-valuemax', String(Math.floor(geometry.total - geometry.minimum[1])));
       handle.setAttribute('aria-valuenow', String(Math.round(geometry.size)));
       handle.setAttribute('aria-valuetext', `${Math.round(geometry.size)} pixels`);
+      if (geometry.gap > 0) handle.dataset.gap = ''; else delete handle.dataset.gap;
       const horizontal = configuration.axis === 'x';
       Object.assign(handle.style, {
         left: `${horizontal ? geometry.position - reach : geometry.start}px`,
@@ -175,9 +189,11 @@ function initializePaneLayout() {
         height: `${horizontal ? geometry.end - geometry.start : 2 * reach}px`
       });
     };
-    const refresh = (positionOnly = false) => {
-      if (positionOnly) { refreshGeometry(true); return; }
+    const refresh = () => {
       if (preserveScroll(() => refreshGeometry())) refreshGeometry(true);
+      // A moved split moves the panes beside it, such as the Console under a
+      // resized dock, so the other handles follow it.
+      for (const other of layouts) if (other !== layout) other.refresh(true);
     };
     const setSize = size => {
       if (!geometry) return;
@@ -199,7 +215,7 @@ function initializePaneLayout() {
         refresh();
       }
     };
-    const layout = { refresh: refreshGeometry, finish };
+    const layout = { refresh: refreshGeometry, restore, finish };
     handle.addEventListener('pointerdown', event => {
       if (!geometry || event.button !== 0 || dragging) return;
       event.preventDefault(); handle.focus(); handle.setPointerCapture(event.pointerId);

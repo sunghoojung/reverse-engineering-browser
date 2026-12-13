@@ -2788,6 +2788,9 @@ var(--panel);
 .pane-divider[data-axis="y"]::after { inset: calc(var(--pane-divider-reach) - 1px) 0; }
 .pane-divider:hover::after, .pane-divider:focus-visible::after { background: var(--accent); }
 .pane-divider:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+/* Across a grid gap, as between the workspace panels, the gap itself shows the
+   split; its line appears only on hover and focus. */
+.pane-divider[data-gap]:not(:hover, :focus-visible)::after { background: transparent; }
 body.resizing-panes-x, body.resizing-panes-x * { cursor: col-resize !important; user-select: none !important; }
 body.resizing-panes-y, body.resizing-panes-y * { cursor: row-resize !important; user-select: none !important; }
 

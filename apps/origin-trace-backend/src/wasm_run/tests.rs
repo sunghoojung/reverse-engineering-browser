@@ -1,3 +1,6 @@
+//! Tests of offline runs: results and traps, fuel and deadline ends, imports
+//! and their recorded calls, memory and table limits, and the rewrite that
+//! adds private exports. Stored runs and value parsing are child modules.
 use super::*;
 use super::{
     host::{HostState, ImportFunction, Limiter, Plan, stub_call},

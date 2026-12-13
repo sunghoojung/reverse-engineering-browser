@@ -1,3 +1,6 @@
+//! Tests of toolchain identification against the WAT fixtures, including
+//! the writer `make wasm-identification-fixtures` runs by this path, with
+//! constants, names, report paging and test vectors as child modules.
 use super::*;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};

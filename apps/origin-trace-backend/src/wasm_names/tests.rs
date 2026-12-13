@@ -1,3 +1,5 @@
+//! Tests of researcher names: both document versions, the refusals the UI
+//! shares, integer and byte bounds, joins, and the narrow workspace write.
 use super::*;
 use crate::workspace::Kind;
 

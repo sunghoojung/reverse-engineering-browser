@@ -1,3 +1,6 @@
+//! Tests of the live Wasm engine: shared budget and identity between page
+//! script and live calls, call outcomes, memory writes and stale documents,
+//! sample windows, bounds refusals, and modules that are not attached.
 use super::*;
 use super::{
     client::{push_name, push_u32},

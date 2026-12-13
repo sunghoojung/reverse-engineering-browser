@@ -1,3 +1,6 @@
+//! Tests of the instruction index: hand-built modules paged in order, byte
+//! offset lookup, section narrowing, branch tables, find, cancellation and
+//! malformed input.
 use super::find::TALLY_RUN;
 use super::*;
 

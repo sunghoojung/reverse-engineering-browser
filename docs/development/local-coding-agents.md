@@ -232,7 +232,11 @@ else. Below Full access the browser tools are not listed. With the raw flags
 screenshot, and snapshots carry control names, link targets and positions but
 no page text. The tools send real input that pages cannot tell from a
 person's: use them only where the authorization covers interacting with the
-target, and do not use the Mac while an agent drives it.
+target, and do not use the Mac while an agent drives it. Passive observation
+of public pages never uses Full access: connect with `--allow-effects
+--allow-session-start --omit-content`, start with `fresh_profile` true, and
+use only `scroll`, `wait`, `switch_tab`, and `new_tab` or `navigate` for a
+page the researcher named.
 [Browser use](../../protocol/http-api.md#browser-use) has the details and
 [SAFETY.md](../../SAFETY.md) the browser UI actions that exist.
 

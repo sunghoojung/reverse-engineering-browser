@@ -176,8 +176,10 @@ calls.
 
 ## Browser-use recipe
 
-On a session this connection started (`--permission full`), drive the
-capture browser like a person and keep each step tied to its evidence:
+On a session this connection started, drive the capture browser like a
+person and keep each step tied to its evidence. These steps are for an
+authorized target with `--permission full`; passive observation of public
+pages uses the narrower setup below.
 
 1. `start_live_session {"url": "<authorized page>"}`.
 2. `get_browser_snapshot {"limit": 100}`. Pick a node by `role` and `name`;
@@ -203,9 +205,16 @@ capture browser like a person and keep each step tied to its evidence:
 `dependency_unavailable` names the app that needs Accessibility (every
 browser tool) or Screen Recording (the screenshot); ask the researcher to
 grant it and reopen that app. These are real clicks and keys, so act only on
-the authorized target, and under SAFETY.md's passive observation rule use
-nothing beyond `scroll`, `wait`, `switch_tab` and opening the pages the
-researcher named. Recipe 33 in the cookbook has more.
+the authorized target. Recipe 33 in the cookbook has more.
+
+Passive observation of public pages (SAFETY.md) never uses Full access,
+since its evidence must not reach a model provider. Connect with
+`--allow-effects --allow-session-start --omit-content` instead of
+`--permission full`, start with `fresh_profile` true, and of
+`browser_action` use only `scroll`, `wait`, `switch_tab`, and `new_tab` or
+`navigate` for a page the researcher named. Page text and the screenshot
+are not offered at that level; read structure with `get_browser_snapshot`
+and the evidence reads.
 
 ## Follow exact evidence
 

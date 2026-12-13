@@ -743,7 +743,9 @@ session the connection started.
   key equivalent with modifiers read as Command alone; when several items
   match, only one in the History or View menu is pressed, otherwise none is
   (409 `dependency_unavailable`). `switch_tab` presses the tab at `index`; `close_tab` presses
-  the close button of the tab at `index` or of the active tab, and never
+  the close button of the tab at `index` or of the active tab, identified by
+  its close subrole, identifier or localized Close name and never another
+  button in the tab (409 `dependency_unavailable` when none is), and never
   closes the last tab (409 `state_conflict`). `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also

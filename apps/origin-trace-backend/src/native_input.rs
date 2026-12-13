@@ -156,6 +156,10 @@ pub trait Node: Sized {
     fn key_equivalent(&self) -> Option<(String, i64)> {
         None
     }
+    /// `AXIdentifier`, a name the app gives the element for automation.
+    fn identifier(&self) -> Option<String> {
+        None
+    }
 }
 
 pub(crate) fn short_role(role: &str, subrole: Option<&str>) -> Option<&'static str> {
@@ -1345,6 +1349,9 @@ mod mac {
             let modifiers = self.number("AXMenuItemCmdModifiers")? as i64;
             Some((character, modifiers))
         }
+        fn identifier(&self) -> Option<String> {
+            self.text("AXIdentifier")
+        }
         fn children(&self) -> Vec<Self> {
             let Some(array) = self.attribute("AXChildren") else {
                 return Vec::new();
@@ -2057,7 +2064,7 @@ mod mac {
         }
         let Some(button) = button else {
             return Err(Error::conflict(
-                "That tab shows no close button to the accessibility tree, so nothing was closed.",
+                "No button in that tab is identified as its close button in the accessibility tree, so nothing was closed.",
             )
             .with_code(Code::DependencyUnavailable));
         };

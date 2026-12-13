@@ -47291,7 +47291,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Presses the close button of the tab at index, or of the active tab. A narrow inactive tab hides its button, so it is selected first. The last tab is never closed, since that closes the window the session captures; that is state_conflict. The closed page's unload handlers may send requests.",
+              "notes": "Presses the close button of the tab at index, or of the active tab. The button is identified by the close subrole, an identifier naming close, or its accessible name (Chromium's localized Close); no other button in the tab, such as the audio indicator, is ever pressed, and a tab with none is refused (409 dependency_unavailable). A narrow inactive tab hides its button, so it is selected first. The last tab is never closed, since that closes the window the session captures; that is state_conflict. The closed page's unload handlers may send requests.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",

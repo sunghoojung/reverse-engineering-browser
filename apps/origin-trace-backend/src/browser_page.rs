@@ -586,7 +586,58 @@ fn tabs_in<N: Node>(group: &N) -> Vec<(Tab, N)> {
     tabs
 }
 
-/// A tab's own close button: the button inside the tab element.
+/// Chromium names a tab's close button with its localized "Close"
+/// (`IDS_ACCNAME_CLOSE`). These are that word in Chromium's most used
+/// languages; a button named anything else is never taken for it.
+const CLOSE_NAMES: [&str; 19] = [
+    "Close",
+    "Schließen",
+    "Fermer",
+    "Cerrar",
+    "Chiudi",
+    "Fechar",
+    "Sluiten",
+    "Stäng",
+    "Luk",
+    "Lukk",
+    "Sulje",
+    "Zamknij",
+    "Zavřít",
+    "Закрыть",
+    "Kapat",
+    "閉じる",
+    "닫기",
+    "关闭",
+    "關閉",
+];
+
+/// Whether a button inside a tab is its close button: by the close subrole,
+/// an identifier that says close, or its accessible name. A tab can hold
+/// other buttons, such as the audio indicator, which this never matches.
+fn is_close_button<N: Node>(node: &N) -> bool {
+    if node.role().as_deref() != Some("AXButton") {
+        return false;
+    }
+    if node.subrole().as_deref() == Some("AXCloseButton")
+        || node
+            .identifier()
+            .is_some_and(|id| id.to_ascii_lowercase().contains("close"))
+    {
+        return true;
+    }
+    let name = node.name();
+    let name = name.trim();
+    CLOSE_NAMES.iter().any(|close| {
+        name.eq_ignore_ascii_case(close)
+            || name
+                .get(..close.len())
+                .is_some_and(|start| start.eq_ignore_ascii_case(close))
+                && name[close.len()..].starts_with(' ')
+    })
+}
+
+/// A tab's own close button among the buttons inside the tab element, or
+/// none when no button there is identified as one.
 pub fn close_button<N: Node>(tab: &N) -> Option<N> {
     let mut stack = tab
         .children()
@@ -594,7 +645,7 @@ pub fn close_button<N: Node>(tab: &N) -> Option<N> {
         .map(|child| (child, 0usize))
         .collect::<Vec<_>>();
     while let Some((node, depth)) = stack.pop() {
-        if node.role().as_deref() == Some("AXButton") {
+        if is_close_button(&node) {
             return Some(node);
         }
         if depth < 3 {
@@ -862,6 +913,7 @@ mod tests {
         level: Option<u32>,
         checked: Option<bool>,
         key: Option<(&'static str, i64)>,
+        identifier: Option<&'static str>,
         children: Vec<Fake>,
     }
     impl Node for Fake {
@@ -897,6 +949,9 @@ mod tests {
         }
         fn key_equivalent(&self) -> Option<(String, i64)> {
             self.key.map(|(key, mask)| (key.to_owned(), mask))
+        }
+        fn identifier(&self) -> Option<String> {
+            self.identifier.map(str::to_owned)
         }
         fn clone_handle(&self) -> Self {
             self.clone()
@@ -1200,6 +1255,42 @@ mod tests {
         assert_eq!(titles, ["First", "Second", "Third"]);
         assert_eq!(tabs.iter().position(|(tab, _)| tab.active), Some(1));
         assert_eq!(close_button(&tabs[0].1).unwrap().name, "Close");
+        // The audio indicator is a button in the tab too, and is never
+        // pressed for the close button, wherever it sits.
+        let button = |name: &'static str| node("AXButton", name, (0.0, 0.0, 10.0, 10.0));
+        let tab_with = |children: Vec<Fake>| Fake {
+            subrole: Some("AXTabButton"),
+            children,
+            ..node("AXRadioButton", "Playing", (0.0, 0.0, 200.0, 30.0))
+        };
+        assert!(close_button(&tab_with(vec![button("Mute tab")])).is_none());
+        assert!(close_button(&tab_with(vec![button("Closed captions")])).is_none());
+        for (children, name) in [
+            (vec![button("Schließen"), button("Mute tab")], "Schließen"),
+            (vec![button("Close tab"), button("Mute tab")], "Close tab"),
+            (
+                vec![
+                    Fake {
+                        subrole: Some("AXCloseButton"),
+                        ..button("x")
+                    },
+                    button("Mute tab"),
+                ],
+                "x",
+            ),
+            (
+                vec![
+                    Fake {
+                        identifier: Some("TabCloseButton"),
+                        ..button("")
+                    },
+                    button("Mute tab"),
+                ],
+                "",
+            ),
+        ] {
+            assert_eq!(close_button(&tab_with(children)).unwrap().name, name);
+        }
         let document = tabs_document(&tabs, Some("https://demo.example/".into()), Some(true));
         assert_eq!(document["active_index"], 1);
         assert_eq!(document["tabs"][1]["url"], "https://demo.example/");

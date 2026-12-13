@@ -806,13 +806,14 @@
     if (!view.native) return {kind: 'message', title: 'Available in the macOS app', text: 'The agent runs in the native app, which holds your key and the local tool server. Open this workspace in Origin Trace.'};
     if (!view.status) return {kind: 'loading'};
     if (view.status.available === false) {
-      // Data sharing (Settings) is held per session: off means nothing goes
-      // to a model provider, so the agent cannot be turned on. Turning it on
-      // applies from the next session.
+      // Data sharing (Settings) is held per session: off means the in-app
+      // agent sends nothing to a model provider, so it cannot be turned on.
+      // Turning it on applies from the next session. reb-api mcp clients keep
+      // their own flags.
       if (view.status.reason === 'sharing-off') {
         return view.status.sharing?.saved
-          ? {kind: 'message', title: 'Data sharing starts next session', text: 'Data sharing was off when this session started, so nothing goes to a model provider here. It is on in Settings and applies from the next session.', action: 'settings'}
-          : {kind: 'message', title: 'Data sharing is off', text: 'Nothing from this session goes to a model provider, so the agent cannot be turned on. Data sharing in Settings turns it on from the next session. This session\'s transcript stays on this Mac.', action: 'settings'};
+          ? {kind: 'message', title: 'Data sharing starts next session', text: 'Data sharing was off when this session started, so the in-app agent sends nothing to a model provider here. It is on in Settings and applies from the next session.', action: 'settings'}
+          : {kind: 'message', title: 'Data sharing is off', text: 'The in-app agent sends nothing from this session to a model provider, so it cannot be turned on. Data sharing in Settings turns it on from the next session. Coding agents connected through scripts/reb-api-mcp.sh follow their own --permission or --allow-content flags, not this switch. This session\'s transcript stays on this Mac.', action: 'settings'};
       }
       return view.status.reason === 'offline-workspace'
         ? {kind: 'message', title: 'Needs a live or opened session', text: 'The agent reads evidence through a session\'s local API. This offline workspace has none. Start a live capture to use it.'}

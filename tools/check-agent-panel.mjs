@@ -746,7 +746,9 @@ export async function checkAgentPanel() {
   await settle();
   assert.equal(dockState(), 'unavailable', 'sharing off leaves the agent unavailable');
   assert.match(byId('agent-surface').textContent, /Data sharing is off/);
-  assert.match(byId('agent-surface').textContent, /Nothing from this session goes to a model provider/);
+  assert.match(byId('agent-surface').textContent, /The in-app agent sends nothing from this session to a model provider/);
+  assert.match(byId('agent-surface').textContent, /scripts\/reb-api-mcp\.sh follow their own --permission or --allow-content flags, not this switch/,
+    'the notice says reb-api mcp clients keep their own flags');
   assert.equal(byId('agent-turn-on'), null, 'there is no way to turn the agent on');
   assert.equal(byId('agent-composer').hidden, true);
   byId('agent-open-settings').click();

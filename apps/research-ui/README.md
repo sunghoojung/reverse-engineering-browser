@@ -723,8 +723,10 @@ concurrency.
   Beside each one Settings names the start-panel option and the environment
   variable it mirrors.
 - **Agent and data sharing**: **Share captured data with the agent's model
-  provider**, off by default, and the agent dock's saved destination and
-  permission level, shown read-only because the dock chooses them.
+  provider**, off by default, which governs the in-app agent and future app
+  integrations only; the agent dock's saved destination and permission level,
+  shown read-only because the dock chooses them; and what the agent sends once
+  it is on.
 - **Profile**: the research profile, the mock Keychain and the Brave in use,
   shown read-only. They are launch settings: the start panel and Settings
   offer no Keychain choice, `REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN=1` stays the
@@ -768,19 +770,28 @@ file. Plain Tab reaches every control, with its focus ring drawn whether or
 not the system's keyboard navigation setting is on. Space changes the focused
 control, and Escape or ⌘W closes the window.
 
-**Data sharing** decides whether captured evidence may leave this Mac for the
-in-app agent's model provider, the only destination the app controls. Off,
-the default, nothing does: the dock says so and cannot turn the agent on, and
-native refuses enabling it, model requests, CLI turns, model lists, sign-in and
-tool calls ([`AgentBridge.swift`](macos/AgentBridge.swift)). On, each session
-still asks before the agent turns on, and the
-[permission level](#permission-levels) decides what it reads. Each session
-takes the saved setting when it starts: turning sharing on applies from the
-next session, and turning it off applies at once and stops a running agent.
-While the live session on screen shares, the titlebar shows **Data sharing
-on**, and clicking it opens Settings. Coding agents you connect yourself with
-`scripts/reb-api-mcp.sh` follow their own `--permission` flags, not this
-setting.
+**Data sharing** governs the in-app agent and future app integrations: the
+ways Origin Trace itself may send captured evidence to a model provider. Off,
+the default, the in-app agent sends nothing: the dock says so and cannot turn
+the agent on, and native refuses enabling it, model requests, CLI turns, model
+lists, CLI sign-in checks, sign-in and tool calls
+([`AgentBridge.swift`](macos/AgentBridge.swift)). On, each session still asks
+before the agent turns on, and the [permission level](#permission-levels)
+decides what it reads. Each session takes the saved setting when it starts:
+turning sharing on applies from the next session. Turning it off applies at
+once: a model request in flight or already past the check is cancelled before
+it reaches the provider, a CLI model list or sign-in check is killed, a CLI
+ends with every process it started, a Grok session still checking its setup
+never starts, and the agent turns off
+([`check-agent-sharing.swift`](../../tools/check-agent-sharing.swift) drives
+each of these through the bridge). While the live session on screen shares,
+the titlebar shows **Data sharing on**, and clicking it opens Settings.
+
+Data sharing does not gate `reb-api mcp`. Coding agents connected through
+`scripts/reb-api-mcp.sh` follow their own `--permission` or `--allow-content`
+flags, chosen for each connection, and send what those flags allow to their
+own model provider. Settings says so beside the switch, and the dock's notice
+says so while sharing is off.
 
 ## In-app agent
 
@@ -1044,7 +1055,8 @@ refused the clipboard write the click made.
 
 ### What leaves the machine
 
-Nothing, while [data sharing](#settings) is off for the session. Otherwise, as
+Nothing goes to a model provider through the in-app agent while
+[data sharing](#settings) is off for the session. Otherwise, as
 the disclosure says: the question, excerpts the researcher pins, and every
 tool result, including its URLs, hosts, identifiers and counts. Tool calls and
 full results are visible in the transcript. Below Full access the level
@@ -1399,16 +1411,18 @@ The start panel saves its capture mode and Advanced options for later app runs
 in `~/Library/Application Support/Origin Trace/live-session-preferences-v1.json`
 (user-only; `REB_LIVE_SESSION_PREFERENCES` names another path), and opens with
 them. These are the capture defaults [Settings](#settings) shows and edits, so
-the two never disagree. **Fresh profile** is not saved: it holds for the rest
-of that app run, and the next run's automatic session opens the research
-profile again. **Pausing debugger (experiment)** is not saved either, and the
-app never takes it from its environment. It holds only for the session it was
-chosen for, and for Retry of that session's start when the start failed before
-the session ran. **Start Again** after a session that ran (the ended and failed
-panels say so), the next panel, and any automatic session later in the run
-start with it off, so each session that can pause a page is one the
-researcher chose in the panel. Settings lists neither: both are per-session
-choices. While any choice differs from its
+the two never disagree. Settings keeps data sharing beside them in
+`settings-v1.json` (`REB_SETTINGS_STORE` names another path). **Fresh
+profile** is not saved: it holds for the rest of that app run, and the next
+run's automatic session opens the research profile again. **Pausing debugger
+(experiment)** is not saved either, and the app never takes it from its
+environment. It holds only for the session it was chosen for, and for Retry of
+that session's start when the start failed before the session ran. **Start
+Again** after a session that ran (the ended and failed panels say so), the
+next panel, and any automatic session later in the run start with it off, so
+each session that can pause a page is one the researcher chose in the panel.
+Settings lists neither: both are per-session choices. While any choice differs
+from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
 selects Metadata for the automatic launch and preselects it in the start panel.

@@ -5443,13 +5443,22 @@ final class OriginTraceRenderedUITests: XCTestCase {
       settings.makeFirstResponder(sharing)
       try nativeKey(settings, 49, " ")
       try await waitFor("Space did not turn data sharing off") { sharing.state == .off }
-      XCTAssertEqual(status.stringValue, "Off for this session: nothing captured leaves this Mac.")
+      XCTAssertEqual(status.stringValue, "Off for this session: the in-app agent sends nothing captured to a model provider.")
+      // The switch is the in-app agent's; reb-api mcp clients keep their own flags.
+      let mcpNote: NSTextField = try settingsView(settings, "settings-mcp-note")
+      XCTAssertTrue(mcpNote.stringValue.contains("scripts/reb-api-mcp.sh") && mcpNote.stringValue.contains("--permission or --allow-content"),
+        mcpNote.stringValue)
+      let disclosure: NSTextField = try settingsView(settings, "settings-agent-disclosure")
+      XCTAssertTrue(disclosure.stringValue.contains("your question, the excerpts you pin and the results of the tools")
+        && disclosure.stringValue.contains("Full access also sends captured content"), disclosure.stringValue)
       var stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
       XCTAssertEqual(stored?["data_sharing"] as? Bool, false, "\(String(describing: stored))")
       try await ui.waitUntil("document.getElementById('session-sharing').hidden", "the titlebar still names data sharing")
       if try await ui.value("document.getElementById('agent-dock').hidden") as? Bool == true { try await ui.click("#agent-toggle") }
       try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing is off')",
         "the dock does not say data sharing is off")
+      let notice = try await ui.value("document.getElementById('agent-surface').textContent") as? String ?? ""
+      XCTAssertTrue(notice.contains("The in-app agent sends nothing from this session") && notice.contains("not this switch"), notice)
       let turnOn = try await ui.value("document.getElementById('agent-turn-on') === null") as? Bool
       XCTAssertEqual(turnOn, true, "nothing can turn the agent on")
       try await agentLayoutIsClean(ui, "data sharing off")
@@ -6382,7 +6391,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     let session: NSTextField = try settingsView(settings, "settings-session-note")
     XCTAssertTrue(session.isHiddenOrHasHiddenAncestor, "no session runs after Continue Offline")
     let status: NSTextField = try settingsView(settings, "settings-sharing-status")
-    XCTAssertEqual(status.stringValue, "Off: nothing captured leaves this Mac.")
+    XCTAssertEqual(status.stringValue, "Off: the in-app agent sends nothing captured to a model provider.")
     // Saved by Settings in the main pass, read here after a real relaunch.
     let extensionTraffic: NSButton = try settingsView(settings, "settings-option-extension_traffic")
     XCTAssertEqual(extensionTraffic.state, .on, "the saved capture default survives a relaunch")

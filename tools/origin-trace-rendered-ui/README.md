@@ -431,9 +431,11 @@ which later tests replace. The driver saves data sharing on first
 (`REB_SETTINGS_STORE`), so the agent tests may reach the stand-in provider and
 the titlebar shows **Data sharing on**, which must not clip at either size and
 must open Settings. Data sharing off there must apply at once: the titlebar
-label goes, and the agent dock says data sharing is off, offers no way to turn
-the agent on, draws no clipped or overlapping control, and its
-**Open Settings** brings Settings forward. On again must apply only from the
+label goes, Settings says the switch is the in-app agent's and that
+`scripts/reb-api-mcp.sh` clients follow their own flags, with what the agent
+sends once on, and the agent dock says data sharing is off and names the same
+scope, offers no way to turn the agent on, draws no clipped or overlapping
+control, and its **Open Settings** brings Settings forward. On again must apply only from the
 next session. No later test turns the agent on. Screenshots:
 `titlebar-data-sharing-*`, `agent-dock-sharing-off` and
 `settings-sharing-next-session`.

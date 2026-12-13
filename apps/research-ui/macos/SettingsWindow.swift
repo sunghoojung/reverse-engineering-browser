@@ -158,20 +158,30 @@ final class SettingsWindow: NSObject {
     separate()
 
     section("Agent and data sharing",
-      "Off by default. Off, nothing captured leaves this Mac: the in-app agent cannot be turned on, and no model "
-        + "request, CLI turn or tool result goes to a provider. On, each session still asks before the agent turns on, "
-        + "and its permission level decides what it reads. Turning sharing on applies from the next session; turning "
-        + "it off applies at once. No environment variable or start-panel option sets it. Coding agents you connect "
-        + "yourself with scripts/reb-api-mcp.sh follow their own --permission flags instead.")
+      "Governs the in-app agent and future app integrations: the ways Origin Trace itself sends captured data to a "
+        + "model provider. Off by default. Off, the in-app agent cannot be turned on, and it sends no model request, "
+        + "CLI turn, tool result, model list or sign-in check to a provider. On, each session still asks before the "
+        + "agent turns on, and its permission level decides what it reads. Turning sharing on applies from the next "
+        + "session; turning it off applies at once. No environment variable or start-panel option sets it.")
     sharingButton.target = self
     sharingButton.action = #selector(sharingToggled(_:))
     add(sharingButton, after: 2)
-    add(indented(sharingStatus), after: 12)
+    add(indented(sharingStatus), after: 6)
+    add(indented(Self.label(
+      "Not this switch: coding agents connected through scripts/reb-api-mcp.sh follow their own --permission or "
+        + "--allow-content flags, chosen for each connection, and send what those flags allow to their own provider.",
+      id: "settings-mcp-note")), after: 12)
     row("Destination", destinationValue)
     row("Permission level", levelValue)
     add(Self.label(
       "Chosen in the agent dock, which turns the agent on for one session at a time. Provider keys stay in the "
-        + "macOS Keychain; Settings never holds one."), after: 8)
+        + "macOS Keychain; Settings never holds one.", id: "settings-agent-choice"), after: 8)
+    add(Self.label(
+      "What is sent once the agent is on: your question, the excerpts you pin and the results of the tools it calls "
+        + "go to the destination above. Below Full access, tool results are structural (identifiers, counts, URLs "
+        + "and hosts); source, bytecode, disassembly and request bodies stay on this Mac unless you pin them. Full "
+        + "access also sends captured content, including request and response bodies, cookie values and credential "
+        + "headers, when the agent reads them.", id: "settings-agent-disclosure"), after: 8)
     separate()
 
     section("Profile",
@@ -341,15 +351,15 @@ final class SettingsWindow: NSObject {
   static func sharingStatus(running: Bool, session: Bool, saved: Bool) -> String {
     switch (running, session, saved) {
     case (true, true, _):
-      return "On for this session. The agent sends what its permission level allows only once you turn it on in the agent dock."
+      return "On for this session. The in-app agent sends what its permission level allows only once you turn it on in the agent dock."
     case (true, false, true):
       return "This session started with data sharing off and keeps it off. It applies from the next session."
     case (true, false, false):
-      return "Off for this session: nothing captured leaves this Mac."
+      return "Off for this session: the in-app agent sends nothing captured to a model provider."
     case (false, _, true):
-      return "On from the next session, once you turn the agent on in it."
+      return "On from the next session, once you turn the in-app agent on in it."
     case (false, _, false):
-      return "Off: nothing captured leaves this Mac."
+      return "Off: the in-app agent sends nothing captured to a model provider."
     }
   }
 

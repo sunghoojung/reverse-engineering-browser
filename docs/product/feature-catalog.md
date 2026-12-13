@@ -24,7 +24,8 @@ Authorization, capture, and privacy rules are defined in
   Settings window, with an explicit precedence: an environment variable for
   its app run, then the start panel's choice for its session, then the saved
   setting, then the default. Data sharing is off by default and is the only
-  way captured evidence reaches the in-app agent's model provider.
+  way captured evidence reaches the in-app agent's model provider; `reb-api
+  mcp` clients keep their own per-connection flags.
 
 ## Artifact explorer
 

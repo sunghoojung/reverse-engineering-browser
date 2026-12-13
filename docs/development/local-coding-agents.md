@@ -416,6 +416,11 @@ data to an AI service. Without that scope, stay with offline operation metadata
 and authored synthetic fixtures; the researcher can review captures themselves
 and supply an approved summary.
 
+The app's Settings **Data sharing** switch governs the in-app agent and future
+app integrations, not this route: `reb-api mcp` keeps its own per-connection
+opt-in, `--permission` or `--allow-content`, so choose those flags for the
+scope agreed above.
+
 Prefer structural, bounded results and review them first. The API catalog omits
 raw header/body/query values, but paths, names and identifiers can contain
 secrets or personal data. `redacted`, `metadata-only` and `read-only` do not mean

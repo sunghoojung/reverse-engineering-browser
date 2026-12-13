@@ -152,11 +152,20 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
             clear,
             submit,
         } => {
+            if Instant::now() >= until {
+                return Err(out_of_time("No input was sent."));
+            }
             if let Some(number) = target {
                 click_ref(pid, &page, number, 1)?;
                 sleep(Duration::from_millis(150));
             }
             if clear {
+                // The field is cleared only with time left to type into it.
+                if Instant::now() >= until {
+                    return Err(out_of_time(
+                        "The field was clicked, but nothing was cleared or typed.",
+                    ));
+                }
                 let editable = focused_role(pid).is_some_and(|role| {
                     ["AXTextField", "AXTextArea", "AXComboBox"].contains(&role.as_str())
                 });
@@ -170,6 +179,13 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
                 key(BACKSPACE, None);
             }
             let total = text.chars().count();
+            // What was already done to the field when typing stops early.
+            let lead = match (target.is_some(), clear) {
+                (true, true) => "The field was clicked and cleared, then typing",
+                (true, false) => "The field was clicked, then typing",
+                (false, true) => "The field was cleared, then typing",
+                (false, false) => "Typing",
+            };
             let mut units = [0u16; 2];
             for (sent, character) in text.chars().enumerate() {
                 // A browser slow to answer the focus check could hold
@@ -178,7 +194,7 @@ pub fn act(pid: i32, input: Input, until: Instant) -> Result<Value> {
                     return Err(Error::new(
                         408,
                         format!(
-                            "Typing stopped after {sent} of {total} characters because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action."
+                            "{lead} stopped after {sent} of {total} characters because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action."
                         ),
                     )
                     .with_code(Code::Timeout));

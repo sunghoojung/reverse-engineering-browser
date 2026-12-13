@@ -858,15 +858,15 @@ pub fn history(pid: i32, command: crate::browser_page::History) -> Result<Value>
 }
 
 /// Whether the active tab's web page reports it has loaded; `None` when the
-/// tab shows no HTTP(S) page.
-pub fn page_loaded(pid: i32) -> Result<Option<bool>> {
+/// tab shows no HTTP(S) page. The page search stops at `until`.
+pub fn page_loaded(pid: i32, until: std::time::Instant) -> Result<Option<bool>> {
     #[cfg(target_os = "macos")]
     {
-        mac::page_loaded(pid)
+        mac::page_loaded(pid, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = pid;
+        let _ = (pid, until);
         Err(unsupported())
     }
 }
@@ -893,15 +893,20 @@ pub fn navigation_start(pid: i32) -> Result<Replaced> {
 }
 
 /// After the new tab opened: closes the tab it replaces with that tab's own
-/// close button. Returns whether it closed and the tab count.
-pub fn navigation_finish(pid: i32, replaced: Replaced) -> (bool, Option<&'static str>, usize) {
+/// close button, giving up on each step at `until`. Returns whether it
+/// closed, why not, and the tab count.
+pub fn navigation_finish(
+    pid: i32,
+    replaced: Replaced,
+    until: std::time::Instant,
+) -> (bool, Option<&'static str>, usize) {
     #[cfg(target_os = "macos")]
     {
-        mac::navigation_finish(pid, replaced)
+        mac::navigation_finish(pid, replaced, until)
     }
     #[cfg(not(target_os = "macos"))]
     {
-        let _ = pid;
+        let _ = (pid, until);
         (false, Some("unsupported"), replaced.count)
     }
 }
@@ -1364,6 +1369,10 @@ mod mac {
     struct InputLock(std::fs::File);
     impl InputLock {
         fn acquire() -> Result<Self> {
+            Self::acquire_until(Instant::now() + Duration::from_secs(15))
+        }
+
+        fn acquire_until(deadline: Instant) -> Result<Self> {
             use std::os::{fd::AsRawFd, unix::fs::OpenOptionsExt};
             let path = format!("/tmp/origin-trace-input-{}.lock", unsafe { libc::getuid() });
             let file = std::fs::OpenOptions::new()
@@ -1373,7 +1382,6 @@ mod mac {
                 .mode(0o600)
                 .custom_flags(libc::O_NOFOLLOW)
                 .open(path)?;
-            let deadline = Instant::now() + Duration::from_secs(15);
             loop {
                 if unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } == 0 {
                     return Ok(Self(file));
@@ -1743,6 +1751,7 @@ mod mac {
     }
 
     pub fn act(pid: i32, input: Input) -> Result<Value> {
+        let until = Instant::now() + crate::browser_page::ACTION_BUDGET;
         // Without a snapshot that holds it, a ref names nothing, whatever
         // the Accessibility grant, so that answer comes first.
         if let Some(number) = named_ref(&input) {
@@ -1863,6 +1872,17 @@ mod mac {
                 let total = text.chars().count();
                 let mut units = [0u16; 2];
                 for (sent, character) in text.chars().enumerate() {
+                    // A browser slow to answer the focus check could hold
+                    // the answer past the client's timeout.
+                    if Instant::now() >= until {
+                        return Err(Error::new(
+                            408,
+                            format!(
+                                "Typing stopped after {sent} of {total} characters because the browser answered too slowly to finish within the action's 25 seconds. Type the rest in another action."
+                            ),
+                        )
+                        .with_code(Code::Timeout));
+                    }
                     if !focus_in_page(pid, &page) {
                         return Err(lost(format!(
                             "The keyboard focus left the page, so typing stopped after {sent} of {total} characters. Click a field in the page first."
@@ -1941,11 +1961,13 @@ mod mac {
         Ok(tabs)
     }
 
-    /// The active tab's HTTP(S) page, if it shows one.
-    fn active_page(window: &Ax) -> Option<Ax> {
+    /// The active tab's HTTP(S) page, if it shows one, searched for at most
+    /// two seconds and never past `until`.
+    fn active_page(window: &Ax, until: Option<Instant>) -> Option<Ax> {
+        let limit = Instant::now() + Duration::from_secs(2);
         find_page(
             window.retain(),
-            Some(Instant::now() + Duration::from_secs(2)),
+            Some(until.map_or(limit, |until| until.min(limit))),
         )
     }
 
@@ -1953,7 +1975,7 @@ mod mac {
         ready()?;
         let (_, window) = browser(pid)?;
         let tabs = strip(&window)?;
-        let page = active_page(&window);
+        let page = active_page(&window, None);
         let url = page.as_ref().and_then(Node::url);
         let loaded = page.as_ref().and_then(Node::loaded);
         let mut document = crate::browser_page::tabs_document(&tabs, url, loaded);
@@ -1969,10 +1991,10 @@ mod mac {
     ) -> Option<Vec<(crate::browser_page::Tab, Ax)>> {
         let deadline = Instant::now() + limit;
         loop {
-            let tabs = crate::browser_page::tab_strip(
-                window.retain(),
-                Some(Instant::now() + Duration::from_secs(2)),
-            );
+            // A read cut short by the deadline finds no tab group rather
+            // than part of one, so done never sees a partial strip.
+            let read_by = (Instant::now() + Duration::from_secs(2)).min(deadline);
+            let tabs = crate::browser_page::tab_strip(window.retain(), Some(read_by));
             if done(&tabs) {
                 return Some(tabs);
             }
@@ -2123,10 +2145,10 @@ mod mac {
         Ok(json!({"ok": true, "action": command.name(), "pressed": true}))
     }
 
-    pub fn page_loaded(pid: i32) -> Result<Option<bool>> {
+    pub fn page_loaded(pid: i32, until: Instant) -> Result<Option<bool>> {
         ready()?;
         let (_, window) = browser(pid)?;
-        Ok(active_page(&window).map(|page| page.loaded().unwrap_or(false)))
+        Ok(active_page(&window, Some(until)).map(|page| page.loaded().unwrap_or(false)))
     }
 
     pub fn navigation_start(pid: i32) -> Result<Replaced> {
@@ -2142,22 +2164,28 @@ mod mac {
         })
     }
 
-    pub fn navigation_finish(pid: i32, replaced: Replaced) -> (bool, Option<&'static str>, usize) {
+    pub fn navigation_finish(
+        pid: i32,
+        replaced: Replaced,
+        until: Instant,
+    ) -> (bool, Option<&'static str>, usize) {
         let count = replaced.count;
+        let left = |most: Duration| most.min(until.saturating_duration_since(Instant::now()));
         if ready().is_err() {
             return (false, Some("accessibility_unavailable"), count);
         }
         let Ok((_, window)) = browser(pid) else {
             return (false, Some("window_unavailable"), count);
         };
-        let _lock = match InputLock::acquire() {
+        let _lock = match InputLock::acquire_until(until) {
             Ok(lock) => lock,
             Err(_) => return (false, Some("input_busy"), count),
         };
         // The relay returns once the browser took the URL; the tab can
         // appear a moment later.
-        let Some(tabs) = wait_for_strip(&window, Duration::from_secs(5), |tabs| tabs.len() > count)
-        else {
+        let Some(tabs) = wait_for_strip(&window, left(Duration::from_secs(5)), |tabs| {
+            tabs.len() > count
+        }) else {
             return (false, Some("new_tab_not_seen"), count);
         };
         let Some(index) = tabs
@@ -2178,7 +2206,7 @@ mod mac {
             return (false, Some("close_refused"), tabs.len());
         }
         let total = tabs.len();
-        match wait_for_strip(&window, Duration::from_secs(2), |tabs| {
+        match wait_for_strip(&window, left(Duration::from_secs(2)), |tabs| {
             !tabs.is_empty() && tabs.len() < total
         }) {
             Some(tabs) => (true, None, tabs.len()),

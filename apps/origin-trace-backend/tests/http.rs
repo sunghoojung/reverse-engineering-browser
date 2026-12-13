@@ -9712,6 +9712,17 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
     assert_eq!(settled["settled"], true);
     assert_eq!(settled["network_records"], 0);
     assert_eq!(settled["events_after"], "0");
+    // A wait that cannot settle answers at timeout_ms, its last poll
+    // included, so a client never times out first.
+    let short = json!({"action":"wait","quiet_ms":10000,"timeout_ms":400});
+    let unsettled =
+        assert_contract_response(call(short).await, "post", "/api/browser/actions", 200).await;
+    let unsettled = serde_json::from_slice::<Value>(&unsettled).unwrap();
+    assert_eq!(unsettled["settled"], false);
+    let waited = unsettled["waited_ms"].as_u64().unwrap();
+    assert!((400..1400).contains(&waited), "{unsettled}");
+    let longest = json!({"action":"wait","timeout_ms":20001});
+    assert_contract_response(call(longest).await, "post", "/api/browser/actions", 400).await;
     // new_tab is the open_url relay, and events_after finds what it caused.
     let opened = call(json!({"action":"new_tab","url":"https://example.test/a"})).await;
     let opened = assert_contract_response(opened, "post", "/api/browser/actions", 200).await;

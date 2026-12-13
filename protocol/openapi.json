@@ -9022,7 +9022,7 @@
       "post": {
         "operationId": "browser_action",
         "summary": "Click, type, navigate or manage tabs in the capture browser, then wait for it to settle",
-        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read exactly what the action caused. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
+        "description": "Drives this live session's capture browser the way a person does. click, type and scroll take a ref from get_browser_snapshot (or x and y); type can clear the field first and press Enter after. press sends one named key. navigate opens an HTTP(S) URL in place of the active tab: the page opens in a new tab through the same relay as session_action open_url and the replaced tab is closed with its own close button, so the new page has no back history. new_tab opens a URL beside the others. back, forward and reload press the browser's own menu commands. switch_tab and close_tab take an index from get_browser_tabs; the last tab is never closed. wait returns once the page settles: until network_idle (default) waits for quiet_ms without a new network record, until load also waits for the page to report it loaded, at most timeout_ms. Every action answers within 25 seconds, below reb-api's default 30-second client timeout, and reports what it got done by then. Every result carries events_after, the event store position before the action: pass it as after to get_events or wait_for_events to read exactly what the action caused. Nothing types into the address bar, no page JavaScript runs and no DevTools protocol is used. Refused while capture is stopped. Through MCP it is listed only with --allow-session-start (--permission full) and acts only on a session started by that connection with start_live_session.",
         "tags": [
           "capture"
         ],
@@ -46835,7 +46835,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent. Sends real macOS mouse or keyboard events, so pages see trusted input; it brings the capture browser to the front and moves the real pointer. A ref resolves to the element of the latest snapshot and is refused as stale (state_conflict) when that element left the page. A click is sent only when a hit test just before it finds this browser's page, and the element, under the point. One lock serializes input across every session on the machine.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -47012,7 +47012,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Opens the URL in a new tab through the session's capture browser, exactly as session_action open_url does, waits up to 10 seconds for a new stored record (capture_observed), then closes the tab it replaced by pressing that tab's own close button. previous_tab_kept names why the old tab stayed open, if it did. The new page has no back history. The URL never passes through the address bar.",
+              "notes": "Opens the URL in a new tab through the session's capture browser, exactly as session_action open_url does, closes the tab it replaced by pressing that tab's own close button, then reports whether a new record reached the store (capture_observed). It answers within 25 seconds: previous_tab_kept names why the old tab stayed open, input_busy or new_tab_not_seen included when the time ran out first. The new page has no back history. The URL never passes through the address bar.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -47333,7 +47333,7 @@
               "timeout_ms": {
                 "type": "integer",
                 "minimum": 100,
-                "maximum": 30000,
+                "maximum": 20000,
                 "default": 10000
               }
             },
@@ -47351,7 +47351,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. Sends no input.",
+              "notes": "Polls this session's event store every 100 ms for network records after the request arrived, and for until load the active page's loaded state through the accessibility tree (which needs Accessibility). settled false means timeout_ms passed first. It answers within timeout_ms, its last poll included. Sends no input.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/live_browser.rs",
@@ -47575,7 +47575,7 @@
               },
               "capture_observed": {
                 "type": "boolean",
-                "description": "True once a new record reached this session's store within 10 seconds of opening the page. False means nothing was recorded: treat the page as unrecorded."
+                "description": "True once a new record reached this session's store within 10 seconds of opening the page, or before the action's 25 seconds ran out if that came first. False means nothing was recorded by then: treat the page as unrecorded."
               },
               "previous_tab_closed": {
                 "type": "boolean"
@@ -47638,7 +47638,7 @@
               },
               "capture_observed": {
                 "type": "boolean",
-                "description": "True once a new record reached this session's store within 10 seconds of opening the page. False means nothing was recorded: treat the page as unrecorded."
+                "description": "True once a new record reached this session's store within 10 seconds of opening the page, or before the action's 25 seconds ran out if that came first. False means nothing was recorded by then: treat the page as unrecorded."
               },
               "events_after": {
                 "type": "string",
@@ -48494,7 +48494,7 @@
                 }
               ],
               "confirmations": [],
-              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
+              "notes": "Types text as key events, rechecking before each character that the focus is still in the page. Typing that cannot finish within the action's 25 seconds stops with 408 timeout and says how many characters were sent. Sends real macOS mouse or keyboard events, the way a person does, so pages see trusted input. It brings the capture browser to the front and moves the real pointer. The page is the tab's largest HTTP(S) web area, never DevTools, side panels or browser pages. A click is sent only when a hit test just before it finds this browser's page, and the named control, under the point; only left clicks exist. A key is sent only while the keyboard focus is inside the page (Escape only needs the browser in front). One lock serializes input across every session on the machine. Nothing is sent without Accessibility; no DevTools protocol or page JavaScript is used.",
               "sources": [
                 {
                   "path": "apps/origin-trace-backend/src/native_input.rs",

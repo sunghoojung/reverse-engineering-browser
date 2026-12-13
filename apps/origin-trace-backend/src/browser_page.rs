@@ -684,8 +684,16 @@ pub enum Until {
     NetworkIdle,
 }
 
+/// Every browser action answers within this, below reb-api's default
+/// 30-second client timeout, so the agent receives the outcome (settled,
+/// events_after, why a replaced tab stayed open) instead of a client timeout
+/// while the work goes on without it. The work runs on blocking threads that
+/// cannot be stopped from outside, so each step takes its share of this
+/// deadline instead.
+pub const ACTION_BUDGET: std::time::Duration = std::time::Duration::from_secs(25);
 pub const WAIT_DEFAULT_MS: u64 = 10_000;
-pub const WAIT_MAX_MS: u64 = 30_000;
+/// The longest wait, its final poll included, well inside `ACTION_BUDGET`.
+pub const WAIT_MAX_MS: u64 = 20_000;
 pub const QUIET_DEFAULT_MS: u64 = 500;
 pub const QUIET_MAX_MS: u64 = 10_000;
 
@@ -1252,8 +1260,21 @@ mod tests {
                 timeout_ms: WAIT_DEFAULT_MS
             }
         );
+        // The longest wait, its last poll included, leaves the action inside
+        // its budget, and the budget inside reb-api's default client timeout.
+        assert_eq!(
+            parse_action(&json!({"action":"wait","timeout_ms":WAIT_MAX_MS})).unwrap(),
+            Action::Wait {
+                until: Until::NetworkIdle,
+                quiet_ms: QUIET_DEFAULT_MS,
+                timeout_ms: WAIT_MAX_MS
+            }
+        );
+        const { assert!(WAIT_MAX_MS + 2_000 < ACTION_BUDGET.as_millis() as u64) };
+        const { assert!(ACTION_BUDGET.as_secs() + 3 < 30) };
         for bad in [
             json!({"action":"list_inputs"}),
+            json!({"action":"wait","timeout_ms":WAIT_MAX_MS + 1}),
             json!({"action":"click","ref":"e1","x":1,"y":1}),
             json!({"action":"click","ref":"button"}),
             json!({"action":"type","text":"a","clear":"yes"}),

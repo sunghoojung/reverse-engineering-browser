@@ -745,8 +745,13 @@ session the connection started.
   closes the last tab (409 `state_conflict`). `wait` polls the store every
   100 ms and returns `settled` once no network record arrived for `quiet_ms`
   (100 to 10,000, default 500) and, with `until` `load`, the active page also
-  reports it loaded; at most `timeout_ms` (100 to 30,000, default 10,000).
-  Every action needs recording capture (409 `native_capture_unavailable`), and
+  reports it loaded; at most `timeout_ms` (100 to 20,000, default 10,000),
+  its last poll included. Every action answers within 25 seconds, below
+  `reb-api`'s default 30-second client timeout, since its work cannot be
+  stopped once the client has gone: `navigate` gives up waiting for the input
+  lock or the new tab when the time runs out (`previous_tab_kept`
+  `input_busy` or `new_tab_not_seen`), and `type` stops with 408 `timeout`,
+  saying how many characters it sent. Every action needs recording capture (409 `native_capture_unavailable`), and
   every result carries `events_after`, the store position before the action:
   pass it as `after` to `get_events` or `wait_for_events` to read exactly the
   records the action caused. `session_action` keeps its own input actions.

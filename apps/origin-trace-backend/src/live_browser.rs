@@ -149,6 +149,13 @@ impl LiveBrowser {
     /// opens it in a new tab, and reports whether a new record reached the
     /// store within `OBSERVE_DEADLINE`. Nothing types into the address bar.
     async fn relay(&self, url: &url::Url) -> Result<bool> {
+        let (before, handed) = self.hand_over(url).await?;
+        Ok(self.observed(before, handed + OBSERVE_DEADLINE).await)
+    }
+
+    /// The relay without its observation: returns the store boundary before
+    /// the URL was handed over and when the browser took it.
+    async fn hand_over(&self, url: &url::Url) -> Result<(u64, tokio::time::Instant)> {
         let (Some(binary), Some(profile)) = (&self.binary, &self.profile) else {
             return Err(Error::conflict(
                 "This backend was not started with its capture browser and profile. Restart the session with a current launcher.",
@@ -197,19 +204,23 @@ impl LiveBrowser {
             )
             .with_code(Code::StateConflict));
         }
-        // The broker socket proves only that the broker is listening. A new
-        // stored record proves the browser is a connected capture browser.
-        let deadline = tokio::time::Instant::now() + OBSERVE_DEADLINE;
-        let observed = loop {
+        Ok((before, tokio::time::Instant::now()))
+    }
+
+    /// Whether a record past `before` reaches the store by `deadline`. The
+    /// broker socket proves only that the broker is listening. A new stored
+    /// record proves the browser is a connected capture browser.
+    async fn observed(&self, before: u64, deadline: tokio::time::Instant) -> bool {
+        loop {
             if event_query::current_boundary(&self.store).is_ok_and(|end| end > before) {
-                break true;
+                return true;
             }
-            if tokio::time::Instant::now() >= deadline {
-                break false;
+            let now = tokio::time::Instant::now();
+            if now >= deadline {
+                return false;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
-        };
-        Ok(observed)
+            tokio::time::sleep(Duration::from_millis(100).min(deadline - now)).await;
+        }
     }
 
     /// The process holding this session's profile: its capture browser.
@@ -290,6 +301,8 @@ impl LiveBrowser {
         }
         let pid = self.browser_pid("Nothing was sent.")?;
         let before = event_query::current_boundary(&self.store).unwrap_or(0);
+        let budget = std::time::Instant::now() + browser_page::ACTION_BUDGET;
+        let deadline = tokio::time::Instant::from_std(budget);
         let mut result = match action {
             Action::Input(_) => {
                 let request = request.clone();
@@ -299,17 +312,26 @@ impl LiveBrowser {
                 .await?
             }
             Action::NewTab(url) => {
-                let observed = self.relay(&url).await?;
+                let (start, handed) = self.hand_over(&url).await?;
+                let observed = self
+                    .observed(start, (handed + OBSERVE_DEADLINE).min(deadline))
+                    .await;
                 json!({"ok": true, "action": "new_tab", "opened": "new_tab", "capture_observed": observed})
             }
             Action::Navigate(url) => {
                 // Accessibility and the tab strip are checked before anything
                 // opens, so a refusal changes nothing.
                 let replaced = Self::blocking(move || native_input::navigation_start(pid)).await?;
-                let observed = self.relay(&url).await?;
-                let (closed, reason, count) =
-                    Self::blocking(move || Ok(native_input::navigation_finish(pid, replaced)))
-                        .await?;
+                let (start, handed) = self.hand_over(&url).await?;
+                // The old tab is closed within the budget, and the store is
+                // checked after, by when the new page has usually recorded.
+                let (closed, reason, count) = Self::blocking(move || {
+                    Ok(native_input::navigation_finish(pid, replaced, budget))
+                })
+                .await?;
+                let observed = self
+                    .observed(start, (handed + OBSERVE_DEADLINE).min(deadline))
+                    .await;
                 json!({
                     "ok": true,
                     "action": "navigate",
@@ -350,7 +372,9 @@ impl LiveBrowser {
         timeout_ms: u64,
         start: u64,
     ) -> Result<Value> {
-        let began = tokio::time::Instant::now();
+        let began = std::time::Instant::now();
+        // Every poll, the load check included, ends by this, so the answer
+        // comes within timeout_ms and not one poll after it.
         let deadline = began + Duration::from_millis(timeout_ms);
         let quiet = Duration::from_millis(quiet_ms);
         let mut cursor = start;
@@ -366,18 +390,19 @@ impl LiveBrowser {
                 network_records += count;
             }
             cursor = end;
-            if until == Until::Load {
-                loaded = Self::blocking(move || native_input::page_loaded(pid)).await?;
+            if until == Until::Load && std::time::Instant::now() < deadline {
+                loaded = Self::blocking(move || native_input::page_loaded(pid, deadline)).await?;
             }
             if browser_page::settled(now, last_network, quiet)
                 && (until == Until::NetworkIdle || loaded == Some(true))
             {
                 break true;
             }
-            if tokio::time::Instant::now() >= deadline {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
                 break false;
             }
-            tokio::time::sleep(Duration::from_millis(100)).await;
+            tokio::time::sleep(Duration::from_millis(100).min(left)).await;
         };
         let mut result = json!({
             "ok": true,

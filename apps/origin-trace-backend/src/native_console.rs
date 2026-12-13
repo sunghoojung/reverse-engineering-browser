@@ -1,5 +1,6 @@
 mod document_start;
 mod frames;
+mod process;
 mod refusals;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ use document_start::{
     DOCUMENT_START_UNCONFIRMED, document_start_limits, document_start_origin, document_start_path,
     document_start_unavailable, document_start_unsupported,
 };
+use process::{BridgeProcess, OwnedProcess};
 use refusals::{SESSION_CHANGED, already_open, not_selected, stale_document, stale_message};
 use serde_json::{Value, json};
 use std::{
@@ -33,7 +35,7 @@ use std::{
 use tempfile::TempDir;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
-    process::{Child, ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout, Command},
     sync::Mutex,
 };
 use wire::{
@@ -44,51 +46,6 @@ use wire::{
 // Chromium refuses a URL longer than this (url::kMaxURLChars), so a Console
 // URL can be any URL the browser can open.
 const URL_LIMIT: usize = 2 * 1024 * 1024;
-
-// Own both process groups, including Chromium descendants. kill_on_drop alone
-// stops only the immediate process and can leave renderer/profile owners alive.
-struct OwnedProcess {
-    child: Child,
-    group: i32,
-}
-impl OwnedProcess {
-    fn spawn(command: &mut Command) -> Result<Self> {
-        let child = command
-            .kill_on_drop(true)
-            .process_group(0)
-            .spawn()
-            .map_err(|_| {
-                Error::new(503, "Native console process could not start")
-                    .with_code(Code::DependencyUnavailable)
-            })?;
-        let group = i32::try_from(
-            child
-                .id()
-                .ok_or_else(|| Error::new(503, "Native process ID unavailable"))?,
-        )
-        .map_err(|_| Error::new(503, "Native process ID is out of range"))?;
-        Ok(Self { child, group })
-    }
-    async fn stop(&mut self) {
-        if self.group > 0 {
-            unsafe {
-                libc::kill(-self.group, libc::SIGKILL);
-            }
-        }
-        let _ = self.child.start_kill();
-        let _ = self.child.wait().await;
-        self.group = 0;
-    }
-}
-impl Drop for OwnedProcess {
-    fn drop(&mut self) {
-        if self.group > 0 {
-            unsafe {
-                libc::kill(-self.group, libc::SIGKILL);
-            }
-        }
-    }
-}
 
 enum ConsoleDir {
     Disposable(TempDir),
@@ -1251,88 +1208,6 @@ impl Inner {
         let mut session = bridge.session(ConsoleDir::Disposable(directory), false);
         session.browser = Some(browser);
         Ok(session)
-    }
-    async fn spawn_bridge(&self, directory: &Path) -> Result<BridgeProcess> {
-        let mut random = [0u8; 40];
-        std::fs::File::open("/dev/urandom")?.read_exact(&mut random)?;
-        let token = directory.join("token");
-        let mut token_file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&token)?;
-        token_file.write_all(format!("{}\n", hex::encode(&random[..32])).as_bytes())?;
-        let id = u64::from_le_bytes(random[32..].try_into().unwrap())
-            .max(1)
-            .to_string();
-        let socket = directory.join("console.sock");
-        let mut helper = Command::new(&self.helper);
-        helper
-            .args(["--bridge", "--socket"])
-            .arg(&socket)
-            .arg("--token-file")
-            .arg(&token)
-            .arg("--session")
-            .arg(&id)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        let mut bridge = OwnedProcess::spawn(&mut helper)?;
-        let input = bridge
-            .child
-            .stdin
-            .take()
-            .ok_or_else(|| Error::new(503, "Native console input unavailable"))?;
-        let output = bridge
-            .child
-            .stdout
-            .take()
-            .ok_or_else(|| Error::new(503, "Native console output unavailable"))?;
-        Ok(BridgeProcess {
-            id,
-            bridge,
-            input,
-            output,
-            socket,
-            token,
-        })
-    }
-}
-
-struct BridgeProcess {
-    id: String,
-    bridge: OwnedProcess,
-    input: ChildStdin,
-    output: ChildStdout,
-    socket: PathBuf,
-    token: PathBuf,
-}
-impl BridgeProcess {
-    fn session(self, directory: ConsoleDir, live: bool) -> Session {
-        Session {
-            binding_id: self.id.clone(),
-            id: self.id,
-            bridge: self.bridge,
-            browser: None,
-            input: Arc::new(Mutex::new(self.input)),
-            output: self.output,
-            directory,
-            next_request: 1,
-            poisoned: false,
-            live,
-            live_target: None,
-            stale_target: None,
-            native_targets: BTreeSet::new(),
-            accessed_targets: BTreeSet::new(),
-            document_start: false,
-            document_start_armed: false,
-            watch: None,
-            kept: None,
-            listing: Value::Null,
-        }
-    }
-    async fn stop(mut self) {
-        self.bridge.stop().await;
     }
 }
 

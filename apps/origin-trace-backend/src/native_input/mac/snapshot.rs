@@ -158,32 +158,38 @@ pub fn screen_layout(pid: i32, with_refs: bool) -> Result<ScreenLayout> {
         snapshot_id: None,
     };
     if with_refs {
-        let refs = refs();
-        let stored = refs
-            .stored
-            .as_ref()
-            .filter(|stored| stored.pid == pid && stored.page.same(&page))
-            .ok_or_else(|| {
-                Error::conflict(
-                    "refs draws the latest page snapshot's refs, and there is none of the page shown now; call get_browser_snapshot first.",
-                )
-                .with_code(Code::StateConflict)
-            })?;
-        layout.snapshot_id = Some(stored.id);
+        // The handles are copied out so the frames below, one accessibility
+        // call each, are read without holding the refs every other browser
+        // tool waits on.
+        let (id, candidates) = {
+            let refs = refs();
+            let stored = refs
+                .stored
+                .as_ref()
+                .filter(|stored| stored.pid == pid && stored.page.same(&page))
+                .ok_or_else(|| {
+                    Error::conflict(
+                        "refs draws the latest page snapshot's refs, and there is none of the page shown now; call get_browser_snapshot first.",
+                    )
+                    .with_code(Code::StateConflict)
+                })?;
+            let candidates: Vec<(u64, Ax)> = stored
+                .snapshot
+                .nodes
+                .iter()
+                .zip(&stored.handles)
+                .zip(&stored.refs)
+                .filter(|((node, _), _)| node.kind.actionable())
+                .map(|((_, handle), number)| (*number, handle.retain()))
+                .collect();
+            (stored.id, candidates)
+        };
+        layout.snapshot_id = Some(id);
         // Current frames, so a page scrolled since the snapshot is still
         // labeled where its elements are now.
-        for ((node, handle), number) in stored
-            .snapshot
-            .nodes
-            .iter()
-            .zip(&stored.handles)
-            .zip(&stored.refs)
-        {
+        for (number, handle) in &candidates {
             if layout.refs.len() == crate::browser_page::DRAWN_REFS {
                 break;
-            }
-            if !node.kind.actionable() {
-                continue;
             }
             let Some(frame) = handle.frame() else {
                 continue;

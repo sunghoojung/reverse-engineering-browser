@@ -79,7 +79,7 @@ pub struct Store {
     pub(super) lock: Mutex<()>,
 }
 
-pub fn labels_path(path: &Path) -> PathBuf {
+pub(super) fn labels_path(path: &Path) -> PathBuf {
     let stem = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().into_owned())

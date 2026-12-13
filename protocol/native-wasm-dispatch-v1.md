@@ -116,11 +116,40 @@ observation only after accepted ACK. Stale navigation/configuration callbacks
 are rejected. Observations of the same module in the same document share one
 module artifact; each is emitted once that artifact is accepted (or at once if
 it already was). A module of any size is sent, charged to the renderer's
-256 MiB artifact credit until the browser has copied it out. A record whose
-module the credit cannot take fills its sequence slot with
-`native_wasm_module_backlog`, in the `call_indirect` and execution outcome
-streams too, and the thread's next record that names the module carries its
-bytes again. Module byte offsets are bounded by V8's largest module, 1 GiB.
+256 MiB artifact credit until the browser has copied it out. Module byte
+offsets are bounded by V8's largest module, 1 GiB.
+
+From the next paired Brave build, a record whose module copy needs more
+credit than is left is not sent, and it is refused before it takes a sample
+index or a sequence number, so it leaves no hole in either. It is counted
+like a full window: the stream's first such refusal in a window emits one
+named gap, `native_wasm_dispatch_module_backlog`
+(`native_wasm_indirect_module_backlog` and
+`native_wasm_execution_module_backlog` for the other streams), and a
+`br_table` or `call_indirect` refusal then keeps an
+[overflow identity](#overflow-identities) or joins the window's omitted
+count. Its window slot goes back, so a record whose module that window
+already carried is still kept, and the thread's next record that names the
+refused module offers its bytes again. A credit shortage under a hot loop
+therefore writes at most one named gap per stream per second, 32 identities
+per observation stream and one omitted record per window, however many
+executions it refuses. Builds through v0.6.0 filled each refused record's own
+sequence slot with `native_wasm_module_backlog`, one gap per execution, which
+on a page with many modules reached tens of thousands a second (#561).
+Readers accept both.
+
+The browser gives the credit back as soon as it has copied a record's module
+out, on every path, including a record it refuses. The release reaches the
+renderer as a `NativeProbeClient` message, which the renderer handles on its
+main thread, between tasks. While that thread runs one long task, credit the
+browser has given back is not counted yet. Each thread sends a module's bytes
+again in every window that names it, so one task that keeps a module of size
+S running for many seconds uses about S of credit a second per thread: a
+10 MiB module takes the 256 MiB in under half a minute. From then until the
+task yields, a record is refused when its module copy needs more credit than
+is left; a smaller module, or a record that names a module its window already
+carried, can still be sent. It is not a leak: the credit comes back when the
+task ends.
 
 Full observations are paced, never stopped for the session. Each renderer
 keeps a one-second sample window on its own monotonic clock. A window retains
@@ -208,7 +237,9 @@ configuration, a window turnover and `reset_wasm_sample_budgets` each start a
 window. A per-function refusal is
 `native_wasm_dispatch_function_budget_incomplete`. The browser names a filtered
 record `native_wasm_dispatch_browser_filtered` on each refused record. A full
-window coalesces into `native_wasm_dispatch_budget_incomplete`. None of these
+window coalesces into `native_wasm_dispatch_budget_incomplete`, and, from the
+next paired Brave build, a module the renderer's artifact credit cannot take
+into `native_wasm_dispatch_module_backlog`. None of these
 refusals disables the stream: the admission predicate stays true so a later
 execution can keep a compact identity in the
 [overflow ring](#overflow-identities). The predicate turns false only while
@@ -281,7 +312,8 @@ the caller frame, so the record names the frame that is live, not the function
 that executed the `return_call`. Parent event and navigation IDs stay zero
 unless a real parent event exists. This caller is not that parent.
 
-Offsets start at8 and are below16MiB. Function index and count are below16MiB.
+Offsets are at least 8 and below 1 GiB, V8's largest module. Function index and
+count are below 16 Mi.
 Any u32 selector is legal; selector>=count denotes the default arm. Scope IDs,
 sequence and monotonic time are required; wide identities remain decimal strings.
 Unknown versions, nonzero reserved bytes, malformed length/encoding and invalid
@@ -321,7 +353,7 @@ Native observations are separate from legacy guest-VM samples; no sentinel or
 overloaded guest fields are used. At an adapter dispatch site the same execution
 also produces a `wasm_guest_dispatch` record, so workspace counts for the two
 streams overlap and are never summed. Each function body is decoded at most once,
-when a record names it, within the 16 MiB module bound. A module whose sections
+when a record names it, within V8's 1 GiB module bound. A module whose sections
 do not decode keeps its records visible as `native-wasm-module-undecodable` with
 their counts instead of dropping them. The viewer labels guest PC unknown. A version 3 same-instance caller is the
 live Liftoff frame the runtime walked. A version 3 unknown caller is an explicit host,
@@ -444,7 +476,7 @@ Version 2 adds the JavaScript invocation context at bytes 32..40, as for
 `br_table`, leaving 88 reserved bytes; version 1 still decodes.
 
 Function, table and callee indexes are below 16 Mi and the offset is at least 8
-and below 16 Mi. Any u32 slot is legal. C++, Python, Rust and JavaScript reject
+and below 1 GiB. Any u32 slot is legal. C++, Python, Rust and JavaScript reject
 unknown versions, nonzero reserved bytes, a callee on an unresolved entry, an
 unknown resolution and invalid envelope flags alike. Event queries return this
 payload as `wasm_observation` with `resolution` named, as described
@@ -609,7 +641,10 @@ emits nothing. The outcome window is 1024 records per second in the renderer
 and 2048 in the browser, separate from `br_table` and `call_indirect`, and
 turns over with them; a session that keeps every record has none. Renderer gaps are
 `native_wasm_execution_input_unavailable`,
-`native_wasm_execution_budget_incomplete`, and
+`native_wasm_execution_budget_incomplete`,
+`native_wasm_execution_module_backlog` (from the next paired Brave build,
+each once per window; this stream keeps no overflow identities, so a refused
+outcome is not counted), and
 `native_wasm_execution_transport_unavailable`. Browser gaps are
 `native_wasm_execution_browser_budget_incomplete`,
 `native_wasm_execution_limit_or_invalid`,
@@ -663,7 +698,10 @@ by the portable tests.
 Full observations are paced per window, as described above. An execution
 that a window refuses is not discarded without a trace. The refusal can be
 the module allowlist, the function allow or deny list, the per-function
-allowance, the per-call-site maximum on `call_indirect`, or a full window.
+allowance, the per-call-site maximum on `call_indirect`, a full window, or,
+from the next paired Brave build, a module the renderer's artifact credit
+cannot take. The ring and the omitted count do not say which; the window's
+named gaps do.
 The renderer keeps a fixed ring of 32 compact identities per stream per
 window. The ring is a fixed renderer array that names the first sites that
 ran after a refusal without another 128-byte record. Every later refusal of
@@ -711,8 +749,9 @@ payload is little-endian and exactly 32 bytes for `br_table` or 40 bytes for
 
 Kind 1 is one identity that fit in the ring. Its omitted count is 0 and its
 ring index is below 32. Function, arm and table indexes are below 16 Mi, and
-the offset is at least 8 and below 16 Mi, the same bounds as a full
-observation. Any u32 selector or slot is legal. Kind 2 is the count of valid
+the offset is at least 8 and below 1 GiB, the same bounds as a full
+observation. A refused site of a module past 16 MiB keeps its real offset.
+Any u32 selector or slot is legal. Kind 2 is the count of valid
 executions that did not fit. Its identity fields, ring index and resolution
 are 0, and the omitted count is at least 1. A resolved indirect identity does
 not carry a callee; that index exists only on a full

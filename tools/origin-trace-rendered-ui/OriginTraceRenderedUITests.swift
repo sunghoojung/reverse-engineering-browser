@@ -954,12 +954,17 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
   // The Traffic footer's items break between each other in every layout: a
   // count, such as "98.0 kB transferred ·", never breaks, and a longer item
-  // breaks only when it fills the footer's width. The footer sits below the
-  // rows and inside the list, whatever its height.
+  // breaks only when it fills the width it flows in: the status's own, or
+  // the footer's where the status has no box and its items flow among the
+  // footer's buttons. The footer sits below the rows and inside the list,
+  // whatever its height.
   @MainActor
   private func assertFooterItemsWhole(_ ui: Harness, _ context: String) async throws {
     let footer = try await ui.json("""
-      (() => { const status = document.querySelector('#request-window-status'), width = status.getBoundingClientRect().width;
+      (() => { const status = document.querySelector('#request-window-status');
+        const flow = getComputedStyle(status).display === 'contents' ? status.parentElement : status, flowStyle = getComputedStyle(flow);
+        const width = flow.getBoundingClientRect().width - parseFloat(flowStyle.paddingLeft) - parseFloat(flowStyle.paddingRight)
+          - parseFloat(flowStyle.borderLeftWidth) - parseFloat(flowStyle.borderRightWidth);
         const lines = item => { const range = document.createRange(); range.selectNodeContents(item);
           return new Set([...range.getClientRects()].filter(rect => rect.width > 0).map(rect => Math.round(rect.top))).size; };
         const items = [...status.children], counts = items.filter(item => item.matches('.request-window-count'));
@@ -6060,7 +6065,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
         _ = try await traffic.value("(document.querySelector('#request-not-kept-toggle').focus(), true)")
         try await traffic.key(36, "\r")
         try await traffic.waitUntil("\(expanded) === 'true'", "\(size.name): Return did not open the sentence again")
-        try await traffic.click("#request-window-status")
+        // A footer count: beside a short stacked inspector the status itself
+        // has no box, its counts flowing among the footer's buttons.
+        try await traffic.click("#request-window-status > .request-window-count")
         try await traffic.waitUntil("\(expanded) === 'false'", "\(size.name): a press elsewhere did not close the sentence")
         // Closing the request closes it, and a request opened again starts closed.
         _ = try await traffic.value("(document.querySelector('#request-not-kept-toggle').focus(), true)")

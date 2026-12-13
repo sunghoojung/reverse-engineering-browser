@@ -376,7 +376,7 @@ POST awaits the initial handshake; the final successful POST reply is completed
 with a new run/generation. A separately issued explicit GET may observe that
 transient state, but this timing-sensitive observation is not a requirement of
 the smoke. The authored suite deterministically checks pending and expired
-responses. `owned_vm_debugger.rs` methods `Owner::start`, `Owner::handle` and
+responses. `owned_vm_debugger/owner.rs` methods `Owner::start`, `Owner::handle` and
 `Owner::complete` establish
 the corresponding real state transitions; `answer` copies the completed Run
 view synchronously before the actor can process another tick.

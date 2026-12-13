@@ -427,6 +427,41 @@ assert.deepEqual({...chips.reason('native_wasm_dispatch_browser_function_budget_
   kind: 'limit', meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
 console.log('PASS named vm sampling budgets are scoped capture limits, not queue drops or Traffic/Fingerprinting loss');
 
+// Module backlog markers (#561). Builds through v0.6.0 named each refused
+// record, a reported loss counted in records. From the next paired Brave build
+// each stream names a sample window once and a guest adapter a configuration
+// once, so those counts are neither records nor called lost.
+{
+  const legacy = [budgetGap(1, 'native_wasm_module_backlog'), budgetGap(2, 'native_wasm_module_backlog')];
+  const windows = [budgetGap(3, 'native_wasm_dispatch_module_backlog'), budgetGap(4, 'native_wasm_dispatch_module_backlog'),
+    budgetGap(5, 'native_wasm_indirect_module_backlog'), budgetGap(6, 'native_wasm_execution_module_backlog'),
+    budgetGap(7, 'native_guest_module_backlog')];
+  const classes = api.captureGapClasses({namedGaps: api.namedGapsFromEvents([...legacy, ...windows])});
+  assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, api.captureGapClassChip(entry).text]),
+    [['lost:vm', 'loss', '2 lost (vm)'], ['backlog:vm', 'loss', '5 module backlogs (vm)']]);
+  const backlog = api.captureGapClassChip(classes[1]);
+  assert.equal(backlog.breakdown.title, 'Module backlog · vm');
+  assert.match(backlog.breakdown.detail, /sample window, or one guest adapter configuration, not a record/);
+  assert.deepEqual(Array.from(backlog.breakdown.reasons, entry => [entry.token, entry.count]),
+    [['native_wasm_dispatch_module_backlog', 2n], ['native_wasm_indirect_module_backlog', 1n],
+      ['native_wasm_execution_module_backlog', 1n], ['native_guest_module_backlog', 1n]]);
+  const only = api.captureGapStatusChip(api.captureGapClasses({namedGaps: api.namedGapsFromEvents(windows)}));
+  assert.equal(only.text, '5 module backlogs (vm)', 'per-window backlog markers are not called lost records');
+  const shortage = 'The renderer\'s artifact credit had too little room left for these records\' module copies, so they were not sent.';
+  const identities = 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).';
+  assert.deepEqual({...chips.reason('native_wasm_dispatch_module_backlog')}, {label: 'Wasm br_table module backlog', kind: 'loss',
+    meaning: `${shortage} ${identities}`});
+  assert.deepEqual({...chips.reason('native_wasm_indirect_module_backlog')}, {label: 'Wasm call_indirect module backlog', kind: 'loss',
+    meaning: `${shortage} ${identities}`});
+  assert.deepEqual({...chips.reason('native_wasm_execution_module_backlog')}, {label: 'Wasm execution outcome module backlog', kind: 'loss',
+    meaning: `${shortage} The count is sample windows, not records; this stream keeps no overflow identities, so its refused outcomes are not counted.`});
+  assert.deepEqual({...chips.reason('native_guest_module_backlog')}, {label: 'Wasm guest module backlog', kind: 'loss',
+    meaning: `${shortage} The count is guest adapter configurations, not records.`});
+  assert.deepEqual({...chips.reason('native_wasm_module_backlog')}, {label: 'Wasm module backlog', kind: 'loss',
+    meaning: 'The renderer\'s artifact credit had too little room left for each record\'s module copy, so it was not sent. Builds through v0.6.0 name each refused record: the count is records.'});
+}
+console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, per-window and per-configuration reasons are their own class with their unit');
+
 // Numeric gap payloads remain queue drops beside named markers in the same total.
 api.acceptEventWindow({...liveResponse, queue_drops: '7', named_gaps: [...liveResponse.named_gaps,
   {category: 'vm', reason: 'native_wasm_dispatch_transport_unavailable', count: '2'}]});

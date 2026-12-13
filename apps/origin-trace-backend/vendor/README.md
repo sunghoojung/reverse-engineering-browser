@@ -42,9 +42,9 @@ Triskel runs on graphs shaped by captured pages, and it is built with `NDEBUG`,
 so its asserts are not a safety net. The server never calls it: each request
 gets a contained `origin-trace-backend --graph-layout-worker` process with no
 network access (on macOS no file access either), a resident memory limit and
-no core dump ([`src/graph_layout.rs`](../src/graph_layout.rs)). A graph has no
-time budget: the caller stops a layout by closing its request. Defects found in
-this revision while building that route:
+no core dump ([`src/graph_layout/worker.rs`](../src/graph_layout/worker.rs)).
+A graph has no time budget: the caller stops a layout by closing its request.
+Defects found in this revision while building that route:
 
 - Its SESE pass orients a region by an undirected depth-first search. When that
   search first reaches a region through its exit edge, which happens where

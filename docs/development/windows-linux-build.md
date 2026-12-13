@@ -194,9 +194,11 @@ These are source-inspected blockers, not results from a Windows compilation:
   Unix commands and GCC/Clang flags; there is no equivalent MSVC build route.
 - **Backend and safe saves:**
   [native_console.rs](../../apps/origin-trace-backend/src/native_console.rs)
-  unconditionally imports `std::os::unix`, uses Unix process groups and sends
-  POSIX signals. It is part of the backend, so building the Rust crate alone
-  does not bypass the port. Other platform guards fail closed: for example,
+  and its modules unconditionally import `std::os::unix`, and its
+  [process.rs](../../apps/origin-trace-backend/src/native_console/process.rs)
+  uses Unix process groups and sends POSIX signals. It is part of the
+  backend, so building the Rust crate alone does not bypass the port. Other
+  platform guards fail closed: for example,
   [workspace_lease.rs](../../apps/origin-trace-backend/src/workspace_lease.rs)
   rejects non-Unix cooperative saves, and safe evidence clearing is unsupported
   on non-Unix in [evidence.rs](../../apps/origin-trace-backend/src/evidence.rs).

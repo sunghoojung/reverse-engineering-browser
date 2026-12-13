@@ -99,9 +99,10 @@ OpenAPI operation descriptions in `protocol/openapi.json`.
   document-start permission, invocation sites and digests are set only from
   named options; inherited switches are removed or forced off. Saved sites come from the agent sessions' own store and are armed
   from a private per-launch copy.
-- `src/native_console.rs` annotates every target with `frame`, and child
-  frames with `top_relation` and `out_of_process`, derived from the listing,
-  and reports a live connection's `selection` (`selected`, `stale`, `none`).
+- `src/native_console/frames.rs` annotates every target with `frame`, and
+  child frames with `top_relation` and `out_of_process`, derived from the
+  listing, and `src/native_console/session.rs` reports a live connection's
+  `selection` (`selected`, `stale`, `none`).
 - `src/session_context.rs` reports `capture_options` from the launcher's
   `--session-*` labels.
 

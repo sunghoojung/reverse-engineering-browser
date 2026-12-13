@@ -37126,6 +37126,7 @@
               "canvas_images",
               "request_stacks",
               "document_start",
+              "native_debugger",
               "js_invocation"
             ],
             "description": "What this session's launcher passed to Brave, for every live session: agent, app or make live. Labels only; they grant nothing. Idle and demo backends report not_live with everything off.",

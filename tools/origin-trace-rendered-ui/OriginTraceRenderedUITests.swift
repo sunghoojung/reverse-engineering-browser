@@ -1005,7 +1005,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
   // width a window or dock leaves the list, and the selected tab shows whole:
   // a short split puts them on the filter's line only where they fit.
   @MainActor
-  private func assertTrafficScopeClear(_ ui: Harness, _ context: String, inline: Bool? = nil) async throws {
+  private func assertTrafficScopeClear(_ ui: Harness, _ context: String, inline: Bool? = nil, layout: Bool = true) async throws {
     try await ui.settle()
     let scope = try await ui.json("""
       (() => { const box = node => { if (!node || !node.getClientRects().length) return null; const rect = node.getBoundingClientRect();
@@ -1026,7 +1026,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertEqual(scope["chipWhole"] as? Bool, true, "\(context): the selected tab shows whole: \(scope)")
     XCTAssertEqual(scope["domainInside"] as? Bool, true, "\(context): Domain stays inside the list: \(scope)")
     if let inline { XCTAssertEqual(scope["inline"] as? String, String(inline), "\(context): the tab filters' line: \(scope)") }
-    try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) list controls")
+    if layout { try await assertLayout(ui, "#screen-traffic .request-pane", "\(context) list controls") }
   }
 
   // An open dock at its widest leaves the workspace the 420 px its divider
@@ -1188,7 +1188,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await assertTrafficListRows(ui, "\(size.name) traffic detail", shortSplit: size.name == "narrow", atLeast: size.name == "narrow" ? 4 : 8)
       try await assertTrafficScopeClear(ui, "\(size.name) traffic detail", inline: size.name == "narrow")
       try await ui.screenshot("traffic-detail-\(size.name)")
-      if size.name == "narrow" { try await assertTimeRangeReachable(ui, "narrow traffic detail") }
 
       // End and Home reach the ends of the whole list through unmounted rows; focus follows the selection.
       let ends: [(UInt16, String, String, String)] = [
@@ -1200,6 +1199,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
             document.activeElement.getAttribute('aria-posinset') === \(position)
           """, "\(size.name): \(name) did not select and focus that end of the list")
       }
+      if size.name == "narrow" { try await assertTimeRangeReachable(ui, "narrow traffic detail") }
     }
   }
 
@@ -1820,8 +1820,10 @@ final class OriginTraceRenderedUITests: XCTestCase {
       try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
       try await ui.waitUntil("document.querySelector('#xrefs-target').textContent.includes('scroll.test')", "the dock did not follow the selection")
       // The list beside the dock keeps its tab filters clear, also with the
-      // dock at its widest, where its divider keeps the workspace 420 px.
-      try await assertTrafficScopeClear(ui, "\(size.name) cross-references dock")
+      // dock at its widest, where its divider keeps the workspace 420 px. The
+      // narrow window lays the dock over the list, so only the normal one
+      // checks the list's controls for anything covering them.
+      try await assertTrafficScopeClear(ui, "\(size.name) cross-references dock", layout: size.name == "normal")
       if size.name == "normal" {
         try await widestDock(ui, "cross-references dock") { try await ui.screenshot("traffic-xrefs-dock-widest") }
       }

@@ -46835,7 +46835,7 @@
       "LiveSessionStart": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Named capture options for a new live session. A switch left unset takes the Origin Trace app's default (StartOptions::resolve in session_launch.rs), and none is inherited from the caller's environment. A default whose category bits category_mask lacks is off; a switch set to true still needs them and is refused without them.",
+        "description": "Named capture options for a new live session. A switch left unset takes the Origin Trace app's default (StartOptions::resolve in session_launch/options.rs), and none is inherited from the caller's environment. A default whose category bits category_mask lacks is off; a switch set to true still needs them and is refused without them.",
         "properties": {
           "url": {
             "type": "string",

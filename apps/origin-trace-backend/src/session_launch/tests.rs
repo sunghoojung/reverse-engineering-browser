@@ -1,0 +1,273 @@
+//! Option checks and the launcher output and refusal readers.
+
+use super::*;
+
+#[test]
+fn options_reject_unsafe_or_incomplete_combinations() {
+    let ok = StartOptions::from_json(&json!({"url":"https://example.test/","wasm_dispatch":true}));
+    assert!(ok.validate().is_ok());
+    for (value, message) in [
+        (json!({"url":"file:///etc/passwd"}), "HTTP"),
+        (
+            json!({"url":"https://user:pw@example.test/"}),
+            "credentials",
+        ),
+        (
+            json!({"guest_adapter":"/tmp/a.json","wasm_dispatch":false}),
+            "requires wasm_dispatch",
+        ),
+        (
+            json!({"guest_adapter":"a.json","wasm_dispatch":true}),
+            "absolute",
+        ),
+        (json!({"canvas_images":true}), "confirm_sensitive_capture"),
+        (json!({"category_mask":0}), "category_mask"),
+        (json!({"duration_seconds":59}), "duration_seconds"),
+        (
+            json!({"duration_seconds":3_155_760_001_u64}),
+            "until it is ended",
+        ),
+        (
+            json!({"duration_seconds":u64::from(u32::MAX) + 60}),
+            "until it is ended",
+        ),
+        (json!({"request_content":true}), "confirm_sensitive_capture"),
+        (
+            json!({"request_content":true,"confirm_sensitive_capture":true,"category_mask":1024}),
+            "256 and 1024",
+        ),
+        (
+            json!({"request_stacks":true,"category_mask":256}),
+            "request_stacks needs Network and Artifact",
+        ),
+        (
+            json!({"promise_stacks":true,"request_stacks":false}),
+            "requires request_stacks",
+        ),
+        (
+            json!({"js_invocation_saved_sites":true,"category_mask":1024}),
+            "VM category",
+        ),
+        (
+            json!({"js_invocation_digests":true,"confirm_sensitive_capture":true}),
+            "requires js_invocation_sites",
+        ),
+        (
+            json!({"js_invocation_digests":true,"js_invocation_saved_sites":true}),
+            "confirm_sensitive_capture",
+        ),
+        (
+            json!({"js_invocation_sites":"/tmp/s.json","js_invocation_saved_sites":true}),
+            "not both",
+        ),
+        (json!({"js_invocation_sites":"s.json"}), "absolute"),
+        (
+            json!({"wasm_samples_per_function":2,"wasm_dispatch":false,"wasm_call_indirect":false}),
+            "require wasm_dispatch",
+        ),
+        (
+            json!({"wasm_samples_per_function":0,"wasm_dispatch":true}),
+            "from 1 to 1024",
+        ),
+        (
+            json!({"wasm_every_record":true,"wasm_dispatch":false,"wasm_call_indirect":false}),
+            "require wasm_dispatch",
+        ),
+        (
+            json!({"wasm_every_record":true,"wasm_samples_per_indirect_site":2,"wasm_call_indirect":true}),
+            "takes no wasm_samples_per_function or wasm_samples_per_indirect_site",
+        ),
+        (
+            json!({"wasm_function_allow":[1,1],"wasm_dispatch":true}),
+            "unique",
+        ),
+        (
+            json!({"wasm_function_allow":[16777216],"wasm_dispatch":true}),
+            "16777216",
+        ),
+        (
+            json!({"wasm_module_allowlist":["abcd"],"wasm_call_indirect":true}),
+            "64-character",
+        ),
+        (
+            json!({"wasm_samples_per_function":2,"wasm_dispatch":true,"category_mask":512}),
+            "Artifact category",
+        ),
+    ] {
+        let error = StartOptions::from_json(&value).validate().unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+    let effective = StartOptions::from_json(&json!({"quiet":true})).effective();
+    assert_eq!(effective["wasm_dispatch"], true);
+    assert!(effective["wasm_samples_per_function"].is_null());
+    assert!(effective["wasm_samples_per_indirect_site"].is_null());
+    assert_eq!(effective["wasm_function_allow"], json!([]));
+    assert_eq!(effective["wasm_function_deny"], json!([]));
+    assert_eq!(effective["wasm_module_allowlist"], json!([]));
+    assert_eq!(effective["category_mask"], 4095);
+    assert_eq!(effective["timeout_seconds"], 180);
+    assert!(effective.get("url").is_none());
+    // A content session has no budget or media choice to show.
+    let bodies = StartOptions::from_json(&json!({
+        "request_content":true,"confirm_sensitive_capture":true
+    }));
+    assert!(bodies.validate().is_ok());
+    for removed in [
+        "request_content_budget_mib",
+        "response_body_budget_mib",
+        "response_media",
+    ] {
+        assert!(bodies.effective().get(removed).is_none(), "{removed}");
+    }
+    // Every switch an agent can name is shown with the app's default.
+    // Content capture defaults on only for a confirmed start.
+    for (key, on) in [
+        ("wasm_call_indirect", true),
+        ("request_stacks", true),
+        ("document_start", true),
+        ("request_content", false),
+        ("canvas_images", false),
+        ("js_invocation_saved_sites", false),
+        ("js_invocation_digests", false),
+        ("browser_internal", false),
+        ("extension_traffic", false),
+        ("fresh_profile", false),
+        ("promise_stacks", false),
+        ("native_debugger", false),
+    ] {
+        assert_eq!(effective[key], on, "{key}");
+    }
+    // The pausing debugger is on only when a start names it.
+    let pausing = StartOptions::from_json(&json!({"native_debugger":true}));
+    assert!(pausing.validate().is_ok());
+    assert_eq!(pausing.effective()["native_debugger"], true);
+    assert!(
+        effective.get("duration_seconds").is_none(),
+        "a session runs until it is ended"
+    );
+    let limited = StartOptions::from_json(&json!({"duration_seconds":7200}));
+    assert!(limited.validate().is_ok());
+    assert_eq!(limited.effective()["duration_seconds"], 7200);
+    let confirmed = StartOptions::from_json(
+        &json!({"confirm_sensitive_capture":true,"js_invocation_saved_sites":true}),
+    );
+    assert!(confirmed.validate().is_ok());
+    for key in ["request_content", "canvas_images", "js_invocation_digests"] {
+        assert_eq!(confirmed.effective()[key], true, "{key}");
+    }
+    // Digests go with content, and need sites to digest.
+    let no_sites = StartOptions::from_json(&json!({"confirm_sensitive_capture":true}));
+    assert!(no_sites.validate().is_ok());
+    assert_eq!(no_sites.effective()["js_invocation_digests"], false);
+    // A mask without a default's categories leaves it off; named
+    // switches win over every default.
+    let narrow =
+        StartOptions::from_json(&json!({"category_mask":256,"confirm_sensitive_capture":true}));
+    assert!(narrow.validate().is_ok(), "{:?}", narrow.validate());
+    for key in [
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "request_stacks",
+        "request_content",
+        "canvas_images",
+    ] {
+        assert_eq!(narrow.effective()[key], false, "{key}");
+    }
+    let named = StartOptions::from_json(&json!({"wasm_dispatch":false,"wasm_call_indirect":false,
+        "quiet":false,"request_stacks":false,"document_start":false,"request_content":false,
+        "canvas_images":false,"confirm_sensitive_capture":true,"js_invocation_saved_sites":true,
+        "js_invocation_digests":false}));
+    assert!(named.validate().is_ok());
+    for key in [
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "quiet",
+        "request_stacks",
+        "document_start",
+        "request_content",
+        "canvas_images",
+        "js_invocation_digests",
+    ] {
+        assert_eq!(named.effective()[key], false, "{key}");
+    }
+    // A default request is dropped by a Brave without the flag; a named
+    // one is strict.
+    assert!(StartOptions::from_json(&json!({})).request_stacks_if_supported);
+    assert!(!StartOptions::from_json(&json!({"request_stacks":true})).request_stacks_if_supported);
+    let named = StartOptions::from_json(&json!({"document_start":true,
+        "js_invocation_sites":"/tmp/s.json","js_invocation_digests":true,
+        "confirm_sensitive_capture":true}));
+    assert!(named.validate().is_ok());
+    let effective = named.effective();
+    assert_eq!(effective["document_start"], true);
+    assert_eq!(effective["js_invocation_sites"], "/tmp/s.json");
+    assert_eq!(effective["js_invocation_digests"], true);
+    let budget = StartOptions::from_json(&json!({
+        "wasm_dispatch": true,
+        "wasm_samples_per_function": 2,
+        "wasm_function_allow": [1, 2],
+        "wasm_module_allowlist": ["AA"],
+    }));
+    assert!(budget.validate().is_err());
+    let digest = "ab".repeat(32);
+    let budget = StartOptions::from_json(&json!({
+        "wasm_call_indirect": true,
+        "wasm_samples_per_indirect_site": 1,
+        "wasm_function_deny": [4],
+        "wasm_module_allowlist": [digest],
+    }));
+    assert!(
+        budget.validate().is_ok(),
+        "{}",
+        budget.validate().unwrap_err()
+    );
+    let effective = budget.effective();
+    assert_eq!(effective["wasm_samples_per_indirect_site"], 1);
+    assert_eq!(effective["wasm_function_deny"], json!([4]));
+    assert_eq!(effective["wasm_module_allowlist"][0], digest);
+    assert_eq!(effective["wasm_every_record"], false);
+    let every = StartOptions::from_json(&json!({"wasm_dispatch": true, "wasm_every_record": true,
+        "wasm_function_deny": [4]}));
+    assert!(
+        every.validate().is_ok(),
+        "{}",
+        every.validate().unwrap_err()
+    );
+    assert_eq!(every.effective()["wasm_every_record"], true);
+}
+
+#[test]
+fn launcher_refusals_name_the_option_to_change() {
+    let cause = "Brave does not define --reb-js-invocation-capture (from REB_NATIVE_JS_INVOCATION_SITES); turn it off with unset REB_NATIVE_JS_INVOCATION_SITES.";
+    let named = with_option_names(cause);
+    assert!(named.starts_with(cause));
+    assert!(named.ends_with(
+        "(For this start: REB_NATIVE_JS_INVOCATION_SITES is the option js_invocation_sites or js_invocation_saved_sites.)"
+    ));
+    // A longer switch that starts with a known one is not mistaken for it.
+    assert_eq!(
+        with_option_names("REB_NATIVE_WASM_DISPATCH_EXTRA is unknown"),
+        "REB_NATIVE_WASM_DISPATCH_EXTRA is unknown"
+    );
+    assert_eq!(with_option_names("Brave is missing"), "Brave is missing");
+    assert!(
+        with_option_names("turn that capture off with REB_NATIVE_REQUEST_STACKS=0.")
+            .ends_with("(For this start: REB_NATIVE_REQUEST_STACKS is the option request_stacks.)")
+    );
+    assert!(
+        with_option_names("or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1).")
+            .ends_with("(For this start: REB_FRESH_PROFILE is the option fresh_profile.)")
+    );
+}
+
+#[test]
+fn launcher_output_names_the_session_or_its_failure() {
+    let log = "noise\nOrigin Trace live session 1234\nEvidence store: x\n";
+    assert_eq!(ready(log).as_deref(), Some("1234"));
+    assert_eq!(ready("Origin Trace live session ../x\n"), None);
+    assert_eq!(
+        failure("a\nREB_LIVE_SESSION_FAILURE: Brave is missing\n").as_deref(),
+        Some("Brave is missing")
+    );
+    assert_eq!(failure(log), None);
+}

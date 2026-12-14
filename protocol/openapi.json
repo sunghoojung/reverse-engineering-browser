@@ -32769,7 +32769,7 @@
                 },
                 {
                   "path": "apps/origin-trace-backend/src/native_console.rs",
-                  "symbol": "NativeConsole::launch"
+                  "symbol": "Inner::launch"
                 }
               ]
             }

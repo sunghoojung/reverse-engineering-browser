@@ -3149,9 +3149,10 @@ fn ending_its_own_session_returns_a_connection_to_where_it_started() {
     );
 }
 
-/// The rendered fixture's debugger evidence (tools/origin-trace-rendered-ui/
-/// evidence-fixture.mjs, `debuggerObservations`): one renderer, frame 200,
-/// and a retained compiled script whose handlers the records name.
+/// The rendered fixture's debugger evidence (`debuggerObservations` in
+/// tools/origin-trace-rendered-ui/evidence-fixture/debugger-observations.mjs):
+/// one renderer, frame 200, and a retained compiled script whose handlers the
+/// records name.
 const DEBUGGER_SOURCE: &str = "// Debugger fixture: the handlers observation records name.\n\
 document.querySelector('#go').addEventListener('click', function onTap(event) {\n  \
 event.preventDefault();\n  setTimeout(function later() { fetch('/api/x'); }, 100);\n});\n";

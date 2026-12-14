@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `workbench_polish.css` | The per-screen polish of VM, Collection, Analyst, the Console, Tools and dialogs |
 | `control_system.css` | Shared controls and overlays, the command palette, Search all files, researcher names and invocation sites |
 | `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |

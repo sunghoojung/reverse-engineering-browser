@@ -52,7 +52,7 @@ const context = createContext({
     }, cancel() {gate.cancelled = true;}}));
   }
 });
-runInContext(`${await ui('source_syntax.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_response.js')}
+runInContext(`${await ui('source_syntax.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload.js')}\n${await ui('traffic_response.js')}
 globalThis.api = {trafficResponseCapture, trafficResponseArtifact, trafficImageType, createTrafficResponse, createSourceLayoutWorker, createTrafficArtifactLookup,
   responseBodyCase, trafficMemoryCacheSource, trafficServiceWorkerFetches};`, context);
 const {api} = context;
@@ -713,7 +713,7 @@ assert(renders > 0);
 // A parsed preview counts toward the byte budget and goes with its view, so a
 // tree cannot outlive the bytes it came from. A low budget makes eviction observable.
 {
-  const scriptText = `${await ui('source_syntax.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_payload.js')}\n${(await ui('traffic_response.js')).replace('TRAFFIC_RESPONSE_CACHE_BYTES = 48 * 1024 * 1024', 'TRAFFIC_RESPONSE_CACHE_BYTES = 200')}\nglobalThis.api = {createTrafficResponse, createSourceLayoutWorker};`;
+  const scriptText = `${await ui('source_syntax.js')}\n${await ui('source_format.js')}\n${await ui('code_view.js')}\n${await ui('source_facts.js')}\n${await ui('traffic_view.js')}\n${await ui('traffic_view_rows.js')}\n${await ui('traffic_view_coverage.js')}\n${await ui('traffic_payload.js')}\n${(await ui('traffic_response.js')).replace('TRAFFIC_RESPONSE_CACHE_BYTES = 48 * 1024 * 1024', 'TRAFFIC_RESPONSE_CACHE_BYTES = 200')}\nglobalThis.api = {createTrafficResponse, createSourceLayoutWorker};`;
   const small = createContext({window, document, location: {protocol: 'http:'}, console, TextDecoder, TextEncoder, Uint8Array, AbortController, Date,
     setTimeout, clearTimeout, crypto: countedCrypto, btoa, Response, Promise, AbortSignal, URLSearchParams,
     decodePayload: () => '', navigator: {clipboard: {writeText: async () => {}}},

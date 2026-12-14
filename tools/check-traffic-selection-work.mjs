@@ -7,7 +7,8 @@ import {runInNewContext} from 'node:vm';
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
 const app = await readFile(new URL('../apps/research-ui/app.js', import.meta.url), 'utf8');
-const traffic = await readFile(new URL('../apps/research-ui/traffic_view.js', import.meta.url), 'utf8') +
+const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
+const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
   await readFile(new URL('../apps/research-ui/traffic_index.js', import.meta.url), 'utf8');
 const part = (source, first, last) => {
@@ -842,6 +843,10 @@ console.log('PASS Traffic footer not-kept notice: the summary read once in every
 const baseline = process.argv.find(value => value.startsWith('--baseline-ref='))?.slice('--baseline-ref='.length);
 if (baseline) {
   const prior = path => execFileSync('git', ['show', `${baseline}:${path}`], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
+  // A baseline from before traffic_view.js was split has none of its part files.
+  const priorTraffic = () => trafficParts.map(name => {
+    try { return execFileSync('git', ['show', `${baseline}:apps/research-ui/${name}`], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore']}); } catch { return ''; }
+  }).join('');
   function measure(appSource, trafficSource) {
     const t = fixture(appSource, trafficSource); t.api.renderRequests();
     const ids = t.rows().slice(0, 30).map(row => row.dataset.requestId);
@@ -856,6 +861,6 @@ if (baseline) {
   }
   console.log(JSON.stringify({kind: 'Node controller/DOM-work benchmark, not rendered browser latency', node: process.version,
     fixture: {retained: 5000, mounted: '20-row view + 8 overscan', search: 'URL / method / status literal', sort: 'name'},
-    baseline, before: measure(prior('apps/research-ui/app.js'), prior('apps/research-ui/traffic_view.js')),
+    baseline, before: measure(prior('apps/research-ui/app.js'), priorTraffic()),
     after: measure(app, traffic)}, null, 2));
 }

@@ -2110,7 +2110,9 @@ capture, fetch anything or change a row.
 | `command_palette.js` | The ⌘ / Ctrl + K palette: provider registry, matching, ranking and caps, and its dialog controller; `app.js` supplies the built-in providers |
 | `evidence_chips.js`, `evidence_chips.css` | The shared [evidence chips](#evidence-chips): count, reason and evidence-class chips with their panels, keyed reconciliation, limits, empty states, notices, count grouping and session-relative evidence time |
 | `pane_layout.js` | Shared pointer and keyboard pane resizing, responsive constraints, and local size preferences |
-| `traffic_view.js` | Native request ledger rows, ordering, the read block and its mounted rows and URL/method/status/name search, the General coverage view, request body record wording, and the saved-capture export document |
+| `traffic_view.js` | Native request ledger cells (name, type, size, status, initiator, waterfall), request body record wording and artifact reads, the General coverage view, the stacked split, and the saved-capture export document |
+| `traffic_view_rows.js` | Row ordering, the read block and its mounted rows, request index rows in the row shape, selection, and URL/method/status/name search |
+| `traffic_view_coverage.js` | Header coverage of the loaded rows: missing final blocks and cookie lists by reason, possibly dropped records, and the footer's header gaps |
 | `network_scope.js` | Counted browser-internal exclusions and the reversible browser-internal view filter |
 | `request_tabs.js` | Each Traffic row's tabs from tab sets and request tab links, tab page names and rows without a tab |
 | `traffic_headers.js` | The Headers tab: hops from native header records, checked block reads, Raw and copy |

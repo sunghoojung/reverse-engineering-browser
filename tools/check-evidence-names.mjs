@@ -557,7 +557,8 @@ export async function checkNamesApp(root) {
 
   // Production Traffic rows: the name leads, captured path and host remain,
   // and a hostile name is only text. Search also covers names.
-  const traffic = await read('apps/research-ui/traffic_view.js');
+  const traffic = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+    .map(name => read('apps/research-ui/' + name)))).join('');
   const rows = runInNewContext(traffic + ';({renderTrafficRows, trafficSearchRequests})', {document, URL, matchMedia: () => ({matches: true})});
   const container = document.createElement('div'); document.body.append(container);
   const hostile = '<img src=x onerror="globalThis.__rebInjected=1">';
@@ -598,7 +599,7 @@ export async function checkNamesWiring(root) {
   const order = ['investigation_navigation.js', 'investigation_notebook.js', 'evidence_names.js', 'app.js'].map(name => html.indexOf(`src="${name}"`));
   assert(order.every((value, index) => value > 0 && (index === 0 || value > order[index - 1])), 'Names load after their identity helpers and before app.js');
   for (const id of ['request-rename', 'request-name-host', 'selected-name', 'source-rename', 'source-name-host']) assert(html.includes(`id="${id}"`), id);
-  const app = await read('apps/research-ui/app.js'), module = await read('apps/research-ui/evidence_names.js'), traffic = await read('apps/research-ui/traffic_view.js');
+  const app = await read('apps/research-ui/app.js'), module = await read('apps/research-ui/evidence_names.js'), traffic = await read('apps/research-ui/traffic_view_rows.js');
   assert(!/innerHTML|insertAdjacentHTML|outerHTML\s*=/.test(module), 'The names module never parses HTML');
   assert.match(app, /RebEvidenceNames\?\.observeLibrary\(body\)/, 'Analyst admits refresh names');
   assert.match(traffic, /trafficNode\('span', 'researcher-name', researcherName\)/, 'Traffic rows insert names as text');

@@ -9,7 +9,8 @@ import {fakeClock, root, trafficDocument, TrafficFixtureNode, uiRequest} from '.
 import {packageGolden, packageGoldenBytes} from './evidence-package.mjs';
 import {packageSource} from './package-panel.mjs';
 
-const trafficSource = await readFile(join(root, "apps/research-ui/traffic_view.js"), "utf8");
+const trafficSource = (await Promise.all(["traffic_view.js", "traffic_view_rows.js", "traffic_view_coverage.js"]
+  .map(name => readFile(join(root, "apps/research-ui", name), "utf8")))).join("");
 const trafficUI = runInNewContext(trafficSource + ";({trafficSortedRequests,trafficWindow,renderTrafficRows,renderTrafficDetails,trafficSearchRequests,trafficTableTypeLabel,trafficTargetParts,trafficTimeLabel,TRAFFIC_ROW_LIMIT})", {
   document: trafficDocument, URL, TextEncoder, TextDecoder, Uint8Array, queueMicrotask,
   navigator: {clipboard: {writeText: async () => {}}}, setTimeout: () => 0,

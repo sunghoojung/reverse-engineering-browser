@@ -10,7 +10,8 @@ assert(path && fs.existsSync(path), 'set REB_REQUEST_INDEX_GOLDEN to the golden 
 const golden = JSON.parse(fs.readFileSync(path, 'utf8'));
 const load = (files, names) => new Function(`${files.map(file => fs.readFileSync(new URL(file, root), 'utf8')).join('\n')}\nreturn {${names}};`)();
 const {requestsFromEvents} = load(['apps/research-ui/evidence_models.js'], 'requestsFromEvents');
-const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_filter.js',
+const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
+  'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js'], `trafficSortedRequests, trafficSearchRequests,
   trafficRequestDomain, trafficIndexRequest, trafficParseFilter, trafficApplyFilter, trafficBrowserInternal, trafficSizeCell, trafficWaterfall,
   trafficInitiatorFrame, trafficStatusCell, responseBodyCase, trafficWatchText`);

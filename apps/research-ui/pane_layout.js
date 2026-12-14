@@ -2,10 +2,13 @@
 function initializePaneLayout() {
   const storageKey = 'origin-trace.layout.v1';
   // The workspace splits come first: they size the panes the others divide.
+  // The workspace keeps what every screen lays out in: 246 px above the
+  // Console, its height beside the default Console in the smallest window,
+  // and 540 px beside a dock, where VM's handler listing still fits.
   const configurations = [
-    { id: 'native-console', parent: '#workspace', panes: ['.main', '#native-console-panel'], axis: 'y', minimum: [180, 240], label: 'workspace and console' },
-    { id: 'xrefs', parent: '#workspace', panes: ['.main', '#xrefs-dock'], axis: 'x', minimum: [420, 260], label: 'workspace and cross-references', along: '#native-console-panel' },
-    { id: 'agent', parent: '#workspace', panes: ['.main', '#agent-dock'], axis: 'x', minimum: [420, 300], label: 'workspace and agent', along: '#native-console-panel' },
+    { id: 'native-console', parent: '#workspace', panes: ['.main', '#native-console-panel'], axis: 'y', minimum: [246, 240], label: 'workspace and console' },
+    { id: 'xrefs', parent: '#workspace', panes: ['.main', '#xrefs-dock'], axis: 'x', minimum: [540, 260], label: 'workspace and cross-references', along: '#native-console-panel' },
+    { id: 'agent', parent: '#workspace', panes: ['.main', '#agent-dock'], axis: 'x', minimum: [540, 300], label: 'workspace and agent', along: '#native-console-panel' },
     { id: 'traffic', parent: '.traffic-grid', panes: ['.request-pane', '.detail-pane'], axis: 'y', minimum: [220, 220], label: 'Traffic list and inspector' },
     { id: 'traffic-columns', parent: '.traffic-grid', panes: ['.request-pane', '.detail-pane'], axis: 'x', minimum: [380, 360], label: 'Traffic list and inspector' },
     { id: 'sources', parent: '#screen-sources', panes: ['.sources-navigator', '.sources-editor'], axis: 'x', minimum: [140, 320], label: 'Source navigator and editor' },
@@ -125,7 +128,9 @@ function initializePaneLayout() {
         const emptyHeight = panes[0].querySelector('.request-empty')?.getBoundingClientRect().height ?? 0;
         minimum[0] = Math.max(minimum[0], Math.ceil(controls + panes[0].querySelector('.request-head').getBoundingClientRect().height + Math.max(56, emptyHeight) + panes[0].querySelector('.request-window').getBoundingClientRect().height + 2));
       }
-      if (total < minimum[0] + minimum[1]) return null;
+      // A split with no room to move, such as the Console's in the smallest
+      // window, has no handle.
+      if (total - minimum[0] - minimum[1] < 1) return null;
       // Clip to scrolling ancestors so a divider never floats over another screen.
       let clip = { left: 0, top: 0, right: innerWidth, bottom: innerHeight };
       for (let ancestor = parent; ancestor; ancestor = ancestor.parentElement) {

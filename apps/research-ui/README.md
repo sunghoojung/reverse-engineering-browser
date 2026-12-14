@@ -3670,10 +3670,13 @@ The `reb://` stored-evidence window has no flow graph route and says so.
 Drag the shared borders in Traffic, Sources navigator, and Tools Decoder to
 resize adjacent panes. Drag the gap between the workspace and the Console, the
 Cross-references dock or the Agent dock to resize those: the workspace keeps
-180 px above the Console and 420 px beside a dock, and the Console keeps 240 px,
-Cross-references 260 px and the Agent dock 300 px. A dock's divider also runs
-beside an open Console, whose width it sets. Below 1000 px a dock covers the
-workspace edge and has no divider.
+246 px above the Console and 540 px beside a dock, and the Console keeps 240 px,
+Cross-references 260 px and the Agent dock 300 px. The workspace minimums are
+what every screen lays out in: 246 px is the workspace's height beside the
+default Console in the smallest window, where the Console has no room to move
+and no divider, and 540 px keeps VM's handler listing and the Sources toolbar
+whole. A dock's divider also runs beside an open Console, whose width it sets.
+Below 1000 px a dock covers the workspace edge and has no divider.
 The divider shows an accent on hover or keyboard focus; in the workspace gap the
 gap itself is the line until then. Tab to a divider and use
 the arrow keys along its axis; Shift changes the step from 10 to 50 pixels.

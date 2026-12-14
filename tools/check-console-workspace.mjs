@@ -93,7 +93,7 @@ async function checkConsolePaneScroll(root) {
   const scrollOwner=(contentHeight,extent)=>{let top=0,left=0;return {isConnected:true,contentHeight,
     get scrollTop(){return top;},set scrollTop(value){top=Math.max(0,Math.min(value,this.contentHeight-extent()));},
     get scrollLeft(){return left;},set scrollLeft(value){left=Math.max(0,Math.min(value,400));}};};
-  const reading=scrollOwner(300,()=>mainSize),innerReading=scrollOwner(200,()=>mainSize-160),consoleReading=scrollOwner(800,()=>total-mainSize);
+  const reading=scrollOwner(340,()=>mainSize),innerReading=scrollOwner(200,()=>mainSize-160),consoleReading=scrollOwner(800,()=>total-mainSize);
   const plainStyle=()=>({setProperty(){},removeProperty(){}});
   const node=()=>({id:'',hidden:false,dataset:{},style:plainStyle(),parentElement:null,attributes:{},classList:{add(){},remove(){}},listeners:{},setAttribute(k,v){this.attributes[k]=v;},addEventListener(k,v){this.listeners[k]=v;},getClientRects(){return [];},getBoundingClientRect(){return {left:0,right:360,top:0,bottom:total,width:360,height:total};},querySelector(){return node();}});
   const body=node();body.children=[];body.append=n=>body.children.push(n);
@@ -109,7 +109,7 @@ async function checkConsolePaneScroll(root) {
   const enqueue=fn=>{queue.set(++serial,fn);return serial;},cancel=id=>queue.delete(id);
   const flush=()=>{let count=0;while(queue.size){assert(++count<20,'Pane scheduling must settle');const [id,fn]=queue.entries().next().value;queue.delete(id);fn();}};
   const context={document,window:{addEventListener:(name,fn)=>windowEvents[name]=fn},innerWidth:360,innerHeight:740,
-    localStorage:{getItem:()=>JSON.stringify({'native-console':.33}),setItem(){}},isPlainObject:value=>!!value&&typeof value==='object',
+    localStorage:{getItem:()=>JSON.stringify({'native-console':.42}),setItem(){}},isPlainObject:value=>!!value&&typeof value==='object',
     requestAnimationFrame:enqueue,cancelAnimationFrame:cancel,setTimeout:enqueue,clearTimeout:cancel,
     MutationObserver:class{constructor(fn){mutations.push(fn);}observe(){}},ResizeObserver:class{observe(){}},
     getComputedStyle:element=>({display:element===workspace?'grid':'block',rowGap:element===workspace?`${gap}px`:'normal',overflowX:'visible',overflowY:'visible',getPropertyValue:name=>name==='--pane-divider-reach'?'4px':`${mainSize}px ${total-mainSize}px`})};
@@ -131,7 +131,7 @@ async function checkConsolePaneScroll(root) {
   }
   reading.scrollTop=17;innerReading.scrollLeft=90;mutations[0]([{attributeName:'hidden'}]);flush();
   assert.equal(reading.scrollTop,17,'Current selection-driven offsets win over the last scroll-event value');assert.equal(innerReading.scrollLeft,90,'Horizontal reading offset is retained');
-  reading.scrollTop=60;reading.contentHeight=245;total=700;windowEvents.resize({type:'resize'});flush();
+  reading.scrollTop=60;reading.contentHeight=308;total=700;windowEvents.resize({type:'resize'});flush();
   assert.equal(reading.scrollTop,14,'A real resize must clamp to the final extent, not the temporary default extent');
   reading.contentHeight=300;reading.scrollTop=0;mutations[0]([{attributeName:'hidden'}]);flush();assert.equal(reading.scrollTop,0,'An explicit move to the top must not resurrect a prior offset');
   innerReading.isConnected=false;mutations[0]([{attributeName:'hidden'}]);flush();innerReading.isConnected=true;innerReading.scrollTop=20;

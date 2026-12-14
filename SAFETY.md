@@ -590,7 +590,7 @@ of the data-handling policy:
 | Boundary | Enforcement point |
 | --- | --- |
 | Sensitive artifact rejection without an enabled session | `src/evidence/artifact.cpp` |
-| Loopback-only research API trust check | [`config.rs`](apps/origin-trace-backend/src/config.rs) and [`app.rs`](apps/origin-trace-backend/src/app.rs) |
+| Loopback-only research API trust check | [`config.rs`](apps/origin-trace-backend/src/config.rs) and `App::trusted` in [`app/http.rs`](apps/origin-trace-backend/src/app/http.rs) |
 | Artifact receiver `--allow-sensitive` gate | `services/artifact-receiver/main.cpp` |
 | Request path and body gate (`--reb-capture-request-content`) | Brave overlay `native_probe_socket_client.cc` and `native_network_capture_sink.cc`; receiver `--allow-sensitive` |
 | Compiled script source opt-in (`--reb-capture-request-content`) | Brave overlay renderer `native_probe_sink.cc` and browser `native_artifact_capture_sink.cc`, which refuses the text outside content capture |

@@ -1,5 +1,9 @@
+mod http;
+mod query;
+mod response;
 #[cfg(test)]
 mod tests;
+mod work;
 
 use crate::{
     analysis_catalog,
@@ -9,9 +13,8 @@ use crate::{
     config::{CaptureMode, Options},
     decoder::Decoder,
     deobfuscation::Deobfuscator,
-    error::{Code, Error, Phase, Reason, Result},
-    event_query, event_window, evidence, evidence_comparison, evidence_package, float32,
-    js_invocation_sites,
+    error::{Code, Error, Result},
+    event_query, event_window, evidence, js_invocation_sites,
     live_browser::LiveBrowser,
     live_wasm::LiveWasm,
     native_console::NativeConsole,
@@ -26,10 +29,14 @@ use crate::{
 };
 use axum::{
     Router,
-    body::{Body, Bytes, HttpBody, to_bytes},
-    extract::State,
-    http::{HeaderMap, HeaderValue, Method, Request, StatusCode},
+    body::Body,
+    http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
+};
+use http::handle;
+pub(crate) use query::Query;
+use response::{
+    bytes_response, etag_json, matches_etag, not_modified, pieces_response, tagged_json,
 };
 use serde_json::{Value, json};
 use sha2::Digest;
@@ -39,7 +46,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
     time::Duration,
 };
-use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
+use tokio::sync::{Mutex, Semaphore};
 
 const UI_ASSETS: [&str; 116] = [
     "index.html",
@@ -451,34 +458,6 @@ impl App {
         .ok()
         .flatten()
     }
-    async fn blocking<T: Send + 'static>(
-        &self,
-        work: impl FnOnce() -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let permit = self
-            .io
-            .clone()
-            .acquire_owned()
-            .await
-            .map_err(|_| Error::new(503, "Evidence reader is unavailable"))?;
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            work()
-        })
-        .await
-        .map_err(|e| Error::new(500, e.to_string()))?
-    }
-    /// Blocking analysis with no deadline: it runs until it is done or its
-    /// request goes away, when dropping this future sets the flag `work`
-    /// polls, so an abandoned analysis gives its reader permit back.
-    async fn cancellable<T: Send + 'static>(
-        &self,
-        work: impl FnOnce(&AtomicBool) -> Result<T> + Send + 'static,
-    ) -> Result<T> {
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelOnDrop(cancelled.clone());
-        self.blocking(move || work(&cancelled)).await
-    }
     async fn vm_documents(&self) -> Result<(Arc<vm::Analysis>, Result<Value>)> {
         let signature = format!(
             "{}:{}:{}",
@@ -506,68 +485,6 @@ impl App {
         }
         let cached = cache.as_ref().expect("VM analysis cache");
         Ok((cached.analysis.clone(), cached.opcode_workspace.clone()))
-    }
-    async fn package_operation(
-        &self,
-        bytes: Vec<u8>,
-        operation: PackageOperation,
-        admitted: Option<OwnedSemaphorePermit>,
-    ) -> Result<Vec<u8>> {
-        // Share the existing blocking-I/O admission pool, with a narrower package
-        // cap. There is no admission or work deadline: an operation waits for
-        // its permits and runs until done, and a caller that goes away sets the
-        // flag the work polls, so its permits come back promptly.
-        let package = match admitted {
-            Some(permit) => permit,
-            None => self.package_io.clone().acquire_owned().await.map_err(|_| {
-                Error::new(503, "Package operations are unavailable")
-                    .with_code(Code::DependencyUnavailable)
-            })?,
-        };
-        let io = self.io.clone().acquire_owned().await.map_err(|_| {
-            Error::new(503, "Package operations are unavailable")
-                .with_code(Code::DependencyUnavailable)
-        })?;
-        let permits = (package, io);
-        let events = self.options.store.clone();
-        let artifacts = self.options.artifacts.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelOnDrop(cancelled.clone());
-        tokio::task::spawn_blocking(move || {
-            let _permits = permits;
-            match operation {
-                PackageOperation::Export => evidence_package::export_bytes_cancellable(
-                    &bytes, &events, &artifacts, cancelled,
-                ),
-                PackageOperation::Compare => {
-                    evidence_comparison::compare_bytes_cancellable(&bytes, cancelled)
-                }
-                PackageOperation::Validate => serde_json::to_vec(
-                    &evidence_package::validate_bytes_cancellable(&bytes, cancelled)?,
-                )
-                .map_err(|_| Error::new(500, "Package validation failed")),
-            }
-        })
-        .await
-        .map_err(|_| Error::new(500, "Package validator failed"))?
-    }
-    /// A comparison waits for a reader with no deadline and runs over every
-    /// sample, however many; a request that goes away sets the flag it
-    /// polls, so its reader comes back promptly.
-    async fn float32_operation(&self, request: float32::Request) -> Result<Vec<u8>> {
-        let permit = self.io.clone().acquire_owned().await.map_err(|_| {
-            Error::new(503, "Float32 diagnostics unavailable")
-                .with_code(Code::DependencyUnavailable)
-        })?;
-        let root = self.options.artifacts.clone();
-        let cancelled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelOnDrop(cancelled.clone());
-        tokio::task::spawn_blocking(move || {
-            let _permit = permit;
-            float32::compare(&root, &request, &cancelled)
-        })
-        .await
-        .map_err(|_| Error::new(500, "Float32 diagnostic task failed"))?
     }
     /// One observation of the capture for every route that reports it.
     fn capture_view(&self) -> CaptureView {
@@ -3047,368 +2964,6 @@ impl App {
         }
         Ok(())
     }
-    fn trusted(&self, headers: &HeaderMap) -> bool {
-        if headers.get_all("host").iter().count() != 1
-            || headers.get_all("origin").iter().count() > 1
-            || headers.get("sec-fetch-site").and_then(|v| v.to_str().ok()) == Some("cross-site")
-        {
-            return false;
-        }
-        let valid = |raw: &str, host: bool| {
-            let candidate = if host {
-                format!("http://{raw}")
-            } else {
-                raw.into()
-            };
-            url::Url::parse(&candidate).is_ok_and(|u| {
-                u.scheme() == "http"
-                    && ["localhost", "127.0.0.1", "::1", "[::1]"]
-                        .contains(&u.host_str().unwrap_or(""))
-                    && u.port_or_known_default() == Some(self.port)
-                    && u.username().is_empty()
-                    && u.password().is_none()
-                    && u.path() == "/"
-                    && u.query().is_none()
-                    && u.fragment().is_none()
-            })
-        };
-        headers
-            .get("host")
-            .and_then(|h| h.to_str().ok())
-            .is_some_and(|h| valid(h, true))
-            && headers
-                .get("origin")
-                .is_none_or(|h| h.to_str().is_ok_and(|h| valid(h, false)))
-    }
-}
-/// The deadline only stops a stalled client from holding admission. It
-/// grows by a second per declared 16 MiB, so a large body on a busy machine
-/// is never refused for its size.
-fn body_deadline(length: usize) -> Duration {
-    Duration::from_secs(5 + (length >> 24) as u64)
-}
-fn body_timeout() -> Error {
-    Error::new(408, "The request body deadline was exceeded")
-        .with_reason(Reason::at(Code::Timeout, Phase::RequestBody))
-}
-fn json_content_type(headers: &axum::http::HeaderMap) -> Result<()> {
-    let content_type = headers
-        .get("content-type")
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or("");
-    let mut fields = content_type.split(';').map(str::trim);
-    let media = fields.next().unwrap_or("");
-    let charset = fields.next();
-    if headers.get_all("content-type").iter().count() != 1
-        || !media.eq_ignore_ascii_case("application/json")
-        || fields.next().is_some()
-        || charset.is_some_and(|value| {
-            !value.eq_ignore_ascii_case("charset=utf-8")
-                && !value.eq_ignore_ascii_case("charset=\"utf-8\"")
-        })
-    {
-        return Err(Error::new(
-            415,
-            "Owned VM controls require application/json with optional UTF-8 charset",
-        ));
-    }
-    Ok(())
-}
-/// Parses a request body of exactly `length` bytes while it arrives, so the
-/// body is never also held whole as text and its size needs no bound.
-/// `parse` runs on a blocking thread and reads the body in order, with
-/// backpressure on the connection. It sees the end of the body only once all
-/// `length` bytes arrived in time; a body that is cut off, too long or late
-/// reads as an error instead, so work after the parse never starts on part
-/// of a body.
-///
-/// The deadline follows what arrived, not what was declared: five seconds
-/// plus one per 16 MiB received, not counting time spent waiting for the
-/// parser. A client that keeps sending is never refused for its size, and
-/// one that stalls releases its admission within seconds, whatever length
-/// it declared.
-async fn streamed<T: Send + 'static>(
-    mut body: Body,
-    length: usize,
-    parse: impl FnOnce(std::io::BufReader<BodyReader>) -> Result<T> + Send + 'static,
-) -> Result<T> {
-    let (sender, chunks) = tokio::sync::mpsc::channel(16);
-    let parser = tokio::task::spawn_blocking(move || {
-        parse(std::io::BufReader::with_capacity(
-            64 * 1024,
-            BodyReader {
-                chunks,
-                current: Bytes::new(),
-                position: 0,
-                ended: false,
-            },
-        ))
-    });
-    let pump = async move {
-        let started = tokio::time::Instant::now();
-        let mut waited = Duration::ZERO;
-        let mut received = 0usize;
-        while let Some(frame) = tokio::time::timeout_at(
-            started + body_deadline(received) + waited,
-            std::future::poll_fn(|context| std::pin::Pin::new(&mut body).poll_frame(context)),
-        )
-        .await
-        .map_err(|_| body_timeout())?
-        {
-            let frame = frame.map_err(|_| Error::bad("The request body exceeds its size limit"))?;
-            let Ok(chunk) = frame.into_data() else {
-                continue;
-            };
-            if chunk.is_empty() {
-                continue;
-            }
-            received = received.saturating_add(chunk.len());
-            if received > length {
-                return Err(Error::bad("The request body length is invalid"));
-            }
-            let waiting = tokio::time::Instant::now();
-            if sender.send(chunk).await.is_err() {
-                // The parser stopped early and its error is the answer.
-                return Ok(());
-            }
-            waited += waiting.elapsed();
-        }
-        if received != length {
-            return Err(Error::bad("The request body length is invalid"));
-        }
-        let _ = sender.send(Bytes::new()).await;
-        Ok(())
-    };
-    let pumped = pump.await;
-    let parsed = parser
-        .await
-        .map_err(|_| Error::new(500, "Request body parsing failed"))?;
-    pumped.and(parsed)
-}
-/// The blocking side of [`streamed`]: body chunks in arrival order, ending
-/// at the empty chunk sent once the whole body arrived. A channel closed
-/// without it is a body that never completed.
-struct BodyReader {
-    chunks: tokio::sync::mpsc::Receiver<Bytes>,
-    current: Bytes,
-    position: usize,
-    ended: bool,
-}
-impl std::io::Read for BodyReader {
-    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
-        while self.position == self.current.len() {
-            if self.ended {
-                return Ok(0);
-            }
-            match self.chunks.blocking_recv() {
-                Some(chunk) if chunk.is_empty() => self.ended = true,
-                Some(chunk) => {
-                    self.current = chunk;
-                    self.position = 0;
-                }
-                None => return Err(std::io::ErrorKind::UnexpectedEof.into()),
-            }
-        }
-        let count = buffer.len().min(self.current.len() - self.position);
-        buffer[..count].copy_from_slice(&self.current[self.position..self.position + count]);
-        self.position += count;
-        Ok(count)
-    }
-}
-async fn handle(State(app): State<Arc<App>>, request: Request<Body>) -> Response {
-    let (parts, body) = request.into_parts();
-    let path = parts.uri.path();
-    let result = async {
-        if (path.starts_with("/api/") || parts.method == Method::POST)
-            && !app.trusted(&parts.headers)
-        {
-            return Err(Error::new(403, "Local request origin rejected"));
-        }
-        if path == "/api/debugger" || path.starts_with("/api/debugger/") {
-            return Err(Error::new(
-                410,
-                "CDP functionality was removed; this operation has no native replacement.",
-            )
-            .with_code(Code::DebuggerUnavailable));
-        }
-        // A preflight can race a backend restart at the same port. Bind each
-        // cooperating client's request to this process before any dispatch.
-        // This is a conflict precondition, not authentication or authorization.
-        if parts.headers.contains_key("x-reb-expected-instance") {
-            let expected = parts.headers.get_all("x-reb-expected-instance");
-            if expected.iter().count() != 1
-                || expected.iter().next().and_then(|value| value.to_str().ok())
-                    != Some(app.instance_id.as_str())
-            {
-                return Err(Error::new(409, "Backend instance changed. Reconnect and reselect the intended session. No operation was dispatched.")
-                    .with_code(Code::StateConflict));
-            }
-        }
-        if parts.method == Method::GET {
-            app.get(path, parts.uri.query().unwrap_or(""), &parts.headers)
-                .await
-        } else if parts.method == Method::POST {
-            let maximum = validation::SPEC["paths"][path]["post"]["x-max-body-bytes"]
-                .as_u64()
-                .ok_or_else(|| Error::new(404, "Application resource not found"))?
-                as usize;
-            if parts.headers.get_all("content-length").iter().count() != 1
-                || parts.headers.contains_key("transfer-encoding")
-            {
-                return Err(Error::bad("A valid content length is required"));
-            }
-            let length = parts
-                .headers
-                .get("content-length")
-                .and_then(|v| v.to_str().ok())
-                .filter(|v| v.bytes().all(|b| b.is_ascii_digit()))
-                .and_then(|v| v.parse::<usize>().ok())
-                .filter(|n| *n > 0 && *n <= maximum)
-                .ok_or_else(|| Error::bad("The request body size is invalid"))?;
-            // A comparison holds two packages of any size, and a pack request
-            // its whole document, so at most two such bodies are read at a
-            // time: a later one waits for a package permit before its body is
-            // read, with no admission deadline. The permit is kept through the
-            // blocking work; a body timeout or disconnect releases it without
-            // starting any. Earlier revisions refused a third with HTTP 503.
-            let comparison_permit = if matches!(
-                path,
-                "/api/evidence/packages/compare"
-                    | "/api/analysis/vm/packs/apply"
-                    | "/api/analysis/vm/packs/compare"
-            ) {
-                Some(app.package_io.clone().acquire_owned().await.map_err(|_| {
-                    Error::new(503, "Package operations are unavailable")
-                        .with_code(Code::DependencyUnavailable)
-                })?)
-            } else {
-                None
-            };
-            // A pack request, an analyst run's evidence snapshot, a decoder's
-            // input, a Wasm run, a Binary32 request and a Collection
-            // replacement parse as they arrive, so the body is held once, as
-            // its parsed value.
-            if matches!(
-                path,
-                "/api/analysis/vm/packs/apply" | "/api/analysis/vm/packs/compare"
-            ) {
-                json_content_type(&parts.headers)?;
-                let comparison = path.ends_with("/compare");
-                return streamed(body, length, move |reader| {
-                    let _permit = comparison_permit;
-                    crate::vm_pack::request(crate::vm_pack::parse_reader(reader)?, comparison)
-                })
-                .await
-                .map(|value| axum::Json(value).into_response());
-            }
-            // Typed parse with unknown and duplicate keys refused.
-            if path == "/api/wasm/runs" {
-                let request = streamed(body, length, crate::wasm_run::Request::parse).await?;
-                return app
-                    .wasm_runs
-                    .run(request)
-                    .await
-                    .map(|value| axum::Json(value).into_response());
-            }
-            if path == "/api/float32/compare" {
-                let request = streamed(body, length, float32::parse_reader).await?;
-                return app
-                    .float32_operation(request)
-                    .await
-                    .map(|bytes| ([("content-type", "application/json")], bytes).into_response());
-            }
-            if matches!(
-                path,
-                "/api/local-analyst/actions" | "/api/decoder/actions" | "/api/api-collection/actions"
-            ) {
-                let value = streamed(body, length, |reader| {
-                    let value: Value = serde_json::from_reader(reader)
-                        .map_err(|_| Error::bad("The request body is malformed JSON"))?;
-                    if !value.is_object() {
-                        return Err(Error::bad("The request body must be an object"));
-                    }
-                    Ok(value)
-                })
-                .await?;
-                return match path {
-                    "/api/decoder/actions" => app.decoder.action(&value).await,
-                    "/api/local-analyst/actions" => app.analyst_action(value).await,
-                    _ => {
-                        let store = app.collection.clone();
-                        app.blocking(move || store.replace(&value)).await
-                    }
-                }
-                .map(|value| axum::Json(value).into_response());
-            }
-            let bytes = tokio::time::timeout(body_deadline(length), to_bytes(body, maximum))
-                .await
-                .map_err(|_| body_timeout())?
-                .map_err(|_| Error::bad("The request body exceeds its size limit"))?;
-            if bytes.len() != length {
-                return Err(Error::bad("The request body length is invalid"));
-            }
-            if let Some(operation) = match path {
-                "/api/evidence/packages/validate" => Some(PackageOperation::Validate),
-                "/api/evidence/packages/export" => Some(PackageOperation::Export),
-                "/api/evidence/packages/compare" => Some(PackageOperation::Compare),
-                _ => None,
-            } {
-                return app
-                    .package_operation(Vec::from(bytes), operation, comparison_permit)
-                    .await
-                    .map(|bytes| ([("content-type", "application/json")], bytes).into_response());
-            }
-            // Typed parse of up to 64 MiB of numbers, never a generic JSON tree.
-            if path == "/api/graph-layout" {
-                return crate::graph_layout::route(Vec::from(bytes))
-                    .await
-                    .map(|bytes| ([("content-type", "application/json")], bytes).into_response());
-            }
-            if matches!(
-                path,
-                "/api/vm-debugger/actions" | "/api/analysis/vm/experiments"
-            ) {
-                json_content_type(&parts.headers)?;
-                if path == "/api/analysis/vm/experiments" {
-                    let (_, workspace) = app.vm_documents().await?;
-                    return app
-                        .vm_experiments
-                        .run(&bytes, workspace?)
-                        .await
-                        .map(|value| axum::Json(value).into_response());
-                }
-                return app
-                    .owned_vm_debugger
-                    .action_bytes(&bytes)
-                    .await
-                    .map(|value| axum::Json(value).into_response());
-            }
-            let value: Value = serde_json::from_slice(&bytes)
-                .map_err(|_| Error::bad("The request body is malformed JSON"))?;
-            drop(bytes);
-            if !value.is_object() {
-                return Err(Error::bad("The request body must be an object"));
-            }
-            app.post(path, &value)
-                .await
-                .map(|value| axum::Json(value).into_response())
-        } else {
-            Err(Error::new(405, "Unsupported method"))
-        }
-    }
-    .await;
-    let mut response = match result {
-        Ok(response) => response,
-        Err(e) => e.into_response(),
-    };
-    response
-        .headers_mut()
-        .insert("cache-control", HeaderValue::from_static("no-store"));
-    response.headers_mut().insert(
-        "x-content-type-options",
-        HeaderValue::from_static("nosniff"),
-    );
-    response
 }
 /// A token no earlier tag contains.
 fn unique_token() -> u128 {
@@ -3496,93 +3051,6 @@ fn native_debugger_query(q: &Query) -> Result<crate::debugger_observation::Query
         limit: q.limit(RECENT, PAGE)?,
     })
 }
-pub(crate) struct Query(BTreeMap<String, Vec<String>>);
-impl Query {
-    pub(crate) fn new(raw: &str) -> Self {
-        let mut values = BTreeMap::<String, Vec<String>>::new();
-        for (key, value) in url::form_urlencoded::parse(raw.as_bytes()) {
-            values
-                .entry(key.into_owned())
-                .or_default()
-                .push(value.into_owned());
-        }
-        Self(values)
-    }
-    pub(crate) fn one(&self, key: &str) -> Result<Option<&str>> {
-        match self.0.get(key) {
-            None => Ok(None),
-            Some(values) if values.len() == 1 => Ok(Some(&values[0])),
-            _ => Err(Error::bad(format!("Specify {key} only once"))),
-        }
-    }
-    fn required(&self, key: &str) -> Result<&str> {
-        self.one(key)?
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| Error::bad(format!("{key} is required")))
-    }
-    pub(crate) fn number(
-        &self,
-        key: &str,
-        default: Option<&str>,
-        bits: u32,
-        nonzero: bool,
-    ) -> Result<u64> {
-        validation::canonical(
-            &json!(
-                self.one(key)?
-                    .or(default)
-                    .ok_or_else(|| Error::bad(format!("{key} is required")))?
-            ),
-            bits,
-            nonzero,
-            key,
-        )
-    }
-    /// A 0 or 1 switch, off when absent.
-    pub(crate) fn flag(&self, key: &str) -> Result<bool> {
-        match self.one(key)? {
-            None | Some("0") => Ok(false),
-            Some("1") => Ok(true),
-            Some(_) => Err(Error::bad(format!("{key} must be 0 or 1"))),
-        }
-    }
-    /// The credential mode a header, cookie or text read asked for.
-    fn credentials(&self) -> Result<request_headers::Credentials> {
-        Ok(if self.flag("credential_values")? {
-            request_headers::Credentials::Returned
-        } else {
-            request_headers::Credentials::Withheld
-        })
-    }
-    /// Rejects any key outside the listed ones.
-    pub(crate) fn only(&self, keys: &[&str], extra: &[&str]) -> Result<()> {
-        match self
-            .0
-            .keys()
-            .find(|key| !keys.contains(&key.as_str()) && !extra.contains(&key.as_str()))
-        {
-            Some(key) => Err(Error::bad(format!(
-                "Unknown query parameter {key}. Accepted: {}",
-                keys.iter()
-                    .chain(extra)
-                    .copied()
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ))),
-            None => Ok(()),
-        }
-    }
-    fn any(&self, keys: &[&str]) -> bool {
-        keys.iter().any(|key| self.0.contains_key(*key))
-    }
-    pub(crate) fn limit(&self, default: usize, max: usize) -> Result<usize> {
-        self.one("limit")?.map_or(Ok(default), |s| {
-            s.parse::<i64>()
-                .map(|n| n.clamp(1, max as i64) as usize)
-                .map_err(|_| Error::bad("Limit is invalid"))
-        })
-    }
-}
 /// The parameters that name a source facts report.
 const FACTS_KEYS: [&str; 4] = [
     "session_id",
@@ -3601,81 +3069,6 @@ fn analysis_input_signature(path: &Path) -> String {
     #[cfg(not(unix))]
     let identity = String::new();
     evidence::resource_etag(path, &identity)
-}
-/// A JSON answer carrying `etag`, or 304 Not Modified when the request
-/// already holds it. The routes that tag their answer build it in a block,
-/// as the arms of `App::get` did, and answer through here.
-fn etag_json(value: Value, headers: &HeaderMap, etag: Option<String>) -> Result<Response> {
-    if matches_etag(headers, etag.as_deref()) {
-        return Ok(not_modified(etag.as_deref().unwrap()));
-    }
-    let mut response = axum::Json(value).into_response();
-    if let Some(etag) = etag {
-        response
-            .headers_mut()
-            .insert("etag", HeaderValue::from_str(&etag).unwrap());
-    }
-    Ok(response)
-}
-/// A JSON answer tagged by the digest of its own bytes and of `sources`,
-/// whatever else the answer depends on. Two reads share a tag exactly when
-/// they would send the same bytes, so a store rewritten in place cannot be
-/// called unchanged, and the cost is the answer's size rather than the store's.
-fn tagged_json(value: &Value, headers: &HeaderMap, sources: &str) -> Response {
-    let body = serde_json::to_vec(value).expect("a JSON value serializes");
-    let mut digest = sha2::Sha256::new();
-    digest.update(&body);
-    digest.update(sources.as_bytes());
-    let etag = format!("\"{}\"", hex::encode(digest.finalize()));
-    if matches_etag(headers, Some(&etag)) {
-        return not_modified(&etag);
-    }
-    let mut response = (
-        [(axum::http::header::CONTENT_TYPE, "application/json")],
-        body,
-    )
-        .into_response();
-    response
-        .headers_mut()
-        .insert("etag", HeaderValue::from_str(&etag).unwrap());
-    response
-}
-fn matches_etag(headers: &HeaderMap, etag: Option<&str>) -> bool {
-    etag.is_some_and(|tag| headers.get("if-none-match").and_then(|v| v.to_str().ok()) == Some(tag))
-}
-fn not_modified(etag: &str) -> Response {
-    let mut response = StatusCode::NOT_MODIFIED.into_response();
-    response
-        .headers_mut()
-        .insert("etag", HeaderValue::from_str(etag).unwrap());
-    response
-}
-fn bytes_response(bytes: impl Into<Body>, mime: &'static str) -> Response {
-    let mut response = Response::new(bytes.into());
-    response
-        .headers_mut()
-        .insert("content-type", HeaderValue::from_static(mime));
-    response
-}
-/// A body of pieces already in memory, sent one after another without
-/// joining them.
-struct Pieces(std::vec::IntoIter<axum::body::Bytes>);
-impl futures_core::Stream for Pieces {
-    type Item = std::result::Result<axum::body::Bytes, std::convert::Infallible>;
-    fn poll_next(
-        mut self: std::pin::Pin<&mut Self>,
-        _: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Option<Self::Item>> {
-        std::task::Poll::Ready(self.0.next().map(Ok))
-    }
-}
-fn pieces_response(pieces: Vec<axum::body::Bytes>, mime: &'static str) -> Response {
-    let length: usize = pieces.iter().map(|piece| piece.len()).sum();
-    let mut response = bytes_response(Body::from_stream(Pieces(pieces.into_iter())), mime);
-    response
-        .headers_mut()
-        .insert("content-length", HeaderValue::from(length));
-    response
 }
 async fn socket_connected(path: Option<&Path>) -> bool {
     let Some(path) = path else {

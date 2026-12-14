@@ -350,7 +350,7 @@ console.log('PASS native JS invocation sites opt-in, VM-category gate, sensitive
 // already running does. The closing one outlives a slow first look by a second
 // and still ends well inside the release wait.
 {
-  const holderCode = section('# Only one browser can hold a profile', '# The project V8 flags');
+  const holderCode = section('# A stopped launcher must not leave children behind', '# The project V8 flags');
   const quick = holderCode.replace('profile_release_wait_seconds=10', 'profile_release_wait_seconds=4');
   assert.notEqual(quick, holderCode, 'The release wait is a named bound');
   const profiles = await realpath(await mkdtemp(join(tmpdir(), 'reb-profile-holder-')));

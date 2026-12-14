@@ -543,7 +543,7 @@ if (typeof MutationObserver === 'function' && elements.sourcePosition?.parentEle
   if (typeof ResizeObserver === 'function') new ResizeObserver(fitSourceStatus).observe(bar);
 }
 // The Sources commands stay on one row at every width. The URL and then Find
-// shrink (app.css); when the row still overflows, Debugger, then Map, then
+// shrink (screen_polish.css); when the row still overflows, Debugger, then Map, then
 // Graph, then Inspect move to the top of More, and return in reverse order
 // once they fit.
 // A wrapped second row is not an option: WebKit does not re-measure the

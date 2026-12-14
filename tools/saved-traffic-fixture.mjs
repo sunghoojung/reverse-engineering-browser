@@ -96,7 +96,8 @@ export function savedRequests(snapshot) {
     captureOwner:[snapshot.instance_id, snapshot.capture_epoch], captureDropped:snapshot.dropped, captureLimits:copy(snapshot.limits)})) : [];
 }
 export async function selfTest(root) {
-  const traffic = await readFile(join(root,'apps/research-ui/traffic_view.js'),'utf8');
+  const traffic = (await Promise.all(['traffic_view.js','traffic_view_rows.js','traffic_view_coverage.js']
+    .map(name=>readFile(join(root,'apps/research-ui',name),'utf8')))).join('');
   const api = runInNewContext(traffic+'\n;({trafficCaptureDocument})',{TextEncoder,TextDecoder,Uint8Array,URL});
   let documents = 0;
   for (const variant of variants) {

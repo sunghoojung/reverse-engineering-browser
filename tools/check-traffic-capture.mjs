@@ -5,7 +5,8 @@ import {createRequire} from 'node:module';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 
-const source = await readFile(new URL('../apps/research-ui/traffic_view.js', import.meta.url), 'utf8');
+const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+  .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('');
 const plain = value => JSON.parse(JSON.stringify(value));
 const body = (text = '', base64 = '') => ({state:'available', mime:'application/json', text, base64, truncated:false, reason:''});
 const rawUrl = 'https://synthetic-user:synthetic-pass@example.test/path?token=synthetic-query#synthetic-fragment';

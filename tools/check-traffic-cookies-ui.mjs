@@ -13,7 +13,8 @@ import {setImmediate as nextTurn} from 'node:timers/promises';
 
 const require = createRequire(import.meta.url);
 const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
-const source = await readFile(new URL('../apps/research-ui/traffic_view.js', import.meta.url), 'utf8') +
+const source = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+  .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_cookies.js', import.meta.url), 'utf8');
 const models = await readFile(new URL('../apps/research-ui/evidence_models.js', import.meta.url), 'utf8');
 const {decodeScriptCookieRecord} = new Function(`${models}\nreturn {decodeScriptCookieRecord};`)();

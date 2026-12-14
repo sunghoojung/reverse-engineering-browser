@@ -48,7 +48,7 @@ const json=(files,path)=>JSON.parse(files['reb-client-project/'+path]);
 try {
   // Some browser hosts provide a module-shaped shim without CommonJS require.
   // Only trusted repository source is evaluated here, never fixture content.
-  const browserSource = (await Promise.all(['traffic_view.js','captured_client.js'].map(name =>
+  const browserSource = (await Promise.all(['traffic_view.js','traffic_view_rows.js','traffic_view_coverage.js','captured_client_templates.js','captured_client.js','captured_export_dialog.js'].map(name =>
     readFile(new URL('../apps/research-ui/'+name,import.meta.url),'utf8')))).join('\n');
   for (const shim of [{},{module:null},{module:{exports:{}}}]) {
     const api=runInNewContext(browserSource+'\n;({trafficCaptureDocument,capturedClientSource,capturedClientProject})',

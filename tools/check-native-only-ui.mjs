@@ -230,8 +230,10 @@ const initiatorRows = Object.fromEntries([...document.querySelectorAll('#screen-
 assert.equal(initiatorRows['Renderer request'], '21', 'a reuse shows its own renderer request, not its source');
 assert.match(initiatorRows['Reused response of'] ?? '', /^S1:R61:20: Blink reused this request's response; it did not start this load$/);
 // Response and Payload hex page every byte by window, never a fixed first read.
+// The Payload tab's hex window is read in traffic_payload_model.js and paged in traffic_payload.js.
+const tabParts = {'traffic_payload.js': ['traffic_payload_model.js', 'traffic_payload.js']};
 for (const file of ['traffic_response.js', 'traffic_payload.js']) {
-  const source = sources.find(([name]) => name === file)[1];
+  const source = (tabParts[file] ?? [file]).map(part => sources.find(([name]) => name === part)[1]).join('\n');
   assert(/codeViewHexWindow\(/.test(source) && /trafficHexPager\(/.test(source), `${file} hex pages every byte by window`);
   assert(!/formatWasmHex\(|subarray\(0, \w*HEX_BYTES\)/.test(source), `${file} never cuts hex at a fixed read`);
 }
@@ -400,7 +402,7 @@ assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a cont
   assert.equal(notice.dataset.expanded, 'false', 'pressing the header gaps button closes the not-kept sentence');
 }
 // No content limit remains to read or name: the session context carries none.
-for (const [file, source] of sources.filter(([file]) => ['app.js', 'app_state.js', 'traffic_view.js'].includes(file))) {
+for (const [file, source] of sources.filter(([file]) => ['app.js', 'app_state.js', 'traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'].includes(file))) {
   assert.doesNotMatch(source, /budget_mib|content_limits|sessionContentLimits|response_media/, `${file} reads no content limit`);
 }
 shell('live', false, true);

@@ -18,7 +18,8 @@ const {window, document} = parseHTML('<!doctype html><div id="panel"></div>');
 const copied = [];
 const context = createContext({window, document, URL, TextDecoder, TextEncoder, Uint8Array, console, AbortController, setTimeout, clearTimeout,
   navigator: {clipboard: {writeText: async text => {copied.push(text);}}}});
-for (const file of ['source_syntax.js', 'source_format.js', 'code_view.js', 'traffic_view.js', 'traffic_payload.js']) {
+for (const file of ['source_syntax.js', 'source_format.js', 'code_view.js', 'traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js',
+  'traffic_payload_model.js', 'traffic_payload.js']) {
   runInContext(await readFile(new URL(file, ui), 'utf8'), context, {filename: file});
 }
 // get_source_format replies queued by the test; the in-page layout runs without a worker.

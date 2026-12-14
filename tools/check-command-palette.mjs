@@ -268,7 +268,8 @@ async function checkPaletteProviders(root) {
   const block = app.slice(start, app.indexOf('\n      })();\n', start) + '\n      })();\n'.length);
   const requestRoot = app.slice(app.indexOf('      function requestTraceRoot('), app.indexOf('      function requestSignalProfileSelection('));
   const navigation = await readFile(join(root, 'apps/research-ui/investigation_navigation.js'), 'utf8');
-  const traffic = await readFile(join(root, 'apps/research-ui/traffic_view.js'), 'utf8');
+  const traffic = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
+    .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('');
   const calls = [];
   let mounted = null;
   const button = (id, attributes = {}) => ({id, attributes, clicks: 0, hidden: false, getAttribute(name) { return this.attributes[name] ?? null; },

@@ -3,6 +3,7 @@ use super::*;
 use crate::{evidence_comparison, float32};
 use axum::{body::to_bytes, extract::State, http::Request};
 use clap::Parser;
+use sha2::Digest;
 
 #[tokio::test]
 async fn event_cache_waiters_do_not_occupy_shared_reader_permits() {

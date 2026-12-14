@@ -12405,7 +12405,7 @@
           "notes": "Reads the saved set and this session's artifact manifest. Up to four same-URL artifacts per read are hashed to compare script versions.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/invocation_sites.rs",
               "symbol": "App::invocation_site_set"
             },
             {
@@ -12613,7 +12613,7 @@
           "notes": "Read-only syntax analysis of retained local evidence with the bounded tree-sitter preflight parse. No runtime execution, browser control or network request.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/invocation_sites.rs",
               "symbol": "App::resolve_invocation_site"
             },
             {

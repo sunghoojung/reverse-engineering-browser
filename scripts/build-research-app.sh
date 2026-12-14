@@ -44,6 +44,24 @@ info_plist="${repo_root}/apps/research-ui/macos/Info.plist"
 minimum_macos="$(plutil -extract LSMinimumSystemVersion raw -o - "${info_plist}")"
 swiftc=(xcrun swiftc -target "$(uname -m)-apple-macos${minimum_macos}")
 swift_source="${repo_root}/apps/research-ui/macos/OriginTraceApp.swift"
+# What OriginTraceApp.swift held besides the application delegate's launch and
+# the reb:// routes, one file per type or extension. Only the app compiles them.
+app_sources=(
+  "${repo_root}/apps/research-ui/macos/NativeUIURL.swift"
+  "${repo_root}/apps/research-ui/macos/SchemeTaskRegistry.swift"
+  "${repo_root}/apps/research-ui/macos/EvidenceStores.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+APICollection.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+AnalystWorkspace.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+AnalystRunner.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+Artifacts.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+RequestSignals.swift"
+  "${repo_root}/apps/research-ui/macos/OriginTraceApp+Menus.swift"
+  "${repo_root}/apps/research-ui/macos/OriginTraceApp+Settings.swift"
+  "${repo_root}/apps/research-ui/macos/OriginTraceApp+SessionReview.swift"
+  "${repo_root}/apps/research-ui/macos/OriginTraceApp+LiveSession.swift"
+  "${repo_root}/apps/research-ui/macos/OriginTraceApp+Navigation.swift"
+)
 stored_evidence_backend_source="${repo_root}/apps/research-ui/macos/StoredEvidenceBackend.swift"
 workspace_lease_source="${repo_root}/apps/research-ui/macos/NativeWorkspaceLease.swift"
 analyst_runner_source="${repo_root}/apps/research-ui/macos/AnalystRunner.swift"
@@ -65,6 +83,20 @@ session_panel_source="${repo_root}/apps/research-ui/macos/SessionPanel.swift"
 page_outbox_source="${repo_root}/apps/research-ui/macos/NativePageOutbox.swift"
 agent_cli_source="${repo_root}/apps/research-ui/macos/AgentCLI.swift"
 agent_chatgpt_source="${repo_root}/apps/research-ui/macos/AgentChatGPTAuth.swift"
+# What AgentCore.swift and AgentCLI.swift held besides the agent's boundaries
+# and the shared CLI turn, one file per type. The app and the check-agent-core
+# binary both compile them.
+agent_sources=(
+  "${repo_root}/apps/research-ui/macos/AgentChildProcess.swift"
+  "${repo_root}/apps/research-ui/macos/AgentCLILocator.swift"
+  "${repo_root}/apps/research-ui/macos/AgentCLIStatus.swift"
+  "${repo_root}/apps/research-ui/macos/AgentClaudeDriver.swift"
+  "${repo_root}/apps/research-ui/macos/AgentGrokDriver.swift"
+  "${repo_root}/apps/research-ui/macos/AgentProviderProxy.swift"
+  "${repo_root}/apps/research-ui/macos/AgentMCPClient.swift"
+  "${repo_root}/apps/research-ui/macos/AgentTranscript.swift"
+  "${repo_root}/apps/research-ui/macos/AgentSession.swift"
+)
 cargo build --locked --release --manifest-path "${repo_root}/apps/deobfuscator-worker/Cargo.toml"
 deobfuscation_binary="${repo_root}/apps/deobfuscator-worker/target/release/reb-deobfuscator-worker"
 icon_source="${repo_root}/apps/research-ui/macos/assets/origin-trace-icon.png"
@@ -214,6 +246,7 @@ smoke "${repo_root}/build/check-live-session-failure"
 
 "${swiftc[@]}" -parse-as-library -framework Cocoa -framework WebKit \
   "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${page_outbox_source}" \
+  "${agent_sources[@]}" \
   "${repo_root}/tools/check-agent-core.swift" "${repo_root}/tools/check-agent-subscriptions.swift" \
   "${repo_root}/tools/check-agent-sharing.swift" "${repo_root}/tools/agent-cli-stand-in.swift" \
   -o "${repo_root}/build/check-agent-core"
@@ -237,6 +270,8 @@ smoke "${repo_root}/build/check-stored-evidence-backend" "${macos_path}/OriginTr
   -framework WebKit \
   -framework Security \
   "${swift_source}" "${stored_evidence_backend_source}" "${workspace_lease_source}" "${decoder_service_source}" "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${session_panel_source}" "${page_outbox_source}" "${live_session_source}" "${live_session_options_source}" "${preferences_source}" "${settings_window_source}" "${recorded_session_source}" "${close_guard_source}" "${close_smoke_source}" "${client_project_export_source}" "${client_project_smoke_source}" \
+  "${app_sources[@]}" \
+  "${agent_sources[@]}" \
   -o "${macos_path}/OriginTrace"
 
 "${macos_path}/OriginTrace" --check-native-ui-url

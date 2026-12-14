@@ -473,6 +473,7 @@ The researcher must choose an endpoint belonging to the intended session:
 
 These differences are visible in
 [`OriginTraceApp.swift`](../../apps/research-ui/macos/OriginTraceApp.swift),
+[`OriginTraceApp+LiveSession.swift`](../../apps/research-ui/macos/OriginTraceApp+LiveSession.swift),
 [`LiveSessionCoordinator.swift`](../../apps/research-ui/macos/LiveSessionCoordinator.swift)
 and [`run-live-session.sh`](../../scripts/run-live-session.sh). The packaged
 app normally attempts a live session; a visible app window alone does not prove

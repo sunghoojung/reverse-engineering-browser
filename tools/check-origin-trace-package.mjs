@@ -5,6 +5,7 @@ import {constants, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {nativeAppSourceFiles, readNativeAppSource} from './native-app-sources.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -24,7 +25,15 @@ export async function checkPackageContract() {
     assert.match(asset, /^[a-z][a-z0-9_]*\.(?:html|css|js)$/);
     assert((await stat(join(root, 'apps/research-ui', asset))).size > 0);
   }
-  const native = await readFile(join(root, 'apps/research-ui/macos/OriginTraceApp.swift'), 'utf8');
+  const native = await readNativeAppSource(root);
+  for (const name of nativeAppSourceFiles) assert(build.includes(`apps/research-ui/macos/${name}"`), `The app compiles ${name}`);
+  // And the reverse: a file added to app_sources but not to the shared list
+  // would be compiled yet unseen by every check that reads the app as text.
+  const appSources = build.match(/^app_sources=\(\n([\s\S]*?)\n\)$/m);
+  assert(appSources, 'The build script lists the native app sources in app_sources');
+  for (const [, name] of appSources[1].matchAll(/apps\/research-ui\/macos\/([^"]+)"/g)) {
+    assert(nativeAppSourceFiles.includes(name), `Checks that read the native app as text read ${name}`);
+  }
   // JavaScriptCore interprets every script unless its process may map JIT
   // pages, so only the analyst runner is signed with that entitlement.
   assert.match(build, /codesign --force --sign - --entitlements "\$\{analyst_runner_entitlements\}"/);

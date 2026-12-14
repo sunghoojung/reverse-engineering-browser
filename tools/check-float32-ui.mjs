@@ -266,7 +266,7 @@ async function checkFloat32HostLifecycle(root, fixture) {
 // verifies mode/receipt ownership; with a URL the real controller and Rust API
 // execute the fixed request. Neither result claims WebKit/native acceptance.
 async function checkFloat32NativeBridge(root, backendURL=null) {
-  const native=await readFile(join(root,'apps/research-ui/macos/OriginTraceApp.swift'),'utf8');
+  const native=await readFile(join(root,'apps/research-ui/macos/OriginTraceApp+Navigation.swift'),'utf8');
   const start=native.indexOf("          if (typeof mountFloat32Inspector !== 'function'"),end=native.indexOf('          const artifacts =',start);
   assert(start>=0&&end>start,'Native Float32 smoke block missing');const block=native.slice(start,end);
   const request={protocol_version:1,input:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['80000000']}},reference:{representation:'float32-le',channels:1,frames:1,source:{kind:'bits',words:['00000000']}},tolerances:{absolute:0,relative:0,ulps:0},detail:{start:0,limit:1}};

@@ -942,19 +942,21 @@ model list (`/v1/models`); the web view never sees it. **Sign out of ChatGPT**
 in Info revokes the refresh token and forgets the tokens. A real sign-in needs
 the researcher's consent in the browser, so it is a manual check.
 
-**The Claude CLI** (`macos/AgentCLI.swift`) runs as `claude -p --input-format
-stream-json --output-format stream-json --verbose --include-partial-messages
---permission-prompt-tool stdio --permission-mode default --strict-mcp-config
---mcp-config <reb only> --tools "" --setting-sources "" --disable-slash-commands
---no-session-persistence --system-prompt <the dock's prompt>`, plus
+**The Claude CLI** (`macos/AgentClaudeDriver.swift`) runs as `claude -p
+--input-format stream-json --output-format stream-json --verbose
+--include-partial-messages --permission-prompt-tool stdio --permission-mode
+default --strict-mcp-config --mcp-config <reb only> --tools ""
+--setting-sources "" --disable-slash-commands --no-session-persistence
+--system-prompt <the dock's prompt>`, plus
 `--disallowed-tools` for every reb-api tool the graph would not list. So it has
 no built-in tool, no other MCP server, no user or project settings, hooks or
 CLAUDE.md, and writes no session file. `--bare` is not used because it ignores
 the claude.ai login. The CLI's `init` report must list only `mcp__reb__*` tools
 and the `reb` server, and `apiKeySource: none`, or the CLI is stopped.
 
-**The Grok CLI** runs as `grok --permission-mode default --disable-web-search
---no-subagents agent --agent-profile <profile> --no-leader stdio`. The agent
+**The Grok CLI** (`macos/AgentGrokDriver.swift`) runs as `grok
+--permission-mode default --disable-web-search --no-subagents agent
+--agent-profile <profile> --no-leader stdio`. The agent
 profile allows only `search_tool` and `use_tool`, through which Grok reaches
 MCP tools. Grok merges MCP servers from the researcher's own Grok configuration
 into every ACP session, whatever the client sends, so the private working
@@ -2309,7 +2311,13 @@ capture, fetch anything or change a row.
 | `../origin-trace-backend/src/app.rs`, `evidence.rs` | Loopback HTTP routing and bounded evidence reads |
 | `../origin-trace-backend/src/workspace.rs`, `analyst.rs`, `workspace_lease.rs` | Workspace contracts, explicit analyst execution, private durable replacement |
 | `../origin-trace-backend/src/decoder.rs`, `origin_trace.rs`, `vm.rs` | Native decoder adapter, trace projection, and VM analysis |
-| `macos/` | Native shell, evidence readers, and helper processes |
+| `macos/OriginTraceApp.swift` | The application delegate's launch, termination and configured stores, and the `reb://` route list that checks under `tools/` read |
+| `macos/OriginTraceApp+Menus.swift`, `+Settings`, `+SessionReview`, `+LiveSession`, `+Navigation` | The application delegate's menu bar, Settings window actions, review of an ended session, live session start, and navigation delegate with the packaged app smoke checks |
+| `macos/LocalContentHandler.swift`, `+APICollection`, `+AnalystWorkspace`, `+AnalystRunner`, `+Artifacts`, `+RequestSignals` | The offline workspace's `reb://` scheme handler and each group of its stored-evidence answers |
+| `macos/NativeUIURL.swift`, `SchemeTaskRegistry.swift`, `EvidenceStores.swift` | The `--ui-url` check, the scheme tasks in flight and the store set the handler reads |
+| `macos/AgentCore.swift`, `AgentProviderProxy.swift`, `AgentMCPClient.swift`, `AgentSession.swift`, `AgentTranscript.swift` | The in-app agent's native half: providers, permission levels, prompts and the tool gate; the provider proxy; the `reb-api mcp` client and its session; and the local transcript |
+| `macos/AgentCLI.swift`, `AgentChildProcess.swift`, `AgentCLILocator.swift`, `AgentCLIStatus.swift`, `AgentClaudeDriver.swift`, `AgentGrokDriver.swift` | The Claude and Grok subscription loops: shared turn handling, the process group child, finding the CLI, its sign-in status, and each CLI's driver |
+| Other `macos/` files | Native shell parts, evidence readers, and helper processes |
 
 The browser scripts load in the order declared in `index.html`. They use the
 same page scope so the native shell and browser development path share one

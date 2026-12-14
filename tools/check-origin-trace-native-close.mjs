@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analystFixtureLibrary} from './check-analyst-editor.mjs';
 import {notebookModels} from './check-investigation-notebook.mjs';
+import {readNativeAppSource} from './native-app-sources.mjs';
 import {readResearchUiApp} from './research-ui-app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -68,7 +69,9 @@ function checkRepeatedCloseTrace(output) {
 export async function checkNativeCloseContract() {
   const build = await readFile(join(root, 'scripts/build-research-app.sh'), 'utf8');
   for (const name of ['NativeCloseGuard.swift', 'NativeCloseGuardSmoke.swift']) assert(build.includes(name));
-  const app = await readFile(join(root, 'apps/research-ui/macos/OriginTraceApp.swift'), 'utf8');
+  // Every file split out of OriginTraceApp.swift, so a sudden termination
+  // entry path added to any of them is still refused below.
+  const app = await readNativeAppSource(root);
   assert(app.includes('window.delegate = closeGuard'));
   assert(app.includes('closeGuard?.applicationShouldTerminate()'));
   assert(app.includes('closeSmoke?.didCheckTermination(reply)'));

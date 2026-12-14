@@ -1,5 +1,6 @@
 //! Source facts over HTTP and the CLI: exact identity and coverage, an
 //! unavailable or invalid worker, and region requests.
+//! The end-to-end run through the real worker is in `deobfuscator_worker.rs`.
 use crate::support::source_facts::{
     put_source_facts_artifact, source_fact_rows, source_facts_document, source_facts_worker,
     uncached,

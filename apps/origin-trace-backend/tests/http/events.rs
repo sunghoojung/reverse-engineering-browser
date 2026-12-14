@@ -1,5 +1,6 @@
 //! Event reads: filters, decoded Wasm and JavaScript invocation records,
 //! event waits and the capped event window.
+//! The capped window's network events and capture totals are in `polling.rs`.
 use crate::support::{Server, assert_contract_response, jsonl, metadata_event, window_event};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};

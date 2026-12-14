@@ -19,6 +19,7 @@ export const researchUiAppFiles = Object.freeze([
   'vm_lab_workspace.js',
   'vm_lab.js',
   'traffic_list.js',
+  'traffic_requests.js',
   'app.js',
 ]);
 

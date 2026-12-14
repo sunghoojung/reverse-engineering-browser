@@ -337,8 +337,10 @@ for (const name of ["selectedMethod", "selectedStatus", "selectedUrl", "requestC
 const summaryNodes = new Map(["#exchange-inspector", "#response-inspector", "#headers-inspector", "#cookies-inspector", "#payload-inspector", ".traffic-grid", ".detail-pane", "#request-evidence-toggle", "#request-package-entry"].map(key => [key, new TrafficFixtureNode()]));
 let renderedSummaryRequest, renderedHeadersRequest, renderedCookiesRequest;
 const summaryTabs = ["general", "headers", "payload", "cookies"].map(name => Object.assign(new TrafficFixtureNode("button"), {dataset: {inspectorTab: name}}));
+const trafficRequestsSource = await readFile(join(root, "apps/research-ui/traffic_requests.js"), "utf8");
 const summaryInspector = runInNewContext(
-  appSection("      function updateSelectionSummary(", "      function selectRequest(") +
+  trafficRequestsSource.slice(trafficRequestsSource.indexOf("      function updateSelectionSummary(")) +
+  appSection("      // A truncated or scheme-less target is not a URL to copy", "      function selectRequest(") +
   appSection("      function renderInspector()", "      function renderEvidence()") + ";renderInspector", {
     state: summaryState, elements: summaryElements, evidencePackagePanel: {sync() {}}, trafficCaptureExport: {sync() {}}, passiveSecurityPanel: {sync() {}}, capturedClientWorkflow: {sync() {}},
     document: {querySelectorAll: selector => selector === ".inspector-tab" ? summaryTabs : [], querySelector: selector => summaryNodes.get(selector)},

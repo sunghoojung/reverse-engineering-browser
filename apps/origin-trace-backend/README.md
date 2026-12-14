@@ -94,11 +94,13 @@ ending a session). A unit test in `src/bin/reb_api/mcp.rs` fails if the guide
 names a tool the contract does not serve. Tool descriptions come from the
 OpenAPI operation descriptions in `protocol/openapi.json`.
 
-- `src/session_launch.rs` turns `start_live_session` options into launcher
-  switches. Request content and its byte budget, request stacks,
-  document-start permission, invocation sites and digests are set only from
-  named options; inherited switches are removed or forced off. Saved sites come from the agent sessions' own store and are armed
-  from a private per-launch copy.
+- `src/session_launch.rs` turns `start_live_session` options
+  (`src/session_launch/options.rs`) into launcher switches. Request content
+  and its byte budget, request stacks, document-start permission, invocation
+  sites and digests are set only from named options; inherited switches are
+  removed or forced off. Saved sites come from the agent sessions' own store
+  and are armed from a private per-launch copy
+  (`src/session_launch/session_files.rs`).
 - `src/native_console/frames.rs` annotates every target with `frame`, and
   child frames with `top_relation` and `out_of_process`, derived from the
   listing, and `src/native_console/session.rs` reports a live connection's

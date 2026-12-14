@@ -1655,7 +1655,8 @@ sortable columns (see [Traffic columns and filters](#traffic-columns-and-filters
 **Capture order** restores the evidence order. The selected request opens
 General, Headers, Payload, Preview, Response, Cookies, Initiator, Timing,
 Signals and Evidence beside the ledger above 1100 px, or below it in narrow
-windows and beside an open Agent or Cross-references dock up to 1520 px. Both
+windows, beside an open Agent or Cross-references dock up to 1520 px, and
+wherever Traffic is 900 px wide or less, as beside a dock dragged wide. Both
 panes stay within the available workspace height; the request ledger and
 inspector body scroll independently. Captured-tab and domain filters share a
 compact row at narrow widths. When the inspector is stacked below the ledger

@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `fingerprinting.css` | The Fingerprinting screen and its narrow layouts |
 | `sources_view.css` | The Sources navigator, tree, editor, syntax colors, debugger column and Quick open |
 | `tool_workspaces.css` | The Console panel, experiment cards, Collection, Analyst, Tools and VM Findings |
 | `shell_layout.css` | The status bar, each screen's responsive layout and the sidebar |

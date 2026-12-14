@@ -90,8 +90,9 @@ private stored-evidence backend uses it.
 `reb-api mcp` answers `initialize` with a short workflow guide (orient,
 evidence filters, the Console in a chosen frame, document-start for child
 frames, invocation sites and, with `--allow-session-start`, starting and
-ending a session). A unit test in `src/bin/reb_api/mcp.rs` fails if the guide
-names a tool the contract does not serve. Tool descriptions come from the
+ending a session), written in `src/bin/reb_api/mcp/guide.rs`. A unit test in
+`src/bin/reb_api/mcp/tests/guide.rs` fails if the guide names a tool the
+contract does not serve. Tool descriptions come from the
 OpenAPI operation descriptions in `protocol/openapi.json`.
 
 - `src/session_launch.rs` turns `start_live_session` options into launcher

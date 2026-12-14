@@ -105,6 +105,8 @@ std::size_t CountType(reb::NativeProbeType type) {
 using HeaderState = reb::HeaderState;
 constexpr auto kRaw = reb::NativeNetworkHeadersKind::kRawRequest;
 
+// Test bodies, in their original order; the blank lines keep clang-format
+// from sorting them.
 #include "header_blocks_test.h"
 
 #include "request_content_test.h"

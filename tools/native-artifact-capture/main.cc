@@ -417,6 +417,8 @@ void Lifecycle(reb::ArtifactReceiver& receiver) {
   std::cout << "PASS same/different-session stale bodies and ACKs, disable/re-enable and expiry\n";
 }
 
+// Test bodies, in their original order; the blank line keeps clang-format
+// from sorting the two groups together.
 #include "admission_test.h"
 #include "wasm_filters_test.h"
 

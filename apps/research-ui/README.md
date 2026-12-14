@@ -2135,10 +2135,14 @@ capture, fetch anything or change a row.
 | `value_flow_view.js`, `value_flow_view.css` | Trace value: the Inspect row it follows, cancellable paged value-flow reads, the seed-rooted tree of sources, sinks, paths and callers with offset links, a virtual row window and the role marks on Inspect rows; the analysis is `../origin-trace-backend/src/wasm_value_flow.rs` and `wasm_value_slice.rs` over `wasm_def_use.rs` |
 | `xrefs_view.js`, `xrefs_view.css` | The cross-references dock: selection following, the paged and virtualized list, and links to existing rows; the projection is [`/api/xrefs`](../../protocol/http-api.md#cross-references) in `../origin-trace-backend/src/xrefs.rs` |
 | `source_search.js` | Search all files: the paged, cancellable client of the backend's artifact search, coverage notes and the results panel; `app.js` supplies the catalog's text kinds, names and the open path |
-| `source_syntax.js` | Source names, display formatting, the inert hex view for Wasm and guest bytecode artifacts, and bounded tokenization without DOM or application state |
+| `source_syntax.js` | Source documents (the sparse line index, windows and chunked Find), source names, display formatting and the inert hex view for Wasm and guest bytecode artifacts, without DOM or application state; its parts load after it in this order |
+| `source_syntax_mapping.js` | Offsets between an original and the text shown for it: window rows mapped to original lines, the whitespace-only layout map and derived segments in UTF-16 units |
+| `source_syntax_pretty.js` | The in-page pretty printer for JavaScript, JSON, CSS and markup, which changes only whitespace |
+| `source_syntax_tokens.js`, `source_syntax_highlight.js` | Bounded tokenization: token kinds, a source's language and the JavaScript and JSON lexer; the CSS, markup and Wasm lexers and the highlighter that colors a window from saved lexer states |
 | `source_format.js` | The backend layout client (whole bodies and 1,000-line Sources pages) and its whitespace-only mapping to the displayed evidence |
 | `code_view.js` | The code view Payload, Response, Native Console, Analyst and the agent panel share: Sources colors, rows mounted near the view in blocks of at most 200 rows and 64 KiB, find marks drawn per block from a whole-document count, 256 KiB hex windows, layouts with raw ranges and the colored textarea editor |
 | `native_console.js`, `native_console_completion.js` | Disposable browser console controls and local built-in API completion; the live document the debugger sidebar arms rules through |
+| `native_console_transcript.js`, `native_console_results.js`, `native_console_document_start.js` | The Console's parts, loaded before it and made from its shared state as it loads: the windowed transcript, the result rows with their inspectable values and page messages, and the document-start experiment |
 | `../origin-trace-backend/src/app.rs`, `evidence.rs` | Loopback HTTP routing and bounded evidence reads |
 | `../origin-trace-backend/src/workspace.rs`, `analyst.rs`, `workspace_lease.rs` | Workspace contracts, explicit analyst execution, private durable replacement |
 | `../origin-trace-backend/src/decoder.rs`, `origin_trace.rs`, `vm.rs` | Native decoder adapter, trace projection, and VM analysis |
@@ -2147,7 +2151,7 @@ capture, fetch anything or change a row.
 The browser scripts load in the order declared in `index.html`. They use the
 same page scope so the native shell and browser development path share one
 implementation without a bundler. `evidence_models.js` contains evidence
-validation and projections; `source_syntax.js` owns source display algorithms.
+validation and projections; `source_syntax.js` and its parts own source display algorithms.
 Live refresh and DOM updates belong in `app.js`.
 The native scheme handler and packaging script explicitly list shipped assets.
 

@@ -80,7 +80,7 @@ function response(body, status = 200, etag = 'analysis-a') {
 }
 
 async function loadHarness(root) {
-  const [app, chips, initial] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js']
+  const [app, chips, initial, workspace] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js', 'vm_lab_workspace.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
@@ -88,7 +88,8 @@ async function loadHarness(root) {
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
     section(app, '      function vmField(', '      function vmSessionPresentation(') +
-    section(app, '      function renderVmDetail(', '      function requestDomain(') +
+    workspace.slice(workspace.indexOf('      function renderVmDetail(')) +
+    section(app, '      // capture_options.wasm_sampling', '      function requestDomain(') +
     section(app, '      function showScreen(', '      async function refresh()') +
     section(app, "      elements.requestVmCandidates.addEventListener(", '      elements.sourceWindowPrevious.addEventListener(') +
     `\n({state, refreshVmAnalysis, refreshVmOpcodeWorkspace, showScreen, renderVmLab, renderVmDetail,

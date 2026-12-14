@@ -40,9 +40,7 @@ workspace.handlers = [
 workspace.coverage.handler_count = fixture.summary.handler_count = 3; fixture.summary.sample_count = 0;
 assert(runInNewContext(`${model}\nisVmOpcodeWorkspaceDocument(fixture)`, {fixture, TextEncoder}));
 const helper = app.slice(app.indexOf('      function textElement('), app.indexOf('      function emptyListboxOption('));
-const sections = await readFile(join(root, 'apps/research-ui/vm_lab_sections.js'), 'utf8');
-const renders = sections.slice(sections.indexOf('      function vmField(')) +
-  app.slice(app.indexOf('      const ownedExperimentDrafts = new Map();'), app.indexOf('      function renderVmOpcodeWorkspaceInPlace('));
+const renders = app.slice(app.indexOf('      function vmField('), app.indexOf('      function renderVmOpcodeWorkspaceInPlace('));
 assert(helper.includes('function textElement')); assert(renders.includes('function renderVmOpcodeWorkspace'));
 console.log('PASS authored WASM workspace fixture and shipped-renderer boundaries (model check, not rendered QA)');
 

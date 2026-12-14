@@ -220,7 +220,7 @@ function createSourceFormatClient({request = (...args) => fetch(...args), onChan
 }
 
 if (typeof WorkerGlobalScope !== 'undefined' && self instanceof WorkerGlobalScope) {
-  importScripts('source_syntax.js');
+  importScripts('source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js');
   self.onmessage = ({data}) => {
     const result = sourceLayoutTask(data.task);
     self.postMessage({id: data.id, result}, result.map ? [result.map.anchors.buffer] : []);

@@ -5,7 +5,8 @@ import {runInNewContext} from 'node:vm';
 import {performance} from 'node:perf_hooks';
 
 export async function checkSourceWindowModel(root) {
-  const script=await readFile(join(root,'apps/research-ui/source_syntax.js'),'utf8');
+  const script=(await Promise.all(['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js']
+    .map(name=>readFile(join(root,'apps/research-ui',name),'utf8')))).join('\n');
   // Without TextDecoder the hex rows are built from character codes instead.
   const plain=runInNewContext(script+';({formatWasmHex})', {URL});
   const model=runInNewContext(script+

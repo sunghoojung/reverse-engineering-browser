@@ -6,8 +6,11 @@ import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {root} from './harness.mjs';
 
+const sourceSyntax = (await Promise.all(["source_syntax.js", "source_syntax_mapping.js", "source_syntax_pretty.js", "source_syntax_tokens.js", "source_syntax_highlight.js"]
+  .map(name => readFile(join(root, "apps/research-ui", name), "utf8")))).join("\n");
+
 const complete = runInNewContext(
-  (await readFile(join(root, "apps/research-ui/source_syntax.js"), "utf8")) +
+  sourceSyntax +
     (await readFile(join(root, "apps/research-ui/native_console_completion.js"), "utf8")) +
     ";nativeConsoleSuggestions",
 );
@@ -44,7 +47,7 @@ const everyGlobal = complete("", 0, true).items.map(item => item.name);
 assert.ok(everyGlobal.length > 24 && new Set(everyGlobal).size === everyGlobal.length && everyGlobal.includes("window") && everyGlobal.includes("document"));
 assert.equal(complete("document.", -1), null);
 const completionQuery = runInNewContext(
-  (await readFile(join(root, "apps/research-ui/source_syntax.js"), "utf8")) +
+  sourceSyntax +
   (await readFile(join(root, "apps/research-ui/native_console_completion.js"), "utf8")) +
   ";nativeConsoleCompletionQuery",
 );

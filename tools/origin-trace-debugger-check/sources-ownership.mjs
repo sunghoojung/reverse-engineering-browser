@@ -38,7 +38,8 @@ function newWasmInspection() {
 }
 var wasmInspection = newWasmInspection();
 `;
-const ownershipSyntax = await readFile(join(root, 'apps/research-ui/source_syntax.js'), 'utf8');
+const ownershipSyntax = (await Promise.all(['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js']
+  .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('\n');
 const ownershipProvenanceSite = '';
 const ownershipHash = async text => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',
   typeof text === 'string' ? new TextEncoder().encode(text) : text)), byte => byte.toString(16).padStart(2, '0')).join('');

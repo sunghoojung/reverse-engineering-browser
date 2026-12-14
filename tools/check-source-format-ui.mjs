@@ -1,4 +1,4 @@
-// Shipped source_syntax.js, source_format.js, code_view.js and app.css against the Rosé Pine theme, the layout mapping and paged layouts.
+// Shipped source_syntax.js and its parts, source_format.js, code_view.js and app.css against the Rosé Pine theme, the layout mapping and paged layouts.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
@@ -9,7 +9,9 @@ export async function checkSourceFormatUI(root) {
   const read = path => readFile(join(root, path), 'utf8');
   const fixture = name => read(`tools/fixtures/source-format/${name}`);
   const timers = [];
-  const syntax = await read('apps/research-ui/source_syntax.js'), format = await read('apps/research-ui/source_format.js');
+  const syntaxFiles = ['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js'];
+  const syntaxScripts = await Promise.all(syntaxFiles.map(name => read(`apps/research-ui/${name}`)));
+  const syntax = syntaxScripts.join('\n'), format = await read('apps/research-ui/source_format.js');
   const codeView = await read('apps/research-ui/code_view.js');
   const model = runInNewContext(`${syntax}\n${format}\n${codeView}
     ;({createSourceTokenizer, sourceSyntaxTokens, sourceWhitespaceMap, sourceWhitespaceWalker, sourceWhitespaceRange, sourceWhitespaceInverse, sourceLayoutTask, createSourceLayoutWorker,
@@ -193,11 +195,11 @@ a b c {
   class WorkerGlobalScope {}
   const scope = new WorkerGlobalScope(), posted = [], imported = [];
   const worker = createContext({WorkerGlobalScope, self: scope, URL, setTimeout, clearTimeout, AbortController});
-  worker.importScripts = name => {imported.push(name); runInContext(syntax, worker);};
+  worker.importScripts = (...names) => {for (const name of names) {imported.push(name); runInContext(syntaxScripts[syntaxFiles.indexOf(name)], worker);}};
   scope.postMessage = (message, transfer) => posted.push({message, transfer});
   runInContext(format, worker);
   scope.onmessage({data: {id: 7, task: {op: 'layout', source: {kind: 'javascript'}, value: repeated}}});
-  assert.deepEqual(imported, ['source_syntax.js']);
+  assert.deepEqual(imported, syntaxFiles);
   assert.equal(posted[0].message.id, 7); assert.equal(posted[0].message.result.text, layout.text);
   assert.equal(posted[0].transfer[0], posted[0].message.result.map.anchors.buffer, 'The map is transferred, not copied');
 

@@ -98,12 +98,12 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
   // answers a page that is already leaving.
   var decide: ((Choice) -> Void)?
 
-  // Settings saved new capture defaults. An open start choice shows them in
-  // place of what it showed, keeping its per-session choices (Fresh profile,
-  // the pausing debugger: `saved` false in the options state), the page says
-  // so, and a Start sent before the page saw them is refused. Settings is the later choice, as for the
-  // session started at launch. Starting and failed panels keep the session
-  // they name: Retry repeats it.
+  // Settings saved new capture defaults. An open start choice takes only the
+  // defaults that changed, keeping every other choice made in it and its
+  // per-session choices (Fresh profile, the pausing debugger: `saved` false
+  // in the options state), and names what it took (session_panel.js
+  // adoptChangedDefaults). A Start sent before the page saw them is refused.
+  // Starting and failed panels keep the session they name: Retry repeats it.
   func adoptSavedDefaults(mode: LiveCaptureMode, options: LiveSessionOptions) {
     guard case .choose = content, !answered else { return }
     self.options = options

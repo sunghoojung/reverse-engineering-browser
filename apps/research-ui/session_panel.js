@@ -146,6 +146,44 @@
   // The page's selection of those options while the start decision is open,
   // and whether Advanced options is expanded.
   const session = {options: null, advanced: false};
+  const OPTION_NAMES = Object.fromEntries([FRESH_PROFILE, DIGESTS, ...ADVANCED].map(option => [option.key, option.name]));
+
+  // Settings saved new capture defaults while the panel was open
+  // (macos/SessionPanel.swift adoptSavedDefaults). Only a default that changed
+  // is taken; every other choice made here stays, so a Settings change to one
+  // option never turns Content or another option back on. The mode and every
+  // option have two values, so a changed default the researcher had already
+  // changed here equals their choice. A dependent taken on whose prerequisite
+  // was turned off here stays off rather than turning that choice back on; a
+  // prerequisite taken off takes its dependents with it, as a click does.
+  // Returns what changed on screen, as words for the notice.
+  function adoptChangedDefaults(before, after) {
+    const modeOf = state => state?.mode === 'metadata' ? 'metadata' : 'content';
+    const changed = new Map();
+    if (modeOf(after) !== modeOf(before) && view.mode !== modeOf(after)) {
+      view.mode = modeOf(after);
+      changed.set('mode', view.mode === 'metadata' ? 'Metadata only capture' : 'Content capture');
+    }
+    for (const [key, value] of Object.entries(after.options ?? {})) {
+      if (value?.saved !== true || value.held === true || !Object.hasOwn(session.options, key)) continue;
+      const now = value.value === true;
+      if ((before?.options?.[key]?.value === true) === now || session.options[key] === now) continue;
+      session.options[key] = now;
+      changed.set(key, `${OPTION_NAMES[key] ?? key} ${now ? 'on' : 'off'}`);
+    }
+    for (const option of ADVANCED) {
+      if (!option.needs || !session.options[option.key] || session.options[option.needs]) continue;
+      session.options[option.key] = false;
+      if (changed.has(option.key)) changed.delete(option.key);
+      else changed.set(option.key, `${option.name} off`);
+    }
+    return [...changed.values()];
+  }
+
+  function adoptedNotice(changed) {
+    if (!changed.length) return 'Settings changed the capture defaults; the choices here already match them.';
+    return `Settings changed the capture defaults: ${changed.join(', ')}. The panel shows ${changed.length === 1 ? 'that change' : 'these changes'}; your other choices here are kept.`;
+  }
 
   function optionsFrom(options) {
     const keys = [FRESH_PROFILE.key, DIGESTS.key, ...ADVANCED.map(option => option.key)];
@@ -490,21 +528,17 @@
     if (!state || typeof state !== 'object') return;
     renderSharing(state.sharing);
     const previous = view.state?.panel;
-    // Settings saved new capture defaults while the panel was open
-    // (macos/SessionPanel.swift adoptSavedDefaults): it shows them in place
-    // of the choices so far and says so. A per-session choice Settings does
-    // not hold (saved false: Fresh profile, the pausing debugger) keeps the
-    // panel's value.
+    // Settings saved new capture defaults while the panel was open: only
+    // what changed is taken (adoptChangedDefaults), and the panel says what.
     const adopted = state.panel === 'choose' && previous === 'choose' && state.defaults !== view.state?.defaults;
-    if (state.panel === 'choose' && (previous !== 'choose' || adopted)) {
-      const kept = adopted ? session.options : null;
+    let changed = null;
+    if (state.panel === 'choose' && previous !== 'choose') {
       view.mode = state.mode === 'metadata' ? 'metadata' : 'content';
       view.confirmClear = false;
       session.options = optionsFrom(state.options);
-      for (const [key, value] of Object.entries(state.options ?? {})) {
-        if (kept && value?.saved === false && Object.hasOwn(kept, key)) session.options[key] = kept[key];
-      }
-      if (!adopted) session.advanced = false;
+      session.advanced = false;
+    } else if (adopted && session.options) {
+      changed = adoptChangedDefaults(view.state, state);
     }
     // What the environment holds follows native in every redraw.
     if (session.options && state.options) {
@@ -514,7 +548,7 @@
     }
     if (state.modeHeld === true) view.mode = 'metadata';
     if (!keepNotice && state.panel !== previous) view.notice = null;
-    if (adopted) view.notice = {kind: 'info', text: 'Settings changed the capture defaults, so the panel now shows them.'};
+    if (changed) view.notice = {kind: 'info', text: adoptedNotice(changed)};
     view.state = state;
     render();
   }

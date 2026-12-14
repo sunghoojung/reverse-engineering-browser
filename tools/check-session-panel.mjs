@@ -315,10 +315,12 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true},
 
 // Settings saves new capture defaults while the panel is open
 // (macos/SessionPanel.swift adoptSavedDefaults): native republishes the
-// choice with a new defaults revision, and the panel replaces what it showed,
-// the researcher's own changes included, says so, and keeps Advanced options
-// as it was. Per-session choices Settings does not hold (saved false: Fresh
-// profile, the pausing debugger) keep the panel's value. Start names the
+// choice with a new defaults revision. The panel takes only the defaults that
+// changed and keeps every other choice made here, so a Settings change to one
+// option never brings Content or another option back. It keeps per-session
+// choices Settings does not hold (saved false: Fresh profile, the pausing
+// debugger) and a dependent off whose prerequisite was turned off here, names
+// what changed, and keeps Advanced options as it was. Start names the
 // revision it showed, which native compares.
 const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
   [key, {...value, saved: !['fresh_profile', 'native_debugger'].includes(key)}]));
@@ -326,6 +328,7 @@ push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 panel.querySelector('#session-panel-advanced').click();
 toggle('request_stacks');
+toggle('document_start');
 toggle('fresh_profile');
 toggle('native_debugger');
 radio('metadata').checked = true;
@@ -335,23 +338,47 @@ push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: per
 assert.equal(option('request_stacks').checked, false, 'a redraw keeps the researcher’s option');
 assert.equal(radio('metadata').checked, true, 'a redraw keeps the researcher’s mode');
 assert.equal(panel.querySelector('.session-panel-notice'), null, 'a redraw says nothing');
-const fromSettings = {wasm_dispatch: false, document_start: false, extension_traffic: true};
+// Settings turns Wasm dispatch sampling off and Extension traffic on, turns
+// Promise stacks on (whose Request stacks the researcher turned off here),
+// and turns document-start off, as the researcher already did here.
+const fromSettings = {wasm_dispatch: false, extension_traffic: true, promise_stacks: true, document_start: false};
 push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(fromSettings), defaults: 5}));
-assert.equal(radio('content').checked, true, 'the panel shows the mode Settings saved');
-assert.deepEqual(['request_stacks', 'wasm_dispatch', 'document_start', 'extension_traffic'].map(key => option(key).checked),
-  [true, false, false, true], 'the panel shows the options Settings saved, in place of its own');
+assert.equal(radio('metadata').checked, true, 'a Settings change elsewhere keeps Metadata only');
+assert.deepEqual(['wasm_dispatch', 'extension_traffic'].map(key => option(key).checked), [false, true],
+  'the defaults Settings changed are taken');
+assert.deepEqual(['request_stacks', 'document_start'].map(key => option(key).checked), [false, false],
+  'what the researcher turned off here stays off');
+assert.equal(option('promise_stacks').checked, false, 'a dependent stays off while the researcher has its prerequisite off');
 assert.equal(option('fresh_profile').checked, true, 'Fresh profile stays the panel’s choice');
 assert.equal(option('native_debugger').checked, true, 'the pausing debugger stays the panel’s choice');
 assert(option('request_stacks'), 'Advanced options stays open');
-const adoptedNotice = panel.querySelector('.session-panel-notice');
-assert.equal(adoptedNotice?.textContent, 'Settings changed the capture defaults, so the panel now shows them.');
-assert.equal(adoptedNotice.getAttribute('role'), 'status', 'the change is announced, not an alert');
+const adoptedNotice = () => panel.querySelector('.session-panel-notice');
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults: Wasm dispatch sampling off, Extension traffic on. '
+  + 'The panel shows these changes; your other choices here are kept.', 'the notice names what changed');
+assert.equal(adoptedNotice().getAttribute('role'), 'status', 'the change is announced, not an alert');
 buttonNamed('Start Session').click();
 await settle();
-assert.deepEqual(posted.at(-1), {op: 'start', mode: 'content'});
-assert.deepEqual(startOptions.at(-1), {...optionValues, ...fromSettings, fresh_profile: true, native_debugger: true},
-  'Start sends what Settings saved with the panel’s per-session choices');
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'});
+assert.deepEqual(startOptions.at(-1), {...optionValues, request_stacks: false, document_start: false,
+  wasm_dispatch: false, extension_traffic: true, fresh_profile: true, native_debugger: true},
+  'Start sends the changed defaults with every other choice made here');
 assert.equal(startDefaults.at(-1), 5, 'Start names the defaults revision it showed');
+// A mode default that changes is taken when the panel still shows the old
+// one, and a prerequisite taken off takes its dependent with it.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession({wasm_every_record: true}), defaults: 6}));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []},
+  {mode: 'metadata', options: perSession({wasm_every_record: true, wasm_dispatch: false}), defaults: 7}));
+assert.equal(radio('metadata').checked, true, 'a changed mode default is taken');
+panel.querySelector('#session-panel-advanced').click();
+assert.deepEqual(['wasm_dispatch', 'wasm_every_record'].map(key => option(key).checked), [false, false],
+  'a prerequisite taken off takes its dependent with it');
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults: Metadata only capture, Wasm dispatch sampling off, '
+  + 'Every Wasm record off. The panel shows these changes; your other choices here are kept.');
+// A change the panel already shows is still announced, with nothing taken.
+push(choose({state: 'empty', generation: 12, limit: 8, items: []},
+  {mode: 'metadata', options: perSession({wasm_every_record: false, wasm_dispatch: false}), defaults: 8}));
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults; the choices here already match them.');
 // Native refuses a Start sent before the page saw newer defaults; the refusal
 // stays on screen and the panel still offers the choice.
 answer = () => new Error('Settings changed the capture defaults, and the panel shows them now. Check them, then start again.');

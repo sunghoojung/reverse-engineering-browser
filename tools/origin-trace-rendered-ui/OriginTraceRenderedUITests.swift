@@ -6439,7 +6439,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     XCTAssertEqual(saved?.count, 2, "settings hold nothing else: \(String(describing: saved))")
     let fileMode = (try FileManager.default.attributesOfItem(atPath: expected.launchSettingsStore)[.posixPermissions] as? NSNumber)?.intValue
     XCTAssertEqual(fileMode, 0o600, "the settings are the researcher's alone")
-    XCTAssertEqual(status.stringValue, "On from the next session, once you turn the agent on in it.")
+    XCTAssertEqual(status.stringValue, "On from the next session, once you turn the in-app agent on in it.")
     let capture = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.launchSessionPreferences))) as? [String: Any]
     XCTAssertEqual((capture?["options"] as? [String: Bool])?["browser_internal"], false,
       "a held value is never saved: \(String(describing: capture))")

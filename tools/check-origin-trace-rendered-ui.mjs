@@ -365,10 +365,11 @@ fetch("/getcaptcha");
   // in the main pass, copied here once it has run (as it saves them when run
   // alone), and a settings file that cannot be used, which must leave data
   // sharing off with a notice. REB_CAPTURE_BROWSER_INTERNAL=1 holds its option
-  // for the run above the saved choice, and REB_NATIVE_WASM_CALL_INDIRECT=0
-  // holds call_indirect sampling off, which Settings names beside Wasm dispatch.
+  // for the run above the saved choice (false, as the main pass saves it), and
+  // REB_NATIVE_WASM_CALL_INDIRECT=0 holds call_indirect sampling off, which
+  // Settings names beside Wasm dispatch.
   const launchPreferences = join(launchStores, 'live-session-preferences-v1.json');
-  await writeFile(launchPreferences, JSON.stringify({version: 1, mode: 'content', options: {extension_traffic: true}}), {mode: 0o600});
+  await writeFile(launchPreferences, JSON.stringify({version: 1, mode: 'content', options: {extension_traffic: true, browser_internal: false}}), {mode: 0o600});
   await writeFile(join(launchStores, 'settings-v1.json'), JSON.stringify({version: 1, data_sharing: 'yes'}), {mode: 0o600});
   launchTarget.CommandLineArguments = ['--api-collection', join(launchStores, 'api-collection.json'),
     '--local-analyst', join(launchStores, 'local-analyst.json')];

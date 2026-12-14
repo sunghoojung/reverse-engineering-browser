@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `vm_workspace.css` | VM Findings and Execution, the program workspace, the owned VM debugger and VM color roles |
 | `vm_workbench.css` | VM static bytecode, contextual imports, analysis packs and the docked workbench |
 | `screen_polish.css` | Provenance tags, form controls and the per-screen polish of Traffic, Evidence, Sources and Fingerprinting |
 | `workbench_polish.css` | The per-screen polish of VM, Collection, Analyst, the Console, Tools and dialogs |

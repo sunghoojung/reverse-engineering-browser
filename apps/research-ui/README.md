@@ -788,10 +788,10 @@ lists, CLI sign-in checks, sign-in and tool calls
 before the agent turns on, and the [permission level](#permission-levels)
 decides what it reads. Each session takes the saved setting when it starts:
 turning sharing on applies from the next session. Turning it off applies at
-once: a model request in flight or already past the check is cancelled before
-it reaches the provider, a CLI model list or sign-in check is killed, a CLI
-ends with every process it started, a Grok session still checking its setup
-never starts, and the agent turns off
+once: a model request past the check but not yet sent never starts, a stream
+in flight is closed, a ChatGPT sign-in waiting in the browser ends, a CLI model
+list or sign-in check is killed, a CLI ends with every process it started, a
+Grok session still checking its setup never starts, and the agent turns off
 ([`check-agent-sharing.swift`](../../tools/check-agent-sharing.swift) drives
 each of these through the bridge). While the live session on screen shares,
 the titlebar shows **Data sharing on**, and clicking it opens Settings.

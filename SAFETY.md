@@ -528,10 +528,11 @@ it.
   calls. It is saved only from Settings (`settings-v1.json`, user-only,
   holding nothing else), with no environment variable or start-panel option.
   Each session takes the saved setting when it starts. Turning it on applies
-  from the next session. Turning it off applies at once: a model request in
-  flight or already past the check is cancelled before it reaches the
-  provider, CLI checks and a CLI with every process it started are killed, a
-  Grok session still being set up is never started, and the agent turns off.
+  from the next session. Turning it off applies at once: a model request past
+  the check but not yet sent never starts, a stream in flight is closed, a
+  ChatGPT sign-in waiting in the browser ends, CLI checks and a CLI with every
+  process it started are killed, a Grok session still being set up is never
+  started, and the agent turns off.
   While the session on screen shares, its titlebar says **Data sharing on**.
   Data sharing on is not consent to send anything by itself: it only makes the
   agent's per-session consent below possible. It does not govern a coding

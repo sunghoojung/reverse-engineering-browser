@@ -73,7 +73,8 @@ def valid_wasm_overflow(event: dict, payload: bytes, indirect: bool) -> bool:
         return False
     function_index = int.from_bytes(payload[8:12], "little")
     offset = int.from_bytes(payload[12:16], "little")
-    if function_index >= limit or not 8 <= offset < limit:
+    # The offset has a full observation's bound, not the 16 Mi of an index.
+    if function_index >= limit or not 8 <= offset < WASM_MODULE_OFFSET_LIMIT:
         return False
     if not indirect:
         return int.from_bytes(payload[20:24], "little") < limit

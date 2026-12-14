@@ -208,6 +208,33 @@ int main() {
     if (!Check(reb::SetInlinePayload(event, indirect_bad) && !reb::IsValidEvent(event),
                "indirect overflow unknown resolution accepted"))
       return 1;
+    indirect_decoded.resolution = native_indirect.resolution;
+    // An identity's offset has a full observation's bound, V8's largest
+    // module, not the 16 Mi of an index.
+    reb::WasmDispatchOverflowPayload dispatch_at;
+    if (!Check(reb::DecodeWasmDispatchOverflowPayload(encoded, dispatch_at),
+               "dispatch overflow decode for offset bounds"))
+      return 1;
+    for (const auto [offset, valid] : {std::pair{7U, false},
+                                       {16'777'215U, true},
+                                       {16'777'216U, true},
+                                       {reb::kWasmModuleByteOffsetLimit - 1, true},
+                                       {reb::kWasmModuleByteOffsetLimit, false}}) {
+      indirect_decoded.module_byte_offset = offset;
+      event.header.type = reb::EventType::kWasmIndirectOverflow;
+      if (!Check(reb::SetInlinePayload(event,
+                                       reb::EncodeWasmIndirectOverflowPayload(indirect_decoded)) &&
+                     reb::IsValidEvent(event) == valid,
+                 "indirect overflow offset bound"))
+        return 1;
+      dispatch_at.module_byte_offset = offset;
+      event.header.type = reb::EventType::kWasmDispatchOverflow;
+      if (!Check(
+              reb::SetInlinePayload(event, reb::EncodeWasmDispatchOverflowPayload(dispatch_at)) &&
+                  reb::IsValidEvent(event) == valid,
+              "dispatch overflow offset bound"))
+        return 1;
+    }
     if (!Check(!reb::DecodeWasmDispatchOverflowPayload(std::span(encoded).first(16), decoded),
                "dispatch overflow truncation accepted"))
       return 1;

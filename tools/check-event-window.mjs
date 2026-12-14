@@ -3,6 +3,7 @@
 // module in a LinkeDOM document (no layout or focus; make rendered-ui-check
 // covers the packaged window).
 import assert from 'node:assert/strict';
+import {execFileSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
@@ -372,6 +373,35 @@ assert.equal(api.isBrokerEvent({...overflowEvent, artifact_id: '1'}), false);
 assert.equal(api.isBrokerEvent({...overflowEvent, parent_event_id: '4'}), false);
 overflowBytes[4] = 9;
 assert.equal(api.isBrokerEvent({...overflowEvent, payload: overflowBytes.toString('hex')}), false);
+overflowBytes[4] = 1;
+// An identity's module offset has a full observation's bound, V8's largest
+// module, not the 16 Mi of an index: the renderer names a refused site of a
+// module past 16 MiB (#572). One such record in a response must not refuse
+// the whole window. The Python validator decides the same events alike.
+{
+  const indirectBytes = Buffer.alloc(40);
+  indirectBytes.writeUInt16LE(1, 0);
+  indirectBytes.writeUInt16LE(40, 2);
+  indirectBytes[4] = 1;
+  indirectBytes.writeUInt32LE(4, 8);
+  indirectBytes.writeUInt32LE(5, 20);
+  const bounds = [[7, false], [16777215, true], [16777216, true], [2 ** 30 - 1, true], [2 ** 30, false]];
+  const cases = bounds.flatMap(([offset, valid]) => {
+    overflowBytes.writeUInt32LE(offset, 12);
+    indirectBytes.writeUInt32LE(offset, 12);
+    return [[{...overflowEvent, payload: overflowBytes.toString('hex')}, valid],
+      [{...overflowEvent, type: 'wasm_indirect_overflow', payload_size: 40, payload: indirectBytes.toString('hex')}, valid]];
+  });
+  for (const [event, valid] of cases) {
+    assert.equal(api.isBrokerEvent(event), valid, `${event.type} ${event.payload.slice(24, 32)}`);
+    assert.equal(api.isBrokerResponse({...response, sequence_gaps: '280', count: 1, events: [event]}), valid);
+  }
+  const python = "import importlib.util,json,sys\ns=importlib.util.spec_from_file_location('validator',sys.argv[1]);m=importlib.util.module_from_spec(s);s.loader.exec_module(m)\nfor event in json.load(sys.stdin):\n try:m.validate_event(event,1);print('true')\n except ValueError:print('false')";
+  const verdict = execFileSync('python3', ['-c', python, new URL('validate-evidence-store.py', import.meta.url).pathname],
+    {input: JSON.stringify(cases.map(([event]) => event)), encoding: 'utf8'}).trim().split('\n').map(value => value === 'true');
+  assert.deepEqual(verdict, cases.map(([, valid]) => valid), 'Python overflow offset bounds');
+  overflowBytes.writeUInt32LE(47, 12);
+}
 assert.deepEqual({...chips.reason('native_js_dispatch_budget_incomplete')}, {label: 'JavaScript dispatch budget', kind: 'limit',
   meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
 const controlledBudgets = [
@@ -396,6 +426,69 @@ assert.deepEqual({...chips.reason('native_wasm_dispatch_filtered')}, {label: 'Wa
 assert.deepEqual({...chips.reason('native_wasm_dispatch_browser_function_budget_incomplete')}, {label: 'Wasm br_table per function (browser) budget',
   kind: 'limit', meaning: 'The sampling budget filled: retained observations are exact and later ones were not sampled.'});
 console.log('PASS named vm sampling budgets are scoped capture limits, not queue drops or Traffic/Fingerprinting loss');
+
+// Module backlog markers (#561). Builds through v0.6.0 named each refused
+// record, a reported loss counted in records. From the next paired Brave build
+// each stream names a sample window once and a guest adapter a configuration
+// once, so those counts are neither records nor called lost.
+{
+  const legacy = [budgetGap(1, 'native_wasm_module_backlog'), budgetGap(2, 'native_wasm_module_backlog')];
+  const windows = [budgetGap(3, 'native_wasm_dispatch_module_backlog'), budgetGap(4, 'native_wasm_dispatch_module_backlog'),
+    budgetGap(5, 'native_wasm_indirect_module_backlog'), budgetGap(6, 'native_wasm_execution_module_backlog'),
+    budgetGap(7, 'native_guest_module_backlog')];
+  const classes = api.captureGapClasses({namedGaps: api.namedGapsFromEvents([...legacy, ...windows])});
+  assert.deepEqual(Array.from(classes, entry => [entry.key, entry.tone, api.captureGapClassChip(entry).text]),
+    [['lost:vm', 'loss', '2 lost (vm)'], ['backlog:vm', 'loss', '5 module backlogs (vm)']]);
+  const backlog = api.captureGapClassChip(classes[1]);
+  assert.equal(backlog.breakdown.title, 'Module backlog · vm');
+  assert.match(backlog.breakdown.detail, /sample window, or one guest adapter configuration, not a record/);
+  assert.deepEqual(Array.from(backlog.breakdown.reasons, entry => [entry.token, entry.count]),
+    [['native_wasm_dispatch_module_backlog', 2n], ['native_wasm_indirect_module_backlog', 1n],
+      ['native_wasm_execution_module_backlog', 1n], ['native_guest_module_backlog', 1n]]);
+  const only = api.captureGapStatusChip(api.captureGapClasses({namedGaps: api.namedGapsFromEvents(windows)}));
+  assert.equal(only.text, '5 module backlogs (vm)', 'per-window backlog markers are not called lost records');
+  const shortage = 'The renderer\'s artifact credit had too little room left for these records\' module copies, so they were not sent.';
+  const identities = 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).';
+  assert.deepEqual({...chips.reason('native_wasm_dispatch_module_backlog')}, {label: 'Wasm br_table module backlog', kind: 'loss',
+    meaning: `${shortage} ${identities}`});
+  assert.deepEqual({...chips.reason('native_wasm_indirect_module_backlog')}, {label: 'Wasm call_indirect module backlog', kind: 'loss',
+    meaning: `${shortage} ${identities}`});
+  assert.deepEqual({...chips.reason('native_wasm_execution_module_backlog')}, {label: 'Wasm execution outcome module backlog', kind: 'loss',
+    meaning: `${shortage} The count is sample windows, not records; this stream keeps no overflow identities, so its refused outcomes are not counted.`});
+  assert.deepEqual({...chips.reason('native_guest_module_backlog')}, {label: 'Wasm guest module backlog', kind: 'loss',
+    meaning: `${shortage} The count is guest adapter configurations, not records.`});
+  assert.deepEqual({...chips.reason('native_wasm_module_backlog')}, {label: 'Wasm module backlog', kind: 'loss',
+    meaning: 'The renderer\'s artifact credit had too little room left for each record\'s module copy, so it was not sent. Builds through v0.6.0 name each refused record: the count is records.'});
+}
+console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, per-window and per-configuration reasons are their own class with their unit');
+
+// The Flow timeline reads the same reasons in gap_meaning's order
+// (flow_timeline.js flowGapMeaning) and names an overflow record by the sample
+// window that refused it: a budget, a policy or, from the next paired Brave
+// build, a module the artifact credit could not take.
+{
+  const flowSource = await readFile(new URL('../apps/research-ui/flow_timeline.js', import.meta.url), 'utf8');
+  const flow = runInNewContext(`${flowSource};({flowGapMeaning, flowGapNotes, flowGapMarkText})`, context);
+  const credit = 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent';
+  assert.equal(flow.flowGapMeaning('native_wasm_module_backlog'), `${credit}; the count is records`);
+  for (const reason of ['native_wasm_dispatch_module_backlog', 'native_wasm_indirect_module_backlog', 'native_wasm_execution_module_backlog'])
+    assert.equal(flow.flowGapMeaning(reason), `${credit}; the count is sample windows, not records`, reason);
+  assert.equal(flow.flowGapMeaning('native_guest_module_backlog'), `${credit}; the count is guest adapter configurations, not records`);
+  assert.equal(flow.flowGapMeaning('native_wasm_dispatch_budget_incomplete'),
+    'the Wasm br_table dispatch sampling budget filled; later executions were not sampled');
+  assert.equal(flow.flowGapMarkText({reason: 'native_guest_module_backlog'}),
+    `native_guest_module_backlog (${credit}; the count is guest adapter configurations, not records)`);
+  assert.equal(flow.flowGapMarkText({kind: 'br_table', function_index: 9, offset: 16777216}),
+    'br_table execution its sample window refused at func 9 +0x1000000');
+  assert.equal(flow.flowGapMarkText({kind: 'call_indirect', omitted: 3}), 'at least 3 call_indirect executions their sample window omitted');
+  const tally = () => ({identities: 0, omitted: 0, undecoded: 0});
+  assert.deepEqual(Array.from(flow.flowGapNotes({records: 3, dropped: 0n,
+    named: [{reason: 'native_wasm_dispatch_module_backlog', count: 2}],
+    overflow: {br_table: {...tally(), identities: 1}, call_indirect: tally()}})),
+  [`native_wasm_dispatch_module_backlog ×2 (${credit}; the count is sample windows, not records)`,
+    'br_table executions their sample window refused: 1 named in overflow records']);
+}
+console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
 
 // Numeric gap payloads remain queue drops beside named markers in the same total.
 api.acceptEventWindow({...liveResponse, queue_drops: '7', named_gaps: [...liveResponse.named_gaps,

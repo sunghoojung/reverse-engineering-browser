@@ -139,15 +139,22 @@ sends is charged to a credit shared by everything it sends as an artifact
 sources, Wasm modules and the modules Wasm observations and guest captures
 carry, runtime buffers with their allocating script's source, and Canvas
 images. Each names its own backlog: a stack script's identity sets
-`source_backlog` ([native network v3](native-network-v3.md)), an observation
-fills its sequence slot with `native_wasm_module_backlog`, and a runtime buffer
-or Canvas image records `runtime_typed_array_backlog` or
+`source_backlog` ([native network v3](native-network-v3.md)), a Wasm
+observation fills its sequence slot with `native_wasm_module_backlog` through
+v0.6.0 and, from the next paired Brave build, is counted with its window's
+refusals and named once per stream and window
+(`native_wasm_dispatch_module_backlog` and the other streams'
+`_module_backlog` gaps in [native Wasm dispatch](native-wasm-dispatch-v1.md)),
+and a runtime buffer or Canvas image records `runtime_typed_array_backlog` or
 `canvas_data_url_backlog`. The browser streams a source
 over 64 KiB from the renderer's buffer through its 32 MiB in-flight pool, and
 gives the credit back when it no longer holds that buffer: after the whole copy
 is queued, after the last stream frame is queued, or when the content is
-refused, ended by a new configuration or lost with the channel. A source larger
-than the credit is sent when nothing else is waiting. While the credit is in
+refused, ended by a new configuration or lost with the channel. The renderer
+counts that release on its main thread, so while that thread runs one long
+task the credit given back is not available again until the task yields
+([native Wasm dispatch](native-wasm-dispatch-v1.md#producer-and-identity)).
+A source larger than the credit is sent when nothing else is waiting. While the credit is in
 use a source is `transfer_backlog`: its record, length and digest are kept, and
 the first one on a thread in a configuration also emits one named
 `artifact_capture_failed` record, `compiled_script_source_backlog`. A Wasm

@@ -184,9 +184,19 @@ index is free again unless another thread claimed one since (then the budget is
 one sample smaller), and the renderer fills its dispatch slot, and the slot of
 an invocation marker created for it, with `native_guest_transport_unavailable`.
 The module a capture carries has no size limit; it is charged to the
-renderer's 256 MiB artifact credit until the browser has copied it out, and a
-capture whose module the credit cannot take fills the same slots with
-`native_wasm_module_backlog`.
+renderer's 256 MiB artifact credit until the browser has copied it out. From
+the next paired Brave build, a capture whose module the credit cannot take is
+refused before its snapshot, its sample index and its sequence numbers, so it
+fills no slot and spends no sample, and it is named once per configuration as
+`native_guest_module_backlog`, like the other guest omissions. That build
+checks a spent sample limit first, so a capture it refuses is named
+`native_guest_sample_limit` even when its module would also need credit. The
+document stays unsent, so its next sample offers the module again (see
+[native Wasm dispatch](native-wasm-dispatch-v1.md#producer-and-identity) for
+when the credit comes back). Builds through v0.6.0 filled a refused capture's
+dispatch slot with `native_wasm_module_backlog`, and the slot of its
+invocation marker only when the capture created that marker; a retry that
+reused a marker filled one slot.
 A malformed host record from the renderer fills its own slot with
 `native_guest_host_malformed`; one naming another identity gets one
 browser-sequence marker.

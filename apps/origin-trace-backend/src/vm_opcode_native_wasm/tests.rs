@@ -269,6 +269,111 @@ fn native_wasm_large_module_keeps_exact_site_observations() {
         "an undecodable module is reported, not dropped"
     );
 }
+/// A workspace document whose full observation sits past 16 MiB in its
+/// module satisfies both copies of its versioned schema, the standalone one
+/// vm_pack checks and the OpenAPI one. The bound is V8's largest module, 1 GiB,
+/// as in every decoder; only indexes stay below 16 Mi. The document comes from
+/// the product path on a small module, then names the farther site, so the
+/// test stays fast; native_wasm_large_module_keeps_exact_site_observations
+/// covers decoding past one byte of a large module.
+#[test]
+fn native_wasm_workspace_schema_accepts_an_offset_past_16_mib() {
+    use sha2::{Digest, Sha256};
+    let bytes = module();
+    let event = event(0);
+    let root = tempfile::tempdir().unwrap();
+    let hash = hex::encode(Sha256::digest(&bytes));
+    std::fs::create_dir(root.path().join("blobs")).unwrap();
+    std::fs::write(root.path().join(format!("blobs/{hash}.bin")), &bytes).unwrap();
+    let mut manifest = artifact(&event);
+    for (key,value) in json!({"protocol_version":1,"parent_artifact_id":"0","creator_event_id":"0","execution_context_id":"1","capture_origin":"unknown","url":"fixture://native-wasm-offset-bound","mime_type":"application/wasm","byte_size":bytes.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")}).as_object().unwrap() {manifest[key]=value.clone();}
+    std::fs::write(root.path().join("manifest.jsonl"), format!("{manifest}\n")).unwrap();
+    let events = root.path().join("events.jsonl");
+    std::fs::write(&events, format!("{event}\n")).unwrap();
+    crate::vm::store(root.path(), &events).unwrap();
+    let document: Value = serde_json::from_slice(
+        &std::fs::read(root.path().join("analysis/vm-opcode-workspace-v2.json")).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        document["workspaces"][0]["native_wasm_observations"][0]["module_byte_offset"],
+        47
+    );
+    let standalone: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/vm-opcode-workspace-v2.schema.json"
+    ))
+    .unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    let openapi =
+        json!({"$ref":"#/components/schemas/VmOpcodeWorkspace","components":spec["components"]});
+    let validators =
+        [&standalone, &openapi].map(|schema| jsonschema::validator_for(schema).unwrap());
+    for (offset, valid) in [
+        (16_777_215u32, true),
+        (16_777_216, true),
+        ((1 << 30) - 1, true),
+        (1 << 30, false),
+    ] {
+        let mut farther = document.clone();
+        farther["workspaces"][0]["native_wasm_observations"][0]["module_byte_offset"] =
+            json!(offset);
+        for validator in &validators {
+            let errors = validator
+                .iter_errors(&farther)
+                .map(|error| error.to_string())
+                .collect::<Vec<_>>();
+            assert_eq!(errors.is_empty(), valid, "{offset}: {errors:?}");
+        }
+    }
+}
+#[test]
+fn every_schema_copy_bounds_module_offsets_at_one_gib() {
+    // Each module offset in a workspace or an event-query decode, with its
+    // count per schema so a renamed field cannot pass by not being found.
+    // LiveWasmObservation is the live peer's own contract, bounded at 65535
+    // (protocol/live-wasm-instance-v1.md), so it is not walked here.
+    fn maxima(schema: &Value, found: &mut Vec<String>) {
+        match schema {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let bound = match key.as_str() {
+                        "module_byte_offset" => Some(&value["maximum"]),
+                        "host_import_call_offsets" => Some(&value["items"]["maximum"]),
+                        _ => None,
+                    };
+                    if let Some(bound) = bound {
+                        assert_eq!(bound, &json!(1_073_741_823), "{key}: {value}");
+                        found.push(key.clone());
+                    }
+                    maxima(value, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| maxima(item, found)),
+            _ => {}
+        }
+    }
+    let standalone: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/vm-opcode-workspace-v2.schema.json"
+    ))
+    .unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    for (name, schema, offsets) in [
+        ("standalone workspace", &standalone, 6),
+        ("OpenAPI workspace", &schemas["VmOpcodeWorkspace"], 6),
+        (
+            "WasmObservationDecode",
+            &schemas["WasmObservationDecode"],
+            2,
+        ),
+    ] {
+        let mut found = Vec::new();
+        maxima(schema, &mut found);
+        assert_eq!(found.len(), offsets, "{name}: {found:?}");
+    }
+}
 #[test]
 fn native_wasm_direct_caller_names_the_calling_function() {
     let bytes = wat::parse_str(

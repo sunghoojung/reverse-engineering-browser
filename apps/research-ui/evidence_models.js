@@ -231,8 +231,9 @@
       // retained observations stay exact and later ones were not sampled. Wasm
       // dispatch limits are per one-second window; captures from earlier builds
       // held them per configuration, and their _browser_ function and site
-      // reasons. Filter reasons are policy exclusions. Every other reason,
-      // known or not, is reported as lost.
+      // reasons. Filter reasons are policy exclusions, and module backlog
+      // reasons have their own class. Every other reason, known or not, is
+      // reported as lost.
       const samplingBudgetGapLabels = new Map([
         ['native_wasm_dispatch_budget_incomplete', 'Wasm br_table dispatch'],
         ['native_wasm_dispatch_browser_budget_incomplete', 'Wasm br_table dispatch (browser)'],
@@ -262,6 +263,25 @@
         ['native_wasm_indirect_filtered', 'Wasm call_indirect'],
         ['native_wasm_dispatch_browser_filtered', 'Wasm br_table (browser)'],
         ['native_wasm_indirect_browser_filtered', 'Wasm call_indirect (browser)']
+      ]);
+      // Wasm records whose module copy the renderer's artifact credit had too
+      // little room for (#561). From the next paired Brave build each stream
+      // names this once per sample window and a guest adapter once per
+      // configuration, so the count is windows or configurations, not records.
+      // native_wasm_module_backlog, from builds through v0.6.0, named each
+      // refused record and stays a reported loss.
+      const moduleBacklogGapLabels = new Map([
+        ['native_wasm_dispatch_module_backlog', 'Wasm br_table'],
+        ['native_wasm_indirect_module_backlog', 'Wasm call_indirect'],
+        ['native_wasm_execution_module_backlog', 'Wasm execution outcome'],
+        ['native_guest_module_backlog', 'Wasm guest']
+      ]);
+      const moduleBacklogShortage = 'The renderer\'s artifact credit had too little room left for these records\' module copies, so they were not sent.';
+      const moduleBacklogUnits = new Map([
+        ['native_wasm_dispatch_module_backlog', 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).'],
+        ['native_wasm_indirect_module_backlog', 'The count is sample windows, not records; the refused executions keep a compact overflow identity (past its ring, a count).'],
+        ['native_wasm_execution_module_backlog', 'The count is sample windows, not records; this stream keeps no overflow identities, so its refused outcomes are not counted.'],
+        ['native_guest_module_backlog', 'The count is guest adapter configurations, not records.']
       ]);
 
       function namedGapOf(event) {
@@ -315,6 +335,10 @@
             : 'The sampling budget filled: retained observations are exact and later ones were not sampled.'}]),
         ...[...samplePolicyFilterGapLabels].map(([reason, label]) => [reason, {label: `${label} excluded`, kind: 'policy',
           meaning: 'The sample policy excluded these executions: none was sampled or took a sample slot.'}]),
+        ...[...moduleBacklogGapLabels].map(([reason, label]) => [reason, {label: `${label} module backlog`, kind: 'loss',
+          meaning: `${moduleBacklogShortage} ${moduleBacklogUnits.get(reason)}`}]),
+        ['native_wasm_module_backlog', {label: 'Wasm module backlog', kind: 'loss',
+          meaning: 'The renderer\'s artifact credit had too little room left for each record\'s module copy, so it was not sent. Builds through v0.6.0 name each refused record: the count is records.'}],
         ['service_worker_end_lost', {label: 'Service worker end lost', kind: 'loss',
           meaning: 'A service worker request\'s end record was lost, so its row reads End lost instead of Pending.'}]
       ]));
@@ -325,8 +349,12 @@
       // saturated count is a lower bound.
       const namedGapClassDefinitions = [
         {kind: 'lost', tone: 'loss', noun: ['lost', 'lost'], label: 'Reported lost',
-          matches: gap => !samplingBudgetGapLabels.has(gap.reason) && !samplePolicyFilterGapLabels.has(gap.reason),
+          matches: gap => !samplingBudgetGapLabels.has(gap.reason) && !samplePolicyFilterGapLabels.has(gap.reason) &&
+            !moduleBacklogGapLabels.has(gap.reason),
           detail: 'A capture stage reported this evidence as lost.'},
+        {kind: 'backlog', tone: 'loss', noun: ['module backlog', 'module backlogs'], label: 'Module backlog',
+          matches: gap => moduleBacklogGapLabels.has(gap.reason),
+          detail: 'The renderer\'s artifact credit had too little room left for Wasm records\' module copies, so they were not sent. Each count is one stream\'s sample window, or one guest adapter configuration, not a record.'},
         {kind: 'budget', tone: 'limit', noun: ['sampling budget', 'sampling budgets'], label: 'Sampling budgets',
           matches: gap => samplingBudgetGapLabels.has(gap.reason),
           detail: 'Retained observations are exact; later ones were not sampled.'},
@@ -545,7 +573,8 @@
         if (kind !== 1 || omitted !== 0 || ring >= 32) return null;
         const functionIndex = view.getUint32(8, true);
         const offset = view.getUint32(12, true);
-        if (functionIndex >= limit || offset < 8 || offset >= limit) return null;
+        // The offset has a full observation's bound, not the 16 Mi of an index.
+        if (functionIndex >= limit || offset < 8 || offset >= WASM_MODULE_OFFSET_LIMIT) return null;
         if (!indirect) {
           const selector = view.getUint32(16, true);
           const arms = view.getUint32(20, true);

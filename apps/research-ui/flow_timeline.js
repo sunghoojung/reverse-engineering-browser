@@ -2,8 +2,8 @@
  * JavaScript invocation, in each renderer's own record order, never wall-clock
  * time. The records come from one filtered, paged `/api/events` read; every
  * bound below is visible as a count, so nothing is dropped silently. The read
- * also takes the budget refusals (overflow identities and `gap` markers) so a
- * sample count never reads as every execution when some were refused. */
+ * also takes the refusals (overflow identities and `gap` markers) so a sample
+ * count never reads as every execution when some were refused. */
 const FLOW_TIMELINE_TYPES = ['wasm_dispatch_observation', 'wasm_indirect_observation', 'wasm_dispatch_overflow', 'wasm_indirect_overflow',
   'js_invocation_start', 'js_invocation_settle', 'js_invocation_request', 'gap'];
 // Every type above is a `vm` record; the category keeps other producers' gap markers out.
@@ -84,6 +84,8 @@ function flowGapMeaning(reason) {
   if (slot) return slot[2] === 'compiled_before_arming' ? `site slot ${slot[1]} compiled before arming, so its calls were not recorded` : `site slot ${slot[1]} is a generator, constructor or initializer, so it was not tracked`;
   if (reason === 'native_js_invocation_ids_exhausted') return 'V8 used every invocation ID of this renderer process, so its later calls were not recorded';
   if (reason === 'native_js_dispatch_ids_exhausted') return 'V8 used every dispatch activation ID of this renderer process, so its later activations were not recorded';
+  if (reason === 'native_wasm_module_backlog') return 'the renderer artifact credit had too little room left for these records\' module copies, so they were not sent; the count is records';
+  if (reason.endsWith('_module_backlog')) return `the renderer artifact credit had too little room left for these records' module copies, so they were not sent; the count is ${reason.startsWith('native_guest_') ? 'guest adapter configurations' : 'sample windows'}, not records`;
   if (samplePolicyFilterGapLabels.has(reason) || reason.includes('filtered')) return 'the sample policy excluded these executions before they took a sample slot';
   if (reason.includes('limit_or_invalid') || reason.includes('module_invalid')) return 'records were refused as malformed or outside a structural bound';
   if (samplingBudgetGapLabels.has(reason)) return `the ${samplingBudgetGapLabels.get(reason)} sampling budget filled; later executions were not sampled`;
@@ -137,8 +139,10 @@ function flowReadGap(event, record, owner, counts) {
   counts.gaps += 1;
   owner.gaps.push({...record, reason: namedGapOf(event)?.reason ?? null, weight: countReportedQueueDrops([event])});
 }
-/** An execution a budget refused, not an observation: it names no module
- * and no call, so it only says which sites ran more than was sampled. */
+/** An execution its sample window refused, not an observation: a budget, a
+ * sample policy or, from the next paired Brave build, a module the renderer's
+ * artifact credit could not take. It names no module and no call, so it only
+ * says which sites ran more than was sampled. */
 function flowReadOverflow(event, record, owner, counts) {
   const row = event.wasm_overflow, kind = event.type === 'wasm_dispatch_overflow' ? 'br_table' : 'call_indirect';
   if (row !== undefined && row?.status !== 'decoded') { counts.invalid += 1; return; }
@@ -231,7 +235,7 @@ function flowGapNotes(gaps) {
     if (tally.identities) parts.push(`${flowNumber(tally.identities)} named in overflow records`);
     if (tally.omitted) parts.push(`at least ${flowNumber(tally.omitted)} more omitted`);
     if (tally.undecoded) parts.push(`${flowNumber(tally.undecoded)} overflow ${flowPlural(tally.undecoded, 'record')} this backend does not decode`);
-    if (parts.length) notes.push(`${kind} executions the sample budget refused: ${parts.join(', ')}`);
+    if (parts.length) notes.push(`${kind} executions their sample window refused: ${parts.join(', ')}`);
   }
   if (gaps.dropped > 0n) notes.push(`${gaps.dropped.toLocaleString('en-US')} ${flowPlural(gaps.dropped, 'record')} dropped by a full queue`);
   return notes;
@@ -373,8 +377,8 @@ function flowSampleLabel(sample, site) {
 function flowGapMarkText(gap) {
   if (gap.reason) return `${gap.reason} (${flowGapMeaning(gap.reason)})`;
   if (gap.kind && gap.undecoded) return `${gap.kind} overflow record this backend does not decode`;
-  if (gap.kind && gap.omitted) return `at least ${flowNumber(gap.omitted)} ${gap.kind} executions the sample budget omitted`;
-  if (gap.kind) return `${gap.kind} execution the sample budget refused at func ${gap.function_index} ${flowHex(gap.offset)}`;
+  if (gap.kind && gap.omitted) return `at least ${flowNumber(gap.omitted)} ${gap.kind} executions their sample window omitted`;
+  if (gap.kind) return `${gap.kind} execution its sample window refused at func ${gap.function_index} ${flowHex(gap.offset)}`;
   return `${gap.weight.toLocaleString('en-US')} ${flowPlural(gap.weight, 'record')} dropped by a full queue`;
 }
 

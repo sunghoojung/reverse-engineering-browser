@@ -1842,6 +1842,13 @@ and their `_browser_` counterparts) are sample-policy exclusions: the
 execution was not sampled and did not consume a sample slot. The notice chips
 and the status bar's gap chip count them separately from sampling budgets and
 from reported losses.
+Module backlog reasons from the next paired Brave build
+(`native_wasm_dispatch_module_backlog`, `native_wasm_indirect_module_backlog`,
+`native_wasm_execution_module_backlog` and `native_guest_module_backlog`) are
+their own class, `N module backlogs`: each count is one stream's sample window
+or one guest adapter configuration, not a record, and the glossary names each
+unit. `native_wasm_module_backlog`, which builds through v0.6.0 write once per
+refused record, stays a reported loss counted in records.
 Every other reason, including transport, input, document, module, expiry,
 compiled-before-arming, capacity and parent-link reasons and any reason this
 build does not know, is counted as reported lost evidence, and its reason chip
@@ -2388,8 +2395,9 @@ remain on disk. Detailed identifiers stay behind a disclosure. The
 captured-tab buttons are historical evidence, not an open-tab count. The status
 bar's gap chip separates missing per-process sequence IDs from reported queue
 drops, since a gap report can describe the same missing IDs. It counts named
-sampling budgets, sample-policy exclusions, and reported capture losses
-separately, with their categories, and never adds them to queue drops.
+sampling budgets, sample-policy exclusions, module backlogs and reported
+capture losses separately, with their categories, and never adds them to queue
+drops.
 The custom browser observes generated Web IDL callbacks for a selected native
 allowlist across all eight families, in addition to the lower-level Canvas,
 WebGL, and Web Audio hooks needed by internal Blink paths and selected V8 Math,
@@ -3189,18 +3197,20 @@ focus stays on the item it was on.
   keeps the timeline's one tab stop.
 - Gaps are never silent. A notice under the banner names the shown
   renderer's `gap` reasons with their counts and what they mean, read from
-  each reason's shape in the order the session summary reads it: a sample
-  policy filter, a refused malformed record (`limit_or_invalid`), a sampling
-  budget named as the evidence banner names it, another budget such as
-  `native_js_invocation_budget_incomplete`'s call budget, an unavailable
-  stage, missing linkage, code outside Liftoff, else a refusal. It also
-  counts the executions `wasm_dispatch_overflow` and `wasm_indirect_overflow`
-  say a sample budget refused (identities, and at least the largest omitted
-  count) and the queue-drop markers. It names other renderers that have gaps,
-  which the renderer picker also marks, and the page counters
-  `sequence_gaps` and `queue_drops`, which cover the whole scanned store
-  range, every session and type. A Gaps lane marks each record at its
-  sequence, and the pane head ends with `gaps`.
+  each reason's shape in the order the session summary reads it: a module
+  backlog (records for `native_wasm_module_backlog`, sample windows for the
+  per-stream Wasm reasons, guest adapter configurations for
+  `native_guest_module_backlog`), a sample policy filter, a refused malformed
+  record (`limit_or_invalid`), a sampling budget named as the evidence banner
+  names it, another budget such as `native_js_invocation_budget_incomplete`'s
+  call budget, an unavailable stage, missing linkage, code outside Liftoff,
+  else a refusal. It also counts the executions `wasm_dispatch_overflow` and
+  `wasm_indirect_overflow` say their sample window refused (identities, and
+  at least the largest omitted count) and the queue-drop markers. It names
+  other renderers that have gaps, which the renderer picker also marks, and
+  the page counters `sequence_gaps` and `queue_drops`, which cover the whole
+  scanned store range, every session and type. A Gaps lane marks each record
+  at its sequence, and the pane head ends with `gaps`.
 - Sample counts read `sample 3 of 16 read`. When the stream refused or lost
   executions they add `more refused here` (an overflow identity at that
   function and offset) or `not every execution`.

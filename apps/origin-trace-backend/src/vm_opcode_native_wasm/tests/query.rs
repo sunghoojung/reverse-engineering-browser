@@ -66,6 +66,27 @@ fn query_overflow_decodes_identities_and_rejects_an_artifact_id() {
             "module_byte_offset":10,"table_index":0,"slot":5,"resolution":"null"})
         )
     );
+    // An identity's offset has a full observation's bound, V8's largest
+    // module, not the 16 Mi of an index.
+    let mut dispatch = events[0].clone();
+    dispatch["type"] = json!("wasm_dispatch_overflow");
+    dispatch["payload_size"] = json!(32);
+    for (offset, valid) in [
+        (7, false),
+        (16_777_215, true),
+        (16_777_216, true),
+        (OFFSET_LIMIT - 1, true),
+        (OFFSET_LIMIT, false),
+    ] {
+        indirect[12..16].copy_from_slice(&offset.to_le_bytes());
+        events[0]["payload"] = json!(hex::encode(indirect));
+        assert_eq!(query_overflow(&events[0]).is_some(), valid, "{offset}");
+        bytes[12..16].copy_from_slice(&offset.to_le_bytes());
+        dispatch["payload"] = json!(hex::encode(bytes));
+        assert_eq!(query_overflow(&dispatch).is_some(), valid, "{offset}");
+    }
+    indirect[12..16].copy_from_slice(&10u32.to_le_bytes());
+    events[0]["payload"] = json!(hex::encode(indirect));
     events[0]["parent_event_id"] = json!("9");
     assert!(query_overflow(&events[0]).is_none());
 }
@@ -249,6 +270,43 @@ fn assert_rejected(kind: &str, bytes: &[u8]) {
     assert_eq!(observation, &json!({"status": "invalid"}), "{kind}");
     assert_eq!(observation.as_object().unwrap().len(), 1, "{kind}");
     assert_eq!(events[0]["payload"], payload);
+}
+/// A decoded observation past 16 MiB in its module matches the OpenAPI shape
+/// get_events returns; 1 GiB, V8's largest module, is refused before decode.
+#[test]
+fn query_observation_offsets_past_16_mib_match_the_openapi_shape() {
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../../protocol/openapi.json")).unwrap();
+    let validator = jsonschema::validator_for(
+        &json!({"$ref":"#/components/schemas/WasmObservationDecode","components":spec["components"]}),
+    )
+    .unwrap();
+    for (offset, valid) in [
+        (16_777_215, true),
+        (16_777_216, true),
+        (OFFSET_LIMIT - 1, true),
+        (OFFSET_LIMIT, false),
+    ] {
+        let mut dispatch = dispatch_bytes(2, 2, 11);
+        put_u32(&mut dispatch, 8, offset);
+        let mut indirect = indirect_bytes(0, 3, 1, 0);
+        put_u32(&mut indirect, 8, offset);
+        for event in [
+            payload_event("wasm_dispatch_observation", &dispatch),
+            payload_event("wasm_indirect_observation", &indirect),
+        ] {
+            let row = query_observation(&event);
+            assert_eq!(row.is_some(), valid, "{offset}");
+            if let Some(row) = row {
+                assert_eq!(row["module_byte_offset"], offset);
+                let errors = validator
+                    .iter_errors(&row)
+                    .map(|error| error.to_string())
+                    .collect::<Vec<_>>();
+                assert!(errors.is_empty(), "{offset}: {errors:?}");
+            }
+        }
+    }
 }
 #[test]
 fn query_observation_rejects_malformed_payloads_without_partial_fields() {

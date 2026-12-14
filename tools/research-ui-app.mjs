@@ -23,6 +23,7 @@ export const researchUiAppFiles = Object.freeze([
   'traffic_selection.js',
   'request_inspector.js',
   'origin_trace_view.js',
+  'api_collection.js',
   'app.js',
 ]);
 

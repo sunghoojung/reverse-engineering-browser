@@ -87,7 +87,6 @@ export async function checkNativeRequestBacktrace(root) {
   const app=await readResearchUiApp(root);
   const models=evidenceModelsSource(root);
   const navigation=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
-  const originTrace=await readFile(join(root,'apps/research-ui/origin_trace_view.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
   const fixture=investigationFixture({handle:async()=>false,release(){}});
   const initiated={...fixture.event,type:'request_initiated'};
@@ -114,7 +113,7 @@ export async function checkNativeRequestBacktrace(root) {
   const api=runInNewContext(models+'\n'+navigation+'\n'+
     section('      function requestTraceRoot(', '      function requestSignalProfileSelection(')+
     section('      function originTraceSelection(', '      function traceStepDetails(')+
-    originTrace.slice(originTrace.indexOf('      function renderBacktrace('))+
+    section('      function renderBacktrace(', '      function collectionFolder(')+
     ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
   assert(api.isBrokerEvent(initiated));assert(api.isBrokerEvent(started));assert(api.isOriginTraceResponse(trace));
   const native=api.requestsFromEvents([initiated,started]);

@@ -9,6 +9,7 @@ import {resolve} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {createRequire} from 'node:module';
 import view from '../apps/research-ui/vm_static_view.js';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const require = createRequire(import.meta.url);
 const model = require(process.env.REB_VM_STATIC_MODEL || '../apps/research-ui/vm_static.js');
 const copy = value => JSON.parse(JSON.stringify(value));
@@ -127,7 +128,7 @@ export async function checkVmStaticController() {
   shell.setVisible(false); assert.equal(visible.at(-1),false,'Leaving VM pauses status polling through existing owner');
   shell.setVisible(true); onOwnedState({session:null}); assert.equal(shellNodes.get('#vm-owned-controls').hidden,true);
   // Exercise the shipped menu dispatcher without permitting a workspace switch.
-  const appSource = await readFile(new URL('../apps/research-ui/app.js', import.meta.url), 'utf8');
+  const appSource = await readResearchUiApp();
   const commandSource = appSource.slice(appSource.indexOf('      function vmWorkspaceCommand('), appSource.indexOf('      function updateVmNavigationMenus('));
   let activeRoot = 'vm-static-workspace';
   const calls = [];

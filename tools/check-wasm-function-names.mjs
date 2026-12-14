@@ -8,6 +8,7 @@ import {createRequire} from 'node:module';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {namesModels} from './check-evidence-names.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 const root = new URL('..', import.meta.url).pathname;
@@ -418,7 +419,7 @@ async function checkGraphFocus() {
 }
 
 async function checkWiring() {
-  const html = await read('apps/research-ui/index.html'), app = await read('apps/research-ui/app.js');
+  const html = await read('apps/research-ui/index.html'), app = await readResearchUiApp(root);
   const order = ['evidence_names.js', 'wasm_function_names.js', 'app.js'].map(name => html.indexOf(`src="${name}"`));
   assert(order.every((at, i) => at > 0 && (i === 0 || at > order[i - 1])), 'Script order: names store, Wasm names, app');
   for (const path of ['scripts/build-research-app.sh', 'apps/research-ui/macos/OriginTraceApp.swift', 'apps/origin-trace-backend/src/app.rs'])

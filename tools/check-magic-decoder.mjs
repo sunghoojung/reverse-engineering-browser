@@ -6,6 +6,7 @@ import {createHash} from 'node:crypto';
 import {gzipSync,deflateSync} from 'node:zlib';
 import {readFile} from 'node:fs/promises';
 import {resolve} from 'node:path';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const executable=resolve(process.argv[2]??'build/reb-decoder');
 const strictStderr=process.argv.includes('--strict-stderr');
 const run=(op,input)=>{const r=spawnSync(executable,['transform',op],{input:Buffer.from(input),encoding:'utf8',timeout:60000,maxBuffer:1<<30});assert.equal(r.error,undefined);assert.equal(r.signal,null);assert.ok([0,2].includes(r.status),`Unexpected decoder exit ${r.status}: ${r.stderr}`);assert.doesNotMatch(r.stderr,/AddressSanitizer|LeakSanitizer|UndefinedBehaviorSanitizer|MemorySanitizer|ThreadSanitizer|runtime error:/i);if(strictStderr||r.status===0)assert.equal(r.stderr,'');return r;};
@@ -26,7 +27,7 @@ assert.equal(magic(Buffer.from([0xff,0xc0,0x80])).utf8_valid,false);assert.equal
 for(const size of [32,40,64,96,128]){const d=magic(Buffer.from('a'.repeat(size))).digest_shape;assert.equal(d.algorithm,'unknown');assert.equal(d.hex_characters,size);}
 assert.equal(magic(Buffer.from('a'.repeat(30))).digest_shape,null);
 const rust=await readFile(new URL('../apps/origin-trace-backend/src/decoder.rs',import.meta.url),'utf8'),operations=rust.match(/const OPERATIONS: \[&str; (\d+)\] = \[([\s\S]*?)\];/);assert(operations);assert.equal(Number(operations[1]),[...operations[2].matchAll(/"[^"]+"/g)].length);
-for(const name of ['apps/research-ui/app.js','apps/research-ui/index.html','apps/research-ui/macos/DecoderService.swift','protocol/openapi.json']){const source=await readFile(new URL('../'+name,import.meta.url),'utf8');for(const op of ['magic-inspect','sha256','sha384','sha512'])assert(source.includes(op),`${name}: ${op}`);}
+for(const name of ['apps/research-ui/app.js','apps/research-ui/index.html','apps/research-ui/macos/DecoderService.swift','protocol/openapi.json']){const source=name.endsWith('app.js')?await readResearchUiApp():await readFile(new URL('../'+name,import.meta.url),'utf8');for(const op of ['magic-inspect','sha256','sha384','sha512'])assert(source.includes(op),`${name}: ${op}`);}
 console.log('PASS actual native Magic/SHA CLI: independent digest vectors at padding/block/1MiB boundaries, 8 MiB input, binary bytes, ambiguity/false-positive controls, no inflation, unknown digest identity and capability wiring');
 
 const scale=process.argv.find(arg=>arg.startsWith('--scale='));

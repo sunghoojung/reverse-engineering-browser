@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiAppSync} from './research-ui-app.mjs';
 const source=evidenceModelsSource();
 const {isVmOwnedExperimentRecord:valid,sameVmOwnedExperimentRequest:same}=new Function(source+'\nreturn {isVmOwnedExperimentRecord,sameVmOwnedExperimentRequest};')();
 const effect={operation:'add_modulo_2_64',value:'12',next_pc:'3',branch_taken:null};
@@ -22,7 +23,7 @@ console.log('PASS exact experiment receipt request ownership, including expected
 {
   const {ownedOpcodeExperimentUiCase} = await import('./owned-opcode-experiment-ui-cases.mjs');
   const {runInNewContext} = await import('node:vm');
-  const app=readFileSync(new URL('../apps/research-ui/app.js',import.meta.url),'utf8');
+  const app=readResearchUiAppSync();
   const slice=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first,start);return app.slice(first,last);};
   const attached=new Set();
   class Node {

@@ -10,6 +10,7 @@ import vm from '../apps/research-ui/vm_semantics.js';
 import client from '../apps/research-ui/captured_client.js';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const copy=x=>JSON.parse(JSON.stringify(x));
 const initial=()=>({pc:0,halted:false,registers:[0,0,0],stack:[],memory:[]});
 // Independently authored tiny interpreters. No call to vm.predict when generating evidence.
@@ -239,7 +240,7 @@ console.log('PASS VM-local Findings/Execution round trip preserves both DOM owne
 
 // A real failed analyzer poll must read the same retained owners that the
 // rendered fixture populated. Reproduce the old projection-only admission too.
-const vmAppSource=await readFile(new URL('../apps/research-ui/app.js',import.meta.url),'utf8');
+const vmAppSource=await readResearchUiApp();
 const vmEvidenceSource=evidenceModelsSource();
 // Row times come from the shared formatter; the module installs no listener until a chip renders.
 const vmChipsSource=await readFile(new URL('../apps/research-ui/evidence_chips.js',import.meta.url),'utf8');

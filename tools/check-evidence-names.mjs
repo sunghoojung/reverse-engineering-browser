@@ -8,6 +8,7 @@ import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -15,7 +16,7 @@ const sha = digit => digit.repeat(64);
 
 export async function namesModels(root, overrides = {}, extra = '', exports = '') {
   const read = path => readFile(join(root, path), 'utf8');
-  const app = await read('apps/research-ui/app.js'), state = await read('apps/research-ui/app_state.js');
+  const app = await readResearchUiApp(root), state = await read('apps/research-ui/app_state.js');
   const section = (start, end) => {const from = app.indexOf(start), to = app.indexOf(end, from + 1); assert(from >= 0 && to > from, `Missing app boundary ${start}`); return app.slice(from, to);};
   const empty = state.slice(state.indexOf('      const emptyLocalAnalystWorkspace'), state.indexOf('      const emptyDecoderEngine'));
   const context = {console, TextEncoder, TextDecoder, Uint8Array, Response, AbortController, setTimeout, clearTimeout, structuredClone, Event,
@@ -459,7 +460,7 @@ export async function checkNamesPalette(root) {
 // section of app.js (palette openers and F2 routing) with the real module.
 export async function checkNamesApp(root) {
   const read = path => readFile(join(root, path), 'utf8');
-  const app = await read('apps/research-ui/app.js');
+  const app = await readResearchUiApp(root);
   const start = app.indexOf('      // Researcher names (evidence_names.js). Each kind');
   const end = app.indexOf('\n      renderRequests();\n      renderInspector();', start);
   assert(start > 0 && end > start, 'Missing the app names section');
@@ -600,7 +601,7 @@ export async function checkNamesWiring(root) {
   const order = ['investigation_navigation.js', 'investigation_notebook.js', 'evidence_names.js', 'app.js'].map(name => html.indexOf(`src="${name}"`));
   assert(order.every((value, index) => value > 0 && (index === 0 || value > order[index - 1])), 'Names load after their identity helpers and before app.js');
   for (const id of ['request-rename', 'request-name-host', 'selected-name', 'source-rename', 'source-name-host']) assert(html.includes(`id="${id}"`), id);
-  const app = await read('apps/research-ui/app.js'), module = await read('apps/research-ui/evidence_names.js'), traffic = await read('apps/research-ui/traffic_view_rows.js');
+  const app = await readResearchUiApp(root), module = await read('apps/research-ui/evidence_names.js'), traffic = await read('apps/research-ui/traffic_view_rows.js');
   assert(!/innerHTML|insertAdjacentHTML|outerHTML\s*=/.test(module), 'The names module never parses HTML');
   assert.match(app, /RebEvidenceNames\?\.observeLibrary\(body\)/, 'Analyst admits refresh names');
   assert.match(traffic, /trafficNode\('span', 'researcher-name', researcherName\)/, 'Traffic rows insert names as text');

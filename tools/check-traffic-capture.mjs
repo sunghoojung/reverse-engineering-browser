@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 import {createRequire} from 'node:module';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 
@@ -59,7 +60,7 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
 // a LinkeDOM document (no rendering or focus).
 {
   const ui = name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8');
-  const [app, chips] = await Promise.all(['app.js', 'evidence_chips.js'].map(ui));
+  const [app, chips] = await Promise.all([readResearchUiApp(), ui('evidence_chips.js')]);
   const models = evidenceModelsSource();
   const start=app.indexOf('      // A capture notice the researcher dismissed');
   const end=app.indexOf('      function textElement(',start);
@@ -126,7 +127,7 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
 
 // Native scope buttons label tabs by a known domain, else a positional fallback.
 {
-  const app = await readFile(new URL('../apps/research-ui/app.js', import.meta.url), 'utf8');
+  const app = await readResearchUiApp();
   const first = app.indexOf('      function trafficLocalScopes()');
   const last = app.indexOf('      function trafficRequestFilterKey(', first);
   class ScopeNode {

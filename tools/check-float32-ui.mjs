@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function checkFloat32Model(root) {
   const ui=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+';({float32Bytes,float32ExpectedIdentity,isFloat32Report,createFloat32Controller,float32Unavailable})',
@@ -207,7 +208,7 @@ async function checkFloat32HostLifecycle(root, fixture) {
       assert.equal(url,'/api/float32/compare');analysisCalls++;const request=JSON.parse(options.body);
       if(hold)return new Promise(resolve=>held.push(()=>resolve(responseFor(request))));return responseFor(request);
     }};
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const section=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first);return app.slice(first,last);};
   const api=runInNewContext((await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+'\n'+
     section('      function sourceIdentity(','      function capturedSources(')+section('      const float32Panel =','      function renderTools()')+section('      async function refreshArtifacts()','      function showScreen(')+';({panel:float32Panel,refreshArtifacts,syncFloat32Panel})',env);

@@ -8,6 +8,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {fakeDocument} from './check-command-palette.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const read = path => readFile(join(root, path), 'utf8');
@@ -270,7 +271,7 @@ const resolution = extra => ({format: 'reb-js-invocation-site-resolution-v1', st
 {
   // app.js derives the position only from the original view, and every
   // shipped asset list carries the module before app.js.
-  const app = await read('apps/research-ui/app.js');
+  const app = await readResearchUiApp(root);
   const rule = app.slice(app.indexOf('function invocationSitePositionProblem()'), app.indexOf('function invocationSitePosition()'));
   assert.match(rule, /state\.sourceWasm \|\| state\.sourceDeobfuscated \|\| state\.sourceFormatted/);
   // Track calls is refreshed after the editor holds the new text; refreshed

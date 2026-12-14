@@ -18,6 +18,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {setTimeout, clearTimeout} from 'node:timers';
 import {runInContext, runInNewContext} from 'node:vm';
 import {fakeDocument} from './check-command-palette.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const plain = value => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -259,7 +260,7 @@ async function checkPanel(root) {
 
 // The app.js catalog wiring, open path and pane switch with owners faked.
 async function checkAppWiring(root) {
-  const app = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+  const app = await readResearchUiApp(root);
   const start = app.indexOf("      // Search all files: the backend's artifact search");
   const end = app.indexOf("      document.querySelector('#source-quick-open').addEventListener('click', openQuickOpen);");
   assert(start >= 0 && end > start, 'Missing Search all files block');

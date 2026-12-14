@@ -3,9 +3,10 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext,createContext,runInContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 export async function checkInvestigationCore(root) {
-  const app = await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app = await readResearchUiApp(root);
   const requestRoot = app.slice(app.indexOf('      function requestTraceRoot('),app.indexOf('      function requestSignalProfileSelection('));
   const source = await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
   const model = runInNewContext(`function integerText(event,field){return String(event[field]);}\n${requestRoot}\n${source}\n;({investigationId,investigationEventIdentity,investigationArtifactIdentity,investigationRequestIdentity,investigationSame,investigationResolve,createInvestigationHistory})`);
@@ -83,7 +84,7 @@ export async function checkInvestigationCore(root) {
 // Exercise the real chooser, root selector and trace reader for native Traffic
 // rows, with only DOM leaves and HTTP delivery faked.
 export async function checkNativeRequestBacktrace(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const models=evidenceModelsSource(root);
   const navigation=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
@@ -196,7 +197,7 @@ export async function checkNativeRequestBacktrace(root) {
 // Every workspace is a direct sidebar entry: nothing waits behind a menu, and
 // Cmd/Ctrl + digit follows the visible order.
 export async function checkSidebarNavigation(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const source=app.slice(app.indexOf('      function showScreen('),app.indexOf('      async function refresh()'));
   const html=await readFile(join(root,'apps/research-ui/index.html'),'utf8');
   const sidebar=html.slice(html.search(/<aside\b[^>]*class="sidebar"/),html.indexOf('</aside>'));
@@ -347,7 +348,7 @@ export function investigationFixture(base) {
 // These regressions exercise the production navigation and selection functions,
 // including the independently reproduced same-workspace and retained-root races.
 async function checkInvestigationReturns(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const nav=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
   const selection=section('      function selectRequest(', '      function moveRequestSelection(');
@@ -538,7 +539,7 @@ async function checkCollectionNavigation(root, navigation) {
       refreshApiCollection:ui.refreshApiCollection,createCollectionRequest:ui.createCollectionRequest,
       document:{querySelector:()=>({id:`screen-${screen}`})},
       showScreen:name=>{screen=name;}});
-    const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+    const app=await readResearchUiApp(root);
     const requestRoot=app.slice(app.indexOf('      function requestTraceRoot('),app.indexOf('      function requestSignalProfileSelection('));
     runInContext(`function integerText(event,field){return String(event[field]);}\n${requestRoot}\n`+navigation+`;investigationNotice=message=>{noticeWriter(message);};`,Object.assign(context,{noticeWriter:value=>{notice=value;}}));
     return {...fixture,context,run:code=>runInContext(code,context),screen:()=>screen,notice:()=>notice,focus:()=>focus,flush:()=>raf.splice(0).forEach(fn=>fn())};

@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 
 export function collectionFixtureDocument() {
@@ -14,7 +15,7 @@ export function collectionFixtureDocument() {
 
 // Exercise real Collection controller functions without claiming rendered acceptance.
 export async function checkCollectionController(root, fixtureOnly = false) {
-  const app = await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app = await readResearchUiApp(root);
   const models = evidenceModelsSource(root);
   const experimentContext = '';
   const section = app.slice(app.indexOf('      function collectionFolder('),app.indexOf('      const analystExactKeys'));

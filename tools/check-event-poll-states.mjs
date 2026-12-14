@@ -7,10 +7,11 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const read = name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8');
 const models = evidenceModelsSource();
-const [app, appState] = await Promise.all([read('app.js'), read('app_state.js')]);
+const [app, appState] = await Promise.all([readResearchUiApp(), read('app_state.js')]);
 const section = (start, end) => {
   const first = app.indexOf(start), last = app.indexOf(end, first);
   assert(first >= 0 && last > first, `Missing production boundary: ${start}`);

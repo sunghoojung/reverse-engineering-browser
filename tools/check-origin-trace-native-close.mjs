@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {analystFixtureLibrary} from './check-analyst-editor.mjs';
 import {notebookModels} from './check-investigation-notebook.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const scenarios = ['clean-close', 'clean-quit', 'file-return-close', 'folder-escape-quit',
@@ -121,7 +122,7 @@ export async function checkNativeCloseContract() {
   assert(/<key>NSSupportsSuddenTermination<\/key>\s*<false\/>/.test(plist),
     'Sudden termination must not bypass the native close delegate');
   assert(!/enableSuddenTermination\s*\(/.test(app + guard));
-  const frontend = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+  const frontend = await readResearchUiApp(root);
   assert(frontend.includes('function hasUnsavedWork()'));
   console.log('PASS native close guard build wiring and frontend dependency (not lifecycle acceptance)');
 }

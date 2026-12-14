@@ -1,0 +1,48 @@
+// The Origin Trace application script, read the way the page runs it.
+// app.js is split by feature into classic scripts that share one global
+// scope. Checks that extract production functions or sections by text read
+// the parts joined in the order index.html loads them, so an extraction does
+// not depend on which file now holds a function.
+import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
+import {readFile} from 'node:fs/promises';
+import {execFileSync} from 'node:child_process';
+import {join} from 'node:path';
+import {fileURLToPath} from 'node:url';
+
+// Load order: feature scripts that only declare functions, constants and
+// state, then app.js, which runs startup.
+export const researchUiAppFiles = Object.freeze([
+  'app.js',
+]);
+
+const repository = fileURLToPath(new URL('..', import.meta.url));
+
+// The parts a given index.html loads, in its order. A ref from before the
+// split loads only app.js.
+export function researchUiAppParts(html) {
+  const present = researchUiAppFiles.filter(name => html.includes(`<script src="${name}"></script>`));
+  assert(present.includes('app.js'), 'index.html must load app.js');
+  const positions = present.map(name => html.indexOf(`<script src="${name}"></script>`));
+  assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'index.html loads the application scripts out of order');
+  return present;
+}
+
+// root is the repository checkout to read, this one by default.
+export async function readResearchUiApp(root = repository) {
+  const ui = join(root, 'apps/research-ui');
+  const parts = researchUiAppParts(await readFile(join(ui, 'index.html'), 'utf8'));
+  return (await Promise.all(parts.map(name => readFile(join(ui, name), 'utf8')))).join('');
+}
+
+export function readResearchUiAppSync(root = repository) {
+  const ui = join(root, 'apps/research-ui');
+  const parts = researchUiAppParts(readFileSync(join(ui, 'index.html'), 'utf8'));
+  return parts.map(name => readFileSync(join(ui, name), 'utf8')).join('');
+}
+
+// The application script at a git ref, for before-and-after comparisons.
+export function researchUiAppAt(ref) {
+  const show = name => execFileSync('git', ['show', `${ref}:apps/research-ui/${name}`], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
+  return researchUiAppParts(show('index.html')).map(show).join('');
+}

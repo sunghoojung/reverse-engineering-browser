@@ -8,10 +8,11 @@ import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 const models = evidenceModelsSource();
-const app = await readFile(new URL('../apps/research-ui/app.js', import.meta.url), 'utf8');
+const app = await readResearchUiApp();
 const chipsSource = await readFile(new URL('../apps/research-ui/evidence_chips.js', import.meta.url), 'utf8');
 const traffic = (await Promise.all(['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js']
   .map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('');

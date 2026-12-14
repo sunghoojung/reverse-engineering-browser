@@ -1,0 +1,159 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Part of the live session launcher: scripts/run-live-session.sh sources it
+# after helpers.sh, in the same shell, and it is not run on its own. Variables
+# cross parts, so make lint checks them on the launcher with every part
+# inlined (tools/live-session-launcher.mjs).
+#
+# Brave with the native capture switches, the capture provenance record, the
+# Origin Trace window or the embedded handshake, and the pausing debugger socket.
+
+brave_arguments=(
+  --user-data-dir="${profile_path}" \
+  --disable-background-networking \
+  --disable-component-update \
+  --disable-sync \
+  --no-default-browser-check \
+  --no-first-run \
+  --reb-broker-socket="${socket_path}" \
+  --reb-artifact-socket="${artifact_socket_path}" \
+  --reb-broker-token-file="${token_path}" \
+  --reb-session-id="${session_id}" \
+  --reb-category-mask="${category_mask}" \
+  --reb-duration-seconds="${duration_seconds}"
+)
+if [[ ${#native_js_flags[@]} -gt 0 ]]; then
+  brave_arguments+=("--js-flags=${native_js_flags[*]}")
+fi
+if [[ -n "${native_guest_adapter}" ]]; then
+  brave_arguments+=("--reb-wasm-guest-adapter=${native_guest_adapter}")
+fi
+# Absent options are unset in the extracted launch slice, which runs under
+# set -u. An empty value is the historical unrestricted budget.
+if [[ "${native_wasm_every_record:-0}" == 1 ]]; then
+  brave_arguments+=("--reb-wasm-every-record")
+fi
+if [[ -n "${native_wasm_samples_per_function:-}" ]]; then
+  brave_arguments+=("--reb-wasm-samples-per-function=${native_wasm_samples_per_function}")
+fi
+if [[ -n "${native_wasm_samples_per_indirect_site:-}" ]]; then
+  brave_arguments+=("--reb-wasm-samples-per-indirect-site=${native_wasm_samples_per_indirect_site}")
+fi
+if [[ -n "${native_wasm_function_allow:-}" ]]; then
+  brave_arguments+=("--reb-wasm-function-allow=${native_wasm_function_allow}")
+fi
+if [[ -n "${native_wasm_function_deny:-}" ]]; then
+  brave_arguments+=("--reb-wasm-function-deny=${native_wasm_function_deny}")
+fi
+if [[ -n "${native_wasm_module_allowlist:-}" ]]; then
+  brave_arguments+=("--reb-wasm-module-allowlist=${native_wasm_module_allowlist}")
+fi
+if [[ -n "${wasm_budget_reset_file:-}" ]]; then
+  brave_arguments+=("--reb-wasm-budget-reset-file=${wasm_budget_reset_file}")
+fi
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  brave_arguments+=("--reb-js-dispatch-sites=${native_js_dispatch_sites}")
+fi
+if [[ "${js_invocation_session_state:-}" == armed ]]; then
+  brave_arguments+=("--reb-js-invocation-sites=${native_js_invocation_sites}")
+  if [[ "${native_js_invocation_digests:-0}" == 1 ]]; then
+    brave_arguments+=(--reb-js-invocation-digests)
+  fi
+  if [[ "${js_invocation_live:-0}" == 1 ]]; then
+    brave_arguments+=("--reb-js-invocation-sites-generation=${js_invocation_generation_file}")
+  fi
+fi
+if [[ "${capture_canvas_images}" == 1 ]]; then
+  brave_arguments+=(--reb-capture-canvas-images)
+fi
+if [[ "${capture_request_content}" == 1 ]]; then
+  brave_arguments+=(--reb-capture-request-content)
+fi
+if [[ "${capture_browser_internal}" == 1 ]]; then
+  brave_arguments+=(--reb-capture-browser-internal)
+fi
+if [[ "${capture_extension_traffic}" == 1 ]]; then
+  brave_arguments+=(--reb-capture-extension-traffic)
+fi
+# The renderer receives the switch without its value; only the browser
+# process learns the socket path.
+if [[ "${native_debugger}" == 1 ]]; then
+  brave_arguments+=("--reb-native-debugger=${native_debugger_socket}")
+fi
+if [[ "${use_system_keychain}" == 0 ]]; then
+  brave_arguments+=(--use-mock-keychain)
+fi
+if [[ "${localhost_only}" == 1 ]]; then
+  # Preserve Chromium's own sandbox. A nested sandbox-exec prevents its children
+  # from initializing their sandbox on macOS. Route non-loopback traffic to an
+  # unused local proxy and block external DNS for deterministic local fixtures.
+  brave_arguments+=(
+    --proxy-server=http://127.0.0.1:9
+    '--proxy-bypass-list=localhost;127.0.0.1;[::1]'
+    '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE localhost, EXCLUDE 127.0.0.1, EXCLUDE [::1]'
+  )
+fi
+
+native_console_bound=0
+if [[ "${native_console_session_id}" =~ ^[1-9][0-9]{0,19}$ && -S "${native_console_socket}" && -f "${native_console_token}" ]]; then
+  native_console_bound=1
+  brave_arguments+=(
+    --reb-native-console
+    --reb-native-console-live-binding
+    "--reb-native-console-socket=${native_console_socket}"
+    "--reb-native-console-token-file=${native_console_token}"
+    "--reb-native-console-session-id=${native_console_session_id}"
+  )
+  # Permission only, and only for this capture browser's own lifetime. The
+  # switch arms nothing: a snippet still needs an explicit confirmed action in
+  # an authorized live Console connection. There is no way to add it later.
+  if [[ "${console_document_start}" == 1 ]]; then
+    brave_arguments+=(--reb-native-console-document-start)
+  fi
+fi
+
+"${brave_binary}" "${brave_arguments[@]}" >"${brave_log}" 2>&1 &
+brave_pid=$!
+
+sleep 0.25
+if ! kill -0 "${brave_pid}" 2>/dev/null; then
+  fail_live_session 1 "Brave stopped during native startup. See: ${brave_log}"
+fi
+
+# This launch never opens a DevTools transport. Preserve the existing native
+# provenance value; it is not a promise that instrumentation is undetectable.
+vm_capture_mode="native-stealth"
+provenance_temporary="${artifact_store_path}/capture-provenance-v1.json.tmp.$$"
+printf '{"contract_version":1,"sessions":[{"session_id":"%s","capture_mode":"%s"}]}\n' \
+  "${session_id}" "${vm_capture_mode}" >"${provenance_temporary}"
+chmod 600 "${provenance_temporary}"
+mv "${provenance_temporary}" "${artifact_store_path}/capture-provenance-v1.json"
+
+if [[ "${embedded_session}" == 1 ]]; then
+  handshake_temporary="${session_handshake}.tmp.$$"
+  printf '%s\n' "${live_ui_url}" >"${handshake_temporary}"
+  chmod 600 "${handshake_temporary}"
+  mv "${handshake_temporary}" "${session_handshake}"
+else
+  "${open_command}" -n "${origin_trace_app}" --args --store "${store_path}" \
+    --trace-store "${trace_store_path}" --signal-store "${signal_store_path}" \
+    --artifacts "${artifact_store_path}" \
+    --broker-socket "${socket_path}" \
+    --ui-url "${live_ui_url}"
+fi
+
+# Brave opens the debugger socket when it launches its first renderer. A
+# Brave that predates the experiment never does, and the summary says so
+# instead of the session failing: the debugger then reports peer_unavailable.
+native_debugger_state=off
+if [[ "${native_debugger}" == 1 ]]; then
+  native_debugger_state=no_socket
+  native_debugger_deadline=$((SECONDS + 10))
+  while ((SECONDS < native_debugger_deadline)); do
+    if [[ -S "${native_debugger_socket}" ]]; then
+      native_debugger_state=on
+      break
+    fi
+    sleep 0.1
+  done
+fi
+readonly native_debugger_state

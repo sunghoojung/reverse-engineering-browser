@@ -27,7 +27,7 @@ so earlier startup does not authorize unrelated profile capture. Artifact-only
 sessions remain supported independently of the Network category.
 
 The owned [live launcher](../scripts/run-live-session.sh) starts the broker first
-and polls for its socket pathname and token file up to 100 times at 50 ms
+([`live-session/helpers.sh`](../scripts/live-session/helpers.sh)) and polls for its socket pathname and token file up to 100 times at 50 ms
 intervals (nominally five seconds); the final timeout guard checks the socket
 pathname only. If artifact capture is enabled, it then starts the artifact
 receiver and polls for its socket pathname with the same count and interval.

@@ -55,7 +55,7 @@ TRANSFER_REFUSED = "not_captured_transfer_refused"
 SHARE_LIMITS = {"responses": RESPONSE_SIZE, "requests": REQUEST_SIZE}
 SAMPLE_SECONDS = 0.25
 BASELINE_SECONDS = 3
-# The launcher's Brave arguments that are not capture (scripts/run-live-session.sh
+# The launcher's Brave arguments that are not capture (scripts/live-session/browser.sh
 # for a --localhost-only start without the system keychain), so the reference
 # is the session's browser without the session: without them a keychain prompt
 # can hold the page, and background networking and component updates move the

@@ -304,11 +304,14 @@ format-check:
 	}
 	$(CLANG_FORMAT) --dry-run --Werror $(FORMATTED_SOURCES)
 
+# The live launcher's parts share one shell's variables, which shellcheck can
+# follow only with every part inlined into the entry.
 shellcheck:
 	@command -v shellcheck >/dev/null 2>&1 || { \
 		echo "shellcheck is not installed" >&2; exit 1; \
 	}
 	shellcheck $(SHELL_SOURCES)
+	node tools/live-session-launcher.mjs --shellcheck
 
 python-check: vm-lab-check
 	python3 tools/check-brave-services.py

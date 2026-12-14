@@ -649,7 +649,8 @@ Operator
 settings such as helper binary paths, `REB_LIVE_SESSION_ROOT`, `REB_ORIGIN_TRACE_APP` and
 `REB_OPEN_COMMAND` still apply. They run the launcher that belongs with the
 `reb-api` build (`Contents/Resources/run-live-session.sh` in the app,
-`scripts/run-live-session.sh` in a checkout, or `REB_LIVE_SESSION_SCRIPT`)
+`scripts/run-live-session.sh` in a checkout, or `REB_LIVE_SESSION_SCRIPT`,
+each with the parts it sources in the `live-session/` folder beside it)
 detached in its own process group, wait for its ready line and a live health
 report, then optionally open `url`, retrying for up to 20 seconds while the
 browser is still taking its profile, and return `capture_observed`. The

@@ -98,5 +98,5 @@ pub(super) fn kit() -> Result<Kit, String> {
             });
         }
     }
-    Err("No run-live-session.sh belongs with this reb-api build. Use the reb-api inside Origin Trace.app or a checkout build, or set REB_LIVE_SESSION_SCRIPT.".into())
+    Err("No run-live-session.sh belongs with this reb-api build. Use the reb-api inside Origin Trace.app or a checkout build, or set REB_LIVE_SESSION_SCRIPT to a launcher with its live-session folder beside it.".into())
 }

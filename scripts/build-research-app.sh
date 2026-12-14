@@ -152,6 +152,10 @@ rm -f "${macos_path}/OriginTraceWasmInspector"
 chmod 755 "${macos_path}/OriginTraceBackend" "${macos_path}/OriginTraceVMAnalyzer" "${macos_path}/OriginTraceAPI"
 cp "${repo_root}/scripts/run-live-session.sh" "${resources_path}/run-live-session.sh"
 chmod 755 "${resources_path}/run-live-session.sh"
+# The launcher sources its parts from live-session/ beside itself.
+mkdir "${resources_path}/live-session"
+cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"
+chmod 644 "${resources_path}/live-session/"*.sh
 cp "${decoder_binary}" "${macos_path}/OriginTraceDecoder"
 chmod 755 "${macos_path}/OriginTraceDecoder"
 cp "${repo_root}/build/reb-event-broker" "${macos_path}/OriginTraceEventBroker"

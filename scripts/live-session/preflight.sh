@@ -1,0 +1,354 @@
+# shellcheck shell=bash disable=SC2034,SC2154
+# Part of the live session launcher: scripts/run-live-session.sh sources it
+# after options.sh, in the same shell, and it is not run on its own. Variables
+# cross parts, so make lint checks them on the launcher with every part
+# inlined (tools/live-session-launcher.mjs).
+#
+# Before any helper starts: the session folder and its private files, the
+# Brave executable and helper binaries, a profile another Brave still holds,
+# and the project V8 flags, refused when the Brave build does not define them.
+
+mkdir -p "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
+chmod 700 "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
+readonly wasm_budget_reset_file="${session_directory}/wasm-sample-budget-reset"
+printf '0\n' > "${wasm_budget_reset_file}"
+chmod 600 "${wasm_budget_reset_file}"
+# The backend advances this after each slot table it writes; Brave polls it.
+readonly js_invocation_generation_file="${session_directory}/js-invocation-sites-generation"
+if [[ -n "${brave_cache_root}" && "${profile_kind}" == fresh ]]; then
+  readonly brave_cache_profile="${brave_cache_root}/${session_id}/brave-profile"
+  mkdir -p "${brave_cache_profile}"
+  chmod 700 "${brave_cache_root}" "${brave_cache_root}/${session_id}" "${brave_cache_profile}"
+fi
+
+readonly socket_path="/tmp/origin-trace-${UID}-${session_id}.sock"
+readonly artifact_socket_path="/tmp/origin-trace-${UID}-${session_id}-artifacts.sock"
+readonly broker_log="${session_directory}/broker.log"
+readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
+readonly ui_log="${session_directory}/research-ui.log"
+readonly brave_log="${session_directory}/brave.log"
+readonly ui_endpoint_path="${session_directory}/research-ui.endpoint"
+touch "${brave_log}"
+chmod 600 "${brave_log}"
+
+brave_binary="${REB_BRAVE_BINARY:-}"
+if [[ -z "${brave_binary}" ]]; then
+  readonly brave_output="${REB_BRAVE_OUTPUT_DIRECTORY:-${repository_root}/browser/worktree/src/out/Component_arm64}"
+  readonly candidates=(
+    "${brave_output}/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
+    "${brave_output}/Brave Browser.app/Contents/MacOS/Brave Browser"
+    "${brave_output}/Brave Browser Dev.app/Contents/MacOS/Brave Browser Dev"
+    "${brave_output}/Brave Browser Beta.app/Contents/MacOS/Brave Browser Beta"
+  )
+  for candidate in "${candidates[@]}"; do
+    if [[ -x "${candidate}" ]]; then
+      brave_binary="${candidate}"
+      break
+    fi
+  done
+fi
+
+if [[ ! -x "${broker_binary}" ]]; then
+  fail_live_session 1 "Event broker is missing. Run: make broker"
+fi
+if [[ ! -x "${artifact_receiver_binary}" ]]; then
+  fail_live_session 1 "Artifact receiver is missing. Run: make artifact-receiver"
+fi
+if [[ ! -x "${heap_snapshot_binary}" ]]; then
+  fail_live_session 1 "Heap snapshot helper is missing. Run: make heap-snapshot"
+fi
+if [[ ! -x "${decoder_binary}" ]]; then
+  fail_live_session 1 "Decoder is missing. Run: make decoder"
+fi
+if [[ ! -x "${research_ui_server}" || ! -x "${vm_analyzer}" ]]; then
+  fail_live_session 1 "Research UI server is missing: ${research_ui_server}"
+fi
+if [[ "${embedded_session}" == 0 && ! -d "${origin_trace_app}" ]]; then
+  fail_live_session 1 "Origin Trace is missing. Run: make app-build"
+fi
+if [[ -z "${brave_binary}" || ! -x "${brave_binary}" ]]; then
+  fail_live_session 1 "A complete Brave app build is required. Build Brave, or set REB_BRAVE_BINARY to the custom Brave executable."
+fi
+
+# Chromium's loader finds its framework relative to the path it was started
+# from, so the launcher checks and starts the real file, not a symlink to it.
+if ! brave_binary="$(resolve_physical_path "${brave_binary}")"; then
+  fail_live_session 1 "Could not resolve the Brave executable path. Set REB_BRAVE_BINARY to the executable inside a complete Brave build."
+fi
+readonly brave_binary
+
+# Only one browser can hold a profile: a second launch hands its window to the
+# first and exits, so this session would record nothing. Chromium's
+# SingletonLock names the holder as host-PID. A holder whose command line still
+# names this profile is a running browser; a lock left by a crash is not.
+profile_holder() {
+  local target pid
+  target="$(readlink "${profile_path}/SingletonLock" 2>/dev/null)" || return 1
+  pid="${target##*-}"
+  [[ "${pid}" =~ ^[0123456789]+$ ]] || return 1
+  /bin/ps -ww -o command= -p "${pid}" 2>/dev/null |
+    grep -q -F -e "--user-data-dir=${profile_path}" || return 1
+  printf '%s\n' "${pid}"
+}
+# An ending session gives its Brave the 5-second cleanup grace before forcing
+# it, so a session started as another ends can find that Brave still closing.
+# Waiting out the grace, with slack for a loaded machine, starts the session
+# instead of refusing it; a Brave that holds the profile after that is in use.
+readonly profile_release_wait_seconds=10
+if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
+  echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."
+  profile_release_deadline=$((SECONDS + profile_release_wait_seconds))
+  while profile_holder_pid="$(profile_holder)"; do
+    if ((SECONDS >= profile_release_deadline)); then
+      fail_live_session 1 "The browser profile ${profile_path} is in use by a running Brave (PID ${profile_holder_pid}), so this session could not open it. End the session that uses it or quit that Brave, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
+    fi
+    sleep 0.2
+  done
+fi
+
+# The project V8 flags are assembled before any helper starts, so a build that
+# cannot honor them is refused with nothing to stop and no window opened. Each
+# flag keeps the setting that requested it and the setting that turns it off.
+native_js_flags=()
+native_js_flag_settings=()
+native_js_flag_opt_outs=()
+add_native_js_flag() {
+  native_js_flags+=("$1")
+  native_js_flag_settings+=("$2")
+  native_js_flag_opt_outs+=("$3")
+}
+if [[ "${native_quiet_mode}" == 1 ]]; then
+  add_native_js_flag --reb-ignore-debugger-statements \
+    REB_NATIVE_QUIET_MODE=1 REB_NATIVE_QUIET_MODE=0
+fi
+if [[ "${native_wasm_dispatch}" == 1 ]]; then
+  add_native_js_flag --reb-wasm-br-table-dispatch \
+    REB_NATIVE_WASM_DISPATCH=1 REB_NATIVE_WASM_DISPATCH=0
+fi
+if [[ "${native_wasm_call_indirect}" == 1 ]]; then
+  add_native_js_flag --reb-wasm-call-indirect-dispatch \
+    REB_NATIVE_WASM_CALL_INDIRECT=1 REB_NATIVE_WASM_CALL_INDIRECT=0
+fi
+# Per-function-entry frame hooks cost a runtime call on every Wasm call, so
+# they are compiled in only when a guest adapter actually needs them.
+if [[ -n "${native_guest_adapter}" ]]; then
+  add_native_js_flag --reb-wasm-guest-capture \
+    REB_NATIVE_WASM_GUEST_ADAPTER "unset REB_NATIVE_WASM_GUEST_ADAPTER"
+fi
+# JavaScript dispatch capture keeps every bytecode compile on the main thread
+# and sends the scripts its sites name through a cache-free compile path, so it
+# is added only with a site file.
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  add_native_js_flag --reb-js-dispatch-capture \
+    REB_NATIVE_JS_DISPATCH_SITES "unset REB_NATIVE_JS_DISPATCH_SITES"
+fi
+
+# Print the one file that holds the V8 flag table Brave will load.
+# chrome/app/chrome_exe_main_mac.cc dlopens a path compiled into the executable,
+# ../Frameworks/<product> Framework.framework/Versions/<version>/<product> Framework,
+# relative to the executable. Versions/Current can point at another version, so
+# that literal is read from the small executable itself.
+# In a component build that framework re-exports @rpath/libchrome_dll.dylib
+# (chrome/BUILD.gn) or links @rpath/libv8.dylib, both resolved from the output
+# directory beside the app, and V8 is libv8.dylib there. Load commands sit at
+# the start of the Mach-O, so the first MiB decides which kind of build this is.
+locate_brave_v8_image() {
+  local executable="$1"
+  local bundle="${executable%/Contents/MacOS/*}"
+  local loader_path
+  local framework
+  if [[ "${bundle}" != *.app || "${executable}" != "${bundle}/Contents/MacOS/${executable##*/}" ]]; then
+    return 1
+  fi
+  # A universal executable repeats the literal once per architecture slice.
+  if ! loader_path="$(LC_ALL=C grep -a -o -e \
+       '\.\./Frameworks/[^[:cntrl:]/]* Framework\.framework/Versions/[^[:cntrl:]/]*/[^[:cntrl:]/]* Framework' \
+       "${executable}" | LC_ALL=C sort -u)" || [[ "${loader_path}" == *$'\n'* ]]; then
+    return 1
+  fi
+  framework="${bundle}/Contents/${loader_path#../}"
+  if [[ ! -f "${framework}" ]]; then
+    return 1
+  fi
+  # Keep -c: with -q, grep exits at the first match, head dies of SIGPIPE,
+  # and pipefail would report a component build as a release build.
+  if head -c 1048576 "${framework}" |
+     LC_ALL=C grep -a -c -F -e '@rpath/libchrome_dll.dylib' -e '@rpath/libv8.dylib' >/dev/null; then
+    if [[ ! -f "${bundle%/*}/libv8.dylib" ]]; then
+      return 1
+    fi
+    printf '%s\n' "${bundle%/*}/libv8.dylib"
+  else
+    printf '%s\n' "${framework}"
+  fi
+}
+
+# A stopped launcher must not leave readers behind. No helper has started yet,
+# so every background job is a scan, and the job table already holds a reader
+# whose PID the loop below had not yet recorded when the signal arrived.
+stop_brave_v8_scans() {
+  local readers
+  readers="$(jobs -p)"
+  if [[ -n "${readers}" ]]; then
+    # shellcheck disable=SC2086  # One PID per word.
+    kill -TERM ${readers} 2>/dev/null || true
+  fi
+  wait 2>/dev/null || true
+}
+
+# V8 stops parsing --js-flags at the first name it does not define and ignores
+# every later entry, so a stale Brave would run a healthy-looking session with
+# no evidence from the requested modes. V8 keeps each defined flag name, with
+# underscores, as a string in its flag table. A miss reads the whole 600+ MB
+# release framework, so the per-flag scans of that one file run concurrently.
+require_brave_v8_flags() {
+  local image
+  local flag
+  local status
+  local index=0
+  local missing=""
+  local missing_count=0
+  local missing_noun="flags"
+  local first_missing="the first of them"
+  local opt_outs=""
+  local uninspected=0
+  local scan_pids=()
+  if ! image="$(locate_brave_v8_image "${brave_binary}")"; then
+    for flag in "${native_js_flag_opt_outs[@]}"; do
+      opt_outs+="${opt_outs:+, }${flag}"
+    done
+    fail_live_session 1 "Cannot locate the V8 library of Brave at ${brave_binary}, so its native V8 flags cannot be checked. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, not a wrapper script or an app copied away from its build output, or turn that capture off with ${opt_outs}."
+  fi
+  # No TERM or INT trap exists before this point; the launcher's own traps
+  # are installed later, so the default disposition is restored below.
+  trap 'stop_brave_v8_scans; exit 143' TERM
+  trap 'stop_brave_v8_scans; exit 130' INT
+  for flag in "${native_js_flags[@]}"; do
+    flag="${flag#--}"
+    LC_ALL=C grep -a -q -F -e "${flag//-/_}" "${image}" &
+    scan_pids+=($!)
+  done
+  # Reap every scan before deciding, keeping each status: 1 is an absent
+  # name, anything else means the file could not be read.
+  for flag in "${native_js_flags[@]}"; do
+    status=0
+    wait "${scan_pids[index]}" || status=$?
+    if (( status == 1 )); then
+      missing+="${missing:+, }${flag} (from ${native_js_flag_settings[index]})"
+      opt_outs+="${opt_outs:+, }${native_js_flag_opt_outs[index]}"
+      missing_count=$((missing_count + 1))
+    elif (( status != 0 )); then
+      uninspected=1
+    fi
+    index=$((index + 1))
+  done
+  trap - TERM INT
+  if (( uninspected )); then
+    fail_live_session 1 "Could not inspect ${image}, the V8 library of Brave at ${brave_binary}, for the requested native V8 flags. Check that the file is readable."
+  fi
+  if (( missing_count > 0 )); then
+    if (( missing_count == 1 )); then
+      missing_noun="flag"
+      first_missing="it"
+    fi
+    fail_live_session 1 "Brave at ${brave_binary} does not define the requested V8 ${missing_noun} ${missing} in ${image}. V8 would stop at ${first_missing} and ignore every later --js-flags entry, so that evidence would be silently missing. Use the Brave Browser Development build released with this Origin Trace, or rebuild Brave from this checkout, or turn that capture off with ${opt_outs}."
+  fi
+}
+# Invocation identity arms function entries at bytecode generation and takes
+# the dispatch flag's compile-path settings by implication. Sites the packaged
+# app saved are asked for only if this Brave defines the flag: one built before
+# invocation capture starts without them and says so, instead of refusing the
+# whole session below. Explicit sites keep the strict check.
+#
+# A live session follows revisions only in a Brave whose invocation flag help
+# says its armed sites are revisable; an older one keeps the startup sites. The
+# app's empty slot table, a version 2 file such a Brave refuses, then arms
+# nothing, and the saved set applies from the next capture instead.
+js_invocation_session_state=""
+js_invocation_live=0
+if [[ -n "${native_js_invocation_sites:-}" ]]; then
+  js_invocation_session_state=armed
+  if [[ "${native_js_invocation_if_supported:-0}" == 1 || "${native_js_invocation_live:-0}" == 1 ]] &&
+     invocation_image="$(locate_brave_v8_image "${brave_binary}")"; then
+    trap 'stop_brave_v8_scans; exit 143' TERM
+    trap 'stop_brave_v8_scans; exit 130' INT
+    LC_ALL=C grep -a -q -F -e reb_js_invocation_capture "${invocation_image}" &
+    invocation_scan_pid=$!
+    revision_scan_pid=""
+    if [[ "${native_js_invocation_live:-0}" == 1 ]]; then
+      LC_ALL=C grep -a -q -F -e 'armed sites revisable while running' "${invocation_image}" &
+      revision_scan_pid=$!
+    fi
+    invocation_scan_status=0
+    wait "${invocation_scan_pid}" || invocation_scan_status=$?
+    revision_scan_status=1
+    if [[ -n "${revision_scan_pid}" ]]; then
+      revision_scan_status=0
+      wait "${revision_scan_pid}" || revision_scan_status=$?
+    fi
+    trap - TERM INT
+    # 1 is an absent name; an unreadable image is left to the check below.
+    if (( invocation_scan_status == 1 )) && [[ "${native_js_invocation_if_supported:-0}" == 1 ]]; then
+      js_invocation_session_state=browser_unsupported
+    elif (( revision_scan_status == 0 )); then
+      js_invocation_live=1
+    fi
+  fi
+  if [[ "${js_invocation_live}" == 0 &&
+        "$(cat "${native_js_invocation_sites}")" == '{"sites":[],"version":2}' ]]; then
+    js_invocation_session_state=""
+  fi
+fi
+readonly js_invocation_session_state js_invocation_live
+# Brave rereads the site file each time the backend advances this generation.
+if [[ "${js_invocation_live}" == 1 ]]; then
+  printf '0\n' > "${js_invocation_generation_file}"
+  chmod 600 "${js_invocation_generation_file}"
+fi
+# Request initiator stacks (protocol/native-network-v3.md). The packaged
+# app's default drops the flag from a Brave that predates it instead of
+# refusing the session; an explicit request keeps the strict check.
+request_stacks_state=off
+if [[ "${native_request_stacks:-0}" == 1 ]]; then
+  request_stacks_state=on
+  if [[ "${native_request_stacks_if_supported:-0}" == 1 ]] &&
+     stack_image="$(locate_brave_v8_image "${brave_binary}")"; then
+    stack_scan_status=0
+    LC_ALL=C grep -a -q -F -e reb_request_stacks "${stack_image}" || stack_scan_status=$?
+    if (( stack_scan_status == 1 )); then
+      request_stacks_state=browser_unsupported
+    fi
+  fi
+fi
+readonly request_stacks_state
+# Promise registration stacks (protocol/native-network-v3.md, Promise
+# registrations). They ride on request stacks, and with the packaged app's
+# request stacks a Brave that predates the flag drops them the same way.
+promise_stacks_state=off
+if [[ "${request_stacks_state}" == on && "${native_promise_stacks:-0}" == 1 ]]; then
+  promise_stacks_state=on
+  if [[ "${native_request_stacks_if_supported:-0}" == 1 ]] &&
+     stack_image="$(locate_brave_v8_image "${brave_binary}")"; then
+    stack_scan_status=0
+    LC_ALL=C grep -a -q -F -e reb_promise_stacks "${stack_image}" || stack_scan_status=$?
+    if (( stack_scan_status == 1 )); then
+      promise_stacks_state=browser_unsupported
+    fi
+  fi
+fi
+readonly promise_stacks_state
+if [[ "${request_stacks_state}" == on ]]; then
+  add_native_js_flag --reb-request-stacks \
+    REB_NATIVE_REQUEST_STACKS=1 REB_NATIVE_REQUEST_STACKS=0
+  if [[ "${promise_stacks_state}" == on ]]; then
+    add_native_js_flag --reb-promise-stacks \
+      REB_NATIVE_PROMISE_STACKS=1 REB_NATIVE_PROMISE_STACKS=0
+  fi
+fi
+if [[ "${js_invocation_session_state}" == armed ]]; then
+  add_native_js_flag --reb-js-invocation-capture \
+    REB_NATIVE_JS_INVOCATION_SITES "unset REB_NATIVE_JS_INVOCATION_SITES"
+fi
+if [[ ${#native_js_flags[@]} -gt 0 ]]; then
+  require_brave_v8_flags
+fi

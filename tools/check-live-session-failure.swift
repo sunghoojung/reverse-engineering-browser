@@ -597,7 +597,24 @@ enum LiveSessionFailureChecks {
     let nextRun = PreferencesStore(environment: [:], applicationSupport: support)
     precondition(nextRun.settings.dataSharing && nextRun.savedOptions.wasmDispatch == false && nextRun.savedMode == .content,
       "Settings persist to the next app run")
-    print("PASS native Settings: explicit 0 or 1 holds an option above the panel and the saved choice and is never saved, named problems for unusable files with defaults kept, data sharing off by default in a user-only file, a session keeping the sharing it started with except off, and one store for Settings and the start panel")
+    // Off that cannot be written still applies, and Settings says the next
+    // launch shares again; on that cannot be written says that launch is off.
+    precondition(chmod(support.path, 0o500) == 0, "make the settings folder read-only")
+    var offFailed = false
+    do { try nextRun.saveDataSharing(false) } catch { offFailed = true }
+    precondition(offFailed && !nextRun.settings.dataSharing && SavedSettings.read(nextRun.settingsURL).settings.dataSharing,
+      "an unwritable off holds for this run while the file keeps on")
+    precondition(SavedSettings.unsavedNote(chosen: false, file: nextRun.settingsURL)
+      == "Data sharing is off for the rest of this app run, but the file still has it on: the next launch shares again.",
+      "a failed off names the launch that shares again")
+    let unsavedOn = preferenceFolder.appendingPathComponent("missing/none", isDirectory: true).appendingPathComponent(SavedSettings.fileName)
+    precondition(SavedSettings.unsavedNote(chosen: true, file: unsavedOn)
+      == "Data sharing applies from the next session of this app run only: the next launch starts with it off.",
+      "a failed on says the next launch is off")
+    precondition(SavedSettings.unsavedNote(chosen: true, file: nextRun.settingsURL) == "The change holds for this app run.",
+      "a file that already says on needs no warning")
+    precondition(chmod(support.path, 0o700) == 0, "restore the settings folder")
+    print("PASS native Settings: explicit 0 or 1 holds an option above the panel and the saved choice and is never saved, named problems for unusable files with defaults kept, data sharing off by default in a user-only file, a session keeping the sharing it started with except off, one store for Settings and the start panel, and a save that fails naming what the next launch does")
 
     // Open Recent Session lists recorded sessions newest first and leaves out
     // one a broker still writes.

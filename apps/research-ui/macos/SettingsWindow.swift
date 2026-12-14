@@ -414,12 +414,13 @@ final class SettingsWindow: NSObject {
   }
 
   @objc private func sharingToggled(_ sender: NSButton) {
+    let on = sender.state == .on
     do {
-      try store.saveDataSharing(sender.state == .on)
+      try store.saveDataSharing(on)
       saveError = nil
     } catch {
       saveError = "Origin Trace could not save \(Self.display(store.settingsURL)): \(error.localizedDescription). "
-        + "The change holds for this app run."
+        + SavedSettings.unsavedNote(chosen: on, file: store.settingsURL)
     }
     sharingChanged?()
     refresh()

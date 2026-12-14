@@ -88,6 +88,20 @@ struct SavedSettings: Equatable {
     return (SavedSettings(dataSharing: number.boolValue), nil)
   }
 
+  // What Settings adds when a sharing change could not be written. The change
+  // holds for this app run, but the next launch reads the file as it is, so
+  // a failed off says that launch shares again.
+  static func unsavedNote(chosen on: Bool, file url: URL) -> String {
+    let next = read(url).settings.dataSharing
+    if !on && next {
+      return "Data sharing is off for the rest of this app run, but the file still has it on: the next launch shares again."
+    }
+    if on && !next {
+      return "Data sharing applies from the next session of this app run only: the next launch starts with it off."
+    }
+    return "The change holds for this app run."
+  }
+
   func write(to url: URL) throws {
     let object: [String: Any] = ["version": 1, "data_sharing": dataSharing]
     try InvocationSiteSet.writePrivate(

@@ -10,6 +10,7 @@ export const nativeAppSourceFiles = [
   'OriginTraceApp.swift',
   'NativeUIURL.swift',
   'SchemeTaskRegistry.swift',
+  'EvidenceStores.swift',
 ];
 
 export async function readNativeAppSource(root) {

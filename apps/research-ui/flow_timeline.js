@@ -76,7 +76,7 @@ const FLOW_GAP_BUDGETS = {calls: 'a call budget filled; later calls were not rec
   other: 'a budget or limit was reached; later records were not recorded'};
 /** What a named gap means, in a few words, read from the reason's shape in
  * the order the backend's session summary reads it (gap_meaning in
- * session_summary.rs), with the evidence models' sampling labels. An
+ * session_summary/meanings.rs), with the evidence models' sampling labels. An
  * invocation site's own reasons name the site slot. The reason itself is
  * always shown beside it. */
 function flowGapMeaning(reason) {

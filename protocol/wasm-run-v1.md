@@ -261,9 +261,9 @@ of earlier records still paged. `tests/http/wasm_runs.rs` covers the
 confirmation refusal, hash mismatch, contract shapes, storage and listing, that
 the captured bytes and manifest are unchanged after runs, a 2 MiB write and
 7 MiB of reads read back whole through HTTP and `reb-api`, and two runs at
-once, the second waiting its turn. `tests/mcp_stdio.rs` checks that
-`--permission` read-only, ask and auto list and send none of the three
-operations and that full runs and reads a 512 KiB read in pages, and keeps the
-review's proofs of concept (repeated expectations, fuel and import counts, and
-a read-only listing of a Full run's inputs digest) as tests that those channels
-are closed below Full access.
+once, the second waiting its turn. `tests/mcp_stdio/wasm_runs.rs`
+checks that `--permission` read-only, ask and auto list and send none of the
+three operations and that full runs and reads a 512 KiB read in pages, and keeps
+the review's proofs of concept (repeated expectations, fuel and import counts,
+and a read-only listing of a Full run's inputs digest) as tests that those
+channels are closed below Full access.

@@ -109,9 +109,10 @@ OpenAPI operation descriptions in `protocol/openapi.json`.
 - `src/session_context.rs` reports `capture_options` from the launcher's
   `--session-*` labels.
 
-`tests/mcp_stdio.rs` drives agent sessions through a stand-in launcher, and
-`make native-console-check` drives the iframe Console flow through
-`reb-api mcp` against the real C++ bridge and a synthetic browser peer. The
+`tests/mcp_stdio/agent_sessions.rs` and `session_options.rs` drive agent
+sessions through a stand-in launcher, and `make native-console-check` drives
+the iframe Console flow through `reb-api mcp` against the real C++ bridge and
+a synthetic browser peer. The
 recipes are in the [agent cookbook](../../docs/development/agent-cookbook.md)
 and the [`reb-api-workflow` skill](../../.agents/skills/reb-api-workflow/SKILL.md).
 

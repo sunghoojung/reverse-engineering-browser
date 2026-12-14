@@ -1,0 +1,192 @@
+//! Summaries of small stores written here. Each child module holds the
+//! tests of one topic.
+use super::*;
+
+mod exclusions;
+mod gaps;
+mod requests;
+
+/// The summary of a store, from its event index on disk beside it.
+fn summarize(store: &Path, artifacts: &Path, state: &CaptureState<'_>) -> Value {
+    let mut indexes = Indexes::new(
+        store,
+        &store.with_file_name("origin-trace.jsonl"),
+        &store.with_file_name("request-signals.jsonl"),
+    );
+    build(
+        &mut indexes,
+        artifacts,
+        state,
+        Instant::now() + Duration::from_secs(60),
+    )
+    .unwrap()
+}
+
+#[test]
+fn response_body_cases_are_counted_with_their_meaning() {
+    let mut summary = json!({"checks": []});
+    add_response_bodies(
+        &mut summary,
+        Ok(
+            json!({"complete": true, "requests": "8", "snapshots_withheld": "3",
+            "cases": {"captured": "2", "memory_cache": "1", "service_worker": "2", "renderer_answered": "1",
+                "not_captured_session_budget": "2"},
+            "earlier_snapshots": {"not_captured_session_budget": "1"}}),
+        ),
+    );
+    assert_eq!(summary["response_bodies"]["available"], true);
+    assert_eq!(summary["response_bodies"]["snapshots_withheld"], "3");
+    let withheld = summary["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["code"] == "response_snapshots_withheld")
+        .unwrap();
+    assert_eq!(withheld["count"], "3");
+    // Nothing names a control that no longer exists, or an environment
+    // variable a person using the packaged app cannot set.
+    let remedy = withheld["message"].as_str().unwrap();
+    assert!(remedy.contains("retained whole when it ends"), "{remedy}");
+    let media = body_case_meaning("not_captured_type");
+    assert!(media.contains("the browser that recorded"), "{media}");
+    for text in [
+        remedy,
+        media,
+        body_case_meaning("not_captured_session_budget"),
+    ] {
+        assert!(!text.contains("REB_") && !text.contains("Raise"), "{text}");
+    }
+    let cases = summary["response_bodies"]["cases"].as_array().unwrap();
+    assert_eq!(cases.len(), 5);
+    // A refused body that keeps an earlier snapshot is counted as such.
+    assert_eq!(summary["response_bodies"]["earlier_snapshots"], "1");
+    let refused = cases
+        .iter()
+        .find(|case| case["case"] == "not_captured_session_budget")
+        .unwrap();
+    assert_eq!(refused["earlier_snapshots"], "1");
+    assert_eq!(cases[0]["earlier_snapshots"], "0");
+    let worker = cases
+        .iter()
+        .find(|case| case["case"] == "service_worker")
+        .unwrap();
+    assert_eq!(worker["count"], "2");
+    assert!(worker["meaning"].as_str().unwrap().contains("never sees"));
+    let check = summary["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["code"] == "response_bodies_not_observed")
+        .unwrap();
+    assert_eq!(check["count"], "4");
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .contains("2 served by a service worker, 1 reused")
+    );
+    assert!(
+        check["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("4 responses never reached")
+    );
+    let mut quiet = json!({"checks": []});
+    add_response_bodies(
+        &mut quiet,
+        Ok(json!({"complete": true, "requests": "2", "cases": {"captured": "2"}})),
+    );
+    assert!(quiet["checks"].as_array().unwrap().is_empty());
+    // An index that cannot answer leaves the counts unavailable, never the summary.
+    let mut failed = json!({"checks": []});
+    add_response_bodies(&mut failed, Err("The request index is unreadable".into()));
+    assert_eq!(failed["response_bodies"]["available"], false);
+    assert_eq!(
+        failed["response_bodies"]["reason"],
+        "The request index is unreadable"
+    );
+    assert_eq!(failed["response_bodies"]["cases"], json!([]));
+}
+
+fn event(sequence: u64, category: &str, kind: &str, frame: u64, payload: &str) -> Value {
+    json!({"protocol_version":3,"session_id":"9","sequence_number":sequence.to_string(),
+        "monotonic_time_ns":(sequence * 10).to_string(),"navigation_id":"2",
+        "frame_id":frame.to_string(),"artifact_id":"0","request_id":"0","process_id":7,
+        "tab_id":4,"category":category,"type":kind,"payload_encoding":"hex",
+        "payload":hex::encode(payload),"payload_size":payload.len()})
+}
+
+#[test]
+fn summary_counts_frames_gaps_and_names_what_went_wrong() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let mut lines = Vec::new();
+    for (sequence, category, kind, frame, payload) in [
+        (1, "wasm", "module_compiled", 5, ""),
+        (2, "vm", "wasm_dispatch_observation", 5, ""),
+        (3, "vm", "wasm_dispatch_observation", 5, ""),
+        (5, "vm", "gap", 5, "native_wasm_dispatch_budget_incomplete"),
+        (6, "canvas", "api_call", 6, ""),
+    ] {
+        lines.push(event(sequence, category, kind, frame, payload).to_string());
+    }
+    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let state = CaptureState {
+        instance_id: "1:2",
+        capture_mode: "live",
+        broker_connected: true,
+        capture_stopped: false,
+        artifact_receiver_configured: true,
+        artifact_receiver_connected: true,
+    };
+    let summary = summarize(&store, &artifacts, &state);
+    let events = &summary["events"];
+    assert_eq!(events["total"], "5");
+    assert_eq!(events["by_type"][0]["type"], "wasm_dispatch_observation");
+    assert_eq!(events["by_type"][0]["count"], "2");
+    assert_eq!(events["frames"][0]["frame_id"], "5");
+    assert_eq!(events["frames"][0]["count"], "4");
+    assert_eq!(events["frames"][0]["tab_id"], 4);
+    assert_eq!(events["sequence_gaps"], "1");
+    assert_eq!(summary["live_admission"], "ready");
+    let codes = summary["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|check| check["code"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        codes,
+        vec!["wasm_without_artifacts", "sequence_gaps", "named_gap"]
+    );
+    let gap = &summary["checks"][2];
+    assert_eq!(gap["reason"], "native_wasm_dispatch_budget_incomplete");
+    assert!(gap["message"].as_str().unwrap().contains("budget"));
+    assert_eq!(summary["artifacts"]["total"], "0");
+    let text = summary.to_string();
+    assert!(!text.contains(&hex::encode("native_wasm")));
+}
+
+#[test]
+fn an_empty_idle_store_explains_itself() {
+    let root = tempfile::tempdir().unwrap();
+    let state = CaptureState {
+        instance_id: "1:2",
+        capture_mode: "idle",
+        broker_connected: false,
+        capture_stopped: false,
+        artifact_receiver_configured: false,
+        artifact_receiver_connected: false,
+    };
+    let summary = summarize(
+        &root.path().join("events.jsonl"),
+        &root.path().join("artifacts"),
+        &state,
+    );
+    assert_eq!(summary["events"]["total"], "0");
+    assert_eq!(summary["events"]["scope"], "store");
+    assert_eq!(summary["checks"][0]["code"], "capture_not_live");
+    assert_eq!(summary["checks"][1]["code"], "no_events");
+}

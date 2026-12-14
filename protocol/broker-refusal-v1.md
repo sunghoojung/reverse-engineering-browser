@@ -15,7 +15,7 @@ validator are in `src/capture/event.cpp` (`EventRefusalOf`,
 `MakeBrokerRefusal`, `IsValidBrokerRefusal`). The readers apply the same
 rules:
 - the backend's `apps/origin-trace-backend/src/broker_refusal.rs`;
-- the UI's `decodeBrokerRefusal` in `apps/research-ui/evidence_models.js`;
+- the UI's `decodeBrokerRefusal` in `apps/research-ui/evidence_models_responses.js`;
 - `valid_broker_refusal` in `tools/evidence_store_validation/broker_refusal.py`,
   which `tools/validate-evidence-store.py` applies.
 

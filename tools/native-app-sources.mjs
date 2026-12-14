@@ -9,6 +9,7 @@ import {join} from 'node:path';
 export const nativeAppSourceFiles = [
   'OriginTraceApp.swift',
   'NativeUIURL.swift',
+  'SchemeTaskRegistry.swift',
 ];
 
 export async function readNativeAppSource(root) {

@@ -48,6 +48,7 @@ swift_source="${repo_root}/apps/research-ui/macos/OriginTraceApp.swift"
 # the reb:// routes, one file per type or extension. Only the app compiles them.
 app_sources=(
   "${repo_root}/apps/research-ui/macos/NativeUIURL.swift"
+  "${repo_root}/apps/research-ui/macos/SchemeTaskRegistry.swift"
 )
 stored_evidence_backend_source="${repo_root}/apps/research-ui/macos/StoredEvidenceBackend.swift"
 workspace_lease_source="${repo_root}/apps/research-ui/macos/NativeWorkspaceLease.swift"

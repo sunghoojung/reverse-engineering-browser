@@ -70,7 +70,13 @@ to the client's model provider. It also lets an analyst run name a selected
 artifact, which the run reads whole. Credential header values, cookie values
 and the header blocks and cookie lists that hold them are returned only with
 `--allow-content`, as `x-reb-mcp.credential_values` declares; below it they
-stay withheld and no tool schema lets a model ask for them.
+stay withheld and no tool schema lets a model ask for them. Page text in
+`get_browser_snapshot` follows the same rule through the hidden `page_text`
+parameter (`x-reb-mcp.page_text`). One operation returns an image:
+`get_browser_screenshot`, a content read that also needs
+`--allow-session-start`, whose JPEG or PNG is checked against its declared
+type, magic bytes and decoded size before it becomes an MCP image block
+(`x-reb-mcp.image_results`); every other binary response is still refused.
 
 ## Repository ownership
 

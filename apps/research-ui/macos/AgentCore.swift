@@ -261,8 +261,13 @@ let agentPermissionPromptAuto = """
   """
 
 let agentPermissionPromptFull = """
-  Permission: Full access. Tool results include captured content: when you read source, bytecode, disassembly, request and response bodies, cookie values or credential headers such as Authorization, that content goes to the model provider. Read large content in pages: get_artifact_text by offset (utf-8, hex or base64), search_artifact_text for text or, with regex true, a regular expression in every retained file, get_source_format by start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, and search_wasm_inspection for a literal in its rows. Tools that act run without asking, and you can start, drive and end your own live capture sessions with start_live_session and session_action. Start one only for the target the researcher named, open only URLs inside it, and end it when you are done. Your sessions capture what the researcher's do in the app, request content and Canvas images included; set an option false when the question does not need what it keeps. The researcher sees every call and its result and can stop you at any time.
+  Permission: Full access. Tool results include captured content: when you read source, bytecode, disassembly, request and response bodies, cookie values or credential headers such as Authorization, that content goes to the model provider. Read large content in pages: get_artifact_text by offset (utf-8, hex or base64), search_artifact_text for text or, with regex true, a regular expression in every retained file, get_source_format by start_line and line_count, inspect_wasm with row_offset or byte_offset and row_limit, and search_wasm_inspection for a literal in its rows. Tools that act run without asking, and you can start, drive and end your own live capture sessions with start_live_session and session_action. Start one only for the target the researcher named, open only URLs inside it, and end it when you are done. In your own session you can use its browser like a person: get_browser_snapshot reads the page with a ref for each link and control, browser_action clicks, types, presses keys, scrolls, navigates, goes back or forward, reloads, switches and closes tabs and waits for the page to settle, get_browser_tabs lists the tabs and get_browser_screenshot shows the page. Each browser_action result has events_after; pass it as after to get_events to read the records stored since that action started, which can include other tabs and timers. Your sessions capture what the researcher's do in the app, request content and Canvas images included; set an option false when the question does not need what it keeps. The researcher sees every call and its result and can stop you at any time.
   """
+
+// Follows a tool result whose image this loop cannot pass on. CLI drivers
+// read the reb-api server themselves and receive the image as the CLI shows it.
+let agentImageNotShown =
+  "(The tool returned an image, which this agent loop cannot show to the model. Read the page with get_browser_snapshot instead.)"
 
 func agentSystemPrompt(_ level: AgentPermission) -> String {
   let paragraph: String
@@ -303,6 +308,9 @@ enum AgentToolGate {
   static let fullOnly: Set<String> = [
     "get_artifact_text", "search_artifact_text", "search_wasm_inspection", "export_requests_har", "run_wasm_function",
     "get_wasm_runs", "get_wasm_run_memory", "start_live_session", "session_action",
+    // The browser tools act only on a session the agent started, and the
+    // screenshot and page text are captured content.
+    "get_browser_tabs", "get_browser_snapshot", "get_browser_screenshot", "browser_action",
   ]
   // Whether a tool the server listed is offered to the model at this level.
   static func lists(_ name: String, readOnly: Bool, level: AgentPermission) -> Bool {
@@ -1052,7 +1060,14 @@ final class AgentSession {
     }
     do {
       let result = try await client.request("tools/call", params: ["name": name, "arguments": arguments])
-      let text = (result["content"] as? [[String: Any]] ?? []).compactMap { $0["text"] as? String }.joined(separator: "\n")
+      let blocks = result["content"] as? [[String: Any]] ?? []
+      var text = blocks.compactMap { $0["text"] as? String }.joined(separator: "\n")
+      // This loop hands the model text only. A screenshot's image block is
+      // named so the model knows it was not shown, and the image itself is
+      // neither sent nor written to the transcript.
+      if blocks.contains(where: { $0["type"] as? String == "image" }) {
+        text += "\n\(agentImageNotShown)"
+      }
       return ["text": text, "isError": result["isError"] as? Bool ?? false]
     } catch {
       return ["text": agentRedactedError(error.localizedDescription), "isError": true]

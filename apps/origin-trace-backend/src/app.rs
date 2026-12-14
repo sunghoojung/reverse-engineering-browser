@@ -856,6 +856,21 @@ impl App {
                 etag = Some(session_context::etag(&value));
                 value
             }
+            "/api/browser/tabs" => {
+                q.only(&[], &[])?;
+                self.live_only("No browser was read.")?;
+                self.live_browser.tabs().await?
+            }
+            "/api/browser/snapshot" => {
+                let request = crate::browser_page::PageRequest::parse(&q)?;
+                self.live_only("No browser was read.")?;
+                self.live_browser.snapshot(request).await?
+            }
+            "/api/browser/screenshot" => {
+                let request = crate::native_screen::ShotRequest::parse(&q)?;
+                self.live_only("Nothing was captured.")?;
+                self.live_browser.screenshot(request).await?
+            }
             "/api/analysis/catalog" => analysis_catalog::catalog()?,
             "/api/decoder" => self.decoder.state(),
             "/api/live-wasm" => {
@@ -2824,12 +2839,28 @@ impl App {
                 let recording = self.lifecycle.state() == capture::State::Running;
                 self.live_browser.action(value, recording).await
             }
+            "/api/browser/actions" => {
+                validation::schema("BrowserAction", value, 400)?;
+                self.live_only("No browser was changed.")?;
+                let recording = self.lifecycle.state() == capture::State::Running;
+                self.live_browser.browser_action(value, recording).await
+            }
             "/api/capture/actions" => {
                 validation::schema("CaptureAction", value, 400)?;
                 self.capture_action(value).await
             }
             _ => Err(Error::new(404, "Application resource not found")),
         }
+    }
+    /// The browser tools act only on this backend's own live capture.
+    fn live_only(&self, nothing: &str) -> Result<()> {
+        if self.options.capture_mode() != CaptureMode::Live {
+            return Err(Error::conflict(format!(
+                "This backend is not a live capture session. {nothing}"
+            ))
+            .with_code(Code::IdleBackend));
+        }
+        Ok(())
     }
     /// Stop and clear change the capture only through `Capture`'s
     /// transitions; `capture` keeps them from interleaving.

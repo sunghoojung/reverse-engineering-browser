@@ -890,12 +890,67 @@ stop at once, so the selected iframe rarely pauses. Use a breakpoint or an
 exception pause there. With quiet mode on, as it is by default, the page's own
 `debugger;` never stops it; start with `"quiet": false` to let it.
 
+## 33. Use the capture browser like a browser-use agent
+
+Full access, on a session this connection started (recipe 14). Read the page,
+act on a ref, then read what was recorded after it:
+
+```text
+get_browser_snapshot {"limit": 100}
+get_browser_screenshot {"refs": "1"}
+browser_action {"body": {"action": "type", "ref": "e7", "text": "researcher@example.test", "clear": true}}
+browser_action {"body": {"action": "click", "ref": "e9"}}
+browser_action {"body": {"action": "wait", "until": "load"}}
+get_events {"category": "network", "after": "<events_after from the click>", "limit": 50}
+```
+
+Good: the snapshot's `nodes` name every link (`url`), control (`role`, `name`,
+`checked`, `disabled`, `focused`) and frame (`frame_depth`) with a `ref` and a
+viewport rectangle; at Full access they also carry headings (`level`), text
+and field `value`s, and a password field is only `masked`. `visible` false
+means outside the viewport or a frame: `scroll` with that `ref` first. A ref
+stays with its element across snapshots, so take a new snapshot after the page
+changes and keep the refs that still apply. `truncated` with `truncation`
+says a page was too large for one snapshot; `next_offset` with the same
+`snapshot_id` reads more. The screenshot comes back as an image with the
+clickable refs drawn on it.
+
+Every `browser_action` result has `events_after`, the store position before
+it. Pass it as `after` to `get_events` or `wait_for_events` to see the
+requests, scripts and Wasm samples stored since it started, and nothing
+earlier. Other tabs, timers, polling and late records of earlier actions can
+be among them, so read a record's frame, tab and request before tying it to
+the action. `wait` returns `settled` false when
+`timeout_ms` passed first; that is an answer, not an error.
+
+Tabs and navigation:
+
+```text
+get_browser_tabs {}
+browser_action {"body": {"action": "navigate", "url": "https://authorized.example/account"}}
+browser_action {"body": {"action": "new_tab", "url": "https://authorized.example/help"}}
+browser_action {"body": {"action": "switch_tab", "index": 0}}
+browser_action {"body": {"action": "back"}}
+browser_action {"body": {"action": "close_tab", "index": 1}}
+```
+
+`navigate` opens the page in a new tab and closes the one it replaced, so the
+new page has no back history; `previous_tab_kept` names why the old tab
+stayed, if it did. `back`, `forward` and `reload` press the browser's own menu
+items. The last tab is never closed (`state_conflict`); end the session
+instead. `dependency_unavailable` names the app that needs Accessibility (and,
+for the screenshot, Screen Recording); `state_conflict` on a ref means its
+element left the page, so take a new snapshot. Only act on the authorized
+target: these are real clicks and keys.
+
 ## Response shapes at a glance
 
 | Tool | Look at |
 | --- | --- |
 | `get_session_summary` | `checks`, `events.by_type`, `events.frames`, `artifacts.items` |
 | `get_events` | `events`, `named_gaps`, `query` |
+| `get_browser_snapshot` | `nodes` (`ref`, `role`, `name`, `visible`), `next_offset`, `truncated`, `text_nodes_withheld` |
+| `browser_action` | `ok`, the action's own fields, `events_after` |
 | `get_artifacts` | `artifacts`, `query` |
 | `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |

@@ -404,6 +404,19 @@ export async function checkAgentPanel() {
   assert.deepEqual(copy(runtimeCalls.find(call => call.op === 'decide')), {op: 'decide', callId: 'c1', allow: true}, 'Allow once resumes the graph');
   assert.match(logNode.querySelector('.agent-approval').textContent, /Allowed once/);
   assert.ok(posted.some(message => message.op === 'transcriptAppend' && message.row.role === 'tool' && message.row.state === 'done'), 'tool rows are kept locally');
+  // A browser action says in words what it does to the capture browser,
+  // and counts typed text rather than repeating it.
+  emit({type: 'approval', turnId: 't', callId: 'c2', name: 'browser_action', arguments: '{"body":{"action":"navigate","url":"https://example.test/next"}}'});
+  await settle();
+  const browserCard = logNode.querySelector('[data-approve="c2"]').closest('.agent-approval');
+  assert.match(browserCard.textContent, /Open https:\/\/example\.test\/next in place of the active tab\./);
+  logNode.querySelector('[data-approve="c2"]').click();
+  await settle();
+  emit({type: 'tool', id: 'tool-c3', turnId: 't', name: 'browser_action', arguments: '{"body":{"action":"type","ref":"e4","text":"hunter2","submit":true}}', state: 'done', result: '{}', resultBytes: 2});
+  await settle();
+  const typed = logNode.querySelector('[data-row-id="tool-c3"] .agent-tool-args');
+  assert.equal(typed.textContent, 'Type 7 characters into e4, then press Enter');
+  assert.doesNotMatch(logNode.querySelector('[data-row-id="tool-c3"] .agent-tool-summary').textContent, /hunter2/);
   emit({type: 'turnEnd', turnId: 't', inputTokens: 1200, outputTokens: 34});
   await settle();
   assert.ok(posted.some(message => message.op === 'turn' && message.running === false), 'native knows the turn ended');

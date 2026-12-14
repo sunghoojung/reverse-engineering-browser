@@ -727,10 +727,16 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             assert!(ids.insert(id), "Duplicate operation ID: {id}");
         }
     }
-    assert_eq!(ids.len(), 73, "Review route coverage when the API changes");
+    assert_eq!(ids.len(), 77, "Review route coverage when the API changes");
     assert!(ids.contains("get_wasm_run_memory"));
     assert!(ids.contains("export_requests_har"));
     assert!(ids.contains("get_backend_map"));
+    assert!(
+        ids.contains("get_browser_tabs")
+            && ids.contains("get_browser_snapshot")
+            && ids.contains("get_browser_screenshot")
+            && ids.contains("browser_action")
+    );
     assert!(ids.contains("get_wasm_pseudocode"));
     assert!(ids.contains("search_wasm_inspection"));
     assert!(ids.contains("get_wasm_pseudocode"));
@@ -823,7 +829,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             operation_count += 1;
         }
     }
-    assert_eq!(operation_count, 73);
+    assert_eq!(operation_count, 77);
     let schemas = &spec["components"]["schemas"];
     let mut action_count = 0;
     for name in [
@@ -836,6 +842,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
         "SessionAction",
         "JsInvocationSiteAction",
         "LiveWasmAction",
+        "BrowserAction",
     ] {
         let variants = schemas[name]["oneOf"]
             .as_array()
@@ -896,8 +903,11 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // and call_function. set_wasm_function_name is the narrow AnalystAction
     // write of one researcher Wasm name. interrupt is the NativeConsoleAction
     // that stops a running command, and add_document_start and
-    // remove_document_start change an armed set without replacing it.
-    assert_eq!(action_count, 44);
+    // remove_document_start change an armed set without replacing it. The
+    // twelve BrowserAction variants are click, type, press, scroll,
+    // navigate, new_tab, back, forward, reload, switch_tab, close_tab and
+    // wait.
+    assert_eq!(action_count, 56);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {
@@ -988,6 +998,31 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             .collect::<BTreeSet<_>>();
         assert_eq!(action_names(name), names, "Dispatch coverage: {name}");
     }
+    // browser_page::parse_action dispatches on one arm per line at its
+    // first indent; the inner matches of wait sit deeper.
+    let browser = include_str!("../src/browser_page/actions.rs")
+        .split_once("pub fn parse_action(")
+        .unwrap()
+        .1
+        .split_once("\n}\n")
+        .unwrap()
+        .0
+        .lines()
+        .filter_map(|line| line.strip_prefix("        Some("))
+        .flat_map(|line| {
+            line.split("=>")
+                .next()
+                .unwrap()
+                .split('"')
+                .skip(1)
+                .step_by(2)
+        })
+        .collect::<BTreeSet<_>>();
+    assert_eq!(
+        action_names("BrowserAction"),
+        browser,
+        "Dispatch coverage: BrowserAction"
+    );
     let workspace = include_str!("../src/workspace.rs")
         .split_once("let expected_action = match kind {")
         .unwrap()
@@ -9554,6 +9589,234 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
     assert!(text.contains("the session is still running"), "{text}");
     assert!(!text.contains("Start a new live session"), "{text}");
     assert_eq!(server.get("/api/health").await.status(), 200);
+}
+
+/// The browser tools act only on this backend's own live capture browser,
+/// validate every request before anything platform specific runs, and say
+/// where in the store an action's evidence starts.
+#[cfg(unix)]
+#[tokio::test]
+async fn browser_tools_drive_only_this_sessions_capture_browser() {
+    use std::os::unix::fs::PermissionsExt;
+    let code = |bytes: Vec<u8>| serde_json::from_slice::<Value>(&bytes).unwrap()["code"].clone();
+    let reads = [
+        "/api/browser/tabs",
+        "/api/browser/snapshot",
+        "/api/browser/screenshot",
+    ];
+    let idle = Server::start().await;
+    for route in reads {
+        let bytes = assert_contract_response(idle.get(route).await, "get", route, 409).await;
+        assert_eq!(code(bytes), "idle_backend", "{route}");
+    }
+    let wait = json!({"action":"wait","until":"network_idle","quiet_ms":100,"timeout_ms":2000});
+    let response = idle.action("/api/browser/actions", wait.clone()).await;
+    let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+    assert_eq!(code(bytes), "idle_backend");
+    // Queries are checked before the backend is asked anything.
+    for route in [
+        "/api/browser/tabs?index=1",
+        "/api/browser/snapshot?offset=3",
+        "/api/browser/snapshot?limit=0",
+        "/api/browser/snapshot?limit=1001",
+        "/api/browser/snapshot?page_text=yes",
+        "/api/browser/screenshot?max_width=100",
+        "/api/browser/screenshot?format=gif",
+        "/api/browser/screenshot?refs=2",
+    ] {
+        let path = route.split('?').next().unwrap();
+        assert_contract_response(idle.get(route).await, "get", path, 400).await;
+    }
+
+    let root = tempfile::tempdir().unwrap();
+    let socket = root.path().join("broker.sock");
+    let profile = root.path().join("profile");
+    std::fs::create_dir_all(&profile).unwrap();
+    let record = root.path().join("brave-args");
+    let brave = root.path().join("brave.sh");
+    // SIGUSR1 ends `sleep` as it ends the real broker, so capture can stop.
+    let mut broker_process = Command::new("sleep").arg("60").spawn().unwrap();
+    let server = Server::start_with_args(&[
+        "--socket".into(),
+        socket.display().to_string(),
+        "--broker-pid".into(),
+        broker_process.id().to_string(),
+        "--brave-binary".into(),
+        brave.display().to_string(),
+        "--brave-profile".into(),
+        profile.display().to_string(),
+        "--launcher-pid".into(),
+        "1".into(),
+    ])
+    .await;
+    let mut broker = FakeBroker::start(server.root.path(), &socket);
+    let call = |body: Value| server.action("/api/browser/actions", body);
+    // Session actions, unknown fields and unsafe URLs never reach a browser.
+    for body in [
+        json!({"action":"list_inputs"}),
+        json!({"action":"open_url","url":"https://example.test/"}),
+        json!({"action":"end","confirm":true}),
+        json!({"action":"reset_wasm_sample_budgets"}),
+        json!({"action":"click"}),
+        json!({"action":"click","ref":"12"}),
+        json!({"action":"click","ref":"e0"}),
+        json!({"action":"click","ref":"e1","x":1,"y":1}),
+        json!({"action":"type","text":"a","ref":"e1","clear":"yes"}),
+        json!({"action":"navigate","url":"javascript:alert(1)"}),
+        json!({"action":"navigate","url":"chrome://settings"}),
+        json!({"action":"navigate","url":"https://user:pw@example.test/"}),
+        json!({"action":"new_tab"}),
+        json!({"action":"back","steps":2}),
+        json!({"action":"switch_tab"}),
+        json!({"action":"switch_tab","index":200}),
+        json!({"action":"close_tab","index":-1}),
+        json!({"action":"wait","until":"idle"}),
+        json!({"action":"wait","timeout_ms":60000}),
+    ] {
+        let response = call(body.clone()).await;
+        assert_contract_response(response, "post", "/api/browser/actions", 400).await;
+    }
+    assert!(!record.exists(), "no request may reach the browser");
+    // No process holds the profile yet.
+    for route in reads {
+        let bytes = assert_contract_response(server.get(route).await, "get", route, 409).await;
+        assert_eq!(code(bytes), "target_unavailable", "{route}");
+    }
+    let bytes = assert_contract_response(
+        call(wait.clone()).await,
+        "post",
+        "/api/browser/actions",
+        409,
+    )
+    .await;
+    assert_eq!(code(bytes), "target_unavailable");
+
+    // A stand-in capture browser, as in the session action test: it records
+    // how it was invoked and a native record lands in the store.
+    std::fs::write(
+        &brave,
+        format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nprintf '%s\\n' '{}' >> '{}'\n",
+            record.display(),
+            metadata_event(1),
+            server.root.path().join("events.jsonl").display()
+        ),
+    )
+    .unwrap();
+    std::fs::set_permissions(&brave, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::os::unix::fs::symlink(
+        format!("test-host-{}", std::process::id()),
+        profile.join("SingletonLock"),
+    )
+    .unwrap();
+    // A wait reads only the store, so it runs anywhere.
+    let settled = assert_contract_response(
+        call(wait.clone()).await,
+        "post",
+        "/api/browser/actions",
+        200,
+    )
+    .await;
+    let settled = serde_json::from_slice::<Value>(&settled).unwrap();
+    assert_eq!(settled["settled"], true);
+    assert_eq!(settled["network_records"], 0);
+    assert_eq!(settled["events_after"], "0");
+    // A wait that cannot settle answers at timeout_ms, its last poll
+    // included, so a client never times out first.
+    let short = json!({"action":"wait","quiet_ms":10000,"timeout_ms":400});
+    let unsettled =
+        assert_contract_response(call(short).await, "post", "/api/browser/actions", 200).await;
+    let unsettled = serde_json::from_slice::<Value>(&unsettled).unwrap();
+    assert_eq!(unsettled["settled"], false);
+    let waited = unsettled["waited_ms"].as_u64().unwrap();
+    assert!((400..1400).contains(&waited), "{unsettled}");
+    let longest = json!({"action":"wait","timeout_ms":20001});
+    assert_contract_response(call(longest).await, "post", "/api/browser/actions", 400).await;
+    // new_tab is the open_url relay, and events_after finds what was stored after it.
+    let opened = call(json!({"action":"new_tab","url":"https://example.test/a"})).await;
+    let opened = assert_contract_response(opened, "post", "/api/browser/actions", 200).await;
+    let opened = serde_json::from_slice::<Value>(&opened).unwrap();
+    assert_eq!(opened["capture_observed"], true);
+    assert!(
+        std::fs::read_to_string(&record)
+            .unwrap()
+            .lines()
+            .any(|line| line == "https://example.test/a")
+    );
+    let after = opened["events_after"].as_str().unwrap();
+    let caused: Value = server
+        .get(&format!("/api/events?after={after}"))
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(caused["events"].as_array().unwrap().len(), 1, "{caused}");
+    // A ref names an element of the latest snapshot and there is none, so
+    // the answer is a new snapshot, before any Accessibility check. Other
+    // platforms have no browser control at all.
+    std::fs::remove_file(&record).unwrap();
+    let no_snapshot = if cfg!(target_os = "macos") {
+        "state_conflict"
+    } else {
+        "dependency_unavailable"
+    };
+    for body in [
+        json!({"action":"click","ref":"e1"}),
+        json!({"action":"type","text":"hello","ref":"e2","clear":true,"submit":true}),
+        json!({"action":"scroll","ref":"e3"}),
+    ] {
+        let response = call(body.clone()).await;
+        let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+        assert_eq!(code(bytes), no_snapshot, "{body}");
+    }
+    // Everything else needs Accessibility (and the screenshot Screen
+    // Recording), which a test process never has, or a window this test
+    // process does not own. navigate checks them before it opens anything.
+    for body in [
+        json!({"action":"navigate","url":"https://example.test/b"}),
+        json!({"action":"press","key":"Enter"}),
+        json!({"action":"back"}),
+        json!({"action":"reload"}),
+        json!({"action":"switch_tab","index":0}),
+        json!({"action":"close_tab"}),
+        json!({"action":"wait","until":"load","timeout_ms":500}),
+    ] {
+        let response = call(body.clone()).await;
+        let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+        let reason = code(bytes);
+        assert!(
+            reason == "dependency_unavailable" || reason == "target_unavailable",
+            "{body}: {reason}"
+        );
+    }
+    assert!(!record.exists(), "a refused navigate opens nothing");
+    for route in reads {
+        let bytes = assert_contract_response(server.get(route).await, "get", route, 409).await;
+        let reason = code(bytes);
+        assert!(
+            reason == "dependency_unavailable" || reason == "target_unavailable",
+            "{route}: {reason}"
+        );
+    }
+    // With capture stopped, driving the browser would leave no evidence, so
+    // nothing reaches it, not even the relay that needs no Accessibility.
+    let exited = std::thread::spawn(move || {
+        broker_process.wait().unwrap();
+        broker.exit();
+    });
+    capture_action(&server, json!({"action":"stop"}), 200).await;
+    exited.join().unwrap();
+    for body in [
+        json!({"action":"new_tab","url":"https://example.test/stopped"}),
+        json!({"action":"navigate","url":"https://example.test/stopped"}),
+        json!({"action":"click","ref":"e1"}),
+        wait,
+    ] {
+        let response = call(body.clone()).await;
+        let bytes = assert_contract_response(response, "post", "/api/browser/actions", 409).await;
+        assert_eq!(code(bytes), "native_capture_unavailable", "{body}");
+    }
+    assert!(!record.exists(), "a refused new_tab relays nothing");
 }
 
 fn source_facts_document(source: &str) -> Value {

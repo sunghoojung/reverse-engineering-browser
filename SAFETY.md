@@ -31,7 +31,10 @@ it.
     reload repeatedly or spread the pages across sessions;
   - follow links and scroll, and use no other control: do not type, submit
     forms, place orders, or press anything that changes state on the server
-    or starts a challenge; agents send no input actions beyond scroll;
+    or starts a challenge; agents send no input actions beyond scroll, so of
+    `browser_action` they use only `scroll`, `wait`, `switch_tab`, and
+    `new_tab` or `navigate` for a page the researcher named, and never read
+    page text or a screenshot, which need Full access;
   - send no request the page itself would not send, and do not replay,
     modify, fuzz or probe requests;
   - do not run Console commands or document-start scripts, arm debugger watch
@@ -340,8 +343,10 @@ it.
   in [Native debugger pause v1](protocol/native-debugger-pause-v1.md) and
   [Native debugger v1](docs/product/native-debugger-v1.md).
 - An agent starts, drives and ends a live capture session only through the
-  session tools: `start_live_session` or `reb-api session start`, and
-  `session_action` with `open_url` or `end`. They stay hidden until the
+  session tools: `start_live_session` or `reb-api session start`,
+  `session_action` with `open_url` or `end`, and the browser tools
+  `get_browser_tabs`, `get_browser_snapshot`, `get_browser_screenshot` and
+  `browser_action`. They stay hidden until the
   researcher runs the MCP server with `--allow-effects` and
   `--allow-session-start`. Those flags are not authorization. The researcher
   still names the authorized target, or the public pages for passive
@@ -380,6 +385,43 @@ it.
   application. `list_inputs` reads control names, which are page text; it
   does not read field values, though a name can include label text that
   embeds one. No DevTools protocol or page JavaScript is involved.
+  `browser_action` `click`, `type`, `press` and `scroll` are the same input
+  under the same checks; a ref names an element of the latest
+  `get_browser_snapshot` and is refused once that element leaves the page.
+- The browser tools touch browser UI in exactly these ways, each on an
+  element the capture browser exposes for people, in the window of the
+  process that holds this session's profile, and only with Accessibility:
+  - `switch_tab` presses one tab of the window's tab strip, the tab group
+    outside every web page, so a page's own tab widgets are never taken for
+    browser tabs; if the press is ignored it marks that tab selected. It only
+    changes which tab is shown.
+  - `close_tab`, and `navigate` for the tab it replaces, press that tab's own
+    close button, never a shortcut whose target depends on focus. The last
+    tab is never closed, so the window and its capture stay.
+  - `back`, `forward` and `reload` press the menu item whose key equivalent
+    is Command-[, Command-] or Command-R, matched by that key equivalent and
+    never by its localized title, so a different item cannot be pressed and
+    Shift-Command-R never matches. The capture browser is brought to the
+    front first, as for input, so they act on its active tab.
+  - `navigate` and `new_tab` hand one HTTP(S) URL without credentials to the
+    running capture browser through the same relay as `open_url`. Nothing
+    types into the address bar or any other browser field, so no free text
+    reaches browser UI and no other scheme opens.
+
+  These are safe for the same reasons as input: they reach only this
+  session's capture browser, use no DevTools protocol, extension or page
+  JavaScript, share the machine-wide input lock, and are refused while
+  capture is stopped, so driving the browser always leaves evidence. Each
+  result names the store position before the action (`events_after`).
+  Reading tabs, a snapshot or a screenshot sends no input. Tab titles, the
+  active page's URL, link targets and control names are page text returned
+  wherever the tools are listed, as with `list_inputs`. Headings, text runs,
+  image descriptions and field values (`page_text`) and screenshots are
+  captured content, returned only at Full access (`--allow-content`).
+  Password field values are never read. A screenshot captures only the page
+  rectangle of the capture browser's own window, never other windows, the
+  desktop or browser chrome, is never written to disk, and needs Screen
+  Recording granted to the app that started the session.
 - Run mutable tools in a disposable experiment context by default. Experiments
   do not read or modify baseline tabs, production cookies, storage, or
   credentials. Never execute extracted code automatically or as a side effect
@@ -559,7 +601,10 @@ of the data-handling policy:
 | App-started Metadata content switches, digest default and agent-session exclusion | `LiveCaptureContent.resolve` and `LiveSessionCoordinator.captureDefaults` (Metadata turns request content, Canvas images and digests off; digests by default in Content mode with saved sites only, where an explicit value wins) and `session_launch.rs` (agent sessions remove an inherited site file and digest switch, and arm only named sites from a private copy) |
 | In-app agent permission level and per-call decision for the LangGraph and CLI loops | `AgentPermission.requested` (the level consent sends) and `AgentToolGate` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift), held by `enable` and changed only by `lowerPermission` in [`AgentBridge.swift`](apps/research-ui/macos/AgentBridge.swift), which alone save a level (`AgentPreferences`) |
 | Tool server content, effect and session-start gates (`--permission`, `--allow-content`, `--allow-session-start`) | [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs) |
-| Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `credential_parameter` in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
+| Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |
+| Browser tools only on the agent's own session; page text and screenshots only at Full access | `x-reb-mcp.session_start`, `content_reads`, `page_text` and `image_results` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` and `project_image` in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs); `AgentToolGate.fullOnly` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift); `PageRequest` and `render_page` in [`browser_page/snapshot.rs`](apps/origin-trace-backend/src/browser_page/snapshot.rs) |
+| Browser UI actions limited to tab selection, a tab's close button, the Back, Forward and Reload menu items and the URL relay | `parse_action` in [`browser_page/actions.rs`](apps/origin-trace-backend/src/browser_page/actions.rs), `tab_strip` and `close_button` in [`browser_page/tabs.rs`](apps/origin-trace-backend/src/browser_page/tabs.rs), `menu_item` in [`browser_page/menu.rs`](apps/origin-trace-backend/src/browser_page/menu.rs); `switch_tab`, `close_tab`, `history` and `navigation_finish` in [`native_input.rs`](apps/origin-trace-backend/src/native_input.rs) and [`native_input/mac/tabs.rs`](apps/origin-trace-backend/src/native_input/mac/tabs.rs); `LiveBrowser::browser_action` in [`live_browser.rs`](apps/origin-trace-backend/src/live_browser.rs), which refuses while capture is stopped |
+| Screenshot cropped to the capture browser's page, bounded and never stored | `capture` in [`native_screen.rs`](apps/origin-trace-backend/src/native_screen.rs) |
 | Message task origins bounded before they are read and validated before use | `CloneableMessage` traits and `ShallowClone` in Chromium patch `0047-carry-message-task-origins.patch`, then `DecodeNativeTaskOrigin` in the overlay's `common/native_request_stack.h` |
 | Origin allowlisting | Not implemented; the native event envelope lacks trustworthy origin identity |
 

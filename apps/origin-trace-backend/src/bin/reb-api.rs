@@ -98,9 +98,11 @@ enum Action {
         /// Also list the content reads (get_artifact_text, search_artifact_text,
         /// search_wasm_inspection, export_requests_har, and the offline Wasm
         /// runs run_wasm_function, get_wasm_runs and get_wasm_run_memory, the
-        /// first of which also needs --allow-effects) and lay out request and
-        /// response bodies with get_source_format. Their results are captured
-        /// content that goes to the model provider. Not authorization.
+        /// first of which also needs --allow-effects, and get_browser_screenshot,
+        /// which also needs --allow-session-start) and lay out request and
+        /// response bodies with get_source_format. get_browser_snapshot then
+        /// also returns page text. Their results are captured content that goes
+        /// to the model provider. Not authorization.
         #[arg(long, conflicts_with = "omit_content")]
         allow_content: bool,
         /// One ordered level in place of the individual flags: read-only, ask,

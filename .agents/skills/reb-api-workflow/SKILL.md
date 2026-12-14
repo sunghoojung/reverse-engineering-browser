@@ -1,6 +1,6 @@
 ---
 name: reb-api-workflow
-description: Use the local Origin Trace reb-api MCP tools or CLI to inspect an authorized capture session, check whether capture worked, find Wasm modules and samples, follow native requests, run the native Console in a chosen frame (including cross-site iframes), arm document-start scripts for child frames, correlate exact captured evidence, and build offline client code with synthetic tests. Use for Codex or Claude Code research workflows, not automatic replay or agent/account setup.
+description: Use the local Origin Trace reb-api MCP tools or CLI to inspect an authorized capture session, check whether capture worked, find Wasm modules and samples, follow native requests, drive your own session's capture browser like a browser-use agent (snapshot with refs, screenshot, click, type, navigate, tabs) and read the evidence recorded after each action, run the native Console in a chosen frame (including cross-site iframes), arm document-start scripts for child frames, correlate exact captured evidence, and build offline client code with synthetic tests. Use for Codex or Claude Code research workflows, not automatic replay or agent/account setup.
 ---
 
 # Work with the local REB API
@@ -43,6 +43,8 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Start a session with named capture options | `start_live_session` (needs `--permission full`, or `--allow-effects --allow-session-start`) or `reb-api session start` |
 | Open a page in a session you started, or end it | `session_action` with `open_url` or `end` (listed with `--allow-session-start`; check `capture_observed`) |
 | Click, type, press keys or scroll in that page | `session_action` with `list_inputs`, then `click`, `type`, `press` or `scroll` (needs macOS Accessibility for the app that started the session) |
+| Read that page with element refs, see it, and list its tabs | `get_browser_snapshot`, `get_browser_screenshot` (an image; `refs` 1 draws the refs), `get_browser_tabs` (need `--permission full`; see the browser-use recipe below) |
+| Click or type by ref, navigate, open, switch or close tabs, back, forward, reload, wait | `browser_action`; pass its `events_after` as `after` to `get_events` to read the records stored since it started |
 | Which documents and frames are open? | `get_native_console` (needs `--allow-effects`) |
 | Run JavaScript in one document or iframe | `native_console_action` `connect_live`, then `evaluate` or `runtime` |
 | Run a snippet before a frame's own scripts | `native_console_action` `arm_document_start`, then `get_native_console_document_start` |
@@ -171,6 +173,48 @@ Track calls to a function across sessions: `get_artifacts {"kind":
 with `js_invocation_saved_sites: true`; `get_events` with `type:
 js_invocation_start,js_invocation_settle,js_invocation_request` reads the
 calls.
+
+## Browser-use recipe
+
+On a session this connection started, drive the capture browser like a
+person and keep each step tied to its evidence. These steps are for an
+authorized target with `--permission full`; passive observation of public
+pages uses the narrower setup below.
+
+1. `start_live_session {"url": "<authorized page>"}`.
+2. `get_browser_snapshot {"limit": 100}`. Pick a node by `role` and `name`;
+   its `ref` (`e7`) is what you act on. `get_browser_screenshot {"refs": "1"}`
+   shows the page with the clickable refs drawn when layout matters.
+3. `browser_action {"body": {"action": "click", "ref": "e7"}}`, or `type`
+   with `ref`, `text`, `clear` and `submit`, `scroll` with `ref` for an
+   element that is not `visible`, `navigate` or `new_tab` with a URL inside
+   the authorization, `back`, `forward`, `reload`, `switch_tab` or
+   `close_tab` with an index from `get_browser_tabs`.
+4. `browser_action {"body": {"action": "wait", "until": "load"}}` (or the
+   default `network_idle`); `settled` false means the timeout came first.
+5. `get_events {"after": "<events_after of step 3>", "category": "network"}`
+   reads the records stored since that action started. Other tabs, timers,
+   polling and late records of earlier steps land there too, so check a
+   record's frame, tab and request before tying it to the action; follow
+   them with `get_request_headers`, `get_request_stack` or `get_artifacts` as
+   usual.
+6. Take a new snapshot after the page changes. A ref whose element left the
+   page is refused (`state_conflict`), never clicked elsewhere.
+7. `session_action {"body": {"action": "end", "confirm": true}}`.
+
+`dependency_unavailable` names the app that needs Accessibility (every
+browser tool) or Screen Recording (the screenshot); ask the researcher to
+grant it and reopen that app. These are real clicks and keys, so act only on
+the authorized target. Recipe 33 in the cookbook has more.
+
+Passive observation of public pages (SAFETY.md) never uses Full access,
+since its evidence must not reach a model provider. Connect with
+`--allow-effects --allow-session-start --omit-content` instead of
+`--permission full`, start with `fresh_profile` true, and of
+`browser_action` use only `scroll`, `wait`, `switch_tab`, and `new_tab` or
+`navigate` for a page the researcher named. Page text and the screenshot
+are not offered at that level; read structure with `get_browser_snapshot`
+and the evidence reads.
 
 ## Follow exact evidence
 

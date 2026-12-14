@@ -603,7 +603,7 @@ const TRAFFIC_SHORT_SPLIT_HEIGHT = 800;
 // 130 px floor, the strip at its need (data-need, the selected tab beside the
 // "+N tabs" menu, from fitRequestTabScopes in app.js), the Domain filter at
 // its own width, and the 8 px margins and gaps around the three. A docked
-// workspace can leave the list 420 px, too narrow for that line.
+// workspace can leave the list 540 px, too narrow for that line.
 const TRAFFIC_SCOPE_INLINE_SPACE = 130 + 4 * 8;
 function watchTrafficSplit(grid) {
   const list = grid?.querySelector('.request-pane'), detail = grid?.querySelector('.detail-pane');

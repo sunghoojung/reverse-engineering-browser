@@ -2654,6 +2654,14 @@ var(--panel);
         #screen-traffic .traffic-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 50%) minmax(0, 1fr); overflow: hidden; }
         .request-pane { border-right: 0; border-bottom: 1px solid var(--line); }
       }
+      /* Traffic as narrow as that window leaves it stacks the same way in any
+         window, such as beside a dock dragged wide: side by side, the
+         inspector would get no width. */
+      #screen-traffic { container: traffic / inline-size; }
+      @container traffic (max-width: 900px) {
+        #screen-traffic .traffic-grid[data-detail-open="true"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 50%) minmax(0, 1fr); }
+        #screen-traffic .traffic-grid[data-detail-open="true"] .request-pane { border-right: 0; border-bottom: 1px solid var(--line); }
+      }
       @media (max-width: 600px) {
         .request-name { gap: 4px; }
         .request-host { display: none; }
@@ -2788,6 +2796,9 @@ var(--panel);
 .pane-divider[data-axis="y"]::after { inset: calc(var(--pane-divider-reach) - 1px) 0; }
 .pane-divider:hover::after, .pane-divider:focus-visible::after { background: var(--accent); }
 .pane-divider:focus-visible { box-shadow: inset 0 0 0 1px var(--accent); background: var(--accent-soft); }
+/* Across a grid gap, as between the workspace panels, the gap itself shows the
+   split; its line appears only on hover and focus. */
+.pane-divider[data-gap]:not(:hover, :focus-visible)::after { background: transparent; }
 body.resizing-panes-x, body.resizing-panes-x * { cursor: col-resize !important; user-select: none !important; }
 body.resizing-panes-y, body.resizing-panes-y * { cursor: row-resize !important; user-select: none !important; }
 

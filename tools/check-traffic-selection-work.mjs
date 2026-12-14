@@ -708,9 +708,11 @@ for (const change of [
   for (const name of ['renderShellStatus', 'setNetworkNotice', 'renderEvidence', 'renderDebugger', 'renderSources',
     'renderVmLab', 'renderApiCollection', 'renderLocalAnalyst', 'setToolsNotice', 'renderTools']) context[name] = noop;
   context.renderRequests = () => assert.equal(state.trafficRenderedView, null, 'Preview retires the old snapshot before repaint');
+  // useStandalonePreview ends evidence_poll.js.
+  const poll = await readFile(new URL('../apps/research-ui/evidence_poll.js', import.meta.url), 'utf8');
   const api = runInNewContext(part(app, '      function resetRequestSelection()', '      function renderRequestCount(') +
     part(app, '      function setEventConnection(', '      function useStandalonePreview()') +
-    part(app, '      function useStandalonePreview()', '      function enableTabKeyboardNavigation(') +
+    poll.slice(poll.indexOf('      function useStandalonePreview()')) +
     ';({resetRequestSelection, useStandalonePreview})', context);
   api.resetRequestSelection(); assert.equal(state.trafficRenderedView, null);
   state.trafficRenderedView = {requests: oldRequests};

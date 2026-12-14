@@ -89,7 +89,8 @@ async function loadHarness(root) {
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
     section(app, '      function vmField(', '      function vmSessionPresentation(') +
     section(app, '      function renderVmDetail(', '      function rebuildTrafficRequests(') +
-    section(app, '      function showScreen(', '      async function refresh()') +
+    section(app, '      function showScreen(', '      function enableTabKeyboardNavigation(') +
+    section(app, '      // Evidence times are relative to the store', '      async function refresh()') +
     section(app, "      elements.requestVmCandidates.addEventListener(", '      elements.sourceWindowPrevious.addEventListener(') +
     `\n({state, refreshVmAnalysis, refreshVmOpcodeWorkspace, showScreen, renderVmLab, renderVmDetail,
       vmRequestSelection, vmRequestSelectionKey, isVmRequestSelection, isVmExactRequestLink,

@@ -198,7 +198,8 @@ export async function checkNativeRequestBacktrace(root) {
 // Cmd/Ctrl + digit follows the visible order.
 export async function checkSidebarNavigation(root) {
   const app=await readResearchUiApp(root);
-  const source=app.slice(app.indexOf('      function showScreen('),app.indexOf('      async function refresh()'));
+  const source=app.slice(app.indexOf('      function showScreen('),app.indexOf('      function enableTabKeyboardNavigation('))+
+    app.slice(app.indexOf('      // Evidence times are relative to the store'),app.indexOf('      async function refresh()'));
   const html=await readFile(join(root,'apps/research-ui/index.html'),'utf8');
   const sidebar=html.slice(html.search(/<aside\b[^>]*class="sidebar"/),html.indexOf('</aside>'));
   const nav=sidebar.slice(sidebar.indexOf('<nav class="primary-nav"'),sidebar.indexOf('</nav>'));
@@ -502,7 +503,7 @@ async function checkInvestigationReturns(root) {
       selectedSource:()=>null,sourceFactsPanel:{cancel:noop},float32Panel:{cancel:noop},evidenceWorkspace:{setVisible:noop},retireCanvasPreviews:noop,
       renderRequests:noop,updateSelectionSummary:noop,renderInspector:noop,fieldSets:{body:[]},elements:{requestRows:{querySelectorAll:()=>[row]},requestFilter:row}});
     const run=code=>runInContext(code,context);
-    run(rootFunction+'\n'+nav+'\n'+section('      function showScreen(', '      async function refresh()'));
+    run(rootFunction+'\n'+nav+'\n'+section('      function showScreen(', '      function enableTabKeyboardNavigation(')+section('      // Evidence times are relative to the store', '      async function refresh()'));
     context.entry={screen:'traffic',label:'Requests',request:run('investigationRequestIdentity(state.requests[0])'),inspectorTab:'evidence',fieldTab:'body',fieldPath:'',focus:'#trace-origin',scroll:[]};
     document.activeElement=back;
     assert(run('restoreInvestigation(entry)'));

@@ -7,6 +7,16 @@ let windowSizes: [(name: String, width: CGFloat, height: CGFloat)] = [
 ]
 
 final class OriginTraceRenderedUITests: XCTestCase {
+  // Screens checked at the workspace minimums. Beside the Console, VM and
+  // Collection (#594), Flow and Evidence already clip at the default Console
+  // height of a 1180x679 window, so they are left out there. Analyst with a
+  // saved file, which earlier tests leave, clips its run cards in a 1180x679
+  // window with neither open, so it is left out of both.
+  let consoleScreens = ["traffic", "sources", "signals", "backend", "tools"]
+  let dockScreens = ["traffic", "sources", "vm", "signals", "backtrace", "backend", "api-collection", "tools"]
+
+  var reloadStarted = false
+
   override func setUp() {
     continueAfterFailure = true
   }
@@ -91,14 +101,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
     print("RENDERED_UI_REVEALED \(context) \(try await ui.json("__rebUiProbe.box(\(String(reflecting: selector)))"))")
   }
 
-  // Screens checked at the workspace minimums. Beside the Console, VM and
-  // Collection (#594), Flow and Evidence already clip at the default Console
-  // height of a 1180x679 window, so they are left out there. Analyst with a
-  // saved file, which earlier tests leave, clips its run cards in a 1180x679
-  // window with neither open, so it is left out of both.
-  let consoleScreens = ["traffic", "sources", "signals", "backend", "tools"]
-  let dockScreens = ["traffic", "sources", "vm", "signals", "backtrace", "backend", "api-collection", "tools"]
-
   func views(_ root: NSView) -> [NSView] { [root] + root.subviews.flatMap(views) }
 
   func texts(_ panel: NSWindow) -> [String] {
@@ -144,8 +146,6 @@ final class OriginTraceRenderedUITests: XCTestCase {
     }
     try await ui.reload(activating: false)
   }
-
-  var reloadStarted = false
 
   // One resident-size sample from `ps`: the app, its web content process, the
   // backend and the agent's tool server. Values are KiB.

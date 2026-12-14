@@ -151,12 +151,13 @@ design, so meeting that canvas is not a defect there. VM and Collection (#594),
 Flow and Evidence already clip at the default Console height of a 1180x679
 window, so the Console pass leaves them out. Analyst with a saved file, which
 earlier tests leave, already clips its run cards in a 1180x679 window with
-neither the Console nor a dock open, so both passes leave it out. Beside the widest dock Traffic must stack the inspector under
-the list, as wide as the list, with the row divider and no column divider, in
-the wide window too, and an overlay fixed to the window must stay placed
-against it. A dock's divider must run beside the Console, and
-dragging it must move the Console's divider. In the narrow window a dock lies
-over the workspace edge with no divider and covers the Console's divider.
+neither the Console nor a dock open, so both passes leave it out. Beside the
+widest dock Traffic must stack the inspector under the list, as wide as the
+list, with the row divider and no column divider, in the wide window too, and
+an overlay fixed to the window must stay placed against it. A dock's divider
+must run beside the Console, and dragging it must move the Console's divider.
+In the narrow window a dock lies over the workspace edge with no divider and
+covers the Console's divider.
 Screenshots are `workspace-divider-*`. The widest-dock checks in
 `test24CrossReferencesDock` and `test0AgentPanel` drag the same dividers.
 

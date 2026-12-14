@@ -83,6 +83,12 @@ session_panel_source="${repo_root}/apps/research-ui/macos/SessionPanel.swift"
 page_outbox_source="${repo_root}/apps/research-ui/macos/NativePageOutbox.swift"
 agent_cli_source="${repo_root}/apps/research-ui/macos/AgentCLI.swift"
 agent_chatgpt_source="${repo_root}/apps/research-ui/macos/AgentChatGPTAuth.swift"
+# What AgentCore.swift and AgentCLI.swift held besides the agent's boundaries
+# and the shared CLI turn, one file per type. The app and the check-agent-core
+# binary both compile them.
+agent_sources=(
+  "${repo_root}/apps/research-ui/macos/AgentChildProcess.swift"
+)
 cargo build --locked --release --manifest-path "${repo_root}/apps/deobfuscator-worker/Cargo.toml"
 deobfuscation_binary="${repo_root}/apps/deobfuscator-worker/target/release/reb-deobfuscator-worker"
 icon_source="${repo_root}/apps/research-ui/macos/assets/origin-trace-icon.png"
@@ -232,6 +238,7 @@ smoke "${repo_root}/build/check-live-session-failure"
 
 "${swiftc[@]}" -parse-as-library -framework Cocoa -framework WebKit \
   "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${page_outbox_source}" \
+  "${agent_sources[@]}" \
   "${repo_root}/tools/check-agent-core.swift" "${repo_root}/tools/check-agent-subscriptions.swift" \
   "${repo_root}/tools/check-agent-sharing.swift" "${repo_root}/tools/agent-cli-stand-in.swift" \
   -o "${repo_root}/build/check-agent-core"
@@ -256,6 +263,7 @@ smoke "${repo_root}/build/check-stored-evidence-backend" "${macos_path}/OriginTr
   -framework Security \
   "${swift_source}" "${stored_evidence_backend_source}" "${workspace_lease_source}" "${decoder_service_source}" "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${session_panel_source}" "${page_outbox_source}" "${live_session_source}" "${live_session_options_source}" "${preferences_source}" "${settings_window_source}" "${recorded_session_source}" "${close_guard_source}" "${close_smoke_source}" "${client_project_export_source}" "${client_project_smoke_source}" \
   "${app_sources[@]}" \
+  "${agent_sources[@]}" \
   -o "${macos_path}/OriginTrace"
 
 "${macos_path}/OriginTrace" --check-native-ui-url

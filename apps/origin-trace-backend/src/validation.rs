@@ -392,9 +392,12 @@ mod tests {
             .iter()
             .map(|(name, path, _)| (*name, *path))
             .collect();
-        assert_eq!(
-            copies, listed,
-            "every embedded protocol schema needs one pair in COPIES"
+        // A listed pair that discovery no longer finds is reported by the
+        // comparison below, with the pointer that drifted.
+        let unlisted: Vec<_> = copies.difference(&listed).collect();
+        assert!(
+            unlisted.is_empty(),
+            "embedded protocol schemas with no pair in COPIES: {unlisted:?}"
         );
 
         let mut found = Vec::new();
@@ -403,7 +406,11 @@ mod tests {
             let object = expected.as_object_mut().unwrap();
             object.remove("$schema");
             object.remove("$id");
-            let mut copy = components[*name].clone();
+            let Some(component) = components.get(*name) else {
+                found.push(format!("{name}: no component for {path}"));
+                continue;
+            };
+            let mut copy = component.clone();
             if let Some(source) = copy.as_object_mut().unwrap().remove("x-source")
                 && source != json!(path)
             {

@@ -163,9 +163,10 @@ failure; the UI retains its previous successful representation on retry failure.
 
 ## Contracts and validation
 
-`apps/origin-trace-backend/src/app.rs` composes the analysis service and serves
-`/api/deobfuscation`. The UI consumes the classification, measurements, literal
-tables, mapped representation, assumptions, and omissions.
+`apps/origin-trace-backend/src/app.rs` composes the analysis service and
+`app/sources.rs` serves `/api/deobfuscation`. The UI consumes the
+classification, measurements, literal tables, mapped representation,
+assumptions, and omissions.
 
 `make deob-benchmark` compares original and derived behavior for the bounded
 technique corpus. `make check` compiles the Rust worker and runs backend tests;

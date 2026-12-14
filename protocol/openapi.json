@@ -3873,7 +3873,7 @@
           "notes": "Polls the stored events every 200 ms without holding a reader between polls. At most eight concurrent waits; a further one is refused. No browser mutation is requested.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/events.rs",
               "symbol": "App::wait_for_events"
             }
           ]
@@ -4285,7 +4285,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -4423,7 +4423,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -12021,7 +12021,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -12405,7 +12405,7 @@
           "notes": "Reads the saved set and this session's artifact manifest. Up to four same-URL artifacts per read are hashed to compare script versions.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/invocation_sites.rs",
               "symbol": "App::invocation_site_set"
             },
             {
@@ -12613,7 +12613,7 @@
           "notes": "Read-only syntax analysis of retained local evidence with the bounded tree-sitter preflight parse. No runtime execution, browser control or network request.",
           "sources": [
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/invocation_sites.rs",
               "symbol": "App::resolve_invocation_site"
             },
             {

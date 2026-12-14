@@ -124,7 +124,7 @@ impl Server {
     }
 }
 fn specification() -> Value {
-    serde_json::from_str(include_str!("../../../protocol/openapi.json")).unwrap()
+    serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap()
 }
 
 /// Content sessions have no budget or media choice, so capture_options names
@@ -152,7 +152,7 @@ fn removed_content_limits_are_absent_from_the_schema() {
 #[tokio::test]
 async fn origin_trace_gap_markers_preserve_addressable_events_over_http() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../assets/origin-trace-gap-cases.json")).unwrap();
+        serde_json::from_str(include_str!("../../assets/origin-trace-gap-cases.json")).unwrap();
     let server = Server::start_with_helper_canaries(true).await;
     for case in fixture["cases"].as_array().unwrap() {
         let name = case["name"].as_str().unwrap();
@@ -301,7 +301,7 @@ async fn origin_trace_gap_markers_preserve_addressable_events_over_http() {
 #[tokio::test]
 async fn origin_trace_exact_session_selection_over_http() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../assets/origin-trace-gap-cases.json")).unwrap();
+        serde_json::from_str(include_str!("../../assets/origin-trace-gap-cases.json")).unwrap();
     let server = Server::start_with_helper_canaries(true).await;
     let mut events = Vec::new();
     let mut edges = Vec::new();
@@ -495,7 +495,7 @@ async fn origin_trace_exact_session_selection_over_http() {
 #[tokio::test]
 async fn origin_trace_step_limit_keeps_capture_gap_bounded_over_http() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../assets/origin-trace-gap-cases.json")).unwrap();
+        serde_json::from_str(include_str!("../../assets/origin-trace-gap-cases.json")).unwrap();
     let server = Server::start().await;
     let mut events = vec![fixture["events"]["gap"].clone()];
     let mut edges = Vec::new();
@@ -541,7 +541,7 @@ async fn origin_trace_step_limit_keeps_capture_gap_bounded_over_http() {
 #[tokio::test]
 async fn origin_trace_time_adjacent_row_fills_the_step_budget_without_a_step_limit() {
     let fixture: Value =
-        serde_json::from_str(include_str!("../assets/origin-trace-gap-cases.json")).unwrap();
+        serde_json::from_str(include_str!("../../assets/origin-trace-gap-cases.json")).unwrap();
     let server = Server::start().await;
     let mut sibling = fixture["events"]["root"].clone();
     sibling["sequence_number"] = json!("9007199254740998");
@@ -943,14 +943,14 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     for (name, source, start, end, indent) in [
         (
             "DecoderAction",
-            include_str!("../src/decoder.rs"),
+            include_str!("../../src/decoder.rs"),
             "        match action {",
             "        if !worker::executable",
             12,
         ),
         (
             "AnalystAction",
-            include_str!("../src/app.rs"),
+            include_str!("../../src/app.rs"),
             "async fn analyst_action(",
             "    async fn post(",
             12,
@@ -965,23 +965,23 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     for (name, source, pattern) in [
         (
             "NativeConsoleAction",
-            include_str!("../src/native_console.rs"),
+            include_str!("../../src/native_console.rs"),
             // interrupt is answered before the action lock, from the request.
             r#"(?:action|request\["action"\])\s*(?:==|!=)\s*"([a-z_]+)""#,
         ),
         (
             "CaptureAction",
-            include_str!("../src/app.rs"),
+            include_str!("../../src/app.rs"),
             r#""action":"([a-z_]+)""#,
         ),
         (
             "SessionAction",
-            include_str!("../src/live_browser.rs"),
+            include_str!("../../src/live_browser.rs"),
             r#"Some\("([a-z_]+)"\) =>"#,
         ),
         (
             "JsInvocationSiteAction",
-            include_str!("../src/app.rs")
+            include_str!("../../src/app.rs")
                 .split_once("async fn invocation_site_action")
                 .unwrap()
                 .1
@@ -1000,7 +1000,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     }
     // browser_page::parse_action dispatches on one arm per line at its
     // first indent; the inner matches of wait sit deeper.
-    let browser = include_str!("../src/browser_page/actions.rs")
+    let browser = include_str!("../../src/browser_page/actions.rs")
         .split_once("pub fn parse_action(")
         .unwrap()
         .1
@@ -1023,7 +1023,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
         browser,
         "Dispatch coverage: BrowserAction"
     );
-    let workspace = include_str!("../src/workspace.rs")
+    let workspace = include_str!("../../src/workspace.rs")
         .split_once("let expected_action = match kind {")
         .unwrap()
         .1
@@ -1678,7 +1678,7 @@ async fn streamed_request_bodies_keep_deadline_interruption_and_malformed_answer
     }
     // A refused or late pack body releases the comparison permit.
     let pack: Value =
-        serde_json::from_str(include_str!("../assets/anti-bot-pack-v1.json")).unwrap();
+        serde_json::from_str(include_str!("../../assets/anti-bot-pack-v1.json")).unwrap();
     let response = reqwest::Client::new()
         .post(format!("{}/api/analysis/vm/packs/apply", server.url))
         .json(&json!({"pack":pack,"analysis":{}}))
@@ -3363,8 +3363,10 @@ fn vm_event(category: &str, sequence: u64, process: u32, artifact: &str) -> Valu
     event
 }
 fn assert_vm_document(document: &Value) {
-    let schema: Value =
-        serde_json::from_str(include_str!("../../../protocol/vm-analysis-v1.schema.json")).unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/vm-analysis-v1.schema.json"
+    ))
+    .unwrap();
     jsonschema::validator_for(&schema)
         .unwrap()
         .validate(document)
@@ -3710,7 +3712,7 @@ async fn vm_opcode_workspace_has_etag_and_failure_isolated_from_vm_analysis() {
 async fn vm_ranked_static_candidate_workspace_roundtrips_http_and_schema() {
     let server = Server::start().await;
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tools/fixtures/vm-dynamic-debug/wasm-ranked-dispatch.json"
+        "../../../../tools/fixtures/vm-dynamic-debug/wasm-ranked-dispatch.json"
     ))
     .unwrap();
     let bytes = hex::decode(fixture["module_hex"].as_str().unwrap()).unwrap();
@@ -3781,7 +3783,7 @@ async fn vm_ranked_static_candidate_workspace_roundtrips_http_and_schema() {
 async fn vm_full_read_streams_every_result_and_findings_view_counts_the_rest() {
     let server = Server::start().await;
     let fixture: Value = serde_json::from_str(include_str!(
-        "../../../tools/fixtures/vm-dynamic-debug/wasm-ranked-dispatch.json"
+        "../../../../tools/fixtures/vm-dynamic-debug/wasm-ranked-dispatch.json"
     ))
     .unwrap();
     let root = server.root.path().join("artifacts");
@@ -3919,7 +3921,7 @@ async fn vm_host_links_are_digest_bound_payload_free_and_failure_isolated() {
     let server = Server::start().await;
     vm_artifact(
         &server.root.path().join("artifacts"),
-        include_bytes!("../../../tools/fixtures/vm-dynamic-debug/stack-vm.js"),
+        include_bytes!("../../../../tools/fixtures/vm-dynamic-debug/stack-vm.js"),
         "3",
     );
     let mut host = vm_event("runtime", 1, 7, "1");
@@ -3930,7 +3932,7 @@ async fn vm_host_links_are_digest_bound_payload_free_and_failure_isolated() {
     let etag = response.headers()["etag"].clone();
     let document: Value = response.json().await.unwrap();
     let schema: Value = serde_json::from_str(include_str!(
-        "../../../protocol/vm-host-links-v1.schema.json"
+        "../../../../protocol/vm-host-links-v1.schema.json"
     ))
     .unwrap();
     jsonschema::validator_for(&schema)
@@ -3997,7 +3999,7 @@ async fn vm_capture_mode_is_persisted_digest_bound_and_refreshes_with_provenance
     let root = server.root.path().join("artifacts");
     let artifact = vm_artifact(
         &root,
-        include_bytes!("../../../tools/fixtures/vm-dynamic-debug/stack-vm.js"),
+        include_bytes!("../../../../tools/fixtures/vm-dynamic-debug/stack-vm.js"),
         "0",
     );
     server.file("events.jsonl", b"");
@@ -4357,8 +4359,10 @@ async fn vm_lexical_scoring_retains_dispatch_families_and_original_artifacts() {
         &assert_contract_response(response, "get", "/api/analysis/vm", 200).await,
     )
     .unwrap();
-    let schema: Value =
-        serde_json::from_str(include_str!("../../../protocol/vm-analysis-v1.schema.json")).unwrap();
+    let schema: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/vm-analysis-v1.schema.json"
+    ))
+    .unwrap();
     assert_eq!(document["results"].as_array().unwrap().len(), sources.len());
     jsonschema::validator_for(&schema)
         .unwrap()
@@ -7876,7 +7880,8 @@ async fn analysis_catalog_resolves_every_generated_rule_and_preserves_profile_id
 }
 
 const EVIDENCE_PACKAGE_ROUTE: &str = "/api/evidence/packages/validate";
-const GOLDEN_EVIDENCE_PACKAGE: &[u8] = include_bytes!("../assets/evidence-packages/golden-v1.json");
+const GOLDEN_EVIDENCE_PACKAGE: &[u8] =
+    include_bytes!("../../assets/evidence-packages/golden-v1.json");
 const GOLDEN_EVIDENCE_PACKAGE_ID: &str =
     "reb-package-v1:sha256:0d7a7e61a4c71c44d77e74ec17ed071a980359427be4b6a475a154e443fc57b7";
 
@@ -7948,7 +7953,7 @@ fn evidence_package_standalone_schema_and_openapi_components_are_identical() {
         }
     }
     let standalone: Value = serde_json::from_str(include_str!(
-        "../../../protocol/evidence-package-v1.schema.json"
+        "../../../../protocol/evidence-package-v1.schema.json"
     ))
     .unwrap();
     let spec = specification();
@@ -8523,9 +8528,9 @@ fn prepare_export_fixture(server: &Server) -> Value {
     use std::os::unix::fs::PermissionsExt;
     server.file(
         "events.jsonl",
-        include_bytes!("../assets/evidence-packages/source-v1/events.jsonl"),
+        include_bytes!("../../assets/evidence-packages/source-v1/events.jsonl"),
     );
-    let manifest = include_bytes!("../assets/evidence-packages/source-v1/manifest.jsonl");
+    let manifest = include_bytes!("../../assets/evidence-packages/source-v1/manifest.jsonl");
     server.file("artifacts/manifest.jsonl", manifest);
     let rows: Vec<Value> = std::str::from_utf8(manifest)
         .unwrap()
@@ -8533,8 +8538,8 @@ fn prepare_export_fixture(server: &Server) -> Value {
         .map(|line| serde_json::from_str(line).unwrap())
         .collect();
     for (row, blob) in rows.iter().zip([
-        include_bytes!("../assets/evidence-packages/source-v1/javascript.bin").as_slice(),
-        include_bytes!("../assets/evidence-packages/source-v1/wasm.bin").as_slice(),
+        include_bytes!("../../assets/evidence-packages/source-v1/javascript.bin").as_slice(),
+        include_bytes!("../../assets/evidence-packages/source-v1/wasm.bin").as_slice(),
     ]) {
         server.file(
             &format!("artifacts/{}", row["content_path"].as_str().unwrap()),
@@ -8550,7 +8555,7 @@ fn prepare_export_fixture(server: &Server) -> Value {
         .unwrap();
     }
     serde_json::from_slice(include_bytes!(
-        "../assets/evidence-packages/source-v1/selection.json"
+        "../../assets/evidence-packages/source-v1/selection.json"
     ))
     .unwrap()
 }
@@ -8567,7 +8572,7 @@ async fn guarded_export_round_trips_canonical_private_cli_bytes_without_secrets_
     assert_eq!(
         package,
         serde_json::from_slice::<Value>(include_bytes!(
-            "../assets/evidence-packages/exported-v1.json"
+            "../../assets/evidence-packages/exported-v1.json"
         ))
         .unwrap()
     );
@@ -8634,7 +8639,7 @@ async fn guarded_export_round_trips_canonical_private_cli_bytes_without_secrets_
     assert_eq!(snapshot(server.root.path()), before);
     // Row/selection order and omitted raw secret values are not semantic identity.
     let mut rows: Vec<Value> = std::str::from_utf8(include_bytes!(
-        "../assets/evidence-packages/source-v1/events.jsonl"
+        "../../assets/evidence-packages/source-v1/events.jsonl"
     ))
     .unwrap()
     .lines()
@@ -8748,7 +8753,7 @@ async fn guarded_export_reads_stores_of_any_size_and_packages_past_the_old_count
         .unwrap()
         .len();
     assert!(store > 64 << 20, "{store}");
-    let blob = include_bytes!("../assets/evidence-packages/source-v1/javascript.bin");
+    let blob = include_bytes!("../../assets/evidence-packages/source-v1/javascript.bin");
     let hash = hex::encode(sha2::Sha256::digest(blob));
     server.file(&format!("artifacts/blobs/{hash}.bin"), blob);
     std::fs::set_permissions(
@@ -9343,7 +9348,7 @@ async fn guarded_export_rejects_raw_duplicates_bad_source_rows_cycles_and_cli_in
     for (body, extra) in [
         (b"{\"CANARY_INVALID_EXPORT\":true}".to_vec(), 0),
         (
-            include_bytes!("../assets/evidence-packages/exported-v1.json").to_vec(),
+            include_bytes!("../../assets/evidence-packages/exported-v1.json").to_vec(),
             100,
         ),
     ] {
@@ -12061,7 +12066,8 @@ async fn cli_read_only_malformed_response_is_not_replayed_and_default_calls_stil
 #[tokio::test]
 async fn owned_vm_cached_reads_and_rejected_controls_never_launch_helper() {
     let server = Server::start_with_helper_canaries(true).await;
-    let spec: Value = serde_json::from_str(include_str!("../../../protocol/openapi.json")).unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
     for _ in 0..3 {
         let response = server.get("/api/vm-debugger").await;
         assert_eq!(response.status(), 200);
@@ -12226,7 +12232,8 @@ async fn owned_opcode_experiment_reads_and_refusals_never_execute() {
 async fn owned_opcode_experiment_real_http_native_effect_binding() {
     let helper = std::env::var("REB_OWNED_VM_TEST_HELPER").unwrap();
     let server = Server::start_with_args(&["--owned-vm-fixture".into(), helper]).await;
-    let source = include_str!("../../../tools/fixtures/native-vm-dispatch/register-reference.js");
+    let source =
+        include_str!("../../../../tools/fixtures/native-vm-dispatch/register-reference.js");
     let digest = hex::encode(Sha256::digest(source.as_bytes()));
     server.file(&format!("artifacts/blobs/{digest}.bin"), source.as_bytes());
     let artifact = json!({"protocol_version":1,"artifact_id":"107","session_id":"101","navigation_id":"102","frame_id":"103",
@@ -12576,7 +12583,8 @@ fn response_event_for_vm_test(root: &Value) -> Value {
 #[tokio::test]
 async fn retired_network_catalog_and_request_routes_are_absent() {
     let server = Server::start_with_helper_canaries(true).await;
-    let spec: Value = serde_json::from_str(include_str!("../../../protocol/openapi.json")).unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
     for (path, id) in [
         ("/api/network/catalog", "get_api_observation_catalog"),
         ("/api/network/request", "get_network_request"),
@@ -13801,7 +13809,8 @@ async fn js_invocation_sites_real_worker_resolves_names_and_positions() {
 /// Capture keeps up to 256 frames per task segment; the contract must allow it.
 #[test]
 fn request_stack_contract_admits_a_full_256_frame_task_segment() {
-    let spec: Value = serde_json::from_str(include_str!("../../../protocol/openapi.json")).unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
     let frame = json!({"index": 0, "kind": "javascript", "async": false, "script_id": 1, "position": 1,
         "resolution": {"status": "unresolved", "reason": "script_identity_missing"}});
     let stack = |frames: usize, recorded: usize| {

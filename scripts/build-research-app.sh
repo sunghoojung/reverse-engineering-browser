@@ -95,6 +95,7 @@ agent_sources=(
   "${repo_root}/apps/research-ui/macos/AgentProviderProxy.swift"
   "${repo_root}/apps/research-ui/macos/AgentMCPClient.swift"
   "${repo_root}/apps/research-ui/macos/AgentTranscript.swift"
+  "${repo_root}/apps/research-ui/macos/AgentSession.swift"
 )
 cargo build --locked --release --manifest-path "${repo_root}/apps/deobfuscator-worker/Cargo.toml"
 deobfuscation_binary="${repo_root}/apps/deobfuscator-worker/target/release/reb-deobfuscator-worker"

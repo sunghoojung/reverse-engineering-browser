@@ -2,7 +2,9 @@
 //! session operations that act only on a session this connection started.
 use super::listing::bounded_text;
 use super::results::tool_message;
-use super::schema::{client_schema, schema_violation};
+use super::schema::client_schema;
+#[cfg(unix)]
+use super::schema::schema_violation;
 use serde_json::{Value, json};
 
 pub(super) const START_TOOL: &str = "start_live_session";

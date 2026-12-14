@@ -104,6 +104,15 @@ function createAgentPanelModel() {
     return blocks;
   }
 
+  // At most `end` code units, never stopping on half a character: a surrogate
+  // left without its pair, split by the cut or already alone, stays out.
+  function clipUnits(text, end) {
+    if (end >= text.length) return text;
+    const half = at => text.charCodeAt(at) & 0xfc00;
+    while (end > 0 && (half(end - 1) === 0xd800 || (half(end - 1) === 0xdc00 && half(end - 2) !== 0xd800))) end -= 1;
+    return text.slice(0, end);
+  }
+
   function clipPin(text, limit = PIN_BYTES) {
     const totalBytes = utf8Bytes(text);
     if (totalBytes <= limit) return {text, totalBytes, truncated: false};
@@ -112,7 +121,7 @@ function createAgentPanelModel() {
       const middle = Math.ceil((low + high) / 2);
       if (utf8Bytes(text.slice(0, middle)) <= limit) low = middle; else high = middle - 1;
     }
-    return {text: text.slice(0, low), totalBytes, truncated: true};
+    return {text: clipUnits(text, low), totalBytes, truncated: true};
   }
 
   function rowBytes(row) {
@@ -219,6 +228,6 @@ function createAgentPanelModel() {
   globalThis.RebAgentModel = {parseMarkdown, parseInline, parseCitation, clipPin, createTranscriptModel, verifyCitation, formatBytes,
     WEB_BUDGET_BYTES, PIN_BYTES, PIN_TOTAL_BYTES, PERMISSIONS, AUTO_WARNING, FULL_LEAVES};
 
-  return {PIN_BYTES, PIN_TOTAL_BYTES, utf8Bytes, formatBytes, citeKey, citeLabel, parseMarkdown, clipPin, createTranscriptModel, verifyCitation,
+  return {PIN_BYTES, PIN_TOTAL_BYTES, utf8Bytes, formatBytes, citeKey, citeLabel, parseMarkdown, clipUnits, clipPin, createTranscriptModel, verifyCitation,
     PERMISSIONS, permissionRank, permissionInfo, AUTO_WARNING, STAYS_VISIBLE, FULL_LEAVES, FULL_SESSIONS};
 }

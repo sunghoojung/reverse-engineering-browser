@@ -358,7 +358,7 @@ console.log('PASS mounted comparison native-disabled focus ownership and focus-r
 console.log('PASS mounted Evidence comparison host: observation-first lazy entry, draft/focus/DOM retention on refresh, Escape/Close/Return/navigation ownership, late file suppression, metadata-only history, owned disposal/remount and stored-native unavailability');
 // Invoke the actual application's page lifecycle handlers, not a replacement.
 const comparisonLifecycleApp=await readResearchUiApp(root);
-const comparisonLifecycleSource=comparisonLifecycleApp.slice(comparisonLifecycleApp.indexOf('      // Ordinary refresh/navigation keeps file drafts'),comparisonLifecycleApp.indexOf('      function setNetworkNotice('));
+const comparisonLifecycleSource=comparisonLifecycleApp.slice(comparisonLifecycleApp.indexOf('      // Ordinary refresh/navigation keeps file drafts'),comparisonLifecycleApp.indexOf('      // Response and Preview tabs'));
 assert(comparisonLifecycleSource.includes("window.addEventListener('pagehide'"));
 assert(!comparisonLifecycleSource.includes('const float32Panel'), 'Lifecycle fixture must stop before unrelated application startup');
 let lifecycleReply=null,lifecycleCalls=0;

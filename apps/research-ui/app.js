@@ -1,252 +1,12 @@
 // Browser instrumentation is native-only. This viewer never attaches a debugger.
-const sourceGraphPanel = createSourceGraphPanel({
-  host: document.querySelector('#source-graph-host'),
-  editor: document.querySelector('#source-graph-host').closest('.sources-editor'),
-  button: document.querySelector('#source-graph'),
-  // Graph, Readable and Map are alternative views of one artifact; opening one closes the others.
-  closeOn: [document.querySelector('#source-map'), document.querySelector('#source-readable')],
-  revealOffset: offset => revealGraphByteOffset(offset),
-  // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
-  findQuery: () => elements.sourceSearch.value,
-  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; }
-});
-// Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
-const wasmRunDialog = typeof createWasmRunDialog === 'function'
-  ? createWasmRunDialog({button: document.querySelector('#source-run-offline'), getSource: () => selectedSource()})
-  : null;
-const sourceReadablePanel = typeof createWasmReadablePanel === 'function' && document.querySelector('#source-readable-host')
-  ? createWasmReadablePanel({
-    host: document.querySelector('#source-readable-host'),
-    editor: document.querySelector('#source-readable-host').closest('.sources-editor'),
-    button: document.querySelector('#source-readable'),
-    closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
-    revealOffset: offset => revealGraphByteOffset(offset),
-    initialFunction: () => (typeof sourceGraphPanel !== 'undefined' ? sourceGraphPanel.functionIndex?.() : null)
-  })
-  : null;
-const sourceFactsPanel = createSourceFactsPanel({
-  getSource: selectedSource, onNavigate: revealSourceFactRange,
-  openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
-});
-const capturedExportPanel = installCapturedExportDialog({
-  getRun: () => null, contextKey: () => null, getRunCapture: () => null,
-  getTrafficExport: id => trafficExportSnapshot(id),
-  notice: message => investigationNotice(message)
-});
-const invocationSitesPanel = createInvocationSitesPanel({
-  root: document.querySelector('#invocation-sites-panel'),
-  chip: document.querySelector('#invocation-tracking'),
-  trackButton: document.querySelector('#source-track-calls'),
-  getSource: selectedSource, positionProblem: invocationSitePositionProblem, getPosition: invocationSitePosition,
-  onReveal: candidate => revealOriginalLine(selectedSource(), candidate.line - 1, candidate.column - 1),
-  onShow: showInvocationSites
-});
-invocationSitesPanel.refresh();
-const sourceFormatClient = createSourceFormatClient({
-  onChange: source => { if (state.sourceFormatted && sourceIdentity(selectedSource()) === sourceIdentity(source)) renderSources(); }
-});
-// Inspect reads a Wasm module's rows one page at a time and finds text in all
-// of them on the backend (wasm_inspection.js). A Find waiting for its count or
-// its page of matches resumes when they arrive.
-const wasmInspection = createWasmInspectionClient({
-  onChange: source => { if (state.sourceWasm && sourceIdentity(selectedSource()) === sourceIdentity(source)) renderSources(); },
-  onSearch: (source, query) => {
-    const pending = state.sourceWasmFind;
-    if (!state.sourceWasm || pending?.query !== query || pending.identity !== sourceIdentity(source) || sourceIdentity(selectedSource()) !== pending.identity ||
-        elements.sourceSearch.value !== query) return;
-    applySourceSearch(false, 0, {reveal: pending.reveal});
-  }
-});
-const entropyMap = createEntropyMap({
-  button: document.querySelector('#source-map'), root: document.querySelector('#source-map-view'),
-  codeWrap: elements.sourceCodeWrap, viewKind: elements.sourceViewKind,
-  toolbar: document.querySelector('.source-editor-toolbar'),
-  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset
-});
-// Library identification for the Wasm module open in Inspect
-// (wasm_identification.js); its chips reveal evidence bytes as the map does.
-const wasmIdentification = typeof createWasmIdentificationPanel === 'function' ? createWasmIdentificationPanel({
-  root: document.querySelector('#wasm-identification'), getSource: selectedSource,
-  inspecting: source => Boolean(state.sourceWasm && source.kind === 'wasm' && source.source_type === 'artifact'),
-  reveal: (source, offset) => {
-    const problem = revealSourceByteOffset(source, offset, () => { if (typeof entropyMap !== 'undefined') entropyMap.close(); });
-    if (problem) elements.sourcePosition.textContent = problem;
-  }
-}) : null;
-// Backend: the session's guessed backend (backend_map.js); its citations open Traffic rows.
-const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBackendMapPanel({
-  root: document.querySelector('#screen-backend'),
-  openRow: id => { if (typeof openBackendMapRow === 'function') openBackendMapRow(id); },
-  openArtifact: id => {
-    showScreen('sources');
-    if (typeof selectArtifact === 'function' && selectArtifact(id) === false) {
-      state.sourceNoticeKind = 'warning';
-      state.sourceNotice = `Script artifact ${id} is not in the retained catalog, so it was not opened.`;
-      if (typeof renderSourceHealth === 'function') renderSourceHealth();
-    }
-  }
-}) : null;
-// Compare with: the function match table between two captured Wasm modules.
-const wasmDiffPanel = typeof createWasmDiffPanel === 'function' && document.querySelector('#source-diff-view') ? createWasmDiffPanel({
-  button: document.querySelector('#source-wasm-diff'), root: document.querySelector('#source-diff-view'),
-  split: document.querySelector('#source-view-split'),
-  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
-  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
-  getSource: selectedSource, nameOf: sourceDisplayName,
-  listModules: () => state.artifacts.filter(artifact => artifact.kind === 'wasm' && isSourceArtifact(artifact))
-    .map(artifact => ({artifact_id: artifact.artifact_id, sha256: artifact.sha256, url: artifact.url, name: sourceDisplayName(artifact)})),
-  openFunction: (artifactId, functionIndex) => openWasmFunction(artifactId, functionIndex)
-}) : null;
-// The Flow workspace: Graph, CFG, Lineage and Timeline share one selection
-// and trail. Its Graph pane draws every recorded stack of the session.
-const flowWorkspace = createFlowWorkspace({
-  root: document.querySelector('#screen-backtrace'),
-  openFrame: node => {
-    if (node.artifact_id) openResolvedFrame({artifact_id: node.artifact_id, artifact_line: node.artifact_line ?? null, artifact_column: node.artifact_column ?? 0});
-  },
-  // The stored-evidence window has no flow graph route.
-  graphAvailable: () => location.protocol === 'http:' || location.protocol === 'https:',
-  storage: (() => { try { return localStorage; } catch { return null; } })(),
-  getRequest: () => flowWorkspaceRequest(),
-  selectRequest: id => flowWorkspaceSelectRequest(id),
-  findRendererRequest: (process, request) => flowWorkspaceRendererRequest(process, request),
-  selectTraceRow,
-  focusTraceRow: () => {
-    const rows = [...elements.backtraceSteps.querySelectorAll('.trace-row')];
-    const target = rows.find(row => row.dataset.traceKey === state.selectedTraceRow) ?? rows[0] ?? (elements.traceLoad.disabled ? null : elements.traceLoad);
-    if (!target || !target.getClientRects?.().length) return false;
-    target.focus({preventScroll: false, focusVisible: true}); return true;
-  },
-  openSource: target => flowWorkspaceOpenSource(target)
-});
-// The Sources status bar never cuts the cursor position, which has the full
-// text as its tooltip. When the items do not fit, it drops in turn the hash,
-// the pretty-print label (leaving "{ }"), the language, the size, a
-// selection's raw offsets, the view kind, the selection length and a
-// selection's raw range; each keeps its tooltip, and the position's tooltip
-// keeps its dropped parts. Only a position wider than the whole bar is
-// shortened. The observers refit after any text, visibility or width change.
-const SOURCE_STATUS_DROPS = ['hash', 'pretty', 'language', 'size', 'offsets', 'kind', 'selection', 'raw', 'position'];
-function fitSourceStatus() {
-  const position = elements.sourcePosition, bar = position?.parentElement;
-  if (!bar) return;
-  if (position.title !== position.textContent) position.title = position.textContent;
-  if (!bar.clientWidth) return;
-  const fits = () => bar.scrollWidth <= bar.clientWidth + 1;
-  const set = level => {
-    const value = SOURCE_STATUS_DROPS.slice(0, level).join(' ');
-    if ((bar.dataset.compact ?? '') !== value) bar.dataset.compact = value;
-  };
-  // From the current level: restore items while they fit, then drop until the rest fits.
-  let level = bar.dataset.compact ? bar.dataset.compact.split(' ').length : 0;
-  while (level > 0) {
-    set(level - 1);
-    if (!fits()) { set(level); break; }
-    level -= 1;
-  }
-  while (!fits() && level < SOURCE_STATUS_DROPS.length) set(++level);
-}
-if (typeof MutationObserver === 'function' && elements.sourcePosition?.parentElement) {
-  const bar = elements.sourcePosition.parentElement;
-  new MutationObserver(fitSourceStatus).observe(bar, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
-  if (typeof ResizeObserver === 'function') new ResizeObserver(fitSourceStatus).observe(bar);
-}
-// The Sources commands stay on one row at every width. The URL and then Find
-// shrink (app.css); when the row still overflows, Debugger, then Map, then
-// Graph, then Inspect move to the top of More, and return in reverse order
-// once they fit.
-// A wrapped second row is not an option: WebKit does not re-measure the
-// toolbar's auto grid row when a width change alters its line count, so the
-// code view would cover that row. The menu is left alone while it is open.
-const SOURCE_TOOLBAR_OVERFLOW = ['source-wasm', 'source-graph', 'source-readable', 'source-map', 'source-debugger-toggle'];
-let sourceToolbarObserver = null;
-function fitSourceToolbar() {
-  const row = document.querySelector('#source-editor-controls'), more = elements.sourceMore, first = elements.sourceGoto;
-  if (!row || !more || !first || more.open || !row.clientWidth) return;
-  const tools = SOURCE_TOOLBAR_OVERFLOW.map(id => document.getElementById(id));
-  const fits = () => row.scrollWidth <= row.clientWidth + 1;
-  // Level n keeps the first tools.length - n tools in the row, in their order.
-  const set = level => tools.forEach((tool, index) => {
-    const inRow = index < tools.length - level;
-    if ((tool.parentElement === row) === inRow) return;
-    const focused = tool === document.activeElement;
-    if (inRow) more.before(tool);
-    else (tools.slice(index + 1).find(next => next.parentElement !== row) ?? first).before(tool);
-    if (focused) more.querySelector('summary').focus({preventScroll: true});
-  });
-  let level = tools.filter(tool => tool.parentElement !== row).length;
-  while (level > 0) {
-    set(level - 1);
-    if (!fits()) { set(level); break; }
-    level -= 1;
-  }
-  while (!fits() && level < tools.length) set(++level);
-  // The trial moves above are this function's own; they must not call it again.
-  sourceToolbarObserver?.takeRecords();
-}
-if (typeof MutationObserver === 'function' && document.querySelector('#source-editor-controls')) {
-  const row = document.querySelector('#source-editor-controls');
-  sourceToolbarObserver = new MutationObserver(fitSourceToolbar);
-  sourceToolbarObserver.observe(row, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
-  if (typeof ResizeObserver === 'function') new ResizeObserver(fitSourceToolbar).observe(row);
-  elements.sourceMore?.addEventListener('toggle', fitSourceToolbar);
-}
-const sourceTreeView = createSourceTree({
-  tree: elements.sourceTree, filter: document.querySelector('#source-tree-filter'),
-  expand: document.querySelector('#source-tree-expand'), collapse: document.querySelector('#source-tree-collapse'),
-  helpers: {isSource: isSourceArtifact, identity: sourceIdentity, reference: sourceReference, name: sourceDisplayName, isCurrent: sourceIsCurrent},
-  catalog: () => state.artifacts, collection: () => state.sourceCollection, selectedId: () => state.selectedArtifactId,
-  catalogLimit: () => state.artifactCatalogLimit, consoleDocuments: () => state.consoleDocuments,
-  // An observed frame selected in the debugger sidebar's Threads (debugger_sidebar.js).
-  scope: () => globalThis.RebDebuggerSidebar?.sourceScope() ?? null,
-  hideInternal: () => state.hideBrowserInternal, internalToggle: internal => sourceInternalToggle(internal),
-  kindLabel: source => sourceKindLabel(source.kind),
-  researcherName(source) {
-    const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
-    return names?.has('captured-artifact') ? names.nameFor('artifact', source) : null;
-  },
-  open: artifactId => selectArtifact(artifactId),
-  stale() {
-    state.sourceNoticeKind = 'warning';
-    state.sourceNotice = 'This exact source changed or is no longer available. Refresh the catalog before opening it.';
-    renderSourceHealth();
-  }
-});
-// The Console's document listing names frames and marks the top-level ones.
-document.addEventListener('reb:console-documents', event => { state.consoleDocuments = event.detail; renderSourceTree(); });
-      const evidencePackagePanel = createEvidencePackagePanel({getContext: () => ({
-        requestId: evidenceRequestKey(state.requests.find(request => request.id === state.selectedRequestId)),
-        requestEvents: state.requests.find(request => request.id === state.selectedRequestId)?.events ?? [],
-        events: state.events, artifacts: state.artifacts, eventsLimited: state.eventsLimited
-      })});
-
-      const evidenceWorkspace = createEvidenceWorkspace({
-        getContext: () => ({request: state.requests.find(request => request.id === state.selectedRequestId),
-          events: state.events, artifacts: state.artifacts, eventsLimited: state.eventsLimited,
-          nextBefore: state.eventNextBefore, storeEnd: state.eventStoreEnd,
-          error: state.eventFailureKind, mode: state.sessionMode}),
-        packagePanel: evidencePackagePanel,
-        onTrace: () => typeof openInvestigation === 'function'
-          ? openRequestLineage(state.requests.find(request => request.id === state.selectedRequestId))
-          : showScreen('backtrace'),
-        onRequest: () => typeof openInvestigation === 'function'
-          ? openInvestigation({kind: 'request', identity: investigationRequestIdentity(state.requests.find(request => request.id === state.selectedRequestId))})
-          : showScreen('traffic'),
-        onSource: identity => typeof openInvestigation === 'function'
-          ? openInvestigation({kind: 'artifact', identity, relation: 'Exact artifact referenced by the selected native record. Producer and value flow are not established.'})
-          : false,
-        canOpenSource: () => typeof openInvestigation === 'function'
-      });
-
-      // Ordinary refresh/navigation keeps file drafts in the owned component.
-      // A departing document disposes it; BFCache suspension only retires work.
-      window.addEventListener('pagehide', event => {
-        evidenceWorkspace.setVisible(false);
-        if (!event.persisted) evidenceWorkspace.disposeComparison();
-      });
-      window.addEventListener('pageshow', () => {
-        evidenceWorkspace.setVisible(!document.querySelector('#screen-evidence').hidden);
-      });
+// The application's shared helpers, then startup. This is the one application
+// script that runs anything while it loads, so startup runs in one script and
+// no other task can run in the middle of it. The feature scripts index.html
+// loads before it only declare functions, constants, state and the startup
+// steps of screen_controls.js and app_start.js, which startup here runs once
+// each, in order. Here are notices, small DOM and text helpers, resetting the
+// request selection and its count, the shell status and status bar, screen
+// routing and tab keyboard navigation.
 
       function setNetworkNotice(kind, message) {
         const notice = elements.networkNotice;
@@ -527,26 +287,6 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           : `of ${count(loadedCount)} ${loadedCount === 1 ? 'request' : 'requests'} loaded${suffix}`;
       }
 
-      // Response and Preview tabs, protocol/native-network-v3.md.
-      const trafficResponse = createTrafficResponse({getArtifacts: () => state.artifacts, getEvents: () => state.events,
-        contentSession: () => state.requestContentCaptureEnabled, readable: () => location.protocol !== 'file:',
-        lookup: (record, request) => trafficArtifacts.lookup(record, trafficStoreOffset(request)), onChange: () => renderInspector(),
-        getRequests: () => state.requests,
-        // Rows open while the answered request was, of which the response view
-        // keeps the service worker's own requests for the same URL.
-        related: request => {
-          if (!state.trafficIndex?.search || !request.host) return {status: 'ready', rows: []};
-          return state.trafficIndex.search({from_ns: String(request.firstTimestamp ?? 0n), to_ns: String(request.lastTimestamp ?? 0n),
-            sort: 'start', limit: '500'}, AbortSignal.timeout(10000));
-        },
-        open: id => selectTrafficRow(id)});
-      const requestStackPanel = createRequestStackPanel({
-        refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
-        open: frame => openResolvedFrame(frame.resolution)
-      });
-
-      const float32Panel = mountFloat32Inspector(document.querySelector('#tools-panel-float32'), {getArtifacts: () => state.artifacts});
-
       function showScreen(name, trigger = null) {
         if (typeof sourceGraphPanel !== 'undefined') sourceGraphPanel.setScreenVisible(name === 'sources');
         if (typeof sourceReadablePanel !== 'undefined' && sourceReadablePanel) sourceReadablePanel.setScreenVisible(name === 'sources');
@@ -642,6 +382,282 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           tabs[next].focus();
         }));
       }
+
+// Startup: the Sources panels and their toolbar fitting, the source tree, the
+// Evidence package panel and workspace with the page lifecycle handlers,
+// Traffic's Response view and stack panel, the Float32 panel and the VM
+// analysis toggle, the sidebar navigation, each screen's controls, the
+// Console's Traffic handoff, the theme, the sidebar shell, the command palette,
+// researcher names, the first render, the poll, investigation navigation, the
+// notebook, pane layout and the VM menus.
+const sourceGraphPanel = createSourceGraphPanel({
+  host: document.querySelector('#source-graph-host'),
+  editor: document.querySelector('#source-graph-host').closest('.sources-editor'),
+  button: document.querySelector('#source-graph'),
+  // Graph, Readable and Map are alternative views of one artifact; opening one closes the others.
+  closeOn: [document.querySelector('#source-map'), document.querySelector('#source-readable')],
+  revealOffset: offset => revealGraphByteOffset(offset),
+  // Find carries into Graph, and a Find typed before a function is drawn runs once it is.
+  findQuery: () => elements.sourceSearch.value,
+  onFind: message => { if (elements.sourceSearch.value && message) elements.sourcePosition.textContent = message; }
+});
+// Run offline (wasm_runner.js): one function, only on an explicit confirmed run.
+const wasmRunDialog = typeof createWasmRunDialog === 'function'
+  ? createWasmRunDialog({button: document.querySelector('#source-run-offline'), getSource: () => selectedSource()})
+  : null;
+const sourceReadablePanel = typeof createWasmReadablePanel === 'function' && document.querySelector('#source-readable-host')
+  ? createWasmReadablePanel({
+    host: document.querySelector('#source-readable-host'),
+    editor: document.querySelector('#source-readable-host').closest('.sources-editor'),
+    button: document.querySelector('#source-readable'),
+    closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
+    revealOffset: offset => revealGraphByteOffset(offset),
+    initialFunction: () => (typeof sourceGraphPanel !== 'undefined' ? sourceGraphPanel.functionIndex?.() : null)
+  })
+  : null;
+const sourceFactsPanel = createSourceFactsPanel({
+  getSource: selectedSource, onNavigate: revealSourceFactRange,
+  openSidebar() { state.sourceSidebarOpen = true; renderSourceSidebar(); }
+});
+const capturedExportPanel = installCapturedExportDialog({
+  getRun: () => null, contextKey: () => null, getRunCapture: () => null,
+  getTrafficExport: id => trafficExportSnapshot(id),
+  notice: message => investigationNotice(message)
+});
+const invocationSitesPanel = createInvocationSitesPanel({
+  root: document.querySelector('#invocation-sites-panel'),
+  chip: document.querySelector('#invocation-tracking'),
+  trackButton: document.querySelector('#source-track-calls'),
+  getSource: selectedSource, positionProblem: invocationSitePositionProblem, getPosition: invocationSitePosition,
+  onReveal: candidate => revealOriginalLine(selectedSource(), candidate.line - 1, candidate.column - 1),
+  onShow: showInvocationSites
+});
+invocationSitesPanel.refresh();
+const sourceFormatClient = createSourceFormatClient({
+  onChange: source => { if (state.sourceFormatted && sourceIdentity(selectedSource()) === sourceIdentity(source)) renderSources(); }
+});
+// Inspect reads a Wasm module's rows one page at a time and finds text in all
+// of them on the backend (wasm_inspection.js). A Find waiting for its count or
+// its page of matches resumes when they arrive.
+const wasmInspection = createWasmInspectionClient({
+  onChange: source => { if (state.sourceWasm && sourceIdentity(selectedSource()) === sourceIdentity(source)) renderSources(); },
+  onSearch: (source, query) => {
+    const pending = state.sourceWasmFind;
+    if (!state.sourceWasm || pending?.query !== query || pending.identity !== sourceIdentity(source) || sourceIdentity(selectedSource()) !== pending.identity ||
+        elements.sourceSearch.value !== query) return;
+    applySourceSearch(false, 0, {reveal: pending.reveal});
+  }
+});
+const entropyMap = createEntropyMap({
+  button: document.querySelector('#source-map'), root: document.querySelector('#source-map-view'),
+  codeWrap: elements.sourceCodeWrap, viewKind: elements.sourceViewKind,
+  toolbar: document.querySelector('.source-editor-toolbar'),
+  getSource: selectedSource, identityOf: sourceIdentity, reveal: revealSourceByteOffset
+});
+// Library identification for the Wasm module open in Inspect
+// (wasm_identification.js); its chips reveal evidence bytes as the map does.
+const wasmIdentification = typeof createWasmIdentificationPanel === 'function' ? createWasmIdentificationPanel({
+  root: document.querySelector('#wasm-identification'), getSource: selectedSource,
+  inspecting: source => Boolean(state.sourceWasm && source.kind === 'wasm' && source.source_type === 'artifact'),
+  reveal: (source, offset) => {
+    const problem = revealSourceByteOffset(source, offset, () => { if (typeof entropyMap !== 'undefined') entropyMap.close(); });
+    if (problem) elements.sourcePosition.textContent = problem;
+  }
+}) : null;
+// Backend: the session's guessed backend (backend_map.js); its citations open Traffic rows.
+const backendMapPanel = typeof createBackendMapPanel === 'function' ? createBackendMapPanel({
+  root: document.querySelector('#screen-backend'),
+  openRow: id => { if (typeof openBackendMapRow === 'function') openBackendMapRow(id); },
+  openArtifact: id => {
+    showScreen('sources');
+    if (typeof selectArtifact === 'function' && selectArtifact(id) === false) {
+      state.sourceNoticeKind = 'warning';
+      state.sourceNotice = `Script artifact ${id} is not in the retained catalog, so it was not opened.`;
+      if (typeof renderSourceHealth === 'function') renderSourceHealth();
+    }
+  }
+}) : null;
+// Compare with: the function match table between two captured Wasm modules.
+const wasmDiffPanel = typeof createWasmDiffPanel === 'function' && document.querySelector('#source-diff-view') ? createWasmDiffPanel({
+  button: document.querySelector('#source-wasm-diff'), root: document.querySelector('#source-diff-view'),
+  split: document.querySelector('#source-view-split'),
+  exclusive: [document.querySelector('#source-graph'), document.querySelector('#source-map')],
+  closeOn: [document.querySelector('#source-graph'), document.querySelector('#source-map'), document.querySelector('#source-wasm')],
+  getSource: selectedSource, nameOf: sourceDisplayName,
+  listModules: () => state.artifacts.filter(artifact => artifact.kind === 'wasm' && isSourceArtifact(artifact))
+    .map(artifact => ({artifact_id: artifact.artifact_id, sha256: artifact.sha256, url: artifact.url, name: sourceDisplayName(artifact)})),
+  openFunction: (artifactId, functionIndex) => openWasmFunction(artifactId, functionIndex)
+}) : null;
+// The Flow workspace: Graph, CFG, Lineage and Timeline share one selection
+// and trail. Its Graph pane draws every recorded stack of the session.
+const flowWorkspace = createFlowWorkspace({
+  root: document.querySelector('#screen-backtrace'),
+  openFrame: node => {
+    if (node.artifact_id) openResolvedFrame({artifact_id: node.artifact_id, artifact_line: node.artifact_line ?? null, artifact_column: node.artifact_column ?? 0});
+  },
+  // The stored-evidence window has no flow graph route.
+  graphAvailable: () => location.protocol === 'http:' || location.protocol === 'https:',
+  storage: (() => { try { return localStorage; } catch { return null; } })(),
+  getRequest: () => flowWorkspaceRequest(),
+  selectRequest: id => flowWorkspaceSelectRequest(id),
+  findRendererRequest: (process, request) => flowWorkspaceRendererRequest(process, request),
+  selectTraceRow,
+  focusTraceRow: () => {
+    const rows = [...elements.backtraceSteps.querySelectorAll('.trace-row')];
+    const target = rows.find(row => row.dataset.traceKey === state.selectedTraceRow) ?? rows[0] ?? (elements.traceLoad.disabled ? null : elements.traceLoad);
+    if (!target || !target.getClientRects?.().length) return false;
+    target.focus({preventScroll: false, focusVisible: true}); return true;
+  },
+  openSource: target => flowWorkspaceOpenSource(target)
+});
+// The Sources status bar never cuts the cursor position, which has the full
+// text as its tooltip. When the items do not fit, it drops in turn the hash,
+// the pretty-print label (leaving "{ }"), the language, the size, a
+// selection's raw offsets, the view kind, the selection length and a
+// selection's raw range; each keeps its tooltip, and the position's tooltip
+// keeps its dropped parts. Only a position wider than the whole bar is
+// shortened. The observers refit after any text, visibility or width change.
+const SOURCE_STATUS_DROPS = ['hash', 'pretty', 'language', 'size', 'offsets', 'kind', 'selection', 'raw', 'position'];
+function fitSourceStatus() {
+  const position = elements.sourcePosition, bar = position?.parentElement;
+  if (!bar) return;
+  if (position.title !== position.textContent) position.title = position.textContent;
+  if (!bar.clientWidth) return;
+  const fits = () => bar.scrollWidth <= bar.clientWidth + 1;
+  const set = level => {
+    const value = SOURCE_STATUS_DROPS.slice(0, level).join(' ');
+    if ((bar.dataset.compact ?? '') !== value) bar.dataset.compact = value;
+  };
+  // From the current level: restore items while they fit, then drop until the rest fits.
+  let level = bar.dataset.compact ? bar.dataset.compact.split(' ').length : 0;
+  while (level > 0) {
+    set(level - 1);
+    if (!fits()) { set(level); break; }
+    level -= 1;
+  }
+  while (!fits() && level < SOURCE_STATUS_DROPS.length) set(++level);
+}
+if (typeof MutationObserver === 'function' && elements.sourcePosition?.parentElement) {
+  const bar = elements.sourcePosition.parentElement;
+  new MutationObserver(fitSourceStatus).observe(bar, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
+  if (typeof ResizeObserver === 'function') new ResizeObserver(fitSourceStatus).observe(bar);
+}
+// The Sources commands stay on one row at every width. The URL and then Find
+// shrink (app.css); when the row still overflows, Debugger, then Map, then
+// Graph, then Inspect move to the top of More, and return in reverse order
+// once they fit.
+// A wrapped second row is not an option: WebKit does not re-measure the
+// toolbar's auto grid row when a width change alters its line count, so the
+// code view would cover that row. The menu is left alone while it is open.
+const SOURCE_TOOLBAR_OVERFLOW = ['source-wasm', 'source-graph', 'source-readable', 'source-map', 'source-debugger-toggle'];
+let sourceToolbarObserver = null;
+function fitSourceToolbar() {
+  const row = document.querySelector('#source-editor-controls'), more = elements.sourceMore, first = elements.sourceGoto;
+  if (!row || !more || !first || more.open || !row.clientWidth) return;
+  const tools = SOURCE_TOOLBAR_OVERFLOW.map(id => document.getElementById(id));
+  const fits = () => row.scrollWidth <= row.clientWidth + 1;
+  // Level n keeps the first tools.length - n tools in the row, in their order.
+  const set = level => tools.forEach((tool, index) => {
+    const inRow = index < tools.length - level;
+    if ((tool.parentElement === row) === inRow) return;
+    const focused = tool === document.activeElement;
+    if (inRow) more.before(tool);
+    else (tools.slice(index + 1).find(next => next.parentElement !== row) ?? first).before(tool);
+    if (focused) more.querySelector('summary').focus({preventScroll: true});
+  });
+  let level = tools.filter(tool => tool.parentElement !== row).length;
+  while (level > 0) {
+    set(level - 1);
+    if (!fits()) { set(level); break; }
+    level -= 1;
+  }
+  while (!fits() && level < tools.length) set(++level);
+  // The trial moves above are this function's own; they must not call it again.
+  sourceToolbarObserver?.takeRecords();
+}
+if (typeof MutationObserver === 'function' && document.querySelector('#source-editor-controls')) {
+  const row = document.querySelector('#source-editor-controls');
+  sourceToolbarObserver = new MutationObserver(fitSourceToolbar);
+  sourceToolbarObserver.observe(row, {subtree: true, childList: true, characterData: true, attributes: true, attributeFilter: ['hidden']});
+  if (typeof ResizeObserver === 'function') new ResizeObserver(fitSourceToolbar).observe(row);
+  elements.sourceMore?.addEventListener('toggle', fitSourceToolbar);
+}
+const sourceTreeView = createSourceTree({
+  tree: elements.sourceTree, filter: document.querySelector('#source-tree-filter'),
+  expand: document.querySelector('#source-tree-expand'), collapse: document.querySelector('#source-tree-collapse'),
+  helpers: {isSource: isSourceArtifact, identity: sourceIdentity, reference: sourceReference, name: sourceDisplayName, isCurrent: sourceIsCurrent},
+  catalog: () => state.artifacts, collection: () => state.sourceCollection, selectedId: () => state.selectedArtifactId,
+  catalogLimit: () => state.artifactCatalogLimit, consoleDocuments: () => state.consoleDocuments,
+  // An observed frame selected in the debugger sidebar's Threads (debugger_sidebar.js).
+  scope: () => globalThis.RebDebuggerSidebar?.sourceScope() ?? null,
+  hideInternal: () => state.hideBrowserInternal, internalToggle: internal => sourceInternalToggle(internal),
+  kindLabel: source => sourceKindLabel(source.kind),
+  researcherName(source) {
+    const names = globalThis.RebEvidenceNames?.controller?.() ?? null;
+    return names?.has('captured-artifact') ? names.nameFor('artifact', source) : null;
+  },
+  open: artifactId => selectArtifact(artifactId),
+  stale() {
+    state.sourceNoticeKind = 'warning';
+    state.sourceNotice = 'This exact source changed or is no longer available. Refresh the catalog before opening it.';
+    renderSourceHealth();
+  }
+});
+// The Console's document listing names frames and marks the top-level ones.
+document.addEventListener('reb:console-documents', event => { state.consoleDocuments = event.detail; renderSourceTree(); });
+      const evidencePackagePanel = createEvidencePackagePanel({getContext: () => ({
+        requestId: evidenceRequestKey(state.requests.find(request => request.id === state.selectedRequestId)),
+        requestEvents: state.requests.find(request => request.id === state.selectedRequestId)?.events ?? [],
+        events: state.events, artifacts: state.artifacts, eventsLimited: state.eventsLimited
+      })});
+
+      const evidenceWorkspace = createEvidenceWorkspace({
+        getContext: () => ({request: state.requests.find(request => request.id === state.selectedRequestId),
+          events: state.events, artifacts: state.artifacts, eventsLimited: state.eventsLimited,
+          nextBefore: state.eventNextBefore, storeEnd: state.eventStoreEnd,
+          error: state.eventFailureKind, mode: state.sessionMode}),
+        packagePanel: evidencePackagePanel,
+        onTrace: () => typeof openInvestigation === 'function'
+          ? openRequestLineage(state.requests.find(request => request.id === state.selectedRequestId))
+          : showScreen('backtrace'),
+        onRequest: () => typeof openInvestigation === 'function'
+          ? openInvestigation({kind: 'request', identity: investigationRequestIdentity(state.requests.find(request => request.id === state.selectedRequestId))})
+          : showScreen('traffic'),
+        onSource: identity => typeof openInvestigation === 'function'
+          ? openInvestigation({kind: 'artifact', identity, relation: 'Exact artifact referenced by the selected native record. Producer and value flow are not established.'})
+          : false,
+        canOpenSource: () => typeof openInvestigation === 'function'
+      });
+
+      // Ordinary refresh/navigation keeps file drafts in the owned component.
+      // A departing document disposes it; BFCache suspension only retires work.
+      window.addEventListener('pagehide', event => {
+        evidenceWorkspace.setVisible(false);
+        if (!event.persisted) evidenceWorkspace.disposeComparison();
+      });
+      window.addEventListener('pageshow', () => {
+        evidenceWorkspace.setVisible(!document.querySelector('#screen-evidence').hidden);
+      });
+
+      // Response and Preview tabs, protocol/native-network-v3.md.
+      const trafficResponse = createTrafficResponse({getArtifacts: () => state.artifacts, getEvents: () => state.events,
+        contentSession: () => state.requestContentCaptureEnabled, readable: () => location.protocol !== 'file:',
+        lookup: (record, request) => trafficArtifacts.lookup(record, trafficStoreOffset(request)), onChange: () => renderInspector(),
+        getRequests: () => state.requests,
+        // Rows open while the answered request was, of which the response view
+        // keeps the service worker's own requests for the same URL.
+        related: request => {
+          if (!state.trafficIndex?.search || !request.host) return {status: 'ready', rows: []};
+          return state.trafficIndex.search({from_ns: String(request.firstTimestamp ?? 0n), to_ns: String(request.lastTimestamp ?? 0n),
+            sort: 'start', limit: '500'}, AbortSignal.timeout(10000));
+        },
+        open: id => selectTrafficRow(id)});
+      const requestStackPanel = createRequestStackPanel({
+        refresh: () => { if (state.inspectorTab === 'initiator') renderInspector(); },
+        open: frame => openResolvedFrame(frame.resolution)
+      });
+
+      const float32Panel = mountFloat32Inspector(document.querySelector('#tools-panel-float32'), {getArtifacts: () => state.artifacts});
 
       document.querySelector('#vm-analysis-toggle').addEventListener('click', event => {
         setVmAnalysisExpanded(event.currentTarget.getAttribute('aria-expanded') !== 'true');

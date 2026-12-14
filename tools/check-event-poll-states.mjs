@@ -81,7 +81,7 @@ function harness() {
     refreshVmAnalysis: async () => { calls.vm += 1; if (holdVm) await holdVm.promise; }
   };
   const api = runInNewContext(`${models}\n${section('      // Evidence times are relative to the store', '      function useStandalonePreview()')}\n` +
-    `${section('      async function performCaptureAction(', "      elements.signalStopCapture.addEventListener('click'")}\n` +
+    `${section('      async function performCaptureAction(', '\n    function bindFingerprintingControls() {')}\n` +
     ';({refresh, performCaptureAction, setEventConnection})', context);
   const next = path => {
     const index = pending.findIndex(request => request.path.startsWith(path));

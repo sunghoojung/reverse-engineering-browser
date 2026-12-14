@@ -458,7 +458,7 @@ for(const phase of ['service','file']){
   const leaving=handle.controller.compare();while(!release)await new Promise(resolve=>setTimeout(resolve,0));
   const ownedFiles=[...handle.controller.model.files],beforeLeave=requests;
   const arrow={dataset:{screen:'traffic'},classList:{contains:name=>name==='back-button'},addEventListener:(name,callback)=>{assert.equal(name,'click');workspaceClick=callback;}};
-  const workspaceHandler=appSection("      document.querySelectorAll('[data-screen]').forEach(",'      elements.signalFilters.forEach(');
+  const workspaceHandler=appSection("      document.querySelectorAll('[data-screen]').forEach(",'      bindFingerprintingControls();');
   runInNewContext(workspaceHandler,{document:{querySelectorAll:()=>[arrow]},investigationNavigation:history,showScreen:()=>{fallbacks++;}});
   owner.activeElement=arrow;await workspaceClick();await flush();
   assert.equal(await leaving,false);assert.equal(screen,'traffic');assert.equal(fallbacks,0,'The arrow must use shared history rather than create a new navigation branch');

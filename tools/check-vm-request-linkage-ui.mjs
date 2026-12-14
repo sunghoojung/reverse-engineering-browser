@@ -91,7 +91,8 @@ async function loadHarness(root) {
     section(app, '      function renderVmDetail(', '      function rebuildTrafficRequests(') +
     section(app, '      function showScreen(', '      function enableTabKeyboardNavigation(') +
     section(app, '      // Evidence times are relative to the store', '      async function refresh()') +
-    section(app, "      elements.requestVmCandidates.addEventListener(", '      elements.sourceWindowPrevious.addEventListener(') +
+    // The VM candidates and sampling reset listeners end the request pivots step.
+    section(app, "      elements.requestVmCandidates.addEventListener(", '\n    }\n') + '\n' +
     `\n({state, refreshVmAnalysis, refreshVmOpcodeWorkspace, showScreen, renderVmLab, renderVmDetail,
       vmRequestSelection, vmRequestSelectionKey, isVmRequestSelection, isVmExactRequestLink,
       isVmAnalysisDocument, vmAnalysisMatchesSelection, vmFindingsFromAnalysis, vmVisibleFindings,

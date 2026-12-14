@@ -1566,7 +1566,8 @@ packaging script re-signs only `OriginTraceAnalystRunner` with
 [`OriginTraceAnalystRunner.entitlements`](macos/OriginTraceAnalystRunner.entitlements)
 (`com.apple.security.cs.allow-jit`), then re-seals the app: JavaScriptCore
 without it interprets every analyst script.
-`OriginTrace.icns` and `run-live-session.sh` stay at the Resources root.
+`OriginTrace.icns` and `run-live-session.sh` stay at the Resources root, with
+the launcher's sourced parts in `live-session/` beside it.
 
 The `reb://` workspace answers what only Rust implements (the request index,
 filtered `get_events` reads, request headers and cookies, cookie provenance,

@@ -328,6 +328,53 @@ fn native_wasm_workspace_schema_accepts_an_offset_past_16_mib() {
     }
 }
 #[test]
+fn every_schema_copy_bounds_module_offsets_at_one_gib() {
+    // Each module offset in a workspace or an event-query decode, with its
+    // count per schema so a renamed field cannot pass by not being found.
+    // LiveWasmObservation is the live peer's own contract, bounded at 65535
+    // (protocol/live-wasm-instance-v1.md), so it is not walked here.
+    fn maxima(schema: &Value, found: &mut Vec<String>) {
+        match schema {
+            Value::Object(map) => {
+                for (key, value) in map {
+                    let bound = match key.as_str() {
+                        "module_byte_offset" => Some(&value["maximum"]),
+                        "host_import_call_offsets" => Some(&value["items"]["maximum"]),
+                        _ => None,
+                    };
+                    if let Some(bound) = bound {
+                        assert_eq!(bound, &json!(1_073_741_823), "{key}: {value}");
+                        found.push(key.clone());
+                    }
+                    maxima(value, found);
+                }
+            }
+            Value::Array(items) => items.iter().for_each(|item| maxima(item, found)),
+            _ => {}
+        }
+    }
+    let standalone: Value = serde_json::from_str(include_str!(
+        "../../../../protocol/vm-opcode-workspace-v2.schema.json"
+    ))
+    .unwrap();
+    let spec: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    let schemas = &spec["components"]["schemas"];
+    for (name, schema, offsets) in [
+        ("standalone workspace", &standalone, 6),
+        ("OpenAPI workspace", &schemas["VmOpcodeWorkspace"], 6),
+        (
+            "WasmObservationDecode",
+            &schemas["WasmObservationDecode"],
+            2,
+        ),
+    ] {
+        let mut found = Vec::new();
+        maxima(schema, &mut found);
+        assert_eq!(found.len(), offsets, "{name}: {found:?}");
+    }
+}
+#[test]
 fn native_wasm_direct_caller_names_the_calling_function() {
     let bytes = wat::parse_str(
         r#"(module

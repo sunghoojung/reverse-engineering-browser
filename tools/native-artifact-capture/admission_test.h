@@ -1,0 +1,269 @@
+// Artifact sink admission: the in-flight pool's byte bound and the disabled,
+// category, disconnected, metadata and refusal paths. Included by main.cc
+// inside its anonymous namespace, after the shared helpers it uses.
+#pragma once
+
+// Delivers what a stream has queued so far, as the writer would while the
+// body is still open, so those frames return their pool share.
+void Drain(reb::ArtifactReceiver& receiver, const std::uint64_t id) {
+  auto& stream = *NativeArtifactSocketClient::Get().transfers.at(id);
+  for (; stream.delivered < stream.frames.size(); ++stream.delivered) {
+    Check(ReceiveFrame(receiver, Wire(*stream.frames[stream.delivered])).status ==
+              reb::ArtifactReceiveStatus::kAccepted,
+          "A drained stream frame is accepted");
+    stream.frames[stream.delivered]->reservation.Reset();
+  }
+}
+
+// The pool bounds bytes in flight, never bodies: a stream holds at most the
+// frames the writer has not sent, and waits for room past the stream mark.
+void InFlightPool(NativeArtifactCaptureSink& sink,
+                  NativeArtifactSocketClient& client,
+                  const std::filesystem::path& output) {
+  constexpr std::size_t kMiB = 1024U * 1024U;
+  constexpr std::size_t kChunk = reb::kNativeArtifactStreamChunkBytes;
+  const Request request{301, 0, 9};
+  reb::ArtifactReceiver receiver(output / "in-flight-receiver", {});
+  std::vector<int> parallel;
+  for (int index = 0; index < 40; ++index) {
+    parallel.push_back(Begin(request));
+  }
+  // Until the writer sends its open header a stream holds only its URL and type.
+  const std::size_t metadata = sink.in_flight_bytes();
+  Check(NativeArtifactBodyTee::pending.size() == 40 && metadata <= 40 * 256,
+        "40 parallel responses are open and hold only their metadata before their bytes");
+  for (const int pipe : parallel) {
+    NativeArtifactBodyTee::Deliver(pipe, std::span(source).first(100));
+  }
+  Check(sink.in_flight_bytes() == metadata + 40 * 100, "Each holds exactly the bytes it has");
+  std::vector<std::uint64_t> parallel_ids;
+  for (const int pipe : parallel) {
+    parallel_ids.push_back(Finish(pipe, true, std::span(source).subspan(100)));
+  }
+  Check(std::ranges::none_of(parallel_ids, [](std::uint64_t id) { return id == 0; }) &&
+            sink.in_flight_bytes() == metadata + 40 * source.size(),
+        "All 40 are streamed, each frame holding exactly its bytes until written");
+  for (const auto id : parallel_ids) {
+    Receive(receiver, id);
+    CheckCapture(id, request.response, request.id);
+  }
+  Check(sink.in_flight_bytes() == 0, "Written frames return their share");
+
+  // A 3 MiB body streams through one chunk at a time once the writer drains.
+  std::vector<std::uint8_t> grown(3 * kMiB + 17);
+  for (std::size_t index = 0; index < grown.size(); ++index) {
+    grown[index] = static_cast<std::uint8_t>(index * 31U);
+  }
+  const int growing = Begin(request);
+  const auto growing_id = client.transfers.rbegin()->first;
+  Drain(receiver, growing_id);
+  std::size_t peak = 0;
+  for (std::size_t offset = 0; offset < grown.size(); offset += kChunk) {
+    NativeArtifactBodyTee::Deliver(
+        growing, std::span(grown).subspan(offset, std::min(kChunk, grown.size() - offset)));
+    peak = std::max(peak, sink.in_flight_bytes());
+    Drain(receiver, growing_id);
+  }
+  Check(peak <= kChunk && sink.in_flight_bytes() < kChunk,
+        "An open body never holds more than one chunk once its frames are written");
+  const auto grown_id = Finish(growing, true, {});
+  Check(grown_id == growing_id && client.transfers.at(grown_id)->content == grown,
+        "The streamed body keeps exactly its bytes");
+  Receive(receiver, grown_id);
+  CheckCapture(grown_id, request.response, request.id);
+
+  // A full pool makes the tee wait, holding the source pipe, and the body
+  // continues once the writer frees room: nothing is refused for memory.
+  const auto open = [&](const int pipe) { return NativeArtifactBodyTee::pending.contains(pipe); };
+  {
+    auto held = reb::NativeArtifactReservation::Acquire(
+        sink.memory_pool(), sink.memory_pool().stream_mark(), reb::NativeArtifactPoolUse::kStream);
+    Check(held.is_valid(), "The test holds the stream share");
+    const int starved = Begin(request);
+    const std::vector<std::uint8_t> quarter(256 * 1024, 'q');
+    Check(Finish(starved, true, quarter) == 0, "A body the full pool cannot take does not end");
+    base::SequencedTaskRunner::RunPosted();
+    Check(NativeArtifactBodyTee::Waiting(starved) == quarter.size(),
+          "A body the full pool cannot take waits in its source pipe");
+    held.Reset();
+    base::SequencedTaskRunner::RunPosted();
+    Check(!open(starved), "The waiting body completes once the pool has room");
+    const auto starved_id = client.transfers.rbegin()->first;
+    Check(client.transfers.at(starved_id)->ended &&
+              client.transfers.at(starved_id)->content == quarter,
+          "The waiting body is kept whole");
+  }
+  client.transfers.clear();
+  Check(sink.in_flight_bytes() == 0, "Written streams return their share");
+
+  // A declared length reserves nothing and bounds nothing.
+  network::mojom::URLResponseHead head;
+  head.content_length = std::int64_t{8} * 1024 * 1024 * 1024;
+  const int declared = Begin(request, true, {}, head);
+  Check(sink.in_flight_bytes() <= 256 && Finish(declared, true, std::span(source)) != 0,
+        "A declared 8 GiB body holds only its metadata until its bytes arrive");
+  client.transfers.clear();
+
+  // A body larger than the whole pool is kept whole: the tee feeds what the
+  // stream mark allows and waits for the writer between refills.
+  std::vector<std::uint8_t> huge(48 * kMiB + 3);
+  for (std::size_t index = 0; index < huge.size(); ++index) {
+    huge[index] = static_cast<std::uint8_t>(index * 13U);
+  }
+  const int big = Begin(request);
+  const auto big_id = client.transfers.rbegin()->first;
+  Check(Finish(big, true, huge) == 0 && open(big) &&
+            sink.in_flight_bytes() <= sink.memory_pool().stream_mark(),
+        "A 48 MiB body waits at the stream mark");
+  std::size_t refills = 0;
+  while (open(big)) {
+    DrainQueued();
+    Check(sink.in_flight_bytes() <= sink.memory_pool().stream_mark(),
+          "Every refill stays within the stream mark");
+    ++refills;
+  }
+  Check(refills >= 2 && client.transfers.at(big_id)->ended &&
+            client.transfers.at(big_id)->content == huge &&
+            client.transfers.at(big_id)->header.content_size == huge.size(),
+        "A 48 MiB response body is kept whole after waiting for the writer");
+  Receive(receiver, big_id);
+  CheckCapture(big_id, request.response, request.id);
+  client.transfers.clear();
+
+  // Content a renderer handed over whole and larger than one frame is pumped
+  // from its buffer, waiting for the writer the same way.
+  std::vector<std::uint8_t> script(20 * kMiB + 11);
+  for (std::size_t index = 0; index < script.size(); ++index) {
+    script[index] = static_cast<std::uint8_t>('a' + index % 26U);
+  }
+  std::uint64_t script_id = 0;
+  {
+    auto held = reb::NativeArtifactReservation::Acquire(sink.memory_pool(),
+                                                        sink.memory_pool().stream_mark() - kMiB,
+                                                        reb::NativeArtifactPoolUse::kStream);
+    script_id = sink.CaptureGeneratedArtifact(
+        reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kDynamicJavaScript,
+        9, 1, kFrame, "fixture://large-script", mojo_base::BigBuffer(script));
+    Check(script_id != 0 && !client.transfers.at(script_id)->ended &&
+              client.transfers.at(script_id)->content.size() < script.size(),
+          "A 20 MiB generated script waits behind a full pool");
+  }
+  while (!client.transfers.at(script_id)->ended) {
+    DrainQueued();
+  }
+  Check(client.transfers.at(script_id)->content == script &&
+            client.transfers.at(script_id)->header.expected_sha256 ==
+                crypto::hash::Sha256(std::span<const std::uint8_t>(script)),
+        "The generated script is kept whole with its digest");
+  Receive(receiver, script_id);
+  Check(events.back().header.type == NativeProbeType::kArtifactCaptured &&
+            events.back().header.artifact_id == script_id,
+        "The pumped script is captured");
+  client.transfers.clear();
+
+  const int stale = Begin(request);
+  NativeArtifactBodyTee::Deliver(stale, source);
+  Configure();
+  Check(Finish(stale) == 0 && sink.in_flight_bytes() == 0 && client.transfers.empty(),
+        "A stale stream is aborted and returns its share after reconfiguration");
+  client.transfers.clear();
+  Check(sink.in_flight_bytes() == 0, "No share is left");
+  std::cout << "PASS in-flight pool: 40 parallel streams, one chunk held per open body once "
+               "written, a waiting body, declared lengths bound nothing, a 48 MiB body and a "
+               "20 MiB generated script kept whole through backpressure, stale abort\n";
+}
+
+void Admission(const std::filesystem::path& output) {
+  Configure();
+  const Request request{301, 0, 9};
+  auto& sink = NativeArtifactCaptureSink::Get();
+  auto& client = NativeArtifactSocketClient::Get();
+  const auto no_admission = [&](const std::string& reason, const auto& action) {
+    const auto queued = client.transfers.size();
+    const auto pending = NativeArtifactBodyTee::pending.size();
+    action();
+    Check(client.transfers.size() == queued && NativeArtifactBodyTee::pending.size() == pending,
+          reason);
+  };
+  sink.SetEmitter(nullptr, 0, 0, 0);
+  auto reads = base::test_clock_reads;
+  no_admission("Disabled path cannot allocate a tee", [&] { Begin(request); });
+  Check(base::test_clock_reads == reads, "Disabled artifact path avoids reading the clock");
+  Configure(kSession, reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork));
+  no_admission("Category gate", [&] { Begin(request); });
+  Configure();
+  client.connected = false;
+  no_admission("Disconnected gate", [&] { Begin(request); });
+  client.connected = true;
+  no_admission("Invalid body gate", [&] {
+    Check(!sink.MaybeCaptureResponse(301, kFrame, 9, {}, {}, {}).is_valid(),
+          "Invalid handle unchanged");
+  });
+  network::ResourceRequest unknown;
+  unknown.resource_type = 1;
+  network::mojom::URLResponseHead head;
+  head.mime_type = "image/png";
+  no_admission("Unclassified response gate", [&] { Begin(request, true, unknown, head); });
+  head.mime_type = "text/javascript";
+  unknown.url = GURL(std::string(reb::kNativeArtifactMaxUrlBytes + 1, 'x'));
+  no_admission("URL metadata bound", [&] { Begin(request, true, unknown, head); });
+  Check(Payload(events.back()) == "metadata_limit", "Metadata failure is visible");
+  NativeArtifactBodyTee::unavailable = true;
+  no_admission("Mojo tee creation failure", [&] { Begin(request); });
+  Check(Payload(events.back()) == "tee_unavailable", "Tee failure is visible");
+  NativeArtifactBodyTee::unavailable = false;
+  Check(Finish(Begin(request), false) == 0 && Payload(events.back()) == "body_incomplete",
+        "Incomplete body never enqueues");
+  client.reject_next = true;
+  no_admission("Queue rejection of the open header", [&] { Begin(request); });
+  Check(Payload(events.back()) == "transfer_disconnected", "Queue rejection is visible");
+  const int refused_data = Begin(request);
+  client.reject_next = true;
+  Check(Finish(refused_data) == 0 && Payload(events.back()) == "transfer_disconnected" &&
+            client.transfers.empty(),
+        "A refused data frame aborts its stream visibly");
+  Check(sink.in_flight_bytes() == 0, "Failed and refused bodies return their pool share");
+  InFlightPool(sink, client, output);
+
+  // Page script text no response body carried needs the session's opt-in.
+  const std::vector<std::uint8_t> script_text{'e', 'v', 'a', 'l'};
+  reb::NativeProbeSession::Get().request_content = false;
+  for (const auto origin : {reb::NativeArtifactCaptureOrigin::kDynamicJavaScript,
+                            reb::NativeArtifactCaptureOrigin::kCompiledScript}) {
+    Check(sink.CaptureGeneratedArtifact(reb::NativeArtifactKind::kJavaScript, origin, 9, 1, kFrame,
+                                        "fixture://source", mojo_base::BigBuffer(script_text)) == 0,
+          "Page script text refused outside content capture");
+  }
+  reb::NativeProbeSession::Get().request_content = true;
+
+  const std::vector<std::uint8_t> empty;
+  Check(sink.CaptureGeneratedArtifact(reb::NativeArtifactKind::kJavaScript,
+                                      reb::NativeArtifactCaptureOrigin::kDynamicJavaScript, 9, 1,
+                                      kFrame, "fixture://source", mojo_base::BigBuffer(empty)) == 0,
+        "Generated empty input rejected");
+  const std::vector<std::uint8_t> too_short(31, 0);
+  Check(sink.CaptureGeneratedArtifact(reb::NativeArtifactKind::kBytecodeBuffer,
+                                      reb::NativeArtifactCaptureOrigin::kRuntimeTypedArray, 9, 1,
+                                      kFrame, "fixture://source", mojo_base::BigBuffer(too_short),
+                                      1) == 0,
+        "Runtime snapshot minimum enforced");
+
+  // A real receiver refuses this otherwise admitted body to keep its disk
+  // reserve free.
+  reb::ArtifactReceiver rejecting(
+      output / "rejecting-receiver",
+      {.disk_reserve_bytes = std::numeric_limits<std::uint64_t>::max(), .allow_sensitive = true});
+  const auto rejected = Finish(Begin(request));
+  Receive(rejecting, rejected, true, reb::ArtifactReceiveStatus::kDiskReserve);
+  Check(events.back().header.type == NativeProbeType::kArtifactCaptureFailed &&
+            Payload(events.back()) == "disk_reserve",
+        "Real negative ACK yields failure, not exact success");
+  const auto event_count = events.size();
+  NativeArtifactCaptureSink::TransferCompleted(rejected,
+                                               reb::NativeArtifactReceiveStatus::kAccepted);
+  Check(events.size() == event_count, "Duplicate/unknown ACK cannot upgrade a failed transfer");
+  Check(NativeArtifactBodyTee::pending.empty() && client.transfers.empty(),
+        "No pending adapter work");
+  std::cout << "PASS disabled/category/disconnected admission, metadata bound, incomplete "
+               "body, tee/queue failures, real disk reserve refusal and duplicate ACK\n";
+}

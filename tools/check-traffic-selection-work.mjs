@@ -739,7 +739,7 @@ console.log('PASS Traffic selection reuses rendered search/sort/window; only row
     };
     const clock = {now: 1_000_000};
     // The sentence's own layout: in the footer's flow, or fixed to a 760x560
-    // window in the short stacked layout (app.css).
+    // window in the short stacked layout (traffic_ledger.css).
     const layout = {position: 'static'};
     const t = fixture(app, traffic, 40, {fetch, Date: {now: () => clock.now}, renderShellStatus() {},
       getComputedStyle: element => ({position: element === line ? layout.position : 'static'}), innerWidth: 760, innerHeight: 560});

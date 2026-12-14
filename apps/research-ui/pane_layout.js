@@ -17,8 +17,8 @@ function initializePaneLayout() {
     { id: 'value-flow', parent: '#source-view-split', panes: ['#source-code-wrap', '#value-flow:not([data-empty])'], axis: 'y', minimum: [72, 80], label: 'Inspect listing and Trace value' },
     { id: 'decoder', parent: '.decoder-grid', panes: ['.decoder-column:first-child', '.decoder-column:last-child'], axis: 'x', minimum: [340, 300], label: 'Decoder pipeline and output' }
   ];
-  // How far each handle reaches into both panes. app.css owns the length so the
-  // panes that keep it clear of controls use the same value.
+  // How far each handle reaches into both panes. console_workbench.css owns
+  // the length so the panes that keep it clear of controls use the same value.
   const reach = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pane-divider-reach')) || 4;
   let saved = {};
   try {
@@ -112,8 +112,9 @@ function initializePaneLayout() {
           !tracks.every(track => /^\d+(?:\.\d+)?px$/.test(track))) return null;
       const [a, b] = panes.map(pane => pane.getBoundingClientRect());
       const horizontal = configuration.axis === 'x';
-      // The workspace panels stand apart by the grid's gap (app.css); panes
-      // that far apart still share the split, and its handle sits in the gap.
+      // The workspace panels stand apart by the grid's gap
+      // (control_system.css); panes that far apart still share the split, and
+      // its handle sits in the gap.
       const gap = parseFloat(horizontal ? style.columnGap : style.rowGap) || 0;
       if (horizontal ? Math.abs(b.left - a.right - gap) > 2 || Math.abs(a.top - b.top) > 2
         : Math.abs(b.top - a.bottom - gap) > 2 || Math.abs(a.left - b.left) > 2) return null;
@@ -122,7 +123,7 @@ function initializePaneLayout() {
       if (configuration.id === 'traffic') {
         if (total > parent.getBoundingClientRect().height + 2) return null;
         // The list's controls are all it holds besides the table. A short
-        // split folds them onto shared lines (app.css), where the folded
+        // split folds them onto shared lines (traffic_ledger.css), where the folded
         // groups have no box of their own to measure.
         const controls = panes[0].scrollHeight - panes[0].querySelector('.request-table').getBoundingClientRect().height;
         const emptyHeight = panes[0].querySelector('.request-empty')?.getBoundingClientRect().height ?? 0;

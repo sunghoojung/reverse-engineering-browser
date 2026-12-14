@@ -1,9 +1,10 @@
-// Shipped source_syntax.js and its parts, source_format.js, code_view.js and app.css against the Rosé Pine theme, the layout mapping and paged layouts.
+// Shipped source_syntax.js and its parts, source_format.js, code_view.js and the stylesheets against the Rosé Pine theme, the layout mapping and paged layouts.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {createContext, runInContext, runInNewContext} from 'node:vm';
+import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 
 export async function checkSourceFormatUI(root) {
   const read = path => readFile(join(root, path), 'utf8');
@@ -78,8 +79,8 @@ var {key: value} = o, e = Foo.prototype, m = module.exports; o = {x: 1}; label: 
   limited.coloredTokens = model.SOURCE_HIGHLIGHT_TOKEN_LIMIT;
   assert.deepEqual(Array.from(model.sourceSyntaxTokens('a + b', limited), token => token.type), ['plain'], 'The colored-token bound still applies');
 
-  // app.css: every kind resolves to the theme's published color and style.
-  const css = await read('apps/research-ui/app.css');
+  // The stylesheets: every kind resolves to the theme's published color and style.
+  const css = await readResearchUiStylesheets(join(root, 'apps/research-ui'));
   const block = selector => css.slice(css.indexOf(`${selector} {`), css.indexOf('}', css.indexOf(`${selector} {`)));
   const value = (text, name) => text.match(new RegExp(`${name}:\\s*(#[0-9a-f]+)`, 'i'))?.[1];
   const palettes = {
@@ -335,7 +336,7 @@ a b c {
   assert.equal(JSON.stringify(viewRows.map(row => [row.line, row.columnStart, row.text.length])), '[[0,0,1],[1,0,4095],[1,4095,3],[2,0,0]]');
 
   assert(timers.every(timer => timer.delay === 180000), 'Each request has a deadline');
-  console.log('PASS source format UI: TextMate-scope token kinds for JavaScript, JSON, CSS and HTML fixtures, Rosé Pine Moon/Dawn values and Increase Contrast in app.css, exact whitespace-only map in any lookup order and raw ranges, layout worker reply/fallback/entry, client pending/formatted/fallback/retry, body languages and whole bodies of any size, paged layouts checked per page against their anchors with the last page kept while another loads, absolute page lines, page-to-original mapping and inverse walk, a page seeded with the original lexer state, shared code view rows (shipped modules, not rendered QA)');
+  console.log('PASS source format UI: TextMate-scope token kinds for JavaScript, JSON, CSS and HTML fixtures, Rosé Pine Moon/Dawn values and Increase Contrast in the stylesheets, exact whitespace-only map in any lookup order and raw ranges, layout worker reply/fallback/entry, client pending/formatted/fallback/retry, body languages and whole bodies of any size, paged layouts checked per page against their anchors with the last page kept while another loads, absolute page lines, page-to-original mapping and inverse walk, a page seeded with the original lexer state, shared code view rows (shipped modules, not rendered QA)');
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) await checkSourceFormatUI(fileURLToPath(new URL('..', import.meta.url)));

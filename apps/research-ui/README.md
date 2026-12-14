@@ -2214,7 +2214,22 @@ capture, fetch anything or change a row.
 
 | Location | Responsibility |
 | --- | --- |
-| `index.html`, `app.css` | Document structure and visual layout |
+| `index.html` | Document structure |
+| `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `traffic_inspector.css` | Traffic's request table and inspector, the trace dock, the screen header and shared buttons, the Flow lineage and Evidence rows |
+| `fingerprinting.css` | The Fingerprinting screen and its narrow layouts |
+| `sources_view.css` | The Sources navigator, tree, editor, syntax colors, debugger column and Quick open |
+| `tool_workspaces.css` | The Console panel, experiment cards, Collection, Analyst, Tools and VM Findings |
+| `shell_layout.css` | The status bar, each screen's responsive layout and the sidebar |
+| `traffic_ledger.css` | The Traffic ledger, its splits, footer and inspector tabs; Fingerprinting results; the Flow, Analyst and Tools hierarchy |
+| `console_workbench.css` | Pane dividers, Wasm inspection states, the Console's tools and workbench, source facts and Evidence packages |
+| `evidence_notebook.css` | Collection's desk, return navigation, Evidence, Float32, the investigation notebook, source windows and the Export dialog |
+| `vm_workspace.css` | VM Findings and Execution, the program workspace, the owned VM debugger and VM color roles |
+| `vm_workbench.css` | VM static bytecode, contextual imports, analysis packs and the docked workbench |
+| `screen_polish.css` | Provenance tags, form controls and the per-screen polish of Traffic, Evidence, Sources and Fingerprinting |
+| `workbench_polish.css` | The per-screen polish of VM, Collection, Analyst, the Console, Tools and dialogs |
+| `control_system.css` | Shared controls and overlays, the command palette, Search all files, researcher names and invocation sites |
+| `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
@@ -2314,6 +2329,13 @@ run in the middle of startup.
 in load order for the checks that read production code by text. The native
 scheme handler, packaging script and backend `UI_ASSETS` explicitly list shipped
 assets.
+
+The stylesheets apply in the order `index.html` links them: `app.css` and
+the stylesheets listed right after it above, in that order, then the feature
+stylesheets. `app.css` and those listed after it were one stylesheet split at
+section boundaries, so a later rule still overrides an earlier one of the same
+specificity: add a rule to the file that holds its screen's section, and move
+a rule to another file only where the cascade order stays the same.
 
 Traffic shows every native request row independently; host, method and time
 never merge rows. A row is hidden only by an explicit, counted, reversible
@@ -2429,7 +2451,7 @@ for text on its own base, so the light theme darkens each one, keeping its hue,
 to at least 4.6:1 on every panel.
 
 Every color keeps one meaning on every screen. The tokens sit at the top of
-`app.css` and the rules that apply them in its closing color system block:
+`app.css` and the rules that apply them in `color_system.css`:
 
 | Meaning | Colors | Where |
 | --- | --- | --- |
@@ -3864,7 +3886,7 @@ Minimum pane sizes keep controls and empty states usable. The Sources toolbar
 stays one row (a rename field wraps below it); its narrow details overlay starts below those controls. Saved widths are suspended when the
 responsive layout stacks panes or lacks enough space. Returning to a wide window restores them. Handles follow scrolling and
 are clipped to the active workspace. A handle reaches `--pane-divider-reach`
-(4 px, set in `app.css`) from the split, centered in a grid gap where panes
+(4 px, set in `console_workbench.css`) from the split, centered in a grid gap where panes
 have one (the workspace's 6 px gap leaves 1 px over each panel's edge), so a pane edge that holds controls or
 scrolling rows keeps that strip clear: the Sources graph and linear split pads
 the graph footer and starts the linear scrollport below it, so no row can

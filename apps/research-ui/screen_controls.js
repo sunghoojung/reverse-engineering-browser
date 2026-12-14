@@ -216,7 +216,7 @@
       }, {passive: true});
       // A list that gains height, or is shown, mounts the rows that come into view.
       if (typeof ResizeObserver === 'function') new ResizeObserver(() => remountTrafficRows(elements.requestRows)).observe(elements.requestRows);
-      // A short stacked split compacts the list's chrome (app.css).
+      // A short stacked split compacts the list's chrome (traffic_ledger.css).
       if (typeof watchTrafficSplit === 'function') watchTrafficSplit(document.querySelector('#screen-traffic .traffic-grid'));
       // Right-click, the context-menu key or Shift+F10 on a row selects it and opens the menu the strip's Copy opens.
       state.trafficRowMenu = createTrafficRowMenu({rows: elements.requestRows, button: elements.requestCopyUrl,

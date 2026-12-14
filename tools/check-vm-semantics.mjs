@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import assert from 'node:assert/strict';
 import {installVmFindingsFixture} from './check-vm-semantics-ui.mjs';
+import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 import {webcrypto} from 'node:crypto';
 import {mkdtemp,writeFile,readFile,rm,stat,symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
@@ -345,7 +346,7 @@ console.log('PASS production VM Findings refresh/mode interleaving: stable actua
 
 // Numerical contrast checks cover the actual VM theme tokens. Rendered QA also
 // checks computed colors so selector regressions cannot pass on token math alone.
-const vmCss=await readFile(new URL('../apps/research-ui/app.css',import.meta.url),'utf8');
+const vmCss=await readResearchUiStylesheets();
 // The workbench must inherit the same Moon shell palette as all other screens.
 assert(!vmCss.includes('body:has(#screen-vm:not([hidden]))'), 'VM must not override the shared application palette');
 assert(!vmCss.includes('#83b8ff'), 'Neutral-blue VM override must not return');

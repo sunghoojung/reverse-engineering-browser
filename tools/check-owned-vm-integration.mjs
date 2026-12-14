@@ -1,9 +1,11 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createHash} from 'node:crypto';
+import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 const read = path => readFile(new URL('../' + path, import.meta.url), 'utf8');
-const [html, css, mount, controller, backend, swift, packaging, make, specText, manifest] = await Promise.all([
-  'apps/research-ui/index.html', 'apps/research-ui/app.css', 'apps/research-ui/vm_semantics.js',
+const css = await readResearchUiStylesheets();
+const [html, mount, controller, backend, swift, packaging, make, specText, manifest] = await Promise.all([
+  'apps/research-ui/index.html', 'apps/research-ui/vm_semantics.js',
   'apps/research-ui/vm_debugger.js', 'apps/origin-trace-backend/src/app.rs',
   'apps/research-ui/macos/OriginTraceApp.swift', 'scripts/build-research-app.sh',
   'mk/quality.mk', 'protocol/openapi.json', 'protocol/owned-vm-programs-v1.json'

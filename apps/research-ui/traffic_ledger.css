@@ -1,0 +1,469 @@
+/* Traffic's network ledger: fixed rows and retained-window paging, columns,
+   sizes and the waterfall, the short and inline splits, the footer and row
+   menu, and the inspector's General, Response, Headers, Cookies and Payload
+   tabs. Then Fingerprinting's results-first layout and the quiet hierarchy
+   Flow, Analyst and Tools share. Follows shell_layout.css in the cascade. */
+
+      /* Network ledger: fixed rows and explicit retained-window paging. All
+         colors resolve to the existing Rosé Pine Moon / light theme tokens. */
+      /* 440 px keeps every type chip on its line beside an open inspector. */
+      #screen-traffic .traffic-grid { grid-template-columns: minmax(440px, 46%) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+      #screen-traffic .traffic-grid[data-detail-open="false"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr); }
+      .detail-pane[hidden] { display: none; }
+      .request-pane { border-right: 1px solid var(--line); border-bottom: 0; grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); overflow-y: auto; }
+      .network-tools { flex-wrap: wrap; gap: 4px 8px; padding: 6px 8px; }
+      .network-tools .filter-box { flex: 1 1 130px; }
+      .filter-box input { height: 28px; border-radius: 4px; font-size: 11px; }
+      .filter-box::before { top: 5px; }
+      .request-filters { flex: 1 0 100%; min-width: 0; }
+      .request-filters .type-filters { position: static; display: flex; flex-wrap: wrap; width: auto; gap: 2px; padding: 0; border: 0; border-radius: 0; background: transparent; box-shadow: none; }
+      .request-filters .type-filter { height: 24px; padding: 0 6px; border-radius: 4px; font-size: 11px; }
+      .request-filters .type-filter[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+      .network-notice { padding: 4px 8px; font-size: 11px; }
+      .network-notice[data-kind="active"]::before { background: var(--green); }
+      .request-scope { padding: 4px 8px; gap: 4px; }
+      .request-tab-scope { min-height: 25px; padding: 3px 6px; }
+      .request-domain-filter { font-size: 10px; }
+      /* Fits "All domains (1000000)"; a longer domain truncates and keeps its title. */
+      .request-domain-filter select { min-width: 0; max-width: 190px; height: 25px; font-size: 10px; }
+      .request-pane > .request-table { grid-row: -2 / -1; }
+      /* The footer wraps at narrow table widths; its row must grow with it. */
+      .request-table { grid-template-rows: 28px minmax(28px, 1fr) max-content; }
+      /* traffic_columns.js fits the visible columns to the table width. */
+      .request-head, .request-row { grid-template-columns: var(--request-columns, minmax(120px, 1fr) 84px 52px 58px 96px 132px 88px 132px); }
+      .request-head { min-height: 28px; background: var(--bg); overflow-y: auto; scrollbar-gutter: stable; }
+      .request-head > button { display: block; min-width: 0; height: 28px; padding: 0 8px; text-align: left; border: 0; border-right: 1px solid var(--line-soft); background: transparent; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
+      .request-head > button:hover, .request-head > button[aria-pressed="true"] { color: var(--text); background: var(--panel-3); }
+      .request-row { height: 28px; font-size: 11px; }
+      .request-row > span { padding: 0 8px; }
+      .request-row.is-striped { background: var(--stripe); }
+      .request-row:hover { background: var(--panel-3); }
+      .request-row[aria-selected="true"] { background: var(--accent-soft); box-shadow: inset 2px 0 var(--accent); }
+      .request-row:focus-visible { outline: 1px solid var(--accent); outline-offset: -2px; }
+      .request-name { display: flex; flex-direction: row; align-items: center; gap: 8px; }
+      .request-row[data-target-kind="host"] .request-name { text-decoration: none; }
+      .request-resource { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text); font-size: 11px; }
+      /* The name takes the space it needs and the host only what is left. A host
+         with under 7ch left wraps onto a second line the one-line cell hides. */
+      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) { flex-wrap: wrap; align-content: flex-start; height: 14px; line-height: 14px; }
+      .request-name:not(:has(> .researcher-name)):not(:has(> .request-watched)) > .request-host { min-width: 7ch; }
+      .request-host { flex: 1 1 0; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--faint); font: 10px var(--sans); }
+      .request-type, .request-method, .request-time { color: var(--muted); }
+      .request-type { font-family: var(--sans); }
+      .request-time { text-align: right; font-variant-numeric: tabular-nums; }
+      .request-rows { position: relative; overflow-anchor: none; scrollbar-gutter: stable; }
+      .request-row[data-pending="true"] .status-neutral { color: var(--amber); }
+      .request-row.is-new { animation: request-arrival 480ms ease-out; }
+      @keyframes request-arrival { from { box-shadow: inset 3px 0 var(--cyan); } }
+      .request-window { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 8px; padding: 4px 8px; min-height: 28px; border-top: 1px solid var(--line); background: var(--bg); color: var(--muted); font: 10px var(--sans); }
+      /* The counts share a row with the buttons only when they fit on it whole;
+         otherwise they take a row of their own and the buttons the next, as a
+         count squeezed beside buttons wraps into more lines than it saves. */
+      .request-window > span { flex: 1 1 auto; }
+      .request-window button { padding: 3px 4px; color: var(--muted); background: transparent; border: 0; border-radius: 4px; font: 10px var(--sans); }
+      .request-window button:hover { color: var(--text); background: var(--panel-3); }
+      .request-window button:disabled { opacity: .45; cursor: default; }
+      .request-window #request-latest { color: var(--accent); }
+      /* Its own line under the counts, after the buttons, only while a budget refused something. */
+      .request-window > .request-not-kept { order: 1; flex: 1 1 100%; color: var(--amber); overflow-wrap: anywhere; }
+      .request-window .request-not-kept-toggle { display: none; color: var(--amber); white-space: nowrap; }
+      /* Only a short stacked split hides the timing strip, so only it shows the button that brings it back. */
+      .request-window #request-overview-toggle { display: none; white-space: nowrap; }
+      .request-window #request-overview-toggle[aria-expanded="true"] { color: var(--text); text-decoration: underline; }
+      .request-window .request-not-kept-toggle:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+      /* A placeholder is one line across the whole row, not text in the Name track. */
+      .request-row.request-placeholder { display: block; padding: 0 8px; overflow: hidden; color: var(--muted); line-height: 28px; white-space: nowrap; text-overflow: ellipsis; }
+      .request-spacer { pointer-events: none; }
+      #request-rows { overflow-anchor: none; }
+      .request-row[aria-busy="true"] { cursor: progress; opacity: .7; }
+      /* Columns, the waterfall, the timing strip and filter toggles. Hidden
+         columns leave the grid; every row still carries every cell. */
+      .request-table[data-hidden-columns~="status"] [data-column="status"],
+      .request-table[data-hidden-columns~="type"] [data-column="type"],
+      .request-table[data-hidden-columns~="method"] [data-column="method"],
+      .request-table[data-hidden-columns~="protocol"] [data-column="protocol"],
+      .request-table[data-hidden-columns~="initiator"] [data-column="initiator"],
+      .request-table[data-hidden-columns~="size"] [data-column="size"],
+      .request-table[data-hidden-columns~="time"] [data-column="time"],
+      .request-table[data-hidden-columns~="waterfall"] [data-column="waterfall"] { display: none; }
+      .request-head > button { position: relative; overflow: hidden; text-overflow: ellipsis; }
+      .request-head > [data-column="size"], .request-head > [data-column="time"], .request-row > [data-column="size"] { text-align: right; }
+      .column-resizer { position: absolute; top: 0; right: 0; width: 6px; height: 100%; cursor: col-resize; touch-action: none; }
+      .column-resizer:hover { background: var(--accent-soft); }
+      .request-host:empty { display: none; }
+      .request-initiator, .request-protocol { color: var(--muted); font-family: var(--sans); }
+      .request-size { font-variant-numeric: tabular-nums; }
+      .size-transfer { color: var(--text); }
+      .size-resource { color: var(--faint); }
+      .size-resource::before { content: " / "; }
+      /* A served label fills the default column. Its resource size stays in the
+         tooltip and returns once the column is wide enough for both. */
+      .request-size.is-served { container-type: inline-size; }
+      @container (max-width: 175px) { .is-served > .size-resource { display: none; } }
+      .request-row > span.status-redirect { color: var(--accent); }
+      .request-row > span.status-client { color: var(--amber); }
+      .request-row > span.status-server { color: var(--red); }
+      .request-row > span.status-neutral.status-unobserved { color: var(--faint); font-style: italic; }
+      .request-row > .request-waterfall { position: relative; align-self: stretch; padding: 0; }
+      .waterfall-bar { position: absolute; top: calc(50% - 4px); height: 8px; min-width: 2px; border-radius: 2px; overflow: hidden; background: var(--cyan); }
+      .waterfall-wait { display: block; height: 100%; background: color-mix(in srgb, var(--panel) 55%, var(--cyan)); }
+      .waterfall-bar.is-pending { background: repeating-linear-gradient(90deg, var(--amber) 0 4px, transparent 4px 7px); }
+      .waterfall-bar.is-pending .waterfall-wait { background: transparent; }
+      .request-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; }
+      .request-flags { display: flex; flex-wrap: wrap; gap: 2px; padding-left: 8px; border-left: 1px solid var(--line-soft); }
+      .request-flag { height: 24px; padding: 0 6px; border: 1px solid transparent; border-radius: 4px; background: transparent; color: var(--muted); font-size: 11px; }
+      .request-flag:hover { color: var(--text); background: var(--panel-3); }
+      .request-flag[aria-pressed="true"] { color: var(--accent); background: var(--accent-soft); }
+      .request-overview { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; padding: 4px 8px; border-bottom: 1px solid var(--line-soft); background: var(--bg); }
+      .overview-track { position: relative; flex: 1 1 220px; min-width: 0; height: 24px; display: flex; align-items: flex-end; gap: 1px; padding: 0 1px; border-radius: 3px; background: var(--panel); cursor: crosshair; touch-action: none; }
+      .request-overview[data-empty="true"] .overview-track { cursor: default; }
+      .overview-track:focus-visible { outline: 1px solid var(--accent); outline-offset: 1px; }
+      .overview-bar { flex: 1 1 0; min-width: 0; border-radius: 1px 1px 0 0; background: color-mix(in srgb, var(--cyan) 65%, transparent); }
+      .overview-selection { position: absolute; top: 0; bottom: 0; border-inline: 1px solid var(--accent); background: color-mix(in srgb, var(--accent) 32%, transparent); pointer-events: none; }
+      .overview-range { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--muted); font: 10px var(--sans); }
+      .overview-clear { padding: 3px 4px; border: 0; border-radius: 4px; background: transparent; color: var(--accent); font: 10px var(--sans); }
+      .overview-clear:hover { background: var(--panel-3); }
+      /* A short split with the inspector stacked below the list (data-short-split,
+         set by watchTrafficSplit in traffic_view.js), whether a narrow window or
+         the Agent or Cross-references dock stacked it. The list takes a larger
+         share, up to 340 px while the inspector keeps its 220 px, and half of a
+         taller split as before. Its control rows lose their spare padding, and
+         the timing strip waits behind the footer's Time range button unless a
+         range is set. */
+      #workspace #screen-traffic.screen .traffic-grid[data-detail-open="true"][data-short-split="true"] {
+        grid-template-rows: minmax(0, max(50%, min(340px, 100% - 220px))) minmax(0, 1fr);
+      }
+      #workspace #screen-traffic .traffic-grid[data-short-split="true"] .request-pane { grid-template-rows: repeat(4, max-content) minmax(112px, 1fr); }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-tools { padding: 4px 8px; row-gap: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-scope { min-height: 0; padding-block: 3px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .network-notice { min-height: 26px; padding-block: 2px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-head { min-height: 26px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-head > button { height: 26px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-table { grid-template-rows: 26px minmax(28px, 1fr) max-content; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-overview[data-range="false"]:not([data-open="true"]) { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-overview-toggle { display: inline-block; }
+      /* Where the list is wide enough (data-scope-inline, set by the same
+         watcher), the filter shares its line with the tab and domain filters,
+         and the type chips share theirs with the flags, wrapping only when the
+         pane is too narrow for both. The tab column keeps the strip's need,
+         its selected tab whole beside the "+N tabs" menu, so the three never
+         collide. */
+      #workspace #screen-traffic .traffic-grid[data-scope-inline="true"] .request-pane {
+        grid-template-columns: minmax(130px, 1fr) minmax(var(--traffic-tab-need, 0px), 1fr) auto; column-gap: 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] :is(.network-tools, .request-scope) { display: contents; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .filter-box { grid-area: 1 / 1; margin: 3px 0 0 8px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-tab-row { grid-area: 1 / 2; margin-top: 3px; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-domain-filter { grid-area: 1 / 3; margin: 3px 8px 0 0; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-filters { display: flex; grid-area: 2 / 1 / 3 / -1; padding: 3px 8px; border-bottom: 1px solid var(--line); }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .network-notice { grid-area: 3 / 1 / 4 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-overview { grid-area: 4 / 1 / 5 / -1; }
+      #screen-traffic .traffic-grid[data-scope-inline="true"] .request-table { grid-column: 1 / -1; }
+      /* The footer is one flow of whole items: the counts, then the buttons,
+         then any longer note, which alone may wrap inside itself and only when
+         it is wider than the footer. A count never breaks, and the buttons
+         take the first line's room before a note does. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window { row-gap: 0; padding-block: 1px; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status { display: contents; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > span { order: 2; }
+      #screen-traffic .traffic-grid[data-short-split="true"] #request-window-status > .request-window-count { order: 0; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > :not(#request-window-status) { order: 1; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > #request-header-gaps-detail { order: 3; }
+      /* The buttons follow the last count here, so its separator goes. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window-separator[data-last-count="true"] { display: none; }
+      /* The not-kept line becomes a one-line button among the footer's own; it
+         opens the whole sentence over the rows without moving them. The
+         sentence is fixed to the window beside its button (placeTrafficNotKept
+         in app.js), so a ledger shorter than the sentence, or a footer an open
+         breakdown has grown, cannot clip it. */
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-window > .request-not-kept { flex: 0 0 auto; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept-toggle { display: inline-block; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="false"] .request-not-kept-text { display: none; }
+      #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept[data-expanded="true"] .request-not-kept-text {
+        position: fixed; z-index: 5; width: min(420px, calc(100vw - 140px)); padding: 6px 8px;
+        border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: var(--overlay-shadow); color: var(--text);
+        font: 11px/1.45 var(--sans); white-space: normal; }
+      .column-menu { position: fixed; z-index: 60; min-width: 150px; display: grid; gap: 1px; padding: 4px; border: 1px solid var(--line); border-radius: 6px; background: var(--panel-2); box-shadow: 0 8px 24px var(--shadow); }
+      .column-menu button { display: flex; align-items: center; gap: 6px; height: 26px; padding: 0 8px; border: 0; border-radius: 4px; background: transparent; color: var(--text); font: 11px var(--sans); text-align: left; }
+      .column-menu button::before { content: ""; width: 12px; }
+      .column-menu [aria-checked="true"]::before { content: "✓"; }
+      .column-menu button:hover, .column-menu button:focus-visible { background: var(--panel-3); outline: 1px solid var(--accent); outline-offset: -1px; }
+      .column-menu button:disabled { color: var(--faint); }
+      .column-menu [role="menuitem"] { margin-top: 3px; border-top: 1px solid var(--line-soft); border-radius: 0 0 4px 4px; }
+      /* The Traffic row menu holds actions only: no check column, and one rule, above Export HAR. */
+      .traffic-row-menu { min-width: 160px; }
+      .traffic-row-menu button::before { display: none; }
+      .traffic-row-menu [role="menuitem"] { margin-top: 0; border-top: 0; border-radius: 4px; }
+      .traffic-row-menu [role="menuitem"][data-separated] { margin-top: 3px; border-top: 1px solid var(--line-soft); border-radius: 0 0 4px 4px; }
+      #request-copy-url::after { content: ""; width: 0; height: 0; margin-left: 5px; border: 3px solid transparent; border-top: 4px solid currentColor; border-bottom: 0; display: inline-block; vertical-align: 1px; opacity: .7; }
+      /* Keep the phone footer to a full-width count row and one action row.
+         Mixing shrinking counts with buttons steals height from the ledger. */
+      @media (max-width: 480px) { .request-window > span { flex-basis: 100%; } }
+      .selection-strip { min-height: 35px; gap: 4px; padding: 4px 8px; flex-wrap: wrap; }
+      .selection-strip .secondary-button { min-height: 25px; padding: 3px 6px; font-size: 10px; }
+      .selection-url { min-width: 80px; flex: 1 1 160px; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; white-space: normal; font-size: 11px; }
+      .detail-pane { display: grid; grid-template-rows: auto auto minmax(0, 1fr); overflow: hidden; }
+      .detail-pane.showing-exchange { grid-template-rows: auto auto minmax(0, 1fr); }
+      .detail-pane.showing-exchange > .inspector-tabs { display: flex; }
+      /* Ten tabs do not fit a narrow pane, and a clipped strip hides them with no sign; the strip's grid row is sized by content, and fit-content keeps WebKit from reusing the height of the previous width's row after a resize. */
+      .inspector-tabs { min-width: 0; min-height: 32px; flex-wrap: wrap; align-self: start; height: fit-content; overflow: visible; padding: 0 8px; gap: 0 14px; }
+      .inspector-tab { flex: 0 0 auto; height: 32px; padding: 0; font-size: 11px; }
+      .request-inspector { overflow: auto; }
+      .traffic-general { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+      .traffic-general h2 { margin: 0 0 8px; font: 600 11px var(--sans); }
+      .traffic-general-row { display: grid; grid-template-columns: 110px minmax(0, 1fr); gap: 10px; padding: 3px 0; font: 11px/1.5 var(--mono); }
+      .traffic-general-row > :first-child { color: var(--muted); font-family: var(--sans); }
+      .traffic-general-value { overflow-wrap: anywhere; }
+      /* Retained body notes and inert text scroll inside the inspector instead
+         of growing the page. */
+      .traffic-body-note { margin: 8px 0 0; color: var(--muted); font: 12px/1.5 var(--sans); }
+      .traffic-body-text { max-height: 320px; margin: 8px 0 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 4px;
+        background: var(--panel-2); font: 11px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .traffic-body-text:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-body-read { margin-top: 8px; }
+      /* Response and Preview: record facts, then inert retained bytes that
+         scroll inside the panel. */
+      .traffic-response { padding: 12px; }
+      .traffic-response > h2 { margin: 0 0 8px; font: 500 12px/16px var(--sans); }
+      .traffic-response-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 12px 0 8px; }
+      .traffic-hex-pager, .traffic-response-links { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 0 0 8px; }
+      .traffic-hex-pager .secondary-button[aria-disabled="true"] { cursor: default; opacity: .45; }
+      .traffic-response-toolbar .secondary-button[aria-pressed="true"] { border-color: var(--accent); color: var(--text); }
+      .traffic-response-find { flex: 1 1 120px; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px;
+        background: var(--panel-2); color: var(--text); font: 12px var(--sans); }
+      .traffic-response-find:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-response-count { color: var(--muted); font: 12px var(--sans); white-space: nowrap; }
+      .traffic-response-status { color: var(--muted); font: 11px var(--sans); }
+      .traffic-response-code { max-height: 60vh; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; tab-size: 2; }
+      .traffic-response-code:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .code-view ::selection { background: var(--code-selection); }
+      .code-view-row { min-height: 18px; white-space: pre; }
+      .code-view.is-wrapped .code-view-row { white-space: pre-wrap; overflow-wrap: anywhere; }
+      .code-view-row.is-continued::before { content: "\21aa  "; color: var(--faint); }
+      .code-view-raw { margin: 4px 0 0; color: var(--muted); font: 11px/1.5 var(--mono); overflow-wrap: anywhere; }
+      .traffic-response-tree { margin-top: 8px; }
+      .traffic-response-image { margin: 8px 0 0; }
+      .traffic-response-image img { display: block; max-width: 100%; max-height: 60vh; border: 1px solid var(--line); border-radius: 4px;
+        background: repeating-conic-gradient(var(--panel-2) 0 25%, var(--panel) 0 50%) 0 0 / 16px 16px; }
+      .traffic-response-image figcaption { margin-top: 6px; color: var(--muted); font: 12px var(--sans); }
+      .traffic-headers-section { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+      .traffic-headers-section > summary { cursor: pointer; font: 600 12px/20px var(--sans); }
+      .traffic-headers-section > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-headers-count { margin-left: 6px; color: var(--muted); font-weight: 400; }
+      .traffic-headers-note { margin: 8px 12px 0; color: var(--muted); font: 12px/1.5 var(--sans); }
+      /* A hop the network reported no cookie list for, with why. */
+      .traffic-cookie-missing { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+      .traffic-cookie-missing > h3 { margin: 0; font: 600 12px/20px var(--sans); }
+      .traffic-headers-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 6px 0; }
+      .traffic-headers-status { color: var(--muted); font: 11px var(--sans); }
+      .traffic-header-row { display: grid; grid-template-columns: minmax(80px, 30%) minmax(0, 1fr) auto; gap: 8px; align-items: start; padding: 3px 0; border-bottom: 1px solid var(--line-soft); font: 11px/16px var(--mono); }
+      .traffic-header-name { color: var(--muted); overflow-wrap: anywhere; }
+      .traffic-header-value { max-height: 96px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+      .traffic-header-copy { padding: 0 6px; border: 1px solid var(--line); border-radius: 4px; background: none; color: var(--muted); font: 11px/16px var(--sans); }
+      .traffic-header-copy:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-headers-raw { max-height: 320px; margin: 0; padding: 8px; overflow: auto; border: 1px solid var(--line); border-radius: 4px; font: 11px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
+      .traffic-headers-raw:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-cookie-filter { display: flex; align-items: center; gap: 6px; margin: 6px 0; font: 12px var(--sans); }
+      .traffic-cookie-table-wrap { max-width: 100%; overflow-x: auto; }
+      .traffic-cookie-table { border-collapse: collapse; min-width: 100%; font: 11px/16px var(--mono); }
+      .traffic-cookie-table th, .traffic-cookie-table td { padding: 2px 6px; border-bottom: 1px solid var(--line-soft); text-align: left; white-space: nowrap; }
+      .traffic-cookie-table td { max-width: 220px; overflow: hidden; text-overflow: ellipsis; }
+      .traffic-cookie-table .traffic-cookie-col-value { max-width: 280px; }
+      .traffic-cookie-table .traffic-cookie-blocked td { color: var(--amber); }
+      .traffic-cookie-sort, .traffic-cookie-name, .traffic-cookie-request { padding: 0; border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+      .traffic-cookie-sort { font: 600 11px/16px var(--sans); }
+      .traffic-cookie-name { color: var(--accent); text-decoration: underline; }
+      .traffic-cookie-request { color: var(--accent); }
+      .traffic-cookie-sort:focus-visible, .traffic-cookie-name:focus-visible, .traffic-cookie-request:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+      .traffic-cookie-provenance { padding: 8px 12px; border-bottom: 1px solid var(--line); }
+      .traffic-cookie-provenance-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+      .traffic-cookie-provenance h2 { margin: 0; font: 600 12px/20px var(--sans); overflow-wrap: anywhere; }
+      .traffic-cookie-provenance h3 { margin: 8px 0 2px; color: var(--muted); font: 600 11px/16px var(--sans); }
+      .traffic-cookie-provenance-list { margin: 0; padding-left: 16px; font: 11px/16px var(--mono); overflow-wrap: anywhere; }
+      /* Payload: cut and partial states first, then the query and body. Each
+         view scrolls inside the panel and renders rows only as they near view. */
+      .traffic-payload-notices { padding: 12px 12px 0; }
+      .traffic-payload-notice { margin: 0 0 6px; padding: 6px 8px; border-left: 2px solid var(--amber); border-radius: 2px;
+        background: color-mix(in srgb, var(--amber) 10%, transparent); font: 12px/1.5 var(--sans); }
+      .traffic-payload-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 12px 12px 4px; }
+      .traffic-payload-tools .secondary-button { min-height: 26px; }
+      .traffic-payload-find { flex: 1 1 140px; min-width: 0; height: 26px; padding: 0 8px; border: 1px solid var(--line); border-radius: 4px;
+        background: var(--panel-2); color: var(--text); font: 12px var(--sans); }
+      .traffic-payload-step { width: 26px; padding: 0; }
+      .traffic-payload-matches, .traffic-payload-status { color: var(--muted); font: 12px var(--sans); }
+      .traffic-payload-matches { white-space: nowrap; }
+      .traffic-payload-matches:empty, .traffic-payload-status:empty { display: none; }
+      .traffic-payload-section { padding: 8px 12px; }
+      .traffic-payload-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 8px; }
+      .traffic-payload-head h2 { min-width: 0; margin: 0; font: 500 12px/16px var(--sans); overflow-wrap: anywhere; }
+      .traffic-payload-count { margin-left: 8px; color: var(--muted); font: 400 11px var(--mono); }
+      .traffic-payload-options { display: flex; flex-wrap: wrap; gap: 6px; }
+      .traffic-payload-toggle { display: flex; }
+      .traffic-payload-toggle > .secondary-button { min-height: 24px; padding: 0 8px; }
+      .traffic-payload-toggle > :not(:last-child) { border-top-right-radius: 0; border-bottom-right-radius: 0; }
+      .traffic-payload-toggle > :not(:first-child) { margin-left: -1px; border-top-left-radius: 0; border-bottom-left-radius: 0; }
+      .traffic-payload-section .secondary-button[aria-pressed="true"] { position: relative; border-color: var(--accent); background: var(--accent-soft); }
+      .traffic-payload-options > .secondary-button { min-height: 24px; padding: 0 8px; }
+      .traffic-payload-note { margin: 0 0 8px; color: var(--muted); font: 12px/1.5 var(--sans); }
+      .traffic-payload-view { max-height: max(160px, 55vh); padding: 4px 0; overflow: auto; border: 1px solid var(--line); border-radius: 4px; }
+      /* Captured code reads on the Sources editor surface its syntax colors are tuned for. */
+      .traffic-response-code, .traffic-payload-view, .analyst-result-code, .code-view.vm-pack-output, .code-view.vm-pack-row-json { background: var(--code-bg); color: var(--code-text); font: 12px/18px var(--code-font); }
+      :is(.traffic-response-code, .traffic-payload-view, .analyst-result-code, .vm-pack-output, .vm-pack-row-json) ::selection { background: var(--code-selection); }
+      .traffic-payload-view:focus-visible, .traffic-payload-view [tabindex]:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+      .traffic-payload-line { padding: 0 8px; }
+      .code-view-mark { border-radius: 2px; background: color-mix(in srgb, var(--amber) 30%, transparent); color: inherit; }
+      .code-view-mark.is-current { background: color-mix(in srgb, var(--amber) 60%, transparent); outline: 1px solid var(--amber); }
+      .traffic-payload-pair { display: grid; grid-template-columns: minmax(72px, 32%) minmax(0, 1fr); gap: 12px; padding: 3px 8px;
+        border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; white-space: pre-wrap; }
+      .traffic-payload-columns { position: sticky; top: 0; z-index: 1; background: var(--code-bg); color: var(--muted); font-family: var(--sans); }
+      .traffic-payload-pair.is-undecodable .traffic-payload-value { color: var(--amber); }
+      .traffic-payload-part { padding: 4px 8px; border-bottom: 1px solid var(--line-soft); overflow-wrap: anywhere; }
+      .traffic-payload-part-head { display: flex; flex-wrap: wrap; gap: 2px 12px; }
+      .traffic-payload-part-meta { color: var(--muted); }
+      .traffic-payload-part > .traffic-payload-value { white-space: pre-wrap; }
+      .traffic-payload-name, .traffic-payload-key { color: var(--accent); }
+      .traffic-payload-node { position: relative; padding: 0 8px 0 calc(var(--depth, 0) * 14px + 22px); overflow-wrap: anywhere; cursor: default; }
+      .traffic-payload-node[aria-expanded]::before { content: "\25b8"; position: absolute; left: calc(var(--depth, 0) * 14px + 8px); color: var(--muted); }
+      .traffic-payload-node[aria-expanded="true"]::before { content: "\25be"; }
+      .traffic-payload-index, .traffic-payload-colon, .traffic-payload-leaf.is-meta { color: var(--muted); }
+      .traffic-payload-leaf.is-string { color: var(--syntax-string); }
+      .traffic-payload-leaf.is-number { color: var(--syntax-number); }
+      .traffic-payload-leaf.is-literal { color: var(--syntax-keyword); }
+      :is(.traffic-payload-node, .traffic-payload-pair, .traffic-payload-part).is-match { background: color-mix(in srgb, var(--amber) 13%, transparent); }
+      :is(.traffic-payload-node, .traffic-payload-pair, .traffic-payload-part).is-current { background: color-mix(in srgb, var(--amber) 30%, transparent); }
+      :is(.traffic-payload-node, .traffic-payload-pair, .traffic-payload-part)[aria-selected="true"] { box-shadow: inset 2px 0 var(--accent); }
+      :is(.traffic-payload-node, .traffic-payload-pair, .traffic-payload-part)[aria-selected="true"]:not(.is-match) { background: var(--accent-soft); }
+      .traffic-payload-details { margin: 4px 12px 12px; }
+      .traffic-payload-details > summary { padding: 4px 0; cursor: pointer; font: 500 12px/16px var(--sans); }
+      @media (max-width: 1100px) {
+        #screen-traffic .traffic-grid { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 50%) minmax(0, 1fr); overflow: hidden; }
+        .request-pane { border-right: 0; border-bottom: 1px solid var(--line); }
+      }
+      /* Traffic as narrow as that window leaves it stacks the same way in any
+         window, such as beside a dock dragged wide: side by side, the
+         inspector would get no width. */
+      #screen-traffic { container: traffic / inline-size; }
+      @container traffic (max-width: 900px) {
+        #screen-traffic .traffic-grid[data-detail-open="true"] { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 50%) minmax(0, 1fr); }
+        #screen-traffic .traffic-grid[data-detail-open="true"] .request-pane { border-right: 0; border-bottom: 1px solid var(--line); }
+      }
+      @media (max-width: 600px) {
+        .request-name { gap: 4px; }
+        .request-host { display: none; }
+        .network-tools .filter-box { flex-basis: 130px; }
+        .request-scope { grid-template-columns: minmax(0, 1fr) auto; }
+        .request-domain-filter { justify-content: flex-start; }
+        .request-domain-filter select { max-width: 110px; }
+        .selection-url { flex-basis: calc(100% - 180px); }
+      }
+      @media (prefers-reduced-motion: reduce) {
+        #screen-traffic *, #screen-traffic *::before, #screen-traffic *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
+      }
+
+      @media (max-width: 800px) {
+        .request-inspector:has(.trace-dock:not([hidden])) { display: block; }
+        .request-inspector > .trace-dock { padding: 12px 0; border-left: 0; }
+      }
+
+      /* Fingerprinting starts with results; provenance is available on demand. */
+      .signal-hero { min-height: 64px; padding-block: 12px; gap: 16px; }
+      .signal-hero h1 { font-size: 14px; }
+      .signal-hero p { margin-top: 4px; }
+      .signal-session-summary { gap: 10px; font-family: var(--sans); }
+      .signal-surface-overview { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 10px; }
+      .signal-surface-card { display: flex; align-items: center; gap: 14px; padding: 8px 12px; border-radius: 6px; }
+      .signal-surface-card .signal-surface-name { font-size: 12px; font-weight: 500; }
+      .signal-surface-card strong { font: 600 12px var(--mono); }
+      .signal-surface-card[data-present="true"] { box-shadow: none; }
+      #screen-signals:not(:has(#signal-show-inactive:checked)) .signal-surface-card[data-present="false"] { display: none; }
+      .signal-surface-overview:not(:has([data-present="true"]))::before { content: 'No surfaces observed yet.'; color: var(--muted); padding-block: 8px; }
+      .signal-inactive-toggle { display: flex; align-items: center; gap: 6px; max-width: 1080px; margin: 0 auto 20px; color: var(--muted); font-size: 11px; }
+      .signal-inactive-toggle input { accent-color: var(--accent); }
+      .signal-canvas-comparison { grid-template-columns: minmax(0, 1fr); }
+      .signal-canvas-frame { min-height: 100px; }
+      .signal-capture-disclosure { border-top: 1px solid var(--line-soft); }
+      .signal-capture-disclosure > summary { padding: 12px 14px; cursor: pointer; color: var(--muted); font-size: 12px; }
+      .signal-capture-disclosure > summary:hover { color: var(--text); background: var(--panel-2); }
+      .signal-capture-disclosure[open] > summary { color: var(--accent); }
+      .signal-render-card-head p { font-size: 10px; }
+      .signal-render-card-head { padding-block: 12px; }
+      .signal-canvas-preview figcaption { font: 500 10px var(--sans); letter-spacing: 0; }
+      .signal-draw-calls li, .signal-render-evidence > div strong { font-size: 11px; }
+      .signal-render-empty { min-height: 140px; border-style: solid; }
+      .screen-head { min-height: 52px; }
+
+      #signal-detail-toggle { display: block; }
+      .signal-layout[data-detail-open="false"] { grid-template-columns: minmax(0, 1fr); }
+      .signal-layout[data-detail-open="false"] .signal-detail { display: none; }
+      .tool-detail-disclosure > summary { padding: 10px 12px; color: var(--muted); cursor: pointer; font-size: 11px; }
+      .tool-detail-disclosure[open] > summary { color: var(--accent); }
+      .tool-detail-disclosure .experiment-privacy { padding: 0 12px 10px; }
+
+      /* Flow, Analyst and Tools share a quiet hierarchy: task, input, result, optional detail. */
+      .workspace-disclosure, details.analyst-storage, details.analyst-card,
+      details.decoder-card { min-width: 0; }
+      .workspace-disclosure > summary, .workspace-disclosure-title {
+        padding: 12px; color: var(--muted); cursor: pointer; font: 500 12px var(--sans);
+      }
+      .workspace-disclosure[open] > summary, details[open] > .workspace-disclosure-title { color: var(--text); }
+      .workspace-disclosure > summary:hover, .workspace-disclosure-title:hover { background: var(--panel-2); color: var(--text); }
+      .workspace-disclosure > .analyst-form-row { padding: 0 10px 10px; }
+      .workspace-disclosure > label { margin: 0 10px 10px; }
+      details.analyst-storage > header, details.analyst-card > header,
+      details.decoder-card > header, details.experiment-card:has(> .workspace-disclosure-title) > header { padding-top: 0; }
+      .analyst-storage > header h2, details.analyst-card > header h2,
+      details.decoder-card > header h2, details.experiment-card:has(> .workspace-disclosure-title) > header h2 { display: none; }
+      .analyst-pane-head, .analyst-card > header, .decoder-card > header { background: var(--panel); }
+      .analyst-form, .decoder-form, .experiment-form { gap: 12px; padding: 12px; }
+      .analyst-form input, .analyst-form select, .analyst-form textarea,
+      .decoder-form input, .decoder-form select, .decoder-form textarea,
+      .experiment-form input, .experiment-form select, .experiment-form textarea {
+        border-radius: 6px; border-color: var(--line-soft); background: var(--bg); font-size: 12px;
+      }
+      .analyst-form textarea:focus, .decoder-form textarea:focus,
+      .experiment-form textarea:focus { border-color: var(--accent); }
+      .analyst-editor-form { align-content: start; }
+      #analyst-content { min-height: 320px; }
+      .analyst-options { gap: 8px; }
+      .analyst-storage { border-top: 1px solid var(--line-soft); }
+      .analyst-run-pane > .analyst-card:last-child { min-height: 220px; }
+      .analyst-grid:not([data-state="empty"]) { grid-template-columns: 220px minmax(320px, 1fr) minmax(290px, .8fr); }
+      .analyst-grid[data-state="empty"] { grid-template-columns: 240px minmax(0, 1fr); }
+      .analyst-pane-head p, .decoder-card > header p { font-size: 11px; line-height: 1.5; }
+      .decoder-view-tabs { gap: 4px; }
+      .decoder-view-tabs button { border-radius: 6px; }
+      #decoder-output { min-height: 230px; font-size: 12px; line-height: 1.65; }
+      .decoder-grid > .decoder-column:first-child > details.decoder-card { border-top: 1px solid var(--line-soft); }
+      .trace-toolbar { padding: 12px 16px; gap: 10px; }
+      .trace-toolbar select { min-height: 34px; border-radius: 6px; background: var(--bg); }
+      .trace-list-heading { padding: 14px 16px; color: var(--muted); }
+      .trace-row { padding-block: 14px; }
+      .trace-inspector { background: var(--panel); padding: 20px; }
+      .trace-inspector > h2 { color: var(--muted); font-size: 11px; font-weight: 500; }
+      .trace-facts { font-size: 12px; line-height: 1.6; }
+      .trace-value { padding: 14px; border-radius: 6px; background: var(--bg); }
+      .trace-empty { max-width: 560px; margin: 48px auto; padding: 30px; border: 1px solid var(--line-soft); border-radius: 10px; }
+      @media (max-width: 1200px) and (min-width: 761px) {
+        .analyst-grid:not([data-state="empty"]) { grid-template-columns: 220px minmax(0, 1fr); overflow: auto; }
+        .analyst-run-pane { grid-column: 2; border-top: 1px solid var(--line); overflow: visible; }
+        .analyst-grid > .analyst-pane:first-child { grid-row: 1 / 3; }
+      }
+      @media (max-width: 760px) {
+        .analyst-grid:not([data-state="empty"]), .analyst-grid[data-state="empty"] { display: block; }
+        .analyst-pane { overflow: visible; }
+        #analyst-content { min-height: 240px; }
+        .trace-empty { max-width: calc(100% - 24px); margin: 24px auto; }
+        .trace-toolbar { flex-wrap: wrap; }
+        .trace-toolbar select { min-width: 0; flex: 1 1 200px; }
+      }
+
+      #deobfuscation-report { overflow-wrap: anywhere; }
+      .deobfuscation-row { margin-bottom: 4px; }
+      #deobfuscation-report .secondary-button { display: block; margin-top: 8px; }
+
+.deobfuscation-assumption { display: flex; align-items: flex-start; gap: 8px; padding: 10px; font-size: 12px; line-height: 1.5; }
+#screen-traffic:not([hidden]) { display: grid; grid-template-rows: auto minmax(0, 1fr); }
+#screen-traffic .traffic-grid { grid-row: 2; height: auto; min-height: 0; }
+
+.decoder-field-origin { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-left: 3px solid var(--accent); }
+.decoder-field-origin p { margin: 0 0 10px; overflow-wrap: anywhere; font: 11px/1.6 var(--sans); color: var(--muted); }
+.decoder-field-origin p:last-child { margin: 10px 0 0; }

@@ -125,8 +125,11 @@ pub fn now_ms() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::SPEC;
-    use serde_json::Value;
-    use std::{collections::BTreeSet, path::Path};
+    use serde_json::{Value, json};
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        path::Path,
+    };
 
     fn walk<'a>(value: &'a Value, visit: &mut impl FnMut(&str, &'a Value)) {
         match value {
@@ -233,6 +236,212 @@ mod tests {
         assert!(
             unreachable.is_empty(),
             "unreferenced schemas: {unreachable:?}"
+        );
+    }
+
+    /// How a protocol schema file sits in the OpenAPI document. `Nested`:
+    /// one component keeps the file's `$defs`, and each `$ref` points into
+    /// them. `Spread`: the root is one component and every `$defs` entry is a
+    /// component of the same name.
+    #[derive(Clone, Copy)]
+    enum Embedding {
+        Nested,
+        Spread,
+    }
+
+    /// Every protocol schema file the OpenAPI document embeds. A new copy
+    /// without a pair here fails below, found by its `x-source`, by its
+    /// file's `title`, or by its root's property names and required list.
+    const COPIES: &[(&str, &str, Embedding)] = &[
+        (
+            "EvidencePackage",
+            "protocol/evidence-package-v1.schema.json",
+            Embedding::Spread,
+        ),
+        (
+            "OriginTrace",
+            "protocol/origin-trace-document-v1.schema.json",
+            Embedding::Nested,
+        ),
+        (
+            "OwnedOpcodeExperiments",
+            "protocol/owned-opcode-experiments-v1.schema.json",
+            Embedding::Nested,
+        ),
+        (
+            "SignalProfile",
+            "protocol/request-signal-profile-v1.schema.json",
+            Embedding::Nested,
+        ),
+        (
+            "VmAnalysis",
+            "protocol/vm-analysis-v1.schema.json",
+            Embedding::Nested,
+        ),
+        (
+            "VmHostLinks",
+            "protocol/vm-host-links-v1.schema.json",
+            Embedding::Nested,
+        ),
+        (
+            "VmOpcodeWorkspace",
+            "protocol/vm-opcode-workspace-v2.schema.json",
+            Embedding::Nested,
+        ),
+    ];
+
+    /// OpenAPI clients and MCP read a component; producers, packs and
+    /// fixtures read its protocol file. A copy that drifts describes one
+    /// document two ways (#593), so each copy must be its file: every
+    /// keyword, bound, required list and description. Only `$schema` and
+    /// `$id`, which name the standalone document, and `x-source`, which
+    /// must name the file when present, may differ. Every other difference
+    /// is reported by component and JSON pointer.
+    #[test]
+    fn every_openapi_schema_copy_is_its_standalone_schema() {
+        fn point_refs(value: &mut Value, prefix: &str) {
+            match value {
+                Value::Object(map) => {
+                    for (key, item) in map.iter_mut() {
+                        if key == "$ref" {
+                            let target = item.as_str().unwrap();
+                            let name = target.strip_prefix("#/$defs/").unwrap_or_else(|| {
+                                panic!("standalone $ref outside its own $defs: {target}")
+                            });
+                            *item = json!(format!("{prefix}{name}"));
+                        } else {
+                            point_refs(item, prefix);
+                        }
+                    }
+                }
+                Value::Array(items) => items.iter_mut().for_each(|item| point_refs(item, prefix)),
+                _ => {}
+            }
+        }
+        fn differences(
+            file: &str,
+            expected: &Value,
+            copy: &Value,
+            at: String,
+            found: &mut Vec<String>,
+        ) {
+            match (expected, copy) {
+                (Value::Object(left), Value::Object(right)) => {
+                    for key in left
+                        .keys()
+                        .chain(right.keys().filter(|k| !left.contains_key(*k)))
+                    {
+                        let here = format!("{at}/{}", key.replace('~', "~0").replace('/', "~1"));
+                        match (left.get(key), right.get(key)) {
+                            (Some(l), Some(r)) => differences(file, l, r, here, found),
+                            (Some(_), None) => found.push(format!("{here}: only in {file}")),
+                            _ => found.push(format!("{here}: only in the OpenAPI copy")),
+                        }
+                    }
+                }
+                (Value::Array(left), Value::Array(right)) if left.len() == right.len() => {
+                    for (index, (l, r)) in left.iter().zip(right).enumerate() {
+                        differences(file, l, r, format!("{at}/{index}"), found);
+                    }
+                }
+                _ if expected != copy => {
+                    found.push(format!("{at}: {file} {expected}, OpenAPI {copy}"))
+                }
+                _ => {}
+            }
+        }
+        fn shape(schema: &Value) -> Option<(BTreeSet<&str>, BTreeSet<&str>)> {
+            let properties = schema.get("properties")?.as_object()?;
+            let required = schema.get("required").and_then(Value::as_array);
+            (properties.len() > 1).then(|| {
+                (
+                    properties.keys().map(String::as_str).collect(),
+                    required
+                        .into_iter()
+                        .flatten()
+                        .filter_map(Value::as_str)
+                        .collect(),
+                )
+            })
+        }
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let mut files = BTreeMap::new();
+        for entry in std::fs::read_dir(root.join("protocol")).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.file_name().unwrap().to_str().unwrap().to_owned();
+            if name.ends_with(".schema.json") {
+                let text = std::fs::read_to_string(&path).unwrap();
+                let file: Value = serde_json::from_str(&text).unwrap();
+                files.insert(format!("protocol/{name}"), file);
+            }
+        }
+        let components = SPEC["components"]["schemas"].as_object().unwrap();
+        let mut copies = BTreeSet::new();
+        for (name, component) in components {
+            for (path, file) in &files {
+                let sourced = component["x-source"].as_str() == Some(path.as_str());
+                let titled = file["title"].is_string() && component["title"] == file["title"];
+                let shaped = shape(file).is_some() && shape(file) == shape(component);
+                if sourced || titled || shaped {
+                    copies.insert((name.as_str(), path.as_str()));
+                }
+            }
+        }
+        let listed: BTreeSet<_> = COPIES
+            .iter()
+            .map(|(name, path, _)| (*name, *path))
+            .collect();
+        // A listed pair that discovery no longer finds is reported by the
+        // comparison below, with the pointer that drifted.
+        let unlisted: Vec<_> = copies.difference(&listed).collect();
+        assert!(
+            unlisted.is_empty(),
+            "embedded protocol schemas with no pair in COPIES: {unlisted:?}"
+        );
+
+        let mut found = Vec::new();
+        for (name, path, embedding) in COPIES {
+            let mut expected = files[*path].clone();
+            let object = expected.as_object_mut().unwrap();
+            object.remove("$schema");
+            object.remove("$id");
+            let Some(component) = components.get(*name) else {
+                found.push(format!("{name}: no component for {path}"));
+                continue;
+            };
+            let mut copy = component.clone();
+            if let Some(source) = copy.as_object_mut().unwrap().remove("x-source")
+                && source != json!(path)
+            {
+                found.push(format!("{name}/x-source: {source}, not {path}"));
+            }
+            match embedding {
+                Embedding::Nested => {
+                    point_refs(
+                        &mut expected,
+                        &format!("#/components/schemas/{name}/$defs/"),
+                    );
+                }
+                Embedding::Spread => {
+                    point_refs(&mut expected, "#/components/schemas/");
+                    let defs = expected.as_object_mut().unwrap().remove("$defs").unwrap();
+                    for (def, schema) in defs.as_object().unwrap() {
+                        match components.get(def) {
+                            Some(component) => {
+                                differences(path, schema, component, def.clone(), &mut found)
+                            }
+                            None => found.push(format!("{def}: no component for {path}")),
+                        }
+                    }
+                }
+            }
+            differences(path, &expected, &copy, (*name).to_owned(), &mut found);
+        }
+        assert!(
+            found.is_empty(),
+            "OpenAPI schema copies differ from their protocol files:\n{}",
+            found.join("\n")
         );
     }
 }

@@ -16550,6 +16550,7 @@
                 "minimum": 0
               },
               "sample_count": {
+                "description": "Sum of workspace sample_count values. Native Wasm observation and native guest sample counts are reported per workspace and are not included.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -17032,6 +17033,7 @@
                 "maximum": 8
               },
               "sample_count": {
+                "description": "Accepted dispatch report or dispatch sample records for this handler. Native counts are separate fields; producer 2.7.0 and later never add them here.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -17047,10 +17049,12 @@
                 }
               },
               "native_wasm_sample_count": {
+                "description": "Accepted physical br_table executions at this exact site and arm. The same execution can also appear in native_guest_sample_count; never add the two.",
                 "type": "integer",
                 "minimum": 1
               },
               "native_guest_sample_count": {
+                "description": "Accepted native guest samples at this exact site and arm. The same execution can also appear in native_wasm_sample_count; never add the two.",
                 "type": "integer",
                 "minimum": 1
               }
@@ -17083,9 +17087,6 @@
                       "properties": {
                         "state": {
                           "const": "observed"
-                        },
-                        "sample_count": {
-                          "minimum": 1
                         },
                         "label": {
                           "pattern": "^br_table(?: f[0-9]+)? default$"
@@ -17350,6 +17351,7 @@
                 }
               },
               "sample_count": {
+                "description": "Accepted dispatch report or dispatch sample records, matching samples. Producer 2.7.0 and later exclude native Wasm observations and native guest samples; documents from earlier producers summed all three streams.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -17360,7 +17362,8 @@
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/dispatchInventory"
               },
               "dispatch_classification": {
-                "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/dispatchClassification"
+                "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/dispatchClassification",
+                "description": "Producer 2.9.0 and later: the analysis result's structural dispatch classification for this artifact. Only interpreter-candidate sites can carry guest opcode claims."
               },
               "captured_module_preview": {
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/modulePreview"
@@ -17373,6 +17376,7 @@
                 }
               },
               "native_wasm_observation_count": {
+                "description": "Accepted physical br_table executions. One execution at an adapter site also produces a native guest sample, so this count overlaps native_guest_sample_count.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -17397,10 +17401,12 @@
                 }
               },
               "native_guest_sample_count": {
+                "description": "Accepted native guest samples. Each one coincides with a physical br_table execution when the physical sampler is enabled, so this count overlaps native_wasm_observation_count.",
                 "type": "integer",
                 "minimum": 0
               },
               "observed_claims": {
+                "description": "Producer 2.12.0 and later: runtime claims beside the static handler list. Absent when no retained runtime row supports a claim.",
                 "type": "array",
                 "minItems": 1,
                 "items": {
@@ -17408,6 +17414,7 @@
                 }
               },
               "nested_guests": {
+                "description": "Producer 2.12.0 and later: inner interpreters linked to the outer site and handler that drove them. Absent when no retained activation qualifies.",
                 "type": "array",
                 "minItems": 1,
                 "items": {
@@ -17422,6 +17429,7 @@
                 }
               },
               "native_js_observation_count": {
+                "description": "Producer 2.17.0 and later: accepted native JavaScript dispatch records of this artifact's script text.",
                 "type": "integer",
                 "minimum": 0
               },
@@ -18364,7 +18372,7 @@
               "sample_index": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 15
+                "maximum": 4294967294
               },
               "selected_arm": {
                 "type": "integer",
@@ -18384,6 +18392,59 @@
               },
               "is_default": {
                 "type": "boolean"
+              },
+              "direct_caller": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "kind",
+                  "function_index"
+                ],
+                "description": "The live frame immediately above this br_table, when payload version 3 walked the stack. unknown is the host, another instance, a non-Liftoff frame, or a frame whose code could not be read; function_index is then null and is not function 0. same-instance is that Liftoff function's index in this module, imports included. Absent on payload versions 1 and 2, which did not walk a caller. This is one frame, not a parent event and not a multi-frame stack.",
+                "properties": {
+                  "kind": {
+                    "enum": [
+                      "unknown",
+                      "same-instance"
+                    ]
+                  },
+                  "function_index": {
+                    "type": [
+                      "integer",
+                      "null"
+                    ],
+                    "minimum": 0,
+                    "maximum": 16777215
+                  }
+                },
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "kind": {
+                          "const": "unknown"
+                        }
+                      },
+                      "required": [
+                        "kind"
+                      ]
+                    },
+                    "then": {
+                      "properties": {
+                        "function_index": {
+                          "type": "null"
+                        }
+                      }
+                    },
+                    "else": {
+                      "properties": {
+                        "function_index": {
+                          "type": "integer"
+                        }
+                      }
+                    }
+                  }
+                ]
               },
               "js_invocation": {
                 "type": "object",
@@ -18501,7 +18562,7 @@
               "sample_index": {
                 "type": "integer",
                 "minimum": 0,
-                "maximum": 15
+                "maximum": 4294967294
               },
               "event": {
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/eventIdentity"
@@ -19430,6 +19491,7 @@
             }
           },
           "observedClaim": {
+            "description": "Producer 2.12.0 and later (call_indirect claims since 2.14.0, native-js since 2.17.0): one observed runtime claim at an interpreter-candidate dispatch site, aggregated from retained rows of one stream that agree on site, selector, opcode and handler. Never structural, never merged into handlers.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -20104,8 +20166,10 @@
             ]
           },
           "nestedGuest": {
+            "description": "Producer 2.12.0 and later: an inner interpreter linked to the outer site and dispatch that drove it, a WebAssembly guest activation or, since 2.17.0, a native JavaScript activation.",
             "oneOf": [
               {
+                "description": "Producer 2.12.0 and later: a native guest activation that names a parent invocation, runs at another interpreter-candidate dispatch site and reads another guest buffer. The outer dispatch is the parent's last retained sample before the inner invocation began.",
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
@@ -20294,6 +20358,7 @@
                         }
                       },
                       "omitted_opcode_count": {
+                        "description": "Always 0 since producer 2.21.0, which lists every observed opcode. Earlier producers listed 64 and counted the rest here.",
                         "type": "integer",
                         "minimum": 0
                       }
@@ -20302,6 +20367,7 @@
                 }
               },
               {
+                "description": "Producer 2.17.0 and later: a native JavaScript activation whose first dispatch named a parent activation that had dispatched first at another interpreter-candidate site, neither site a threaded cycle. The outer dispatch is the parent's last retained record before the inner activation began.",
                 "type": "object",
                 "additionalProperties": false,
                 "required": [
@@ -20552,6 +20618,7 @@
                         }
                       },
                       "omitted_opcode_count": {
+                        "description": "Always 0 since producer 2.21.0, which lists every observed opcode. Earlier producers listed 64 and counted the rest here.",
                         "type": "integer",
                         "minimum": 0
                       }
@@ -20562,6 +20629,7 @@
             ]
           },
           "nativeJsObservation": {
+            "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -20701,7 +20769,8 @@
                       }
                     }
                   }
-                ]
+                ],
+                "description": "The function an indexed call invoked. Byte offsets are null when it belongs to another script."
               },
               "activation_id": {
                 "type": "integer",
@@ -20730,11 +20799,13 @@
                 "type": "boolean"
               },
               "site_sample_index": {
+                "description": "The record's ordinal among its site's records in the configuration; for a payload version 1 record, its per-site sample index below 64.",
                 "type": "integer",
                 "minimum": 0,
                 "maximum": 4294967295
               },
               "sample_index": {
+                "description": "The payload version 1 per-configuration sample index; null for version 2, which records every dispatch.",
                 "type": [
                   "integer",
                   "null"
@@ -20786,6 +20857,7 @@
             ]
           },
           "jsDispatchArming": {
+            "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter-candidate switch and indexed-call sites, at most 256 in source order (8 before producer 2.18.0), and every refused interpreter candidate. file is the exact canonical file text, or null when nothing can be armed.",
             "type": "object",
             "additionalProperties": false,
             "required": [
@@ -20908,14 +20980,16 @@
               },
               "omitted_refused_count": {
                 "type": "integer",
-                "minimum": 0
+                "minimum": 0,
+                "description": "Always 0: every refused site is listed. Earlier revisions listed 64 and counted the rest here."
               },
               "file": {
                 "anyOf": [
                   {
                     "type": "string",
                     "minLength": 1,
-                    "maxLength": 131072
+                    "maxLength": 131072,
+                    "description": "The canonical rendering of sites. Its size follows from them: 256 sites stay inside the 128 KiB a native-js-dispatch-sites-v1 file holds."
                   },
                   {
                     "type": "null"
@@ -22091,7 +22165,8 @@
                     "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchInventory"
                   },
                   "dispatch_classification": {
-                    "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchClassification"
+                    "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchClassification",
+                    "description": "Present in producer 1.6.0 and later: structural dispatch-site classification, contract vm-dispatch-classification-v1. Interpretation only."
                   }
                 }
               },

@@ -6,6 +6,7 @@ import {runInNewContext} from 'node:vm';
 import {readFile} from 'node:fs/promises';
 import {join,resolve} from 'node:path';
 import {readResearchUiApp} from './research-ui-app.mjs';
+import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 export async function checkFloat32Model(root) {
   const ui=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_package.js'),'utf8'))+'\n'+(await readFile(join(root,'apps/research-ui/float32_inspector.js'),'utf8'))+';({float32Bytes,float32ExpectedIdentity,isFloat32Report,createFloat32Controller,float32Unavailable})',
@@ -130,7 +131,7 @@ async function checkFloat32RevealModel() {
 }
 
 async function checkFloat32ResponsiveOwnerModel(root) {
-  const css=await readFile(join(root,'apps/research-ui/app.css'),'utf8');
+  const css=await readResearchUiStylesheets(join(root,'apps/research-ui'));
   assert.match(css,/@media \(max-width: 760px\)[\s\S]+?#screen-tools:not\(\[hidden\]\), \.tools-shell \{ overflow: auto; \}\s*\.tools-shell \{ display: block; \}\s*\.tools-tabs \{ position: sticky; top: 0;/);
   for(const width of [600,360]) {
     const state={outer:100,sample:17,textarea:9,page:0,screen:0,panel:0,target:900,width,display:'block',sticky:true,foreign:false};

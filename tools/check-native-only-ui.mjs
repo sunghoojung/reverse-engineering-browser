@@ -11,11 +11,12 @@ import {join} from 'node:path';
 import {runInContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
 import {readResearchUiApp, researchUiAppFiles} from './research-ui-app.mjs';
+import {readResearchUiStylesheets} from './research-ui-stylesheets.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const ui = join(root, 'apps/research-ui');
 const html = await readFile(join(ui, 'index.html'), 'utf8');
-const css = await readFile(join(ui, 'app.css'), 'utf8');
+const css = await readResearchUiStylesheets(ui);
 
 // State that only a CDP debugger session ever populated. Reading it is dead
 // code at best and a silent "unavailable" branch in the shipped UI at worst.

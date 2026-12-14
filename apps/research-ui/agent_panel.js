@@ -86,6 +86,9 @@
   let framePending = false, frameTranscript = false, lastWindow = '', approvalFocus = null;
   // The mounted rows by id, with what each was drawn from (rowSignature).
   const mountedRows = new Map();
+  // The running loop (agent_panel_loop.js makes either kind) and the graph's
+  // listener for the fetch events native sends it.
+  let runtime = null, fetchListener = null;
   // The choices native saved in an earlier app run (AgentPreferences), taken
   // once, from the first status, so they never undo a choice made since.
   let preferencesApplied = false;
@@ -1075,84 +1078,6 @@
     scheduleRender();
   }
 
-  // The running state belongs to the graph in this page, not to native status.
-  function syncEngine(engine) {
-    if (!engine) return;
-    view.phase = engine.phase;
-    if (engine.phase !== 'off' && engine.provider) view.provider = engine.provider;
-    if (engine.phase !== 'off' && engine.provider && engine.auth) view.auth[engine.provider] = engine.auth;
-  }
-
-  // The LangGraph bundle loads the first time the agent is turned on in this
-  // document, so a closed or never-used dock parses none of it.
-  // One bundle per provider, so a session parses only its own SDK.
-  const runtimeModules = {};
-  let runtime = null, fetchListener = null;
-  function loadRuntime(provider) {
-    const loaded = globalThis.RebAgentRuntimes?.[provider];
-    if (loaded) return Promise.resolve(loaded);
-    runtimeModules[provider] ??= new Promise((resolve, reject) => {
-      const script = document.createElement('script');
-      script.src = `agent_runtime_${provider}.js`;
-      script.onload = () => globalThis.RebAgentRuntimes?.[provider] ? resolve(globalThis.RebAgentRuntimes[provider]) : reject(new Error('The agent runtime did not load.'));
-      script.onerror = () => { delete runtimeModules[provider]; script.remove(); reject(new Error('This build does not include the agent runtime.')); };
-      document.head.append(script);
-    });
-    return runtimeModules[provider];
-  }
-
-  // What the graph shows is also what the local transcript keeps.
-  function persist(row) {
-    call('transcriptAppend', {row}).catch(error => appendNotice(`This row is shown but was not saved to the local transcript: ${bridgeFailure(error)}`, 'error'));
-  }
-  function handleRuntimeEvent(event) {
-    if (event.type === 'tool' && event.state !== 'running') {
-      persist({role: 'tool', id: event.id, turnId: event.turnId, name: event.name, arguments: event.arguments, state: event.state,
-        result: event.result, isError: event.isError, resultBytes: event.resultBytes});
-    } else if (event.type === 'assistantDone') persist({role: 'assistant', rowId: event.rowId, turnId: event.turnId, delta: event.text});
-    else if (event.type === 'notice') persist({role: 'notice', text: event.text});
-    else if (event.type === 'error') persist({role: 'notice', text: event.message, kind: 'error'});
-    else if (event.type === 'turnEnd') {
-      view.running = false;
-      call('turn', {running: false}).catch(() => {});
-      render();
-    }
-    handleEvent(event);
-  }
-
-  // The CLI loops run natively; this keeps the panel's runtime interface.
-  // Rows arrive through __rebAgentEvent marked `cli`.
-  function createCliRuntime() {
-    const waiting = new Set();
-    let running = false;
-    return {
-      get running() { return running; },
-      send({turnId, text, context, pins}) {
-        running = true;
-        return call('cliSend', {turnId, text, context, pins}).catch(error => {
-          receiveCli({type: 'error', turnId, message: bridgeFailure(error), cli: true});
-          receiveCli({type: 'turnEnd', turnId, stopped: false, cli: true});
-        });
-      },
-      observe(event) {
-        if (event.type === 'approval') waiting.add(event.callId);
-        if (event.type === 'turnEnd') { waiting.clear(); running = false; }
-      },
-      decide(callId, allow) {
-        if (!waiting.delete(callId)) return false;
-        call('cliDecide', {callId, allow}).catch(() => {});
-        return true;
-      },
-      cancel() { call('cliCancel').catch(() => {}); },
-      dispose() { waiting.clear(); running = false; },
-    };
-  }
-
-  function receiveCli(event) {
-    runtime?.observe?.(event);
-    handleRuntimeEvent(event);
-  }
-
   // The provider and payment turning on would use. A CLI is asked whether it
   // is signed in only when its subscription is chosen.
   function setChoice(id, mode) {
@@ -1436,49 +1361,6 @@
     }
   }
 
-  function handleEvent(event) {
-    if (event.type === 'fetchChunk' || event.type === 'fetchEnd' || event.type === 'fetchError') { fetchListener?.(event); return; }
-    if (event.type === 'assistantDone') return;
-    if (event.type === 'status') {
-      if (view.status) view.status.engine = event;
-      syncEngine(event);
-      render();
-      return;
-    }
-    // Settings changed data sharing: availability comes from status again.
-    if (event.type === 'sharing') { refreshStatus(); return; }
-    if (event.type === 'text') {
-      if (!transcript.get(event.rowId)) transcript.add({id: event.rowId, role: 'assistant', text: ''});
-      transcript.appendText(event.rowId, event.delta);
-      heights.delete(event.rowId);
-      scheduleTranscript();
-      return;
-    }
-    if (event.type === 'tool') {
-      const patch = {state: event.state, name: event.name, arguments: event.arguments,
-        ...(event.result !== undefined ? {result: event.result, resultBytes: event.resultBytes, isError: event.isError} : {})};
-      if (transcript.get(event.id)) transcript.update(event.id, patch);
-      else transcript.add({id: event.id, role: 'tool', ...patch});
-      scheduleTranscript(true);
-      return;
-    }
-    if (event.type === 'approval') {
-      transcript.add({id: `approval-${event.callId}`, role: 'approval', callId: event.callId, name: event.name, arguments: event.arguments, state: 'pending'});
-      approvalFocus = `approval-${event.callId}`;
-      view.follow = true;
-      scheduleTranscript(true);
-      return;
-    }
-    if (event.type === 'notice') { appendNotice(event.text); return; }
-    if (event.type === 'error') { appendNotice(event.message, 'error'); return; }
-    if (event.type === 'toolServer') { view.surfaceError = event.reason; appendNotice(event.reason, 'error'); return; }
-    if (event.type === 'turnEnd') {
-      if (event.inputTokens) view.usage = {input: event.inputTokens, output: event.outputTokens};
-      scheduleTranscript();
-    }
-  }
-  globalThis.__rebAgentEvent = event => (event?.cli ? receiveCli(event) : handleEvent(event));
-
   // WebKit keeps a nested grid's auto rows from the old width when only an
   // ancestor track changes, so a Sources toolbar that wraps after the dock (or
   // its divider) narrows it would overlap the code. Measured in the packaged app.
@@ -1542,24 +1424,27 @@
 
   // Parts of the dock, each a function of `ctx`, are made here in this order:
   // createAgentPanelChoices (agent_panel_choices.js),
-  // createAgentPanelTranscript (agent_panel_transcript.js), and
-  // createAgentPanelTools (agent_panel_tools.js). `ctx` reads, and where a
-  // part assigns one writes, this closure's variables, and holds the models,
-  // elements and functions the parts call. Each part adds what later parts and
-  // this file call; a part calls a later part's function through `ctx`, when
-  // it is called. All of them are made before the first render.
+  // createAgentPanelTranscript (agent_panel_transcript.js),
+  // createAgentPanelTools (agent_panel_tools.js), and createAgentPanelLoop
+  // (agent_panel_loop.js). `ctx` reads, and where a part assigns one writes,
+  // this closure's variables, and holds the models, elements and functions the
+  // parts call. Each part adds what later parts and this file call; a part
+  // calls a later part's function through `ctx`, when it is called. All of
+  // them are made before the first render.
   const ctx = {
     get lastWindow() { return lastWindow; }, set lastWindow(value) { lastWindow = value; },
     get approvalFocus() { return approvalFocus; }, set approvalFocus(value) { approvalFocus = value; },
     get runtime() { return runtime; },
+    get fetchListener() { return fetchListener; },
     ...model, dock, rowId, call, element, button, view, transcript, citeChecks, heights, mountedRows, icon, log, spacerTop, rowsHost, spacerBottom,
-    input, restoreFocus, focusKeyIn, appendNotice, scheduleTranscript
+    input, bridgeFailure, restoreFocus, focusKeyIn, appendNotice, scheduleTranscript, render, refreshStatus
   };
   const {providerInfo, authFor, loopFor, modelKey, modesOf, CLI_NAMES, subscriptionOf, standInApplies, credential, credentialBadge, modelName,
     selectedModel, modelsFor, activeChoice, choiceLabel, count, statusDetail, runningPermission, disclosureText, shortDisclosure,
     badgeNode} = Object.assign(ctx, createAgentPanelChoices(ctx));
   const {renderTranscript, loadOlder, ingestRows, noteUnreadable} = Object.assign(ctx, createAgentPanelTranscript(ctx));
   Object.assign(ctx, createAgentPanelTools(ctx));
+  const {syncEngine, loadRuntime, persist, handleRuntimeEvent, createCliRuntime} = Object.assign(ctx, createAgentPanelLoop(ctx));
 
   toggle.addEventListener('click', () => setOpen(!view.open));
   document.addEventListener('keydown', event => {

@@ -44,6 +44,10 @@ function createAgentPanelSession(ctx) {
     if (view.models[key]) return;
     try {
       const result = await call('models', {provider, auth});
+      // Without a key, or when the request is refused or fails, native answers
+      // with the default model alone. The picker shows that with no list, so
+      // nothing is kept and the next request asks the provider again.
+      if (!result.fromProvider) return;
       view.models[key] = result.models;
       if (!view.model[key]) view.model[key] = result.models.includes(result.defaultModel) ? result.defaultModel : result.models[0];
       scheduleRender();
@@ -108,6 +112,7 @@ function createAgentPanelSession(ctx) {
     },
     cancelSignIn: () => { call('subscriptionCancel', {provider: 'chatgpt'}).catch(() => {}); },
     check: () => checkSubscription(),
+    addKey,
   };
 
   async function signOut() {

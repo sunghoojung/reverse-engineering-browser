@@ -777,7 +777,88 @@ export async function checkAgentPanel() {
     /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
   assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
   release();
-  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, and data sharing off with its Settings notice (not rendered QA)');
+  await checkSetupKey(loadShippedUi);
+  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, data sharing off with its Settings notice, and the Add key button with a fallback model list asked for again (not rendered QA)');
+}
+
+// The setup card's key button and the model list behind it, in a page of its
+// own so that no list is cached yet.
+async function checkSetupKey(loadShippedUi) {
+  const {window, context, asyncErrors, release} = loadShippedUi();
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const posted = [];
+  let hasKey = false, cancelKeyPanel = true, refuseModels = false;
+  const lists = {claude: ['claude-opus-5-5', 'claude-sonnet-5-5'], chatgpt: ['gpt-6-astra', 'gpt-6-sol']};
+  context.__agentPost = message => {
+    posted.push(message);
+    if (message.op === 'events') return new Promise(() => {});
+    // AgentBridge asks for the key in its own panel and answers whether one was stored.
+    if (message.op === 'setKey') {
+      hasKey ||= !cancelKeyPanel;
+      return Promise.resolve({stored: !cancelKeyPanel});
+    }
+    // As AgentBridge.models: without the provider's answer (no key, or a refused
+    // or failed request) the default model alone, marked as such.
+    if (message.op === 'models') {
+      const refused = refuseModels || message.provider === 'chatgpt' && message.auth === 'key' && !hasKey;
+      const models = refused ? lists[message.provider].slice(0, 1) : lists[message.provider];
+      return Promise.resolve({models, defaultModel: models[0], fromProvider: !refused});
+    }
+    return Promise.resolve({available: true, reason: '', sharing: {on: true, saved: true}, standIn: false,
+      providers: [{id: 'claude', label: 'Claude', vendor: 'Anthropic', defaultModel: 'claude-opus-5-5', hasKey: true},
+        {id: 'chatgpt', label: 'ChatGPT', vendor: 'OpenAI', defaultModel: 'gpt-6-astra', subscriptionModel: 'gpt-6-astra', supportsKey: true, hasKey,
+          subscription: {kind: 'oauth', available: true, signedIn: true}}],
+      engine: {type: 'status', phase: 'off', running: false, childRunning: false, tools: [], provider: null, model: null, effects: false},
+      preferences: {provider: 'claude', auth: {}, permission: 'read-only'}});
+  };
+  runInContext(`globalThis.webkit = {messageHandlers: {rebAgent: {postMessage: message => __agentPost(message)}}};
+    globalThis.requestAnimationFrame = callback => { callback(0); return 0; };`, context);
+  const doc = window.document;
+  const byId = id => doc.getElementById(id);
+  const click = async node => {
+    node.click();
+    for (let i = 0; i < 6; i++) await nextTurn();
+  };
+  const listedModels = async () => {
+    await click(byId('agent-setup-model'));
+    const ids = [...byId('agent-picker').querySelectorAll('[data-model]')].map(node => node.dataset.model);
+    const escape = new window.Event('keydown', {bubbles: true, cancelable: true});
+    Object.assign(escape, {key: 'Escape'});
+    byId('agent-picker').dispatchEvent(escape);
+    return copy(ids);
+  };
+
+  // A provider with no key: the button asks native for the selected provider's
+  // key, then reads the status again.
+  await click(byId('agent-toggle'));
+  await click(doc.querySelector('[data-provider="chatgpt"]'));
+  assert.equal(byId('agent-account-action').textContent, 'Add ChatGPT key');
+  assert.equal(byId('agent-turn-on').disabled, true, 'a provider with no key cannot be turned on');
+  const beforeKey = posted.length;
+  await click(byId('agent-account-action'));
+  const afterKey = posted.slice(beforeKey);
+  assert.deepEqual(copy(afterKey.filter(message => message.op === 'setKey')), [{op: 'setKey', provider: 'chatgpt'}],
+    'the button asks native for the selected provider\'s key, once');
+  assert.ok(afterKey.findIndex(message => message.op === 'status') > afterKey.findIndex(message => message.op === 'setKey'),
+    'then reads the status again');
+  assert.equal(byId('agent-account-action').textContent, 'Add ChatGPT key', 'a cancelled panel stores nothing');
+  cancelKeyPanel = false;
+  await click(byId('agent-account-action'));
+  assert.equal(byId('agent-account-action'), null, 'the key is saved, so the button is gone');
+  assert.match(byId('agent-account-text').textContent, /Key in your Keychain/);
+  assert.equal(byId('agent-turn-on').disabled, false);
+  assert.deepEqual(await listedModels(), ['gpt-6-astra', 'gpt-6-sol'],
+    'the list asked for without a key is not kept as the provider\'s');
+
+  // Nor is one the provider refuses while the credential is in place.
+  refuseModels = true;
+  await click(doc.querySelector('[data-auth="subscription"]'));
+  assert.deepEqual(await listedModels(), ['gpt-6-astra'], 'a refused list leaves the default model');
+  refuseModels = false;
+  await click(doc.querySelector('[data-auth="subscription"]'));
+  assert.deepEqual(await listedModels(), ['gpt-6-astra', 'gpt-6-sol'], 'and the next request asks again');
+  assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
+  release();
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await checkAgentPanel();

@@ -75,7 +75,7 @@
         "observed_links": {"type": "integer", "minimum": 0, "maximum": 31},
         "correlated_links": {"type": "integer", "minimum": 0, "maximum": 31},
         "time_adjacent_links": {"type": "integer", "minimum": 0, "maximum": 1,
-          "description": "Always emitted by current producers. Absent only in version 1 documents written before it existed; read absence as zero."},
+          "description": "Time-adjacent rows in steps. Current producers always emit it. A contract version 1 document written before the field existed omits it, and a reader treats the absence as zero."},
         "gap_count": {"type": "integer", "minimum": 0, "maximum": 32},
         "percent": {"type": "integer", "minimum": 0, "maximum": 100}
       }

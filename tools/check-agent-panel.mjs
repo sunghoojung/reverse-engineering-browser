@@ -83,11 +83,13 @@ export async function checkAgentPanel() {
   const saved = {provider: 'claude', auth: {}, permission: 'full'};
   // Later the native side reports subscriptions too, as AgentBridge.status does.
   let subscriptions = false, standIn = true, grokSignedIn = false, chatgptSignedIn = false, failTranscriptAppend = false;
+  // Whether each API key provider has a key in the Keychain.
+  const keys = {claude: true, chatgpt: true};
   // Data sharing for this session and in Settings, as AgentBridge.status reports it.
   let sharing = {on: true, saved: true};
   const status = () => ({available: sharing.on, reason: sharing.on ? '' : 'sharing-off', sharing: copy(sharing), standIn,
-    providers: [{id: 'claude', label: 'Claude', vendor: 'Anthropic', defaultModel: 'claude-opus-5-5', hasKey: true},
-      {id: 'chatgpt', label: 'ChatGPT', vendor: 'OpenAI', defaultModel: 'gpt-6-astra', hasKey: true,
+    providers: [{id: 'claude', label: 'Claude', vendor: 'Anthropic', defaultModel: 'claude-opus-5-5', hasKey: keys.claude},
+      {id: 'chatgpt', label: 'ChatGPT', vendor: 'OpenAI', defaultModel: 'gpt-6-astra', hasKey: keys.chatgpt,
         ...(subscriptions ? {supportsKey: true, subscriptionModel: 'gpt-6-astra', subscription: {kind: 'oauth', available: true, signedIn: chatgptSignedIn}} : {})},
       ...(subscriptions ? [{id: 'grok', label: 'Grok', vendor: 'xAI', defaultModel: 'default', subscriptionModel: 'default', supportsKey: false,
         hasKey: false, subscription: {kind: 'cli', available: true, cli: 'grok'}}] : [])], engine, preferences: copy(saved)});
@@ -140,6 +142,11 @@ export async function checkAgentPanel() {
       return Promise.resolve({models, defaultModel: models[0], fromProvider: true});
     }
     if (message.op === 'clearTranscript') return Promise.resolve({ok: true});
+    // AgentBridge asks for the key in its own panel and answers whether one was stored.
+    if (message.op === 'setKey') {
+      keys[message.provider] = true;
+      return Promise.resolve({stored: true});
+    }
     if (message.op === 'remember') {
       saved.provider = message.provider;
       saved.auth[message.provider] = message.auth;
@@ -770,6 +777,31 @@ export async function checkAgentPanel() {
   assert.equal(dockState(), 'off', 'a session with sharing on offers the agent again');
   byId('agent-toggle').click();
   await settle();
+  // A provider with no key: the setup card's button asks native for one, then
+  // reads the status again, for the selected provider.
+  keys.chatgpt = false;
+  byId('agent-toggle').click();
+  await settle();
+  doc.querySelector('[data-provider="chatgpt"]').click();
+  await settle();
+  doc.querySelector('[data-auth="key"]').click();
+  await settle();
+  const addKey = byId('agent-account-action');
+  assert.equal(addKey.textContent, 'Add ChatGPT key');
+  assert.equal(byId('agent-turn-on').disabled, true, 'a provider with no key cannot be turned on');
+  const beforeKey = posted.length;
+  addKey.click();
+  await settle();
+  const afterKey = posted.slice(beforeKey);
+  assert.deepEqual(copy(afterKey.filter(message => message.op === 'setKey')), [{op: 'setKey', provider: 'chatgpt'}],
+    'the button asks native for the selected provider\'s key, once');
+  assert.ok(afterKey.findIndex(message => message.op === 'status') > afterKey.findIndex(message => message.op === 'setKey'),
+    'then reads the status again');
+  assert.equal(byId('agent-account-action'), null, 'the key is saved, so the button is gone');
+  assert.match(byId('agent-account-text').textContent, /Key in your Keychain/);
+  assert.equal(byId('agent-turn-on').disabled, false);
+  byId('agent-toggle').click();
+  await settle();
   assert.equal(outbox.pages.size, 1, 'the page names itself the same in every request for events');
   // A script native ran in the page would take the activation of a click it
   // landed in; events go only as answers to the page's request (NativePageOutbox).
@@ -777,7 +809,7 @@ export async function checkAgentPanel() {
     /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
   assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
   release();
-  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, and data sharing off with its Settings notice (not rendered QA)');
+  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, data sharing off with its Settings notice, and the Add key button asking native for the selected provider\'s key (not rendered QA)');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await checkAgentPanel();

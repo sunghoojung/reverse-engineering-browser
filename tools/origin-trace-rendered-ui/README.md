@@ -131,15 +131,30 @@ must move to Hosts, and Down Arrow on the first host must select the next.
 Screenshots are `backend-stack-*`, `backend-hosts-*` and the light theme's
 `backend-hosts-light-*`.
 
-`test47WorkspaceDividers` opens the Console at both window sizes, and the
-Cross-references and Agent docks beside it in the normal window. Each divider
+`test47WorkspaceDividers` opens the Console at both window sizes and a
+1600x900 window, and the Cross-references and Agent docks beside it in the
+normal and wide windows. In the narrow window the default Console leaves the
+workspace its 246 px minimum, so the Console must have no divider there; the
+window then grows to 640 px tall for the rest. Each divider
 must sit centered in the 6 px gap between the panels and take the pointer
 there. A native drag past each end must stop at the minimums (the workspace
-keeps 180 px above the Console and 420 px beside a dock; the Console keeps
+keeps 246 px above the Console and 540 px beside a dock; the Console keeps
 240 px, Cross-references 260 px and Agent 300 px). Tab from the control before
 the divider must give it visible focus; an arrow must move it 10 px, Shift 50
-px, the arrows must stop at the workspace minimum, and Home must restore the
-default split and forget it. A dock's divider must run beside the Console, and
+px (less only where the minimum stops it), the arrows must stop at the
+workspace minimum, and Home must restore the default split and forget it. At
+each workspace minimum the screens must lay out without clipping or overlap
+(`assertLayout`): Traffic, Sources, Fingerprinting, Backend and Tools above
+the Console, and every sidebar screen but Analyst beside the Cross-references
+dock with the Console closed; the Flow graph's tools float over its canvas by
+design, so meeting that canvas is not a defect there. VM and Collection (#594),
+Flow and Evidence already clip at the default Console height of a 1180x679
+window, so the Console pass leaves them out. Analyst with a saved file, which
+earlier tests leave, already clips its run cards in a 1180x679 window with
+neither the Console nor a dock open, so both passes leave it out. Beside the widest dock Traffic must stack the inspector under
+the list, as wide as the list, with the row divider and no column divider, in
+the wide window too, and an overlay fixed to the window must stay placed
+against it. A dock's divider must run beside the Console, and
 dragging it must move the Console's divider. In the narrow window a dock lies
 over the workspace edge with no divider and covers the Console's divider.
 Screenshots are `workspace-divider-*`. The widest-dock checks in

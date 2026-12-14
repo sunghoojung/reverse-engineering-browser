@@ -33,6 +33,7 @@
         <span id="session-content" class="session-mode" data-kind="content" hidden>Content capture</span>
         <span id="session-debugger" class="session-mode" data-kind="debugger" hidden>Pausing debugger on</span>
         <button id="invocation-tracking" class="session-tracking" type="button" aria-controls="invocation-sites-details" hidden></button>
+        <button id="session-sharing" class="session-tracking" type="button" data-kind="sharing" hidden>Data sharing on</button>
         <button id="agent-toggle" class="titlebar-dock-toggle" type="button" aria-controls="agent-dock" aria-expanded="false" aria-pressed="false" aria-label="Agent" aria-keyshortcuts="Meta+Shift+A Control+Shift+A" title="Agent (⌘ / Ctrl + Shift + A)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 4h12v9H9l-4 3v-3H4zM7 8h6"/></svg></button>
         <button id="xrefs-toggle" class="xrefs-toggle" type="button" aria-controls="xrefs-dock" aria-expanded="false" aria-pressed="false" aria-label="Cross-references" aria-keyshortcuts="X" title="Cross-references for the selection (X)"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M4 5h6m-2-2 2 2-2 2M16 15h-6m2-2-2 2 2 2M4 10h12"/></svg></button>
       </header>
@@ -956,7 +957,7 @@
         <span id="broker-status" class="statusbar-connection">Connecting…</span>
         <span id="request-summary"><span id="request-count">0</span> <span id="request-count-label">requests loaded</span></span>
         <span id="gap-status" class="statusbar-gaps" hidden></span>
-        <span class="local-only"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.75 5.5V4a2.25 2.25 0 0 1 4.5 0v1.5M2.75 5.5h6.5v4.75h-6.5z"/></svg>Local only</span>
+        <span id="local-only" class="local-only"><svg viewBox="0 0 12 12" aria-hidden="true"><path d="M3.75 5.5V4a2.25 2.25 0 0 1 4.5 0v1.5M2.75 5.5h6.5v4.75h-6.5z"/></svg>Local only</span>
       </footer>
     </div>
 

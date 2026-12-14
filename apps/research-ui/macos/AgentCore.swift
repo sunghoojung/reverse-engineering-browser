@@ -469,20 +469,44 @@ struct AgentProviderRoute: Equatable {
 final class AgentProviderProxy: @unchecked Sendable {
   private let session: URLSession
   private let lock = NSLock()
-  private var tasks: [String: Task<Void, Never>] = [:]
+  // Each running request by the page's id, with a token so that a finished
+  // request removes only its own entry: an id the page reuses after a cancel
+  // stays registered, and so cancelAll still reaches it.
+  private var tasks: [String: (token: UUID, task: Task<Void, Never>)] = [:]
+  // Counts cancelAll calls. A caller reads `ticket` where it checks its gate
+  // (data sharing, the agent being on) and passes it to start: a request
+  // starts only if no cancelAll came in between. The comparison and the
+  // task's registration share the lock with cancelAll, so a request either
+  // starts before cancelAll and is cancelled by it, or never starts. Without
+  // it, a request gated before a cancelAll but registered after it, across
+  // an await or the hop into start, would still reach the provider.
+  private var generation = 0
   // Coalesces bytes to about one SSE event per message to the page.
   private static let chunkBytes = 16 * 1024
 
   init(session: URLSession) { self.session = session }
 
   var inFlight: Int { lock.lock(); defer { lock.unlock() }; return tasks.count }
+  var ticket: Int { lock.lock(); defer { lock.unlock() }; return generation }
 
-  func start(id: String, request: URLRequest, emit: @escaping @Sendable ([String: Any]) async -> Void) async throws -> [String: Any] {
+  func start(id: String, ticket: Int, request: URLRequest, emit: @escaping @Sendable ([String: Any]) async -> Void) async throws -> [String: Any] {
     try await withCheckedThrowingContinuation { continuation in
+      lock.lock()
+      defer { lock.unlock() }
+      guard ticket == generation else {
+        continuation.resume(throwing: AgentFailure(message: "The request was cancelled."))
+        return
+      }
+      guard tasks[id] == nil else {
+        continuation.resume(throwing: AgentFailure(message: "A model request with this id is already running."))
+        return
+      }
+      let token = UUID()
       let task = Task.detached { [session] in
         var answered = false
-        defer { self.finish(id) }
+        defer { self.finish(id, token) }
         do {
+          try Task.checkCancellation()
           let (bytes, response) = try await session.bytes(for: request)
           guard let http = response as? HTTPURLResponse else { throw AgentFailure(message: "The provider returned an invalid response.") }
           var headers: [String: String] = [:]
@@ -524,32 +548,57 @@ final class AgentProviderProxy: @unchecked Sendable {
           else { continuation.resume(throwing: AgentFailure(message: message)) }
         }
       }
-      lock.lock()
-      tasks[id] = task
-      lock.unlock()
+      tasks[id] = (token, task)
     }
+  }
+
+  // One short provider request, such as a model list, under the same ticket
+  // and cancellation as a stream.
+  func data(ticket: Int, request: URLRequest) async throws -> (Data, URLResponse) {
+    final class Answer: @unchecked Sendable { var value: (Data, URLResponse)? }
+    let id = "data-\(UUID().uuidString)"
+    let token = UUID()
+    let answer = Answer()
+    let task: Task<Void, Never>? = lock.withLock {
+      guard ticket == generation else { return nil }
+      let task = Task.detached { [session] in
+        defer { self.finish(id, token) }
+        do {
+          try Task.checkCancellation()
+          answer.value = try await session.data(for: request)
+        } catch {}
+      }
+      tasks[id] = (token, task)
+      return task
+    }
+    guard let task else { throw AgentFailure(message: "The request was cancelled.") }
+    await task.value
+    guard !task.isCancelled, let value = answer.value else { throw AgentFailure(message: "The request was cancelled.") }
+    return value
   }
 
   private static func isReturned(_ name: String) -> Bool {
     AgentProviderRoute.returnedResponseHeaders.contains(name) || name.hasPrefix("anthropic-ratelimit-")
   }
 
-  private func finish(_ id: String) {
+  private func finish(_ id: String, _ token: UUID) {
     lock.lock()
-    tasks.removeValue(forKey: id)
+    if tasks[id]?.token == token { tasks.removeValue(forKey: id) }
     lock.unlock()
   }
 
   func cancel(_ id: String) {
     lock.lock()
-    let task = tasks.removeValue(forKey: id)
+    let entry = tasks.removeValue(forKey: id)
     lock.unlock()
-    task?.cancel()
+    entry?.task.cancel()
   }
 
+  // Every running request ends, and none gated before this call starts.
   func cancelAll() {
     lock.lock()
-    let all = tasks.values
+    generation += 1
+    let all = tasks.values.map(\.task)
     tasks.removeAll()
     lock.unlock()
     all.forEach { $0.cancel() }
@@ -847,6 +896,9 @@ final class AgentSession {
   private(set) var configuration: Configuration?
   private(set) var phase = Phase.off
   private var client: AgentMCPClient?
+  // Names the current child. A stopped child's exit arrives later on the main
+  // actor, often after its replacement started, and must not touch that one.
+  private var clientToken: UUID?
   private(set) var tools: [AgentToolDefinition] = []
   // Everything the server listed, including what this level does not offer,
   // so a CLI can be told to hide the rest and a lowered level re-filters it.
@@ -858,6 +910,8 @@ final class AgentSession {
   private var turnRunning = false
   private var callsInFlight = 0
   private var idleWork: DispatchWorkItem?
+  // Counts disable calls, so an enable that awaited across one knows.
+  private var disables = 0
   var busy: () -> Bool = { false }
 
   init(emit: @escaping ([String: Any]) -> Void) { self.emit = emit }
@@ -923,46 +977,64 @@ final class AgentSession {
     guard phase == .off else { throw AgentFailure(message: "The agent is already on.") }
     self.configuration = configuration
     phase = .starting
+    let attempt = disables
     publishStatus()
     do {
       transcript = try AgentTranscript(directory: configuration.transcriptDirectory, sessionKey: sessionKey)
       try await startChild()
+      // Turned off while the tool server started: it stays off.
+      guard disables == attempt else { throw AgentFailure(message: "The agent was turned off.") }
       // A CLI starts its own `reb-api mcp`; this one only listed the surface.
       if configuration.loop == .cli { stopChild() }
       phase = .ready
       publishStatus()
       armIdleTimer()
     } catch {
-      stopChild()
-      self.configuration = nil
-      transcript = nil
-      phase = .off
-      publishStatus()
+      // A disable since then already cleaned up, and may have been followed
+      // by another enable whose state this must not touch.
+      if disables == attempt {
+        stopChild()
+        self.configuration = nil
+        transcript = nil
+        phase = .off
+        publishStatus()
+      }
       throw error
     }
   }
 
   private func startChild() async throws {
     guard client == nil, let configuration else { return }
+    let token = UUID()
     let mcp = AgentMCPClient(
       executable: configuration.apiExecutable, arguments: configuration.mcpArguments,
       environment: configuration.mcpEnvironment
     ) { [weak self] status, message in
-      Task { @MainActor in self?.childDidExit(status, message: message, of: nil) }
+      Task { @MainActor in self?.childDidExit(status, message: message, token: token) }
     }
     client = mcp
+    clientToken = token
     do {
       try mcp.start()
     } catch {
       client = nil
+      clientToken = nil
       throw AgentFailure(message: "The local tool server could not start. Rebuild the app so OriginTraceAPI is present.")
+    }
+    // Turning off (or data sharing taken away), a lowered level or the child's
+    // own exit can end this child while it starts; an ended one never becomes
+    // the session's tool server again. The error says which.
+    func ended() -> AgentFailure {
+      AgentFailure(message: phase == .off ? "The agent was turned off." : "The local tool server stopped while it started.")
     }
     _ = try await mcp.request("initialize", params: [
       "protocolVersion": "2025-06-18", "capabilities": [:] as [String: Any],
       "clientInfo": ["name": "origin-trace-agent", "version": "1"],
     ])
+    guard client === mcp else { throw ended() }
     try mcp.notify("notifications/initialized")
     let response = try await mcp.request("tools/list", params: [:])
+    guard client === mcp else { throw ended() }
     // Kept whole, so a lowered level re-filters it without asking again.
     listed = (response["tools"] as? [[String: Any]] ?? []).compactMap { tool -> AgentToolDefinition? in
       guard let name = tool["name"] as? String else { return nil }
@@ -980,11 +1052,13 @@ final class AgentSession {
     idleWork = nil
     client?.terminate()
     client = nil
+    clientToken = nil
   }
 
-  private func childDidExit(_ status: Int32, message: String, of _: AgentMCPClient?) {
-    guard client != nil, phase != .off else { return }
+  private func childDidExit(_ status: Int32, message: String, token: UUID) {
+    guard client != nil, token == clientToken, phase != .off else { return }
     client = nil
+    clientToken = nil
     let retired = status == 3 ? "The capture this connection was bound to has ended or changed. " : ""
     let reason = "\(retired)The local tool server stopped\(message.isEmpty ? "." : ": \(message)")"
     phase = .stopped
@@ -1023,6 +1097,7 @@ final class AgentSession {
 
   func disable() {
     guard phase != .off else { return }
+    disables += 1
     stopChild()
     configuration = nil
     tools = []

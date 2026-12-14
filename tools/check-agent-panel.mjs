@@ -83,7 +83,9 @@ export async function checkAgentPanel() {
   const saved = {provider: 'claude', auth: {}, permission: 'full'};
   // Later the native side reports subscriptions too, as AgentBridge.status does.
   let subscriptions = false, standIn = true, grokSignedIn = false, chatgptSignedIn = false, failTranscriptAppend = false;
-  const status = () => ({available: true, reason: '', standIn,
+  // Data sharing for this session and in Settings, as AgentBridge.status reports it.
+  let sharing = {on: true, saved: true};
+  const status = () => ({available: sharing.on, reason: sharing.on ? '' : 'sharing-off', sharing: copy(sharing), standIn,
     providers: [{id: 'claude', label: 'Claude', vendor: 'Anthropic', defaultModel: 'claude-opus-5-5', hasKey: true},
       {id: 'chatgpt', label: 'ChatGPT', vendor: 'OpenAI', defaultModel: 'gpt-6-astra', hasKey: true,
         ...(subscriptions ? {supportsKey: true, subscriptionModel: 'gpt-6-astra', subscription: {kind: 'oauth', available: true, signedIn: chatgptSignedIn}} : {})},
@@ -735,6 +737,37 @@ export async function checkAgentPanel() {
   [...byId('agent-surface').querySelectorAll('button')].find(node => node.textContent === 'Cancel').click();
   await settle();
   assert.equal(dockState(), 'off');
+  // Settings turns data sharing off: native says so with a sharing event and
+  // the dock reads its status again. Nothing can turn the agent on, and the
+  // notice opens Settings.
+  sharing = {on: false, saved: false};
+  outbox.queued.push({type: 'sharing', on: false, saved: false});
+  flushOutbox();
+  await settle();
+  assert.equal(dockState(), 'unavailable', 'sharing off leaves the agent unavailable');
+  assert.match(byId('agent-surface').textContent, /Data sharing is off/);
+  assert.match(byId('agent-surface').textContent, /The in-app agent sends nothing from this session to a model provider/);
+  assert.match(byId('agent-surface').textContent, /scripts\/reb-api-mcp\.sh follow their own --permission or --allow-content flags, not this switch/,
+    'the notice says reb-api mcp clients keep their own flags');
+  assert.deepEqual([...byId('agent-surface').querySelectorAll('.agent-nowrap')].map(node => node.textContent),
+    ['scripts/reb-api-mcp.sh', '--permission', '--allow-content'], 'flags and the script path never break across lines');
+  assert.equal(byId('agent-turn-on'), null, 'there is no way to turn the agent on');
+  assert.equal(byId('agent-composer').hidden, true);
+  byId('agent-open-settings').click();
+  await settle();
+  assert.equal(posted.at(-1).op, 'openSettings', 'the notice opens Settings');
+  // Turned back on in Settings, sharing waits for the next session.
+  sharing = {on: false, saved: true};
+  outbox.queued.push({type: 'sharing', on: false, saved: true});
+  flushOutbox();
+  await settle();
+  assert.match(byId('agent-surface').textContent, /Data sharing starts next session/);
+  assert.match(byId('agent-surface').textContent, /applies from the next session/);
+  sharing = {on: true, saved: true};
+  outbox.queued.push({type: 'sharing', on: true, saved: true});
+  flushOutbox();
+  await settle();
+  assert.equal(dockState(), 'off', 'a session with sharing on offers the agent again');
   byId('agent-toggle').click();
   await settle();
   assert.equal(outbox.pages.size, 1, 'the page names itself the same in every request for events');
@@ -744,7 +777,7 @@ export async function checkAgentPanel() {
     /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
   assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
   release();
-  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, and subscription states with the CLI and ChatGPT paths (not rendered QA)');
+  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, and data sharing off with its Settings notice (not rendered QA)');
 }
 
 if (import.meta.url === `file://${process.argv[1]}`) await checkAgentPanel();

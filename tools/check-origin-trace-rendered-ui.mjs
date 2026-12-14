@@ -224,6 +224,11 @@ fetch("/getcaptcha");
   // (AgentPreferences); test0AgentPanel starts its first consent there.
   const agentPreferences = join(temporary, 'agent-preferences-v1.json');
   await writeFile(agentPreferences, JSON.stringify({version: 1, provider: 'claude', auth: {claude: 'key'}, permission: 'full'}), {mode: 0o600});
+  // Data sharing on, as Settings saves it (Preferences.swift), so the agent
+  // tests' session may reach the stand-in provider;
+  // test0cDataSharingThisSession turns it off and on again after them.
+  const settingsStore = join(temporary, 'settings-v1.json');
+  await writeFile(settingsStore, JSON.stringify({version: 1, data_sharing: true}), {mode: 0o600});
 
   // A separate, real backend has no cached analysis. Removing execution
   // permission from its copied binary makes self-reexecution fail at spawn.
@@ -299,6 +304,7 @@ fetch("/getcaptcha");
       // The start panel's saved choices and the sessions Open Recent Session
       // lists, kept apart from the researcher's.
       REB_LIVE_SESSION_PREFERENCES: join(temporary, 'live-session-preferences-v1.json'),
+      REB_SETTINGS_STORE: settingsStore,
       REB_LIVE_SESSION_ROOT: recordedSessions,
       REB_AGENT_PROVIDER_BASE_URL: agentProviderURL,
       REB_AGENT_TRANSCRIPT_DIR: join(temporary, 'agent-transcripts'),
@@ -328,18 +334,22 @@ fetch("/getcaptcha");
         workerStackPostingProcess: WORKER_STACK_PROCESSES[1], debuggerProcess: DEBUGGER_PROCESS, debuggerFrame: DEBUGGER_FRAME,
         debuggerArtifactId: DEBUGGER_ARTIFACT_ID, bodyCaseProcess: BODY_CASE_PROCESS, reusedHost: REUSED_HOST, reusedMarker: REUSED_MARKER,
         workerAnswerHost: WORKER_ANSWER_HOST, partialHost: PARTIAL_HOST, hexBodyHost: HEX_BODY_HOST, hexBodyBytes: HEX_BODY_BYTES,
-        recordedSession, sessionPreferences: join(temporary, 'live-session-preferences-v1.json'), agentPreferences}),
+        recordedSession, sessionPreferences: join(temporary, 'live-session-preferences-v1.json'), agentPreferences, settingsStore,
+        launchSessionPreferences: join(temporary, 'launch-stores', 'live-session-preferences-v1.json'),
+        launchSettingsStore: join(temporary, 'launch-stores', 'settings-v1.json')}),
     },
   });
   target.TestingEnvironmentVariables = {...target.TestingEnvironmentVariables,
     DYLD_INSERT_LIBRARIES: '__PLATFORMS__/MacOSX.platform/Developer/usr/lib/libXCTestBundleInject.dylib',
     XCInjectBundleInto: executable};
   // The launch pass opens the app as a researcher does, which the harness
-  // page's --ui-url would prevent, so it runs alone in its own host launch.
-  const launchTest = 'testLaunchStartsWithoutStartPanel';
+  // page's --ui-url would prevent, so it runs alone in its own host launch:
+  // the launch itself, then Settings after that relaunch.
+  const launchTests = ['testLaunchStartsWithoutStartPanel', 'testLaunchThenSettingsShowSavedChoices'];
+  const launchOnly = launchTests.includes(only);
   const launchDescription = JSON.parse(JSON.stringify(description));
   if (only) target.OnlyTestIdentifiers = [`OriginTraceRenderedUITests/${only}`];
-  else target.SkipTestIdentifiers = [`OriginTraceRenderedUITests/${launchTest}`];
+  else target.SkipTestIdentifiers = launchTests.map(name => `OriginTraceRenderedUITests/${name}`);
   const hosted = join(products, 'hosted-origin-trace.xctestrun');
   await writeFile(hosted, '');
   execFileSync('plutil', ['-convert', 'xml1', '-o', hosted, '-'], {input: JSON.stringify(description)});
@@ -351,6 +361,16 @@ fetch("/getcaptcha");
   // only an absent one shows the idle offline workspace beside the panel.
   const launchStores = join(temporary, 'launch-stores');
   await mkdir(launchStores, {recursive: true});
+  // Settings after a relaunch: the capture defaults testSettingsWindow saves
+  // in the main pass, copied here once it has run (as it saves them when run
+  // alone), and a settings file that cannot be used, which must leave data
+  // sharing off with a notice. REB_CAPTURE_BROWSER_INTERNAL=1 holds its option
+  // for the run above the saved choice (false, as the main pass saves it), and
+  // REB_NATIVE_WASM_CALL_INDIRECT=0 holds call_indirect sampling off, which
+  // Settings names beside Wasm dispatch.
+  const launchPreferences = join(launchStores, 'live-session-preferences-v1.json');
+  await writeFile(launchPreferences, JSON.stringify({version: 1, mode: 'content', options: {extension_traffic: true, browser_internal: false}}), {mode: 0o600});
+  await writeFile(join(launchStores, 'settings-v1.json'), JSON.stringify({version: 1, data_sharing: 'yes'}), {mode: 0o600});
   launchTarget.CommandLineArguments = ['--api-collection', join(launchStores, 'api-collection.json'),
     '--local-analyst', join(launchStores, 'local-analyst.json')];
   launchTarget.EnvironmentVariables = {...launchTarget.EnvironmentVariables,
@@ -358,15 +378,16 @@ fetch("/getcaptcha");
     REB_EVENT_STORE: join(launchStores, 'events.jsonl'), REB_ORIGIN_TRACE_STORE: join(launchStores, 'origin-trace.jsonl'),
     REB_REQUEST_SIGNAL_STORE: join(launchStores, 'request-signals.jsonl'), REB_ARTIFACT_STORE: join(launchStores, 'artifacts'),
     REB_JS_INVOCATION_SITE_STORE: join(launchStores, 'js-invocation-sites-v1.json'),
-    REB_LIVE_SESSION_PREFERENCES: join(launchStores, 'live-session-preferences-v1.json')};
-  launchTarget.OnlyTestIdentifiers = [`OriginTraceRenderedUITests/${launchTest}`];
+    REB_LIVE_SESSION_PREFERENCES: launchPreferences, REB_SETTINGS_STORE: join(launchStores, 'settings-v1.json'),
+    REB_CAPTURE_BROWSER_INTERNAL: '1', REB_NATIVE_WASM_CALL_INDIRECT: '0'};
+  launchTarget.OnlyTestIdentifiers = (launchOnly ? [only] : launchTests).map(name => `OriginTraceRenderedUITests/${name}`);
   const hostedLaunch = join(products, 'hosted-origin-trace-launch.xctestrun');
   await writeFile(hostedLaunch, '');
   execFileSync('plutil', ['-convert', 'xml1', '-o', hostedLaunch, '-'], {input: JSON.stringify(launchDescription)});
 
   const passes = [
-    ...(only === launchTest ? [] : [{xctestrun: hosted, result: join(report, 'rendered-ui.xcresult'), label: 'Rendered UI acceptance'}]),
-    ...(!only || only === launchTest ? [{xctestrun: hostedLaunch, result: join(report, 'rendered-ui-launch.xcresult'), label: 'Rendered UI launch'}] : []),
+    ...(launchOnly ? [] : [{xctestrun: hosted, result: join(report, 'rendered-ui.xcresult'), label: 'Rendered UI acceptance'}]),
+    ...(!only || launchOnly ? [{xctestrun: hostedLaunch, result: join(report, 'rendered-ui-launch.xcresult'), label: 'Rendered UI launch'}] : []),
   ];
   try {
     for (const [index, pass] of passes.entries()) {
@@ -375,6 +396,10 @@ fetch("/getcaptcha");
       // runs from the same bundle and serves both passes.
       if (index > 0) {
         try { execFileSync('pkill', ['-f', `${join(temporary, 'Origin Trace.app/Contents/MacOS/OriginTrace').replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}( |$)`]); } catch {}
+      }
+      // What the main pass's Settings saved is what the relaunch reads.
+      if (pass.xctestrun === hostedLaunch && !launchOnly) {
+        await cp(join(temporary, 'live-session-preferences-v1.json'), launchPreferences).catch(() => {});
       }
       log += await run('xcodebuild', ['test-without-building', '-xctestrun', pass.xctestrun, '-destination', destination,
         '-resultBundlePath', pass.result, '-parallel-testing-enabled', 'NO'], {timeout: 900000, label: pass.label});

@@ -35,8 +35,10 @@ enum LiveCaptureMode: String {
     environment["REB_CAPTURE_REQUEST_CONTENT"] == "0"
   }
 
-  // The start panel's line beside the mode while that opt-out decides it.
-  static let optOutNote = "Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set."
+  // The start panel's line beside the mode while that opt-out holds it: an
+  // explicit environment variable holds its setting for the whole app run
+  // (Preferences.swift, Precedence), so the panel offers Metadata only.
+  static let optOutNote = "Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set."
 
 }
 
@@ -93,8 +95,9 @@ struct LiveCaptureContent: Equatable {
   var retainsRequestContent: Bool { switches[Self.requestContent] == "1" }
 
   // `modeChosen` says the start panel chose the mode, which then decides
-  // request content over an inherited REB_CAPTURE_REQUEST_CONTENT; otherwise an
-  // explicit value wins in Content mode. Each default also needs its
+  // request content over an inherited REB_CAPTURE_REQUEST_CONTENT=1 (an
+  // inherited 0 holds Metadata only, so the panel cannot choose Content);
+  // otherwise an explicit value wins in Content mode. Each default also needs its
   // categories in the mask, read with the launcher's grammar, so a narrower
   // mask leaves it off rather than failing the launch, and an unreadable mask
   // turns nothing on.
@@ -709,7 +712,7 @@ final class LiveSessionCoordinator {
     // Wasm dispatch sampling covers call_indirect sites too, which have no
     // option of their own, so an explicit REB_NATIVE_WASM_CALL_INDIRECT=0
     // still turns off only those, as the launcher documents.
-    let callIndirectOff = environment["REB_NATIVE_WASM_CALL_INDIRECT"] == "0"
+    let callIndirectOff = LiveSessionOptions.callIndirectHeldOff(environment)
     var environment = environment
     let mask = categoryMask(environment["REB_CAPTURE_CATEGORY_MASK"]) ?? 0
     let allows = { (required: UInt32) in mask & required == required }
@@ -728,7 +731,7 @@ final class LiveSessionCoordinator {
     }
     let sitesArmed = !(environment["REB_NATIVE_JS_INVOCATION_SITES"] ?? "").isEmpty
     environment[LiveCaptureContent.invocationDigests] = capturesContent && options.invocationDigests && sitesArmed ? "1" : "0"
-    if callIndirectOff { environment["REB_NATIVE_WASM_CALL_INDIRECT"] = "0" }
+    if callIndirectOff { environment[LiveSessionOptions.callIndirectVariable] = "0" }
     return environment
   }
 

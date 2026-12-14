@@ -52,6 +52,8 @@
 .session-panel-mode:has(input:focus-visible) { outline: 2px solid var(--cyan); outline-offset: 1px; }
 .session-panel-mode input { flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--accent); }
 .session-panel-mode input:focus-visible { outline: none; }
+.session-panel-mode:has(input:disabled) { cursor: default; }
+.session-panel-mode:has(input:disabled) .session-panel-mode-name { color: var(--faint); }
 .session-panel-mode-text { min-width: 0; display: grid; gap: 2px; }
 .session-panel-mode-name { color: var(--text); font: 500 12.5px/1.4 var(--sans); }
 .session-panel-mode-detail { color: var(--muted); font: 12px/1.45 var(--sans); overflow-wrap: anywhere; }
@@ -74,6 +76,9 @@
 .session-panel-check { min-width: 0; display: flex; align-items: flex-start; gap: 9px; cursor: pointer; }
 .session-panel-check input { flex: 0 0 auto; margin: 2px 0 0; accent-color: var(--accent); }
 .session-panel-check input:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
+.session-panel-check[data-held="true"] { cursor: default; }
+.session-panel-check[data-held="true"] input { opacity: .55; }
+.session-panel-check[data-held="true"] .session-panel-mode-name { color: var(--muted); }
 .session-panel-path { color: var(--muted); font: 11.5px/1.45 var(--mono); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 .session-panel-advanced { min-width: 0; display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
 .session-panel-disclosure { justify-self: start; display: inline-flex; align-items: center; gap: 7px; height: 24px; margin: -2px 0 -2px -6px; padding: 0 6px;

@@ -207,25 +207,28 @@ enum LiveSessionFailureChecks {
       precondition(launch(given, content: content, chosen: chosen)["REB_CAPTURE_REQUEST_CONTENT"] == expected, "request content: \(name)")
     }
     precondition(LiveCaptureContent.resolve(environment: [:], mode: .content, modeChosen: true).retainsRequestContent, "content retains")
-    // An inherited REB_CAPTURE_REQUEST_CONTENT=0 still protects someone who
-    // just presses Start: the panel preselects Metadata and says why, and only
-    // choosing Content there captures content.
+    // An inherited REB_CAPTURE_REQUEST_CONTENT=0 holds Metadata only for the
+    // app run: the panel selects Metadata, says why, and refuses Content
+    // (SessionPanel.swift), and Settings names the variable.
     let optedOut = ["REB_CAPTURE_REQUEST_CONTENT": "0"]
+    precondition(LiveCaptureMode.heldBy(optedOut) == "REB_CAPTURE_REQUEST_CONTENT" && LiveCaptureMode.heldBy([:]) == nil
+      && LiveCaptureMode.heldBy(["REB_AUTOMATIC_CAPTURE_MODE": "metadata"]) == nil, "only the opt-out holds the mode")
     precondition(LiveCaptureMode.configured(optedOut) == .metadata, "an inherited 0 preselects Metadata")
     precondition(LiveCaptureMode.configured(optedOut.merging(["REB_AUTOMATIC_CAPTURE_MODE": "content"]) { a, _ in a }) == .metadata,
       "an inherited 0 wins over REB_AUTOMATIC_CAPTURE_MODE=content")
     precondition(LiveCaptureMode.configured(["REB_CAPTURE_REQUEST_CONTENT": "1"]) == .content, "an inherited 1 keeps the default")
     precondition(LiveCaptureMode.requestContentOptedOut(optedOut) && !LiveCaptureMode.requestContentOptedOut([:]), "opt-out")
-    precondition(LiveCaptureMode.optOutNote.contains("Metadata is preselected"), "the panel says why")
+    precondition(LiveCaptureMode.optOutNote.contains("Metadata only is held"), "the panel says why")
     let preselected = LiveCaptureMode.configured(optedOut)
     guard case .success(let untouched) = parse(["mode": preselected.rawValue]) else { preconditionFailure("preselected start") }
     let pressed = launch(optedOut, content: untouched.mode.capturesNetworkContent, chosen: true)
     precondition(untouched.mode == .metadata && pressed["REB_CAPTURE_REQUEST_CONTENT"] == "0",
       "Start pressed without touching the mode is a Metadata start")
+    // Without the opt-out a chosen Content start keeps request content.
     guard case .success(let chosen) = parse(["mode": "content"]) else { preconditionFailure("chosen content") }
-    let content = launch(optedOut, content: chosen.mode.capturesNetworkContent, chosen: true)
-    precondition(content["REB_CAPTURE_REQUEST_CONTENT"] == "1", "choosing Content there is a Content start")
-    print("PASS native start panel: a start names only its mode, removed budget and media keys refused, the panel's mode deciding request content, and an inherited opt-out preselecting Metadata")
+    let content = launch([:], content: chosen.mode.capturesNetworkContent, chosen: true)
+    precondition(content["REB_CAPTURE_REQUEST_CONTENT"] == "1", "choosing Content is a Content start")
+    print("PASS native start panel: a start names only its mode, removed budget and media keys refused, the panel's mode deciding request content, and an inherited opt-out holding Metadata")
 
     // Saved invocation sites arm app-started captures, which follow the saved
     // set. Digests follow the mode and the session option, the launcher drops
@@ -370,6 +373,12 @@ enum LiveSessionFailureChecks {
     let state = optionDefaults.panelState["request_stacks"] as? [String: Any]
     precondition(state?["value"] as? Bool == true && state?["default"] as? Bool == true
       && optionDefaults.panelState.count == LiveSessionOptions.keys.count, "panel state")
+    // Settings holds every option but the per-session ones, which an open panel
+    // keeps when Settings sends new defaults, and which Settings never lists.
+    let perSession = optionDefaults.panelState.filter { ($0.value as? [String: Any])?["saved"] as? Bool == false }.keys
+    precondition(Set(perSession) == ["fresh_profile", "native_debugger"]
+      && !LiveSessionOptions.savedDescriptors.contains { ["fresh_profile", "native_debugger"].contains($0.key) }
+      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 2, "per-session options")
     // Each environment switch seeds its option, and outranks a saved choice.
     var seeded = optionDefaults
     seeded.freshProfile = true
@@ -449,6 +458,11 @@ enum LiveSessionFailureChecks {
     precondition(callIndirect("0", optionDefaults)["REB_NATIVE_WASM_CALL_INDIRECT"] == "0"
       && callIndirect("0", optionDefaults)["REB_NATIVE_WASM_DISPATCH"] == "1"
       && callIndirect("1", wasmOff)["REB_NATIVE_WASM_CALL_INDIRECT"] == "0", "call_indirect opt-out")
+    // Settings names that hold beside Wasm dispatch sampling: only an explicit 0 holds.
+    precondition(LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "0"])
+      && !LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "1"])
+      && !LiveSessionOptions.callIndirectHeldOff(["REB_NATIVE_WASM_CALL_INDIRECT": "no"])
+      && !LiveSessionOptions.callIndirectHeldOff([:]), "the call_indirect hold Settings names")
     // The saved mode applies unless the environment decides it.
     precondition(LiveCaptureMode.configured([:], saved: .metadata) == .metadata
       && LiveCaptureMode.configured(["REB_AUTOMATIC_CAPTURE_MODE": "content"], saved: .metadata) == .content
@@ -488,6 +502,119 @@ enum LiveSessionFailureChecks {
       && LiveSessionPreferences.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == LiveSessionPreferences.fileName,
       "preferences location")
     print("PASS native saved start choices: round trip without Fresh profile or the pausing debugger, user-only file, unreadable or other-version files ignored, unknown values defaulted, explicit location")
+
+    // Settings (Preferences.swift): an explicit 0 or 1 holds an option for the
+    // app run above the panel's choice and the saved one, and is never saved.
+    let heldEnvironment = ["REB_CAPTURE_BROWSER_INTERNAL": "1", "REB_NATIVE_REQUEST_STACKS": "0", "REB_NATIVE_QUIET_MODE": "yes"]
+    let heldOptions = LiveSessionOptions.held(heldEnvironment)
+    precondition(heldOptions.count == 2 && heldOptions["browser_internal"]?.value == true
+      && heldOptions["browser_internal"]?.variable == "REB_CAPTURE_BROWSER_INTERNAL" && heldOptions["request_stacks"]?.value == false
+      && heldOptions["ignore_debugger_statements"] == nil, "only an explicit 0 or 1 holds an option")
+    let heldRun = LiveSessionOptions.configured(heldEnvironment, saved: optionDefaults)
+    precondition(heldRun.browserInternal && !heldRun.requestStacks && heldRun.ignoreDebuggerStatements, "held values win")
+    var savedBefore = optionDefaults
+    savedBefore.browserInternal = false
+    savedBefore.requestStacks = true
+    var panelChoice = heldRun
+    panelChoice.extensionTraffic = true
+    let kept = panelChoice.keepingSaved(savedBefore, environment: heldEnvironment)
+    precondition(!kept.browserInternal && kept.requestStacks && kept.extensionTraffic,
+      "a held option keeps its saved value; the rest is the choice")
+    precondition(heldRun.panelState(held: Set(heldOptions.keys))["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == true
+      && heldRun.panelState(held: [])["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == false, "panel names held options")
+    precondition(LiveSessionOptions.savedDescriptors.map(\.key) == LiveSessionOptions.keys.filter { !["fresh_profile", "native_debugger"].contains($0) }
+      && LiveSessionOptions.savedDescriptors.allSatisfy { !$0.title.isEmpty && $0.variable.hasPrefix("REB_") }, "Settings lists every saved option")
+    var toggled = optionDefaults
+    toggled.set("extension_traffic", true)
+    precondition(toggled.value("extension_traffic") == true && toggled.value("later") == nil, "options by name")
+    precondition(LiveCaptureMode.automatic(["REB_AUTOMATIC_CAPTURE_MODE": "metdata"])?.mode == .metadata
+      && LiveCaptureMode.automatic([:]) == nil, "the automatic mode as the launcher reads it")
+
+    // Each unusable file says why; the values it cannot use keep their defaults.
+    let problems: [(String, String)] = [
+      ("{", "it is not a JSON object"), ("[]", "it is not a JSON object"), ("{\"version\":2}", "it is not version 1"),
+      ("{\"version\":true}", "it is not version 1"), ("{\"mode\":\"metadata\"}", "it is not version 1"),
+      ("{\"version\":1,\"mode\":\"everything\"}", "its capture mode is not content or metadata"),
+      ("{\"version\":1,\"options\":[]}", "its options are not a list of names"),
+      ("{\"version\":1,\"options\":{\"wasm_dispatch\":1,\"canvas_images\":\"no\"}}", "wasm_dispatch, canvas_images is not true or false"),
+    ]
+    for (text, problem) in problems {
+      try! text.write(to: preferenceStore, atomically: true, encoding: .utf8)
+      precondition(LiveSessionPreferences.read(preferenceStore).problem == problem, "capture problem for \(text)")
+    }
+    try! "{\"version\":1,\"mode\":\"metadata\",\"options\":{\"later\":true}}".write(to: preferenceStore, atomically: true, encoding: .utf8)
+    precondition(LiveSessionPreferences.read(preferenceStore).problem == nil, "an unknown option is no problem")
+    try! FileManager.default.removeItem(at: preferenceStore)
+    precondition(LiveSessionPreferences.read(preferenceStore).problem == nil, "a missing file is no problem")
+
+    // Data sharing: off by default, user-only, and anything unusable keeps it off.
+    let settingsStore = preferenceFolder.appendingPathComponent("app/" + SavedSettings.fileName)
+    precondition(!SavedSettings().dataSharing && SavedSettings.read(settingsStore).problem == nil, "sharing off by default")
+    try! SavedSettings(dataSharing: true).write(to: settingsStore)
+    precondition(SavedSettings.read(settingsStore).settings.dataSharing && SavedSettings.read(settingsStore).problem == nil, "settings round trip")
+    let settingsMode = ((try? FileManager.default.attributesOfItem(atPath: settingsStore.path))?[.posixPermissions] as? NSNumber)?.intValue
+    precondition(settingsMode == 0o600, "user-only settings")
+    for (text, problem) in [("nope", "it is not a JSON object"), ("{\"version\":1,\"data_sharing\":1}", "its data_sharing is not true or false"),
+      ("{\"version\":1,\"data_sharing\":\"true\"}", "its data_sharing is not true or false"), ("{\"data_sharing\":true}", "it is not version 1")] {
+      try! text.write(to: settingsStore, atomically: true, encoding: .utf8)
+      let read = SavedSettings.read(settingsStore)
+      precondition(!read.settings.dataSharing && read.problem == problem, "unusable settings \(text)")
+    }
+    precondition(SavedSettings.storeURL(environment: ["REB_SETTINGS_STORE": "/a/s.json"], applicationSupport: preferenceFolder).path == "/a/s.json"
+      && SavedSettings.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == SavedSettings.fileName, "settings location")
+
+    // A session keeps the sharing it started with; only turning it off reaches
+    // the running session.
+    var sharing = SessionSharing()
+    precondition(!sharing.allowed, "no session shares by default")
+    precondition(!sharing.savedChanged(to: true) && !sharing.allowed, "turning sharing on waits for the next session")
+    sharing.sessionStarted(saved: true)
+    precondition(sharing.allowed, "a session takes the saved setting")
+    precondition(sharing.savedChanged(to: false) && !sharing.allowed, "turning sharing off applies at once")
+    precondition(!sharing.savedChanged(to: false), "off twice changes nothing")
+
+    // The store: Settings and the start panel write the same capture defaults;
+    // held values and Fresh profile are never saved; an unusable file is
+    // replaced by a valid one on the first change.
+    let support = preferenceFolder.appendingPathComponent("support", isDirectory: true)
+    try! FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+    try! "{\"version\":1,\"data_sharing\":\"yes\"}".write(to: support.appendingPathComponent(SavedSettings.fileName), atomically: true, encoding: .utf8)
+    let storeEnvironment = ["REB_CAPTURE_BROWSER_INTERNAL": "1", "REB_CAPTURE_REQUEST_CONTENT": "0"]
+    let prefs = PreferencesStore(environment: storeEnvironment, applicationSupport: support)
+    precondition(prefs.captureProblem == nil && prefs.savedMode == .content && prefs.savedOptions == optionDefaults, "prefs defaults")
+    precondition(prefs.settingsProblem == "its data_sharing is not true or false" && !prefs.settings.dataSharing, "prefs names an unusable file")
+    var fromPanel = LiveSessionOptions.configured(storeEnvironment, saved: optionDefaults)
+    fromPanel.freshProfile = true
+    fromPanel.wasmDispatch = false
+    try! prefs.saveCapture(mode: .metadata, options: fromPanel)
+    let reread = LiveSessionPreferences.read(prefs.captureURL)
+    precondition(reread.problem == nil && reread.preferences.mode == nil, "a held mode keeps the saved one, here none")
+    precondition(reread.preferences.options?.wasmDispatch == false && reread.preferences.options?.browserInternal == false
+      && reread.preferences.options?.freshProfile == false, "the choice is saved without held values or Fresh profile")
+    try! prefs.saveDataSharing(true)
+    precondition(prefs.settingsProblem == nil && SavedSettings.read(prefs.settingsURL).settings.dataSharing
+      && SavedSettings.read(prefs.settingsURL).problem == nil, "saving replaces an unusable file")
+    let nextRun = PreferencesStore(environment: [:], applicationSupport: support)
+    precondition(nextRun.settings.dataSharing && nextRun.savedOptions.wasmDispatch == false && nextRun.savedMode == .content,
+      "Settings persist to the next app run")
+    // Off that cannot be written still applies, and Settings says the next
+    // launch shares again; on that cannot be written says that launch is off.
+    precondition(chmod(support.path, 0o500) == 0, "make the settings folder read-only")
+    var offFailed = false
+    do { try nextRun.saveDataSharing(false) } catch { offFailed = true }
+    precondition(offFailed && !nextRun.settings.dataSharing && SavedSettings.read(nextRun.settingsURL).settings.dataSharing,
+      "an unwritable off holds for this run while the file keeps on")
+    precondition(SavedSettings.unsavedNote(chosen: false, file: nextRun.settingsURL)
+      == "Data sharing is off for the rest of this app run, but the file still has it on: the next launch shares again.",
+      "a failed off names the launch that shares again")
+    let unsavedOn = preferenceFolder.appendingPathComponent("missing/none", isDirectory: true).appendingPathComponent(SavedSettings.fileName)
+    precondition(SavedSettings.unsavedNote(chosen: true, file: unsavedOn)
+      == "Data sharing applies from the next session of this app run only: the next launch starts with it off.",
+      "a failed on says the next launch is off")
+    precondition(SavedSettings.unsavedNote(chosen: true, file: nextRun.settingsURL) == "The change holds for this app run.",
+      "a file that already says on needs no warning")
+    precondition(chmod(support.path, 0o700) == 0, "restore the settings folder")
+    print("PASS native Settings: explicit 0 or 1 holds an option above the panel and the saved choice and is never saved, named problems for unusable files with defaults kept, data sharing off by default in a user-only file, a session keeping the sharing it started with except off, one store for Settings and the start panel, and a save that fails naming what the next launch does")
 
     // Open Recent Session lists recorded sessions newest first and leaves out
     // one a broker still writes.

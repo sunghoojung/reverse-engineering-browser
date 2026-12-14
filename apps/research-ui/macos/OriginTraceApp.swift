@@ -2339,20 +2339,27 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
   private var closeSmoke: NativeCloseGuardSmoke?
   private let liveSessionCoordinator = LiveSessionCoordinator()
   private let smokeTest = ProcessInfo.processInfo.environment["REB_APP_SMOKE_TEST"] == "1"
-  // The start panel's last mode and session options, saved for later app
-  // runs (LiveSessionPreferences). An explicit environment switch still
-  // decides at launch.
-  private lazy var preferencesURL = LiveSessionPreferences.storeURL(
+  // The saved capture defaults and data sharing, which the start panel and
+  // Settings share (Preferences.swift, with the precedence). An explicit
+  // environment switch still decides for its app run.
+  private lazy var preferences = PreferencesStore(
     environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL())
-  private lazy var savedPreferences = LiveSessionPreferences.load(preferencesURL)
   // The researcher's capture mode for this app run. It starts from the
-  // environment and the saved choice and follows the start panel, so a later
-  // panel or reopen never replaces Metadata with the default.
+  // environment and the saved choice and follows the start panel and
+  // Settings, so a later panel or reopen never replaces Metadata with the
+  // default.
   private lazy var selectedCaptureMode = LiveCaptureMode.configured(
-    ProcessInfo.processInfo.environment, saved: savedPreferences.mode)
+    ProcessInfo.processInfo.environment, saved: preferences.capture.mode)
   // The session options for this app run, held and saved as the mode is.
   private lazy var selectedOptions = LiveSessionOptions.configured(
-    ProcessInfo.processInfo.environment, saved: savedPreferences.options)
+    ProcessInfo.processInfo.environment, saved: preferences.capture.options)
+  // Whether the session on screen may send evidence to a model provider,
+  // taken from the saved setting when it starts.
+  private var sessionSharing = SessionSharing()
+  private var settingsWindow: SettingsWindow?
+  // A --ui-url workspace is a session the app did not start, live while the
+  // app runs.
+  private var showsExternalSession = false
   // The panel chose this run's mode, so it decides request content over an
   // inherited REB_CAPTURE_REQUEST_CONTENT, in reopens as well.
   private var panelChoseMode = false
@@ -2445,6 +2452,11 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     let closeGuard = NativeCloseGuard(window: window, webView: webView)
     window.delegate = closeGuard
     self.closeGuard = closeGuard
+    // Settings closes with the workspace window, so closing that window still
+    // ends the app as the last window.
+    NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+      self?.settingsWindow?.window.close()
+    }
     let clientProjectExport = NativeClientProjectExport(webView: webView, window: window)
     configuration.userContentController.addScriptMessageHandler(
       clientProjectExport, contentWorld: .page, name: NativeClientProjectExport.handlerName
@@ -2477,11 +2489,17 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       agentBridge, contentWorld: .page, name: NativeAgentBridge.handlerName
     )
     self.agentBridge = agentBridge
+    agentBridge.sharingAllowed = { [weak self] in self?.sessionSharing.allowed ?? false }
+    agentBridge.sharingSaved = { [weak self] in self?.preferences.settings.dataSharing ?? false }
+    agentBridge.openSettings = { [weak self] in self?.showSettings(nil) }
     let sessionPanel = NativeSessionPanel(
       webView: webView,
       siteStoreURL: InvocationSiteSet.storeURL(
         environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL()))
     sessionPanel.decide = { [weak self] choice in self?.answerLiveSessionPanel(choice) }
+    sessionPanel.openSettings = { [weak self] in self?.showSettings(nil) }
+    sessionPanel.held = Set(LiveSessionOptions.held(ProcessInfo.processInfo.environment).keys)
+    sessionPanel.modeHeld = LiveCaptureMode.heldBy(ProcessInfo.processInfo.environment) != nil
     configuration.userContentController.addScriptMessageHandler(
       sessionPanel, contentWorld: .page, name: NativeSessionPanel.handlerName
     )
@@ -2498,6 +2516,10 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       presentFatalError("The live UI URL must be an explicit loopback HTTP address")
       return
     }
+    // The first session takes data sharing from the saved setting: the one
+    // this window shows now, or the one launch starts below.
+    showsExternalSession = requestedUIURL != nil
+    sessionStarted()
     load(requestedUIURL ?? localApplicationURL)
     if smokeTest && ProcessInfo.processInfo.environment["REB_APP_SMOKE_LIVE_FAILURE"] == "1" {
       // Exercise the real startup failure path without a browser or modal dialog.
@@ -2598,6 +2620,8 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
 
   func applicationDidBecomeActive(_ notification: Notification) {
     guard !smokeTest else { return }
+    // Returning to the app with Settings in front keeps it there.
+    if let settings = settingsWindow?.window, settings.isVisible, NSApp.orderedWindows.first === settings { return }
     presentOriginTraceWindow()
   }
 
@@ -2645,10 +2669,10 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
   private func presentLiveSessionSetup() {
     guard !liveSessionCoordinator.isRunning, let sessionPanel else { return }
     presentOriginTraceWindow()
-    // Until the panel chooses, an inherited REB_CAPTURE_REQUEST_CONTENT=0
-    // preselects Metadata (LiveCaptureMode.configured), and the panel says so.
+    // An inherited REB_CAPTURE_REQUEST_CONTENT=0 holds Metadata only for the
+    // app run (LiveCaptureMode.heldBy), and the panel says so.
     let environment = ProcessInfo.processInfo.environment
-    sessionPanel.modeNote = !panelChoseMode && LiveCaptureMode.requestContentOptedOut(environment) ? LiveCaptureMode.optOutNote : nil
+    sessionPanel.modeNote = LiveCaptureMode.heldBy(environment) != nil ? LiveCaptureMode.optOutNote : nil
     sessionPanel.options = selectedOptions
     sessionPanel.researchProfile = LiveSessionOptions.researchProfile(
       environment: environment, originTrace: originTraceSupportURL(), systemKeychain: false)
@@ -2662,9 +2686,11 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     switch (choice, sessionPanel.content) {
     // A session the panel starts or retries uses the prompt-free mock
     // Keychain; the page cannot ask for the macOS Keychain.
-    case (.start(let mode, let options), .choose):
+    case (.start(let mode, let chosen), .choose):
       automaticSessionSuppressed = false
       selectedCaptureMode = mode
+      // What the environment holds wins over the panel's choice.
+      let options = LiveSessionOptions.configured(ProcessInfo.processInfo.environment, saved: chosen)
       selectedOptions = options
       // The pausing debugger experiment holds for this session only, and a
       // Retry of its start; the next panel and any reopen start without it.
@@ -2699,17 +2725,86 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     }
   }
 
+  // The panel's choices become the saved capture defaults, which Settings
+  // shows; what the environment holds keeps its saved value.
   private func saveLiveSessionPreferences() {
-    let preferences = LiveSessionPreferences(mode: selectedCaptureMode, options: selectedOptions)
-    guard preferences != savedPreferences else { return }
     do {
-      try preferences.write(to: preferencesURL)
-      savedPreferences = preferences
+      try preferences.saveCapture(mode: selectedCaptureMode, options: selectedOptions)
     } catch {
       // The session still starts with these choices; only the next app run
       // offers the earlier ones.
-      NSLog("Origin Trace could not save the start panel choices to %@: %@", preferencesURL.path, error.localizedDescription)
+      NSLog("Origin Trace could not save the start panel choices to %@: %@", preferences.captureURL.path, error.localizedDescription)
     }
+    settingsWindow?.refresh()
+  }
+
+  // MARK: Settings
+
+  @objc private func showSettings(_ sender: Any?) {
+    let settings = settingsWindow ?? makeSettingsWindow()
+    settingsWindow = settings
+    NSApp.activate(ignoringOtherApps: true)
+    settings.show()
+  }
+
+  private func makeSettingsWindow() -> SettingsWindow {
+    let settings = SettingsWindow(store: preferences) { [weak self] in self?.settingsContext() ?? SettingsContext() }
+    settings.captureChanged = { [weak self] in self?.savedCaptureChanged() }
+    settings.sharingChanged = { [weak self] in self?.savedSharingChanged() }
+    return settings
+  }
+
+  private func settingsContext() -> SettingsContext {
+    let environment = ProcessInfo.processInfo.environment
+    let agent = agentBridge?.savedChoices ?? AgentPreferences()
+    let provider = agent.provider ?? .claude
+    let auth = agent.auth[provider] ?? (provider.supportsKey ? .key : .subscription)
+    let profile = LiveSessionOptions.researchProfile(
+      environment: environment, originTrace: originTraceSupportURL(), systemKeychain: false)
+    return SettingsContext(
+      sessionRunning: liveSessionCoordinator.isRunning || (showsExternalSession && webView?.url?.scheme == "http"),
+      sessionSharing: sessionSharing.allowed,
+      agentDestination: "\(provider.label) (\(provider.vendor)), \(auth == .key ? "API key" : "subscription")"
+        + (agent.provider == nil ? ", the agent dock's default" : ""),
+      agentLevel: (agent.permission ?? .readOnly).label + (agent.permission == nil ? ", the agent dock's default" : ""),
+      researchProfile: (profile.path as NSString).abbreviatingWithTildeInPath,
+      systemKeychain: configuredAutomaticSystemKeychain(),
+      braveBinary: configuredBraveBinary)
+  }
+
+  // Settings saved new capture defaults: the next session starts from them,
+  // as the start panel does. Fresh profile is never saved and keeps this
+  // run's choice.
+  private func savedCaptureChanged() {
+    let environment = ProcessInfo.processInfo.environment
+    var options = LiveSessionOptions.configured(environment, saved: preferences.savedOptions)
+    if LiveSessionOptions.held(environment)["fresh_profile"] == nil { options.freshProfile = selectedOptions.freshProfile }
+    selectedOptions = options
+    // After a panel choice, Settings is the later choice; before one,
+    // REB_AUTOMATIC_CAPTURE_MODE still decides the automatic session.
+    selectedCaptureMode = panelChoseMode
+      ? (LiveCaptureMode.heldBy(environment) == nil ? preferences.savedMode : .metadata)
+      : LiveCaptureMode.configured(environment, saved: preferences.capture.mode)
+    sessionPanel?.adoptSavedDefaults(mode: selectedCaptureMode, options: selectedOptions)
+  }
+
+  // Settings changed data sharing: off applies to the session on screen at
+  // once and stops a running agent; on waits for the next session.
+  private func savedSharingChanged() {
+    sessionSharing.savedChanged(to: preferences.settings.dataSharing)
+    publishSharing()
+  }
+
+  // A session starts: it takes data sharing from the saved setting.
+  private func sessionStarted() {
+    sessionSharing.sessionStarted(saved: preferences.settings.dataSharing)
+    publishSharing()
+  }
+
+  private func publishSharing() {
+    agentBridge?.sharingChanged()
+    sessionPanel?.sharing = .init(on: sessionSharing.allowed, saved: preferences.settings.dataSharing)
+    settingsWindow?.refresh()
   }
 
   private func startAutomaticLiveSession(
@@ -2735,6 +2830,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     // The panel holds the options of the session starting, so Retry and Start
     // Again repeat them.
     sessionPanel?.options = options
+    sessionStarted()
     liveSessionCoordinator.start(
       braveExecutableURL: braveExecutableURL,
       content: content,
@@ -2743,6 +2839,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       ready: { [weak self] liveURL in
         guard let self else { return }
         self.sessionPanel?.content = .hidden
+        self.settingsWindow?.refresh()
         guard nativeUIURL(liveURL.absoluteString) != nil else {
           self.presentLiveSessionError(
             .init(message: "Origin Trace received an invalid loopback UI URL.", afterStartup: false),
@@ -2753,6 +2850,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
         self.openLiveWorkspace(nil)
       },
       failed: { [weak self] failure in
+        self?.settingsWindow?.refresh()
         self?.presentLiveSessionError(failure, content: content)
       }
     )
@@ -3180,6 +3278,12 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
       keyEquivalent: ""
     )
+    applicationMenu.addItem(.separator())
+    applicationMenu.addItem(
+      withTitle: "Settings…",
+      action: #selector(showSettings(_:)),
+      keyEquivalent: ","
+    ).target = self
     applicationMenu.addItem(.separator())
     let newSessionItem = applicationMenu.addItem(
       withTitle: "New Live Session…",

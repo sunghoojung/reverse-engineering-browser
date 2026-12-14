@@ -122,6 +122,7 @@
 .agent-message[data-tone="error"] .agent-center-icon { color: var(--red); }
 .agent-center-title { margin: 0 0 4px; font: 600 14px/1.35 var(--sans); color: var(--text); }
 .agent-center-text { margin: 0; max-width: 290px; color: var(--muted); font: 12.5px/1.5 var(--sans); }
+.agent-nowrap { white-space: nowrap; }
 .agent-loading { flex-direction: row; justify-content: center; gap: 8px; color: var(--muted); }
 
 .agent-setup .agent-center-text { margin-bottom: 16px; }

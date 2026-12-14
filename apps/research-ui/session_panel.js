@@ -76,7 +76,9 @@
   async function choose(op, body = {}) {
     if (view.busy) return;
     // Every start names all session options, as native requires.
-    if (op === 'start') body = {...body, options: {...session.options}};
+    // With the capture defaults revision it shows, so native refuses a start
+    // made before the page saw newer defaults from Settings.
+    if (op === 'start') body = {...body, options: {...session.options}, defaults: view.state?.defaults};
     view.busy = true;
     view.notice = null;
     render();
@@ -144,6 +146,44 @@
   // The page's selection of those options while the start decision is open,
   // and whether Advanced options is expanded.
   const session = {options: null, advanced: false};
+  const OPTION_NAMES = Object.fromEntries([FRESH_PROFILE, DIGESTS, ...ADVANCED].map(option => [option.key, option.name]));
+
+  // Settings saved new capture defaults while the panel was open
+  // (macos/SessionPanel.swift adoptSavedDefaults). Only a default that changed
+  // is taken; every other choice made here stays, so a Settings change to one
+  // option never turns Content or another option back on. The mode and every
+  // option have two values, so a changed default the researcher had already
+  // changed here equals their choice. A dependent taken on whose prerequisite
+  // was turned off here stays off rather than turning that choice back on; a
+  // prerequisite taken off takes its dependents with it, as a click does.
+  // Returns what changed on screen, as words for the notice.
+  function adoptChangedDefaults(before, after) {
+    const modeOf = state => state?.mode === 'metadata' ? 'metadata' : 'content';
+    const changed = new Map();
+    if (modeOf(after) !== modeOf(before) && view.mode !== modeOf(after)) {
+      view.mode = modeOf(after);
+      changed.set('mode', view.mode === 'metadata' ? 'Metadata only capture' : 'Content capture');
+    }
+    for (const [key, value] of Object.entries(after.options ?? {})) {
+      if (value?.saved !== true || value.held === true || !Object.hasOwn(session.options, key)) continue;
+      const now = value.value === true;
+      if ((before?.options?.[key]?.value === true) === now || session.options[key] === now) continue;
+      session.options[key] = now;
+      changed.set(key, `${OPTION_NAMES[key] ?? key} ${now ? 'on' : 'off'}`);
+    }
+    for (const option of ADVANCED) {
+      if (!option.needs || !session.options[option.key] || session.options[option.needs]) continue;
+      session.options[option.key] = false;
+      if (changed.has(option.key)) changed.delete(option.key);
+      else changed.set(option.key, `${option.name} off`);
+    }
+    return [...changed.values()];
+  }
+
+  function adoptedNotice(changed) {
+    if (!changed.length) return 'Settings changed the capture defaults; the choices here already match them.';
+    return `Settings changed the capture defaults: ${changed.join(', ')}. The panel shows ${changed.length === 1 ? 'that change' : 'these changes'}; your other choices here are kept.`;
+  }
 
   function optionsFrom(options) {
     const keys = [FRESH_PROFILE.key, DIGESTS.key, ...ADVANCED.map(option => option.key)];
@@ -152,6 +192,17 @@
 
   function optionDefault(key) { return view.state?.options?.[key]?.default === true; }
 
+  // An environment variable the app was opened with holds this option for the
+  // whole app run, above this panel's choice (macos/Preferences.swift). It is
+  // shown held, still reachable by Tab so its note can be read, and never
+  // changes; an option whose prerequisite is held off is held off with it.
+  // Settings names the switch; the panel names none.
+  const HELD_NOTE = 'Set for this app run when Origin Trace was opened; Settings shows how.';
+  function optionHeld(option) {
+    const held = key => view.state?.options?.[key]?.held === true;
+    return held(option.key) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
+  }
+
   function optionCheck(option) {
     const row = element('label', 'session-panel-check');
     const box = element('input');
@@ -159,7 +210,14 @@
     box.id = `session-panel-option-${option.key.replaceAll('_', '-')}`;
     box.dataset.focusKey = `option:${option.key}`;
     box.checked = session.options?.[option.key] === true;
+    const held = optionHeld(option);
+    if (held) {
+      row.dataset.held = 'true';
+      box.setAttribute('aria-disabled', 'true');
+      box.addEventListener('click', event => event.preventDefault());
+    }
     box.addEventListener('change', () => {
+      if (held) { box.checked = session.options[option.key] === true; return; }
       session.options[option.key] = box.checked;
       // A dependent option turns on what it needs, and loses it with that.
       if (option.needs && box.checked) session.options[option.needs] = true;
@@ -169,7 +227,8 @@
       render();
     });
     const text = element('span', 'session-panel-mode-text');
-    text.append(element('span', 'session-panel-mode-name', option.name), element('span', 'session-panel-mode-detail', option.detail));
+    text.append(element('span', 'session-panel-mode-name', option.name),
+      element('span', 'session-panel-mode-detail', held ? `${option.detail} ${HELD_NOTE}` : option.detail));
     row.append(box, text);
     return row;
   }
@@ -235,6 +294,9 @@
       input.id = `session-panel-mode-${id}`;
       input.dataset.focusKey = `mode:${id}`;
       input.checked = view.mode === id;
+      // An environment opt-out holds Metadata only for the app run; the note
+      // above says why.
+      if (id === 'content' && view.state?.modeHeld === true) input.dataset.locked = 'true';
       input.addEventListener('change', () => {
         if (!input.checked) return;
         view.mode = id;
@@ -428,7 +490,7 @@
     if (scrolled) root.querySelector('.session-panel-body').scrollTop = scrolled;
     root.dataset.state = panel;
     root.setAttribute('aria-busy', String(view.busy || panel === 'starting'));
-    for (const control of root.querySelectorAll('button, input')) control.disabled = view.busy;
+    for (const control of root.querySelectorAll('button, input')) control.disabled = view.busy || control.dataset.locked === 'true';
     root.hidden = false;
     shown = panel;
     const decision = Boolean(DEFAULT_FOCUS[panel]);
@@ -445,16 +507,52 @@
     (target ?? root.querySelector(`[data-focus-key="${defaultKey}"]`) ?? root).focus();
   }
 
+  // Data sharing for the session on screen (macos/Preferences.swift): while
+  // it is on, the titlebar says so for the whole session, as it names the
+  // functions a capture tracks, and the label opens Settings. The status
+  // bar's Local only mark would then contradict it, so it is hidden until
+  // sharing is off again. Native sends sharing with every state. The stored
+  // workspace (reb:) has no agent, so nothing there can be shared: the label
+  // stays hidden and the mark shown.
+  const sharingLabel = document.getElementById('session-sharing');
+  const localOnlyMark = document.getElementById('local-only');
+  function renderSharing(sharing) {
+    if (!sharingLabel || !sharing || typeof sharing !== 'object') return;
+    const on = sharing.on === true && globalThis.location?.protocol !== 'reb:';
+    sharingLabel.hidden = !on;
+    if (localOnlyMark) localOnlyMark.hidden = on;
+    if (!on) return;
+    sharingLabel.title = 'Data sharing is on for this session: once you turn the agent on, what its permission level allows goes to its model provider. '
+      + 'Open Settings to turn sharing off, which applies at once.';
+    sharingLabel.setAttribute('aria-label', `Data sharing on. ${sharingLabel.title}`);
+  }
+  sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
+
   function receive(state, {keepNotice = false} = {}) {
     if (!state || typeof state !== 'object') return;
+    renderSharing(state.sharing);
     const previous = view.state?.panel;
+    // Settings saved new capture defaults while the panel was open: only
+    // what changed is taken (adoptChangedDefaults), and the panel says what.
+    const adopted = state.panel === 'choose' && previous === 'choose' && state.defaults !== view.state?.defaults;
+    let changed = null;
     if (state.panel === 'choose' && previous !== 'choose') {
       view.mode = state.mode === 'metadata' ? 'metadata' : 'content';
       view.confirmClear = false;
       session.options = optionsFrom(state.options);
       session.advanced = false;
+    } else if (adopted && session.options) {
+      changed = adoptChangedDefaults(view.state, state);
     }
+    // What the environment holds follows native in every redraw.
+    if (session.options && state.options) {
+      for (const [key, value] of Object.entries(state.options)) {
+        if (value?.held === true && Object.hasOwn(session.options, key)) session.options[key] = value.value === true;
+      }
+    }
+    if (state.modeHeld === true) view.mode = 'metadata';
     if (!keepNotice && state.panel !== previous) view.notice = null;
+    if (changed) view.notice = {kind: 'info', text: adoptedNotice(changed)};
     view.state = state;
     render();
   }

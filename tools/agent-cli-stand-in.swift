@@ -7,7 +7,8 @@ import Foundation
 // `reb-api mcp` command the driver configured, and records what it was started
 // with in its working folder so the check can verify the isolation.
 // The prompt text picks a scenario: read, action, foreign, malformed, hold,
-// init-foreign, api-key, builtin, foreign-permission.
+// init-foreign, api-key, builtin, foreign-permission. A stand-in-slow file in
+// the working folder slows the short commands.
 
 enum AgentCLIStandIn {
   // The real check is started with an absolute reb-api path; a CLI never is.
@@ -15,6 +16,12 @@ enum AgentCLIStandIn {
     let arguments = CommandLine.arguments
     guard arguments.count >= 2, !arguments[1].hasPrefix("/") else { return }
     record(arguments)
+    // A slow sign-in check, model list or setup check, so a check can act
+    // while one runs. The CLI session itself is never slowed.
+    if FileManager.default.fileExists(atPath: directory.appendingPathComponent("stand-in-slow").path),
+      arguments.last != "stdio", !arguments.contains("--permission-prompt-tool") {
+      sleep(3)
+    }
     if arguments[1] == "auth", arguments.count >= 3, arguments[2] == "status" {
       print(#"{"loggedIn":true,"authMethod":"claude.ai","subscriptionType":"max","email":"researcher@example.test"}"#)
     } else if arguments[1] == "-p" {

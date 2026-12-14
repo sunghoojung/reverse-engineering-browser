@@ -73,7 +73,7 @@ it.
   Sessions the app starts share one persistent research profile, separate
   from the researcher's own browser profiles, with Chromium's mock Keychain,
   so the browser neither reads nor writes the macOS Keychain; the start panel
-  offers no Keychain choice. The profile keeps cookies, sign-ins and site
+  and the Settings window offer no Keychain choice. The profile keeps cookies, sign-ins and site
   storage from one session to the next, so a sign-in made for one authorized
   target is still there in the next session: sign in only with credentials the
   authorization covers, and choose **Fresh profile** (a new, empty profile for
@@ -251,8 +251,12 @@ it.
   invocation value digests, whatever the environment holds, and Retry starts
   with the failed start's content switches, never a new reading of the
   environment. The start panel saves its mode and session options other than
-  Fresh profile for later app runs, and a choice made there holds for the rest
-  of that app run. The
+  Fresh profile for later app runs as the capture defaults the Settings window
+  also edits, and a choice made there holds for the rest of that app run. An
+  explicit environment variable outranks both for its whole app run and is
+  never saved: an inherited `REB_CAPTURE_REQUEST_CONTENT=0` holds Metadata only,
+  the start panel cannot choose Content while it is set, and native refuses a
+  Content start. The
   standalone `make live` launcher retains request content and Canvas images
   as the app does, when the category mask holds them, unless set to `0`.
   Agent-started sessions (`reb-api session start`, MCP `start_live_session`)
@@ -515,6 +519,27 @@ it.
   automatically.
 - Keep captured evidence and credentials out of commits, logs, and shared
   artifacts.
+- Data sharing, in the app's Settings window, governs the in-app agent and
+  future app integrations, the paths by which the app itself sends captured
+  data to a model provider. It is off by default. While it is off for a
+  session, the in-app agent sends nothing that session captured to a model
+  provider: it cannot be turned on, and the native app refuses enabling it,
+  model requests, CLI turns, model lists, CLI sign-in checks, sign-in and tool
+  calls. It is saved only from Settings (`settings-v1.json`, user-only,
+  holding nothing else), with no environment variable or start-panel option.
+  Each session takes the saved setting when it starts. Turning it on applies
+  from the next session. Turning it off applies at once: a model request past
+  the check but not yet sent never starts, a stream in flight is closed, a
+  ChatGPT sign-in waiting in the browser ends, CLI checks and a CLI with every
+  process it started are killed, a Grok session still being set up is never
+  started, and the agent turns off.
+  While the session on screen shares, its titlebar says **Data sharing on**.
+  Data sharing on is not consent to send anything by itself: it only makes the
+  agent's per-session consent below possible. It does not govern a coding
+  agent the researcher connects through `scripts/reb-api-mcp.sh`: `reb-api
+  mcp` keeps its own per-connection opt-in, `--permission` or
+  `--allow-content`, as described below, and Settings and the agent dock say
+  so beside the switch and in the notice.
 - The in-app agent is off by default and is turned on per session by an
   explicit researcher action, after a disclosure of what leaves the machine
   and a choice of one of four permission levels: Read only (the default), Ask
@@ -599,6 +624,7 @@ of the data-handling policy:
 | Agent-started sessions take the app's capture defaults from the start request alone, never inherited, and a named false keeps a switch off | `StartOptions::resolve` in [`session_launch/options.rs`](apps/origin-trace-backend/src/session_launch/options.rs) |
 | JavaScript invocation value digests opt-in | `scripts/run-live-session.sh`, the overlay's `native_probe_session.cc`, and the renderer sink, which refuses a digest without it |
 | App-started Metadata content switches, digest default and agent-session exclusion | `LiveCaptureContent.resolve` and `LiveSessionCoordinator.captureDefaults` (Metadata turns request content, Canvas images and digests off; digests by default in Content mode with saved sites only, where an explicit value wins) `session_launch.rs` (agent sessions remove an inherited site file and digest switch) and [`session_launch/session_files.rs`](apps/origin-trace-backend/src/session_launch/session_files.rs) (they arm only named sites from a private copy) |
+| Data sharing off: no in-app agent, provider request, CLI turn, model list, CLI sign-in check, sign-in or tool call for the session, and none of them still running once it is taken away (`reb-api mcp` clients keep their own flags) | `SessionSharing` in [`Preferences.swift`](apps/research-ui/macos/Preferences.swift), taken when a session starts and taken away at once by Settings; `requireSharing`, `sharingTicket`, `probe`, `sharingChanged` and `status` in [`AgentBridge.swift`](apps/research-ui/macos/AgentBridge.swift); the ticket in `AgentProviderProxy` ([`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift)); checked by [`check-agent-sharing.swift`](tools/check-agent-sharing.swift) |
 | In-app agent permission level and per-call decision for the LangGraph and CLI loops | `AgentPermission.requested` (the level consent sends) and `AgentToolGate` in [`AgentCore.swift`](apps/research-ui/macos/AgentCore.swift), held by `enable` and changed only by `lowerPermission` in [`AgentBridge.swift`](apps/research-ui/macos/AgentBridge.swift), which alone save a level (`AgentPreferences`) |
 | Tool server content, effect and session-start gates (`--permission`, `--allow-content`, `--allow-session-start`) | The dispatch and serve gates in [`mcp.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp.rs), `admitted` and `Admission::for_level` in [`mcp/admission.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/admission.rs), the `tools/list` filter `listed_tools` in [`mcp/listing.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/listing.rs), the call-time check in `call_tool` in [`mcp/call.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/call.rs), and `--allow-session-start` requiring `--allow-effects` in [`cli.rs`](apps/origin-trace-backend/src/bin/reb_api/cli.rs) |
 | Credential header values, cookie values, and header blocks and cookie lists in the text reads and search, only at Full access | `x-reb-mcp.credential_values` in [`openapi.json`](protocol/openapi.json), applied by `hidden_parameters` in [`mcp/content.rs`](apps/origin-trace-backend/src/bin/reb_api/mcp/content.rs); `Credentials` in [`request_headers.rs`](apps/origin-trace-backend/src/request_headers.rs) and `WITHHELD_KINDS` in [`artifact_text.rs`](apps/origin-trace-backend/src/artifact_text.rs) withhold them otherwise |

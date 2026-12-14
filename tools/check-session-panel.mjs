@@ -29,9 +29,11 @@ assert.equal(panel.hidden, true);
 assert.equal(panel.children.length, 0);
 
 const posted = [];
-// Every start also names all the session options. They are set aside here and
-// checked in their own section below.
+// Every start also names all the session options and the capture defaults
+// revision it shows. They are set aside here and checked in their own sections
+// below.
 const startOptions = [];
+const startDefaults = [];
 let answer = message => ({ok: true});
 // Native's outbox (NativePageOutbox): the page's one waiting request for
 // states, answered with every state posted for it.
@@ -50,7 +52,7 @@ context.webkit = {messageHandlers: {rebSession: {postMessage: async message => {
     return new Promise((resolve, reject) => { outbox.waiting = {resolve, reject}; flushOutbox(); });
   }
   const copy = JSON.parse(JSON.stringify(message));
-  if (copy.op === 'start') { startOptions.push(copy.options); delete copy.options; }
+  if (copy.op === 'start') { startOptions.push(copy.options); startDefaults.push(copy.defaults); delete copy.options; delete copy.defaults; }
   posted.push(copy);
   const reply = answer(message);
   if (reply instanceof Error) throw reply;
@@ -204,10 +206,10 @@ assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'}, 'a Metadata sta
 // An inherited opt-out preselects Metadata, and the panel says why beside the mode.
 push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 8, limit: 8, items: []}, {mode: 'metadata',
-  modeNote: 'Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
 assert.equal(radio('metadata').checked, true, 'the opt-out preselects Metadata');
 const modeNote = panel.querySelector('#session-panel-mode-note');
-assert.equal(modeNote?.textContent, 'Metadata is preselected because REB_CAPTURE_REQUEST_CONTENT=0 is set.');
+assert.equal(modeNote?.textContent, 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.');
 assert(modeNote.closest('.session-panel-modes'), 'the note sits with the mode control');
 assert.equal(panel.querySelector('.session-panel-modes').getAttribute('aria-describedby'), 'session-panel-mode-note');
 buttonNamed('Start Session').click();
@@ -311,6 +313,147 @@ buttonNamed('Start Session').click();
 await settle();
 assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true}, 'native’s values when nothing changed');
 
+// Settings saves new capture defaults while the panel is open
+// (macos/SessionPanel.swift adoptSavedDefaults): native republishes the
+// choice with a new defaults revision. The panel takes only the defaults that
+// changed and keeps every other choice made here, so a Settings change to one
+// option never brings Content or another option back. It keeps per-session
+// choices Settings does not hold (saved false: Fresh profile, the pausing
+// debugger) and a dependent off whose prerequisite was turned off here, names
+// what changed, and keeps Advanced options as it was. Start names the
+// revision it showed, which native compares.
+const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
+  [key, {...value, saved: !['fresh_profile', 'native_debugger'].includes(key)}]));
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
+panel.querySelector('#session-panel-advanced').click();
+toggle('request_stacks');
+toggle('document_start');
+toggle('fresh_profile');
+toggle('native_debugger');
+radio('metadata').checked = true;
+radio('metadata').dispatchEvent(new window.Event('change'));
+// A redraw with the same revision (a Remove reply, a sharing change) keeps them.
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
+assert.equal(option('request_stacks').checked, false, 'a redraw keeps the researcher’s option');
+assert.equal(radio('metadata').checked, true, 'a redraw keeps the researcher’s mode');
+assert.equal(panel.querySelector('.session-panel-notice'), null, 'a redraw says nothing');
+// Settings turns Wasm dispatch sampling off and Extension traffic on, turns
+// Promise stacks on (whose Request stacks the researcher turned off here),
+// and turns document-start off, as the researcher already did here.
+const fromSettings = {wasm_dispatch: false, extension_traffic: true, promise_stacks: true, document_start: false};
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(fromSettings), defaults: 5}));
+assert.equal(radio('metadata').checked, true, 'a Settings change elsewhere keeps Metadata only');
+assert.deepEqual(['wasm_dispatch', 'extension_traffic'].map(key => option(key).checked), [false, true],
+  'the defaults Settings changed are taken');
+assert.deepEqual(['request_stacks', 'document_start'].map(key => option(key).checked), [false, false],
+  'what the researcher turned off here stays off');
+assert.equal(option('promise_stacks').checked, false, 'a dependent stays off while the researcher has its prerequisite off');
+assert.equal(option('fresh_profile').checked, true, 'Fresh profile stays the panel’s choice');
+assert.equal(option('native_debugger').checked, true, 'the pausing debugger stays the panel’s choice');
+assert(option('request_stacks'), 'Advanced options stays open');
+const adoptedNotice = () => panel.querySelector('.session-panel-notice');
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults: Wasm dispatch sampling off, Extension traffic on. '
+  + 'The panel shows these changes; your other choices here are kept.', 'the notice names what changed');
+assert.equal(adoptedNotice().getAttribute('role'), 'status', 'the change is announced, not an alert');
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'});
+assert.deepEqual(startOptions.at(-1), {...optionValues, request_stacks: false, document_start: false,
+  wasm_dispatch: false, extension_traffic: true, fresh_profile: true, native_debugger: true},
+  'Start sends the changed defaults with every other choice made here');
+assert.equal(startDefaults.at(-1), 5, 'Start names the defaults revision it showed');
+// A mode default that changes is taken when the panel still shows the old
+// one, and a prerequisite taken off takes its dependent with it.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession({wasm_every_record: true}), defaults: 6}));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []},
+  {mode: 'metadata', options: perSession({wasm_every_record: true, wasm_dispatch: false}), defaults: 7}));
+assert.equal(radio('metadata').checked, true, 'a changed mode default is taken');
+panel.querySelector('#session-panel-advanced').click();
+assert.deepEqual(['wasm_dispatch', 'wasm_every_record'].map(key => option(key).checked), [false, false],
+  'a prerequisite taken off takes its dependent with it');
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults: Metadata only capture, Wasm dispatch sampling off, '
+  + 'Every Wasm record off. The panel shows these changes; your other choices here are kept.');
+// A change the panel already shows is still announced, with nothing taken.
+push(choose({state: 'empty', generation: 12, limit: 8, items: []},
+  {mode: 'metadata', options: perSession({wasm_every_record: false, wasm_dispatch: false}), defaults: 8}));
+assert.equal(adoptedNotice()?.textContent, 'Settings changed the capture defaults; the choices here already match them.');
+// Native refuses a Start sent before the page saw newer defaults; the refusal
+// stays on screen and the panel still offers the choice.
+answer = () => new Error('Settings changed the capture defaults, and the panel shows them now. Check them, then start again.');
+buttonNamed('Start Session').click();
+await settle();
+assert(panel.querySelector('[role="alert"]')?.textContent.includes('Settings changed the capture defaults'), text());
+assert.equal(buttonNamed('Start Session').disabled, false);
+answer = () => ({ok: true});
+
+// An environment variable holds an option for the app run, above the panel's
+// choice (macos/Preferences.swift): it is drawn held, stays reachable for its
+// note, never changes, and holds what needs it off with it. The panel names
+// no variable; Settings does.
+const heldOptions = (changes = {}, held = []) => Object.fromEntries(Object.entries(options(changes))
+  .map(([key, value]) => [key, {...value, held: held.includes(key)}]));
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 11, limit: 8, items: []},
+  {options: heldOptions({request_stacks: false, browser_internal: true}, ['request_stacks', 'browser_internal'])}));
+panel.querySelector('#session-panel-advanced').click();
+for (const key of ['request_stacks', 'browser_internal', 'promise_stacks']) {
+  assert.equal(option(key).getAttribute('aria-disabled'), 'true', `${key} is held`);
+  assert.equal(option(key).disabled, false, `${key} stays reachable by Tab`);
+  assert.equal(option(key).closest('label').dataset.held, 'true');
+}
+assert.equal(option('wasm_dispatch').getAttribute('aria-disabled'), null, 'an option nothing holds stays free');
+assert(text().includes('Set for this app run when Origin Trace was opened; Settings shows how.'), text());
+assert(!/REB_/.test(text()), 'a held option names no environment variable');
+toggle('browser_internal');
+assert.equal(option('browser_internal').checked, true, 'a held option does not change');
+toggle('promise_stacks');
+assert.equal(option('promise_stacks').checked, false, 'what needs a held-off option stays off');
+assert.equal(option('request_stacks').checked, false);
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(startOptions.at(-1), {...optionValues, request_stacks: false, browser_internal: true},
+  'Start sends the held values');
+// REB_CAPTURE_REQUEST_CONTENT=0 holds Metadata only: Content cannot be chosen.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {mode: 'metadata', modeHeld: true,
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+assert.equal(radio('content').disabled, true, 'a held mode disables Content');
+assert.equal(radio('metadata').checked, true);
+radio('content').checked = true;
+radio('content').dispatchEvent(new window.Event('change'));
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {mode: 'metadata', modeHeld: true,
+  modeNote: 'Metadata only is held for this app run because REB_CAPTURE_REQUEST_CONTENT=0 is set.'}));
+assert.equal(radio('metadata').checked, true, 'a redraw keeps the held mode');
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'}, 'a held mode starts Metadata');
+
+// Data sharing rides on every state: the titlebar names it while the session
+// on screen has it on, and the label opens Settings.
+const sharingLabel = document.getElementById('session-sharing');
+const localOnlyMark = document.getElementById('local-only');
+assert(sharingLabel, 'index.html declares the data sharing label');
+assert(localOnlyMark, 'index.html declares the Local only mark');
+assert.equal(sharingLabel.hidden, true, 'hidden until native says sharing is on');
+assert.equal(localOnlyMark.hidden, false, 'the status bar says Local only while sharing is off');
+push({panel: 'hidden', sharing: {on: true, saved: true}});
+assert.equal(sharingLabel.hidden, false, 'the titlebar names data sharing while it is on');
+assert.equal(localOnlyMark.hidden, true, 'Local only is not claimed while data sharing is on');
+assert.equal(sharingLabel.textContent, 'Data sharing on');
+assert.match(sharingLabel.title, /model provider/);
+assert.match(sharingLabel.getAttribute('aria-label'), /^Data sharing on\. /);
+sharingLabel.click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'openSettings'}, 'the label opens Settings');
+push({panel: 'hidden', sharing: {on: false, saved: true}});
+assert.equal(sharingLabel.hidden, true, 'a session without sharing shows no label');
+assert.equal(localOnlyMark.hidden, false, 'Local only returns once sharing is off');
+push({panel: 'hidden'});
+assert.equal(sharingLabel.hidden, true, 'a state without sharing changes nothing');
+assert.equal(localOnlyMark.hidden, false);
+
 // A session that ended after it started, with its folder: Review Session opens
 // its evidence, Start Again repeats the choices. A close the researcher chose
 // is not drawn as a fault.
@@ -392,7 +535,7 @@ const native = readFileSync(new URL('../apps/research-ui/macos/SessionPanel.swif
 // A script native ran in the page would take the activation of a click it
 // landed in; states go only as answers to the page's request (NativePageOutbox).
 assert.doesNotMatch(native, /callAsyncJavaScript|evaluateJavaScript/, 'native runs no script in the page');
-for (const op of ['state', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites']) {
+for (const op of ['state', 'start', 'retry', 'review', 'offline', 'removeSite', 'clearSites', 'openSettings']) {
   assert(native.includes(`case "${op}"`) || native.includes(`"${op}"`), `native handles ${op}`);
 }
 // A start is accepted only through LivePanelStart.parse, whose rules (the mode

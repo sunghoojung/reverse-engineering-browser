@@ -20,6 +20,12 @@ Authorization, capture, and privacy rules are defined in
 - Handle top-level pages, frames, OOPIFs, workers, and relevant browser services.
 - Stream live evidence to a research UI, CLI, or authorized agent.
 - Save, export, compare, or discard local captures.
+- Keep capture defaults, data sharing and the browser profile in one native
+  Settings window, with an explicit precedence: an environment variable for
+  its app run, then the start panel's choice for its session, then the saved
+  setting, then the default. Data sharing is off by default and is the only
+  way captured evidence reaches the in-app agent's model provider; `reb-api
+  mcp` clients keep their own per-connection flags.
 
 ## Artifact explorer
 

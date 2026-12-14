@@ -5457,6 +5457,9 @@ details.decoder-card > header p { margin-top: 0; }
 .native-shell .session-tracking { min-height: 18px; font-size: 10px; }
 .session-tracking[data-kind="armed"] { color: var(--text); }
 .session-tracking[data-kind="warning"] { border-color: var(--amber); color: var(--amber); }
+/* Data sharing for the session: amber like Content capture, as both say what
+   this session lets out of the ordinary local-only path. */
+.session-tracking[data-kind="sharing"] { flex: 0 0 auto; border-color: color-mix(in srgb, var(--amber) 60%, var(--line)); color: var(--amber); }
 .session-tracking:hover { background: var(--control-hover); }
 .session-tracking:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .invocation-sites { display: grid; gap: 8px; overflow-wrap: anywhere; }

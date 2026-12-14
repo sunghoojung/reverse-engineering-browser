@@ -32,6 +32,7 @@ export const researchUiAppFiles = Object.freeze([
   'source_window.js',
   'source_content.js',
   'source_deobfuscation.js',
+  'source_loading.js',
   'app.js',
 ]);
 

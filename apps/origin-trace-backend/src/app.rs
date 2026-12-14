@@ -63,7 +63,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 157] = [
+const UI_ASSETS: [&str; 158] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -200,6 +200,7 @@ const UI_ASSETS: [&str; 157] = [
     "source_window.js",
     "source_content.js",
     "source_deobfuscation.js",
+    "source_loading.js",
     "app.js",
     "pane_layout.js",
     "native_console_transcript.js",

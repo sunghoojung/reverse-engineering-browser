@@ -244,7 +244,7 @@ function renderTrafficRows(container, requests, options) {
       const initiator = cell('initiator', 'request-initiator', initiatorFrame?.label ?? initiatorLabel ?? '—',
         initiatorFrame?.title ?? (initiatorLabel ? TRAFFIC_INITIATOR_TITLES[request.initiator] : 'No versioned lifecycle record says who started this request.'));
       const sizeCell = trafficSizeCell(request);
-      // A served row's label fills the default column; app.css shows its resource size once the column is widened.
+      // A served row's label fills the default column; traffic_ledger.css shows its resource size once the column is widened.
       const size = cell('size', `request-size${sizeCell.served ? ' is-served' : ''}`, undefined, sizeCell.title);
       size.append(trafficNode('span', 'size-transfer', sizeCell.transfer));
       if (sizeCell.resource) size.append(trafficNode('span', 'size-resource', sizeCell.resource));

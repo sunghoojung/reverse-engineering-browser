@@ -123,7 +123,7 @@ function initializePaneLayout() {
       if (configuration.id === 'traffic') {
         if (total > parent.getBoundingClientRect().height + 2) return null;
         // The list's controls are all it holds besides the table. A short
-        // split folds them onto shared lines (app.css), where the folded
+        // split folds them onto shared lines (traffic_ledger.css), where the folded
         // groups have no box of their own to measure.
         const controls = panes[0].scrollHeight - panes[0].querySelector('.request-table').getBoundingClientRect().height;
         const emptyHeight = panes[0].querySelector('.request-empty')?.getBoundingClientRect().height ?? 0;

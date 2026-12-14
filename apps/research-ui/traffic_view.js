@@ -592,8 +592,8 @@ function trafficCaptureDocument(request, mode = 'raw') {
 }
 
 // A split shorter than this, with the inspector stacked below the list, leaves
-// the list's filters, notices and footer most of its half. app.css keys the
-// compact list, and a larger share for it, to data-short-split, whatever
+// the list's filters, notices and footer most of its half. traffic_ledger.css
+// keys the compact list, and a larger share for it, to data-short-split, whatever
 // stacked the split: a narrow window or the Agent or Cross-references dock.
 // The height is the split's, never the list's, so compacting the list cannot
 // change the answer.

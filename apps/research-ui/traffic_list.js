@@ -368,7 +368,7 @@
         placeTrafficNotKept();
       }
 
-      // The stacked layout's open sentence is fixed to the window (app.css):
+      // The stacked layout's open sentence is fixed to the window (traffic_ledger.css):
       // above its button when it fits there or that side has more room, below
       // it otherwise, and always inside the window. Elsewhere the sentence is
       // in the footer's flow and keeps no placement.
@@ -442,7 +442,7 @@
         // items and never inside a count, such as "98.0 kB transferred". The
         // text is the items joined by " · ", each separator ending the item
         // before it in a span of its own. Beside a short stacked inspector the
-        // footer's buttons follow the counts (app.css), which hides the last
+        // footer's buttons follow the counts (traffic_ledger.css), which hides the last
         // count's separator.
         const status = document.querySelector('#request-window-status');
         if (status.textContent !== items.map(([text]) => text).join(' · ')) {

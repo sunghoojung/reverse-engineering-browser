@@ -85,7 +85,7 @@ function mountTrafficOverview(root, {onRange}) {
   });
   clear.addEventListener('click', () => { select(null); track.focus({preventScroll: true}); });
   // Beside a short stacked inspector the strip waits behind the footer's
-  // Time range button (app.css), and a range keeps it shown. The button shows
+  // Time range button (traffic_ledger.css), and a range keeps it shown. The button shows
   // only while it can show or hide the strip.
   const toggle = document.querySelector(`[aria-controls="${root.id}"]`);
   const open = value => {

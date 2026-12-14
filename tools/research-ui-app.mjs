@@ -10,8 +10,8 @@ import {execFileSync} from 'node:child_process';
 import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
-// Load order: feature scripts that only declare functions, constants and
-// state, then app.js, which runs startup.
+// Load order: feature scripts that only declare functions, constants, state
+// and startup steps, then app.js, which runs startup.
 export const researchUiAppFiles = Object.freeze([
   'fingerprint_canvas.js',
   'fingerprint_view.js',
@@ -34,6 +34,7 @@ export const researchUiAppFiles = Object.freeze([
   'source_deobfuscation.js',
   'source_loading.js',
   'evidence_poll.js',
+  'app_start.js',
   'app.js',
 ]);
 

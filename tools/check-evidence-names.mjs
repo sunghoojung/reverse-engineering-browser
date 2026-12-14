@@ -461,9 +461,12 @@ export async function checkNamesPalette(root) {
 export async function checkNamesApp(root) {
   const read = path => readFile(join(root, path), 'utf8');
   const app = await readResearchUiApp(root);
+  // The names section of app_start.js, then app.js's mount of the names and
+  // the rename step, as startup runs them.
   const start = app.indexOf('      // Researcher names (evidence_names.js). Each kind');
-  const end = app.indexOf('\n      renderRequests();\n      renderInspector();', start);
-  assert(start > 0 && end > start, 'Missing the app names section');
+  const end = app.indexOf('\n    function renderFirstView() {', start);
+  const mountAt = app.indexOf('      const evidenceNames = RebEvidenceNames.mount({'), mountEnd = app.indexOf('\n      bindRenameControls();', mountAt);
+  assert(start > 0 && end > start && mountAt > 0 && mountEnd > mountAt, 'Missing the app names section');
   const document = fakeDocument(), timers = [], calls = [];
   const flush = async () => {for (let round = 0; round < 5; round++) {await settle(); while (timers.length) timers.shift()();}};
   const node = (tag, id) => {const value = document.createElement(tag); if (id) value.id = id; document.body.append(value); return value;};
@@ -497,7 +500,9 @@ export async function checkNamesApp(root) {
     function investigationNotice(message, status) {record('notice', status);}
     function renderVmLab() {record('renderVmLab');}
     function investigationBeforeSelection() {record('retire');}
-    ${app.slice(start, end)}`;
+    ${app.slice(start, end)}
+${app.slice(mountAt, mountEnd)}
+      bindRenameControls();`;
   const {api, validateLibrary} = await namesModels(root, {document, location: {protocol: 'http:'}, addEventListener() {},
     setTimeout: fn => {timers.push(fn); return timers.length;}, __state: state, __vmDetail: vmDetail, __calls: calls,
     fetch: (...args) => server.fetcher(...args)}, stubs.replace('RebEvidenceNames.mount({', 'RebEvidenceNames.mount({fetcher: (...args) => fetch(...args),'), ', names: evidenceNames');

@@ -15,6 +15,7 @@ import {fileURLToPath} from 'node:url';
 export const researchUiAppFiles = Object.freeze([
   'fingerprint_canvas.js',
   'fingerprint_view.js',
+  'vm_lab_sections.js',
   'app.js',
 ]);
 

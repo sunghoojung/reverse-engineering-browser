@@ -84,7 +84,7 @@ async function loadHarness(root) {
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
-    section(app, '      function acceptVmOpcodeWorkspace(', '      function setNetworkNotice(') +
+    section(app, '      function acceptVmOpcodeWorkspace(', '      function vmField(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
     section(app, '      function vmField(', '      function vmSessionPresentation(') +

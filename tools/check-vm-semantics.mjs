@@ -244,7 +244,7 @@ const vmAppSource=await readResearchUiApp();
 const vmEvidenceSource=evidenceModelsSource();
 // Row times come from the shared formatter; the module installs no listener until a chip renders.
 const vmChipsSource=await readFile(new URL('../apps/research-ui/evidence_chips.js',import.meta.url),'utf8');
-const vmRefreshSource=vmAppSource.slice(vmAppSource.indexOf('      function acceptVmOpcodeWorkspace('),vmAppSource.indexOf('      function setNetworkNotice('));
+const vmRefreshSource=vmAppSource.slice(vmAppSource.indexOf('      function acceptVmOpcodeWorkspace('),vmAppSource.indexOf('      function vmField('));
 const vmFixtureState={vmFindings:[],lastValidAnalysisFindings:[],eventVmFindings:[],vmAnalysisRequestId:null};
 let vmFixtureRenders=0;
 const vmFixtureApi=runInNewContext(`${vmEvidenceSource}\n${vmRefreshSource}\n;({install:${installVmFindingsFixture.toString()},refreshVmAnalysis})`,{state:vmFixtureState,location:{protocol:'http:'},URLSearchParams,TextEncoder,crypto:webcrypto,fetch:async()=>({ok:false,status:503,json:async()=>null}),renderVmLab:()=>{vmFixtureRenders++;}});
@@ -287,7 +287,9 @@ const vmFindingNodes=new Map([['#vm-semantics-workflow',vmExecutionShell],['#vm-
 vmFindingDocument.querySelector=selector=>vmFindingNodes.get(selector)??null;
 const vmFindingState={events:[],vmFindings:[],lastValidAnalysisFindings:[],eventVmFindings:[],vmAnalysisRequestId:null,broker:'connected',malformedVmFindings:0};
 let finishVmPoll;
-const vmLabSource=vmAppSource.slice(vmAppSource.indexOf('      function vmField('),vmAppSource.indexOf('      function requestDomain('));
+const vmSectionsSource=await readFile(new URL('../apps/research-ui/vm_lab_sections.js',import.meta.url),'utf8');
+const vmLabSource=vmSectionsSource.slice(vmSectionsSource.indexOf('      function vmField('))+
+  vmAppSource.slice(vmAppSource.indexOf('      const ownedExperimentDrafts = new Map();'),vmAppSource.indexOf('      function requestDomain('));
 const vmTextSource=vmAppSource.slice(vmAppSource.indexOf('      function textElement('),vmAppSource.indexOf('      function requestOriginLabel('));
 const vmShellSource=source.slice(source.indexOf('// Keep both workspaces mounted:'));
 const vmFindingApi=runInNewContext(`${vmChipsSource}\n${vmEvidenceSource}\n${vmRefreshSource}\n${vmTextSource}\n${vmLabSource}\n${vmShellSource}\n;({install:${installVmFindingsFixture.toString()},refreshVmAnalysis,renderVmLab,vmFindingsFromEvents,shell:vmExecutionWorkspace})`,{state:vmFindingState,elements:vmFindingElements,document:vmFindingDocument,location:{protocol:'http:'},URLSearchParams,TextEncoder,crypto:webcrypto,mountVmSemantics:()=>({}),fetch:(url)=>String(url).includes('/opcodes')?Promise.resolve({ok:false,status:404,headers:{get:()=>null}}):new Promise(resolve=>{finishVmPoll=resolve;}),showScreen:()=>{},selectArtifact:()=>{}});

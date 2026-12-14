@@ -38,8 +38,8 @@ def check_artifact_scoped_ui(repository, analyzer, artifacts, store, artifact):
     ui = repository / "apps/research-ui"
     model = "\n".join((ui / name).read_text() for name in re.findall(
         r'<script src="(evidence_models(?:_[a-z0-9_]+)?\.js)"></script>', (ui / "index.html").read_text()))
-    app = (repository / "apps/research-ui/app.js").read_text()
-    presentation = app[app.index("      function vmSessionPresentation"):app.index("      function renderVmSessionStatus")]
+    sections = (repository / "apps/research-ui/vm_lab_sections.js").read_text()
+    presentation = sections[sections.index("      function vmSessionPresentation"):sections.index("      function renderVmSessionStatus")]
     exercise = "\nconst analysis=" + json.dumps(analysis) + ";const document=" + json.dumps(document) + ";" + r"""
 const assert=require('node:assert/strict');
 assert(isVmAnalysisDocument(analysis)); assert(isVmOpcodeWorkspaceDocument(document));

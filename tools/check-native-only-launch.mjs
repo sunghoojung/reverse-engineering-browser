@@ -1001,7 +1001,7 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   await writeFile(mode.hold, 'reb_request_stacks');
   await stopMidScan(windowed, 'SIGTERM', 143, 1, stackScan);
   await rm(mode.hold);
-  console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, in the flag scans or the request and promise stack scans, even before a reader PID is saved, stops and reaps every reader');
+  console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, in the flag scans or the request and promise stack scans, and SIGTERM even before a reader PID is saved, stops and reaps every reader');
   await stopMidScan(windowed, 'SIGTERM', 143, 1, heldWait);
-  console.log('PASS SIGTERM or SIGINT while a held profile is waited out, even before the sleep PID is saved, exits 143 or 130, reaps the sleep and starts no helper');
+  console.log('PASS SIGTERM or SIGINT while a held profile is waited out, and SIGTERM even before the sleep PID is saved, exits 143 or 130, reaps the sleep and starts no helper');
 } finally {holder?.kill('SIGKILL'); await rm(preflight,{recursive:true,force:true});}

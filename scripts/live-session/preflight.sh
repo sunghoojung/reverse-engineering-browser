@@ -118,8 +118,8 @@ profile_holder() {
 # Waiting out the grace, with slack for a loaded machine, starts the session
 # instead of refusing it; a Brave that holds the profile after that is in use.
 readonly profile_release_wait_seconds=10
-# The first look runs under the traps too: without them Bash would ignore a
-# SIGINT that arrived during it, and the wait would go on.
+# The first look runs under the traps too, so a signal during it exits 143 or
+# 130 as one during the wait does.
 trap_preflight_signals
 if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
   echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."

@@ -3,7 +3,7 @@
 // loads after source_syntax_pretty.js. No DOM, network, or application state.
 
       const SOURCE_HIGHLIGHT_TOKEN_LIMIT = 50000;
-      // Token kinds are VS Code TextMate scopes, as the Rosé Pine theme colors them (app.css).
+      // Token kinds are VS Code TextMate scopes, as the Rosé Pine theme colors them (sources_view.css).
       const SOURCE_KEYWORDS = new Set([
         'async', 'await', 'break', 'case', 'catch', 'class', 'const', 'continue', 'debugger',
         'default', 'delete', 'do', 'else', 'enum', 'export', 'extends', 'finally', 'for',

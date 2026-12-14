@@ -1,6 +1,6 @@
 /* Sources debugger sidebar (debugger_sidebar.js). It shares the Details
-   column and its docking and overlay rules (.sources-debugger in app.css and
-   shell_layout.css).
+   column and its docking and overlay rules (.sources-debugger in
+   sources_view.css and shell_layout.css).
    Row heights match DEBUGGER_SIDEBAR in the script. Content starts on the
    section titles' 24 px edge and ends 12 px from the right. */
 #screen-sources .sources-debugger.debugger-sidebar { grid-template-rows: auto auto minmax(0, 1fr); }

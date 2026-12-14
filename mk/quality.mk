@@ -359,7 +359,7 @@ clean:
 # check-block-graph-ui.mjs renders its controls in the pinned LinkeDOM model.
 javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	@command -v node >/dev/null 2>&1 || { echo "Node.js is not installed" >&2; exit 1; }
-	@set -e; for source in apps/research-ui/*.js apps/runtime-hook-demo/*.mjs tools/*.mjs tools/*.cjs; do node --check "$$source"; done
+	@set -e; for source in apps/research-ui/*.js apps/runtime-hook-demo/*.mjs $$(find tools -name node_modules -prune -o -type f \( -name '*.mjs' -o -name '*.cjs' \) -print | sort); do node --check "$$source"; done
 	node tools/check-evidence-chips.mjs
 	node tools/check-vm-request-linkage-ui.mjs
 	node tools/check-traffic-capture.mjs

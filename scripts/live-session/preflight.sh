@@ -77,6 +77,29 @@ if ! brave_binary="$(resolve_physical_path "${brave_binary}")"; then
 fi
 readonly brave_binary
 
+# A stopped launcher must not leave children behind. No helper has started yet,
+# so every background job is a V8 scan or the release wait's sleep, and the job
+# table already holds one whose PID had not been recorded when the signal
+# arrived.
+stop_preflight_jobs() {
+  local running
+  running="$(jobs -p)"
+  if [[ -n "${running}" ]]; then
+    # shellcheck disable=SC2086  # One PID per word.
+    kill -TERM ${running} 2>/dev/null || true
+  fi
+  wait 2>/dev/null || true
+}
+
+# SIGTERM exits 143 and SIGINT 130 while preflight waits on a background job.
+# Run in the foreground with no trap, a long child would be left running by
+# SIGTERM, and SIGINT would wait for it and then be ignored. The launcher's own
+# traps come later, in cleanup.sh, so each use ends with `trap - TERM INT`.
+trap_preflight_signals() {
+  trap 'stop_preflight_jobs; exit 143' TERM
+  trap 'stop_preflight_jobs; exit 130' INT
+}
+
 # Only one browser can hold a profile: a second launch hands its window to the
 # first and exits, so this session would record nothing. Chromium's
 # SingletonLock names the holder as host-PID. A holder whose command line still
@@ -95,6 +118,9 @@ profile_holder() {
 # Waiting out the grace, with slack for a loaded machine, starts the session
 # instead of refusing it; a Brave that holds the profile after that is in use.
 readonly profile_release_wait_seconds=10
+# The first look runs under the traps too: without them Bash would ignore a
+# SIGINT that arrived during it, and the wait would go on.
+trap_preflight_signals
 if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; then
   echo "Waiting for the Brave that holds ${profile_path} (PID ${profile_holder_pid}) to close."
   profile_release_deadline=$((SECONDS + profile_release_wait_seconds))
@@ -102,9 +128,11 @@ if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; t
     if ((SECONDS >= profile_release_deadline)); then
       fail_live_session 1 "The browser profile ${profile_path} is in use by a running Brave (PID ${profile_holder_pid}), so this session could not open it. End the session that uses it or quit that Brave, or start with a fresh profile (Fresh profile in New Live Session…, or REB_FRESH_PROFILE=1)."
     fi
-    sleep 0.2
+    sleep 0.2 &
+    wait "$!"
   done
 fi
+trap - TERM INT
 
 # The project V8 flags are assembled before any helper starts, so a build that
 # cannot honor them is refused with nothing to stop and no window opened. Each
@@ -183,32 +211,16 @@ locate_brave_v8_image() {
   fi
 }
 
-# A stopped launcher must not leave readers behind. No helper has started yet,
-# so every background job is a scan, and the job table already holds a reader
-# whose PID the scan had not yet recorded when the signal arrived.
-stop_brave_v8_scans() {
-  local readers
-  readers="$(jobs -p)"
-  if [[ -n "${readers}" ]]; then
-    # shellcheck disable=SC2086  # One PID per word.
-    kill -TERM ${readers} 2>/dev/null || true
-  fi
-  wait 2>/dev/null || true
-}
-
 # Look for one name in the V8 image as the flag scans below do: in the
-# background, under traps that stop and reap the reader. Run in the foreground
-# with no trap, SIGTERM would kill Bash and leave the reader running, and
-# SIGINT would wait for the reader and then be ignored. Returns grep's status:
-# 0 for a name that is present, 1 for one that is absent, anything else for a
-# file that could not be read.
+# background, under the traps that stop and reap the reader. Returns grep's
+# status: 0 for a name that is present, 1 for one that is absent, anything else
+# for a file that could not be read.
 scan_brave_v8_image() {
   local image="$1"
   local name="$2"
   local scan_pid
   local status=0
-  trap 'stop_brave_v8_scans; exit 143' TERM
-  trap 'stop_brave_v8_scans; exit 130' INT
+  trap_preflight_signals
   LC_ALL=C grep -a -q -F -e "${name}" "${image}" &
   scan_pid=$!
   wait "${scan_pid}" || status=$?
@@ -239,10 +251,7 @@ require_brave_v8_flags() {
     done
     fail_live_session 1 "Cannot locate the V8 library of Brave at ${brave_binary}, so its native V8 flags cannot be checked. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, not a wrapper script or an app copied away from its build output, or turn that capture off with ${opt_outs}."
   fi
-  # No TERM or INT trap exists before this point; the launcher's own traps
-  # are installed later, so the default disposition is restored below.
-  trap 'stop_brave_v8_scans; exit 143' TERM
-  trap 'stop_brave_v8_scans; exit 130' INT
+  trap_preflight_signals
   for flag in "${native_js_flags[@]}"; do
     flag="${flag#--}"
     LC_ALL=C grep -a -q -F -e "${flag//-/_}" "${image}" &
@@ -290,8 +299,7 @@ if [[ -n "${native_js_invocation_sites:-}" ]]; then
   js_invocation_session_state=armed
   if [[ "${native_js_invocation_if_supported:-0}" == 1 || "${native_js_invocation_live:-0}" == 1 ]] &&
      invocation_image="$(locate_brave_v8_image "${brave_binary}")"; then
-    trap 'stop_brave_v8_scans; exit 143' TERM
-    trap 'stop_brave_v8_scans; exit 130' INT
+    trap_preflight_signals
     LC_ALL=C grep -a -q -F -e reb_js_invocation_capture "${invocation_image}" &
     invocation_scan_pid=$!
     revision_scan_pid=""

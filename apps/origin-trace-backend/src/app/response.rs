@@ -11,8 +11,8 @@ use serde_json::Value;
 use sha2::Digest;
 
 /// A JSON answer carrying `etag`, or 304 Not Modified when the request
-/// already holds it. The routes that tag their answer build it in a block,
-/// as the arms of `App::get` did, and answer through here.
+/// already holds it. A route that tags its answer computes the document and
+/// its tag together, then answers through here.
 pub(super) fn etag_json(
     value: Value,
     headers: &HeaderMap,

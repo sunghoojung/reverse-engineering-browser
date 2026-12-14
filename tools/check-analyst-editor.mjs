@@ -26,6 +26,7 @@ function replaced(library, request) {
 }
 async function controllerFixture(root) {
   const app=await readResearchUiApp(root);
+  const analyst=await readFile(join(root,'apps/research-ui/local_analyst.js'),'utf8');
   const {empty}=await notebookModels(root);
   const document={activeElement:null};
   class Node {
@@ -46,7 +47,8 @@ async function controllerFixture(root) {
     click(){return this.listeners.get('click')?.({currentTarget:this});}
   }
   document.createElement=tag=>new Node(tag);
-  const section=app.slice(app.indexOf('      const analystExactKeys'),app.indexOf('      function selectedAnalystArtifact'))+
+  const section=analyst.slice(analyst.indexOf('      const analystExactKeys'))+
+    app.slice(app.indexOf('      function moveAnalystTreeSelection('),app.indexOf('      function selectedAnalystArtifact'))+
     app.slice(app.indexOf('      function renderLocalAnalyst()'),app.indexOf('      const decoderNativeOperations'))+
     app.slice(app.indexOf('      async function createAnalystFolder()'),app.indexOf('      async function runLocalAnalystScript()'));
   const analystElements=Object.fromEntries([...new Set([...section.matchAll(/analystElements\.(\w+)/g)].map(match=>match[1]))].map(name=>[name,new Node()]));

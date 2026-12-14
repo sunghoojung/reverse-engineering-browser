@@ -18,8 +18,7 @@ export async function checkCollectionController(root, fixtureOnly = false) {
   const app = await readResearchUiApp(root);
   const models = evidenceModelsSource(root);
   const experimentContext = '';
-  const collection = await readFile(join(root,'apps/research-ui/api_collection.js'),'utf8');
-  const section = collection.slice(collection.indexOf('      function collectionFolder('));
+  const section = app.slice(app.indexOf('      function collectionFolder('),app.indexOf('      const analystExactKeys'));
   const document = {activeElement:null};
   class Node {
     constructor(tag='div') {this.tagName=tag;this.dataset={};this.attributes=new Map();this.children=[];this.listeners=new Map();this.style={setProperty(){}};this.value='';this.scrollTop=0;this._text='';}

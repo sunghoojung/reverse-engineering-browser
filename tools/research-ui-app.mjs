@@ -24,6 +24,7 @@ export const researchUiAppFiles = Object.freeze([
   'request_inspector.js',
   'origin_trace_view.js',
   'api_collection.js',
+  'local_analyst.js',
   'app.js',
 ]);
 

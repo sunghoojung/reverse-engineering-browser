@@ -1082,9 +1082,13 @@ body-size ceilings, conditional responses and known application errors. Trace,
 request-signal, evidence package, owned opcode experiment and VM schemas are
 embedded from their versioned protocol files so the OpenAPI document is
 portable. Update embedded schemas whenever their versioned source changes. A
-backend test pairs every embedded copy with its `*.schema.json` file and fails
-when a copy differs from its file in anything but `$schema`, `$id` and
-`x-source`, descriptions included, or when a new copy has no pair.
+backend test pairs every embedded component copy with its `*.schema.json` file
+and fails when a copy differs from its file in anything but `$schema`, `$id`
+and `x-source`, descriptions included. It finds new copies by `x-source`,
+title or the root's property and required sets, so a new copy should carry
+`x-source`; a copy embedded under another schema's `$defs`, such as the
+dispatch classification, is checked by its own test
+(`dispatch_classification_contract_copies_match_the_standalone_schema`).
 The VM HTTP response additionally allows its actual optional `selection` and
 `results_view` fields.
 

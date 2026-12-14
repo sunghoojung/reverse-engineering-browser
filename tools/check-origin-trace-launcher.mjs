@@ -1,4 +1,5 @@
 import {runPackagedSmoke} from "./check-origin-trace-package.mjs";
+import {readLiveSessionLauncher} from "./live-session-launcher.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, readFile, access, mkdir, cp, rename, rm } from "node:fs/promises";
@@ -248,7 +249,8 @@ console.log(JSON.stringify({ temporary }));
 async function checkLiveSessionCleanup() {
   // Exercise the exact coordinator teardown and analyzer loop without sockets,
   // a browser, or a native bundle. Packaged acceptance above remains separate.
-  const source = await readFile(new URL("../scripts/run-live-session.sh", import.meta.url), "utf8");
+  // The entry with its parts inlined, as bash runs them.
+  const source = await readLiveSessionLauncher();
   const section = (start, end) => {
     const from = source.indexOf(start);
     const to = end === null ? source.length : source.indexOf(end, from + start.length);

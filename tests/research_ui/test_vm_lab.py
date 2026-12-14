@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -9,6 +10,17 @@ from pathlib import Path
 from ui_test_support import UI_DIRECTORY, read_ui_sources
 
 FIXTURE = Path(__file__).parent / "fixtures" / "vm-opcode-workspace-v2.json"
+
+
+def live_launcher_source() -> str:
+    """The live launcher as bash runs it: scripts/run-live-session.sh with each
+    part it sources from scripts/live-session/ inlined (tools/live-session-launcher.mjs)."""
+    scripts = UI_DIRECTORY.parents[1] / "scripts"
+    entry = (scripts / "run-live-session.sh").read_text(encoding="utf-8")
+    return re.sub(r'^source "\$\{live_session_parts\}/([a-z-]+\.sh)"$',
+                  lambda match: (scripts / "live-session" / match.group(1)).read_text(encoding="utf-8"),
+                  entry, flags=re.M)
+
 
 # The shipped renderer pages through appendVmPagedRows. These lab slices call
 # that helper without copying its definition. Rendering every row preserves the
@@ -447,7 +459,7 @@ process.stdout.write(JSON.stringify({{
         bash = shutil.which("bash")
         if bash is None:
             self.skipTest("Bash is not installed")
-        script = (UI_DIRECTORY.parents[1] / "scripts" / "run-live-session.sh").read_text(encoding="utf-8")
+        script = live_launcher_source()
         start = script.index("# This launch never opens a DevTools transport.")
         end = script.index('if [[ "${embedded_session}" == 1 ]]; then', start)
         with tempfile.TemporaryDirectory() as temporary:

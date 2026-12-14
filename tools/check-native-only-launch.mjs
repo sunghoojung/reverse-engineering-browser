@@ -4,11 +4,13 @@ import {tmpdir} from 'node:os';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
+import {readLiveSessionLauncher} from './live-session-launcher.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 // The packaged app always runs the launcher with macOS /bin/bash 3.2.
 const shell = process.platform === 'darwin' ? '/bin/bash' : 'bash';
 const read = name => readFile(join(root, name), 'utf8');
-const launch = await read('scripts/run-live-session.sh');
+// The entry with its parts inlined, as bash runs them.
+const launch = await readLiveSessionLauncher();
 assert.doesNotMatch(launch, /--remote-debugging-(?:port|pipe)|--devtools-active-port|--debugger-transport|--capture-network-content/);
 assert.match(launch, /vm_capture_mode="native-stealth"/);
 assert.match(launch, /--native-console-live-directory/);

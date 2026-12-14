@@ -9,6 +9,7 @@ import {createRequire} from 'node:module';
 import {readFileSync} from 'node:fs';
 import {runInContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
+import {readLiveSessionLauncher} from './live-session-launcher.mjs';
 
 const {loadShippedUi} = createRequire(import.meta.url)('./check-native-only-startup.cjs');
 const {window, context, asyncErrors, release} = loadShippedUi();
@@ -407,7 +408,7 @@ assert.doesNotMatch(startCase, /body\[/, 'the start case reads nothing from the 
 const coordinator = readFileSync(new URL('../apps/research-ui/macos/LiveSessionCoordinator.swift', import.meta.url), 'utf8');
 assert.match(coordinator, /isSubset\(of: \["op", "mode"\]\)/, 'the parser refuses any other key');
 // No content size or media switch remains in the app or the launcher.
-const launcher = readFileSync(new URL('../scripts/run-live-session.sh', import.meta.url), 'utf8');
+const launcher = await readLiveSessionLauncher();
 for (const [name, source] of [['the app', coordinator + native], ['the launcher', launcher]]) {
   assert.doesNotMatch(source, /BUDGET_MIB|budget_mib|CAPTURE_RESPONSE_MEDIA|response_media|ContentLimits/, `${name} names no content limit`);
 }

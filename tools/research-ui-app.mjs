@@ -41,11 +41,14 @@ export const researchUiAppFiles = Object.freeze([
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 
-// The parts a given index.html loads, in its order. A ref from before the
-// split loads only app.js.
+// The parts a given index.html loads, in its order: every file above, or app.js
+// alone for a ref from before the split. Any other set means a part's script tag
+// is gone or spelled differently, which would drop its code from the checks.
 export function researchUiAppParts(html) {
   const present = researchUiAppFiles.filter(name => html.includes(`<script src="${name}"></script>`));
-  assert(present.includes('app.js'), 'index.html must load app.js');
+  if (present.join() !== 'app.js') {
+    assert.deepEqual(present, [...researchUiAppFiles], 'index.html must load every application script, or app.js alone');
+  }
   const positions = present.map(name => html.indexOf(`<script src="${name}"></script>`));
   assert.deepEqual([...positions].sort((a, b) => a - b), positions, 'index.html loads the application scripts out of order');
   return present;

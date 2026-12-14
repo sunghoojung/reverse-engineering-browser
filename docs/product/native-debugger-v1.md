@@ -334,8 +334,8 @@ What remains:
   measure that disarmed probes cost one atomic load. The agent half of these
   waits passes on the deterministic fixture records through `reb-api mcp`
   (`an_agent_waits_on_observation_records_and_reads_their_positions` in
-  `apps/origin-trace-backend/tests/mcp_stdio.rs`); a Brave build from these
-  inputs has to produce the records.
+  `apps/origin-trace-backend/tests/mcp_stdio/debugger_observations.rs`); a
+  Brave build from these inputs has to produce the records.
 - A `pause` aimed at a busy same-process iframe stops the next JavaScript the
   renderer runs, which is usually another document's, so it rarely lands in
   the selected one. The stop is ended at once, but the v0.6.0 Brave labels it

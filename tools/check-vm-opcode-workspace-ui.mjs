@@ -7,12 +7,13 @@ import {join} from 'node:path';
 import {fileURLToPath} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 // Inputs come only from REB_NATIVE_WASM_* and REB_NATIVE_JS_* variables. Rendered acceptance is
 // `make rendered-ui-check`; a stale or misspelled flag must fail, not be ignored.
 if (process.argv.length > 2) throw new Error(`Unexpected arguments: ${process.argv.slice(2).join(' ')}`);
-const app = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+const app = await readResearchUiApp(root);
 const model = evidenceModelsSource(root);
 const fixture = JSON.parse(await readFile(join(root, 'tests/research_ui/fixtures/vm-opcode-workspace-v2.json'), 'utf8'));
 const hostWorkspace = structuredClone(fixture), hostSource = hostWorkspace.workspaces[0], sample = hostSource.samples[0];

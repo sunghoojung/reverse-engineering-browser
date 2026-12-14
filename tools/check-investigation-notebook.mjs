@@ -7,11 +7,12 @@ import {runInNewContext} from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {investigationFixture} from './check-investigation-navigation.mjs';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const copy = value => JSON.parse(JSON.stringify(value));
 
 export async function notebookModels(root, overrides = {}) {
   const read = path => readFile(join(root, path), 'utf8');
-  const app = await read('apps/research-ui/app.js'), state = await read('apps/research-ui/app_state.js');
+  const app = await readResearchUiApp(root), state = await read('apps/research-ui/app_state.js');
   const empty = state.slice(state.indexOf('      const emptyLocalAnalystWorkspace'), state.indexOf('      const emptyDecoderEngine'));
   const validator = app.slice(app.indexOf('      const analystExactKeys'), app.indexOf('      function isLocalAnalystRunner'));
   const context = {console, TextEncoder, TextDecoder, Uint8Array, Response, AbortController, setTimeout, clearTimeout, structuredClone, crypto: webcrypto, ...overrides};

@@ -182,13 +182,13 @@ are not listed.
 ## Acceptance
 
 `node tools/check-evidence-names.mjs` runs in the `make lint` JavaScript gate.
-It runs the shipped module and the names section of `app.js` and covers identity
-exactness (same label, other identity gets no name), demo/live separation, the
-closed document and its exact bounds, discovery, the Analyst round trip,
-preservation of unrelated files and names, per-name conflicts, stale-generation
-refusal without retry, lost receipts, clearing, refusals before any write,
-hostile names rendered as text, the editor's keyboard handling, F2 routing and the
-palette provider. `make e2e` adds
+It runs the shipped module, the names section of `app_start.js` and the names
+mount in `app.js`, and covers identity exactness (same label, other identity
+gets no name), demo/live separation, the closed document and its exact bounds,
+discovery, the Analyst round trip, preservation of unrelated files and names,
+per-name conflicts, stale-generation refusal without retry, lost receipts,
+clearing, refusals before any write, hostile names rendered as text, the
+editor's keyboard handling, F2 routing and the palette provider. `make e2e` adds
 `node tools/check-evidence-names.mjs --persistence <origin-trace-backend>`, which
 saves through the real Rust route, checks the user-only file mode, restarts the
 process, reloads the name and confirms stale-generation refusal.

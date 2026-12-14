@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 // Small inert DOM ownership model. Native activation, layout and scroll-clamping
 // acceptance belong to the packaged-app rendered checks, not these deterministic checks.
@@ -32,7 +33,7 @@ class TreeNode {
 }
 
 export async function checkSourceTreeModel(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const syntax=await readFile(join(root,'apps/research-ui/source_syntax.js'),'utf8');
   const facts=await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8');
   const tree=await readFile(join(root,'apps/research-ui/source_tree.js'),'utf8');

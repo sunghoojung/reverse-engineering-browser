@@ -2,12 +2,13 @@ import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 // Execute production capability and chain functions with authored inputs. DOM
 // rendering is stubbed: this is not a rendered or macOS acceptance receipt.
 export async function checkMagicDecoderUI(run) {
   const source = async name => readFile(new URL('../' + name, import.meta.url), 'utf8');
-  const app = await source('apps/research-ui/app.js');
+  const app = await readResearchUiApp();
   function section(start, end) {
     const first = app.indexOf(start), last = app.indexOf(end, first);
     assert(first >= 0 && last > first, `Production function section: ${start}`);

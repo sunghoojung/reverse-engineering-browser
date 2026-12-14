@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {readResearchUiApp} from '../research-ui-app.mjs';
 
 const fieldsOnly = process.argv[2] === "--field-provenance-only";
 if (process.argv[2] && process.argv[2].startsWith('--') && !fieldsOnly) {
@@ -79,7 +80,7 @@ const uiRequest = (id, patch = {}) => ({id, path: `https://fixture.invalid/${id}
 
 // Run the actual source load/refresh lifecycle with rendering and transport
 // stubbed. This verifies retention and races, not browser interaction or pixels.
-const appSource = await readFile(join(root, "apps/research-ui/app.js"), "utf8");
+const appSource = await readResearchUiApp(root);
 function appSection(start, end) {
   const offset = appSource.indexOf(start);
   const boundary = appSource.indexOf(end, offset);

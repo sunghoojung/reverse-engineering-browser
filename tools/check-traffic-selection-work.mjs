@@ -3,10 +3,11 @@ import {readFile} from 'node:fs/promises';
 import {execFileSync} from 'node:child_process';
 import {performance} from 'node:perf_hooks';
 import {runInNewContext} from 'node:vm';
+import {readResearchUiApp, researchUiAppAt} from './research-ui-app.mjs';
 
 // Deterministic production-controller/DOM-work checks, not rendered latency.
 // Layout getters below count requests for geometry; they do not simulate a browser.
-const app = await readFile(new URL('../apps/research-ui/app.js', import.meta.url), 'utf8');
+const app = await readResearchUiApp();
 const trafficParts = ['traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'];
 const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')))).join('') +
   await readFile(new URL('../apps/research-ui/traffic_filter.js', import.meta.url), 'utf8') +
@@ -14,6 +15,14 @@ const traffic = (await Promise.all(trafficParts.map(name => readFile(new URL('..
 const part = (source, first, last) => {
   const start = source.indexOf(first), end = source.indexOf(last, start);
   assert(start >= 0 && end > start, `Missing production boundary: ${first}`);
+  return source.slice(start, end);
+};
+// The nearest of several ends, so one extraction reads both the split
+// scripts and a baseline app.js from before the split.
+const partToNearest = (source, first, ...lasts) => {
+  const start = source.indexOf(first);
+  const end = Math.min(...lasts.map(last => source.indexOf(last, start)).filter(at => at > start));
+  assert(start >= 0 && Number.isFinite(end), `Missing production boundary: ${first}`);
   return source.slice(start, end);
 };
 
@@ -120,7 +129,9 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   `;
   const added = ['selectTrafficRow', 'loadTrafficRequest', 'rebuildTrafficRequests', 'renderIndexedRequests', 'trafficIndexActive', 'createTrafficIndex',
     'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest'];
-  const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? part(appSource, '      function rebuildTrafficRequests(', '      function renderShellStatus(') : '';
+  // rebuildTrafficRequests is followed by requestDomain in traffic_list.js and
+  // by renderShellStatus in a baseline app.js from before the split.
+  const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
   const api = runInNewContext(trafficSource + '\n' +
     part(appSource, '      function requestDomain(', '      function requestTraceRoot(') + rebuild + instrument +
     `;({renderRequests, selectRequest, moveRequestSelection, remountTrafficRows, renderTrafficNotKept: typeof renderTrafficNotKept === 'function' ? renderTrafficNotKept : undefined, ${added.map(name => `${name}: typeof ${name} === 'function' ? ${name} : undefined`).join(', ')}})`, context);
@@ -697,9 +708,11 @@ for (const change of [
   for (const name of ['renderShellStatus', 'setNetworkNotice', 'renderEvidence', 'renderDebugger', 'renderSources',
     'renderVmLab', 'renderApiCollection', 'renderLocalAnalyst', 'setToolsNotice', 'renderTools']) context[name] = noop;
   context.renderRequests = () => assert.equal(state.trafficRenderedView, null, 'Preview retires the old snapshot before repaint');
+  // useStandalonePreview ends evidence_poll.js.
+  const poll = await readFile(new URL('../apps/research-ui/evidence_poll.js', import.meta.url), 'utf8');
   const api = runInNewContext(part(app, '      function resetRequestSelection()', '      function renderRequestCount(') +
     part(app, '      function setEventConnection(', '      function useStandalonePreview()') +
-    part(app, '      function useStandalonePreview()', '      function enableTabKeyboardNavigation(') +
+    poll.slice(poll.indexOf('      function useStandalonePreview()')) +
     ';({resetRequestSelection, useStandalonePreview})', context);
   api.resetRequestSelection(); assert.equal(state.trafficRenderedView, null);
   state.trafficRenderedView = {requests: oldRequests};
@@ -842,7 +855,6 @@ console.log('PASS Traffic footer not-kept notice: the summary read once in every
 
 const baseline = process.argv.find(value => value.startsWith('--baseline-ref='))?.slice('--baseline-ref='.length);
 if (baseline) {
-  const prior = path => execFileSync('git', ['show', `${baseline}:${path}`], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024});
   // A baseline from before traffic_view.js was split has none of its part files.
   const priorTraffic = () => trafficParts.map(name => {
     try { return execFileSync('git', ['show', `${baseline}:apps/research-ui/${name}`], {encoding: 'utf8', maxBuffer: 8 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore']}); } catch { return ''; }
@@ -861,6 +873,6 @@ if (baseline) {
   }
   console.log(JSON.stringify({kind: 'Node controller/DOM-work benchmark, not rendered browser latency', node: process.version,
     fixture: {retained: 5000, mounted: '20-row view + 8 overscan', search: 'URL / method / status literal', sort: 'name'},
-    baseline, before: measure(prior('apps/research-ui/app.js'), priorTraffic()),
+    baseline, before: measure(researchUiAppAt(baseline), priorTraffic()),
     after: measure(app, traffic)}, null, 2));
 }

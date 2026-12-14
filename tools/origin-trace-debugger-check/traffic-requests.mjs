@@ -310,7 +310,9 @@ console.log("PASS legacy and annotated Analyst/JWT failures, unchanged successes
 // An unchanged event ETag must not prevent artifact-only updates reaching Evidence.
 const packageRefreshState = {artifactRefreshing:false,artifactEtag:null,artifactCatalogSignature:null,artifacts:[],openArtifactIds:[],selectedArtifactId:null,sessionMode:'live'};
 let packageRefreshBody={artifacts:packageGolden.records.artifacts.map(row=>({...row,...row.key}))}, packageRefreshSyncs=0;
-const packageArtifactRefresh=runInNewContext(appSection('      function sourceIdentity(', '      function capturedSources(') + appSection('      async function refreshArtifacts()', '      function showScreen(')+';refreshArtifacts',{
+// refreshArtifacts ends source_loading.js.
+const sourceLoading=await readFile(join(root,'apps/research-ui/source_loading.js'),'utf8');
+const packageArtifactRefresh=runInNewContext(appSection('      function sourceIdentity(', '      function capturedSources(') + sourceLoading.slice(sourceLoading.indexOf('      async function refreshArtifacts()'))+';refreshArtifacts',{
   canvasGalleryVisible:()=>false, retireCanvasPreviews(){},
   syncFloat32Panel(){}, // Actual Float32 host integration is exercised in check-float32-ui.mjs.
   sourceFactsFields:sourceFactsUI.sourceFactsFields, sourceFactsIdentity:sourceFactsUI.sourceFactsIdentity, state:packageRefreshState,location:{protocol:'http:'},fetch:async()=>Response.json(packageRefreshBody),isArtifactResponse:()=>true,

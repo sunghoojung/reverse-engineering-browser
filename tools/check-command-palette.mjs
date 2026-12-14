@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 // Just enough DOM for the palette and Search all files: a tree with text,
 // attributes, focus, bubbling events and modal dialogs. Text is never parsed
@@ -262,7 +263,7 @@ async function checkPaletteModule(root) {
 // The app.js provider block, run against fakes of the owners it calls. Each
 // result must use the owner's existing navigation, not a copy of it.
 async function checkPaletteProviders(root) {
-  const app = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+  const app = await readResearchUiApp(root);
   const start = app.indexOf('      // Command palette (Cmd/Ctrl + K).');
   assert(start >= 0, 'Missing command palette provider block');
   const block = app.slice(start, app.indexOf('\n      })();\n', start) + '\n      })();\n'.length);

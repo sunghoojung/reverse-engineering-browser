@@ -10,6 +10,7 @@ import {packageGoldenBytes} from './evidence-package.mjs';
 import {packageSource} from './package-panel.mjs';
 import {comparisonFile, comparisonOriginal, comparisonResult, comparisonSource} from './traffic-table-comparison.mjs';
 import {evidenceModelsSource} from '../evidence-models-source.mjs';
+import {readResearchUiApp} from '../research-ui-app.mjs';
 
 const observationSourceBytes = Buffer.from('// Synthetic capture fixture.\nfunction collect() { return "metadata"; }\n');
 const observationSourceHash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', observationSourceBytes)), byte => byte.toString(16).padStart(2, '0')).join('');
@@ -356,8 +357,8 @@ for(const result of ['success','error']) for(const move of [null,'input','outsid
 console.log('PASS mounted comparison native-disabled focus ownership and focus-routed Escape for Compare/Previous/Next (DOM model, not rendered QA)');
 console.log('PASS mounted Evidence comparison host: observation-first lazy entry, draft/focus/DOM retention on refresh, Escape/Close/Return/navigation ownership, late file suppression, metadata-only history, owned disposal/remount and stored-native unavailability');
 // Invoke the actual application's page lifecycle handlers, not a replacement.
-const comparisonLifecycleApp=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
-const comparisonLifecycleSource=comparisonLifecycleApp.slice(comparisonLifecycleApp.indexOf('      // Ordinary refresh/navigation keeps file drafts'),comparisonLifecycleApp.indexOf('      function acceptVmOpcodeWorkspace('));
+const comparisonLifecycleApp=await readResearchUiApp(root);
+const comparisonLifecycleSource=comparisonLifecycleApp.slice(comparisonLifecycleApp.indexOf('      // Ordinary refresh/navigation keeps file drafts'),comparisonLifecycleApp.indexOf('      // Response and Preview tabs'));
 assert(comparisonLifecycleSource.includes("window.addEventListener('pagehide'"));
 assert(!comparisonLifecycleSource.includes('const float32Panel'), 'Lifecycle fixture must stop before unrelated application startup');
 let lifecycleReply=null,lifecycleCalls=0;
@@ -457,7 +458,7 @@ for(const phase of ['service','file']){
   const leaving=handle.controller.compare();while(!release)await new Promise(resolve=>setTimeout(resolve,0));
   const ownedFiles=[...handle.controller.model.files],beforeLeave=requests;
   const arrow={dataset:{screen:'traffic'},classList:{contains:name=>name==='back-button'},addEventListener:(name,callback)=>{assert.equal(name,'click');workspaceClick=callback;}};
-  const workspaceHandler=appSection("      document.querySelectorAll('[data-screen]').forEach(",'      elements.signalFilters.forEach(');
+  const workspaceHandler=appSection("      document.querySelectorAll('[data-screen]').forEach(",'      bindFingerprintingControls();');
   runInNewContext(workspaceHandler,{document:{querySelectorAll:()=>[arrow]},investigationNavigation:history,showScreen:()=>{fallbacks++;}});
   owner.activeElement=arrow;await workspaceClick();await flush();
   assert.equal(await leaving,false);assert.equal(screen,'traffic');assert.equal(fallbacks,0,'The arrow must use shared history rather than create a new navigation branch');

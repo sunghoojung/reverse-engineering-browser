@@ -10,6 +10,7 @@ import {fileURLToPath} from 'node:url';
 import {join} from 'node:path';
 import {runInContext} from 'node:vm';
 import {setImmediate as nextTurn} from 'node:timers/promises';
+import {readResearchUiApp, researchUiAppFiles} from './research-ui-app.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 const ui = join(root, 'apps/research-ui');
@@ -315,9 +316,10 @@ assert.equal(runInContext("trafficSearchRequests(state.requests, 'cdp-body-needl
 for (const name of ['createCodeView', 'codeViewColor', 'createCodeLayouts', 'mountCodeEditor']) {
   assert.equal(runInContext(`typeof ${name}`, context), 'function', `${name} ships`);
 }
+const app = await readResearchUiApp();
 for (const [file, pattern] of [['traffic_payload.js', /createCodeView\(/], ['traffic_response.js', /createCodeView\(/],
   ['native_console.js', /codeViewColor\(/], ['app.js', /mountCodeEditor\(/]]) {
-  assert(pattern.test(sources.find(([name]) => name === file)[1]), `${file} uses the shared code view`);
+  assert(pattern.test(file === 'app.js' ? app : sources.find(([name]) => name === file)[1]), `${file} uses the shared code view`);
 }
 const analystContent = document.getElementById('analyst-content');
 assert.equal(analystContent.tagName, 'TEXTAREA', 'Analyst keeps editing in a textarea');
@@ -335,7 +337,6 @@ assert(mountedRows > 0 && mountedRows <= runInContext('TRAFFIC_ROW_UNMEASURED + 
 assert.equal(runInContext("sourceHexArtifact({kind: 'bytecode_buffer'}) && sourceHexArtifact({kind: 'wasm'}) && !sourceHexArtifact({kind: 'wasm_guest_adapter'})", context), true);
 assert.equal(runInContext("sourceSyntaxLabel(sourceSyntaxLanguage({kind: 'bytecode_buffer', mime_type: 'application/octet-stream', url: 'fixture://guest'}))", context), 'Guest bytecode hex');
 assert.equal(runInContext("formatWasmHex(new Uint8Array([0, 0x42, 0, 0, 0x3c, 0xff]))", context), '00000000  00 42 00 00 3c ff' + ' '.repeat(32) + '|.B..<.|');
-const app = sources.find(([file]) => file === 'app.js')[1];
 assert(/if \(sourceHexArtifact\(artifact\)\) \{[^}]*artifact\.hexBytes = buffer;/.test(app), 'the artifact loader keeps the bytes of every hex artifact kind for paged hex');
 for (const [file, source] of sources.filter(([file]) => ['evidence_package.js', 'investigation_navigation.js', 'investigation_notebook.js'].includes(file))) {
   assert(/['"]bytecode_buffer['"]/.test(source), `${file} must offer the Sources hex view for guest bytecode`);
@@ -402,7 +403,7 @@ assert.doesNotMatch(contentLabel.getAttribute('title'), /Budget|16 MiB/, 'a cont
   assert.equal(notice.dataset.expanded, 'false', 'pressing the header gaps button closes the not-kept sentence');
 }
 // No content limit remains to read or name: the session context carries none.
-for (const [file, source] of sources.filter(([file]) => ['app.js', 'app_state.js', 'traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'].includes(file))) {
+for (const [file, source] of sources.filter(([file]) => [...researchUiAppFiles, 'app_state.js', 'traffic_view.js', 'traffic_view_rows.js', 'traffic_view_coverage.js'].includes(file))) {
   assert.doesNotMatch(source, /budget_mib|content_limits|sessionContentLimits|response_media/, `${file} reads no content limit`);
 }
 shell('live', false, true);

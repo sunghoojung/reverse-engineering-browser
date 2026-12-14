@@ -63,7 +63,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 138] = [
+const UI_ASSETS: [&str; 161] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -181,6 +181,29 @@ const UI_ASSETS: [&str; 138] = [
     "vm_contextual_view.js",
     "vm_debugger.js",
     "vm_program_workspace.js",
+    "fingerprint_canvas.js",
+    "fingerprint_view.js",
+    "vm_lab_sections.js",
+    "vm_lab_workspace.js",
+    "vm_lab.js",
+    "traffic_list.js",
+    "traffic_requests.js",
+    "traffic_selection.js",
+    "request_inspector.js",
+    "origin_trace_view.js",
+    "api_collection.js",
+    "local_analyst.js",
+    "local_analyst_view.js",
+    "decoder_tools.js",
+    "local_analyst_actions.js",
+    "source_catalog.js",
+    "source_window.js",
+    "source_content.js",
+    "source_deobfuscation.js",
+    "source_loading.js",
+    "evidence_poll.js",
+    "screen_controls.js",
+    "app_start.js",
     "app.js",
     "pane_layout.js",
     "native_console_transcript.js",

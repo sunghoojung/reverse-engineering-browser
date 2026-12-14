@@ -18,6 +18,7 @@ import {fileURLToPath, pathToFileURL} from 'node:url';
 import {setTimeout, clearTimeout} from 'node:timers';
 import {runInContext, runInNewContext} from 'node:vm';
 import {fakeDocument} from './check-command-palette.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const plain = value => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -257,12 +258,14 @@ async function checkPanel(root) {
   console.log('PASS source search panel: exact counts per file, marked text-node snippets, the next page on request with focus on its first match, one tab stop with arrow keys, elapsed time with Cancel and Escape, Regex and Match case reruns, typing debounce, opening at the match (production module, not rendered QA)');
 }
 
-// The app.js catalog wiring, open path and pane switch with owners faked.
+// The catalog wiring (screen_controls.js, with the panel app.js mounts), open
+// path and pane switch with owners faked.
 async function checkAppWiring(root) {
-  const app = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+  const app = await readResearchUiApp(root);
   const start = app.indexOf("      // Search all files: the backend's artifact search");
-  const end = app.indexOf("      document.querySelector('#source-quick-open').addEventListener('click', openQuickOpen);");
-  assert(start >= 0 && end > start, 'Missing Search all files block');
+  const end = app.indexOf('\n    function bindSourcesSearchAndSidebar() {', start);
+  const mountAt = app.indexOf('      const sourceSearchPanel = createSourceSearchPanel({'), mountEnd = app.indexOf('\n      bindSourcesSearchAndSidebar();', mountAt);
+  assert(start >= 0 && end > start && mountAt > 0 && mountEnd > mountAt, 'Missing Search all files block');
   const syntax = (await Promise.all(['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('\n');
   const artifact = (id, kind = 'javascript', extra = {}) => ({artifact_id: id, session_id: '1', kind, url: `https://fixture.invalid/${id}`, byte_size: 10, sha256: id.repeat(64).slice(0, 64), ...extra});
@@ -281,7 +284,7 @@ async function checkAppWiring(root) {
     showScreen: name => { calls.push(['screen', name]); screen = name; },
     investigationScreen: () => screen, renderSourceHealth: () => calls.push(['health', sandbox.state.sourceNotice])
   };
-  runInNewContext(`${syntax}\n${app.slice(start, end)}\n;investigationNavigation = {record: () => calls.push(['record'])};
+  runInNewContext(`${syntax}\n${app.slice(start, end)}\n${app.slice(mountAt, mountEnd)}\n;investigationNavigation = {record: () => calls.push(['record'])};
     globalThis.wiring = {sourceSearchDescribe, sourceSearchKinds, sourceSearchBinaryFiles, openSourceSearchMatch, openSourceSearch};`,
   Object.assign(sandbox, {calls, investigationNavigation: null}));
   const {sourceSearchDescribe, sourceSearchKinds, sourceSearchBinaryFiles, openSourceSearchMatch, openSourceSearch} = sandbox.wiring;

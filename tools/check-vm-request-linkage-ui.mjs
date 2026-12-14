@@ -11,6 +11,7 @@ import {join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const copy = value => structuredClone(value);
@@ -79,17 +80,19 @@ function response(body, status = 200, etag = 'analysis-a') {
 }
 
 async function loadHarness(root) {
-  const [app, chips, initial] = await Promise.all(['app.js', 'evidence_chips.js', 'app_state.js']
-    .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')));
+  const [app, chips, initial] = await Promise.all([readResearchUiApp(root), ...['evidence_chips.js', 'app_state.js']
+    .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8'))]);
   const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
-    section(app, '      function acceptVmOpcodeWorkspace(', '      function setNetworkNotice(') +
+    section(app, '      function acceptVmOpcodeWorkspace(', '      function vmField(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +
     section(app, '      function setVmNotice(', '      function requestOriginLabel(') +
     section(app, '      function vmField(', '      function vmSessionPresentation(') +
-    section(app, '      function renderVmDetail(', '      function requestDomain(') +
-    section(app, '      function showScreen(', '      async function refresh()') +
-    section(app, "      elements.requestVmCandidates.addEventListener(", '      elements.sourceWindowPrevious.addEventListener(') +
+    section(app, '      function renderVmDetail(', '      function rebuildTrafficRequests(') +
+    section(app, '      function showScreen(', '      function enableTabKeyboardNavigation(') +
+    section(app, '      // Evidence times are relative to the store', '      async function refresh()') +
+    // The VM candidates and sampling reset listeners end the request pivots step.
+    section(app, "      elements.requestVmCandidates.addEventListener(", '\n    }\n') + '\n' +
     `\n({state, refreshVmAnalysis, refreshVmOpcodeWorkspace, showScreen, renderVmLab, renderVmDetail,
       vmRequestSelection, vmRequestSelectionKey, isVmRequestSelection, isVmExactRequestLink,
       isVmAnalysisDocument, vmAnalysisMatchesSelection, vmFindingsFromAnalysis, vmVisibleFindings,

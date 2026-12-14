@@ -4,6 +4,7 @@ import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {notebookModels} from './check-investigation-notebook.mjs';
 import {evidenceModelsSource} from './evidence-models-source.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function analystFixtureLibrary(empty) {
@@ -24,7 +25,7 @@ function replaced(library, request) {
       created_at_ms:library.files.find(old=>old.id===file.id)?.created_at_ms??library.updated_at_ms+1,updated_at_ms:library.updated_at_ms+1}))};
 }
 async function controllerFixture(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const {empty}=await notebookModels(root);
   const document={activeElement:null};
   class Node {
@@ -125,7 +126,7 @@ export async function checkAnalystController(root) {
   assert.equal(f.postCount(),0);assert.equal(f.elements.folderName.value,'Unsaved folder');assert.equal(f.state.analystSelectedFolderId,2);
   f.elements.folderName.tagName='input';f.elements.folderParent.tagName='select';f.elements.folderForm=f.document.createElement('form');
   f.elements.folderForm.append(f.elements.folderName,f.elements.folderParent);f.state.analystFolderDirty=false;f.ui.renderLocalAnalyst();
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   runInNewContext(app.slice(app.indexOf("      analystElements.folderForm.querySelectorAll('input, select')"),app.indexOf("      analystElements.deleteFolder.addEventListener")),f.context);
   f.elements.folderName.value='Immediate discard';f.elements.folderName.listeners.get('input')();assert.equal(f.elements.revertFolder.disabled,false);
 
@@ -283,7 +284,7 @@ async function checkAnalystScale(root) {
 // Run and cancel through the production functions. Every render recomputes
 // Cancel from state, as a poll or edit would while a run is pending.
 async function checkAnalystCancel(root) {
-  const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
+  const app=await readResearchUiApp(root);
   const slice=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first,start);return app.slice(first,last);};
   const control=()=>({disabled:false,checked:false,hidden:false,textContent:'',style:{}});
   const analystElements=new Proxy({},{get:(target,key)=>target[key]??=control()});

@@ -1,22 +1,23 @@
 import assert from 'node:assert/strict';
 import {runInNewContext} from 'node:vm';
-import {readFile} from 'node:fs/promises';
-import {join,resolve} from 'node:path';
+import {resolve} from 'node:path';
 import {selfTest} from './saved-traffic-fixture.mjs';
+import {readResearchUiApp} from './research-ui-app.mjs';
 const root=resolve(process.argv[2]||'.');
 await checkTrafficActivation(root);
 await selfTest(root);
 // Exercise production refresh and navigation functions, not a copied rendering
 // condition. Other workspaces are spies: this checks the Traffic lifecycle only.
 async function checkTrafficActivation(root) {
-  const app = await readFile(join(root, 'apps/research-ui/app.js'), 'utf8');
+  const app = await readResearchUiApp(root);
   const extract = (start, end) => {
     const first = app.indexOf(start), last = app.indexOf(end, first);
     assert(first >= 0 && last > first, `Missing production boundary: ${start}`);
     return app.slice(first, last);
   };
   const refresh = extract('      async function refresh()', '      function useStandalonePreview()');
-  const show = extract('      function showScreen(', '      async function refresh()');
+  const show = extract('      function showScreen(', '      function enableTabKeyboardNavigation(') +
+    extract('      // Evidence times are relative to the store', '      async function refresh()');
   const screens = ['traffic', 'sources', 'signals', 'api-collection'].map(name =>
     ({id: 'screen-' + name, hidden: name !== 'sources'}));
   const old = {id: 'old'}, added = {id: 'captured-while-hidden'};

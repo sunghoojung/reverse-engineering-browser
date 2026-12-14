@@ -87,8 +87,8 @@ process.stdout.write(JSON.stringify({{
 
     def test_analysis_selection_is_artifact_scoped_and_ambiguous_bindings_fail_closed(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        presentation = app[app.index("      function vmSessionPresentation"):app.index("      function renderVmSessionStatus")]
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        presentation = sections[sections.index("      function vmSessionPresentation"):sections.index("      function renderVmSessionStatus")]
         result = self.run_evidence_model(presentation + f"""
 const document = {json.dumps(fixture)};
 const first = document.workspaces[0], second = structuredClone(first);
@@ -206,8 +206,8 @@ process.stdout.write(JSON.stringify({{accepted,rejected,unknown:isVmHostLinksDoc
 
     def test_host_link_refresh_preserves_matching_evidence_and_rejects_late_reply(self) -> None:
         fixture = json.loads(FIXTURE.read_text(encoding="utf-8"))
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        helper = app[app.index("      async function refreshVmHostLinks("):app.index("      async function refreshVmAnalysis(")]
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        helper = sections[sections.index("      async function refreshVmHostLinks("):sections.index("      async function refreshVmAnalysis(")]
         result = self.run_evidence_model(helper + f"""
 const workspace = {json.dumps(fixture)};
 const retained = {{contract_version:1, document_kind:'vm-host-links', workspace_document_digest:workspace.document_digest,
@@ -285,15 +285,15 @@ process.stdout.write(JSON.stringify({{accepted, rows, absent, guessedIndexReject
         self.assertTrue(result["repeatedSelectorsAccepted"])
         self.assertTrue(result["distinctSites"])
         self.assertIsNone(result["absent"])
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        self.assertIn("'WebAssembly · '", app)
-        self.assertIn("dispatch-arm candidates", app)
+        sources = read_ui_sources()
+        self.assertIn("'WebAssembly · '", sources)
+        self.assertIn("dispatch-arm candidates", sources)
 
     def test_byte_coverage_complete_and_partial_fixtures_render_exact_fraction(self) -> None:
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        start = app.index("      function renderVmWorkspaceCoverage")
-        end = app.index("      function renderVmWorkspaceUnknowns", start)
-        renderer = app[start:end]
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        start = sections.index("      function renderVmWorkspaceCoverage")
+        end = sections.index("      function renderVmWorkspaceUnknowns", start)
+        renderer = sections[start:end]
         for name, percent, uncharacterized, complete in [
             ("complete", 100, 0, True), ("partial", 75, 1, False)
         ]:
@@ -330,9 +330,9 @@ process.stdout.write(JSON.stringify({{
                 self.assertIn("uncharacterized-bytecode", result["copy"])
 
     def test_declarative_effects_render_unknowns_and_preserve_contradictions(self) -> None:
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        start = app.index("      function vmEffectCellText")
-        end = app.index("      function renderVmBytecode", start)
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        start = sections.index("      function vmEffectCellText")
+        end = sections.index("      function renderVmBytecode", start)
         fixture = json.loads((FIXTURE.parent / "vm-effects-contradicted-v2.json").read_text(encoding="utf-8"))
         result = self.run_evidence_model(
             """
@@ -345,7 +345,7 @@ const document = {createElement: tag => new Element(tag)};
 const textElement = (tag, cls, text) => { const node = new Element(tag); node.className = cls; node.textContent = text; return node; };
 const vmField = (key, value) => textElement('div', '', `${key}: ${value}`);
 const flatten = node => [node, ...node.children.flatMap(flatten)];
-""" + PAGED_ROWS + app[start:end] + f"""
+""" + PAGED_ROWS + sections[start:end] + f"""
 const fixture = {json.dumps(fixture)};
 const copy = flatten(renderVmEffects(fixture.workspaces[0])).map(row => row.textContent).join(' ');
 const malicious = structuredClone(fixture);
@@ -370,9 +370,9 @@ process.stdout.write(JSON.stringify({{
         self.assertIn("No source-bound declarative effects", result["emptyCopy"])
 
     def test_reachable_graph_renders_both_edges_and_named_frontier(self) -> None:
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        start = app.index("      function renderVmReachability")
-        end = app.index("      function renderVmBytecode", start)
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        start = sections.index("      function renderVmReachability")
+        end = sections.index("      function renderVmBytecode", start)
         for name in ("complete", "frontier"):
             fixture = json.loads((FIXTURE.parent / f"vm-reachability-{name}-v2.json").read_text(encoding="utf-8"))
             result = self.run_evidence_model(
@@ -385,7 +385,7 @@ class Element {
 const document = {createElement: tag => new Element(tag)};
 const textElement = (tag, cls, text) => { const node = new Element(tag); node.className = cls; node.textContent = text; return node; };
 const flatten = node => [node, ...node.children.flatMap(flatten)];
-""" + PAGED_ROWS + app[start:end] + f"""
+""" + PAGED_ROWS + sections[start:end] + f"""
 const fixture = {json.dumps(fixture)};
 process.stdout.write(JSON.stringify({{
   accepted: isVmOpcodeWorkspaceDocument(fixture),
@@ -406,11 +406,11 @@ process.stdout.write(JSON.stringify({{
                 self.assertIn("walk complete", result["copy"])
 
     def session_presentation(self, state: dict) -> dict:
-        app = (UI_DIRECTORY / "app.js").read_text(encoding="utf-8")
-        start = app.index("      function vmSessionPresentation")
-        end = app.index("      function renderVmSessionStatus", start)
+        sections = (UI_DIRECTORY / "vm_lab_sections.js").read_text(encoding="utf-8")
+        start = sections.index("      function vmSessionPresentation")
+        end = sections.index("      function renderVmSessionStatus", start)
         return self.run_evidence_model(
-            app[start:end]
+            sections[start:end]
             + f"\nprocess.stdout.write(JSON.stringify(vmSessionPresentation({json.dumps(state)})));"
         )
 

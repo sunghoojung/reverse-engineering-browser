@@ -183,40 +183,40 @@ extension LocalContentHandler {
 
 final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSMenuItemValidation, NSMenuDelegate {
   private var window: NSWindow?
-  private weak var webView: WKWebView?
+  private(set) weak var webView: WKWebView?
   private var contentHandler: LocalContentHandler?
   private var closeGuard: NativeCloseGuard?
   private var clientProjectExport: NativeClientProjectExport?
-  private var agentBridge: NativeAgentBridge?
-  private var sessionPanel: NativeSessionPanel?
+  private(set) var agentBridge: NativeAgentBridge?
+  private(set) var sessionPanel: NativeSessionPanel?
   private var clientProjectSmoke: ClientProjectExportSmoke?
   private var closeSmoke: NativeCloseGuardSmoke?
-  private let liveSessionCoordinator = LiveSessionCoordinator()
+  let liveSessionCoordinator = LiveSessionCoordinator()
   private let smokeTest = ProcessInfo.processInfo.environment["REB_APP_SMOKE_TEST"] == "1"
   // The saved capture defaults and data sharing, which the start panel and
   // Settings share (Preferences.swift, with the precedence). An explicit
   // environment switch still decides for its app run.
-  private lazy var preferences = PreferencesStore(
+  private(set) lazy var preferences = PreferencesStore(
     environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL())
   // The researcher's capture mode for this app run. It starts from the
   // environment and the saved choice and follows the start panel and
   // Settings, so a later panel or reopen never replaces Metadata with the
   // default.
-  private lazy var selectedCaptureMode = LiveCaptureMode.configured(
+  lazy var selectedCaptureMode = LiveCaptureMode.configured(
     ProcessInfo.processInfo.environment, saved: preferences.capture.mode)
   // The session options for this app run, held and saved as the mode is.
-  private lazy var selectedOptions = LiveSessionOptions.configured(
+  lazy var selectedOptions = LiveSessionOptions.configured(
     ProcessInfo.processInfo.environment, saved: preferences.capture.options)
   // Whether the session on screen may send evidence to a model provider,
   // taken from the saved setting when it starts.
-  private var sessionSharing = SessionSharing()
-  private var settingsWindow: SettingsWindow?
+  private(set) var sessionSharing = SessionSharing()
+  var settingsWindow: SettingsWindow?
   // A --ui-url workspace is a session the app did not start, live while the
   // app runs.
-  private var showsExternalSession = false
+  private(set) var showsExternalSession = false
   // The panel chose this run's mode, so it decides request content over an
   // inherited REB_CAPTURE_REQUEST_CONTENT, in reopens as well.
-  private var panelChoseMode = false
+  private(set) var panelChoseMode = false
   // Continue Offline holds for the rest of the run: a reopen starts nothing.
   private var automaticSessionSuppressed = false
   // The panel shows a start or failure decision. Nothing starts a session
@@ -592,59 +592,9 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     settingsWindow?.refresh()
   }
 
-  // MARK: Settings
-
-  @objc func showSettings(_ sender: Any?) {
-    let settings = settingsWindow ?? makeSettingsWindow()
-    settingsWindow = settings
-    NSApp.activate(ignoringOtherApps: true)
-    settings.show()
-  }
-
-  private func makeSettingsWindow() -> SettingsWindow {
-    let settings = SettingsWindow(store: preferences) { [weak self] in self?.settingsContext() ?? SettingsContext() }
-    settings.captureChanged = { [weak self] in self?.savedCaptureChanged() }
-    settings.sharingChanged = { [weak self] in self?.savedSharingChanged() }
-    return settings
-  }
-
-  private func settingsContext() -> SettingsContext {
-    let environment = ProcessInfo.processInfo.environment
-    let agent = agentBridge?.savedChoices ?? AgentPreferences()
-    let provider = agent.provider ?? .claude
-    let auth = agent.auth[provider] ?? (provider.supportsKey ? .key : .subscription)
-    let profile = LiveSessionOptions.researchProfile(
-      environment: environment, originTrace: originTraceSupportURL(), systemKeychain: false)
-    return SettingsContext(
-      sessionRunning: liveSessionCoordinator.isRunning || (showsExternalSession && webView?.url?.scheme == "http"),
-      sessionSharing: sessionSharing.allowed,
-      agentDestination: "\(provider.label) (\(provider.vendor)), \(auth == .key ? "API key" : "subscription")"
-        + (agent.provider == nil ? ", the agent dock's default" : ""),
-      agentLevel: (agent.permission ?? .readOnly).label + (agent.permission == nil ? ", the agent dock's default" : ""),
-      researchProfile: (profile.path as NSString).abbreviatingWithTildeInPath,
-      systemKeychain: configuredAutomaticSystemKeychain(),
-      braveBinary: configuredBraveBinary)
-  }
-
-  // Settings saved new capture defaults: the next session starts from them,
-  // as the start panel does. Fresh profile is never saved and keeps this
-  // run's choice.
-  private func savedCaptureChanged() {
-    let environment = ProcessInfo.processInfo.environment
-    var options = LiveSessionOptions.configured(environment, saved: preferences.savedOptions)
-    if LiveSessionOptions.held(environment)["fresh_profile"] == nil { options.freshProfile = selectedOptions.freshProfile }
-    selectedOptions = options
-    // After a panel choice, Settings is the later choice; before one,
-    // REB_AUTOMATIC_CAPTURE_MODE still decides the automatic session.
-    selectedCaptureMode = panelChoseMode
-      ? (LiveCaptureMode.heldBy(environment) == nil ? preferences.savedMode : .metadata)
-      : LiveCaptureMode.configured(environment, saved: preferences.capture.mode)
-    sessionPanel?.adoptSavedDefaults(mode: selectedCaptureMode, options: selectedOptions)
-  }
-
   // Settings changed data sharing: off applies to the session on screen at
   // once and stops a running agent; on waits for the next session.
-  private func savedSharingChanged() {
+  func savedSharingChanged() {
     sessionSharing.savedChanged(to: preferences.settings.dataSharing)
     publishSharing()
   }
@@ -869,7 +819,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
       .target = self
   }
 
-  private func configuredAutomaticSystemKeychain() -> Bool {
+  func configuredAutomaticSystemKeychain() -> Bool {
     ProcessInfo.processInfo.environment["REB_AUTOMATIC_USE_SYSTEM_KEYCHAIN"] == "1"
   }
 
@@ -914,7 +864,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     (NSApp.modalWindow ?? window).makeKeyAndOrderFront(nil)
   }
 
-  private var configuredBraveBinary: String? {
+  var configuredBraveBinary: String? {
     ProcessInfo.processInfo.environment["REB_BRAVE_BINARY"].flatMap { $0.isEmpty ? nil : $0 }
   }
 
@@ -1049,7 +999,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     return eventStoreURL.deletingLastPathComponent().appendingPathComponent("request-signals.jsonl")
   }
 
-  private func originTraceSupportURL() -> URL {
+  func originTraceSupportURL() -> URL {
     (FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
       ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support"))
       .appendingPathComponent("Origin Trace", isDirectory: true)

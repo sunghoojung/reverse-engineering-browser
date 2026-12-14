@@ -1,0 +1,54 @@
+import Cocoa
+
+// The Settings window (SettingsWindow.swift): opening it, the session facts
+// it shows, and taking the capture defaults it saves into this app run.
+
+extension OriginTraceApp {
+  @objc func showSettings(_ sender: Any?) {
+    let settings = settingsWindow ?? makeSettingsWindow()
+    settingsWindow = settings
+    NSApp.activate(ignoringOtherApps: true)
+    settings.show()
+  }
+
+  private func makeSettingsWindow() -> SettingsWindow {
+    let settings = SettingsWindow(store: preferences) { [weak self] in self?.settingsContext() ?? SettingsContext() }
+    settings.captureChanged = { [weak self] in self?.savedCaptureChanged() }
+    settings.sharingChanged = { [weak self] in self?.savedSharingChanged() }
+    return settings
+  }
+
+  private func settingsContext() -> SettingsContext {
+    let environment = ProcessInfo.processInfo.environment
+    let agent = agentBridge?.savedChoices ?? AgentPreferences()
+    let provider = agent.provider ?? .claude
+    let auth = agent.auth[provider] ?? (provider.supportsKey ? .key : .subscription)
+    let profile = LiveSessionOptions.researchProfile(
+      environment: environment, originTrace: originTraceSupportURL(), systemKeychain: false)
+    return SettingsContext(
+      sessionRunning: liveSessionCoordinator.isRunning || (showsExternalSession && webView?.url?.scheme == "http"),
+      sessionSharing: sessionSharing.allowed,
+      agentDestination: "\(provider.label) (\(provider.vendor)), \(auth == .key ? "API key" : "subscription")"
+        + (agent.provider == nil ? ", the agent dock's default" : ""),
+      agentLevel: (agent.permission ?? .readOnly).label + (agent.permission == nil ? ", the agent dock's default" : ""),
+      researchProfile: (profile.path as NSString).abbreviatingWithTildeInPath,
+      systemKeychain: configuredAutomaticSystemKeychain(),
+      braveBinary: configuredBraveBinary)
+  }
+
+  // Settings saved new capture defaults: the next session starts from them,
+  // as the start panel does. Fresh profile is never saved and keeps this
+  // run's choice.
+  private func savedCaptureChanged() {
+    let environment = ProcessInfo.processInfo.environment
+    var options = LiveSessionOptions.configured(environment, saved: preferences.savedOptions)
+    if LiveSessionOptions.held(environment)["fresh_profile"] == nil { options.freshProfile = selectedOptions.freshProfile }
+    selectedOptions = options
+    // After a panel choice, Settings is the later choice; before one,
+    // REB_AUTOMATIC_CAPTURE_MODE still decides the automatic session.
+    selectedCaptureMode = panelChoseMode
+      ? (LiveCaptureMode.heldBy(environment) == nil ? preferences.savedMode : .metadata)
+      : LiveCaptureMode.configured(environment, saved: preferences.capture.mode)
+    sessionPanel?.adoptSavedDefaults(mode: selectedCaptureMode, options: selectedOptions)
+  }
+}

@@ -4285,7 +4285,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -4423,7 +4423,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -12021,7 +12021,7 @@
               "symbol": "App::get"
             },
             {
-              "path": "apps/origin-trace-backend/src/app.rs",
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]

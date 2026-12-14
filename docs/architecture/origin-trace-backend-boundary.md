@@ -15,11 +15,11 @@ sensitive wire and storage contracts.
 ## Origin Trace control plane
 
 The Rust crate under `apps/origin-trace-backend/` replaces the former Python
-services. `app.rs` owns loopback HTTP routing and application composition;
-`evidence.rs`, `origin_trace.rs`, and `workspace.rs` own stored evidence,
-projections, and durable workspaces. The former CDP `debugger/` module was
-removed; `/api/debugger` routes only return 410. Adapters invoke the Rust
-deobfuscator and existing native workers.
+services. `app.rs` owns loopback HTTP routing and application composition, and
+its `app/` children answer the routes; `evidence.rs`, `origin_trace.rs`, and
+`workspace.rs` own stored evidence, projections, and durable workspaces. The
+former CDP `debugger/` module was removed; `/api/debugger` routes only return
+410. Adapters invoke the Rust deobfuscator and existing native workers.
 
 The macOS app bundles `OriginTraceBackend` and `OriginTraceVMAnalyzer` and the
 live-session launcher invokes them directly. `make ui` uses the same backend.

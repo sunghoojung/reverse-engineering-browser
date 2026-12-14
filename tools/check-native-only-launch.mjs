@@ -472,6 +472,7 @@ printf '%s\\n' "$(switch_hint 'Extension traffic' REB_CAPTURE_EXTENSION_TRAFFIC=
 // before any helper or browser starts. Synthetic bundles and recording helpers
 // only; every path below is physical so it matches the launcher's resolution.
 const preflight = await realpath(await mkdtemp(join(tmpdir(), 'reb-v8-flag-preflight-')));
+let holder;
 try {
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const at = name => join(preflight, name);
@@ -479,7 +480,7 @@ try {
   const scans = at('scans');
   const started = at('started');
   const finished = at('finished');
-  const mode = {fail: at('mode-fail'), hold: at('mode-hold'), slow: at('mode-slow')};
+  const mode = {fail: at('mode-fail'), hold: at('mode-hold'), slow: at('mode-slow'), holdWait: at('mode-hold-wait')};
   const bin = at('bin');
   await mkdir(bin);
   // Record every grep the launcher runs. A flag scan can be forced to fail with
@@ -504,6 +505,15 @@ case "$*" in
     exit $status ;;
 esac
 exec ${quote(systemGrep)} "$@"
+`, {mode:0o755});
+  // The sleep of the held profile's release wait can park until it is stopped.
+  await writeFile(join(bin, 'sleep'), `#!/bin/sh
+if [ "$*" = 0.2 ] && [ -f ${quote(mode.holdWait)} ]; then
+  exec >/dev/null 2>&1
+  printf '%s\\n' "$$" >> ${quote(started)}
+  exec /bin/sleep 30
+fi
+exec /bin/sleep "$@"
 `, {mode:0o755});
   const recorder = role => `#!/bin/sh\nprintf '%s\\n' ${quote(role)} >> ${quote(receipts)}\nexit 3\n`;
   const helpers = {};
@@ -951,6 +961,18 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
     }
   }
   await writeFile(mode.hold, '');
+  // Waiting for a closing Brave to release the profile stops the same way, the
+  // parked sleep standing for the reader. A stand-in holds the profile for the
+  // whole case, so a launcher that drops the signal stays in the wait.
+  const heldProfile = at('held-profile');
+  await mkdir(heldProfile);
+  holder = spawn('perl', ['-e', 'sleep shift', '60', `--user-data-dir=${heldProfile}`], {stdio:'ignore'});
+  await symlink(`test-host-${holder.pid}`, join(heldProfile, 'SingletonLock'));
+  const heldWait = {requested: {...switches.packaged, REB_BRAVE_PROFILE: heldProfile}};
+  await writeFile(mode.holdWait, '');
+  for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+    await stopMidScan(launcherPath, signal, code, 1, heldWait);
+  }
   // A signal can arrive after a reader is forked but before its PID is saved.
   // A copy of the launcher pauses at exactly that point; a foreground command
   // defers the trap until it ends, so the trap runs inside that window.
@@ -958,6 +980,8 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   assert(launch.includes(forkLine), 'Missing live launcher boundary: V8 flag scan fork');
   const stackForkLine = '  LC_ALL=C grep -a -q -F -e "${name}" "${image}" &\n';
   assert(launch.includes(stackForkLine), 'Missing live launcher boundary: stack scan fork');
+  const waitForkLine = '    sleep 0.2 &\n';
+  assert(launch.includes(waitForkLine), 'Missing live launcher boundary: profile release wait fork');
   // The copy keeps the launcher's layout, its parts beside it, and pauses in
   // the part that forks the readers.
   const windowed = at('window/run-live-session-window.sh');
@@ -966,15 +990,18 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   const forking = [];
   for (const part of await liveSessionLauncherParts()) {
     const text = await read(`scripts/live-session/${part}`);
-    if (!text.includes(forkLine) && !text.includes(stackForkLine)) continue;
+    if (![forkLine, stackForkLine, waitForkLine].some(line => text.includes(line))) continue;
     forking.push(part);
     await writeFile(at(`window/live-session/${part}`), text.replace(forkLine, `${forkLine}    sleep 2\n`)
-      .replace(stackForkLine, `${stackForkLine}  sleep 2\n`));
+      .replace(stackForkLine, `${stackForkLine}  sleep 2\n`)
+      .replace(waitForkLine, `${waitForkLine}    sleep 2\n`));
   }
-  assert.equal(forking.length, 1, 'One launcher part forks the V8 flag and stack scans');
+  assert.equal(forking.length, 1, 'One launcher part forks the V8 flag and stack scans and the release wait');
   await stopMidScan(windowed, 'SIGTERM', 143, 1);
   await writeFile(mode.hold, 'reb_request_stacks');
   await stopMidScan(windowed, 'SIGTERM', 143, 1, stackScan);
   await rm(mode.hold);
   console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, in the flag scans or the request and promise stack scans, even before a reader PID is saved, stops and reaps every reader');
-} finally {await rm(preflight,{recursive:true,force:true});}
+  await stopMidScan(windowed, 'SIGTERM', 143, 1, heldWait);
+  console.log('PASS SIGTERM or SIGINT while a held profile is waited out, even before the sleep PID is saved, exits 143 or 130, reaps the sleep and starts no helper');
+} finally {holder?.kill('SIGKILL'); await rm(preflight,{recursive:true,force:true});}

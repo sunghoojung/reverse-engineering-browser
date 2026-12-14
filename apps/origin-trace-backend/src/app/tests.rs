@@ -1,3 +1,6 @@
+//! Admission tests: requests wait for reader and cache permits without holding
+//! others up, and abandoned requests give them back.
+
 use super::http::handle;
 use super::*;
 use crate::{evidence_comparison, float32};

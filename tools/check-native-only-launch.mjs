@@ -483,7 +483,8 @@ try {
   const bin = at('bin');
   await mkdir(bin);
   // Record every grep the launcher runs. A flag scan can be forced to fail with
-  // status 2, park until it is stopped, or finish late. Scans drop the
+  // status 2, park until it is stopped, or finish late. Only scans that name
+  // the hold file's text park, every scan when it is empty. Scans drop the
   // launcher's pipes so a leaked reader cannot hold this check's output open.
   const systemGrep = execFileSync('sh', ['-c', 'command -v grep'], {encoding:'utf8'}).trim();
   await writeFile(join(bin, 'grep'), `#!/bin/sh
@@ -492,7 +493,10 @@ case "$*" in
   *' -e reb_'*)
     exec >/dev/null 2>&1
     if [ -f ${quote(mode.fail)} ]; then exit 2; fi
-    if [ -f ${quote(mode.hold)} ]; then printf '%s\\n' "$$" >> ${quote(started)}; exec sleep 30; fi
+    if [ -f ${quote(mode.hold)} ]; then
+      held="$(cat ${quote(mode.hold)})"
+      case "$*" in *"$held"*) printf '%s\\n' "$$" >> ${quote(started)}; exec sleep 30 ;; esac
+    fi
     if [ -f ${quote(mode.slow)} ]; then case "$*" in *reb_ignore_debugger_statements*) ;; *) sleep 1 ;; esac; fi
     ${quote(systemGrep)} "$@"
     status=$?
@@ -901,9 +905,10 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
     try { process.kill(pid, 0); return true; }
     catch (error) { if (error.code === 'ESRCH') return false; throw error; }
   };
-  const stopMidScan = async (script, signal, code, readerCount) => {
+  const stopMidScan = async (script, signal, code, readerCount,
+    {executable = release.executable, requested = switches.packaged} = {}) => {
     await clearReceipts();
-    const child = spawn(shell, [script], {env:launchEnvironment(release.executable, switches.packaged)});
+    const child = spawn(shell, [script], {env:launchEnvironment(executable, requested)});
     let output = '';
     for (const pipe of [child.stdout, child.stderr]) pipe.on('data', chunk => { output += chunk; });
     const exited = new Promise(resolveExit => child.once('exit', (exitCode, exitSignal) => resolveExit({exitCode, exitSignal})));
@@ -932,11 +937,27 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
     await stopMidScan(launcherPath, signal, code, packaged.length);
   }
+  // The app's request and promise stack scans run one at a time before the
+  // flag scans, the promise scan only after the request scan finds its flag.
+  // Each stops the same way: a foreground reader would leave Bash dead of
+  // SIGTERM with the reader still running, and would hold SIGINT until it
+  // finished and then carry on into the helpers.
+  const stackScans = await braveApp({framework: [...allNames, 'reb_request_stacks', 'reb_promise_stacks']});
+  const stackScan = {executable: stackScans.executable, requested: stackDefaults};
+  for (const held of ['reb_request_stacks', 'reb_promise_stacks']) {
+    await writeFile(mode.hold, held);
+    for (const [signal, code] of [['SIGTERM', 143], ['SIGINT', 130]]) {
+      await stopMidScan(launcherPath, signal, code, 1, stackScan);
+    }
+  }
+  await writeFile(mode.hold, '');
   // A signal can arrive after a reader is forked but before its PID is saved.
   // A copy of the launcher pauses at exactly that point; a foreground command
   // defers the trap until it ends, so the trap runs inside that window.
   const forkLine = '    LC_ALL=C grep -a -q -F -e "${flag//-/_}" "${image}" &\n';
   assert(launch.includes(forkLine), 'Missing live launcher boundary: V8 flag scan fork');
+  const stackForkLine = '  LC_ALL=C grep -a -q -F -e "${name}" "${image}" &\n';
+  assert(launch.includes(stackForkLine), 'Missing live launcher boundary: stack scan fork');
   // The copy keeps the launcher's layout, its parts beside it, and pauses in
   // the part that forks the readers.
   const windowed = at('window/run-live-session-window.sh');
@@ -945,12 +966,15 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   const forking = [];
   for (const part of await liveSessionLauncherParts()) {
     const text = await read(`scripts/live-session/${part}`);
-    if (!text.includes(forkLine)) continue;
+    if (!text.includes(forkLine) && !text.includes(stackForkLine)) continue;
     forking.push(part);
-    await writeFile(at(`window/live-session/${part}`), text.replace(forkLine, `${forkLine}    sleep 2\n`));
+    await writeFile(at(`window/live-session/${part}`), text.replace(forkLine, `${forkLine}    sleep 2\n`)
+      .replace(stackForkLine, `${stackForkLine}  sleep 2\n`));
   }
-  assert.equal(forking.length, 1, 'One launcher part forks the V8 flag scans');
+  assert.equal(forking.length, 1, 'One launcher part forks the V8 flag and stack scans');
   await stopMidScan(windowed, 'SIGTERM', 143, 1);
+  await writeFile(mode.hold, 'reb_request_stacks');
+  await stopMidScan(windowed, 'SIGTERM', 143, 1, stackScan);
   await rm(mode.hold);
-  console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, even before a reader PID is saved, stops and reaps every reader');
+  console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, in the flag scans or the request and promise stack scans, even before a reader PID is saved, stops and reaps every reader');
 } finally {await rm(preflight,{recursive:true,force:true});}

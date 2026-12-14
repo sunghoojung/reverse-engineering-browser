@@ -3198,19 +3198,19 @@ focus stays on the item it was on.
 - Gaps are never silent. A notice under the banner names the shown
   renderer's `gap` reasons with their counts and what they mean, read from
   each reason's shape in the order the session summary reads it: a module
-  backlog (records for `native_wasm_module_backlog`, sample windows or guest
-  adapter configurations for the per-stream reasons), a sample policy filter,
-  a refused malformed record (`limit_or_invalid`), a sampling budget named as
-  the evidence banner names it, another budget such as
-  `native_js_invocation_budget_incomplete`'s call budget, an unavailable
-  stage, missing linkage, code outside Liftoff, else a refusal. It also
-  counts the executions `wasm_dispatch_overflow` and `wasm_indirect_overflow`
-  say their sample window refused (identities, and at least the largest
-  omitted count) and the queue-drop markers. It names other renderers that have gaps,
-  which the renderer picker also marks, and the page counters
-  `sequence_gaps` and `queue_drops`, which cover the whole scanned store
-  range, every session and type. A Gaps lane marks each record at its
-  sequence, and the pane head ends with `gaps`.
+  backlog (records for `native_wasm_module_backlog`, sample windows for the
+  per-stream Wasm reasons, guest adapter configurations for
+  `native_guest_module_backlog`), a sample policy filter, a refused malformed
+  record (`limit_or_invalid`), a sampling budget named as the evidence banner
+  names it, another budget such as `native_js_invocation_budget_incomplete`'s
+  call budget, an unavailable stage, missing linkage, code outside Liftoff,
+  else a refusal. It also counts the executions `wasm_dispatch_overflow` and
+  `wasm_indirect_overflow` say their sample window refused (identities, and
+  at least the largest omitted count) and the queue-drop markers. It names
+  other renderers that have gaps, which the renderer picker also marks, and
+  the page counters `sequence_gaps` and `queue_drops`, which cover the whole
+  scanned store range, every session and type. A Gaps lane marks each record
+  at its sequence, and the pane head ends with `gaps`.
 - Sample counts read `sample 3 of 16 read`. When the stream refused or lost
   executions they add `more refused here` (an overflow identity at that
   function and offset) or `not every execution`.

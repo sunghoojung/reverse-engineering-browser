@@ -6,10 +6,13 @@
  * state (see agent_panel.js). This file loads before agent_panel.js. */
 function createAgentPanelSession(ctx) {
   'use strict';
-  const {rowId, call, view, transcript, citeChecks, heights, applyPreferences, bridgeFailure, closeMenu, closeSheet, closePicker, appendNotice,
-    scheduleRender, scheduleTranscript, render, focusDefault, PERMISSIONS, permissionRank, permissionInfo, providerInfo, authFor, loopFor, modelKey,
-    subscriptionOf, credential, activeChoice, runningPermission, ingestRows, noteUnreadable, syncEngine, loadRuntime, persist, handleRuntimeEvent,
-    createCliRuntime} = ctx;
+  const {rowId, call, view, transcript, citeChecks, heights, applyPreferences, bridgeFailure, appendNotice, scheduleRender, scheduleTranscript,
+    render, focusDefault, PERMISSIONS, permissionRank, permissionInfo, providerInfo, authFor, loopFor, modelKey, subscriptionOf, credential,
+    activeChoice, runningPermission, ingestRows, noteUnreadable, syncEngine, loadRuntime, persist, handleRuntimeEvent, createCliRuntime} = ctx;
+  // Made by a later part (agent_panel_menus.js), so looked up when called.
+  const closeMenu = (...args) => ctx.closeMenu(...args);
+  const closeSheet = (...args) => ctx.closeSheet(...args);
+  const closePicker = (...args) => ctx.closePicker(...args);
 
   async function sessionKey() {
     const response = await fetch('/api/session/context', {cache: 'no-store'});

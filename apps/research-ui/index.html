@@ -964,8 +964,10 @@
     <script src="command_palette.js"></script>
     <!-- Shared chips, notices and the evidence time formatter, before every view that draws them. -->
     <script src="evidence_chips.js"></script>
-    <!-- The debugger sidebar's section registry, before any script that adds a section. -->
+    <!-- The debugger sidebar's section registry, before any script that adds a section;
+         its parts follow, and debugger_sidebar_mount.js, which calls into them, loads last. -->
     <script src="debugger_sidebar.js"></script>
+    <script src="debugger_sidebar_mount.js"></script>
     <script src="app_state.js"></script>
     <!-- Evidence validation and projection: evidence_models.js, then its parts, in one page scope. -->
     <script src="evidence_models.js"></script>

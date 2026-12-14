@@ -4,9 +4,9 @@
 // timers, a stub backend that holds an event store of byte-addressed records,
 // and stub Traffic and Console globals. Not rendered QA: layout, focus and
 // WebKit behavior are test31 in tools/origin-trace-rendered-ui.
-// An optional argument names another copy of the script (its stylesheet is
-// read from beside it), and REB_DEBUGGER_CASE runs only the cases whose name
-// contains it, so a case can be shown to fail without its fix:
+// An optional argument names another copy of the script (its parts and
+// stylesheet are read from beside it), and REB_DEBUGGER_CASE runs only the
+// cases whose name contains it, so a case can be shown to fail without its fix:
 //   REB_DEBUGGER_CASE=stored node tools/check-debugger-sidebar.mjs old/debugger_sidebar.js
 // Requires: npm ci --prefix tools/ui-startup-deps --ignore-scripts --no-audit --no-fund
 //

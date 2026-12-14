@@ -807,7 +807,8 @@ export async function checkAgentPanel() {
   assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
   release();
   await checkSetupKey(loadShippedUi);
-  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, data sharing off with its Settings notice, and the Add key button with a fallback model list asked for again (not rendered QA)');
+  await checkReplacedKey(loadShippedUi);
+  console.log('PASS agent panel: events from native as the answers to the page\'s one waiting request, safe markdown, verified citations, byte budget, consent as the only confirmation for the four permission levels (warning, named button, badge, dock button, lowering and raising, and the level saved for the next app run), collapsed tool results, approvals, menus and picker, new conversation, closed-panel behavior, subscription states with the CLI and ChatGPT paths, data sharing off with its Settings notice, the Add key button with a fallback model list asked for again, and a removed key\'s model list and choice dropped (not rendered QA)');
 }
 
 // The setup card's key button and the model list behind it, in a page of its
@@ -886,6 +887,142 @@ async function checkSetupKey(loadShippedUi) {
   refuseModels = false;
   await click(doc.querySelector('[data-auth="subscription"]'));
   assert.deepEqual(await listedModels(), ['gpt-6-astra', 'gpt-6-sol'], 'and the next request asks again');
+  assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
+  release();
+}
+
+// A removed key takes its model list and chosen model with it, in a page where
+// each key lists its own models. Subscription entries are not the key's.
+async function checkReplacedKey(loadShippedUi) {
+  const {window, context, asyncErrors, release} = loadShippedUi();
+  const copy = value => JSON.parse(JSON.stringify(value));
+  const posted = [], held = [];
+  const keyLists = ['sol', 'terra', 'luna', 'mini', 'nova'].map(name => ['gpt-6-astra', `gpt-6-${name}`]);
+  const planList = ['gpt-6-astra', 'gpt-6-codex'];
+  let key = 0, hasKey = true, cancelRemoval = false, holdKeyLists = false, enableWorks = false;
+  let engine = {type: 'status', phase: 'off', running: false, childRunning: false, tools: [], provider: null, model: null, effects: false};
+  const status = () => ({available: true, reason: '', sharing: {on: true, saved: true}, standIn: false,
+    providers: [{id: 'chatgpt', label: 'ChatGPT', vendor: 'OpenAI', defaultModel: 'gpt-6-astra', subscriptionModel: 'gpt-6-astra', supportsKey: true, hasKey,
+      subscription: {kind: 'oauth', available: true, signedIn: true}}],
+    engine, preferences: {provider: 'chatgpt', auth: {}, permission: 'read-only'}});
+  context.__agentPost = message => {
+    posted.push(message);
+    if (message.op === 'events') return new Promise(() => {});
+    if (message.op === 'setKey') {
+      hasKey = true;
+      key += 1;
+      return Promise.resolve({stored: true});
+    }
+    // AgentBridge asks before it removes a key, and answers with the status.
+    if (message.op === 'clearKey') {
+      hasKey = cancelRemoval;
+      return Promise.resolve(status());
+    }
+    if (message.op === 'models') {
+      const models = message.auth === 'key' ? keyLists[key] : planList;
+      const answer = {models, defaultModel: models[0], fromProvider: true};
+      if (holdKeyLists && message.auth === 'key') return new Promise(resolve => held.push(() => resolve(answer)));
+      return Promise.resolve(answer);
+    }
+    if (message.op === 'enable') {
+      if (!enableWorks) return Promise.reject(new Error('This check turns nothing on yet.'));
+      engine = {...engine, phase: 'ready', provider: message.provider, model: message.model, auth: message.auth, loop: 'langgraph', permission: message.permission};
+      return Promise.resolve({...status(), tools: []});
+    }
+    if (message.op === 'disable') engine = {...engine, phase: 'off'};
+    if (message.op === 'transcript') return Promise.resolve({rows: [], before: null});
+    return Promise.resolve(status());
+  };
+  runInContext(`globalThis.webkit = {messageHandlers: {rebAgent: {postMessage: message => __agentPost(message)}}};
+    globalThis.RebAgentRuntimes = {chatgpt: {createAgentRuntime: () => ({dispose() {}})}};
+    globalThis.fetch = async () => new Response(JSON.stringify({instance_id: '100:200'}), {status: 200});
+    globalThis.requestAnimationFrame = callback => { callback(0); return 0; };`, context);
+  const doc = window.document;
+  const byId = id => doc.getElementById(id);
+  const settle = async () => { for (let i = 0; i < 6; i++) await nextTurn(); };
+  const click = async node => { node.click(); await settle(); };
+  const escape = node => {
+    const event = new window.Event('keydown', {bubbles: true, cancelable: true});
+    Object.assign(event, {key: 'Escape'});
+    node.dispatchEvent(event);
+  };
+  // The models the picker offers, and the one it shows as chosen.
+  const listedModels = async () => {
+    await click(byId('agent-setup-model'));
+    const nodes = [...byId('agent-picker').querySelectorAll('[data-model]')];
+    const listed = {ids: nodes.map(node => node.dataset.model), chosen: nodes.find(node => node.getAttribute('aria-checked') === 'true')?.dataset.model};
+    escape(byId('agent-picker'));
+    await settle();
+    return copy(listed);
+  };
+  const choose = async model => {
+    await click(byId('agent-setup-model'));
+    await click(byId('agent-picker').querySelector(`[data-model="${model}"]`));
+  };
+  const removeKey = async () => {
+    await click(byId('agent-more'));
+    await click(byId('agent-menu-info'));
+    await click(byId('agent-sheet').querySelector('[data-focus-key="remove-key"]'));
+    escape(byId('agent-sheet'));
+    await settle();
+  };
+  const addKey = () => click(byId('agent-account-action'));
+  const requests = auth => posted.filter(message => message.op === 'models' && message.auth === auth).length;
+
+  await click(byId('agent-toggle'));
+  await choose('gpt-6-sol');
+  await click(doc.querySelector('[data-auth="subscription"]'));
+  await choose('gpt-6-codex');
+  await click(doc.querySelector('[data-auth="key"]'));
+  const planRequests = requests('subscription'), keyRequests = requests('key');
+
+  // Cancelling native's confirmation keeps the key, its list and the choice.
+  cancelRemoval = true;
+  await removeKey();
+  assert.deepEqual(await listedModels(), {ids: keyLists[0], chosen: 'gpt-6-sol'});
+  assert.equal(requests('key'), keyRequests, 'a kept key is not asked for its list again');
+
+  cancelRemoval = false;
+  await removeKey();
+  assert.equal(byId('agent-account-action').textContent, 'Add ChatGPT key');
+  assert.equal(byId('agent-setup-model'), null, 'without a key there is no model to choose');
+  await addKey();
+  assert.deepEqual(await listedModels(), {ids: keyLists[1], chosen: 'gpt-6-astra'}, 'the new key is asked for its own list');
+  await click(byId('agent-turn-on'));
+  await click(byId('agent-consent-accept'));
+  assert.equal(posted.findLast(message => message.op === 'enable').model, 'gpt-6-astra', 'a model only the old key listed is not sent');
+
+  await click(doc.querySelector('[data-auth="subscription"]'));
+  assert.deepEqual(await listedModels(), {ids: planList, chosen: 'gpt-6-codex'}, 'subscription entries stay');
+  assert.equal(requests('subscription'), planRequests);
+  await click(doc.querySelector('[data-auth="key"]'));
+
+  // A list still on its way when its key is removed is dropped with the key.
+  await removeKey();
+  holdKeyLists = true;
+  await addKey();
+  await removeKey();
+  holdKeyLists = false;
+  await addKey();
+  assert.deepEqual(await listedModels(), {ids: keyLists[3], chosen: 'gpt-6-astra'});
+  assert.ok(held.length > 0, 'the removed key had a list request waiting');
+  held.forEach(answer => answer());
+  await settle();
+  assert.deepEqual(await listedModels(), {ids: keyLists[3], chosen: 'gpt-6-astra'}, 'a late list from a removed key is not kept');
+
+  // Raising the level after a removal carries the running model back into the
+  // choice. The next key's list still decides.
+  await choose('gpt-6-mini');
+  enableWorks = true;
+  await click(byId('agent-turn-on'));
+  await click(byId('agent-consent-accept'));
+  assert.equal(byId('agent-dock').dataset.state, 'ready');
+  await removeKey();
+  await click(byId('agent-more'));
+  await click(byId('agent-raise'));
+  assert.equal(byId('agent-dock').dataset.state, 'off');
+  await addKey();
+  assert.deepEqual(await listedModels(), {ids: keyLists[4], chosen: 'gpt-6-astra'}, 'a chosen model the new key does not list is replaced');
   assert.deepEqual(asyncErrors, [], 'no asynchronous errors');
   release();
 }

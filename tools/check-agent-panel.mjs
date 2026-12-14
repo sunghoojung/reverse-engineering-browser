@@ -56,6 +56,16 @@ export async function checkAgentPanel() {
   assert.equal(clipped.truncated, true);
   assert.equal(clipped.totalBytes, 200);
   assert.equal(model.clipPin('short', 21).truncated, false);
+  // An astral character is two code units and four bytes. The budget is UTF-8
+  // bytes, and the cut takes all of the character or none, never half a pair.
+  for (const [source, limit, kept] of [['😀😀', 3, ''], ['😀😀', 4, '😀'], ['😀😀', 7, '😀'], ['ab😀', 5, 'ab'],
+    ['ab\uD800bb', 5, 'ab'], ['a\uDC00bbbb', 4, 'a']]) {
+    const cut = model.clipPin(source, limit);
+    assert.equal(cut.text, kept, `${JSON.stringify(source)} cut to ${limit} bytes`);
+    assert.ok(cut.text.isWellFormed() && Buffer.byteLength(cut.text) <= limit);
+    assert.equal(cut.truncated, true);
+  }
+  assert.equal(model.clipPin('😀😀', 8).text, '😀😀', 'an exact fit is not cut');
 
   // The web view keeps a byte budget and always keeps the row being streamed.
   const log = model.createTranscriptModel(4096);
@@ -288,6 +298,25 @@ export async function checkAgentPanel() {
   assert.equal(byId('agent-status').textContent, 'Claude Opus 5.5 · Stand-in', 'the chip names the model and how it is paid for');
   assert.match(byId('agent-model').textContent, /Claude Opus 5\.5 · Stand-in/);
   assert.equal(byId('agent-composer').hidden, false);
+
+  // A pin's label is cut at 120 code units, and that cut keeps a pair whole too.
+  runInContext(`const __pinned = {identity: investigationRequestIdentity, requests: state.requests, selected: state.selectedRequestId};
+    investigationRequestIdentity = () => ({session: '9', process: '1', sequence: '4', request: '2'});
+    state.requests = [{id: 'long', method: 'GET', path: '/' + 'x'.repeat(101) + '😀.js'}];
+    state.selectedRequestId = 'long';
+    globalThis.getSelection = () => ({toString: () => 'excerpt', anchorNode: document.querySelector('.main')});`, context);
+  doc.dispatchEvent(new window.Event('selectionchange'));
+  await settle();
+  byId('agent-pin').click();
+  await settle();
+  const pinned = doc.querySelector('.agent-chip-pinned');
+  assert.equal(pinned.querySelector('.agent-chip-label').textContent, `Selection in GET /${'x'.repeat(101)} · 7 B`);
+  pinned.querySelector('.agent-chip-remove').click();
+  runInContext(`investigationRequestIdentity = __pinned.identity; state.requests = __pinned.requests;
+    state.selectedRequestId = __pinned.selected; globalThis.getSelection = undefined;`, context);
+  doc.dispatchEvent(new window.Event('selectionchange'));
+  await settle();
+  assert.equal(doc.querySelector('.agent-chip-pinned'), null);
 
   // The empty state offers suggestions that fill the composer and never send.
   const suggestion = [...doc.querySelectorAll('.agent-suggestion')].find(node => node.textContent === 'Which hosts did it contact?');

@@ -63,7 +63,7 @@ use std::{
 };
 use tokio::sync::{Mutex, Semaphore};
 
-const UI_ASSETS: [&str; 124] = [
+const UI_ASSETS: [&str; 130] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -187,6 +187,12 @@ const UI_ASSETS: [&str; 124] = [
     "value_flow_view.js",
     "value_flow_view.css",
     "debugger_sidebar.js",
+    "debugger_sidebar_records.js",
+    "debugger_sidebar_dom.js",
+    "debugger_sidebar_threads.js",
+    "debugger_sidebar_watch.js",
+    "debugger_sidebar_observations.js",
+    "debugger_sidebar_mount.js",
     "debugger_sidebar.css",
 ];
 /// Flags blocking work (cross-references, an artifact map or a facts admission) as abandoned

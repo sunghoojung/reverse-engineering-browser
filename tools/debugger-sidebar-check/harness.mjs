@@ -1,19 +1,25 @@
 // Shared harness for tools/check-debugger-sidebar.mjs. It owns the command
 // line (an optional copy of debugger_sidebar.js) and REB_DEBUGGER_CASE, reads
-// the script and its stylesheet, and holds the stub event store, the linkedom
-// document with its stub backend, the wait and event helpers, and check(),
-// which runs one case and records its name.
+// the script, its parts and its stylesheet, and holds the stub event store,
+// the linkedom document with its stub backend, the wait and event helpers,
+// and check(), which runs one case and records its name.
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {createRequire} from 'node:module';
 import {fileURLToPath} from 'node:url';
 import {dirname, join, resolve} from 'node:path';
-import {runInNewContext} from 'node:vm';
+import {createContext, runInContext} from 'node:vm';
 import {setTimeout as sleep} from 'node:timers/promises';
 
 const root = fileURLToPath(new URL('../..', import.meta.url));
 const scriptPath = process.argv[2] ? resolve(process.argv[2]) : join(root, 'apps/research-ui/debugger_sidebar.js');
-const script = await readFile(scriptPath, 'utf8');
+// The sidebar's parts in the order index.html loads them after it, each read
+// from beside the script and run as a script of its own, as the page runs them.
+const html = await readFile(join(root, 'apps/research-ui/index.html'), 'utf8');
+const parts = [...html.matchAll(/<script src="(debugger_sidebar_\w+\.js)"><\/script>/g)].map(match => match[1]);
+assert(parts.length > 0, 'index.html loads the debugger sidebar parts');
+const scripts = [{name: 'debugger_sidebar.js', text: await readFile(scriptPath, 'utf8')},
+  ...await Promise.all(parts.map(async name => ({name, text: await readFile(join(dirname(scriptPath), name), 'utf8')})))];
 const css = await readFile(join(dirname(scriptPath), 'debugger_sidebar.css'), 'utf8');
 const {parseHTML} = createRequire(new URL('../ui-startup-deps/', import.meta.url))('linkedom');
 // The poll interval in the script; waits below are measured against it.
@@ -96,7 +102,8 @@ function mount({protocol = 'http:', store = createStore(), hold = null, failing 
   const context = {window, document, location, fetch, console: {...console, error: (...args) => errors.push(args.map(String).join(' '))}, setTimeout, clearTimeout, AbortController, AbortSignal: signals, DOMException,
     URL, URLSearchParams, TextEncoder, structuredClone, MutationObserver: window.MutationObserver, Event: window.Event,
     getComputedStyle: () => ({position: 'static'}), ...globals};
-  runInNewContext(script, context, {filename: 'debugger_sidebar.js'});
+  createContext(context);
+  for (const {name, text} of scripts) runInContext(text, context, {filename: name});
   const sidebar = document.querySelector('#debugger-sidebar'), toggle = document.querySelector('#source-debugger-toggle');
   const reads = () => requests.filter(entry => entry.url.startsWith('/api/native-debugger'));
   return {window, document, sidebar, toggle, requests, reads, reveals, errors, store, context, location,

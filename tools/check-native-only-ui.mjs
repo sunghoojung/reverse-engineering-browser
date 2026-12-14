@@ -463,9 +463,14 @@ assert.equal(contentLabel.hidden, true, 'only a live session is labeled');
 // pausing is one stated availability and never a control, captured names stay
 // text, only rows in view mount, and an observed frame scopes the Sources tree.
 {
-  for (const [path, assets] of [['scripts/build-research-app.sh', ['debugger_sidebar.js', 'debugger_sidebar.css']],
-    ['apps/origin-trace-backend/src/app.rs', ['"debugger_sidebar.js"', '"debugger_sidebar.css"']],
-    ['apps/research-ui/macos/OriginTraceApp.swift', ['/debugger_sidebar.js', '/debugger_sidebar.css']]]) {
+  // The registry first and the mount file, which calls into the others, last.
+  const sidebarScripts = [...html.matchAll(/<script src="(debugger_sidebar\w*\.js)"><\/script>/g)].map(match => match[1]);
+  assert.equal(sidebarScripts[0], 'debugger_sidebar.js', 'the section registry loads before its parts');
+  assert.equal(sidebarScripts.at(-1), 'debugger_sidebar_mount.js', 'the sidebar mounts after all its parts');
+  const sidebarAssets = [...sidebarScripts, 'debugger_sidebar.css'];
+  for (const [path, assets] of [['scripts/build-research-app.sh', sidebarAssets],
+    ['apps/origin-trace-backend/src/app.rs', sidebarAssets.map(asset => `"${asset}"`)],
+    ['apps/research-ui/macos/OriginTraceApp.swift', sidebarAssets.map(asset => `/${asset}`)]]) {
     const text = await readFile(join(root, path), 'utf8');
     for (const asset of assets) assert(text.includes(asset), `${path} ships ${asset}`);
   }

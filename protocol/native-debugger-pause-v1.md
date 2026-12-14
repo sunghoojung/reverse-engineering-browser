@@ -10,8 +10,8 @@ other session `get_native_debugger` reports the pausing debugger
 `unsupported` and every pausing action is refused before anything is sent.
 Browser requirements below is what an implementation has to do; it is the
 authority for both sides, and the contract peer in
-`apps/origin-trace-backend/src/native_debugger_pause.rs` is read against it
-exactly as a browser is.
+`apps/origin-trace-backend/src/native_debugger_pause/` (`engine.rs` and
+`peer.rs`) is read against it exactly as a browser is.
 
 Phase 3 of [#434](../docs/product/native-debugger-v1.md). Phase 1,
 [native debugger observation v1](native-debugger-observation-v1.md), keeps
@@ -522,7 +522,7 @@ Types 70 to 75 are reserved for this contract and unused in version 1.
 
 | Check | Covers |
 | --- | --- |
-| `apps/origin-trace-backend/src/native_debugger_pause.rs` tests | Framing, header and body agreement, every status the peer can reach, bounds, the real lease deadline, and the contract engine |
+| `apps/origin-trace-backend/src/native_debugger_pause/` tests (`tests.rs`, `engine/tests.rs`) | Framing, header and body agreement, every status the peer can reach, bounds, the real lease deadline, and the contract engine |
 | `apps/origin-trace-backend/tests/native_debugger_pause.rs` | The HTTP routes against the contract peer: a conditional breakpoint, scopes read in pages, stepping, resume, navigation retiring a generation, lease expiry, a same-process iframe, an action naming a document that is not the selection, a condition the debugger cannot evaluate, replacing a selection while paused, the whole client going away mid-pause, a peer that stops answering, and the disabled path |
 | `apps/origin-trace-backend/tests/mcp_stdio.rs` | The projection, the thirteen actions it offers and the four it deliberately does not, the tools hidden without `--allow-effects`, and that no page value or page-derived name reaches the model below `--allow-content`, including the raw-flag path that sets neither content flag |
 | `tools/check-debugger-pause-ui.mjs` | The interface sections against the same shapes |

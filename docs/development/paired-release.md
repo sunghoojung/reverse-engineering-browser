@@ -263,9 +263,10 @@ page built would also be a VM typed-array snapshot, which the browser holds
 against the renderer's 256 MiB artifact credit rather than the in-flight pool.
 
 The pausing debugger runs only in a session started with the "Pausing debugger
-(experiment)" option (`REB_NATIVE_DEBUGGER=1`); only then does
-`run-live-session.sh` pass `--reb-native-debugger` to Brave and
-`--native-debugger-socket` to the backend, by the policy in
+(experiment)" option (`REB_NATIVE_DEBUGGER=1`); only then does the live
+launcher pass `--reb-native-debugger` to Brave
+(`scripts/live-session/browser.sh`) and `--native-debugger-socket` to the
+backend (`scripts/live-session/helpers.sh`), by the policy in
 [native-debugger-v1.md](../product/native-debugger-v1.md#guard-rails). The
 v0.6.0 Brave serves it; its live checks are in the contract's
 [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification).

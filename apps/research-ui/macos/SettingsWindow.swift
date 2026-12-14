@@ -317,6 +317,9 @@ final class SettingsWindow: NSObject {
       modeNote.stringValue = "Mirrors the start panel's capture mode. REB_AUTOMATIC_CAPTURE_MODE, when Origin Trace is "
         + "opened with it, decides the session started at launch instead."
     }
+    // Each note is its control's help, so VoiceOver reads why a held control
+    // is dimmed; a disabled control stays out of the Tab order, as in AppKit.
+    for (_, button) in modeButtons { button.setAccessibilityHelp(modeNote.stringValue) }
 
     let held = LiveSessionOptions.held(environment)
     let saved = store.savedOptions
@@ -344,6 +347,7 @@ final class SettingsWindow: NSObject {
           + "which has no saved setting; br_table sites follow this choice."
       }
       note.stringValue = text
+      button.setAccessibilityHelp(text)
     }
 
     sharingButton.state = store.settings.dataSharing ? .on : .off

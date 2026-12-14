@@ -6415,6 +6415,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
     let browserNote: NSTextField = try settingsView(settings, "settings-option-browser_internal-note")
     XCTAssertEqual(browserInternal.state, .on, "the environment's value is what sessions use")
     XCTAssertFalse(browserInternal.isEnabled, "a held option cannot be changed here")
+    XCTAssertEqual(browserInternal.accessibilityHelp(), browserNote.stringValue, "VoiceOver reads why it is held")
     XCTAssertTrue(browserNote.stringValue.contains("REB_CAPTURE_BROWSER_INTERNAL=1") && browserNote.stringValue.contains("saved choice, off"),
       browserNote.stringValue)
     // REB_NATIVE_WASM_CALL_INDIRECT=0 has no option of its own; Settings names it beside Wasm dispatch sampling.

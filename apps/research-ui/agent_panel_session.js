@@ -13,6 +13,9 @@ function createAgentPanelSession(ctx) {
   const closeMenu = (...args) => ctx.closeMenu(...args);
   const closeSheet = (...args) => ctx.closeSheet(...args);
   const closePicker = (...args) => ctx.closePicker(...args);
+  // How many times each provider's key was removed, so that a model list asked
+  // for with a removed key is not kept when its answer arrives.
+  const keyRemovals = {};
 
   async function sessionKey() {
     const response = await fetch('/api/session/context', {cache: 'no-store'});
@@ -42,14 +45,19 @@ function createAgentPanelSession(ctx) {
   async function refreshModels() {
     const provider = view.provider, auth = authFor(provider), key = modelKey(provider);
     if (view.models[key]) return;
+    const removals = keyRemovals[provider];
     try {
       const result = await call('models', {provider, auth});
       // Without a key, or when the request is refused or fails, native answers
       // with the default model alone. The picker shows that with no list, so
       // nothing is kept and the next request asks the provider again.
-      if (!result.fromProvider) return;
+      if (!result.fromProvider || auth === 'key' && removals !== keyRemovals[provider]) return;
       view.models[key] = result.models;
-      if (!view.model[key]) view.model[key] = result.models.includes(result.defaultModel) ? result.defaultModel : result.models[0];
+      // A key's list also replaces a chosen model it lacks: turning on again
+      // after a removal can carry the last key's model back into the choice.
+      if (!view.model[key] || auth === 'key' && !result.models.includes(view.model[key])) {
+        view.model[key] = result.models.includes(result.defaultModel) ? result.defaultModel : result.models[0];
+      }
       scheduleRender();
     } catch { /* The default model remains selectable. */ }
   }
@@ -134,9 +142,19 @@ function createAgentPanelSession(ctx) {
   }
 
   async function removeKey() {
-    // The native app shows the confirmation; the web view has no dialog surface.
-    try { await call('clearKey', {provider: view.provider}); await refreshStatus(); }
-    catch (error) { appendNotice(bridgeFailure(error), 'error'); }
+    const provider = view.provider;
+    try {
+      // The native app shows the confirmation; the web view has no dialog surface.
+      const result = await call('clearKey', {provider});
+      // Cancelled, the key is still there. Removed, its model list and the model
+      // chosen from it go with it: the next key may not offer them.
+      if (result.providers?.find(item => item.id === provider)?.hasKey === false) {
+        keyRemovals[provider] = (keyRemovals[provider] ?? 0) + 1;
+        delete view.models[`${provider}:key`];
+        delete view.model[`${provider}:key`];
+      }
+      await refreshStatus();
+    } catch (error) { appendNotice(bridgeFailure(error), 'error'); }
   }
 
   // Turning on always passes the disclosure for the selected provider and payment.

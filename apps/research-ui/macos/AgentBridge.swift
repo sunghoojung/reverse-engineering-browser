@@ -42,8 +42,7 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     let standIn = AgentChatGPTAuth.standInDiscovery(environment)
     return AgentChatGPTAuth(
       session: urlSession, store: standIn == nil ? AgentKeychainSecretStore() : AgentMemorySecretStore(),
-      discovery: standIn ?? AgentChatGPTAuth.discoveryURL, isStandIn: standIn != nil,
-      openURL: { url in await MainActor.run { NSWorkspace.shared.open(url) } })
+      discovery: standIn ?? AgentChatGPTAuth.discoveryURL, isStandIn: standIn != nil, openURL: openBrowser)
   }()
 
   private var standIn: URL? { agentStandInBaseURL(environment) }
@@ -142,16 +141,22 @@ final class NativeAgentBridge: NSObject, WKScriptMessageHandlerWithReply {
     catch { NSLog("Origin Trace could not save the agent choices to %@: %@", preferencesURL.path, error.localizedDescription) }
   }
 
-  // `apiExecutable` is the bundled reb-api; check-agent-core passes its own.
-  init(webView: WKWebView, window: NSWindow, apiExecutable: URL = NativeAgentBridge.bundledAPI) {
+  // `apiExecutable` is the bundled reb-api and `openURL` the browser a
+  // ChatGPT sign-in opens; check-agent-core passes its own of each.
+  init(
+    webView: WKWebView, window: NSWindow, apiExecutable: URL = NativeAgentBridge.bundledAPI,
+    openURL: @escaping (URL) async -> Bool = { url in await MainActor.run { NSWorkspace.shared.open(url) } }
+  ) {
     self.webView = webView
     self.window = window
     self.bundledAPIExecutable = apiExecutable
+    self.openBrowser = openURL
     super.init()
   }
 
   nonisolated static var bundledAPI: URL { Bundle.main.bundleURL.appendingPathComponent("Contents/MacOS/OriginTraceAPI") }
   private let bundledAPIExecutable: URL
+  private let openBrowser: (URL) async -> Bool
 
   func prepareForLoad(_ url: URL) {
     navigationWillStart()

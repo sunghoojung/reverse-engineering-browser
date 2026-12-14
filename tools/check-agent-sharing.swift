@@ -6,20 +6,29 @@ import WebKit
 // operations the dock posts to webkit.messageHandlers.rebAgent, after the
 // document checks, against the loopback provider stand-in, the stand-in CLIs
 // and the real `reb-api mcp`. Off, nothing that could reach a model provider
-// runs. Taken away mid-stream, the stream, the tool call, the CLI and its
-// helpers, a model list in flight and a Grok launch in progress all end, and
-// nothing reaches the provider afterwards, a synthetic tool result included.
+// runs. Taken away mid-stream, the stream, the tool call, a ChatGPT sign-in
+// waiting in the browser, the CLI and its helpers, a model list in flight and
+// a Grok launch in progress all end, and nothing reaches the provider
+// afterwards, a synthetic tool result included.
 @MainActor
 enum AgentSharingChecks {
+  // The "browser" a ChatGPT sign-in opens: it only records the authorize
+  // address, so the sign-in waits at its loopback callback.
+  final class OpenedURLs {
+    private(set) var urls: [URL] = []
+    func open(_ url: URL) -> Bool { urls.append(url); return true }
+  }
+
   static func run(api: URL, endpoint: URL, root: URL, standIn: StandIn) async {
     let me = URL(fileURLWithPath: CommandLine.arguments[0]).standardizedFileURL.path
     let base = root.appendingPathComponent("sharing", isDirectory: true)
     let cliRoot = base.appendingPathComponent("agent-cli", isDirectory: true)
+    let issuer = OAuthStandIn()
     // Read once by the bridge when it is made. The stand-in provider and the
     // stand-in ChatGPT issuer keep it away from the Keychain.
     for (name, value) in [
       "REB_AGENT_PROVIDER_BASE_URL": standIn.url.absoluteString,
-      "REB_AGENT_OPENAI_DISCOVERY_URL": "http://127.0.0.1:9/.well-known/openid-configuration",
+      "REB_AGENT_OPENAI_DISCOVERY_URL": issuer.discovery.absoluteString,
       "REB_AGENT_TRANSCRIPT_DIR": base.appendingPathComponent("transcripts").path,
       "REB_AGENT_PREFERENCES": base.appendingPathComponent("agent-preferences.json").path,
       "REB_AGENT_CLI_DIR": cliRoot.path,
@@ -30,7 +39,8 @@ enum AgentSharingChecks {
     _ = NSApplication.shared
     let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 400, height: 300), styleMask: [.titled], backing: .buffered, defer: true)
     let webView = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
-    let bridge = NativeAgentBridge(webView: webView, window: window, apiExecutable: api)
+    let opened = OpenedURLs()
+    let bridge = NativeAgentBridge(webView: webView, window: window, apiExecutable: api, openURL: { opened.open($0) })
     var sharing = false
     bridge.sharingAllowed = { sharing }
     bridge.sharingSaved = { sharing }
@@ -96,6 +106,10 @@ enum AgentSharingChecks {
     check((await engine())["phase"] as? String == "off", "the agent stays off")
     check((await call("subscriptionStatus", ["provider": "chatgpt"])).error == nil, "the local ChatGPT sign-in state still answers")
     check(standIn.requests.count == sentAtStart, "sharing off sends nothing to the provider")
+    check(opened.urls.isEmpty && issuer.authorizeQueries.isEmpty, "sharing off starts no ChatGPT sign-in")
+    // The agent's transcript is made when it starts, before its tool server:
+    // none means enable never got past the first gate, so no reb-api mcp ran.
+    check(!exists(base.appendingPathComponent("transcripts")), "sharing off never starts the agent or its tool server")
     check(recorded(claudeDirectory).isEmpty && recorded(grokDirectory).isEmpty,
       "sharing off runs no CLI: \(recorded(claudeDirectory)) \(recorded(grokDirectory))")
 
@@ -114,6 +128,17 @@ enum AgentSharingChecks {
     check(head.value?["status"] as? Int == 200, "a stream starts while sharing is on: \(head)")
     let closedBefore = standIn.holdsClosedByClient
     let toolCall = Task { await call("toolCall", ["name": "wait_for_events", "arguments": ["timeout_ms": 20000], "approved": false]) }
+    var signInEnded = false
+    let signIn = Task {
+      let answer = await call("subscriptionSignIn", ["provider": "chatgpt"])
+      signInEnded = true
+      return answer
+    }
+    await wait("the ChatGPT sign-in to open the browser") { opened.urls.count == 1 }
+    let waitingStatus = (await call("subscriptionStatus", ["provider": "chatgpt"])).value ?? [:]
+    check(waitingStatus["waiting"] as? Bool == true, "a ChatGPT sign-in waits in the browser: \(waitingStatus)")
+    let redirect = URLComponents(url: opened.urls[0], resolvingAgainstBaseURL: false)?.queryItems?
+      .first { $0.name == "redirect_uri" }?.value.flatMap(URL.init(string:))
     try? await Task.sleep(nanoseconds: 500_000_000)
     let sentBeforeOff = standIn.requests.count
     let turnedOff = Date()
@@ -123,6 +148,16 @@ enum AgentSharingChecks {
     let toolAnswer = await toolCall.value
     check(Date().timeIntervalSince(turnedOff) < 5, "the tool call in flight ends with the agent, not at its timeout")
     check(toolAnswer.error != nil || toolAnswer.value?["isError"] as? Bool == true, "the tool call in flight ends as an error: \(toolAnswer)")
+    // The sign-in would otherwise wait five minutes for the browser.
+    await wait("the ChatGPT sign-in waiting in the browser to end", timeout: 3) { signInEnded }
+    let signInAnswer = await signIn.value
+    check(signInAnswer.error != nil, "the ChatGPT sign-in ends as an error: \(signInAnswer)")
+    let afterStatus = (await call("subscriptionStatus", ["provider": "chatgpt"])).value ?? [:]
+    check(afterStatus["waiting"] as? Bool == false && afterStatus["signedIn"] as? Bool == false,
+      "no ChatGPT sign-in waits once sharing is taken away: \(afterStatus)")
+    var callbackAnswered = false
+    if let redirect { callbackAnswered = (try? await URLSession.shared.data(from: redirect)) != nil }
+    check(redirect != nil && !callbackAnswered, "the sign-in's loopback callback is closed")
     let synthetic = await call("providerFetch", fetch("on-2", "Stopped before this call ran."))
     check(synthetic.error?.hasPrefix("Data sharing is off") == true, "the next model request, with the synthetic tool result, is refused: \(synthetic)")
     for (op, body) in contacting { check(await refused(op, body), "after sharing is taken away, \(op) is refused") }

@@ -1026,295 +1026,6 @@
     return view.selection ? `kind=${view.selection.kind} ${view.selection.identifiers}` : '';
   }
 
-  async function sessionKey() {
-    const response = await fetch('/api/session/context', {cache: 'no-store'});
-    if (!response.ok) throw new Error('The session identity could not be read.');
-    const instance = (await response.json()).instance_id;
-    if (typeof instance !== 'string' || !instance) throw new Error('The session identity could not be read.');
-    return instance;
-  }
-
-  async function refreshStatus() {
-    try {
-      view.status = await call('status');
-      applyPreferences(view.status.preferences);
-      syncEngine(view.status.engine);
-      view.surfaceError = '';
-      if (view.status.available) {
-        if (authFor() === 'subscription' && loopFor() === 'cli' && subscriptionOf(view.provider).signedIn === undefined) checkSubscription();
-        if (credential().ready) refreshModels();
-      }
-    } catch (error) {
-      view.status = {available: false, reason: 'offline-workspace'};
-      view.surfaceError = bridgeFailure(error);
-    }
-    scheduleRender();
-  }
-
-  async function refreshModels() {
-    const provider = view.provider, auth = authFor(provider), key = modelKey(provider);
-    if (view.models[key]) return;
-    try {
-      const result = await call('models', {provider, auth});
-      view.models[key] = result.models;
-      if (!view.model[key]) view.model[key] = result.models.includes(result.defaultModel) ? result.defaultModel : result.models[0];
-      scheduleRender();
-    } catch { /* The default model remains selectable. */ }
-  }
-
-  // A CLI is asked whether it is signed in only when its subscription is chosen.
-  async function checkSubscription(id = view.provider) {
-    if (view.checking[id]) return;
-    view.checking[id] = true;
-    scheduleRender();
-    try {
-      view.subs[id] = await call('subscriptionStatus', {provider: id});
-    } catch (error) {
-      view.subs[id] = {signedIn: false, reason: bridgeFailure(error)};
-    } finally {
-      view.checking[id] = false;
-    }
-    if (id === view.provider && credential(id).ready) refreshModels();
-    scheduleRender();
-  }
-
-  // The provider and payment turning on would use. A CLI is asked whether it
-  // is signed in only when its subscription is chosen.
-  function setChoice(id, mode) {
-    if (view.phase !== 'off') return;
-    let remember = false;
-    if (view.provider !== id) {
-      view.provider = id;
-      view.setupNotice = '';
-      remember = true;
-    }
-    if (mode && providerInfo(id)?.supportsKey !== false && view.auth[id] !== mode) {
-      view.auth[id] = mode;
-      view.setupNotice = '';
-      remember = true;
-    }
-    // Native saves the provider and payment for the next app run.
-    if (remember && view.native) call('remember', {provider: id, auth: authFor(id)}).catch(() => {});
-    if (authFor(id) === 'subscription' && loopFor(id) === 'cli' && subscriptionOf(id).signedIn === undefined) checkSubscription(id);
-    if (credential(id).ready) refreshModels();
-    render();
-  }
-  const chooseProvider = id => setChoice(id);
-  const chooseAuth = mode => setChoice(view.provider, mode);
-
-  const accountActions = {
-    signIn: async () => {
-      view.signingIn = true;
-      render();
-      try {
-        view.subs.chatgpt = await call('subscriptionSignIn', {provider: 'chatgpt'});
-        await refreshStatus();
-        delete view.subs.chatgpt;
-        refreshModels();
-      } catch (error) {
-        appendNotice(bridgeFailure(error), 'error');
-      } finally {
-        view.signingIn = false;
-        render();
-      }
-    },
-    cancelSignIn: () => { call('subscriptionCancel', {provider: 'chatgpt'}).catch(() => {}); },
-    check: () => checkSubscription(),
-  };
-
-  async function signOut() {
-    try {
-      const result = await call('subscriptionSignOut', {provider: 'chatgpt'});
-      if (result?.notice) appendNotice(result.notice);
-      delete view.subs.chatgpt;
-      await refreshStatus();
-    } catch (error) { appendNotice(bridgeFailure(error), 'error'); }
-  }
-
-  async function addKey() {
-    try {
-      await call('setKey', {provider: view.provider});
-      await refreshStatus();
-      await refreshModels();
-    } catch (error) { appendNotice(bridgeFailure(error), 'error'); }
-    focusDefault();
-  }
-
-  async function removeKey() {
-    // The native app shows the confirmation; the web view has no dialog surface.
-    try { await call('clearKey', {provider: view.provider}); await refreshStatus(); }
-    catch (error) { appendNotice(bridgeFailure(error), 'error'); }
-  }
-
-  // Turning on always passes the disclosure for the selected provider and payment.
-  function requestConsent(level) {
-    if (view.phase !== 'off' || view.turning || !view.status?.available) return;
-    if (typeof level === 'string' && permissionRank(level) >= 0) view.permission = level;
-    const state = credential();
-    if (!state.ready) { view.setupNotice = {text: state.text || 'This provider is not ready yet.', kind: 'error'}; render(); return; }
-    view.setupNotice = '';
-    view.consenting = true;
-    render();
-    document.getElementById('agent-consent-accept')?.focus();
-  }
-
-  // Enables native for one session and builds the loop that drives it.
-  async function startAgent({provider, auth, model, permission, key}) {
-    view.sessionKey = key;
-    const result = await call('enable', {provider, auth, model, permission, sessionKey: key});
-    if ((result.engine?.loop ?? loopFor(provider, auth)) === 'cli') {
-      runtime = createCliRuntime();
-    } else {
-      let api;
-      try { api = await loadRuntime(provider); }
-      catch (error) { view.status = await call('disable'); syncEngine(view.status.engine); throw error; }
-      runtime = api.createAgentRuntime({
-        bridge: {call, onFetchEvent: listener => { fetchListener = listener; }},
-        provider, model: result.engine?.model ?? model, tools: result.tools ?? [], emit: handleRuntimeEvent,
-        permission: result.engine?.permission ?? 'read-only',
-      });
-    }
-    view.status = result;
-    syncEngine(result.engine);
-  }
-
-  async function confirmConsent() {
-    view.consenting = false;
-    view.turning = true;
-    view.setupNotice = '';
-    render();
-    try {
-      const key = await sessionKey();
-      const level = view.permission;
-      // Native saves the level, provider and payment once it is on; the
-      // next consent, in this run or a later one, starts from them.
-      await startAgent({provider: view.provider, auth: authFor(), model: view.model[modelKey()] ?? '', permission: level, key});
-      const page = await call('transcript', {});
-      view.olderBefore = page.before ?? null;
-      view.olderAvailable = view.olderBefore !== null;
-      const restored = page.rows ?? [];
-      transcript.clear();
-      if (restored.length) {
-        ingestRows(restored);
-        transcript.add({id: rowId('n'), role: 'notice', text: 'Earlier rows from this session. They are shown here and not resent to the model.'});
-      }
-      noteUnreadable(page);
-      await call('panel', {visible: true});
-    } catch (error) {
-      appendNotice(bridgeFailure(error), 'error');
-    } finally {
-      view.turning = false;
-      scheduleTranscript(true);
-      render();
-      focusDefault();
-    }
-  }
-
-  // A new conversation is the same session, provider, model and permission
-  // the researcher already agreed to, started again with an empty history.
-  // Earlier rows stay in the local transcript unless it is cleared.
-  async function restartConversation({clear = false} = {}) {
-    if (view.phase === 'off' || view.running || view.turning) return;
-    const engine = view.status?.engine ?? {};
-    const choice = {provider: engine.provider ?? view.provider, auth: engine.auth ?? authFor(), model: engine.model ?? '',
-      permission: engine.permission ?? 'read-only'};
-    const had = transcript.rows().length > 0 || view.olderAvailable;
-    view.turning = true;
-    render();
-    try {
-      const key = await sessionKey();
-      if (key !== view.sessionKey) {
-        // Consent was for that session; a different one asks again.
-        view.turning = false;
-        await turnOff();
-        appendNotice('The capture session changed. Turn the agent on again for this one.');
-        return;
-      }
-      if (clear) await call('clearTranscript');
-      runtime?.dispose();
-      runtime = null;
-      fetchListener = null;
-      await startAgent({...choice, key});
-      transcript.clear();
-      heights.clear();
-      citeChecks.clear();
-      lastWindow = '';
-      view.pins = [];
-      view.usage = null;
-      view.olderBefore = null;
-      view.olderAvailable = !clear && had;
-      await call('panel', {visible: true});
-    } catch (error) {
-      appendNotice(bridgeFailure(error), 'error');
-    } finally {
-      view.turning = false;
-      scheduleTranscript(true);
-      render();
-    }
-  }
-
-  // Choosing another provider, payment or model while on is the same as
-  // switching off by hand, choosing, and turning on again behind the disclosure.
-  async function switchTo(id, mode, model) {
-    if (view.running || view.turning) return;
-    closePicker(false);
-    await turnOff();
-    setChoice(id, mode);
-    if (model) view.model[modelKey(id)] = model;
-    if (credential().ready) requestConsent();
-    focusDefault();
-  }
-
-  // Lowering applies at once, in native first: the next tool call and the
-  // next model call use the new level, and the conversation continues.
-  async function lowerPermission(level) {
-    if (view.phase === 'off' || permissionRank(level) < 0 || permissionRank(level) >= permissionRank(runningPermission())) return;
-    try {
-      const result = await call('lowerPermission', {permission: level});
-      view.status = result;
-      syncEngine(result.engine);
-      runtime?.setPermission?.({permission: level, tools: result.tools ?? []});
-      view.permission = level;
-      const info = permissionInfo(level);
-      appendNotice(`Permission lowered to ${info.label}. ${info.text}`);
-      persist({role: 'notice', text: `Permission lowered to ${info.label}.`});
-    } catch (error) { appendNotice(bridgeFailure(error), 'error'); }
-    render();
-  }
-
-  // Raising is turning on again: off, then consent with the next level chosen.
-  async function raisePermission() {
-    if (view.phase === 'off' || view.running || view.turning) return;
-    const next = PERMISSIONS[Math.min(PERMISSIONS.length - 1, permissionRank(runningPermission()) + 1)].id;
-    const choice = activeChoice();
-    await turnOff();
-    setChoice(choice.provider, choice.auth);
-    if (choice.model) view.model[modelKey(choice.provider)] = choice.model;
-    if (credential().ready) requestConsent(next);
-    focusDefault();
-  }
-
-  async function turnOff() {
-    runtime?.dispose();
-    runtime = null;
-    fetchListener = null;
-    view.running = false;
-    try { const result = await call('disable'); view.status = result; syncEngine(result.engine); }
-    catch (error) { appendNotice(bridgeFailure(error), 'error'); }
-    view.consenting = false;
-    view.pins = [];
-    view.olderAvailable = false;
-    transcript.clear();
-    heights.clear();
-    citeChecks.clear();
-    lastWindow = '';
-    closeMenu(false);
-    closePicker(false);
-    closeSheet(false);
-    render();
-    scheduleTranscript(true);
-  }
-
   // Where focus goes when a state appears: the composer when on, otherwise the
   // next decision in the centered state.
   let autoFocused = null;
@@ -1425,26 +1136,30 @@
   // Parts of the dock, each a function of `ctx`, are made here in this order:
   // createAgentPanelChoices (agent_panel_choices.js),
   // createAgentPanelTranscript (agent_panel_transcript.js),
-  // createAgentPanelTools (agent_panel_tools.js), and createAgentPanelLoop
-  // (agent_panel_loop.js). `ctx` reads, and where a part assigns one writes,
-  // this closure's variables, and holds the models, elements and functions the
-  // parts call. Each part adds what later parts and this file call; a part
-  // calls a later part's function through `ctx`, when it is called. All of
-  // them are made before the first render.
+  // createAgentPanelTools (agent_panel_tools.js), createAgentPanelLoop
+  // (agent_panel_loop.js), and createAgentPanelSession
+  // (agent_panel_session.js). `ctx` reads, and where a part assigns one
+  // writes, this closure's variables, and holds the models, elements and
+  // functions the parts call. Each part adds what later parts and this file
+  // call; a part calls a later part's function through `ctx`, when it is
+  // called. All of them are made before the first render.
   const ctx = {
     get lastWindow() { return lastWindow; }, set lastWindow(value) { lastWindow = value; },
     get approvalFocus() { return approvalFocus; }, set approvalFocus(value) { approvalFocus = value; },
-    get runtime() { return runtime; },
-    get fetchListener() { return fetchListener; },
-    ...model, dock, rowId, call, element, button, view, transcript, citeChecks, heights, mountedRows, icon, log, spacerTop, rowsHost, spacerBottom,
-    input, bridgeFailure, restoreFocus, focusKeyIn, appendNotice, scheduleTranscript, render, refreshStatus
+    get runtime() { return runtime; }, set runtime(value) { runtime = value; },
+    get fetchListener() { return fetchListener; }, set fetchListener(value) { fetchListener = value; },
+    ...model, dock, rowId, call, element, button, view, transcript, citeChecks, heights, mountedRows, applyPreferences, icon, log, spacerTop,
+    rowsHost, spacerBottom, input, bridgeFailure, restoreFocus, focusKeyIn, closeMenu, closeSheet, closePicker, appendNotice, scheduleRender,
+    scheduleTranscript, render, focusDefault
   };
   const {providerInfo, authFor, loopFor, modelKey, modesOf, CLI_NAMES, subscriptionOf, standInApplies, credential, credentialBadge, modelName,
     selectedModel, modelsFor, activeChoice, choiceLabel, count, statusDetail, runningPermission, disclosureText, shortDisclosure,
     badgeNode} = Object.assign(ctx, createAgentPanelChoices(ctx));
-  const {renderTranscript, loadOlder, ingestRows, noteUnreadable} = Object.assign(ctx, createAgentPanelTranscript(ctx));
+  const {renderTranscript, loadOlder} = Object.assign(ctx, createAgentPanelTranscript(ctx));
   Object.assign(ctx, createAgentPanelTools(ctx));
-  const {syncEngine, loadRuntime, persist, handleRuntimeEvent, createCliRuntime} = Object.assign(ctx, createAgentPanelLoop(ctx));
+  const {persist} = Object.assign(ctx, createAgentPanelLoop(ctx));
+  const {refreshStatus, setChoice, chooseProvider, chooseAuth, accountActions, signOut, removeKey, requestConsent, confirmConsent,
+    restartConversation, switchTo, lowerPermission, raisePermission, turnOff} = Object.assign(ctx, createAgentPanelSession(ctx));
 
   toggle.addEventListener('click', () => setOpen(!view.open));
   document.addEventListener('keydown', event => {

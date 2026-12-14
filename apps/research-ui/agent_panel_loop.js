@@ -7,7 +7,9 @@
  * agent_panel.js. */
 function createAgentPanelLoop(ctx) {
   'use strict';
-  const {call, view, transcript, heights, bridgeFailure, appendNotice, scheduleTranscript, render, refreshStatus} = ctx;
+  const {call, view, transcript, heights, bridgeFailure, appendNotice, scheduleTranscript, render} = ctx;
+  // Made by a later part (agent_panel_session.js), so looked up when called.
+  const refreshStatus = (...args) => ctx.refreshStatus(...args);
 
   // The running state belongs to the graph in this page, not to native status.
   function syncEngine(engine) {

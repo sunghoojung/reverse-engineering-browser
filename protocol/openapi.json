@@ -317,6 +317,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/session.rs",
+              "symbol": "App::session_context_route"
             }
           ]
         },
@@ -714,6 +718,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/decoder.rs",
+              "symbol": "Decoder::state"
             }
           ]
         },
@@ -820,6 +828,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/library.rs",
+              "symbol": "App::library_route"
             }
           ]
         },
@@ -926,6 +938,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/library.rs",
+              "symbol": "App::library_route"
             }
           ]
         },
@@ -990,6 +1006,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/analyst.rs",
+              "symbol": "Analyst::state"
             }
           ]
         },
@@ -1333,6 +1353,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/flow.rs",
+              "symbol": "App::origin_trace_route"
             }
           ]
         },
@@ -1481,6 +1505,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/requests.rs",
+              "symbol": "App::request_headers_route"
             }
           ]
         },
@@ -1629,6 +1657,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/requests.rs",
+              "symbol": "App::request_cookies_route"
             }
           ]
         },
@@ -1779,6 +1811,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/requests.rs",
+              "symbol": "App::cookie_provenance_route"
             }
           ]
         },
@@ -1953,6 +1989,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/requests.rs",
+              "symbol": "App::signal_profile_route"
             }
           ]
         },
@@ -2035,6 +2075,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/flow.rs",
+              "symbol": "App::flow_graph_route"
             }
           ]
         },
@@ -2216,6 +2260,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/flow.rs",
+              "symbol": "App::flow_paths_route"
             }
           ]
         },
@@ -2660,6 +2708,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/events.rs",
+              "symbol": "App::events_route"
             }
           ]
         },
@@ -4095,6 +4147,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/artifacts.rs",
+              "symbol": "App::artifacts_route"
             }
           ]
         },
@@ -4286,6 +4342,10 @@
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "symbol": "App::vm_analysis_route"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
               "symbol": "analysis_input_signature"
             }
           ]
@@ -4421,6 +4481,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "symbol": "App::opcode_workspace_route"
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
@@ -4668,6 +4732,10 @@
               "symbol": "App::get"
             },
             {
+              "path": "apps/origin-trace-backend/src/app/artifacts.rs",
+              "symbol": "App::artifact_search_route"
+            },
+            {
               "path": "apps/origin-trace-backend/src/artifact_text.rs",
               "symbol": "search"
             }
@@ -4828,6 +4896,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/artifacts.rs",
+              "symbol": "App::artifact_text_route"
             },
             {
               "path": "apps/origin-trace-backend/src/artifact_text.rs",
@@ -5024,6 +5096,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/artifacts.rs",
+              "symbol": "App::artifact_content_route"
             }
           ]
         },
@@ -9947,6 +10023,10 @@
               "symbol": "App::get"
             },
             {
+              "path": "apps/origin-trace-backend/src/app/sources.rs",
+              "symbol": "App::source_facts_route"
+            },
+            {
               "path": "apps/origin-trace-backend/src/source_facts.rs",
               "symbol": "admit"
             },
@@ -10216,6 +10296,10 @@
               "symbol": "App::get"
             },
             {
+              "path": "apps/origin-trace-backend/src/app/sources.rs",
+              "symbol": "App::source_fact_rows_route"
+            },
+            {
               "path": "apps/origin-trace-backend/src/source_facts.rs",
               "symbol": "Report::page"
             }
@@ -10412,6 +10496,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/sources.rs",
+              "symbol": "App::source_format_route"
             },
             {
               "path": "apps/origin-trace-backend/src/source_format.rs",
@@ -11896,6 +11984,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/flow.rs",
+              "symbol": "App::xrefs_route"
             }
           ]
         },
@@ -12019,6 +12111,10 @@
             {
               "path": "apps/origin-trace-backend/src/app.rs",
               "symbol": "App::get"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
+              "symbol": "App::host_links_route"
             },
             {
               "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",

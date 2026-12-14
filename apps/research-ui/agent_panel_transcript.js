@@ -2,13 +2,16 @@
  * with createAgentPanelTranscript): rows drawn from the safe markdown subset
  * with verified citations and colored code, only the rows near the viewport
  * mounted once the log is long, and earlier rows read back from the local
- * transcript.
+ * transcript. Tool calls and approvals are drawn by agent_panel_tools.js.
  * `ctx` is the dock's shared state (see agent_panel.js). This file loads
  * before agent_panel.js. */
 function createAgentPanelTranscript(ctx) {
   'use strict';
   const {dock, rowId, call, element, button, view, transcript, citeChecks, heights, mountedRows, icon, log, spacerTop, rowsHost, spacerBottom, input,
-    restoreFocus, focusKeyIn, toolRow, approvalRow, scheduleTranscript, formatBytes, citeKey, citeLabel, parseMarkdown, verifyCitation} = ctx;
+    restoreFocus, focusKeyIn, scheduleTranscript, formatBytes, citeKey, citeLabel, parseMarkdown, verifyCitation} = ctx;
+  // Made by a later part (agent_panel_tools.js), so looked up when called.
+  const toolRow = (...args) => ctx.toolRow(...args);
+  const approvalRow = (...args) => ctx.approvalRow(...args);
 
   // Below this every row stays mounted, which is cheaper than measuring them.
   const WINDOW_THRESHOLD = 80;

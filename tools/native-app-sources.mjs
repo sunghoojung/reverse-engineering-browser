@@ -16,6 +16,7 @@ export const nativeAppSourceFiles = [
   'LocalContentHandler+AnalystWorkspace.swift',
   'LocalContentHandler+AnalystRunner.swift',
   'LocalContentHandler+Artifacts.swift',
+  'LocalContentHandler+RequestSignals.swift',
 ];
 
 export async function readNativeAppSource(root) {

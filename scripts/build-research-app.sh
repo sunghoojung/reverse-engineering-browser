@@ -55,6 +55,7 @@ app_sources=(
   "${repo_root}/apps/research-ui/macos/LocalContentHandler+AnalystWorkspace.swift"
   "${repo_root}/apps/research-ui/macos/LocalContentHandler+AnalystRunner.swift"
   "${repo_root}/apps/research-ui/macos/LocalContentHandler+Artifacts.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler+RequestSignals.swift"
 )
 stored_evidence_backend_source="${repo_root}/apps/research-ui/macos/StoredEvidenceBackend.swift"
 workspace_lease_source="${repo_root}/apps/research-ui/macos/NativeWorkspaceLease.swift"

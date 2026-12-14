@@ -22165,7 +22165,8 @@
                     "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchInventory"
                   },
                   "dispatch_classification": {
-                    "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchClassification"
+                    "$ref": "#/components/schemas/VmAnalysis/$defs/dispatchClassification",
+                    "description": "Present in producer 1.6.0 and later: structural dispatch-site classification, contract vm-dispatch-classification-v1. Interpretation only."
                   }
                 }
               },

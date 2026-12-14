@@ -263,7 +263,8 @@ async function checkAppWiring(root) {
   const start = app.indexOf("      // Search all files: the backend's artifact search");
   const end = app.indexOf("      document.querySelector('#source-quick-open').addEventListener('click', openQuickOpen);");
   assert(start >= 0 && end > start, 'Missing Search all files block');
-  const syntax = await readFile(join(root, 'apps/research-ui/source_syntax.js'), 'utf8');
+  const syntax = (await Promise.all(['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js']
+    .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('\n');
   const artifact = (id, kind = 'javascript', extra = {}) => ({artifact_id: id, session_id: '1', kind, url: `https://fixture.invalid/${id}`, byte_size: 10, sha256: id.repeat(64).slice(0, 64), ...extra});
   const calls = [];
   let screen = 'sources';

@@ -171,7 +171,8 @@ async function checkConsolePaneScroll(root) {
 }
 
 export async function checkConsoleCompletion(root) {
-  const syntax = await readFile(join(root, 'apps/research-ui/source_syntax.js'), 'utf8');
+  const syntax = (await Promise.all(['source_syntax.js', 'source_syntax_mapping.js', 'source_syntax_pretty.js', 'source_syntax_tokens.js', 'source_syntax_highlight.js']
+    .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')))).join('\n');
   const completion = await readFile(join(root, 'apps/research-ui/native_console_completion.js'), 'utf8');
   const {suggest, query, lex, tokens} = runInNewContext(syntax + completion +
     ';({suggest:nativeConsoleSuggestions,query:nativeConsoleCompletionQuery,lex:nativeConsoleLex,tokens:sourcePrettyTokens})');

@@ -84,7 +84,9 @@ async function mount(root, fetch) {
   get('level').value = 'all';
   get('scroll').append(get('output'));
   get('source').value = '';
-  const source = await readFile(join(root, 'apps/research-ui/native_console.js'), 'utf8');
+  // The Console's parts load before it, as index.html loads them.
+  const [transcriptPart, resultsPart, documentStartPart, source] = await Promise.all(['native_console_transcript.js', 'native_console_results.js',
+    'native_console_document_start.js', 'native_console.js'].map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')));
   const context = {
     document, TextEncoder, console, setTimeout, clearTimeout, setInterval() {},
     ResizeObserver: class { observe() {} }, MutationObserver: class { observe() {} }, CustomEvent: class {},
@@ -93,7 +95,7 @@ async function mount(root, fetch) {
     codeViewColor: (node, text) => { node.append(document.createTextNode(text)); return node; },
     sourcePrettyTokens: () => [], fetch,
   };
-  runInNewContext(source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, refreshLiveDocuments, runtime, poll, watchSession: typeof watchSession === "function" ? watchSession : undefined};})();'), context);
+  runInNewContext(`${transcriptPart}\n${resultsPart}\n${documentStartPart}\n` + source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, refreshLiveDocuments, runtime, poll, watchSession: typeof watchSession === "function" ? watchSession : undefined};})();'), context);
   const settle = async () => { for (let i = 0; i < 40; i++) await Promise.resolve(); };
   const select = async id => { get('target').value = id; await get('target').emit('change'); };
   const consent = async () => { get('live-consent').checked = true; await get('live-consent').emit('change'); };

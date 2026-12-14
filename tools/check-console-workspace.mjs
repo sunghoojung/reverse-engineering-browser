@@ -296,14 +296,17 @@ export async function checkConsoleDOM(root) {
   const summary=new Node('summary'),menu=new Node();menu.className='native-console-connection-body';get('connection').append(summary,menu);menu.append(get('start'),get('stop'),get('refresh'));get('target').append(new Node('option'));
   get('level').value='all';get('scroll').append(get('output'));get('output').clientHeight=100;get('scroll').clientHeight=1e9;get('source').value='';
   const fixture=createConsoleFixture();let copies=0;
-  const source=await readFile(join(root,'apps/research-ui/native_console.js'),'utf8');
+  // The Console's parts load before it, as index.html loads them.
+  const [transcriptPart,resultsPart,documentStartPart,source]=await Promise.all(['native_console_transcript.js','native_console_results.js','native_console_document_start.js','native_console.js']
+    .map(name=>readFile(join(root,'apps/research-ui',name),'utf8')));
+  const parts=`${transcriptPart}\n${resultsPart}\n${documentStartPart}\n`;
   // Animation frames run only when a check advances them, 16 ms apart.
   const animation=[];let clock=0;
   const frames=(count=1)=>{for(let frame=0;frame<count;frame+=1){clock+=16;for(const callback of animation.splice(0))callback(clock);}};
   const context={document,TextEncoder,console,setTimeout,clearTimeout,setInterval(){},requestAnimationFrame:callback=>animation.push(callback),ResizeObserver:class{observe(){}},MutationObserver:class{observe(){}},CustomEvent:class{},navigator:{clipboard:{writeText:async()=>{copies++;}}},createNativeConsoleCompletion:()=>({close(){},keydown(){return false;}}),codeViewColor:(node,text)=>{node.append(document.createTextNode(text));return node;},sourcePrettyTokens:()=>[],fetch:async(path,options)=>{const reply=await fixture.respond(path,options?.body?JSON.parse(options.body):null);return {ok:reply.status===200,status:reply.status,json:async()=>reply.body};}};
   // The layout extent becomes settable so a model transcript can pass it.
-  const staged=source.replace('const transcriptExtent = 1 << 24;','let transcriptExtent = 1 << 24;');assert.notEqual(staged,source,'the transcript extent is declared where the fixture expects it');
-  runInNewContext(staged.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, logs, poll, renderControls, extent:value=>{transcriptExtent=value;}, state:()=>({session,pending,submitting,generation,outputGeneration,entries:transcript.size()})};})();'),context);
+  const staged=transcriptPart.replace('const transcriptExtent = 1 << 24;','let transcriptExtent = 1 << 24; ctx.extent = value => { transcriptExtent = value; };');assert.notEqual(staged,transcriptPart,'the transcript extent is declared where the fixture expects it');
+  runInNewContext(`${staged}\n${resultsPart}\n${documentStartPart}\n`+source.replace(/\}\)\(\);\s*$/, 'globalThis.testConsole = {initialize, logs, poll, renderControls, extent:value=>{ctx.extent(value);}, state:()=>({session,pending,submitting,generation,outputGeneration,entries:transcript.size()})};})();'),context);
   // Exercise production disclosure listeners separately from the scheduling
   // counterexample: positioning and inside pointers must never close the menu.
   get('connection').open=true;await get('connection').emit('toggle');
@@ -590,7 +593,7 @@ export async function checkConsoleDOM(root) {
   // Opening without a usable Console focuses the unavailable state's own action
   // and leaves Session settings closed, but only while that state is visible
   // and no live document is offered; otherwise the settings stay reachable.
-  runInNewContext(source.replace(/\}\)\(\);\s*$/, 'globalThis.focusConsole = {focusPrompt, set: next => {({session, available, documentSource, liveAvailable, checking} = {session, available, documentSource, liveAvailable, checking, ...next});}};})();'),context);
+  runInNewContext(parts+source.replace(/\}\)\(\);\s*$/, 'globalThis.focusConsole = {focusPrompt, set: next => {({session, available, documentSource, liveAvailable, checking} = {session, available, documentSource, liveAvailable, checking, ...next});}};})();'),context);
   const focusConsole=context.focusConsole;
   const prompt=(state,emptyHidden)=>{focusConsole.set({session:null,available:false,documentSource:'disposable',liveAvailable:false,checking:false,...state});
     get('empty').hidden=emptyHidden;get('connection').open=false;document.activeElement=null;focusConsole.focusPrompt();return {open:get('connection').open,focus:document.activeElement};};

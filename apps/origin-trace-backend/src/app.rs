@@ -1,6 +1,9 @@
+mod events;
 mod http;
+mod native;
 mod query;
 mod response;
+mod session;
 #[cfg(test)]
 mod tests;
 mod work;
@@ -9,7 +12,7 @@ use crate::{
     analysis_catalog,
     analyst::Analyst,
     artifact_map, artifact_query, artifact_text, backend_map,
-    capture::{self, Capture, StopRefusal},
+    capture::{self, Capture},
     config::{CaptureMode, Options},
     decoder::Decoder,
     deobfuscation::Deobfuscator,
@@ -23,8 +26,8 @@ use crate::{
     owned_vm_debugger::OwnedVmDebugger,
     request_cookies, request_har, request_headers,
     request_index::{self, RequestIndex},
-    session_context, session_summary, source_facts, source_format, validation, vm, wasm, wasm_diff,
-    wasm_graph, wasm_identification, wasm_pseudocode, wasm_value_flow,
+    source_facts, source_format, validation, vm, wasm, wasm_diff, wasm_graph, wasm_identification,
+    wasm_pseudocode, wasm_value_flow,
     workspace::{Kind, Store},
 };
 use axum::{
@@ -33,11 +36,10 @@ use axum::{
     http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
 };
+pub(crate) use events::validate_event;
 use http::handle;
 pub(crate) use query::Query;
-use response::{
-    bytes_response, etag_json, matches_etag, not_modified, pieces_response, tagged_json,
-};
+use response::{bytes_response, etag_json, matches_etag, not_modified, pieces_response};
 use serde_json::{Value, json};
 use sha2::Digest;
 use std::{
@@ -270,9 +272,6 @@ pub struct App {
 }
 /// How often, and for how long at a time, the background indexer folds.
 const INDEX_INTERVAL: Duration = Duration::from_secs(1);
-/// How long an event poll folds appended records into the gap totals; the
-/// background fold keeps the index within a second of the store.
-const EVENT_TOTALS_FOLD: Duration = Duration::from_millis(100);
 /// Script-text digests kept by content SHA-256 before the cache starts over:
 /// a few MiB, so listing saved sites reads each script version once.
 const TEXT_DIGESTS: usize = 65_536;
@@ -432,32 +431,6 @@ impl App {
     pub fn router(self: &Arc<Self>) -> Router {
         Router::new().fallback(handle).with_state(self.clone())
     }
-    /// The newest events up to `end`, a record boundary, or the store's end.
-    async fn read_event_window(
-        &self,
-        limit: usize,
-        end: Option<u64>,
-    ) -> Result<event_window::EventWindow> {
-        // Serialize cache owners before acquiring shared reader slots. Waiting
-        // event polls cannot consume all four slots needed by other readers.
-        let mut cache = self.events.clone().lock_owned().await;
-        let path = self.options.store.clone();
-        self.blocking(move || cache.read(&path, limit, validate_event, end))
-            .await
-    }
-    /// The event store's gap totals, or None while its index catches up.
-    async fn event_totals(&self) -> Option<crate::event_index::Totals> {
-        let indexes = self.indexes.clone();
-        self.blocking(move || {
-            indexes
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .event_totals(std::time::Instant::now() + EVENT_TOTALS_FOLD)
-        })
-        .await
-        .ok()
-        .flatten()
-    }
     async fn vm_documents(&self) -> Result<(Arc<vm::Analysis>, Result<Value>)> {
         let signature = format!(
             "{}:{}:{}",
@@ -485,13 +458,6 @@ impl App {
         }
         let cached = cache.as_ref().expect("VM analysis cache");
         Ok((cached.analysis.clone(), cached.opcode_workspace.clone()))
-    }
-    /// One observation of the capture for every route that reports it.
-    fn capture_view(&self) -> CaptureView {
-        CaptureView {
-            mode: self.options.capture_mode(),
-            state: self.lifecycle.state(),
-        }
     }
     /// The graph documents are built as text so one large function never holds
     /// a parsed JSON tree in this process. A block graph is decoded before its
@@ -652,9 +618,6 @@ impl App {
             .cancellable(move |cancelled| wasm_diff::diff(&root, &a, &b, &page, cancelled))
             .await?;
         Ok(axum::Json(document).into_response())
-    }
-    async fn receiver_connected(&self) -> bool {
-        socket_connected(self.options.artifact_socket.as_deref()).await
     }
     async fn get(&self, path: &str, raw_query: &str, headers: &HeaderMap) -> Result<Response> {
         if path == "/api/vm-debugger/trace" {
@@ -852,77 +815,6 @@ impl App {
             })
             .await?;
         Ok(axum::Json(document).into_response())
-    }
-    async fn session_context_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
-        let etag;
-        let value = {
-            if !q.0.is_empty() {
-                return Err(Error::bad("Session context takes no query parameters"));
-            }
-            let snapshot = session_context::retired_debugger(&self.instance_id);
-            let root = self.options.artifacts.clone();
-            let mut value = session_context::with_artifacts(
-                snapshot,
-                self.blocking(move || session_context::artifacts(&root)),
-            )
-            .await?;
-            value["protocol_version"] = json!(1);
-            value["endpoint"] = json!(format!(
-                "http://{}:{}",
-                if self.options.host.contains(':') {
-                    "[::1]"
-                } else {
-                    "127.0.0.1"
-                },
-                self.port
-            ));
-            let capture = self.capture_view();
-            value["capture_mode"] = json!(capture.mode.as_str());
-            let broker_connected = capture.state.broker_running();
-            value["live_admission"] = json!(session_context::live_admission(
-                capture.mode.as_str(),
-                broker_connected,
-            ));
-            value["broker_connected"] = json!(broker_connected);
-            value["capture_state"] = json!(capture.state.as_str());
-            value["capture_options"] =
-                session_context::capture_options(&self.options, &self.invocation_session.value());
-            value["allow_effects"] = Value::Null;
-            value["effects_admission"] = json!("caller_specific_unknown");
-            value["limits"] = json!({"items_per_inventory":session_context::ITEMS,"url_policy":"origin_or_wasm_label","title_policy":"omitted","artifact_linkage":"not_inferred"});
-            etag = Some(session_context::etag(&value));
-            value
-        };
-        etag_json(value, headers, etag)
-    }
-    async fn native_debugger_route(&self, q: Query) -> Result<Value> {
-        let query = native_debugger_query(&q)?;
-        let console = self.native_console.state().await;
-        let watch = self.native_console.watch();
-        let (store, indexes) = (self.options.store.clone(), self.indexes.clone());
-        // The peer exchange blocks, like the live Wasm read.
-        let pause = self.native_debugger_pause.clone();
-        tokio::task::spawn_blocking(move || {
-            crate::native_debugger::state(&store, &indexes, &console, watch, &query, &pause)
-        })
-        .await
-        .map_err(|_| Error::new(500, "Native debugger state read failed"))?
-    }
-    async fn document_start_route(&self, q: Query) -> Result<Value> {
-        if q.0.keys().any(|key| key != "after_sequence") {
-            return Err(Error::bad(
-                "Document-start reads take only an optional after_sequence cursor",
-            ));
-        }
-        // A misspelled cursor must fail rather than silently replay the
-        // whole retained page as if it were new output.
-        let after = match q.one("after_sequence")? {
-            Some(value) => {
-                validation::canonical(&json!(value), 64, false, "Document-start output cursor")?
-            }
-            None => 0,
-        };
-        self.native_console.document_start(after).await
     }
     async fn wasm_route(&self, q: Query) -> Result<Value> {
         // A misspelled filter must fail rather than return a
@@ -1304,62 +1196,6 @@ impl App {
         result["source_truncated"] = json!(false);
         Ok(result)
     }
-    async fn events_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
-        // An unknown or misspelled filter must fail rather than return
-        // the unfiltered tail that a caller would read as filtered.
-        q.only(&event_query::EVENT_QUERY_KEYS, &["limit"])?;
-        let limit = q.limit(500, 5000)?;
-        if q.any(&event_query::EVENT_QUERY_KEYS) {
-            return self.filtered_events(&q, limit, headers).await;
-        }
-        let capture = self.capture_view();
-        // Counts cover the whole store once its index has caught up,
-        // and the window then ends where the index does, so both
-        // describe the same bytes. Until then they are the scanned
-        // tail's, and say so.
-        let totals = self.event_totals().await;
-        let mut window = self
-            .read_event_window(limit, totals.as_ref().map(|totals| totals.indexed_to))
-            .await?;
-        if let Some(totals) = totals {
-            window.sequence_gaps = totals.sequence_gaps;
-            window.sequence_gaps_saturated = totals.sequence_gaps_saturated;
-            window.queue_drops = totals.queue_drops;
-            window.queue_drops_saturated = totals.queue_drops_saturated;
-            window.named_gaps = totals.named_gaps;
-            window.broker_refusals = totals.broker_refusals;
-            window.coverage["scope"] = json!("store");
-            window.coverage["scan_start"] = json!("0");
-            window.coverage["malformed_lines"] = json!(totals.malformed_lines);
-        }
-        let mut result = json!({
-            "count": window.events.len(),
-            "sequence_gaps": window.sequence_gaps.to_string(),
-            "sequence_gaps_saturated": window.sequence_gaps_saturated,
-            "queue_drops": window.queue_drops.to_string(),
-            "queue_drops_saturated": window.queue_drops_saturated,
-            "named_gaps": window.named_gaps.iter().map(|gap| json!({
-                "category": gap.category,
-                "reason": gap.reason,
-                "count": gap.count.to_string()
-            })).collect::<Vec<_>>(),
-            "broker_refusals": crate::broker_refusal::counts_json(&window.broker_refusals),
-            "event_window": window.coverage
-        });
-        // json! serializes borrowed values; move the retained window instead
-        // of allocating a second complete evidence tree on every refresh.
-        let mut events = window.events;
-        event_query::annotate_events(&mut events);
-        result["events"] = Value::Array(events);
-        result["network_events"] = Value::Array(window.network_events);
-        self.event_state(&mut result, capture);
-        if capture.mode == CaptureMode::Demo {
-            result["canvas_render_captures"] =
-                serde_json::from_str(include_str!("../assets/demo-canvas.json"))
-                    .expect("Demo canvas capture");
-        }
-        Ok(tagged_json(&result, headers, ""))
-    }
     async fn requests_route(
         &self,
         q: Query,
@@ -1563,60 +1399,6 @@ impl App {
             result
         };
         etag_json(value, headers, etag)
-    }
-    async fn session_summary_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
-        if !q.0.is_empty() {
-            return Err(Error::bad("Session summary takes no query parameters"));
-        }
-        let capture = self.capture_view();
-        let state = (
-            capture.mode.as_str(),
-            capture.state.broker_running(),
-            capture.stopped(),
-            self.options.artifact_socket.is_some(),
-            self.receiver_connected().await,
-            capture.state.as_str(),
-        );
-        // Per request, so they come from the request index's rows. The
-        // index is held only for its counts, and a failure leaves the
-        // rest of the summary standing.
-        let index = self.requests.clone().lock_owned().await;
-        let counts = self
-            .blocking(move || {
-                let mut index = index;
-                Ok(index.response_bodies().map_err(|error| error.message))
-            })
-            .await?;
-        let indexes = self.indexes.clone();
-        let artifacts = self.options.artifacts.clone();
-        let instance = self.instance_id.clone();
-        let mut summary = self
-            .blocking(move || {
-                let mut indexes = indexes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                let mut summary = session_summary::build(
-                    &mut indexes,
-                    &artifacts,
-                    &session_summary::CaptureState {
-                        instance_id: &instance,
-                        capture_mode: state.0,
-                        broker_connected: state.1,
-                        capture_stopped: state.2,
-                        artifact_receiver_configured: state.3,
-                        artifact_receiver_connected: state.4,
-                    },
-                    std::time::Instant::now() + session_summary::FOLD,
-                )?;
-                session_summary::add_response_bodies(&mut summary, counts);
-                Ok(summary)
-            })
-            .await?;
-        summary["capture_state"] = json!(state.5);
-        // Read from the indexes in a few rows, so it is tagged by its
-        // bytes: an answer counted mid-store never revalidates as
-        // the complete one.
-        Ok(tagged_json(&summary, headers, ""))
     }
     async fn origin_trace_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
         let etag;
@@ -2296,104 +2078,6 @@ impl App {
             },
         ))
     }
-    fn event_state(&self, document: &mut Value, capture: CaptureView) {
-        document["broker_connected"] = json!(capture.source_connected());
-        document["capture_mode"] = json!(capture.mode.as_str());
-        document["capture_stopped"] = json!(capture.stopped());
-        document["capture_state"] = json!(capture.state.as_str());
-        document["capture_controls_available"] = json!(self.lifecycle.controls_available());
-    }
-    /// A filtered or cursor-paged event read. It bypasses the polling cache:
-    /// the UI window stays exactly as it was for callers without filters.
-    async fn filtered_events(
-        &self,
-        q: &Query,
-        limit: usize,
-        headers: &HeaderMap,
-    ) -> Result<Response> {
-        let filter = event_query::event_filter(q)?;
-        let cursor = event_query::cursor(q)?;
-        let capture = self.capture_view();
-        let may_hold_sites = filter.may_hold_sites();
-        // What the page's sites depend on besides its records, taken before
-        // the read: whatever lands during it makes the next tag differ.
-        let sources = self.sites_tag(may_hold_sites);
-        let (path, artifacts, requests, sites) = (
-            self.options.store.clone(),
-            self.options.artifacts.clone(),
-            self.requests.clone(),
-            self.observation_sites.clone(),
-        );
-        let newest_first = !matches!(cursor, event_query::Cursor::After(_));
-        let mut document = self
-            .blocking(move || {
-                let mut tally = event_query::Tally::default();
-                let page = event_query::read_page(
-                    &path,
-                    cursor,
-                    limit,
-                    event_query::SCAN_BYTES,
-                    event_query::DAMAGED_LINE_BYTES,
-                    event_query::event_visitor(&filter, &mut tally),
-                )?;
-                let mut document =
-                    event_query::events_document(&page, &tally, &filter, cursor, limit);
-                observation_sites(
-                    &path,
-                    &artifacts,
-                    &requests,
-                    &sites,
-                    &mut document,
-                    newest_first,
-                );
-                Ok(document)
-            })
-            .await?;
-        // The page is tagged by its own bytes and the sites' sources. A read
-        // that resolved sites costs one more full answer. A page still holding
-        // a deferred site gets a tag no later read matches, since reading it
-        // again is its recourse.
-        let deferred = document["events"].as_array().is_some_and(|events| {
-            events.iter().any(|event| {
-                event["debugger_observation"]["site"]["resolution"]["status"] == "deferred"
-            })
-        });
-        self.event_state(&mut document, capture);
-        let sources = if deferred {
-            format!("{sources}:deferred-{}", unique_token())
-        } else {
-            sources
-        };
-        Ok(tagged_json(&document, headers, &sources))
-    }
-    /// What a page's sites depend on besides the store, for its tag: the
-    /// artifacts retained, the script identities indexed and what was resolved
-    /// since. The index's position is read without waiting or refreshing;
-    /// while the index is busy the tag is one no client holds, so the page is
-    /// read again rather than called unchanged.
-    fn sites_tag(&self, may_hold_sites: bool) -> String {
-        if !may_hold_sites {
-            return String::new();
-        }
-        // The manifest's identity as well as its length: a replaced manifest
-        // of the same length can name other artifacts for the same scripts.
-        let manifest = crate::request_stack::manifest_tag(&self.options.artifacts);
-        let generation = self
-            .observation_sites
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .generation();
-        let index = match self.requests.try_lock() {
-            Ok(index) => index
-                .position()
-                .map_or_else(|| "none".to_owned(), |(epoch, at)| format!("{epoch}-{at}")),
-            Err(_) => format!("busy-{}", unique_token()),
-        };
-        format!(":sites-{manifest}-{index}-{generation}")
-    }
-    /// Returns as soon as a record after the cursor matches, or when the
-    /// timeout passes. Without `after`, only records written after the call
-    /// count. No reader permit is held between polls.
     /// Streams the HAR of every row `query` selects (request_har.rs). The rows
     /// are fixed when the export starts; each batch is read as it is then, so
     /// memory holds one batch of rows and one row's records at a time.
@@ -2443,116 +2127,6 @@ impl App {
             HeaderValue::from_static("attachment; filename=\"origin-trace.har\""),
         );
         Ok(response)
-    }
-    async fn wait_for_events(&self, q: &Query) -> Result<Response> {
-        let mut filter = event_query::event_filter(q)?;
-        let timeout = event_query::wait_timeout(q)?;
-        let limit = q.limit(100, 5000)?;
-        let start = match event_query::cursor(q)? {
-            event_query::Cursor::Before(_) => {
-                return Err(Error::bad("A wait reads forward; pass after, not before"));
-            }
-            event_query::Cursor::After(offset) => Some(offset),
-            event_query::Cursor::Tail => None,
-        };
-        let waiter = self
-            .event_waiters
-            .clone()
-            .try_acquire_owned()
-            .map_err(|_| event_query::waiters_full())?;
-        let began = tokio::time::Instant::now();
-        let deadline = began + Duration::from_millis(timeout);
-        let path = self.options.store.clone();
-        let origin = match start {
-            Some(offset) => offset,
-            None => {
-                let path = path.clone();
-                self.blocking(move || event_query::current_boundary(&path))
-                    .await?
-            }
-        };
-        let mut cursor = origin;
-        let mut tally = event_query::Tally::default();
-        let mut seen_length = None;
-        let mut last = None;
-        loop {
-            let length = tokio::fs::metadata(&path).await.map(|m| m.len()).ok();
-            if length != seen_length {
-                seen_length = length;
-                let read_path = path.clone();
-                let (page, counted, kept) = self
-                    .blocking(move || {
-                        let page = event_query::read_page(
-                            &read_path,
-                            event_query::Cursor::After(cursor),
-                            limit,
-                            event_query::SCAN_BYTES,
-                            event_query::DAMAGED_LINE_BYTES,
-                            event_query::event_visitor(&filter, &mut tally),
-                        )?;
-                        Ok((page, tally, filter))
-                    })
-                    .await?;
-                tally = counted;
-                filter = kept;
-                cursor = page.scan_end;
-                if page.exhausted {
-                    // Unread bytes remain; read them on the next poll even if
-                    // the file length has not changed.
-                    seen_length = None;
-                }
-                let found = !page.records.is_empty();
-                last = Some(page);
-                if found {
-                    break;
-                }
-            }
-            let now = tokio::time::Instant::now();
-            if now >= deadline {
-                break;
-            }
-            tokio::time::sleep((deadline - now).min(Duration::from_millis(200))).await;
-        }
-        let last = last.unwrap_or_else(|| event_query::Page {
-            records: Vec::new(),
-            scan_start: origin,
-            scan_end: origin,
-            store_end: seen_length.unwrap_or(0),
-            limited: false,
-            exhausted: false,
-        });
-        let timed_out = last.records.is_empty();
-        let page = event_query::Page {
-            scan_start: origin,
-            ..last
-        };
-        // How long the wait itself took, before any site of what it found is
-        // resolved; the waiting slot is free from here on.
-        let waited = began.elapsed().as_millis().min(u128::from(u64::MAX)) as u64;
-        drop(waiter);
-        let cursor = event_query::Cursor::After(origin);
-        let mut document = event_query::events_document(&page, &tally, &filter, cursor, limit);
-        if !timed_out {
-            let (store, artifacts, requests, sites) = (
-                self.options.store.clone(),
-                self.options.artifacts.clone(),
-                self.requests.clone(),
-                self.observation_sites.clone(),
-            );
-            document = self
-                .blocking(move || {
-                    observation_sites(&store, &artifacts, &requests, &sites, &mut document, false);
-                    Ok(document)
-                })
-                .await?;
-        }
-        self.event_state(&mut document, self.capture_view());
-        document["wait"] = json!({
-            "timed_out": timed_out,
-            "timeout_ms": timeout,
-            "waited_ms": waited,
-        });
-        Ok(axum::Json(document).into_response())
     }
     /// Resolves a name or byte offset in one exact retained artifact to one
     /// site, or to a refusal with its candidates. Identity is never inferred
@@ -2859,16 +2433,6 @@ impl App {
             _ => Err(Error::new(404, "Application resource not found")),
         }
     }
-    /// The browser tools act only on this backend's own live capture.
-    fn live_only(&self, nothing: &str) -> Result<()> {
-        if self.options.capture_mode() != CaptureMode::Live {
-            return Err(Error::conflict(format!(
-                "This backend is not a live capture session. {nothing}"
-            ))
-            .with_code(Code::IdleBackend));
-        }
-        Ok(())
-    }
     /// Stop and clear change the capture only through `Capture`'s
     /// transitions; `capture` keeps them from interleaving.
     async fn capture_action(&self, value: &Value) -> Result<Value> {
@@ -2927,130 +2491,8 @@ impl App {
             json!({"ok":true,"capture_stopped":capture.stopped(),"broker_connected":capture.source_connected(),"capture_state":capture.state.as_str()}),
         )
     }
-    /// Signals a running broker and waits for it to exit. A timed-out stop
-    /// stays requested, and a retry signals again.
-    async fn stop_capture(&self) -> Result<()> {
-        let unavailable = |message: &str| {
-            Error::conflict(format!("{message}: stop was not dispatched"))
-                .with_code(Code::DependencyUnavailable)
-        };
-        match self.lifecycle.request_stop() {
-            Ok(_) | Err(StopRefusal::NotRunning(capture::State::Stopped)) => {}
-            Err(StopRefusal::NotRunning(capture::State::Lost)) => {
-                return Err(unavailable(
-                    "The live capture broker exited without shutting down",
-                ));
-            }
-            Err(StopRefusal::NotRunning(_)) => {
-                return Err(unavailable("The live capture broker already ended"));
-            }
-            Err(StopRefusal::UnconfirmedBroker) => {
-                return Err(unavailable(
-                    "The configured broker PID is not the process this session started with",
-                ));
-            }
-            Err(StopRefusal::Signal(error)) => return Err(error.into()),
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        while self.lifecycle.state().broker_running() {
-            if tokio::time::Instant::now() >= deadline {
-                return Err(Error::new(
-                    408,
-                    "Native capture did not stop in time. The stop request was delivered; stop again to retry.",
-                )
-                .with_code(Code::Timeout));
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        Ok(())
-    }
-}
-/// A token no earlier tag contains.
-fn unique_token() -> u128 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map_or(0, |time| time.as_nanos())
 }
 
-/// Decodes the debugger observations of a filtered or waiting event page and
-/// resolves their own frames (protocol/native-debugger-observation-v1.md),
-/// newest first on a backward page. A page without one reads nothing more.
-fn observation_sites(
-    store: &Path,
-    artifacts: &Path,
-    requests: &Mutex<RequestIndex>,
-    sites: &std::sync::Mutex<crate::request_stack::ObservationSites>,
-    document: &mut Value,
-    newest_first: bool,
-) {
-    let Some(events) = document["events"].as_array_mut() else {
-        return;
-    };
-    let observed = events.iter().any(|event| {
-        event["type"]
-            .as_str()
-            .is_some_and(|kind| crate::debugger_observation::TYPES.contains(&kind))
-    });
-    if observed {
-        crate::request_stack::ObservationSites::annotate(
-            sites,
-            store,
-            artifacts,
-            requests,
-            events,
-            newest_first,
-        );
-    }
-}
-
-/// `get_native_debugger` filters: one observation type, one native frame
-/// named by all three identities, and a backward byte cursor.
-fn native_debugger_query(q: &Query) -> Result<crate::debugger_observation::Query> {
-    use crate::debugger_observation::{PAGE, Query as Observations, RECENT, TYPES, Thread};
-    q.only(
-        &[
-            "type",
-            "session_id",
-            "process_id",
-            "frame_id",
-            "before",
-            "limit",
-        ],
-        &[],
-    )?;
-    let kind = match q.one("type")? {
-        Some(kind) => Some(
-            *TYPES
-                .iter()
-                .find(|known| **known == kind)
-                .ok_or_else(|| Error::bad(format!("type must be one of {}", TYPES.join(", "))))?,
-        ),
-        None => None,
-    };
-    let thread = match ["session_id", "process_id", "frame_id"].map(|key| q.0.contains_key(key)) {
-        [false, false, false] => None,
-        [true, true, true] => Some(Thread {
-            session: q.number("session_id", None, 64, true)?,
-            process: q.number("process_id", None, 32, true)?,
-            frame: q.number("frame_id", None, 64, true)?,
-        }),
-        _ => {
-            return Err(Error::bad(
-                "A thread scope names session_id, process_id and frame_id together",
-            ));
-        }
-    };
-    let before = match q.one("before")? {
-        Some(_) => Some(q.number("before", None, 64, false)?),
-        None => None,
-    };
-    Ok(Observations {
-        kind,
-        thread,
-        before,
-        limit: q.limit(RECENT, PAGE)?,
-    })
-}
 /// The parameters that name a source facts report.
 const FACTS_KEYS: [&str; 4] = [
     "session_id",
@@ -3069,59 +2511,4 @@ fn analysis_input_signature(path: &Path) -> String {
     #[cfg(not(unix))]
     let identity = String::new();
     evidence::resource_etag(path, &identity)
-}
-async fn socket_connected(path: Option<&Path>) -> bool {
-    let Some(path) = path else {
-        return false;
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileTypeExt;
-        tokio::fs::metadata(path)
-            .await
-            .is_ok_and(|m| m.file_type().is_socket())
-    }
-    #[cfg(not(unix))]
-    {
-        let _ = path;
-        false
-    }
-}
-pub(crate) fn validate_event(value: &Value) -> Result<()> {
-    for key in [
-        "session_id",
-        "sequence_number",
-        "monotonic_time_ns",
-        "navigation_id",
-        "frame_id",
-        "artifact_id",
-        "request_id",
-    ] {
-        validation::canonical(&value[key], 64, false, key)
-            .map_err(|e| Error::new(500, e.message))?;
-    }
-    if !matches!(value["protocol_version"].as_u64(), Some(2 | 3))
-        || !value["category"].is_string()
-        || !value["type"].is_string()
-        || !value["process_id"]
-            .as_u64()
-            .is_some_and(|n| n <= u32::MAX as u64)
-    {
-        return Err(Error::new(
-            500,
-            "The evidence store contains a malformed event",
-        ));
-    }
-    let payload = value["payload"]
-        .as_str()
-        .ok_or_else(|| Error::new(500, "Event payload is invalid"))?;
-    if value["payload_encoding"] != "hex"
-        || payload.len() > 256
-        || hex::decode(payload)
-            .ok()
-            .is_none_or(|p| value["payload_size"] != p.len())
-    {
-        return Err(Error::new(500, "Event payload is invalid"));
-    }
-    Ok(())
 }

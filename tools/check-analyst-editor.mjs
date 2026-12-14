@@ -286,6 +286,7 @@ async function checkAnalystScale(root) {
 async function checkAnalystCancel(root) {
   const app=await readResearchUiApp(root);
   const slice=(start,end)=>{const first=app.indexOf(start),last=app.indexOf(end,first);assert(first>=0&&last>first,start);return app.slice(first,last);};
+  const actions=await readFile(join(root,'apps/research-ui/local_analyst_actions.js'),'utf8');
   const control=()=>({disabled:false,checked:false,hidden:false,textContent:'',style:{}});
   const analystElements=new Proxy({},{get:(target,key)=>target[key]??=control()});
   const state={analystRunPending:false,analystActiveRunId:null,analystCancelRunId:null,analystNextRunId:1,analystRunStartedAt:null,analystRuns:[],
@@ -302,7 +303,7 @@ async function checkAnalystCancel(root) {
     setAnalystNotice:(kind,message)=>notices.push({kind,message}),
     fetch:(path,options)=>new Promise(resolve=>posts.push({body:JSON.parse(options.body),reply:(status,value)=>resolve({ok:status<400,status,json:async()=>value})}))};
   const ui=runInNewContext(slice('      function renderAnalystExecution()','      function renderAnalystResult(')+
-    slice('      async function runLocalAnalystScript()','      // Source ownership never comes from a URL.')+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript})',context);
+    actions.slice(actions.indexOf('      async function runLocalAnalystScript()'))+';({renderAnalystExecution,runLocalAnalystScript,cancelLocalAnalystScript})',context);
   context.renderLocalAnalyst=ui.renderAnalystExecution;
   const settle=()=>new Promise(resolve=>globalThis.setTimeout(resolve,0));
   const post=action=>{const index=posts.findIndex(item=>item.body.action===action);assert(index>=0,action);return posts.splice(index,1)[0];};

@@ -1,0 +1,294 @@
+//! Shared harness of the http tests: a private backend started per test
+//! with every store in its own temporary directory, OpenAPI contract
+//! assertions, event store records and directory snapshots. Topic-specific
+//! fixtures shared by several topic modules are in the child modules.
+pub(crate) mod broker;
+pub(crate) mod evidence_packages;
+pub(crate) mod source_facts;
+pub(crate) mod vm;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    path::Path,
+    process::{Child, Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub(crate) struct Server {
+    pub(crate) child: Child,
+    pub(crate) root: tempfile::TempDir,
+    pub(crate) url: String,
+    pub(crate) client: reqwest::Client,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Server {
+    pub(crate) async fn start() -> Self {
+        Self::start_with_args(&[]).await
+    }
+    pub(crate) async fn start_with_args(args: &[String]) -> Self {
+        Self::start_with_options(args, false).await
+    }
+    pub(crate) async fn start_with_helper_canaries(helper_canaries: bool) -> Self {
+        Self::start_with_options(&[], helper_canaries).await
+    }
+    async fn start_with_options(args: &[String], helper_canaries: bool) -> Self {
+        let root = tempfile::tempdir().unwrap();
+        let endpoint = root.path().join("endpoint");
+        let mut child = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
+        child
+            .args(["--port", "0", "--endpoint-file"])
+            .arg(&endpoint)
+            .args(["--store"])
+            .arg(root.path().join("events.jsonl"))
+            .args(["--trace-store"])
+            .arg(root.path().join("trace.jsonl"))
+            .args(["--signal-store"])
+            .arg(root.path().join("signals.jsonl"))
+            .args(["--artifacts"])
+            .arg(root.path().join("artifacts"))
+            .args(["--api-collection"])
+            .arg(root.path().join("collection.json"))
+            .args(["--local-analyst"])
+            .arg(root.path().join("analyst.json"))
+            .stdout(Stdio::null())
+            .stderr(Stdio::inherit());
+        if helper_canaries {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let helper = root.path().join("unexpected-helper.sh");
+                std::fs::write(
+                    &helper,
+                    b"#!/bin/sh\nprintf invoked > \"$0.invoked\"\nexit 98\n",
+                )
+                .unwrap();
+                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
+                for option in [
+                    "--decoder",
+                    "--native-console",
+                    "--owned-vm-fixture",
+                    "--brave-binary",
+                    "--heap-snapshot",
+                    "--deobfuscator",
+                    "--analyst-runner",
+                ] {
+                    child.arg(option).arg(&helper);
+                }
+            }
+        }
+        let mut child = child.args(args).spawn().unwrap();
+        // The first launches of a freshly linked binary wait on macOS code
+        // signing assessment, which takes longer than ten seconds on a loaded
+        // machine. A started backend writes its endpoint in under a second.
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let url = loop {
+            if let Ok(url) = std::fs::read_to_string(&endpoint) {
+                break url.trim().to_owned();
+            }
+            assert!(
+                child.try_wait().unwrap().is_none(),
+                "Backend exited during startup"
+            );
+            assert!(
+                Instant::now() < deadline,
+                "Backend endpoint startup timeout"
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        };
+        Self {
+            child,
+            root,
+            url,
+            client: reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(30))
+                .build()
+                .unwrap(),
+        }
+    }
+    pub(crate) async fn get(&self, path: &str) -> reqwest::Response {
+        self.client
+            .get(format!("{}{path}", self.url))
+            .send()
+            .await
+            .unwrap()
+    }
+    pub(crate) async fn action(&self, path: &str, body: Value) -> reqwest::Response {
+        self.client
+            .post(format!("{}{path}", self.url))
+            .json(&body)
+            .send()
+            .await
+            .unwrap()
+    }
+    pub(crate) fn file(&self, path: &str, bytes: &[u8]) {
+        let p = self.root.path().join(path);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(p, bytes).unwrap();
+    }
+}
+
+pub(crate) fn specification() -> Value {
+    serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap()
+}
+
+pub(crate) fn assert_schema(spec: &Value, schema: &Value, value: &Value, label: &str) {
+    let document = json!({
+        "$schema":"https://json-schema.org/draft/2020-12/schema",
+        "$ref":"#/checked",
+        "checked":schema,
+        "components":spec["components"]
+    });
+    let validator = jsonschema::validator_for(&document).unwrap();
+    if let Err(error) = validator.validate(value) {
+        panic!("{label}: {error}");
+    }
+}
+
+pub(crate) async fn assert_contract_response(
+    response: reqwest::Response,
+    method: &str,
+    route: &str,
+    expected_status: u16,
+) -> Vec<u8> {
+    let status = response.status().as_u16();
+    if status != expected_status {
+        // The answer's reason says which deadline or check refused it.
+        let text = response.text().await.unwrap_or_default();
+        panic!("{method} {route}: expected {expected_status}, got {status}: {text}");
+    }
+    let spec = specification();
+    let operation = &spec["paths"][route][method];
+    assert!(
+        operation["operationId"].is_string(),
+        "Unknown operation: {method} {route}"
+    );
+    let contract = &operation["responses"][expected_status.to_string()];
+    assert!(
+        contract.is_object(),
+        "Undocumented status: {method} {route} {expected_status}"
+    );
+    assert_eq!(response.headers()["cache-control"], "no-store");
+    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
+    for (name, header) in contract["headers"].as_object().into_iter().flatten() {
+        // A header the contract marks optional is checked only when sent.
+        if header["required"] == false && response.headers().get(name).is_none() {
+            continue;
+        }
+        let value = response.headers().get(name).unwrap_or_else(|| {
+            panic!("Missing declared header: {method} {route} {expected_status} {name}")
+        });
+        assert_schema(
+            &spec,
+            &header["schema"],
+            &json!(value.to_str().unwrap()),
+            name,
+        );
+    }
+    let content_type = response.headers().get("content-type").map(|value| {
+        value
+            .to_str()
+            .unwrap()
+            .split(';')
+            .next()
+            .unwrap()
+            .trim()
+            .to_owned()
+    });
+    let bytes = response.bytes().await.unwrap().to_vec();
+    if expected_status == 304 {
+        assert!(bytes.is_empty());
+        assert!(contract.get("content").is_none());
+    } else {
+        let content_type = content_type.expect("Response Content-Type");
+        let schema = &contract["content"][&content_type]["schema"];
+        assert!(
+            !schema.is_null(),
+            "Undocumented content type: {method} {route} {content_type}"
+        );
+        if content_type == "application/json" {
+            let value: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_schema(
+                &spec,
+                schema,
+                &value,
+                &format!("{method} {route} {expected_status}"),
+            );
+        } else {
+            assert_eq!(content_type, "application/octet-stream");
+            assert_eq!(schema["type"], "string");
+            assert_eq!(schema["format"], "binary");
+        }
+    }
+    bytes
+}
+
+pub(crate) fn metadata_event(sequence: u64) -> Value {
+    json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),"monotonic_time_ns":(sequence*1000).to_string(),"navigation_id":"1","frame_id":"1","artifact_id":"0","request_id":sequence.to_string(),"process_id":100,"thread_id":101,"tab_id":1,"category":"network","type":"request_started","payload_encoding":"hex","payload":hex::encode("GET fixture.local"),"payload_size":17,"parent_event_id":"0","browser_context_id_high":"1","browser_context_id_low":"2","initiator_request_id":0,"initiator_process_id":0,"status_code":0,"error_code":0,"resource_type":13,"flags":0,"payload_truncated":false,"encoded_data_length":"0","decoded_body_length":"0"})
+}
+
+pub(crate) fn jsonl(records: &[Value]) -> Vec<u8> {
+    let mut bytes = Vec::new();
+    for record in records {
+        serde_json::to_writer(&mut bytes, record).unwrap();
+        bytes.push(b'\n');
+    }
+    bytes
+}
+
+pub(crate) fn window_event(sequence: u64, category: &str, kind: &str, payload: &str) -> Value {
+    let mut event = metadata_event(sequence);
+    event["category"] = json!(category);
+    event["type"] = json!(kind);
+    event["payload"] = json!(hex::encode(payload.as_bytes()));
+    event["payload_size"] = json!(payload.len());
+    event
+}
+
+pub(crate) fn snapshot(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, String> {
+    fn visit(
+        root: &Path,
+        path: &Path,
+        result: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
+    ) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let entry = entry.unwrap();
+            // The backend keeps derived indexes beside the stores on its own
+            // timers, so a run can see them appear with no request causing them.
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if [
+                ".requests-v2",
+                ".events-v1",
+                ".edges-v1",
+                ".profiles-v1",
+                ".lookup-v1",
+            ]
+            .iter()
+            .any(|suffix| name.contains(suffix))
+            {
+                continue;
+            }
+            let path = entry.path();
+            let key = path.strip_prefix(root).unwrap().to_path_buf();
+            if entry.file_type().unwrap().is_dir() {
+                result.insert(key, "directory".to_owned());
+                visit(root, &path, result);
+            } else {
+                result.insert(
+                    key,
+                    hex::encode(Sha256::digest(std::fs::read(path).unwrap())),
+                );
+            }
+        }
+    }
+    let mut result = std::collections::BTreeMap::new();
+    visit(root, root, &mut result);
+    result
+}

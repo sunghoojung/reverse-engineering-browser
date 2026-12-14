@@ -1,3 +1,8 @@
+//! HTTP integration tests of the Origin Trace backend. They stay one test
+//! binary (`--test http`), linked once, with one child module per topic
+//! beside this file. The shared backend harness and fixtures are in
+//! support.rs and its children.
+mod support;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -5,128 +10,21 @@ use std::{
     process::{Child, Command, Stdio},
     time::{Duration, Instant},
 };
-struct Server {
-    child: Child,
-    root: tempfile::TempDir,
-    url: String,
-    client: reqwest::Client,
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-impl Server {
-    async fn start() -> Self {
-        Self::start_with_args(&[]).await
-    }
-    async fn start_with_args(args: &[String]) -> Self {
-        Self::start_with_options(args, false).await
-    }
-    async fn start_with_helper_canaries(helper_canaries: bool) -> Self {
-        Self::start_with_options(&[], helper_canaries).await
-    }
-    async fn start_with_options(args: &[String], helper_canaries: bool) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let endpoint = root.path().join("endpoint");
-        let mut child = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
-        child
-            .args(["--port", "0", "--endpoint-file"])
-            .arg(&endpoint)
-            .args(["--store"])
-            .arg(root.path().join("events.jsonl"))
-            .args(["--trace-store"])
-            .arg(root.path().join("trace.jsonl"))
-            .args(["--signal-store"])
-            .arg(root.path().join("signals.jsonl"))
-            .args(["--artifacts"])
-            .arg(root.path().join("artifacts"))
-            .args(["--api-collection"])
-            .arg(root.path().join("collection.json"))
-            .args(["--local-analyst"])
-            .arg(root.path().join("analyst.json"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit());
-        if helper_canaries {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                let helper = root.path().join("unexpected-helper.sh");
-                std::fs::write(
-                    &helper,
-                    b"#!/bin/sh\nprintf invoked > \"$0.invoked\"\nexit 98\n",
-                )
-                .unwrap();
-                std::fs::set_permissions(&helper, std::fs::Permissions::from_mode(0o700)).unwrap();
-                for option in [
-                    "--decoder",
-                    "--native-console",
-                    "--owned-vm-fixture",
-                    "--brave-binary",
-                    "--heap-snapshot",
-                    "--deobfuscator",
-                    "--analyst-runner",
-                ] {
-                    child.arg(option).arg(&helper);
-                }
-            }
-        }
-        let mut child = child.args(args).spawn().unwrap();
-        // The first launches of a freshly linked binary wait on macOS code
-        // signing assessment, which takes longer than ten seconds on a loaded
-        // machine. A started backend writes its endpoint in under a second.
-        let deadline = Instant::now() + Duration::from_secs(60);
-        let url = loop {
-            if let Ok(url) = std::fs::read_to_string(&endpoint) {
-                break url.trim().to_owned();
-            }
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "Backend exited during startup"
-            );
-            assert!(
-                Instant::now() < deadline,
-                "Backend endpoint startup timeout"
-            );
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        };
-        Self {
-            child,
-            root,
-            url,
-            client: reqwest::Client::builder()
-                .no_proxy()
-                .timeout(Duration::from_secs(30))
-                .build()
-                .unwrap(),
-        }
-    }
-    async fn get(&self, path: &str) -> reqwest::Response {
-        self.client
-            .get(format!("{}{path}", self.url))
-            .send()
-            .await
-            .unwrap()
-    }
-    async fn action(&self, path: &str, body: Value) -> reqwest::Response {
-        self.client
-            .post(format!("{}{path}", self.url))
-            .json(&body)
-            .send()
-            .await
-            .unwrap()
-    }
-    fn file(&self, path: &str, bytes: &[u8]) {
-        let p = self.root.path().join(path);
-        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
-        std::fs::write(p, bytes).unwrap();
-    }
-}
-fn specification() -> Value {
-    serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap()
-}
-
+use support::broker::{FakeBroker, capture_action};
+use support::evidence_packages::{
+    EVIDENCE_COMPARISON_ROUTE, EVIDENCE_PACKAGE_ROUTE, EXPORT_PACKAGE_ROUTE,
+    GOLDEN_EVIDENCE_PACKAGE, PACKAGE_WAIT, assert_untrusted_package_result, compare_package_http,
+    comparison_body, golden_evidence_package, prepare_export_fixture, validate_package_http,
+};
+use support::source_facts::{
+    put_source_facts_artifact, source_fact_rows, source_facts_document, source_facts_worker,
+    uncached,
+};
+use support::vm::{assert_vm_document, vm_artifact, vm_event};
+use support::{
+    Server, assert_contract_response, assert_schema, jsonl, metadata_event, snapshot,
+    specification, window_event,
+};
 /// Content sessions have no budget or media choice, so capture_options names
 /// none, and start_live_session takes none.
 #[test]
@@ -598,95 +496,6 @@ async fn origin_trace_time_adjacent_row_fills_the_step_budget_without_a_step_lim
         body["coverage"],
         json!({"linked_steps":30,"observed_links":30,"correlated_links":0,"time_adjacent_links":1,"gap_count":1,"percent":97})
     );
-}
-fn assert_schema(spec: &Value, schema: &Value, value: &Value, label: &str) {
-    let document = json!({
-        "$schema":"https://json-schema.org/draft/2020-12/schema",
-        "$ref":"#/checked",
-        "checked":schema,
-        "components":spec["components"]
-    });
-    let validator = jsonschema::validator_for(&document).unwrap();
-    if let Err(error) = validator.validate(value) {
-        panic!("{label}: {error}");
-    }
-}
-async fn assert_contract_response(
-    response: reqwest::Response,
-    method: &str,
-    route: &str,
-    expected_status: u16,
-) -> Vec<u8> {
-    let status = response.status().as_u16();
-    if status != expected_status {
-        // The answer's reason says which deadline or check refused it.
-        let text = response.text().await.unwrap_or_default();
-        panic!("{method} {route}: expected {expected_status}, got {status}: {text}");
-    }
-    let spec = specification();
-    let operation = &spec["paths"][route][method];
-    assert!(
-        operation["operationId"].is_string(),
-        "Unknown operation: {method} {route}"
-    );
-    let contract = &operation["responses"][expected_status.to_string()];
-    assert!(
-        contract.is_object(),
-        "Undocumented status: {method} {route} {expected_status}"
-    );
-    assert_eq!(response.headers()["cache-control"], "no-store");
-    assert_eq!(response.headers()["x-content-type-options"], "nosniff");
-    for (name, header) in contract["headers"].as_object().into_iter().flatten() {
-        // A header the contract marks optional is checked only when sent.
-        if header["required"] == false && response.headers().get(name).is_none() {
-            continue;
-        }
-        let value = response.headers().get(name).unwrap_or_else(|| {
-            panic!("Missing declared header: {method} {route} {expected_status} {name}")
-        });
-        assert_schema(
-            &spec,
-            &header["schema"],
-            &json!(value.to_str().unwrap()),
-            name,
-        );
-    }
-    let content_type = response.headers().get("content-type").map(|value| {
-        value
-            .to_str()
-            .unwrap()
-            .split(';')
-            .next()
-            .unwrap()
-            .trim()
-            .to_owned()
-    });
-    let bytes = response.bytes().await.unwrap().to_vec();
-    if expected_status == 304 {
-        assert!(bytes.is_empty());
-        assert!(contract.get("content").is_none());
-    } else {
-        let content_type = content_type.expect("Response Content-Type");
-        let schema = &contract["content"][&content_type]["schema"];
-        assert!(
-            !schema.is_null(),
-            "Undocumented content type: {method} {route} {content_type}"
-        );
-        if content_type == "application/json" {
-            let value: Value = serde_json::from_slice(&bytes).unwrap();
-            assert_schema(
-                &spec,
-                schema,
-                &value,
-                &format!("{method} {route} {expected_status}"),
-            );
-        } else {
-            assert_eq!(content_type, "application/octet-stream");
-            assert_eq!(schema["type"], "string");
-            assert_eq!(schema["format"], "binary");
-        }
-    }
-    bytes
 }
 #[test]
 fn openapi_references_and_native_only_operations_are_consistent() {
@@ -1687,17 +1496,6 @@ async fn streamed_request_bodies_keep_deadline_interruption_and_malformed_answer
         .unwrap();
     assert_ne!(response.status(), 503);
 }
-fn metadata_event(sequence: u64) -> Value {
-    json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),"monotonic_time_ns":(sequence*1000).to_string(),"navigation_id":"1","frame_id":"1","artifact_id":"0","request_id":sequence.to_string(),"process_id":100,"thread_id":101,"tab_id":1,"category":"network","type":"request_started","payload_encoding":"hex","payload":hex::encode("GET fixture.local"),"payload_size":17,"parent_event_id":"0","browser_context_id_high":"1","browser_context_id_low":"2","initiator_request_id":0,"initiator_process_id":0,"status_code":0,"error_code":0,"resource_type":13,"flags":0,"payload_truncated":false,"encoded_data_length":"0","decoded_body_length":"0"})
-}
-fn jsonl(records: &[Value]) -> Vec<u8> {
-    let mut bytes = Vec::new();
-    for record in records {
-        serde_json::to_writer(&mut bytes, record).unwrap();
-        bytes.push(b'\n');
-    }
-    bytes
-}
 async fn assert_poll_response(server: &Server, path: &str, expected: Value) {
     let response = server.get(path).await;
     assert_eq!(response.status(), 200);
@@ -1738,14 +1536,6 @@ fn event_response(events: &[Value], scan_end: usize, older: Option<usize>) -> Va
         "named_gaps": [],
         "broker_refusals": []
     })
-}
-fn window_event(sequence: u64, category: &str, kind: &str, payload: &str) -> Value {
-    let mut event = metadata_event(sequence);
-    event["category"] = json!(category);
-    event["type"] = json!(kind);
-    event["payload"] = json!(hex::encode(payload.as_bytes()));
-    event["payload_size"] = json!(payload.len());
-    event
 }
 #[tokio::test]
 async fn filtered_event_pages_select_exact_records_and_reject_unknown_filters() {
@@ -3334,62 +3124,6 @@ fn vm_reports_malformed_input_and_preserves_valid_evidence() {
         4
     );
     assert!(Path::new(&root.path().join("analysis/vm-analysis-v1.json")).is_file());
-}
-
-fn vm_artifact(root: &Path, source: &[u8], frame: &str) -> Value {
-    let hash = hex::encode(Sha256::digest(source));
-    std::fs::create_dir_all(root.join("blobs")).unwrap();
-    std::fs::write(root.join(format!("blobs/{hash}.bin")), source).unwrap();
-    let artifact = json!({"protocol_version":1,"artifact_id":"1","session_id":"1","navigation_id":"2","frame_id":frame,"parent_artifact_id":"0","creator_event_id":"0","kind":"javascript","url":"https://synthetic.test/source.js","mime_type":"text/javascript","byte_size":source.len(),"sha256":hash,"sensitive":false,"content_path":format!("blobs/{hash}.bin")});
-    std::fs::write(
-        root.join("manifest.jsonl"),
-        jsonl(std::slice::from_ref(&artifact)),
-    )
-    .unwrap();
-    artifact
-}
-fn vm_event(category: &str, sequence: u64, process: u32, artifact: &str) -> Value {
-    let mut event = metadata_event(sequence);
-    event["navigation_id"] = json!("2");
-    event["frame_id"] = json!("3");
-    event["artifact_id"] = json!(artifact);
-    event["process_id"] = json!(process);
-    event["category"] = json!(category);
-    event["type"] = json!(if category == "network" {
-        "request_started"
-    } else {
-        "api_call"
-    });
-    event
-}
-fn assert_vm_document(document: &Value) {
-    let schema: Value = serde_json::from_str(include_str!(
-        "../../../../protocol/vm-analysis-v1.schema.json"
-    ))
-    .unwrap();
-    jsonschema::validator_for(&schema)
-        .unwrap()
-        .validate(document)
-        .unwrap();
-    let spec = specification();
-    assert_schema(
-        &spec,
-        &spec["components"]["schemas"]["VmAnalysis"],
-        document,
-        "VM analysis",
-    );
-    let mut original = document.clone();
-    let digest = original
-        .as_object_mut()
-        .unwrap()
-        .remove("document_digest")
-        .unwrap();
-    assert_eq!(
-        digest,
-        hex::encode(Sha256::digest(
-            origin_trace_backend::vm::canonical(&original).unwrap()
-        ))
-    );
 }
 fn analyze_vm(root: &Path, events: &[Value]) -> Value {
     let path = root.join("events.jsonl");
@@ -7878,41 +7612,8 @@ async fn analysis_catalog_resolves_every_generated_rule_and_preserves_profile_id
         stored
     );
 }
-
-const EVIDENCE_PACKAGE_ROUTE: &str = "/api/evidence/packages/validate";
-const GOLDEN_EVIDENCE_PACKAGE: &[u8] =
-    include_bytes!("../../assets/evidence-packages/golden-v1.json");
 const GOLDEN_EVIDENCE_PACKAGE_ID: &str =
     "reb-package-v1:sha256:0d7a7e61a4c71c44d77e74ec17ed071a980359427be4b6a475a154e443fc57b7";
-
-fn golden_evidence_package() -> Value {
-    serde_json::from_slice(GOLDEN_EVIDENCE_PACKAGE).unwrap()
-}
-
-fn assert_untrusted_package_result(result: &Value, status: &str) {
-    assert_eq!(result["status"], status);
-    assert_eq!(result["origin"], "untrusted_input");
-    assert_eq!(result["authenticity"], "not_established");
-    assert_eq!(result["artifact_bytes"], "not_present_not_reverified");
-    assert!(serde_json::to_vec(result).unwrap().len() <= 64 * 1024);
-}
-
-async fn validate_package_http(server: &Server, bytes: &[u8], status: u16) -> Value {
-    let response = server
-        .client
-        .post(format!("{}{}", server.url, EVIDENCE_PACKAGE_ROUTE))
-        .header("content-type", "application/json")
-        .body(bytes.to_vec())
-        .timeout(PACKAGE_WAIT)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.headers().get("etag").is_none());
-    serde_json::from_slice(
-        &assert_contract_response(response, "post", EVIDENCE_PACKAGE_ROUTE, status).await,
-    )
-    .unwrap()
-}
 
 fn duplicate_package_bodies() -> Vec<String> {
     let golden = std::str::from_utf8(GOLDEN_EVIDENCE_PACKAGE).unwrap();
@@ -8520,45 +8221,6 @@ async fn evidence_package_bodies_of_any_size_validate_and_local_trust_is_enforce
         assert_contract_response(response, "post", EVIDENCE_PACKAGE_ROUTE, 403).await;
     }
 }
-
-#[cfg(unix)]
-const EXPORT_PACKAGE_ROUTE: &str = "/api/evidence/packages/export";
-#[cfg(unix)]
-fn prepare_export_fixture(server: &Server) -> Value {
-    use std::os::unix::fs::PermissionsExt;
-    server.file(
-        "events.jsonl",
-        include_bytes!("../../assets/evidence-packages/source-v1/events.jsonl"),
-    );
-    let manifest = include_bytes!("../../assets/evidence-packages/source-v1/manifest.jsonl");
-    server.file("artifacts/manifest.jsonl", manifest);
-    let rows: Vec<Value> = std::str::from_utf8(manifest)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).unwrap())
-        .collect();
-    for (row, blob) in rows.iter().zip([
-        include_bytes!("../../assets/evidence-packages/source-v1/javascript.bin").as_slice(),
-        include_bytes!("../../assets/evidence-packages/source-v1/wasm.bin").as_slice(),
-    ]) {
-        server.file(
-            &format!("artifacts/{}", row["content_path"].as_str().unwrap()),
-            blob,
-        );
-    }
-    for name in ["events.jsonl.reb-lock-v1", "artifacts/evidence.reb-lock-v1"] {
-        server.file(name, b"REB_EVIDENCE_GUARD_V1\n");
-        std::fs::set_permissions(
-            server.root.path().join(name),
-            std::fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-    }
-    serde_json::from_slice(include_bytes!(
-        "../../assets/evidence-packages/source-v1/selection.json"
-    ))
-    .unwrap()
-}
 #[cfg(unix)]
 #[tokio::test]
 async fn guarded_export_round_trips_canonical_private_cli_bytes_without_secrets_or_effects() {
@@ -9060,47 +8722,6 @@ async fn guarded_export_selection_guards_privacy_conflicts_and_missing_sources_f
             "unknown"
         );
     }
-}
-
-fn snapshot(root: &Path) -> std::collections::BTreeMap<std::path::PathBuf, String> {
-    fn visit(
-        root: &Path,
-        path: &Path,
-        result: &mut std::collections::BTreeMap<std::path::PathBuf, String>,
-    ) {
-        for entry in std::fs::read_dir(path).unwrap() {
-            let entry = entry.unwrap();
-            // The backend keeps derived indexes beside the stores on its own
-            // timers, so a run can see them appear with no request causing them.
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if [
-                ".requests-v2",
-                ".events-v1",
-                ".edges-v1",
-                ".profiles-v1",
-                ".lookup-v1",
-            ]
-            .iter()
-            .any(|suffix| name.contains(suffix))
-            {
-                continue;
-            }
-            let path = entry.path();
-            let key = path.strip_prefix(root).unwrap().to_path_buf();
-            if entry.file_type().unwrap().is_dir() {
-                result.insert(key, "directory".to_owned());
-                visit(root, &path, result);
-            } else {
-                result.insert(
-                    key,
-                    hex::encode(Sha256::digest(std::fs::read(path).unwrap())),
-                );
-            }
-        }
-    }
-    let mut result = std::collections::BTreeMap::new();
-    visit(root, root, &mut result);
-    result
 }
 
 #[cfg(unix)]
@@ -9824,62 +9445,6 @@ async fn browser_tools_drive_only_this_sessions_capture_browser() {
     assert!(!record.exists(), "a refused new_tab relays nothing");
 }
 
-fn source_facts_document(source: &str) -> Value {
-    json!({
-        "schema":"reb-javascript-source-facts-v2", "ok":true,
-        "source_bytes":source.len(), "offset_unit":"utf-8-byte", "profile":"lexical-effects-v1",
-        "coverage":{"status":"complete","diagnostics":[],"frontiers":[],
-            "analyzed_range":{"start":0,"end":source.len()}},
-        "scopes":[{"id":0,"parent_id":null,"range":{"start":0,"end":source.len()},"kind":"program"}],
-        "bindings":[], "callables":[],
-        "regions":[{"id":0,"parent_id":null,"callable_id":null,"range":{"start":0,"end":source.len()},"kind":"program","entry_order":0}],
-        "operations":[]
-    })
-}
-
-/// A summary or rows response without `cached`, which only says whether
-/// an earlier request already analyzed these bytes.
-fn uncached(mut value: Value) -> Value {
-    value.as_object_mut().unwrap().remove("cached");
-    value
-}
-
-async fn source_fact_rows(server: &Server, query: &str, status: u16) -> Value {
-    let route = "/api/source-facts/rows";
-    let bytes = assert_contract_response(
-        server
-            .get(&format!("{route}?session_id=11&artifact_id=7{query}"))
-            .await,
-        "get",
-        route,
-        status,
-    )
-    .await;
-    serde_json::from_slice(&bytes).unwrap()
-}
-
-fn put_source_facts_artifact(server: &Server, bytes: &[u8], kind: &str) -> Value {
-    let hash = hex::encode(Sha256::digest(bytes));
-    let artifact = json!({
-        "protocol_version":1,"artifact_id":"7","session_id":"11","navigation_id":"13",
-        "frame_id":"17","parent_artifact_id":"0","creator_event_id":"19",
-        "execution_context_id":"23","capture_origin":"dynamic_javascript",
-        "kind":kind,"url":"https://example.test/source.js","mime_type":"text/javascript",
-        "byte_size":bytes.len(),"sha256":hash,"sensitive":false,
-        "content_path":format!("blobs/{hash}.bin")
-    });
-    let mut artifact = artifact;
-    if kind != "javascript" {
-        artifact["capture_origin"] = json!("unknown");
-    }
-    server.file(&format!("artifacts/blobs/{hash}.bin"), bytes);
-    server.file(
-        "artifacts/manifest.jsonl",
-        format!("{artifact}\n").as_bytes(),
-    );
-    artifact
-}
-
 #[tokio::test]
 async fn source_format_lays_out_verified_javascript_with_whitespace_only_changes() {
     let server = Server::start().await;
@@ -10018,25 +9583,6 @@ async fn source_format_lays_out_json_and_javascript_bodies_with_anchors() {
     );
     put_source_facts_artifact(&server, b"[1]", "javascript");
     assert_contract_response(server.get(&named).await, "get", route, 400).await;
-}
-
-// This stand-in and invocation_site_worker take the request with cat, never
-// the shell's read: read takes a pipe one byte per system call, which for a
-// 4 MiB source request came close to the 5 s worker deadline and passed it on
-// a loaded machine.
-#[cfg(unix)]
-fn source_facts_worker(directory: &Path, tail: &str) -> std::path::PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let worker = directory.join("source-facts-worker");
-    std::fs::write(
-        &worker,
-        format!(
-            "#!/bin/sh\nrequest=$(/bin/cat)\ncase \"$request\" in *'\"operation\":\"source_facts\"'*) ;; *) exit 2;; esac\n{tail}\n"
-        ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
-    worker
 }
 
 #[cfg(unix)]
@@ -11274,38 +10820,6 @@ async fn float32_compares_artifacts_of_any_size_in_one_pass() {
         serde_json::from_slice::<Value>(&output.stdout).unwrap(),
         http
     );
-}
-
-const EVIDENCE_COMPARISON_ROUTE: &str = "/api/evidence/packages/compare";
-/// Package validation, export and comparison have no deadline, so a test of a
-/// large case waits longer than the client's 30 seconds on a loaded machine.
-const PACKAGE_WAIT: Duration = Duration::from_secs(600);
-fn comparison_body(left: &Value, right: &Value) -> Value {
-    json!({"left":left,"right":right,"normalization_profile":"reb-declared-metadata-v1","facets":["events","artifacts","coverage","gaps","relationships","provenance","selection"]})
-}
-async fn compare_package_http(server: &Server, bytes: &[u8], status: u16) -> Value {
-    let response = server
-        .client
-        .post(format!("{}{}", server.url, EVIDENCE_COMPARISON_ROUTE))
-        .header("content-type", "application/json")
-        .body(bytes.to_vec())
-        .timeout(PACKAGE_WAIT)
-        .send()
-        .await
-        .unwrap();
-    assert!(response.headers().get("etag").is_none());
-    if response.status().as_u16() != status {
-        let actual = response.status();
-        let bytes = response.bytes().await.unwrap();
-        panic!(
-            "Evidence comparison expected {status}, got {actual}; bounded fixture response: {}",
-            String::from_utf8_lossy(&bytes[..bytes.len().min(4096)])
-        );
-    }
-    serde_json::from_slice(
-        &assert_contract_response(response, "post", EVIDENCE_COMPARISON_ROUTE, status).await,
-    )
-    .unwrap()
 }
 #[tokio::test]
 async fn evidence_comparison_http_cli_are_inert_and_schema_checked() {
@@ -12778,53 +12292,6 @@ async fn disconnected_capture_stop_is_not_reported_as_success() {
     assert_eq!(context["live_admission"], "native_capture_unavailable");
 }
 
-/// What the backend observes of a running native event broker: its
-/// exclusive lifetime lock on the event store guard, and its socket.
-#[cfg(unix)]
-struct FakeBroker {
-    socket: std::path::PathBuf,
-    listener: Option<std::os::unix::net::UnixListener>,
-    guard: Option<std::fs::File>,
-}
-#[cfg(unix)]
-impl FakeBroker {
-    fn start(store_root: &Path, socket: &Path) -> Self {
-        use std::os::{fd::AsRawFd, unix::fs::PermissionsExt};
-        let path = store_root.join("events.jsonl.reb-lock-v1");
-        std::fs::write(&path, b"REB_EVIDENCE_GUARD_V1\n").unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
-        let guard = std::fs::File::open(&path).unwrap();
-        assert_eq!(
-            unsafe { libc::flock(guard.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
-            0
-        );
-        Self {
-            socket: socket.to_owned(),
-            listener: Some(std::os::unix::net::UnixListener::bind(socket).unwrap()),
-            guard: Some(guard),
-        }
-    }
-    /// The broker's own shutdown path unlinks its socket before it exits.
-    fn exit(&mut self) {
-        self.listener = None;
-        let _ = std::fs::remove_file(&self.socket);
-        self.release();
-    }
-    /// A killed broker releases its lock and leaves its socket behind.
-    fn kill(&mut self) {
-        self.release();
-    }
-    /// A broker's exit frees its lock at once. In this shared test process,
-    /// another test's child can hold a copy of the descriptor until its exec,
-    /// so dropping the file alone can keep the capture reading as running.
-    fn release(&mut self) {
-        use std::os::fd::AsRawFd;
-        if let Some(guard) = self.guard.take() {
-            assert_eq!(unsafe { libc::flock(guard.as_raw_fd(), libc::LOCK_UN) }, 0);
-        }
-    }
-}
-
 #[cfg(unix)]
 async fn capture_fields(server: &Server) -> Value {
     let health: Value = server.get("/api/health").await.json().await.unwrap();
@@ -12860,15 +12327,6 @@ async fn capture_fields(server: &Server) -> Value {
         "capture_controls_available": events["capture_controls_available"],
         "live_admission": context["live_admission"],
     })
-}
-
-#[cfg(unix)]
-async fn capture_action(server: &Server, body: Value, status: u16) -> Value {
-    let response = server.action("/api/capture/actions", body).await;
-    serde_json::from_slice(
-        &assert_contract_response(response, "post", "/api/capture/actions", status).await,
-    )
-    .unwrap()
 }
 
 /// A crashed broker leaves its socket file. That file is not a broker: the
@@ -13085,6 +12543,9 @@ async fn capture_mode_rejects_contradictory_flags() {
     }
 }
 
+// The JavaScript worker re-runs this harness with `--ignored --exact
+// __reb_javascript_worker`, so the entry stays at the crate root, where its
+// test path is the bare name.
 origin_trace_backend::javascript_worker_test_entry!();
 
 /// Stands in for the analysis worker: it answers an index request with the

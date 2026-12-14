@@ -17,9 +17,13 @@ def live_launcher_source() -> str:
     part it sources from scripts/live-session/ inlined (tools/live-session-launcher.mjs)."""
     scripts = UI_DIRECTORY.parents[1] / "scripts"
     entry = (scripts / "run-live-session.sh").read_text(encoding="utf-8")
-    return re.sub(r'^source "\$\{live_session_parts\}/([a-z-]+\.sh)"$',
-                  lambda match: (scripts / "live-session" / match.group(1)).read_text(encoding="utf-8"),
-                  entry, flags=re.M)
+    launcher = re.sub(r'^source "\$\{live_session_parts\}/([a-z-]+\.sh)"$',
+                      lambda match: (scripts / "live-session" / match.group(1)).read_text(encoding="utf-8"),
+                      entry, flags=re.M)
+    left = re.search(r'^\s*(source|\.)\s.*$', launcher, flags=re.M)
+    if left:
+        raise AssertionError(f"the live launcher sources a part this reader cannot inline: {left.group(0).strip()}")
+    return launcher
 
 
 # The shipped renderer pages through appendVmPagedRows. These lab slices call

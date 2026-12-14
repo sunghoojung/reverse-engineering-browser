@@ -35,7 +35,13 @@ export async function readLiveSessionLauncher(directory = root) {
     parts.set(name, withoutHeader(name, await readFile(join(directory, 'scripts/live-session', name), 'utf8')));
   }
   if (parts.size === 0) throw new Error('scripts/run-live-session.sh sources no live-session part');
-  return entry.replace(sourceLine, (_, name) => parts.get(name));
+  const launcher = entry.replace(sourceLine, (_, name) => parts.get(name));
+  // A part sourced in any other form (`.`, indented, with a trailing comment)
+  // would stay a source line here, and a check would read a launcher missing
+  // that part.
+  const left = launcher.split('\n').find(line => /^\s*(source|\.)\s/.test(line));
+  if (left) throw new Error(`the live launcher sources a part this reader cannot inline: ${left.trim()}`);
+  return launcher;
 }
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

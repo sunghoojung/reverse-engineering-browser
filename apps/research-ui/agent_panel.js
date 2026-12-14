@@ -85,8 +85,10 @@
   let framePending = false, frameTranscript = false, lastWindow = '', approvalFocus = null;
   // The mounted rows by id, with what each was drawn from (rowSignature).
   const mountedRows = new Map();
-  // The running loop (agent_panel_loop.js makes either kind) and the graph's
-  // listener for the fetch events native sends it.
+  // The running loop, which agent_panel_session.js makes when the agent turns
+  // on (the provider bundle's LangGraph runtime, or agent_panel_loop.js's CLI
+  // runtime with the same interface), and the graph's listener for the fetch
+  // events native sends it.
   let runtime = null, fetchListener = null;
   // The choices native saved in an earlier app run (AgentPreferences), taken
   // once, from the first status, so they never undo a choice made since.

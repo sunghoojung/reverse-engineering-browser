@@ -17,6 +17,7 @@ export const researchUiAppFiles = Object.freeze([
   'fingerprint_view.js',
   'vm_lab_sections.js',
   'vm_lab_workspace.js',
+  'vm_lab.js',
   'app.js',
 ]);
 

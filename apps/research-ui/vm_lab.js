@@ -1,0 +1,260 @@
+// The VM screen's top level: the Wasm sampling strip and its reset, finding row
+// provenance and renderVmLab. Declarations only: loading it uses nothing that
+// app.js or a later script defines.
+
+      // capture_options.wasm_sampling from the versioned session context
+      // (protocol/http-api.md): the window and allowances this session's
+      // renderers sample Wasm br_table and call_indirect with. Read after each
+      // valid poll until it answers. Null, for a session that records no Wasm
+      // stream or a backend from before the addition, hides the strip. A
+      // backend from before every_record omits it, which means false; with it,
+      // there is no window budget and no allowance.
+      function vmWasmSamplingFromContext(sampling) {
+        if (sampling === null || sampling === undefined) return null;
+        const count = (value, min, max) => Number.isSafeInteger(value) && value >= min && value <= max;
+        const streams = Array.isArray(sampling?.streams) ? sampling.streams : [];
+        const everyRecord = sampling?.every_record ?? false;
+        const allowance = value => value === null || (!everyRecord && count(value, 1, sampling.records_per_window));
+        const valid = sampling?.version === 1 && streams.length >= 1 && streams.length <= 2 &&
+          new Set(streams).size === streams.length && streams.every(stream => stream === 'br_table' || stream === 'call_indirect') &&
+          count(sampling.window_ms, 1, 3600000) && typeof everyRecord === 'boolean' &&
+          (everyRecord ? sampling.records_per_window === null : count(sampling.records_per_window, 1, 0xffffffff)) &&
+          allowance(sampling.samples_per_function) && allowance(sampling.samples_per_indirect_site) &&
+          count(sampling.function_allow_count, 0, 32) && count(sampling.function_deny_count, 0, 32) &&
+          typeof sampling.module_allowlist === 'boolean' && (sampling.reset === 'available' || sampling.reset === 'unavailable');
+        if (!valid) return Object.freeze({malformed: true});
+        return Object.freeze({streams: Object.freeze([...streams]), window_ms: sampling.window_ms, every_record: everyRecord,
+          records_per_window: sampling.records_per_window, samples_per_function: sampling.samples_per_function,
+          samples_per_indirect_site: sampling.samples_per_indirect_site, function_allow_count: sampling.function_allow_count,
+          function_deny_count: sampling.function_deny_count, module_allowlist: sampling.module_allowlist, reset: sampling.reset});
+      }
+
+      function refreshSessionWasmSampling() {
+        if (typeof fetch !== 'function' || state.vmWasmSamplingRead) return;
+        state.vmWasmSamplingRead = 'pending';
+        fetch('/api/session/context', {cache: 'no-store'})
+          .then(response => response.ok ? response.json() : Promise.reject(new Error(`Session context returned ${response.status}`)))
+          .then(context => {
+            state.vmWasmSampling = vmWasmSamplingFromContext(context?.capture_options?.wasm_sampling);
+            state.vmWasmSamplingRead = 'answered';
+            renderVmWasmSampling();
+          })
+          .catch(() => { state.vmWasmSamplingRead = null; });
+      }
+
+      // The browser applies 64 per function when the launcher names no
+      // allowance (protocol/native-wasm-dispatch-v1.md), and no per-site limit.
+      function vmWasmSamplingPolicyParts(sampling) {
+        const count = value => value.toLocaleString('en-US');
+        const plural = (value, noun) => `${count(value)} ${noun}${value === 1 ? '' : 's'}`;
+        // An allowance of a whole window removes that limit.
+        const allowance = (value, unit, unlimited, unnamed) => value === null ? unnamed
+          : value >= sampling.records_per_window ? unlimited : `${count(value)} per ${unit}`;
+        const period = sampling.window_ms === 1000 ? 'each second' : `each ${count(sampling.window_ms)} ms`;
+        const parts = [`Wasm sampling: ${sampling.streams.join(' and ')}`];
+        if (sampling.every_record) {
+          parts.push('every record, with no per-second or per-function limit');
+        } else {
+          parts.push(`up to ${count(sampling.records_per_window)} full records per stream ${period}`,
+            allowance(sampling.samples_per_function, 'function', 'no per-function limit', '64 per function (browser default)'));
+        }
+        if (sampling.streams.includes('call_indirect') && !sampling.every_record) {
+          parts.push(allowance(sampling.samples_per_indirect_site, 'call site', 'no per-call-site limit', 'no per-call-site limit'));
+        }
+        if (sampling.function_allow_count) parts.push(plural(sampling.function_allow_count, 'allowed function'));
+        if (sampling.function_deny_count) parts.push(plural(sampling.function_deny_count, 'denied function'));
+        if (sampling.module_allowlist) parts.push('module allowlist');
+        return parts;
+      }
+
+      function renderVmWasmSampling() {
+        const strip = elements.vmWasmSampling;
+        if (!strip) return;
+        const sampling = state.vmWasmSampling;
+        strip.hidden = !sampling;
+        if (!sampling) return;
+        const reset = state.vmWasmSamplingReset;
+        // Every record has no window, so a reset would change nothing.
+        const available = !sampling.malformed && sampling.reset === 'available' && !sampling.every_record;
+        if (sampling.malformed) {
+          elements.vmWasmSamplingPolicy.textContent = 'Wasm sampling labels from this backend were malformed and are not shown. Retained samples remain visible.';
+        } else {
+          // Each part wraps as a unit, so a narrow strip breaks between parts.
+          elements.vmWasmSamplingPolicy.replaceChildren(...vmWasmSamplingPolicyParts(sampling).flatMap((text, index) => {
+            const part = document.createElement('span');
+            part.className = 'vm-wasm-sampling-part';
+            part.textContent = text;
+            if (index === 0) return [part];
+            const separator = document.createElement('span');
+            separator.textContent = ' · ';
+            return [separator, part];
+          }));
+        }
+        let kind = reset?.status ?? 'idle', message = '';
+        if (sampling.malformed) kind = 'idle';
+        else if (sampling.every_record) { kind = 'unavailable'; message = 'This session keeps every record, so there is no sample window to reset.'; }
+        else if (!available) { kind = 'unavailable'; message = 'This session has no sample-budget reset file.'; }
+        else if (kind === 'pending') message = 'Requesting a new sample window…';
+        else if (kind === 'done') message = `New sample window requested (reset ${reset.generation.toLocaleString('en-US')}). Renderers open it within about 250 ms; sample indexes keep counting.`;
+        else if (kind === 'failed') message = reset.message;
+        elements.vmWasmSamplingStatus.dataset.kind = kind;
+        elements.vmWasmSamplingStatus.textContent = message;
+        elements.vmWasmSamplingReset.disabled = !available;
+        // Pending keeps the button focusable; a disabled button would drop
+        // keyboard focus mid-request.
+        if (kind === 'pending') elements.vmWasmSamplingReset.setAttribute('aria-disabled', 'true');
+        else elements.vmWasmSamplingReset.removeAttribute('aria-disabled');
+      }
+
+      // reset_wasm_sample_budgets closes the current one-second window of both
+      // streams in every renderer of the capture browser (protocol/http-api.md).
+      async function resetVmWasmSampleBudgets() {
+        if (state.vmWasmSamplingReset?.status === 'pending' || state.vmWasmSampling?.reset !== 'available' ||
+            state.vmWasmSampling?.every_record) return;
+        state.vmWasmSamplingReset = {status: 'pending'};
+        renderVmWasmSampling();
+        const controller = new AbortController();
+        const deadline = setTimeout(() => controller.abort(), 15000);
+        try {
+          const response = await fetch('/api/session/actions', {method: 'POST', cache: 'no-store',
+            headers: {'Content-Type': 'application/json'}, body: JSON.stringify({action: 'reset_wasm_sample_budgets'}),
+            signal: controller.signal});
+          const body = await response.json().catch(() => null);
+          const generation = body?.generation;
+          state.vmWasmSamplingReset = response.ok && body?.ok === true && body.action === 'reset_wasm_sample_budgets' &&
+            Number.isSafeInteger(generation) && generation >= 1
+            ? {status: 'done', generation}
+            : {status: 'failed', message: typeof body?.error === 'string' && body.error
+              ? body.error : `The reset returned ${response.status} without a valid answer.`};
+        } catch {
+          state.vmWasmSamplingReset = {status: 'failed', message: 'The backend did not answer in time. The reset may not have been applied.'};
+        } finally {
+          clearTimeout(deadline);
+        }
+        renderVmWasmSampling();
+      }
+
+      // A finding row's provenance line: its evidence time, source process and
+      // thread, or the analyzed artifact.
+      function vmRowMeta(finding) {
+        if (finding.analysis) return textElement('span', 'vm-row-meta', `Code analysis · artifact ${finding.sourceArtifactId}`);
+        const time = RebEvidenceChips.formatEvidenceTime(finding.monotonicTimeNs);
+        const meta = textElement('span', 'vm-row-meta', `${time.text} · source p${finding.processId}:t${finding.threadId} · category vm`);
+        meta.title = time.title;
+        return meta;
+      }
+
+      let renderedVmFindings = null;
+      let renderedVmWorkspace = null;
+      function vmSessionSourceRefreshKey() { const finding=(state.vmFindings??[]).find(item=>item.findingId===state.selectedVmFindingId); const artifact=vmSourceArtifactForFinding(state.artifacts??[],finding,state.vmAnalysisSelection); const sessionId=artifact?.session_id??''; return [sessionId,(state.artifacts??[]).filter(item=>String(item.session_id)===String(sessionId)).map(item=>item.artifact_id).join(',')]; }
+      function renderVmLab() {
+        const focusedFindingId = document.activeElement?.classList.contains('vm-row')
+          ? document.activeElement.dataset.findingId
+          : null;
+        const focusedHandlerKey = document.activeElement?.classList.contains('vm-handler-row')
+          ? document.activeElement.dataset.handlerKey
+          : null;
+        elements.vmCount.textContent = String(state.vmFindings.length);
+        if (!state.vmFindings.some(finding => finding.findingId === state.selectedVmFindingId)) {
+          state.selectedVmFindingId = state.vmFindings[0]?.findingId ?? null;
+        }
+        renderVmSessionStatus();
+        renderVmWasmSampling();
+        const gapCount = shownSequenceGaps();
+        const vmRefusals = namedGapsIn(shownBrokerRefusals(), vmGapCategories);
+        const vmNamed = captureGapClasses({namedGaps: namedGapsIn(shownNamedGaps(), vmGapCategories), brokerRefusals: vmRefusals});
+        const vmClasses = captureGapClasses({sequenceGaps: gapCount, namedGaps: namedGapsIn(shownNamedGaps(), vmGapCategories),
+          brokerRefusals: vmRefusals});
+        const failures = state.vmAnalysisStatus === 'ready' ? vmAnalysisFailureNotice(state.vmAnalysisDocument) : '';
+        const withFailures = message => failures ? `${message} ${failures}` : message;
+        if (state.broker === 'connecting') {
+          setVmNotice('loading', 'Waiting for VM findings from the local evidence broker.');
+        } else if (state.vmAnalysisStatus === 'loading' && state.vmAnalysisSelection) {
+          setVmNotice('loading', 'Loading candidates for this exact captured response body. Session-wide findings are excluded.');
+        } else if (state.vmAnalysisStatus === 'malformed') {
+          setVmNotice('malformed', `Malformed or mismatched VM analysis was rejected. ${state.vmAnalysisSelection ? 'Only the last valid evidence for this exact request may remain visible.' : 'Valid timeline summaries remain visible.'}`);
+        } else if (state.vmAnalysisStatus === 'unavailable') {
+          setVmNotice('disconnected', `The cold analyzer is unavailable. ${state.vmAnalysisError ? `${state.vmAnalysisError} ` : ''}${state.vmFindings.length ? 'Last valid VM evidence remains visible.' : 'No VM evidence is available.'}`);
+        } else if (state.broker === 'unavailable') {
+          setVmNotice('disconnected', withFailures(state.vmFindings.length ? 'Broker disconnected. Last valid VM findings remain visible.' : 'Broker disconnected. No VM findings are available.'));
+        } else if (state.malformedVmFindings > 0) {
+          setVmNotice('malformed', withFailures(`${state.malformedVmFindings} malformed VM ${state.malformedVmFindings === 1 ? 'finding was' : 'findings were'} rejected.`));
+        } else if (state.vmFindings.length === 0) {
+          const omitted = state.vmAnalysisDocument?.results_view?.omitted_results ?? 0;
+          const plain = omitted > 0 ? ` ${omitted.toLocaleString('en-US')} analyzed ${omitted === 1 ? 'artifact shows' : 'artifacts show'} no VM structure.` : '';
+          const failed = failures ? ` ${failures}` : '';
+          const empty = state.vmAnalysisSelection ? `No VM candidates are linked to this exact captured response body.${plain}${failed} Unlinked, legacy and session-wide findings are not shown.` : `No VM findings yet.${plain}${failed} The lab waits for observed or explicitly inferred evidence.`;
+          if (vmNamed.length) setVmChipNotice('gap', empty, vmNamed);
+          else setVmNotice(failures ? 'gap' : 'empty', empty);
+        } else if (vmClasses.length && !captureNoticeDismissed('vm', vmClasses.map(gapClass => gapClass.key))) {
+          setVmChipNotice('gap', failures, vmClasses, true);
+        } else if (failures) {
+          setVmNotice('gap', failures);
+        } else if (state.vmAnalysisSelection) {
+          const selection = state.vmAnalysisSelection;
+          setVmNotice('ready', `Exact captured response body · request ${selection.request_id} · session ${selection.root_event.session_id} · process ${selection.root_event.process_id} · root ${selection.root_event.sequence_number}. This link does not establish execution or guest semantics.`);
+        } else {
+          elements.vmNotice.hidden = true;
+        }
+        // Poll errors and identical snapshots change the notice, not the owned
+        // finding DOM. Keep focus and scroll even when a poll settles in another
+        // VM mode. Source availability is part of the selected detail's input.
+        const selectedFinding = state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId);
+        const renderKey = JSON.stringify([state.vmFindings, state.selectedVmFindingId,
+          Boolean(vmSourceArtifactForFinding(state.artifacts, selectedFinding, state.vmAnalysisSelection))]);
+        const workspaceKey = JSON.stringify([
+          state.vmOpcodeWorkspaceStatus, state.vmOpcodeWorkspace?.document_digest ?? null,
+          state.vmHostLinksStatus, state.vmHostLinks?.document_digest ?? null,
+          vmSessionSourceRefreshKey()
+        ]);
+        // Findings list before the workspace and its host links arrive; until
+        // both settle the detail is busy, and arriving rebuilds it.
+        elements.vmDetail.setAttribute('aria-busy', String(state.vmOpcodeWorkspaceStatus === 'loading' && !state.vmOpcodeWorkspace ||
+          vmHostLinksPending()));
+        if (renderKey === renderedVmFindings && workspaceKey === renderedVmWorkspace) return;
+        if (renderKey !== renderedVmFindings) {
+        const selectedExists = state.vmFindings.some(finding => finding.findingId === state.selectedVmFindingId);
+        elements.vmList.replaceChildren(...state.vmFindings.map((finding, index) => {
+          const row = document.createElement('button'); row.className = 'vm-row'; row.type = 'button';
+          row.dataset.findingId = finding.findingId;
+          row.setAttribute('role', 'option');
+          row.setAttribute('aria-selected', String(finding.findingId === state.selectedVmFindingId));
+          row.tabIndex = finding.findingId === state.selectedVmFindingId || !selectedExists && index === 0 ? 0 : -1;
+          row.append(
+            textElement('span', 'vm-row-title', finding.analysis ? 'VM patterns in source' : finding.label),
+            textElement('span', 'vm-kind', finding.analysis ? 'Code analysis' : finding.kind),
+            vmRowMeta(finding),
+            textElement('span', 'vm-row-correlation', `operation ${finding.kind} · finding ${finding.findingId} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`)
+          );
+          row.addEventListener('click', () => {
+            state.selectedVmFindingId = finding.findingId;
+            renderVmLab();
+            [...elements.vmList.querySelectorAll('.vm-row')]
+              .find(candidate => candidate.dataset.findingId === finding.findingId)?.focus();
+          });
+          row.addEventListener('keydown', event => {
+            if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const rows = [...elements.vmList.querySelectorAll('.vm-row')];
+            const current = rows.indexOf(row);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? rows.length - 1
+              : (current + (event.key === 'ArrowDown' ? 1 : -1) + rows.length) % rows.length;
+            rows[next].click();
+          });
+          return row;
+        }));
+        if (focusedFindingId) {
+          [...elements.vmList.querySelectorAll('.vm-row')]
+            .find(row => row.dataset.findingId === focusedFindingId)?.focus({ preventScroll: true });
+        }
+        renderVmDetail();
+        } else {
+          renderVmOpcodeWorkspaceInPlace(state.vmFindings.find(finding => finding.findingId === state.selectedVmFindingId));
+        }
+        if (focusedHandlerKey) {
+          [...elements.vmDetail.querySelectorAll('.vm-handler-row')]
+            .find(row => row.dataset.handlerKey === focusedHandlerKey)?.focus({ preventScroll: true });
+        }
+        renderedVmFindings = renderKey;
+        renderedVmWorkspace = workspaceKey;
+      }

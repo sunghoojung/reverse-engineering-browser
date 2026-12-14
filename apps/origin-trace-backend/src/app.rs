@@ -748,44 +748,10 @@ impl App {
             return self.wasm_graph_route(path, raw_query).await;
         }
         if path == "/api/wasm/runs" {
-            let q = Query::new(raw_query);
-            q.only(&["artifact_id", "limit"], &[])?;
-            let artifact = match q.one("artifact_id")? {
-                Some(id) => {
-                    validation::canonical(&json!(id), 64, true, "Artifact ID")?;
-                    Some(id.to_owned())
-                }
-                None => None,
-            };
-            let limit = q.number("limit", Some("1"), 64, true)?;
-            if limit > 64 {
-                return Err(Error::bad("limit must be between 1 and 64"));
-            }
-            let root = self.options.artifacts.clone();
-            let value = self
-                .blocking(move || crate::wasm_run::list(&root, artifact.as_deref(), limit as usize))
-                .await?;
-            return Ok(axum::Json(value).into_response());
+            return self.wasm_runs_route(raw_query).await;
         }
         if path == "/api/wasm/runs/memory" {
-            let q = Query::new(raw_query);
-            q.only(&["run_id", "read", "start", "length"], &[])?;
-            let run_id = q.required("run_id")?.to_owned();
-            if run_id.len() > 128
-                || !run_id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            {
-                return Err(Error::bad("run_id is invalid"));
-            }
-            let read = q.number("read", None, 64, false)? as usize;
-            let start = q.number("start", Some("0"), 64, false)?;
-            let length = q.number("length", Some("32768"), 64, true)?;
-            let root = self.options.artifacts.clone();
-            let value = self
-                .blocking(move || crate::wasm_run::memory(&root, &run_id, read, start, length))
-                .await?;
-            return Ok(axum::Json(value).into_response());
+            return self.wasm_run_memory_route(raw_query).await;
         }
         if path == "/api/wasm/pseudocode" {
             return self.wasm_pseudocode_route(raw_query).await;
@@ -794,80 +760,18 @@ impl App {
             return self.wasm_diff_route(raw_query).await;
         }
         if path == "/api/wasm/value-flow" {
-            let request = wasm_value_flow::parse_query(raw_query)?;
-            let id = request
-                .artifact_id
-                .clone()
-                .ok_or_else(|| Error::bad("artifact_id is required"))?;
-            let root = self.options.artifacts.clone();
-            let document = self
-                .cancellable(move |cancelled| {
-                    wasm_value_flow::value_flow(&root, &id, &request, cancelled)
-                })
-                .await?;
-            return Ok(axum::Json(document).into_response());
+            return self.wasm_value_flow_route(raw_query).await;
         }
         if path == "/api/wasm/call-sites" {
-            let request = wasm_value_flow::parse_sites_query(raw_query)?;
-            let id = request
-                .artifact_id
-                .clone()
-                .ok_or_else(|| Error::bad("artifact_id is required"))?;
-            let root = self.options.artifacts.clone();
-            let document = self
-                .cancellable(move |cancelled| {
-                    wasm_value_flow::call_sites(&root, &id, &request, cancelled)
-                })
-                .await?;
-            return Ok(axum::Json(document).into_response());
+            return self.wasm_call_sites_route(raw_query).await;
         }
         let q = Query::new(raw_query);
-        let mut etag = None;
         let value = match path {
             "/api/health" => {
                 let capture = self.capture_view();
                 json!({"status":"ok","instance_id":self.instance_id,"store":self.options.store,"store_exists":self.options.store.exists(),"trace_store":self.options.trace_store,"trace_store_exists":self.options.trace_store.exists(),"signal_store":self.options.signal_store,"signal_store_exists":self.options.signal_store.exists(),"artifact_store":self.options.artifacts,"artifact_store_exists":self.options.artifacts.exists(),"artifact_receiver_configured":self.options.artifact_socket.is_some(),"artifact_receiver_connected":self.receiver_connected().await,"api_collection_store":self.collection.path,"api_collection_store_exists":self.collection.path.exists(),"local_analyst_store":self.workspace.path,"local_analyst_store_exists":self.workspace.path.exists(),"local_analyst_runner_available":self.analyst.state()["available"],"decoder_available":self.decoder.state()["available"],"broker_connected":capture.source_connected(),"capture_mode":capture.mode.as_str(),"capture_state":capture.state.as_str(),"debugger_state":"unavailable"})
             }
-            "/api/session/context" => {
-                if !q.0.is_empty() {
-                    return Err(Error::bad("Session context takes no query parameters"));
-                }
-                let snapshot = session_context::retired_debugger(&self.instance_id);
-                let root = self.options.artifacts.clone();
-                let mut value = session_context::with_artifacts(
-                    snapshot,
-                    self.blocking(move || session_context::artifacts(&root)),
-                )
-                .await?;
-                value["protocol_version"] = json!(1);
-                value["endpoint"] = json!(format!(
-                    "http://{}:{}",
-                    if self.options.host.contains(':') {
-                        "[::1]"
-                    } else {
-                        "127.0.0.1"
-                    },
-                    self.port
-                ));
-                let capture = self.capture_view();
-                value["capture_mode"] = json!(capture.mode.as_str());
-                let broker_connected = capture.state.broker_running();
-                value["live_admission"] = json!(session_context::live_admission(
-                    capture.mode.as_str(),
-                    broker_connected,
-                ));
-                value["broker_connected"] = json!(broker_connected);
-                value["capture_state"] = json!(capture.state.as_str());
-                value["capture_options"] = session_context::capture_options(
-                    &self.options,
-                    &self.invocation_session.value(),
-                );
-                value["allow_effects"] = Value::Null;
-                value["effects_admission"] = json!("caller_specific_unknown");
-                value["limits"] = json!({"items_per_inventory":session_context::ITEMS,"url_policy":"origin_or_wasm_label","title_policy":"omitted","artifact_linkage":"not_inferred"});
-                etag = Some(session_context::etag(&value));
-                value
-            }
+            "/api/session/context" => return self.session_context_route(q, headers).await,
             "/api/browser/tabs" => {
                 q.only(&[], &[])?;
                 self.live_only("No browser was read.")?;
@@ -891,330 +795,22 @@ impl App {
                 }
                 self.live_wasm.state()?
             }
-            "/api/native-debugger" => {
-                let query = native_debugger_query(&q)?;
-                let console = self.native_console.state().await;
-                let watch = self.native_console.watch();
-                let (store, indexes) = (self.options.store.clone(), self.indexes.clone());
-                // The peer exchange blocks, like the live Wasm read.
-                let pause = self.native_debugger_pause.clone();
-                tokio::task::spawn_blocking(move || {
-                    crate::native_debugger::state(&store, &indexes, &console, watch, &query, &pause)
-                })
-                .await
-                .map_err(|_| Error::new(500, "Native debugger state read failed"))??
-            }
+            "/api/native-debugger" => self.native_debugger_route(q).await?,
             "/api/native-console" => self.native_console.state().await,
-            "/api/native-console/document-start" => {
-                if q.0.keys().any(|key| key != "after_sequence") {
-                    return Err(Error::bad(
-                        "Document-start reads take only an optional after_sequence cursor",
-                    ));
-                }
-                // A misspelled cursor must fail rather than silently replay the
-                // whole retained page as if it were new output.
-                let after = match q.one("after_sequence")? {
-                    Some(value) => validation::canonical(
-                        &json!(value),
-                        64,
-                        false,
-                        "Document-start output cursor",
-                    )?,
-                    None => 0,
-                };
-                self.native_console.document_start(after).await?
-            }
+            "/api/native-console/document-start" => self.document_start_route(q).await?,
             "/api/analysis/vm/experiments" => self.vm_experiments.list()?,
             "/api/vm-debugger" => self.owned_vm_debugger.state().await?,
-            "/api/wasm" => {
-                // A misspelled filter must fail rather than return a
-                // whole-module document the caller will read as scoped.
-                if q.0.keys().any(|key| {
-                    ![
-                        "artifact_id",
-                        "sections",
-                        "row_offset",
-                        "row_limit",
-                        "byte_offset",
-                    ]
-                    .contains(&key.as_str())
-                }) {
-                    return Err(Error::bad(
-                        "WASM inspection takes artifact_id with optional sections, row_offset or byte_offset, and row_limit",
-                    ));
-                }
-                let id = q.required("artifact_id")?.to_owned();
-                let sections = q
-                    .one("sections")?
-                    .map(wasm::requested_sections)
-                    .transpose()?;
-                let start = match (q.any(&["row_offset"]), q.any(&["byte_offset"])) {
-                    (true, true) => {
-                        return Err(Error::bad("row_offset and byte_offset are exclusive"));
-                    }
-                    (_, true) => {
-                        wasm::Start::Byte(q.number("byte_offset", None, 64, false)? as usize)
-                    }
-                    _ => wasm::Start::Row(q.number("row_offset", Some("0"), 64, false)?),
-                };
-                let default = wasm::WINDOW_MAX_ROWS.to_string();
-                let limit = q.number("row_limit", Some(&default), 32, true)? as usize;
-                if limit > wasm::WINDOW_MAX_ROWS {
-                    return Err(Error::bad("row_limit is at most 2048"));
-                }
-                let root = self.options.artifacts.clone();
-                let names = self.names_reader();
-                self.cancellable(move |cancelled| {
-                    let mut document =
-                        wasm::load(&root, &id, sections.as_ref(), start, limit, cancelled)?;
-                    crate::wasm_names::annotate_inspection(&mut document, &names());
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/wasm/search" => {
-                q.only(
-                    &[
-                        "artifact_id",
-                        "q",
-                        "sections",
-                        "match_offset",
-                        "match_limit",
-                    ],
-                    &[],
-                )?;
-                let id = q.required("artifact_id")?.to_owned();
-                let query = q
-                    .one("q")?
-                    .ok_or_else(|| Error::bad("q is required"))?
-                    .to_owned();
-                let sections = q
-                    .one("sections")?
-                    .map(wasm::requested_sections)
-                    .transpose()?;
-                let offset = q.number("match_offset", Some("0"), 64, false)?;
-                let default = wasm::MATCH_PAGE.to_string();
-                let limit = q.number("match_limit", Some(&default), 32, true)? as usize;
-                if limit > wasm::MATCH_PAGE {
-                    return Err(Error::bad("match_limit is at most 1000"));
-                }
-                let root = self.options.artifacts.clone();
-                self.cancellable(move |cancelled| {
-                    wasm::search(
-                        &root,
-                        &id,
-                        sections.as_ref(),
-                        &query,
-                        offset,
-                        limit,
-                        cancelled,
-                    )
-                })
-                .await?
-            }
-            "/api/wasm/identification" => {
-                if q.0
-                    .keys()
-                    .any(|key| !["artifact_id", "row_offset", "row_limit"].contains(&key.as_str()))
-                {
-                    return Err(Error::bad(
-                        "WASM identification takes artifact_id with optional row_offset and row_limit",
-                    ));
-                }
-                let id = q.required("artifact_id")?.to_owned();
-                let offset = q.number("row_offset", Some("0"), 32, false)? as usize;
-                let default = wasm_identification::SUGGESTION_PAGE.to_string();
-                let limit = q.number("row_limit", Some(&default), 32, true)? as usize;
-                if limit > wasm_identification::SUGGESTION_PAGE {
-                    return Err(Error::bad("row_limit is at most 1024"));
-                }
-                let root = self.options.artifacts.clone();
-                self.cancellable(move |cancelled| {
-                    wasm_identification::load(&root, &id, offset, limit, cancelled)
-                })
-                .await?
-            }
-            "/api/artifact-map" => {
-                if q.0.keys().any(|key| key != "artifact_id") {
-                    return Err(Error::bad("Artifact map takes only artifact_id"));
-                }
-                let id = q.required("artifact_id")?.to_owned();
-                let artifact = self.find_artifact(&id).await?;
-                let root = self.options.artifacts.clone();
-                let cancelled = Arc::new(AtomicBool::new(false));
-                // Dropped when the client abandons the request, so a stale map
-                // stops reading instead of holding a shared reader permit.
-                let _stale = CancelOnDrop(cancelled.clone());
-                self.blocking(move || artifact_map::build(&root, &artifact, &cancelled))
-                    .await?
-            }
+            "/api/wasm" => self.wasm_route(q).await?,
+            "/api/wasm/search" => self.wasm_search_route(q).await?,
+            "/api/wasm/identification" => self.wasm_identification_route(q).await?,
+            "/api/artifact-map" => self.artifact_map_route(q).await?,
             "/api/api-collection" | "/api/local-analyst" => {
-                let analyst = path.ends_with("local-analyst");
-                let store = if analyst {
-                    self.workspace.clone()
-                } else {
-                    self.collection.clone()
-                };
-                // An unchanged library file answers its last ETag without a
-                // read. The state is taken before the read below, so a write
-                // racing that read leaves a stale state and the next poll reads.
-                let before = analyst.then(|| crate::wasm_names::fingerprint(&store.path));
-                if let Some(state) = before
-                    && let Some((cached, tag)) = self.analyst_etag.lock().unwrap().as_ref()
-                    && *cached == state
-                    && state.is_some()
-                    && matches_etag(headers, Some(tag))
-                {
-                    return Ok(not_modified(tag));
-                }
-                // These are the researcher's own documents, read whole. Do not
-                // wait behind VM analysis or Wasm inspection, which hold the
-                // shared reader permits.
-                let (value, digest) = tokio::task::spawn_blocking(move || {
-                    store.load().map(|value| {
-                        // A store replaced outside this backend can repeat a
-                        // generation; its content still tells them apart.
-                        let bytes = serde_json::to_vec(&value).unwrap_or_default();
-                        let digest = hex::encode(&sha2::Sha256::digest(bytes)[..8]);
-                        (value, digest)
-                    })
-                })
-                .await
-                .map_err(|e| Error::new(500, e.to_string()))?
-                .map_err(|e| Error::new(500, e.message))?;
-                etag = Some(format!(
-                    "\"{}-{}-{digest}\"",
-                    if path.ends_with("api-collection") {
-                        "api-collection"
-                    } else {
-                        "local-analyst"
-                    },
-                    value["generation"]
-                ));
-                if let (Some(state), Some(tag)) = (before, etag.as_ref()) {
-                    *self.analyst_etag.lock().unwrap() = Some((state, tag.clone()));
-                }
-                value
+                return self.library_route(path, headers).await;
             }
             "/api/local-analyst/runner" => self.analyst.state(),
-            "/api/source-facts" => {
-                // Never infer identity from a URL, live script, or selected UI row.
-                if q.0.keys().any(|key| !FACTS_KEYS.contains(&key.as_str())) {
-                    return Err(Error::bad(
-                        "Source facts require session_id and artifact_id with an optional region",
-                    ));
-                }
-                let (report, cached, identity) = self.facts_report(&q).await?;
-                report.summary(identity, cached)
-            }
-            "/api/source-facts/rows" => {
-                let keys = [
-                    "table",
-                    "offset",
-                    "limit",
-                    "binding_id",
-                    "kind",
-                    "name",
-                    "candidates_of",
-                ];
-                if q.0
-                    .keys()
-                    .any(|key| !FACTS_KEYS.contains(&key.as_str()) && !keys.contains(&key.as_str()))
-                {
-                    return Err(Error::bad(
-                        "Source fact rows take the source facts parameters with table, offset, limit and one optional filter",
-                    ));
-                }
-                let table = source_facts::TABLES
-                    .iter()
-                    .position(|(name, _)| Some(*name) == q.one("table").ok().flatten())
-                    .ok_or_else(|| {
-                        Error::bad(
-                            "table must be scopes, bindings, callables, regions, operations or frontiers",
-                        )
-                    })?;
-                let optional = |key: &str| -> Result<Option<usize>> {
-                    q.one(key)?
-                        .map(|_| q.number(key, None, 32, false).map(|n| n as usize))
-                        .transpose()
-                };
-                let page = source_facts::Page {
-                    table,
-                    offset: q.number("offset", Some("0"), 32, false)? as usize,
-                    limit: q.limit(100, source_facts::PAGE_ROWS)?,
-                    binding: optional("binding_id")?,
-                    kind: q.one("kind")?.map(str::to_owned),
-                    name: q
-                        .one("name")?
-                        .filter(|name| !name.is_empty())
-                        .map(str::to_owned),
-                    candidates_of: optional("candidates_of")?,
-                };
-                let operations = table
-                    == source_facts::TABLES
-                        .iter()
-                        .position(|t| t.0 == "operations")
-                        .unwrap();
-                let bindings = table
-                    == source_facts::TABLES
-                        .iter()
-                        .position(|t| t.0 == "bindings")
-                        .unwrap();
-                if (page.binding.is_some() || page.kind.is_some()) && !operations
-                    || (page.name.is_some() || page.candidates_of.is_some()) && !bindings
-                {
-                    return Err(Error::bad(
-                        "binding_id and kind filter operations; name and candidates_of filter bindings",
-                    ));
-                }
-                let (report, _, identity) = self.facts_report(&q).await?;
-                report.page(identity, &page)?
-            }
-            "/api/source-format" => {
-                q.only(
-                    &["session_id", "artifact_id"],
-                    &["start_line", "line_count", "language"],
-                )?;
-                q.number("session_id", None, 64, false)?;
-                q.number("artifact_id", None, 64, false)?;
-                let language = match q.one("language")? {
-                    None => None,
-                    Some(value) => Some(
-                        source_format::Language::parse(value)
-                            .ok_or_else(|| Error::bad("language must be javascript or json"))?,
-                    ),
-                };
-                let window = match (q.one("start_line")?, q.one("line_count")?) {
-                    (None, None) => None,
-                    (Some(_), Some(_)) => {
-                        let start_line = q.number("start_line", None, 64, true)?;
-                        let line_count = q.number("line_count", None, 64, true)?;
-                        if line_count > source_format::MAX_WINDOW_LINES {
-                            return Err(Error::bad(
-                                "line_count exceeds the formatted window limit",
-                            ));
-                        }
-                        Some(source_format::Window {
-                            start_line,
-                            line_count,
-                        })
-                    }
-                    _ => {
-                        return Err(Error::bad(
-                            "A formatted window requires start_line and line_count",
-                        ));
-                    }
-                };
-                let session = q.required("session_id")?.to_owned();
-                let id = q.required("artifact_id")?.to_owned();
-                let root = self.options.artifacts.clone();
-                let (source, identity, language) = self
-                    .blocking(move || source_format::load(&root, &session, &id, language))
-                    .await?;
-                self.source_format
-                    .format(source, identity, language, window)
-                    .await?
-            }
+            "/api/source-facts" => self.source_facts_route(q).await?,
+            "/api/source-facts/rows" => self.source_fact_rows_route(q).await?,
+            "/api/source-format" => self.source_format_route(q).await?,
             "/api/js-invocation-sites" => {
                 if !q.0.is_empty() {
                     return Err(Error::bad(
@@ -1223,298 +819,12 @@ impl App {
                 }
                 self.invocation_site_set().await?
             }
-            "/api/js-invocation-sites/resolve" => {
-                q.only(&["session_id", "artifact_id", "name", "byte_offset"], &[])?;
-                let target = js_invocation_sites::Target::from_fields(
-                    q.one("name")?.map(|name| json!(name)).as_ref(),
-                    match q.one("byte_offset")? {
-                        Some(_) => Some(json!(q.number("byte_offset", None, 32, false)?)),
-                        None => None,
-                    }
-                    .as_ref(),
-                )?;
-                self.resolve_invocation_site(
-                    q.required("session_id")?,
-                    q.required("artifact_id")?,
-                    &target,
-                    None,
-                )
-                .await?
-                .0
-            }
-            "/api/request-stack" => {
-                const NAMES: [&str; 3] =
-                    ["request_id", "navigation_sequence", "observation_sequence"];
-                q.only(&["session_id", "process_id"], &NAMES)?;
-                let session = match q.one("session_id")? {
-                    Some(_) => Some(q.number("session_id", None, 64, true)?),
-                    None => None,
-                };
-                let process = q.number("process_id", None, 32, true)?;
-                let named: Vec<&str> = NAMES
-                    .into_iter()
-                    .filter(|name| q.0.contains_key(*name))
-                    .collect();
-                let [name] = named[..] else {
-                    return Err(Error::bad(
-                        "Specify exactly one of request_id, navigation_sequence and observation_sequence",
-                    ));
-                };
-                let value = q.number(name, None, 64, true)?;
-                let (store, artifacts, requests, events) = (
-                    self.options.store.clone(),
-                    self.options.artifacts.clone(),
-                    self.requests.clone(),
-                    self.indexes.clone(),
-                );
-                let names = self.names_reader();
-                self.blocking(move || {
-                    let mut document = match name {
-                        "navigation_sequence" => crate::request_stack::navigation_document(
-                            &store, &artifacts, &requests, &events, session, process, value,
-                        ),
-                        "observation_sequence" => crate::request_stack::observation_document(
-                            &store, &artifacts, &requests, &events, session, process, value,
-                        ),
-                        _ => crate::request_stack::document(
-                            &store, &artifacts, &requests, session, process, value,
-                        ),
-                    }?;
-                    crate::wasm_names::annotate_request_stack(&mut document, &names());
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/deobfuscation" => {
-                let artifact = q.required("artifact_id")?;
-                let mode = q.one("mode")?.unwrap_or("analysis");
-                if !["analysis", "derived"].contains(&mode) {
-                    return Err(Error::bad("Deobfuscation mode is invalid"));
-                }
-                let assumption = q.one("assume_intrinsics")?.unwrap_or("0");
-                if !["0", "1"].contains(&assumption) {
-                    return Err(Error::bad("Intrinsic assumption must be 0 or 1"));
-                }
-                let record = self.find_artifact(artifact).await?;
-                if record["kind"] != "javascript" {
-                    return Err(Error::bad("Artifact is not JavaScript"));
-                }
-                let root = self.options.artifacts.clone();
-                let bytes = self
-                    .blocking(move || evidence::read(&root, &record))
-                    .await?;
-                let source = String::from_utf8(bytes)
-                    .map_err(|_| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
-                let mut result = self
-                    .deobfuscator
-                    .analyze(&source, assumption == "1", mode == "derived")
-                    .await?;
-                // Version 1 keeps the field; live scripts left with CDP.
-                result["script_id"] = Value::Null;
-                result["artifact_id"] = json!(artifact);
-                result["mode"] = json!(mode);
-                result["source_truncated"] = json!(false);
-                result
-            }
-            "/api/events" => {
-                // An unknown or misspelled filter must fail rather than return
-                // the unfiltered tail that a caller would read as filtered.
-                q.only(&event_query::EVENT_QUERY_KEYS, &["limit"])?;
-                let limit = q.limit(500, 5000)?;
-                if q.any(&event_query::EVENT_QUERY_KEYS) {
-                    return self.filtered_events(&q, limit, headers).await;
-                }
-                let capture = self.capture_view();
-                // Counts cover the whole store once its index has caught up,
-                // and the window then ends where the index does, so both
-                // describe the same bytes. Until then they are the scanned
-                // tail's, and say so.
-                let totals = self.event_totals().await;
-                let mut window = self
-                    .read_event_window(limit, totals.as_ref().map(|totals| totals.indexed_to))
-                    .await?;
-                if let Some(totals) = totals {
-                    window.sequence_gaps = totals.sequence_gaps;
-                    window.sequence_gaps_saturated = totals.sequence_gaps_saturated;
-                    window.queue_drops = totals.queue_drops;
-                    window.queue_drops_saturated = totals.queue_drops_saturated;
-                    window.named_gaps = totals.named_gaps;
-                    window.broker_refusals = totals.broker_refusals;
-                    window.coverage["scope"] = json!("store");
-                    window.coverage["scan_start"] = json!("0");
-                    window.coverage["malformed_lines"] = json!(totals.malformed_lines);
-                }
-                let mut result = json!({
-                    "count": window.events.len(),
-                    "sequence_gaps": window.sequence_gaps.to_string(),
-                    "sequence_gaps_saturated": window.sequence_gaps_saturated,
-                    "queue_drops": window.queue_drops.to_string(),
-                    "queue_drops_saturated": window.queue_drops_saturated,
-                    "named_gaps": window.named_gaps.iter().map(|gap| json!({
-                        "category": gap.category,
-                        "reason": gap.reason,
-                        "count": gap.count.to_string()
-                    })).collect::<Vec<_>>(),
-                    "broker_refusals": crate::broker_refusal::counts_json(&window.broker_refusals),
-                    "event_window": window.coverage
-                });
-                // json! serializes borrowed values; move the retained window instead
-                // of allocating a second complete evidence tree on every refresh.
-                let mut events = window.events;
-                event_query::annotate_events(&mut events);
-                result["events"] = Value::Array(events);
-                result["network_events"] = Value::Array(window.network_events);
-                self.event_state(&mut result, capture);
-                if capture.mode == CaptureMode::Demo {
-                    result["canvas_render_captures"] =
-                        serde_json::from_str(include_str!("../assets/demo-canvas.json"))
-                            .expect("Demo canvas capture");
-                }
-                return Ok(tagged_json(&result, headers, ""));
-            }
-            "/api/requests" => {
-                let query = request_index::RequestQuery::parse(&q, raw_query)?;
-                let tag = headers
-                    .get("if-none-match")
-                    .and_then(|value| value.to_str().ok())
-                    .map(str::to_owned);
-                let mut index = self.requests.clone().lock_owned().await;
-                let (frames, root) = (
-                    self.initiator_frames.clone(),
-                    self.options.artifacts.clone(),
-                );
-                return match self
-                    .blocking(move || {
-                        let mut answer = index.respond(&query, tag.as_deref())?;
-                        let mut settled = true;
-                        if let request_index::Answer::Document(document, _) = &mut answer {
-                            settled = frames
-                                .lock()
-                                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                .resolve(document, &root);
-                        }
-                        Ok((answer, settled))
-                    })
-                    .await?
-                {
-                    (request_index::Answer::Unchanged(tag), _) => Ok(not_modified(&tag)),
-                    (request_index::Answer::Document(document, tag), settled) => {
-                        let mut response = axum::Json(document).into_response();
-                        // Frames left for a later answer must not be cached behind a 304.
-                        if settled {
-                            response
-                                .headers_mut()
-                                .insert("etag", HeaderValue::from_str(&tag).unwrap());
-                        }
-                        Ok(response)
-                    }
-                };
-            }
-            "/api/backend-map" => {
-                let query = request_index::RequestQuery::parse_export(&q, raw_query, &[])?;
-                let options = self.options.clone();
-                let progress = self.requests.lock().await.progress_marker();
-                let tag = evidence::resource_etag(
-                    &options.store,
-                    &format!(
-                        "backend-map:{}:{}:{progress}:{raw_query}",
-                        backend_map::FORMAT,
-                        evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
-                    ),
-                );
-                if matches_etag(headers, Some(&tag)) {
-                    return Ok(not_modified(&tag));
-                }
-                etag = Some(tag.clone());
-                // A map walks every selected row, like an export, so it shares
-                // the export permits rather than holding a reader slot.
-                let permit = self.exports.clone().try_acquire_owned().map_err(|_| {
-                    Error::new(
-                        429,
-                        "Two request exports or backend maps are already running; retry when one ends",
-                    )
-                })?;
-                let (requests, gaps, cache) = (
-                    self.requests.clone(),
-                    self.gaps.clone(),
-                    self.backend_maps.clone(),
-                );
-                // A reader that goes away stops the walk and frees the permit;
-                // a stopped walk is not cached.
-                let cancelled = Arc::new(AtomicBool::new(false));
-                let _cancel = CancelOnDrop(cancelled.clone());
-                let document = tokio::task::spawn_blocking(move || {
-                    let _permit = permit;
-                    let stopped = || {
-                        if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
-                            return Err(Error::cancelled("Backend map"));
-                        }
-                        Ok(())
-                    };
-                    crate::result_cache::kept(&cache, tag, 4, || {
-                        let (rows, index) = requests.blocking_lock().export_rows(&query)?;
-                        let mut map = backend_map::Map::default();
-                        // Cookie names need the cookie headers themselves;
-                        // backend_map drops every credential value before a
-                        // rule reads the entry and never returns one.
-                        request_har::visit_rows(
-                            &rows,
-                            &request_har::Export {
-                                requests: &requests,
-                                gaps: &gaps,
-                                store: &options.store,
-                                artifacts: &options.artifacts,
-                                credentials: request_headers::Credentials::Returned,
-                            },
-                            |row, entries| {
-                                map.add_row(row, entries);
-                                Ok(!cancelled.load(std::sync::atomic::Ordering::Relaxed))
-                            },
-                        )?;
-                        stopped()?;
-                        // Scripts are kept as source artifacts rather than
-                        // response bodies; each distinct one on a mapped host
-                        // is read whole and verified once.
-                        let hosts = map.hosts();
-                        let mut seen = std::collections::BTreeSet::new();
-                        // The whole manifest, without the bounded scan's deadline,
-                        // so a long session's scripts are all read.
-                        let (manifest, _) = evidence::manifest_from(&options.artifacts, 0)?;
-                        let scripts = manifest
-                            .into_iter()
-                            .filter(|artifact| artifact["kind"] == "javascript");
-                        for artifact in scripts {
-                            stopped()?;
-                            let host = url::Url::parse(artifact["url"].as_str().unwrap_or(""))
-                                .ok()
-                                .and_then(|url| {
-                                    url.host_str().map(|host| match url.port() {
-                                        Some(port) => format!("{host}:{port}"),
-                                        None => host.to_owned(),
-                                    })
-                                })
-                                .map(|host| host.to_ascii_lowercase());
-                            if !host.is_some_and(|host| hosts.contains(&host))
-                                || !seen
-                                    .insert(artifact["sha256"].as_str().unwrap_or("").to_owned())
-                            {
-                                continue;
-                            }
-                            match evidence::read(&options.artifacts, &artifact)
-                                .ok()
-                                .and_then(|bytes| String::from_utf8(bytes).ok())
-                            {
-                                Some(text) => map.add_script(&artifact, &text),
-                                None => map.script_unreadable(),
-                            }
-                        }
-                        Ok(map.document(index))
-                    })
-                })
-                .await
-                .map_err(|_| Error::new(500, "The backend map stopped"))??;
-                (*document).clone()
-            }
+            "/api/js-invocation-sites/resolve" => self.invocation_site_resolve_route(q).await?,
+            "/api/request-stack" => self.request_stack_route(q).await?,
+            "/api/deobfuscation" => self.deobfuscation_route(q).await?,
+            "/api/events" => return self.events_route(q, headers).await,
+            "/api/requests" => return self.requests_route(q, raw_query, headers).await,
+            "/api/backend-map" => return self.backend_map_route(q, raw_query, headers).await,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;
                 let query = request_index::RequestQuery::parse_export(
@@ -1524,782 +834,1547 @@ impl App {
                 )?;
                 return self.requests_har(query, credentials).await;
             }
-            "/api/artifacts" => {
-                q.only(&artifact_query::ARTIFACT_QUERY_KEYS, &["limit"])?;
-                let limit = q.limit(500, 5000)?;
-                let configured = self.options.artifact_socket.is_some();
-                let connected = self.receiver_connected().await;
-                let filtered = q.any(&artifact_query::ARTIFACT_QUERY_KEYS);
-                etag = Some(evidence::resource_etag(
-                    &self.options.artifacts.join("manifest.jsonl"),
-                    &format!(
-                        "{limit}-{}-{}{}",
-                        u8::from(configured),
-                        u8::from(connected),
-                        if filtered {
-                            format!("-query:{raw_query}")
-                        } else {
-                            String::new()
-                        }
-                    ),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                // Every read, filtered or not, is one cursor page of the
-                // manifest, so the newest records lead to older ones through
-                // query.next_before. Earlier revisions answered an unfiltered
-                // read with the newest 500 (at most 5,000) and no cursor.
-                let filter = artifact_query::ArtifactFilter::parse(&q)?;
-                let cursor = event_query::cursor(&q)?;
-                let root = self.options.artifacts.clone();
-                let (page, filter) = self
-                    .blocking(move || {
-                        artifact_query::read(&root, &filter, cursor, limit)
-                            .map(|page| (page, filter))
-                    })
-                    .await?;
-                let mut result = json!({"count":page.records.len(),"artifact_receiver_configured":configured,"artifact_receiver_connected":connected});
-                result["query"] = artifact_query::query_document(&page, &filter, cursor, limit);
-                result["artifacts"] = Value::Array(page.records);
-                result
-            }
+            "/api/artifacts" => return self.artifacts_route(q, raw_query, headers).await,
             "/api/events/wait" => {
                 q.only(&event_query::EVENT_QUERY_KEYS, &["limit", "timeout_ms"])?;
                 return self.wait_for_events(&q).await;
             }
-            "/api/session/summary" => {
-                if !q.0.is_empty() {
-                    return Err(Error::bad("Session summary takes no query parameters"));
-                }
-                let capture = self.capture_view();
-                let state = (
-                    capture.mode.as_str(),
-                    capture.state.broker_running(),
-                    capture.stopped(),
-                    self.options.artifact_socket.is_some(),
-                    self.receiver_connected().await,
-                    capture.state.as_str(),
-                );
-                // Per request, so they come from the request index's rows. The
-                // index is held only for its counts, and a failure leaves the
-                // rest of the summary standing.
-                let index = self.requests.clone().lock_owned().await;
-                let counts = self
-                    .blocking(move || {
-                        let mut index = index;
-                        Ok(index.response_bodies().map_err(|error| error.message))
-                    })
-                    .await?;
-                let indexes = self.indexes.clone();
-                let artifacts = self.options.artifacts.clone();
-                let instance = self.instance_id.clone();
-                let mut summary = self
-                    .blocking(move || {
-                        let mut indexes = indexes
-                            .lock()
-                            .unwrap_or_else(|poisoned| poisoned.into_inner());
-                        let mut summary = session_summary::build(
-                            &mut indexes,
-                            &artifacts,
-                            &session_summary::CaptureState {
-                                instance_id: &instance,
-                                capture_mode: state.0,
-                                broker_connected: state.1,
-                                capture_stopped: state.2,
-                                artifact_receiver_configured: state.3,
-                                artifact_receiver_connected: state.4,
-                            },
-                            std::time::Instant::now() + session_summary::FOLD,
-                        )?;
-                        session_summary::add_response_bodies(&mut summary, counts);
-                        Ok(summary)
-                    })
-                    .await?;
-                summary["capture_state"] = json!(state.5);
-                // Read from the indexes in a few rows, so it is tagged by its
-                // bytes: an answer counted mid-store never revalidates as
-                // the complete one.
-                return Ok(tagged_json(&summary, headers, ""));
-            }
-            "/api/origin-trace" => {
-                let request = q.required("request_id")?.to_owned();
-                q.number("request_id", None, 64, false)?;
-                let session = q.one("session_id")?.map(str::to_owned);
-                if session.is_some() {
-                    q.number("session_id", None, 64, true)?;
-                }
-                let process = q.one("root_process_id")?;
-                let sequence = q.one("root_sequence_number")?;
-                if process.is_some() != sequence.is_some() {
-                    return Err(Error::bad(
-                        "Root process ID and sequence number must be supplied together",
-                    ));
-                }
-                let process = process
-                    .map(|_| {
-                        q.number("root_process_id", None, 32, false)
-                            .map(|n| n as u32)
-                    })
-                    .transpose()?;
-                let sequence = sequence.map(str::to_owned);
-                if sequence.is_some() {
-                    q.number("root_sequence_number", None, 64, false)?;
-                }
-                let options = self.options.clone();
-                etag = Some(evidence::resource_etag(
-                    &options.store,
-                    &format!(
-                        "{}:{}:{request}:{session:?}:{process:?}:{sequence:?}",
-                        evidence::resource_etag(&options.trace_store, ""),
-                        evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), "")
-                    ),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                let indexes = self.indexes.clone();
-                self.cancellable(move |cancelled| {
-                    let mut indexes = indexes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    let deadline = std::time::Instant::now() + crate::event_index::TRACE_DEADLINE;
-                    origin_trace::build(
-                        &mut indexes.trace(&options.artifacts, deadline)?,
-                        &request,
-                        session.as_deref(),
-                        process,
-                        sequence.as_deref(),
-                        &options.artifacts,
-                        cancelled,
-                    )
-                })
-                .await?
-            }
-            "/api/request-headers" => {
-                q.only(&["session_id", "request_id", "credential_values"], &[])?;
-                let session = q.required("session_id")?.to_owned();
-                let request = q.required("request_id")?.to_owned();
-                for key in ["session_id", "request_id"] {
-                    q.number(key, None, 64, true)?;
-                }
-                let credentials = q.credentials()?;
-                let filter = event_query::event_filter(&q)?;
-                let options = self.options.clone();
-                // Coverage also depends on how far the index has read, with no store change.
-                let progress = self.requests.lock().await.progress_marker();
-                etag = Some(evidence::resource_etag(
-                    &options.store,
-                    &format!(
-                        "{}:{session}:{request}:{progress}:{}",
-                        evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
-                        credentials.name()
-                    ),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                let gaps = self.gaps.clone();
-                let requests = self.requests.clone();
-                self.blocking(move || {
-                    let range =
-                        requests
-                            .blocking_lock()
-                            .member_range(Some(&session), None, &request)?;
-                    // A located request is read whole; until the index names
-                    // it, the newest bytes of the store within the scan budget.
-                    let detail = match range {
-                        Some(range) => {
-                            event_query::read_request_range(&options.store, range, &filter)?
-                        }
-                        None => event_query::read_request_records(
-                            &options.store,
-                            None,
-                            usize::MAX,
-                            &filter,
-                        )?,
-                    };
-                    let artifacts =
-                        evidence::artifacts_named(&options.artifacts, &detail.records, |_| false)?;
-                    let drops = gaps.drops(&options.store, &session)?;
-                    let mut document = request_headers::build(
-                        &detail.records,
-                        &drops,
-                        &artifacts,
-                        &options.artifacts,
-                        &session,
-                        &request,
-                        credentials,
-                    );
-                    document["coverage"] = detail.coverage.to_json();
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/request-cookies" => {
-                q.only(&["session_id", "request_id", "credential_values"], &[])?;
-                let session = q.required("session_id")?.to_owned();
-                let request = q.required("request_id")?.to_owned();
-                for key in ["session_id", "request_id"] {
-                    q.number(key, None, 64, true)?;
-                }
-                let credentials = q.credentials()?;
-                let filter = event_query::event_filter(&q)?;
-                let options = self.options.clone();
-                let progress = self.requests.lock().await.progress_marker();
-                etag = Some(evidence::resource_etag(
-                    &options.store,
-                    &format!(
-                        "cookies:{}:{session}:{request}:{progress}:{}",
-                        evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
-                        credentials.name()
-                    ),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                let gaps = self.gaps.clone();
-                let requests = self.requests.clone();
-                self.blocking(move || {
-                    let range =
-                        requests
-                            .blocking_lock()
-                            .member_range(Some(&session), None, &request)?;
-                    // A located request is read whole; until the index names
-                    // it, the newest bytes of the store within the scan budget.
-                    let detail = match range {
-                        Some(range) => {
-                            event_query::read_request_range(&options.store, range, &filter)?
-                        }
-                        None => event_query::read_request_records(
-                            &options.store,
-                            None,
-                            usize::MAX,
-                            &filter,
-                        )?,
-                    };
-                    let artifacts =
-                        evidence::artifacts_named(&options.artifacts, &detail.records, |_| false)?;
-                    let drops = gaps.drops(&options.store, &session)?;
-                    let mut document = request_cookies::build(
-                        &detail.records,
-                        &drops,
-                        &artifacts,
-                        &options.artifacts,
-                        &session,
-                        &request,
-                        credentials,
-                    );
-                    document["coverage"] = detail.coverage.to_json();
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/cookie-provenance" => {
-                q.only(&["session_id", "name", "credential_values"], &[])?;
-                let session = q.required("session_id")?.to_owned();
-                q.number("session_id", None, 64, true)?;
-                let credentials = q.credentials()?;
-                let name = q.required("name")?.to_owned();
-                if name.len() > 4096 {
-                    return Err(Error::bad("name is longer than 4096 bytes"));
-                }
-                // The session's script calls and cookie lists, wherever they sit.
-                let filter = event_query::event_filter(&Query::new(&format!(
-                    "session_id={session}&category=network&type=cookie_list,script_cookie"
-                )))?;
-                let options = self.options.clone();
-                let progress = self.requests.lock().await.progress_marker();
-                etag = Some(evidence::resource_etag(
-                    &options.store,
-                    &format!(
-                        "provenance:{}:{session}:{name}:{progress}:{}",
-                        evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
-                        credentials.name()
-                    ),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                let gaps = self.gaps.clone();
-                let requests = self.requests.clone();
-                self.blocking(move || {
-                    // A cookie spans the session, so no one request's bytes
-                    // bound it: the index locates every script call and
-                    // every list of an indexed request, read in store order.
-                    let (mut ranges, caught_up, (indexed_to, store_end)) = {
-                        let mut index = requests.blocking_lock();
-                        let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
-                        let (lists, lists_caught_up) = index.cookie_lists(&session)?;
-                        let mut ranges = scripts;
-                        ranges.extend(lists);
-                        (ranges, scripts_caught_up && lists_caught_up, index.extent())
-                    };
-                    ranges.sort_by_key(|range| range.first);
-                    let lookup = |ids: &[&str]| {
-                        crate::artifact_lookup::find_many(
-                            &options.artifacts,
-                            ids,
-                            std::time::Instant::now() + crate::artifact_lookup::LOOKUP_DEADLINE,
-                        )
-                        .map_err(|_| ())
-                    };
-                    let mut fold = request_cookies::Provenance::new(
-                        &options.artifacts,
-                        &session,
-                        &name,
-                        credentials,
-                        &lookup,
-                    );
-                    let unreadable =
-                        event_query::visit_records_at(&options.store, &ranges, |event| {
-                            if filter.matches(&event) {
-                                fold.record(&event);
-                            }
-                        })?;
-                    let identities = |process: u64| {
-                        requests
-                            .blocking_lock()
-                            .identities(&session, process as u32)
-                            .map_or((HashMap::new(), false), |(indexed, exhaustive)| {
-                                (
-                                    crate::request_stack::decode_indexed_identities(
-                                        process as u32,
-                                        &indexed,
-                                    ),
-                                    exhaustive,
-                                )
-                            })
-                    };
-                    // Script writes resolve through this session's stacks and sources.
-                    let select = |wanted: &std::collections::BTreeSet<String>| {
-                        evidence::select_artifacts(&options.artifacts, |a| {
-                            a["session_id"].as_str() == Some(session.as_str())
-                                && matches!(
-                                    a["kind"].as_str(),
-                                    Some("stack" | "javascript" | "wasm")
-                                )
-                                && a["sha256"].as_str().is_some_and(|sha| wanted.contains(sha))
-                        })
-                        .ok()
-                    };
-                    let drops = gaps.drops(&options.store, &session)?;
-                    let mut document = fold.finish(&drops, &identities, &select);
-                    document["coverage"] = event_query::Coverage::located(
-                        indexed_to, store_end, caught_up, unreadable,
-                    )
-                    .to_json();
-                    document["script_coverage"] = json!({
-                        "complete": caught_up && unreadable == 0,
-                        "located_outside_window": 0,
-                        "unreadable": unreadable,
-                    });
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/request-signal-profile" => {
-                let session = q.required("session_id")?.to_owned();
-                let request = q.required("request_id")?.to_owned();
-                let sequence = q.required("root_sequence_number")?.to_owned();
-                let process = q.number("root_process_id", None, 32, false)?;
-                for key in ["session_id", "request_id", "root_sequence_number"] {
-                    q.number(key, None, 64, true)?;
-                }
-                etag = Some(evidence::resource_etag(
-                    &self.options.signal_store,
-                    &format!("{session}:{request}:{process}:{sequence}"),
-                ));
-                if matches_etag(headers, etag.as_deref()) {
-                    return Ok(not_modified(etag.as_deref().unwrap()));
-                }
-                let indexes = self.indexes.clone();
-                self.blocking(move || {
-                    let key = crate::event_index::ProfileKey {
-                        session: &session,
-                        request: &request,
-                        process,
-                        sequence: &sequence,
-                    };
-                    let profile = indexes
-                        .lock()
-                        .unwrap_or_else(|poisoned| poisoned.into_inner())
-                        .signal_profile(&key, std::time::Instant::now() + SIGNAL_PROFILE_FOLD)?;
-                    if let Some(profile) = &profile {
-                        validation::schema("SignalProfile", profile, 500)?;
-                    }
-                    profile.ok_or_else(|| {
-                        Error::new(
-                            404,
-                            "No request signal profile matches the selected request",
-                        )
-                    })
-                })
-                .await?
-            }
-            "/api/analysis/vm" => {
-                let request = q.one("request_id")?;
-                let session = q.one("session_id")?;
-                let process = q.one("root_process_id")?;
-                let sequence = q.one("root_sequence_number")?;
-                let selected = [request, session, process, sequence]
-                    .iter()
-                    .any(Option::is_some);
-                let process_id = if selected {
-                    if [request, session, process, sequence]
-                        .iter()
-                        .any(Option::is_none)
-                    {
-                        return Err(Error::bad(
-                            "Exact VM request selection requires request_id, session_id, root_process_id and root_sequence_number",
-                        ));
-                    }
-                    q.number("request_id", None, 64, true)?;
-                    q.number("session_id", None, 64, true)?;
-                    q.number("root_sequence_number", None, 64, true)?;
-                    q.number("root_process_id", None, 32, true)?
-                } else {
-                    0
-                };
-                let findings = match q.one("view")? {
-                    None => false,
-                    Some("findings") => true,
-                    Some(_) => return Err(Error::bad("view must be findings")),
-                };
-                let (analysis, _) = self.vm_documents().await?;
-                let etag = format!(
-                    "\"{}-{}-{}-{}-{}{}\"",
-                    analysis.digest(),
-                    request.unwrap_or("all"),
-                    session.unwrap_or("all"),
-                    process.unwrap_or("all"),
-                    sequence.unwrap_or("all"),
-                    if findings { "-findings" } else { "" }
-                );
-                if matches_etag(headers, Some(&etag)) {
-                    return Ok(not_modified(&etag));
-                }
-                let selection = selected
-                    .then(|| [request, session, sequence].map(|value| value.unwrap().to_owned()));
-                // The whole document and its findings view are streamed: every
-                // failure is listed, so the view can be as long as the document.
-                let mut response = if let Some([request, session, sequence]) = selection {
-                    let bytes = self
-                        .blocking(move || {
-                            let mut document =
-                                analysis.select(&request, &session, process_id, &sequence)?;
-                            if findings {
-                                vm::document::findings_of(&mut document);
-                            }
-                            Ok(serde_json::to_vec(&document)?)
-                        })
-                        .await?;
-                    bytes_response(bytes, "application/json")
-                } else {
-                    let (sender, receiver) = tokio::sync::mpsc::channel(4);
-                    let length = if findings {
-                        analysis.findings_length()?
-                    } else {
-                        analysis.byte_length()
-                    };
-                    tokio::task::spawn_blocking(move || {
-                        vm::document::stream(analysis, findings, sender)
-                    });
-                    let mut response = bytes_response(
-                        Body::from_stream(request_har::Chunks(receiver)),
-                        "application/json",
-                    );
-                    response
-                        .headers_mut()
-                        .insert("content-length", HeaderValue::from(length));
-                    response
-                };
-                response
-                    .headers_mut()
-                    .insert("etag", HeaderValue::from_str(&etag).unwrap());
-                return Ok(response);
-            }
-            "/api/flow-graph" => {
-                q.only(&["session_id", "generation", "cursor", "limit"], &[])?;
-                let session = q.number("session_id", None, 64, true)?;
-                let generation = q.one("generation")?.map(str::to_owned);
-                let cursor = q.number("cursor", Some("0"), 32, false)? as u32;
-                let limit = q.limit(crate::flow_graph::GRAPH_PAGE, u32::MAX as usize)?;
-                let (graphs, inputs) = (self.flow_graph.clone(), self.flow_inputs());
-                // A client that moved on stops the build where it is; the
-                // next request goes on from there.
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let _cancel_on_drop = CancelOnDrop(cancel.clone());
-                let names = self.names_reader();
-                let page = self
-                    .blocking(move || {
-                        let page = crate::flow_graph::Page {
-                            generation: generation.as_deref(),
-                            cursor,
-                            limit,
-                        };
-                        crate::flow_graph::graph(&graphs, &inputs, session, page, &cancel, &names())
-                    })
-                    .await?;
-                return Ok(pieces_response(page, "application/json"));
-            }
-            "/api/flow-graph/paths" => {
-                use crate::flow_graph::PathQuery;
-                q.only(
-                    &[
-                        "session_id",
-                        "generation",
-                        "node",
-                        "process_id",
-                        "request_id",
-                        "digest",
-                        "cursor",
-                        "limit",
-                    ],
-                    &[],
-                )?;
-                let session = q.number("session_id", None, 64, true)?;
-                let generation = q.one("generation")?.map(str::to_owned);
-                let process = match q.one("process_id")? {
-                    Some(_) => Some(q.number("process_id", None, 32, true)? as u32),
-                    None => None,
-                };
-                let query = match (q.any(&["node"]), q.any(&["request_id"]), q.one("digest")?) {
-                    (true, false, None) if process.is_none() => {
-                        PathQuery::Node(q.number("node", None, 32, false)? as u32)
-                    }
-                    (false, true, None) => PathQuery::Request {
-                        process: process
-                            .ok_or_else(|| Error::bad("process_id is required with request_id"))?,
-                        request: q.number("request_id", None, 64, true)?,
-                    },
-                    (false, false, Some(digest)) => PathQuery::Digest {
-                        digest: crate::flow_graph::digest(digest)?,
-                        process,
-                    },
-                    _ => {
-                        return Err(Error::bad(
-                            "Specify one of node, request_id with process_id, or digest",
-                        ));
-                    }
-                };
-                let cursor = q.number("cursor", Some("0"), 32, false)? as u32;
-                let limit = q.limit(
-                    crate::flow_graph::PATHS_PAGE,
-                    crate::flow_graph::PATHS_PAGE_MAX,
-                )?;
-                let (graphs, inputs) = (self.flow_graph.clone(), self.flow_inputs());
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let _cancel_on_drop = CancelOnDrop(cancel.clone());
-                let answer = self
-                    .blocking(move || {
-                        let page = crate::flow_graph::Page {
-                            generation: generation.as_deref(),
-                            cursor,
-                            limit,
-                        };
-                        crate::flow_graph::paths(&graphs, &inputs, session, page, &query, &cancel)
-                    })
-                    .await?;
-                return Ok(bytes_response(answer, "application/json"));
-            }
-            "/api/xrefs" => {
-                let query = crate::xrefs::XrefQuery::parse(&q)?;
-                // Only the analysis already cached: this route never computes
-                // or publishes one.
-                let handler = match query.vm_target() {
-                    Some((artifact, sha256, byte_offset, byte_size)) => {
-                        let cache = self.analysis.lock().await;
-                        Some(match cache.as_ref().map(|c| c.opcode_workspace.as_ref()) {
-                            Some(Ok(document)) => crate::xrefs::vm_handler_input(
-                                document,
-                                &artifact,
-                                &sha256,
-                                byte_offset,
-                                byte_size,
-                            ),
-                            _ => crate::xrefs::VmHandlerInput::not_ready(),
-                        })
-                    }
-                    None => None,
-                };
-                let stores = crate::store_scan::Stores {
-                    events: self.options.store.clone(),
-                    artifacts: self.options.artifacts.clone(),
-                };
-                let cursors = self.xrefs.clone();
-                // A dropped request abandons its scan; a client that moved on
-                // leaves no read running.
-                let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
-                let _cancel_on_drop = CancelOnDrop(cancel.clone());
-                let names = self.names_reader();
-                self.blocking(move || {
-                    let mut document =
-                        crate::xrefs::run(&query, &stores, &cursors, handler, &cancel)?;
-                    crate::wasm_names::annotate_xrefs(&mut document, &names());
-                    Ok(document)
-                })
-                .await?
-            }
-            "/api/analysis/vm/host-links" => {
-                let _ = self.vm_documents().await?;
-                let value = self
-                    .analysis
-                    .lock()
-                    .await
-                    .as_ref()
-                    .expect("VM analysis cache")
-                    .host_links
-                    .clone()?;
-                etag = Some(format!(
-                    "\"{}\"",
-                    value["document_digest"].as_str().unwrap()
-                ));
-                value
-            }
-            "/api/analysis/vm/opcodes" => {
-                let (_, workspace) = self.vm_documents().await?;
-                let value = workspace.map_err(|error| {
-                    Error::new(
-                        error.status,
-                        format!("VM opcode workspace is unavailable: {}", error.message),
-                    )
-                })?;
-                etag = Some(format!(
-                    "\"{}\"",
-                    value["document_digest"]
-                        .as_str()
-                        .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?
-                ));
-                value
-            }
-            "/api/artifacts/search" => {
-                q.only(
-                    &artifact_query::ARTIFACT_QUERY_KEYS[..8],
-                    &[
-                        "q",
-                        "regex",
-                        "match_case",
-                        "offset",
-                        "limit",
-                        "credential_values",
-                    ],
-                )?;
-                let text = artifact_text::SearchRequest::query(q.required("q")?)?;
-                let flag = |name: &str| match q.one(name)? {
-                    None | Some("false") => Ok(false),
-                    Some("true") => Ok(true),
-                    Some(_) => Err(Error::bad(format!("{name} must be true or false"))),
-                };
-                let request = artifact_text::SearchRequest {
-                    text,
-                    regex: flag("regex")?,
-                    match_case: flag("match_case")?,
-                    filter: artifact_query::ArtifactFilter::parse(&q)?,
-                    offset: q.number("offset", Some("0"), 64, false)?,
-                    limit: q.limit(50, artifact_text::SEARCH_MAX_LIMIT)?,
-                    credentials: q.credentials()?,
-                };
-                let root = self.options.artifacts.clone();
-                self.cancellable(move |cancelled| artifact_text::search(&root, &request, cancelled))
-                    .await?
-            }
+            "/api/session/summary" => return self.session_summary_route(q, headers).await,
+            "/api/origin-trace" => return self.origin_trace_route(q, headers).await,
+            "/api/request-headers" => return self.request_headers_route(q, headers).await,
+            "/api/request-cookies" => return self.request_cookies_route(q, headers).await,
+            "/api/cookie-provenance" => return self.cookie_provenance_route(q, headers).await,
+            "/api/request-signal-profile" => return self.signal_profile_route(q, headers).await,
+            "/api/analysis/vm" => return self.vm_analysis_route(q, headers).await,
+            "/api/flow-graph" => return self.flow_graph_route(q).await,
+            "/api/flow-graph/paths" => return self.flow_paths_route(q).await,
+            "/api/xrefs" => self.xrefs_route(q).await?,
+            "/api/analysis/vm/host-links" => return self.host_links_route(headers).await,
+            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(headers).await,
+            "/api/artifacts/search" => self.artifact_search_route(q).await?,
             _ if path.starts_with("/api/artifacts/") && path.ends_with("/text") => {
-                q.only(&["offset", "length", "encoding", "credential_values"], &[])?;
-                let id = &path["/api/artifacts/".len()..path.len() - "/text".len()];
-                let credentials = q.credentials()?;
-                let artifact = self.find_artifact(id).await?;
-                let encoding = artifact_text::Encoding::parse(q.one("encoding")?)?;
-                let offset = q.number("offset", Some("0"), 64, false)? as usize;
-                let default = encoding.page_bytes().to_string();
-                let length = q.number("length", Some(&default), 32, true)? as usize;
-                let root = self.options.artifacts.clone();
-                self.blocking(move || {
-                    artifact_text::page(&root, &artifact, offset, length, encoding, credentials)
-                })
-                .await?
+                self.artifact_text_route(path, q).await?
             }
             _ if path.starts_with("/api/artifacts/") && path.ends_with("/content") => {
-                let id = &path["/api/artifacts/".len()..path.len() - "/content".len()];
-                let artifact = self.find_artifact(id).await?;
-                let offset = q.number("offset", Some("0"), 64, false)? as usize;
-                let total = artifact["byte_size"].as_u64().unwrap_or(0) as usize;
-                if offset > total {
-                    return Err(Error::bad("Artifact content offset exceeds byte size"));
-                }
-                // Any range in one response: the file is hashed whole for
-                // every range, so a reader of the whole artifact asks once.
-                let limit = q.limit(2097152, i64::MAX as usize)?;
-                let root = self.options.artifacts.clone();
-                let bytes = self
-                    .cancellable(move |cancelled| {
-                        evidence::verified_range_cancellable(
-                            &root, &artifact, offset, limit, cancelled,
-                        )
-                    })
-                    .await?;
-                let end = offset.saturating_add(bytes.len());
-                let mut response = bytes_response(bytes, "application/octet-stream");
-                let h = response.headers_mut();
-                h.insert(
-                    "content-security-policy",
-                    HeaderValue::from_static("sandbox"),
-                );
-                h.insert(
-                    "content-disposition",
-                    HeaderValue::from_str(&format!("attachment; filename=\"artifact-{id}.bin\""))
-                        .map_err(|_| Error::bad("Artifact ID is invalid"))?,
-                );
-                for (key, value) in [
-                    ("x-artifact-total-bytes", total.to_string()),
-                    ("x-artifact-offset", offset.to_string()),
-                    (
-                        "x-artifact-truncated",
-                        if end < total { "true" } else { "false" }.into(),
-                    ),
-                ] {
-                    h.insert(key, HeaderValue::from_str(&value).unwrap());
-                }
-                return Ok(response);
+                return self.artifact_content_route(path, q).await;
             }
             _ if path.starts_with("/api/") => {
                 return Err(Error::new(404, "Application resource not found"));
             }
-            _ => {
-                let asset = if path == "/" {
-                    "index.html"
+            _ => return self.ui_asset_route(path).await,
+        };
+        Ok(axum::Json(value).into_response())
+    }
+    async fn wasm_runs_route(&self, raw_query: &str) -> Result<Response> {
+        let q = Query::new(raw_query);
+        q.only(&["artifact_id", "limit"], &[])?;
+        let artifact = match q.one("artifact_id")? {
+            Some(id) => {
+                validation::canonical(&json!(id), 64, true, "Artifact ID")?;
+                Some(id.to_owned())
+            }
+            None => None,
+        };
+        let limit = q.number("limit", Some("1"), 64, true)?;
+        if limit > 64 {
+            return Err(Error::bad("limit must be between 1 and 64"));
+        }
+        let root = self.options.artifacts.clone();
+        let value = self
+            .blocking(move || crate::wasm_run::list(&root, artifact.as_deref(), limit as usize))
+            .await?;
+        Ok(axum::Json(value).into_response())
+    }
+    async fn wasm_run_memory_route(&self, raw_query: &str) -> Result<Response> {
+        let q = Query::new(raw_query);
+        q.only(&["run_id", "read", "start", "length"], &[])?;
+        let run_id = q.required("run_id")?.to_owned();
+        if run_id.len() > 128
+            || !run_id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        {
+            return Err(Error::bad("run_id is invalid"));
+        }
+        let read = q.number("read", None, 64, false)? as usize;
+        let start = q.number("start", Some("0"), 64, false)?;
+        let length = q.number("length", Some("32768"), 64, true)?;
+        let root = self.options.artifacts.clone();
+        let value = self
+            .blocking(move || crate::wasm_run::memory(&root, &run_id, read, start, length))
+            .await?;
+        Ok(axum::Json(value).into_response())
+    }
+    async fn wasm_value_flow_route(&self, raw_query: &str) -> Result<Response> {
+        let request = wasm_value_flow::parse_query(raw_query)?;
+        let id = request
+            .artifact_id
+            .clone()
+            .ok_or_else(|| Error::bad("artifact_id is required"))?;
+        let root = self.options.artifacts.clone();
+        let document = self
+            .cancellable(move |cancelled| {
+                wasm_value_flow::value_flow(&root, &id, &request, cancelled)
+            })
+            .await?;
+        Ok(axum::Json(document).into_response())
+    }
+    async fn wasm_call_sites_route(&self, raw_query: &str) -> Result<Response> {
+        let request = wasm_value_flow::parse_sites_query(raw_query)?;
+        let id = request
+            .artifact_id
+            .clone()
+            .ok_or_else(|| Error::bad("artifact_id is required"))?;
+        let root = self.options.artifacts.clone();
+        let document = self
+            .cancellable(move |cancelled| {
+                wasm_value_flow::call_sites(&root, &id, &request, cancelled)
+            })
+            .await?;
+        Ok(axum::Json(document).into_response())
+    }
+    async fn session_context_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            if !q.0.is_empty() {
+                return Err(Error::bad("Session context takes no query parameters"));
+            }
+            let snapshot = session_context::retired_debugger(&self.instance_id);
+            let root = self.options.artifacts.clone();
+            let mut value = session_context::with_artifacts(
+                snapshot,
+                self.blocking(move || session_context::artifacts(&root)),
+            )
+            .await?;
+            value["protocol_version"] = json!(1);
+            value["endpoint"] = json!(format!(
+                "http://{}:{}",
+                if self.options.host.contains(':') {
+                    "[::1]"
                 } else {
-                    path.strip_prefix('/').unwrap_or("")
-                };
-                if !UI_ASSETS.contains(&asset) {
-                    return Err(Error::new(404, "Not found"));
+                    "127.0.0.1"
+                },
+                self.port
+            ));
+            let capture = self.capture_view();
+            value["capture_mode"] = json!(capture.mode.as_str());
+            let broker_connected = capture.state.broker_running();
+            value["live_admission"] = json!(session_context::live_admission(
+                capture.mode.as_str(),
+                broker_connected,
+            ));
+            value["broker_connected"] = json!(broker_connected);
+            value["capture_state"] = json!(capture.state.as_str());
+            value["capture_options"] =
+                session_context::capture_options(&self.options, &self.invocation_session.value());
+            value["allow_effects"] = Value::Null;
+            value["effects_admission"] = json!("caller_specific_unknown");
+            value["limits"] = json!({"items_per_inventory":session_context::ITEMS,"url_policy":"origin_or_wasm_label","title_policy":"omitted","artifact_linkage":"not_inferred"});
+            etag = Some(session_context::etag(&value));
+            value
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn native_debugger_route(&self, q: Query) -> Result<Value> {
+        let query = native_debugger_query(&q)?;
+        let console = self.native_console.state().await;
+        let watch = self.native_console.watch();
+        let (store, indexes) = (self.options.store.clone(), self.indexes.clone());
+        // The peer exchange blocks, like the live Wasm read.
+        let pause = self.native_debugger_pause.clone();
+        tokio::task::spawn_blocking(move || {
+            crate::native_debugger::state(&store, &indexes, &console, watch, &query, &pause)
+        })
+        .await
+        .map_err(|_| Error::new(500, "Native debugger state read failed"))?
+    }
+    async fn document_start_route(&self, q: Query) -> Result<Value> {
+        if q.0.keys().any(|key| key != "after_sequence") {
+            return Err(Error::bad(
+                "Document-start reads take only an optional after_sequence cursor",
+            ));
+        }
+        // A misspelled cursor must fail rather than silently replay the
+        // whole retained page as if it were new output.
+        let after = match q.one("after_sequence")? {
+            Some(value) => {
+                validation::canonical(&json!(value), 64, false, "Document-start output cursor")?
+            }
+            None => 0,
+        };
+        self.native_console.document_start(after).await
+    }
+    async fn wasm_route(&self, q: Query) -> Result<Value> {
+        // A misspelled filter must fail rather than return a
+        // whole-module document the caller will read as scoped.
+        if q.0.keys().any(|key| {
+            ![
+                "artifact_id",
+                "sections",
+                "row_offset",
+                "row_limit",
+                "byte_offset",
+            ]
+            .contains(&key.as_str())
+        }) {
+            return Err(Error::bad(
+                "WASM inspection takes artifact_id with optional sections, row_offset or byte_offset, and row_limit",
+            ));
+        }
+        let id = q.required("artifact_id")?.to_owned();
+        let sections = q
+            .one("sections")?
+            .map(wasm::requested_sections)
+            .transpose()?;
+        let start = match (q.any(&["row_offset"]), q.any(&["byte_offset"])) {
+            (true, true) => {
+                return Err(Error::bad("row_offset and byte_offset are exclusive"));
+            }
+            (_, true) => wasm::Start::Byte(q.number("byte_offset", None, 64, false)? as usize),
+            _ => wasm::Start::Row(q.number("row_offset", Some("0"), 64, false)?),
+        };
+        let default = wasm::WINDOW_MAX_ROWS.to_string();
+        let limit = q.number("row_limit", Some(&default), 32, true)? as usize;
+        if limit > wasm::WINDOW_MAX_ROWS {
+            return Err(Error::bad("row_limit is at most 2048"));
+        }
+        let root = self.options.artifacts.clone();
+        let names = self.names_reader();
+        self.cancellable(move |cancelled| {
+            let mut document = wasm::load(&root, &id, sections.as_ref(), start, limit, cancelled)?;
+            crate::wasm_names::annotate_inspection(&mut document, &names());
+            Ok(document)
+        })
+        .await
+    }
+    async fn wasm_search_route(&self, q: Query) -> Result<Value> {
+        q.only(
+            &[
+                "artifact_id",
+                "q",
+                "sections",
+                "match_offset",
+                "match_limit",
+            ],
+            &[],
+        )?;
+        let id = q.required("artifact_id")?.to_owned();
+        let query = q
+            .one("q")?
+            .ok_or_else(|| Error::bad("q is required"))?
+            .to_owned();
+        let sections = q
+            .one("sections")?
+            .map(wasm::requested_sections)
+            .transpose()?;
+        let offset = q.number("match_offset", Some("0"), 64, false)?;
+        let default = wasm::MATCH_PAGE.to_string();
+        let limit = q.number("match_limit", Some(&default), 32, true)? as usize;
+        if limit > wasm::MATCH_PAGE {
+            return Err(Error::bad("match_limit is at most 1000"));
+        }
+        let root = self.options.artifacts.clone();
+        self.cancellable(move |cancelled| {
+            wasm::search(
+                &root,
+                &id,
+                sections.as_ref(),
+                &query,
+                offset,
+                limit,
+                cancelled,
+            )
+        })
+        .await
+    }
+    async fn wasm_identification_route(&self, q: Query) -> Result<Value> {
+        if q.0
+            .keys()
+            .any(|key| !["artifact_id", "row_offset", "row_limit"].contains(&key.as_str()))
+        {
+            return Err(Error::bad(
+                "WASM identification takes artifact_id with optional row_offset and row_limit",
+            ));
+        }
+        let id = q.required("artifact_id")?.to_owned();
+        let offset = q.number("row_offset", Some("0"), 32, false)? as usize;
+        let default = wasm_identification::SUGGESTION_PAGE.to_string();
+        let limit = q.number("row_limit", Some(&default), 32, true)? as usize;
+        if limit > wasm_identification::SUGGESTION_PAGE {
+            return Err(Error::bad("row_limit is at most 1024"));
+        }
+        let root = self.options.artifacts.clone();
+        self.cancellable(move |cancelled| {
+            wasm_identification::load(&root, &id, offset, limit, cancelled)
+        })
+        .await
+    }
+    async fn artifact_map_route(&self, q: Query) -> Result<Value> {
+        if q.0.keys().any(|key| key != "artifact_id") {
+            return Err(Error::bad("Artifact map takes only artifact_id"));
+        }
+        let id = q.required("artifact_id")?.to_owned();
+        let artifact = self.find_artifact(&id).await?;
+        let root = self.options.artifacts.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        // Dropped when the client abandons the request, so a stale map
+        // stops reading instead of holding a shared reader permit.
+        let _stale = CancelOnDrop(cancelled.clone());
+        self.blocking(move || artifact_map::build(&root, &artifact, &cancelled))
+            .await
+    }
+    async fn library_route(&self, path: &str, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            let analyst = path.ends_with("local-analyst");
+            let store = if analyst {
+                self.workspace.clone()
+            } else {
+                self.collection.clone()
+            };
+            // An unchanged library file answers its last ETag without a
+            // read. The state is taken before the read below, so a write
+            // racing that read leaves a stale state and the next poll reads.
+            let before = analyst.then(|| crate::wasm_names::fingerprint(&store.path));
+            if let Some(state) = before
+                && let Some((cached, tag)) = self.analyst_etag.lock().unwrap().as_ref()
+                && *cached == state
+                && state.is_some()
+                && matches_etag(headers, Some(tag))
+            {
+                return Ok(not_modified(tag));
+            }
+            // These are the researcher's own documents, read whole. Do not
+            // wait behind VM analysis or Wasm inspection, which hold the
+            // shared reader permits.
+            let (value, digest) = tokio::task::spawn_blocking(move || {
+                store.load().map(|value| {
+                    // A store replaced outside this backend can repeat a
+                    // generation; its content still tells them apart.
+                    let bytes = serde_json::to_vec(&value).unwrap_or_default();
+                    let digest = hex::encode(&sha2::Sha256::digest(bytes)[..8]);
+                    (value, digest)
+                })
+            })
+            .await
+            .map_err(|e| Error::new(500, e.to_string()))?
+            .map_err(|e| Error::new(500, e.message))?;
+            etag = Some(format!(
+                "\"{}-{}-{digest}\"",
+                if path.ends_with("api-collection") {
+                    "api-collection"
+                } else {
+                    "local-analyst"
+                },
+                value["generation"]
+            ));
+            if let (Some(state), Some(tag)) = (before, etag.as_ref()) {
+                *self.analyst_etag.lock().unwrap() = Some((state, tag.clone()));
+            }
+            value
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn source_facts_route(&self, q: Query) -> Result<Value> {
+        // Never infer identity from a URL, live script, or selected UI row.
+        if q.0.keys().any(|key| !FACTS_KEYS.contains(&key.as_str())) {
+            return Err(Error::bad(
+                "Source facts require session_id and artifact_id with an optional region",
+            ));
+        }
+        let (report, cached, identity) = self.facts_report(&q).await?;
+        Ok(report.summary(identity, cached))
+    }
+    async fn source_fact_rows_route(&self, q: Query) -> Result<Value> {
+        let keys = [
+            "table",
+            "offset",
+            "limit",
+            "binding_id",
+            "kind",
+            "name",
+            "candidates_of",
+        ];
+        if q.0
+            .keys()
+            .any(|key| !FACTS_KEYS.contains(&key.as_str()) && !keys.contains(&key.as_str()))
+        {
+            return Err(Error::bad(
+                "Source fact rows take the source facts parameters with table, offset, limit and one optional filter",
+            ));
+        }
+        let table = source_facts::TABLES
+            .iter()
+            .position(|(name, _)| Some(*name) == q.one("table").ok().flatten())
+            .ok_or_else(|| {
+                Error::bad(
+                    "table must be scopes, bindings, callables, regions, operations or frontiers",
+                )
+            })?;
+        let optional = |key: &str| -> Result<Option<usize>> {
+            q.one(key)?
+                .map(|_| q.number(key, None, 32, false).map(|n| n as usize))
+                .transpose()
+        };
+        let page = source_facts::Page {
+            table,
+            offset: q.number("offset", Some("0"), 32, false)? as usize,
+            limit: q.limit(100, source_facts::PAGE_ROWS)?,
+            binding: optional("binding_id")?,
+            kind: q.one("kind")?.map(str::to_owned),
+            name: q
+                .one("name")?
+                .filter(|name| !name.is_empty())
+                .map(str::to_owned),
+            candidates_of: optional("candidates_of")?,
+        };
+        let operations = table
+            == source_facts::TABLES
+                .iter()
+                .position(|t| t.0 == "operations")
+                .unwrap();
+        let bindings = table
+            == source_facts::TABLES
+                .iter()
+                .position(|t| t.0 == "bindings")
+                .unwrap();
+        if (page.binding.is_some() || page.kind.is_some()) && !operations
+            || (page.name.is_some() || page.candidates_of.is_some()) && !bindings
+        {
+            return Err(Error::bad(
+                "binding_id and kind filter operations; name and candidates_of filter bindings",
+            ));
+        }
+        let (report, _, identity) = self.facts_report(&q).await?;
+        report.page(identity, &page)
+    }
+    async fn source_format_route(&self, q: Query) -> Result<Value> {
+        q.only(
+            &["session_id", "artifact_id"],
+            &["start_line", "line_count", "language"],
+        )?;
+        q.number("session_id", None, 64, false)?;
+        q.number("artifact_id", None, 64, false)?;
+        let language = match q.one("language")? {
+            None => None,
+            Some(value) => Some(
+                source_format::Language::parse(value)
+                    .ok_or_else(|| Error::bad("language must be javascript or json"))?,
+            ),
+        };
+        let window = match (q.one("start_line")?, q.one("line_count")?) {
+            (None, None) => None,
+            (Some(_), Some(_)) => {
+                let start_line = q.number("start_line", None, 64, true)?;
+                let line_count = q.number("line_count", None, 64, true)?;
+                if line_count > source_format::MAX_WINDOW_LINES {
+                    return Err(Error::bad("line_count exceeds the formatted window limit"));
                 }
-                let path = self.ui_root.join(asset);
-                let bytes = tokio::fs::read(path)
-                    .await
-                    .map_err(|_| Error::new(404, "Not found"))?;
-                return Ok(bytes_response(
-                    bytes,
-                    if asset.ends_with(".html") {
-                        "text/html; charset=utf-8"
-                    } else if asset.ends_with(".css") {
-                        "text/css; charset=utf-8"
-                    } else {
-                        "text/javascript; charset=utf-8"
-                    },
+                Some(source_format::Window {
+                    start_line,
+                    line_count,
+                })
+            }
+            _ => {
+                return Err(Error::bad(
+                    "A formatted window requires start_line and line_count",
                 ));
             }
         };
-        if matches_etag(headers, etag.as_deref()) {
-            return Ok(not_modified(etag.as_deref().unwrap()));
+        let session = q.required("session_id")?.to_owned();
+        let id = q.required("artifact_id")?.to_owned();
+        let root = self.options.artifacts.clone();
+        let (source, identity, language) = self
+            .blocking(move || source_format::load(&root, &session, &id, language))
+            .await?;
+        self.source_format
+            .format(source, identity, language, window)
+            .await
+    }
+    async fn invocation_site_resolve_route(&self, q: Query) -> Result<Value> {
+        q.only(&["session_id", "artifact_id", "name", "byte_offset"], &[])?;
+        let target = js_invocation_sites::Target::from_fields(
+            q.one("name")?.map(|name| json!(name)).as_ref(),
+            match q.one("byte_offset")? {
+                Some(_) => Some(json!(q.number("byte_offset", None, 32, false)?)),
+                None => None,
+            }
+            .as_ref(),
+        )?;
+        Ok(self
+            .resolve_invocation_site(
+                q.required("session_id")?,
+                q.required("artifact_id")?,
+                &target,
+                None,
+            )
+            .await?
+            .0)
+    }
+    async fn request_stack_route(&self, q: Query) -> Result<Value> {
+        const NAMES: [&str; 3] = ["request_id", "navigation_sequence", "observation_sequence"];
+        q.only(&["session_id", "process_id"], &NAMES)?;
+        let session = match q.one("session_id")? {
+            Some(_) => Some(q.number("session_id", None, 64, true)?),
+            None => None,
+        };
+        let process = q.number("process_id", None, 32, true)?;
+        let named: Vec<&str> = NAMES
+            .into_iter()
+            .filter(|name| q.0.contains_key(*name))
+            .collect();
+        let [name] = named[..] else {
+            return Err(Error::bad(
+                "Specify exactly one of request_id, navigation_sequence and observation_sequence",
+            ));
+        };
+        let value = q.number(name, None, 64, true)?;
+        let (store, artifacts, requests, events) = (
+            self.options.store.clone(),
+            self.options.artifacts.clone(),
+            self.requests.clone(),
+            self.indexes.clone(),
+        );
+        let names = self.names_reader();
+        self.blocking(move || {
+            let mut document = match name {
+                "navigation_sequence" => crate::request_stack::navigation_document(
+                    &store, &artifacts, &requests, &events, session, process, value,
+                ),
+                "observation_sequence" => crate::request_stack::observation_document(
+                    &store, &artifacts, &requests, &events, session, process, value,
+                ),
+                _ => crate::request_stack::document(
+                    &store, &artifacts, &requests, session, process, value,
+                ),
+            }?;
+            crate::wasm_names::annotate_request_stack(&mut document, &names());
+            Ok(document)
+        })
+        .await
+    }
+    async fn deobfuscation_route(&self, q: Query) -> Result<Value> {
+        let artifact = q.required("artifact_id")?;
+        let mode = q.one("mode")?.unwrap_or("analysis");
+        if !["analysis", "derived"].contains(&mode) {
+            return Err(Error::bad("Deobfuscation mode is invalid"));
         }
-        let mut response = axum::Json(value).into_response();
-        if let Some(etag) = etag {
+        let assumption = q.one("assume_intrinsics")?.unwrap_or("0");
+        if !["0", "1"].contains(&assumption) {
+            return Err(Error::bad("Intrinsic assumption must be 0 or 1"));
+        }
+        let record = self.find_artifact(artifact).await?;
+        if record["kind"] != "javascript" {
+            return Err(Error::bad("Artifact is not JavaScript"));
+        }
+        let root = self.options.artifacts.clone();
+        let bytes = self
+            .blocking(move || evidence::read(&root, &record))
+            .await?;
+        let source = String::from_utf8(bytes)
+            .map_err(|_| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
+        let mut result = self
+            .deobfuscator
+            .analyze(&source, assumption == "1", mode == "derived")
+            .await?;
+        // Version 1 keeps the field; live scripts left with CDP.
+        result["script_id"] = Value::Null;
+        result["artifact_id"] = json!(artifact);
+        result["mode"] = json!(mode);
+        result["source_truncated"] = json!(false);
+        Ok(result)
+    }
+    async fn events_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        // An unknown or misspelled filter must fail rather than return
+        // the unfiltered tail that a caller would read as filtered.
+        q.only(&event_query::EVENT_QUERY_KEYS, &["limit"])?;
+        let limit = q.limit(500, 5000)?;
+        if q.any(&event_query::EVENT_QUERY_KEYS) {
+            return self.filtered_events(&q, limit, headers).await;
+        }
+        let capture = self.capture_view();
+        // Counts cover the whole store once its index has caught up,
+        // and the window then ends where the index does, so both
+        // describe the same bytes. Until then they are the scanned
+        // tail's, and say so.
+        let totals = self.event_totals().await;
+        let mut window = self
+            .read_event_window(limit, totals.as_ref().map(|totals| totals.indexed_to))
+            .await?;
+        if let Some(totals) = totals {
+            window.sequence_gaps = totals.sequence_gaps;
+            window.sequence_gaps_saturated = totals.sequence_gaps_saturated;
+            window.queue_drops = totals.queue_drops;
+            window.queue_drops_saturated = totals.queue_drops_saturated;
+            window.named_gaps = totals.named_gaps;
+            window.broker_refusals = totals.broker_refusals;
+            window.coverage["scope"] = json!("store");
+            window.coverage["scan_start"] = json!("0");
+            window.coverage["malformed_lines"] = json!(totals.malformed_lines);
+        }
+        let mut result = json!({
+            "count": window.events.len(),
+            "sequence_gaps": window.sequence_gaps.to_string(),
+            "sequence_gaps_saturated": window.sequence_gaps_saturated,
+            "queue_drops": window.queue_drops.to_string(),
+            "queue_drops_saturated": window.queue_drops_saturated,
+            "named_gaps": window.named_gaps.iter().map(|gap| json!({
+                "category": gap.category,
+                "reason": gap.reason,
+                "count": gap.count.to_string()
+            })).collect::<Vec<_>>(),
+            "broker_refusals": crate::broker_refusal::counts_json(&window.broker_refusals),
+            "event_window": window.coverage
+        });
+        // json! serializes borrowed values; move the retained window instead
+        // of allocating a second complete evidence tree on every refresh.
+        let mut events = window.events;
+        event_query::annotate_events(&mut events);
+        result["events"] = Value::Array(events);
+        result["network_events"] = Value::Array(window.network_events);
+        self.event_state(&mut result, capture);
+        if capture.mode == CaptureMode::Demo {
+            result["canvas_render_captures"] =
+                serde_json::from_str(include_str!("../assets/demo-canvas.json"))
+                    .expect("Demo canvas capture");
+        }
+        Ok(tagged_json(&result, headers, ""))
+    }
+    async fn requests_route(
+        &self,
+        q: Query,
+        raw_query: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let query = request_index::RequestQuery::parse(&q, raw_query)?;
+        let tag = headers
+            .get("if-none-match")
+            .and_then(|value| value.to_str().ok())
+            .map(str::to_owned);
+        let mut index = self.requests.clone().lock_owned().await;
+        let (frames, root) = (
+            self.initiator_frames.clone(),
+            self.options.artifacts.clone(),
+        );
+        match self
+            .blocking(move || {
+                let mut answer = index.respond(&query, tag.as_deref())?;
+                let mut settled = true;
+                if let request_index::Answer::Document(document, _) = &mut answer {
+                    settled = frames
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .resolve(document, &root);
+                }
+                Ok((answer, settled))
+            })
+            .await?
+        {
+            (request_index::Answer::Unchanged(tag), _) => Ok(not_modified(&tag)),
+            (request_index::Answer::Document(document, tag), settled) => {
+                let mut response = axum::Json(document).into_response();
+                // Frames left for a later answer must not be cached behind a 304.
+                if settled {
+                    response
+                        .headers_mut()
+                        .insert("etag", HeaderValue::from_str(&tag).unwrap());
+                }
+                Ok(response)
+            }
+        }
+    }
+    async fn backend_map_route(
+        &self,
+        q: Query,
+        raw_query: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let etag;
+        let value = {
+            let query = request_index::RequestQuery::parse_export(&q, raw_query, &[])?;
+            let options = self.options.clone();
+            let progress = self.requests.lock().await.progress_marker();
+            let tag = evidence::resource_etag(
+                &options.store,
+                &format!(
+                    "backend-map:{}:{}:{progress}:{raw_query}",
+                    backend_map::FORMAT,
+                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
+                ),
+            );
+            if matches_etag(headers, Some(&tag)) {
+                return Ok(not_modified(&tag));
+            }
+            etag = Some(tag.clone());
+            // A map walks every selected row, like an export, so it shares
+            // the export permits rather than holding a reader slot.
+            let permit = self.exports.clone().try_acquire_owned().map_err(|_| {
+                Error::new(
+                    429,
+                    "Two request exports or backend maps are already running; retry when one ends",
+                )
+            })?;
+            let (requests, gaps, cache) = (
+                self.requests.clone(),
+                self.gaps.clone(),
+                self.backend_maps.clone(),
+            );
+            // A reader that goes away stops the walk and frees the permit;
+            // a stopped walk is not cached.
+            let cancelled = Arc::new(AtomicBool::new(false));
+            let _cancel = CancelOnDrop(cancelled.clone());
+            let document = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let stopped = || {
+                    if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
+                        return Err(Error::cancelled("Backend map"));
+                    }
+                    Ok(())
+                };
+                crate::result_cache::kept(&cache, tag, 4, || {
+                    let (rows, index) = requests.blocking_lock().export_rows(&query)?;
+                    let mut map = backend_map::Map::default();
+                    // Cookie names need the cookie headers themselves;
+                    // backend_map drops every credential value before a
+                    // rule reads the entry and never returns one.
+                    request_har::visit_rows(
+                        &rows,
+                        &request_har::Export {
+                            requests: &requests,
+                            gaps: &gaps,
+                            store: &options.store,
+                            artifacts: &options.artifacts,
+                            credentials: request_headers::Credentials::Returned,
+                        },
+                        |row, entries| {
+                            map.add_row(row, entries);
+                            Ok(!cancelled.load(std::sync::atomic::Ordering::Relaxed))
+                        },
+                    )?;
+                    stopped()?;
+                    // Scripts are kept as source artifacts rather than
+                    // response bodies; each distinct one on a mapped host
+                    // is read whole and verified once.
+                    let hosts = map.hosts();
+                    let mut seen = std::collections::BTreeSet::new();
+                    // The whole manifest, without the bounded scan's deadline,
+                    // so a long session's scripts are all read.
+                    let (manifest, _) = evidence::manifest_from(&options.artifacts, 0)?;
+                    let scripts = manifest
+                        .into_iter()
+                        .filter(|artifact| artifact["kind"] == "javascript");
+                    for artifact in scripts {
+                        stopped()?;
+                        let host = url::Url::parse(artifact["url"].as_str().unwrap_or(""))
+                            .ok()
+                            .and_then(|url| {
+                                url.host_str().map(|host| match url.port() {
+                                    Some(port) => format!("{host}:{port}"),
+                                    None => host.to_owned(),
+                                })
+                            })
+                            .map(|host| host.to_ascii_lowercase());
+                        if !host.is_some_and(|host| hosts.contains(&host))
+                            || !seen.insert(artifact["sha256"].as_str().unwrap_or("").to_owned())
+                        {
+                            continue;
+                        }
+                        match evidence::read(&options.artifacts, &artifact)
+                            .ok()
+                            .and_then(|bytes| String::from_utf8(bytes).ok())
+                        {
+                            Some(text) => map.add_script(&artifact, &text),
+                            None => map.script_unreadable(),
+                        }
+                    }
+                    Ok(map.document(index))
+                })
+            })
+            .await
+            .map_err(|_| Error::new(500, "The backend map stopped"))??;
+            (*document).clone()
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn artifacts_route(
+        &self,
+        q: Query,
+        raw_query: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let etag;
+        let value = {
+            q.only(&artifact_query::ARTIFACT_QUERY_KEYS, &["limit"])?;
+            let limit = q.limit(500, 5000)?;
+            let configured = self.options.artifact_socket.is_some();
+            let connected = self.receiver_connected().await;
+            let filtered = q.any(&artifact_query::ARTIFACT_QUERY_KEYS);
+            etag = Some(evidence::resource_etag(
+                &self.options.artifacts.join("manifest.jsonl"),
+                &format!(
+                    "{limit}-{}-{}{}",
+                    u8::from(configured),
+                    u8::from(connected),
+                    if filtered {
+                        format!("-query:{raw_query}")
+                    } else {
+                        String::new()
+                    }
+                ),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            // Every read, filtered or not, is one cursor page of the
+            // manifest, so the newest records lead to older ones through
+            // query.next_before. Earlier revisions answered an unfiltered
+            // read with the newest 500 (at most 5,000) and no cursor.
+            let filter = artifact_query::ArtifactFilter::parse(&q)?;
+            let cursor = event_query::cursor(&q)?;
+            let root = self.options.artifacts.clone();
+            let (page, filter) = self
+                .blocking(move || {
+                    artifact_query::read(&root, &filter, cursor, limit).map(|page| (page, filter))
+                })
+                .await?;
+            let mut result = json!({"count":page.records.len(),"artifact_receiver_configured":configured,"artifact_receiver_connected":connected});
+            result["query"] = artifact_query::query_document(&page, &filter, cursor, limit);
+            result["artifacts"] = Value::Array(page.records);
+            result
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn session_summary_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        if !q.0.is_empty() {
+            return Err(Error::bad("Session summary takes no query parameters"));
+        }
+        let capture = self.capture_view();
+        let state = (
+            capture.mode.as_str(),
+            capture.state.broker_running(),
+            capture.stopped(),
+            self.options.artifact_socket.is_some(),
+            self.receiver_connected().await,
+            capture.state.as_str(),
+        );
+        // Per request, so they come from the request index's rows. The
+        // index is held only for its counts, and a failure leaves the
+        // rest of the summary standing.
+        let index = self.requests.clone().lock_owned().await;
+        let counts = self
+            .blocking(move || {
+                let mut index = index;
+                Ok(index.response_bodies().map_err(|error| error.message))
+            })
+            .await?;
+        let indexes = self.indexes.clone();
+        let artifacts = self.options.artifacts.clone();
+        let instance = self.instance_id.clone();
+        let mut summary = self
+            .blocking(move || {
+                let mut indexes = indexes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let mut summary = session_summary::build(
+                    &mut indexes,
+                    &artifacts,
+                    &session_summary::CaptureState {
+                        instance_id: &instance,
+                        capture_mode: state.0,
+                        broker_connected: state.1,
+                        capture_stopped: state.2,
+                        artifact_receiver_configured: state.3,
+                        artifact_receiver_connected: state.4,
+                    },
+                    std::time::Instant::now() + session_summary::FOLD,
+                )?;
+                session_summary::add_response_bodies(&mut summary, counts);
+                Ok(summary)
+            })
+            .await?;
+        summary["capture_state"] = json!(state.5);
+        // Read from the indexes in a few rows, so it is tagged by its
+        // bytes: an answer counted mid-store never revalidates as
+        // the complete one.
+        Ok(tagged_json(&summary, headers, ""))
+    }
+    async fn origin_trace_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            let request = q.required("request_id")?.to_owned();
+            q.number("request_id", None, 64, false)?;
+            let session = q.one("session_id")?.map(str::to_owned);
+            if session.is_some() {
+                q.number("session_id", None, 64, true)?;
+            }
+            let process = q.one("root_process_id")?;
+            let sequence = q.one("root_sequence_number")?;
+            if process.is_some() != sequence.is_some() {
+                return Err(Error::bad(
+                    "Root process ID and sequence number must be supplied together",
+                ));
+            }
+            let process = process
+                .map(|_| {
+                    q.number("root_process_id", None, 32, false)
+                        .map(|n| n as u32)
+                })
+                .transpose()?;
+            let sequence = sequence.map(str::to_owned);
+            if sequence.is_some() {
+                q.number("root_sequence_number", None, 64, false)?;
+            }
+            let options = self.options.clone();
+            etag = Some(evidence::resource_etag(
+                &options.store,
+                &format!(
+                    "{}:{}:{request}:{session:?}:{process:?}:{sequence:?}",
+                    evidence::resource_etag(&options.trace_store, ""),
+                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), "")
+                ),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            let indexes = self.indexes.clone();
+            self.cancellable(move |cancelled| {
+                let mut indexes = indexes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let deadline = std::time::Instant::now() + crate::event_index::TRACE_DEADLINE;
+                origin_trace::build(
+                    &mut indexes.trace(&options.artifacts, deadline)?,
+                    &request,
+                    session.as_deref(),
+                    process,
+                    sequence.as_deref(),
+                    &options.artifacts,
+                    cancelled,
+                )
+            })
+            .await?
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn request_headers_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            q.only(&["session_id", "request_id", "credential_values"], &[])?;
+            let session = q.required("session_id")?.to_owned();
+            let request = q.required("request_id")?.to_owned();
+            for key in ["session_id", "request_id"] {
+                q.number(key, None, 64, true)?;
+            }
+            let credentials = q.credentials()?;
+            let filter = event_query::event_filter(&q)?;
+            let options = self.options.clone();
+            // Coverage also depends on how far the index has read, with no store change.
+            let progress = self.requests.lock().await.progress_marker();
+            etag = Some(evidence::resource_etag(
+                &options.store,
+                &format!(
+                    "{}:{session}:{request}:{progress}:{}",
+                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
+                    credentials.name()
+                ),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            let gaps = self.gaps.clone();
+            let requests = self.requests.clone();
+            self.blocking(move || {
+                let range =
+                    requests
+                        .blocking_lock()
+                        .member_range(Some(&session), None, &request)?;
+                // A located request is read whole; until the index names
+                // it, the newest bytes of the store within the scan budget.
+                let detail = match range {
+                    Some(range) => event_query::read_request_range(&options.store, range, &filter)?,
+                    None => event_query::read_request_records(
+                        &options.store,
+                        None,
+                        usize::MAX,
+                        &filter,
+                    )?,
+                };
+                let artifacts =
+                    evidence::artifacts_named(&options.artifacts, &detail.records, |_| false)?;
+                let drops = gaps.drops(&options.store, &session)?;
+                let mut document = request_headers::build(
+                    &detail.records,
+                    &drops,
+                    &artifacts,
+                    &options.artifacts,
+                    &session,
+                    &request,
+                    credentials,
+                );
+                document["coverage"] = detail.coverage.to_json();
+                Ok(document)
+            })
+            .await?
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn request_cookies_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            q.only(&["session_id", "request_id", "credential_values"], &[])?;
+            let session = q.required("session_id")?.to_owned();
+            let request = q.required("request_id")?.to_owned();
+            for key in ["session_id", "request_id"] {
+                q.number(key, None, 64, true)?;
+            }
+            let credentials = q.credentials()?;
+            let filter = event_query::event_filter(&q)?;
+            let options = self.options.clone();
+            let progress = self.requests.lock().await.progress_marker();
+            etag = Some(evidence::resource_etag(
+                &options.store,
+                &format!(
+                    "cookies:{}:{session}:{request}:{progress}:{}",
+                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
+                    credentials.name()
+                ),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            let gaps = self.gaps.clone();
+            let requests = self.requests.clone();
+            self.blocking(move || {
+                let range =
+                    requests
+                        .blocking_lock()
+                        .member_range(Some(&session), None, &request)?;
+                // A located request is read whole; until the index names
+                // it, the newest bytes of the store within the scan budget.
+                let detail = match range {
+                    Some(range) => event_query::read_request_range(&options.store, range, &filter)?,
+                    None => event_query::read_request_records(
+                        &options.store,
+                        None,
+                        usize::MAX,
+                        &filter,
+                    )?,
+                };
+                let artifacts =
+                    evidence::artifacts_named(&options.artifacts, &detail.records, |_| false)?;
+                let drops = gaps.drops(&options.store, &session)?;
+                let mut document = request_cookies::build(
+                    &detail.records,
+                    &drops,
+                    &artifacts,
+                    &options.artifacts,
+                    &session,
+                    &request,
+                    credentials,
+                );
+                document["coverage"] = detail.coverage.to_json();
+                Ok(document)
+            })
+            .await?
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn cookie_provenance_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            q.only(&["session_id", "name", "credential_values"], &[])?;
+            let session = q.required("session_id")?.to_owned();
+            q.number("session_id", None, 64, true)?;
+            let credentials = q.credentials()?;
+            let name = q.required("name")?.to_owned();
+            if name.len() > 4096 {
+                return Err(Error::bad("name is longer than 4096 bytes"));
+            }
+            // The session's script calls and cookie lists, wherever they sit.
+            let filter = event_query::event_filter(&Query::new(&format!(
+                "session_id={session}&category=network&type=cookie_list,script_cookie"
+            )))?;
+            let options = self.options.clone();
+            let progress = self.requests.lock().await.progress_marker();
+            etag = Some(evidence::resource_etag(
+                &options.store,
+                &format!(
+                    "provenance:{}:{session}:{name}:{progress}:{}",
+                    evidence::resource_etag(&options.artifacts.join("manifest.jsonl"), ""),
+                    credentials.name()
+                ),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            let gaps = self.gaps.clone();
+            let requests = self.requests.clone();
+            self.blocking(move || {
+                // A cookie spans the session, so no one request's bytes
+                // bound it: the index locates every script call and
+                // every list of an indexed request, read in store order.
+                let (mut ranges, caught_up, (indexed_to, store_end)) = {
+                    let mut index = requests.blocking_lock();
+                    let (scripts, scripts_caught_up) = index.script_cookies(&session)?;
+                    let (lists, lists_caught_up) = index.cookie_lists(&session)?;
+                    let mut ranges = scripts;
+                    ranges.extend(lists);
+                    (ranges, scripts_caught_up && lists_caught_up, index.extent())
+                };
+                ranges.sort_by_key(|range| range.first);
+                let lookup = |ids: &[&str]| {
+                    crate::artifact_lookup::find_many(
+                        &options.artifacts,
+                        ids,
+                        std::time::Instant::now() + crate::artifact_lookup::LOOKUP_DEADLINE,
+                    )
+                    .map_err(|_| ())
+                };
+                let mut fold = request_cookies::Provenance::new(
+                    &options.artifacts,
+                    &session,
+                    &name,
+                    credentials,
+                    &lookup,
+                );
+                let unreadable = event_query::visit_records_at(&options.store, &ranges, |event| {
+                    if filter.matches(&event) {
+                        fold.record(&event);
+                    }
+                })?;
+                let identities = |process: u64| {
+                    requests
+                        .blocking_lock()
+                        .identities(&session, process as u32)
+                        .map_or((HashMap::new(), false), |(indexed, exhaustive)| {
+                            (
+                                crate::request_stack::decode_indexed_identities(
+                                    process as u32,
+                                    &indexed,
+                                ),
+                                exhaustive,
+                            )
+                        })
+                };
+                // Script writes resolve through this session's stacks and sources.
+                let select = |wanted: &std::collections::BTreeSet<String>| {
+                    evidence::select_artifacts(&options.artifacts, |a| {
+                        a["session_id"].as_str() == Some(session.as_str())
+                            && matches!(a["kind"].as_str(), Some("stack" | "javascript" | "wasm"))
+                            && a["sha256"].as_str().is_some_and(|sha| wanted.contains(sha))
+                    })
+                    .ok()
+                };
+                let drops = gaps.drops(&options.store, &session)?;
+                let mut document = fold.finish(&drops, &identities, &select);
+                document["coverage"] =
+                    event_query::Coverage::located(indexed_to, store_end, caught_up, unreadable)
+                        .to_json();
+                document["script_coverage"] = json!({
+                    "complete": caught_up && unreadable == 0,
+                    "located_outside_window": 0,
+                    "unreadable": unreadable,
+                });
+                Ok(document)
+            })
+            .await?
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn signal_profile_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            let session = q.required("session_id")?.to_owned();
+            let request = q.required("request_id")?.to_owned();
+            let sequence = q.required("root_sequence_number")?.to_owned();
+            let process = q.number("root_process_id", None, 32, false)?;
+            for key in ["session_id", "request_id", "root_sequence_number"] {
+                q.number(key, None, 64, true)?;
+            }
+            etag = Some(evidence::resource_etag(
+                &self.options.signal_store,
+                &format!("{session}:{request}:{process}:{sequence}"),
+            ));
+            if matches_etag(headers, etag.as_deref()) {
+                return Ok(not_modified(etag.as_deref().unwrap()));
+            }
+            let indexes = self.indexes.clone();
+            self.blocking(move || {
+                let key = crate::event_index::ProfileKey {
+                    session: &session,
+                    request: &request,
+                    process,
+                    sequence: &sequence,
+                };
+                let profile = indexes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .signal_profile(&key, std::time::Instant::now() + SIGNAL_PROFILE_FOLD)?;
+                if let Some(profile) = &profile {
+                    validation::schema("SignalProfile", profile, 500)?;
+                }
+                profile.ok_or_else(|| {
+                    Error::new(
+                        404,
+                        "No request signal profile matches the selected request",
+                    )
+                })
+            })
+            .await?
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn vm_analysis_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        let request = q.one("request_id")?;
+        let session = q.one("session_id")?;
+        let process = q.one("root_process_id")?;
+        let sequence = q.one("root_sequence_number")?;
+        let selected = [request, session, process, sequence]
+            .iter()
+            .any(Option::is_some);
+        let process_id = if selected {
+            if [request, session, process, sequence]
+                .iter()
+                .any(Option::is_none)
+            {
+                return Err(Error::bad(
+                    "Exact VM request selection requires request_id, session_id, root_process_id and root_sequence_number",
+                ));
+            }
+            q.number("request_id", None, 64, true)?;
+            q.number("session_id", None, 64, true)?;
+            q.number("root_sequence_number", None, 64, true)?;
+            q.number("root_process_id", None, 32, true)?
+        } else {
+            0
+        };
+        let findings = match q.one("view")? {
+            None => false,
+            Some("findings") => true,
+            Some(_) => return Err(Error::bad("view must be findings")),
+        };
+        let (analysis, _) = self.vm_documents().await?;
+        let etag = format!(
+            "\"{}-{}-{}-{}-{}{}\"",
+            analysis.digest(),
+            request.unwrap_or("all"),
+            session.unwrap_or("all"),
+            process.unwrap_or("all"),
+            sequence.unwrap_or("all"),
+            if findings { "-findings" } else { "" }
+        );
+        if matches_etag(headers, Some(&etag)) {
+            return Ok(not_modified(&etag));
+        }
+        let selection =
+            selected.then(|| [request, session, sequence].map(|value| value.unwrap().to_owned()));
+        // The whole document and its findings view are streamed: every
+        // failure is listed, so the view can be as long as the document.
+        let mut response = if let Some([request, session, sequence]) = selection {
+            let bytes = self
+                .blocking(move || {
+                    let mut document =
+                        analysis.select(&request, &session, process_id, &sequence)?;
+                    if findings {
+                        vm::document::findings_of(&mut document);
+                    }
+                    Ok(serde_json::to_vec(&document)?)
+                })
+                .await?;
+            bytes_response(bytes, "application/json")
+        } else {
+            let (sender, receiver) = tokio::sync::mpsc::channel(4);
+            let length = if findings {
+                analysis.findings_length()?
+            } else {
+                analysis.byte_length()
+            };
+            tokio::task::spawn_blocking(move || vm::document::stream(analysis, findings, sender));
+            let mut response = bytes_response(
+                Body::from_stream(request_har::Chunks(receiver)),
+                "application/json",
+            );
             response
                 .headers_mut()
-                .insert("etag", HeaderValue::from_str(&etag).unwrap());
+                .insert("content-length", HeaderValue::from(length));
+            response
+        };
+        response
+            .headers_mut()
+            .insert("etag", HeaderValue::from_str(&etag).unwrap());
+        Ok(response)
+    }
+    async fn flow_graph_route(&self, q: Query) -> Result<Response> {
+        q.only(&["session_id", "generation", "cursor", "limit"], &[])?;
+        let session = q.number("session_id", None, 64, true)?;
+        let generation = q.one("generation")?.map(str::to_owned);
+        let cursor = q.number("cursor", Some("0"), 32, false)? as u32;
+        let limit = q.limit(crate::flow_graph::GRAPH_PAGE, u32::MAX as usize)?;
+        let (graphs, inputs) = (self.flow_graph.clone(), self.flow_inputs());
+        // A client that moved on stops the build where it is; the
+        // next request goes on from there.
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _cancel_on_drop = CancelOnDrop(cancel.clone());
+        let names = self.names_reader();
+        let page = self
+            .blocking(move || {
+                let page = crate::flow_graph::Page {
+                    generation: generation.as_deref(),
+                    cursor,
+                    limit,
+                };
+                crate::flow_graph::graph(&graphs, &inputs, session, page, &cancel, &names())
+            })
+            .await?;
+        Ok(pieces_response(page, "application/json"))
+    }
+    async fn flow_paths_route(&self, q: Query) -> Result<Response> {
+        use crate::flow_graph::PathQuery;
+        q.only(
+            &[
+                "session_id",
+                "generation",
+                "node",
+                "process_id",
+                "request_id",
+                "digest",
+                "cursor",
+                "limit",
+            ],
+            &[],
+        )?;
+        let session = q.number("session_id", None, 64, true)?;
+        let generation = q.one("generation")?.map(str::to_owned);
+        let process = match q.one("process_id")? {
+            Some(_) => Some(q.number("process_id", None, 32, true)? as u32),
+            None => None,
+        };
+        let query = match (q.any(&["node"]), q.any(&["request_id"]), q.one("digest")?) {
+            (true, false, None) if process.is_none() => {
+                PathQuery::Node(q.number("node", None, 32, false)? as u32)
+            }
+            (false, true, None) => PathQuery::Request {
+                process: process
+                    .ok_or_else(|| Error::bad("process_id is required with request_id"))?,
+                request: q.number("request_id", None, 64, true)?,
+            },
+            (false, false, Some(digest)) => PathQuery::Digest {
+                digest: crate::flow_graph::digest(digest)?,
+                process,
+            },
+            _ => {
+                return Err(Error::bad(
+                    "Specify one of node, request_id with process_id, or digest",
+                ));
+            }
+        };
+        let cursor = q.number("cursor", Some("0"), 32, false)? as u32;
+        let limit = q.limit(
+            crate::flow_graph::PATHS_PAGE,
+            crate::flow_graph::PATHS_PAGE_MAX,
+        )?;
+        let (graphs, inputs) = (self.flow_graph.clone(), self.flow_inputs());
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _cancel_on_drop = CancelOnDrop(cancel.clone());
+        let answer = self
+            .blocking(move || {
+                let page = crate::flow_graph::Page {
+                    generation: generation.as_deref(),
+                    cursor,
+                    limit,
+                };
+                crate::flow_graph::paths(&graphs, &inputs, session, page, &query, &cancel)
+            })
+            .await?;
+        Ok(bytes_response(answer, "application/json"))
+    }
+    async fn xrefs_route(&self, q: Query) -> Result<Value> {
+        let query = crate::xrefs::XrefQuery::parse(&q)?;
+        // Only the analysis already cached: this route never computes
+        // or publishes one.
+        let handler = match query.vm_target() {
+            Some((artifact, sha256, byte_offset, byte_size)) => {
+                let cache = self.analysis.lock().await;
+                Some(match cache.as_ref().map(|c| c.opcode_workspace.as_ref()) {
+                    Some(Ok(document)) => crate::xrefs::vm_handler_input(
+                        document,
+                        &artifact,
+                        &sha256,
+                        byte_offset,
+                        byte_size,
+                    ),
+                    _ => crate::xrefs::VmHandlerInput::not_ready(),
+                })
+            }
+            None => None,
+        };
+        let stores = crate::store_scan::Stores {
+            events: self.options.store.clone(),
+            artifacts: self.options.artifacts.clone(),
+        };
+        let cursors = self.xrefs.clone();
+        // A dropped request abandons its scan; a client that moved on
+        // leaves no read running.
+        let cancel = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _cancel_on_drop = CancelOnDrop(cancel.clone());
+        let names = self.names_reader();
+        self.blocking(move || {
+            let mut document = crate::xrefs::run(&query, &stores, &cursors, handler, &cancel)?;
+            crate::wasm_names::annotate_xrefs(&mut document, &names());
+            Ok(document)
+        })
+        .await
+    }
+    async fn host_links_route(&self, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            let _ = self.vm_documents().await?;
+            let value = self
+                .analysis
+                .lock()
+                .await
+                .as_ref()
+                .expect("VM analysis cache")
+                .host_links
+                .clone()?;
+            etag = Some(format!(
+                "\"{}\"",
+                value["document_digest"].as_str().unwrap()
+            ));
+            value
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn opcode_workspace_route(&self, headers: &HeaderMap) -> Result<Response> {
+        let etag;
+        let value = {
+            let (_, workspace) = self.vm_documents().await?;
+            let value = workspace.map_err(|error| {
+                Error::new(
+                    error.status,
+                    format!("VM opcode workspace is unavailable: {}", error.message),
+                )
+            })?;
+            etag = Some(format!(
+                "\"{}\"",
+                value["document_digest"]
+                    .as_str()
+                    .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?
+            ));
+            value
+        };
+        etag_json(value, headers, etag)
+    }
+    async fn artifact_search_route(&self, q: Query) -> Result<Value> {
+        q.only(
+            &artifact_query::ARTIFACT_QUERY_KEYS[..8],
+            &[
+                "q",
+                "regex",
+                "match_case",
+                "offset",
+                "limit",
+                "credential_values",
+            ],
+        )?;
+        let text = artifact_text::SearchRequest::query(q.required("q")?)?;
+        let flag = |name: &str| match q.one(name)? {
+            None | Some("false") => Ok(false),
+            Some("true") => Ok(true),
+            Some(_) => Err(Error::bad(format!("{name} must be true or false"))),
+        };
+        let request = artifact_text::SearchRequest {
+            text,
+            regex: flag("regex")?,
+            match_case: flag("match_case")?,
+            filter: artifact_query::ArtifactFilter::parse(&q)?,
+            offset: q.number("offset", Some("0"), 64, false)?,
+            limit: q.limit(50, artifact_text::SEARCH_MAX_LIMIT)?,
+            credentials: q.credentials()?,
+        };
+        let root = self.options.artifacts.clone();
+        self.cancellable(move |cancelled| artifact_text::search(&root, &request, cancelled))
+            .await
+    }
+    async fn artifact_text_route(&self, path: &str, q: Query) -> Result<Value> {
+        q.only(&["offset", "length", "encoding", "credential_values"], &[])?;
+        let id = &path["/api/artifacts/".len()..path.len() - "/text".len()];
+        let credentials = q.credentials()?;
+        let artifact = self.find_artifact(id).await?;
+        let encoding = artifact_text::Encoding::parse(q.one("encoding")?)?;
+        let offset = q.number("offset", Some("0"), 64, false)? as usize;
+        let default = encoding.page_bytes().to_string();
+        let length = q.number("length", Some(&default), 32, true)? as usize;
+        let root = self.options.artifacts.clone();
+        self.blocking(move || {
+            artifact_text::page(&root, &artifact, offset, length, encoding, credentials)
+        })
+        .await
+    }
+    async fn artifact_content_route(&self, path: &str, q: Query) -> Result<Response> {
+        let id = &path["/api/artifacts/".len()..path.len() - "/content".len()];
+        let artifact = self.find_artifact(id).await?;
+        let offset = q.number("offset", Some("0"), 64, false)? as usize;
+        let total = artifact["byte_size"].as_u64().unwrap_or(0) as usize;
+        if offset > total {
+            return Err(Error::bad("Artifact content offset exceeds byte size"));
+        }
+        // Any range in one response: the file is hashed whole for
+        // every range, so a reader of the whole artifact asks once.
+        let limit = q.limit(2097152, i64::MAX as usize)?;
+        let root = self.options.artifacts.clone();
+        let bytes = self
+            .cancellable(move |cancelled| {
+                evidence::verified_range_cancellable(&root, &artifact, offset, limit, cancelled)
+            })
+            .await?;
+        let end = offset.saturating_add(bytes.len());
+        let mut response = bytes_response(bytes, "application/octet-stream");
+        let h = response.headers_mut();
+        h.insert(
+            "content-security-policy",
+            HeaderValue::from_static("sandbox"),
+        );
+        h.insert(
+            "content-disposition",
+            HeaderValue::from_str(&format!("attachment; filename=\"artifact-{id}.bin\""))
+                .map_err(|_| Error::bad("Artifact ID is invalid"))?,
+        );
+        for (key, value) in [
+            ("x-artifact-total-bytes", total.to_string()),
+            ("x-artifact-offset", offset.to_string()),
+            (
+                "x-artifact-truncated",
+                if end < total { "true" } else { "false" }.into(),
+            ),
+        ] {
+            h.insert(key, HeaderValue::from_str(&value).unwrap());
         }
         Ok(response)
+    }
+    async fn ui_asset_route(&self, path: &str) -> Result<Response> {
+        let asset = if path == "/" {
+            "index.html"
+        } else {
+            path.strip_prefix('/').unwrap_or("")
+        };
+        if !UI_ASSETS.contains(&asset) {
+            return Err(Error::new(404, "Not found"));
+        }
+        let path = self.ui_root.join(asset);
+        let bytes = tokio::fs::read(path)
+            .await
+            .map_err(|_| Error::new(404, "Not found"))?;
+        Ok(bytes_response(
+            bytes,
+            if asset.ends_with(".html") {
+                "text/html; charset=utf-8"
+            } else if asset.ends_with(".css") {
+                "text/css; charset=utf-8"
+            } else {
+                "text/javascript; charset=utf-8"
+            },
+        ))
     }
     fn event_state(&self, document: &mut Value, capture: CaptureView) {
         document["broker_connected"] = json!(capture.source_connected());
@@ -3523,6 +3598,21 @@ fn analysis_input_signature(path: &Path) -> String {
     #[cfg(not(unix))]
     let identity = String::new();
     evidence::resource_etag(path, &identity)
+}
+/// A JSON answer carrying `etag`, or 304 Not Modified when the request
+/// already holds it. The routes that tag their answer build it in a block,
+/// as the arms of `App::get` did, and answer through here.
+fn etag_json(value: Value, headers: &HeaderMap, etag: Option<String>) -> Result<Response> {
+    if matches_etag(headers, etag.as_deref()) {
+        return Ok(not_modified(etag.as_deref().unwrap()));
+    }
+    let mut response = axum::Json(value).into_response();
+    if let Some(etag) = etag {
+        response
+            .headers_mut()
+            .insert("etag", HeaderValue::from_str(&etag).unwrap());
+    }
+    Ok(response)
 }
 /// A JSON answer tagged by the digest of its own bytes and of `sources`,
 /// whatever else the answer depends on. Two reads share a tag exactly when

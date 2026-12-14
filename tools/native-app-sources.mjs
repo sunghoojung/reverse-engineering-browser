@@ -20,6 +20,7 @@ export const nativeAppSourceFiles = [
   'OriginTraceApp+Menus.swift',
   'OriginTraceApp+Settings.swift',
   'OriginTraceApp+SessionReview.swift',
+  'OriginTraceApp+LiveSession.swift',
 ];
 
 export async function readNativeAppSource(root) {

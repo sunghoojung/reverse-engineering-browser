@@ -327,6 +327,28 @@ enum AgentCoreChecks {
     agent.disable()
     check(!agent.isOn && !agent.childIsRunning, "turning off stops the tool server")
 
+    // A tool call in flight keeps its tool server's client, so that child's
+    // exit is reported after turning off stopped it, by which time the agent
+    // is on again with a new tool server. The late exit must leave the new one
+    // as the session's: dropped, its process would run with nothing to stop it.
+    let relaunched = AgentSession(emit: { _ in })
+    relaunched.setPanelVisible(true)
+    try! await relaunched.enable(configuration(.readOnly), sessionKey: "test-relaunch")
+    let heldCall = Task { try await relaunched.callTool(name: "wait_for_events", arguments: ["timeout_ms": 20000], approved: false) }
+    try? await Task.sleep(nanoseconds: 500_000_000)
+    relaunched.disable()
+    var relaunchError: Error?
+    do { try await relaunched.enable(configuration(.readOnly), sessionKey: "test-relaunch") } catch { relaunchError = error }
+    let heldAnswer: [String: Any]? = try? await heldCall.value
+    try? await Task.sleep(nanoseconds: 1_500_000_000)
+    let relaunchPhase = relaunched.statusPayload()["phase"] as? String ?? ""
+    let relaunchReason = relaunchError.map { "\($0)" } ?? "phase \(relaunchPhase)"
+    check(relaunchError == nil && relaunched.childIsRunning && relaunchPhase == "ready",
+      "a stopped tool server's late exit leaves the next one running and owned: \(relaunchReason)")
+    let heldFailed = heldAnswer?["isError"] as? Bool ?? false
+    check(heldFailed, "the call in flight ends as an error with its tool server")
+    relaunched.disable()
+
     // Turned off while its tool server starts (as data sharing taken away
     // does), the agent stays off: the enable fails and no child is left.
     let racing = AgentSession(emit: { _ in })

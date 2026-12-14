@@ -896,6 +896,9 @@ final class AgentSession {
   private(set) var configuration: Configuration?
   private(set) var phase = Phase.off
   private var client: AgentMCPClient?
+  // Names the current child. A stopped child's exit arrives later on the main
+  // actor, often after its replacement started, and must not touch that one.
+  private var clientToken: UUID?
   private(set) var tools: [AgentToolDefinition] = []
   // Everything the server listed, including what this level does not offer,
   // so a CLI can be told to hide the rest and a lowered level re-filters it.
@@ -1002,30 +1005,36 @@ final class AgentSession {
 
   private func startChild() async throws {
     guard client == nil, let configuration else { return }
+    let token = UUID()
     let mcp = AgentMCPClient(
       executable: configuration.apiExecutable, arguments: configuration.mcpArguments,
       environment: configuration.mcpEnvironment
     ) { [weak self] status, message in
-      Task { @MainActor in self?.childDidExit(status, message: message, of: nil) }
+      Task { @MainActor in self?.childDidExit(status, message: message, token: token) }
     }
     client = mcp
+    clientToken = token
     do {
       try mcp.start()
     } catch {
       client = nil
+      clientToken = nil
       throw AgentFailure(message: "The local tool server could not start. Rebuild the app so OriginTraceAPI is present.")
     }
-    // Turning off (or data sharing taken away) can stop this child while it
-    // starts; a stopped one never becomes the session's tool server again.
-    let stopped = AgentFailure(message: "The agent was turned off.")
+    // Turning off (or data sharing taken away), a lowered level or the child's
+    // own exit can end this child while it starts; an ended one never becomes
+    // the session's tool server again. The error says which.
+    func ended() -> AgentFailure {
+      AgentFailure(message: phase == .off ? "The agent was turned off." : "The local tool server stopped while it started.")
+    }
     _ = try await mcp.request("initialize", params: [
       "protocolVersion": "2025-06-18", "capabilities": [:] as [String: Any],
       "clientInfo": ["name": "origin-trace-agent", "version": "1"],
     ])
-    guard client === mcp else { throw stopped }
+    guard client === mcp else { throw ended() }
     try mcp.notify("notifications/initialized")
     let response = try await mcp.request("tools/list", params: [:])
-    guard client === mcp else { throw stopped }
+    guard client === mcp else { throw ended() }
     // Kept whole, so a lowered level re-filters it without asking again.
     listed = (response["tools"] as? [[String: Any]] ?? []).compactMap { tool -> AgentToolDefinition? in
       guard let name = tool["name"] as? String else { return nil }
@@ -1043,11 +1052,13 @@ final class AgentSession {
     idleWork = nil
     client?.terminate()
     client = nil
+    clientToken = nil
   }
 
-  private func childDidExit(_ status: Int32, message: String, of _: AgentMCPClient?) {
-    guard client != nil, phase != .off else { return }
+  private func childDidExit(_ status: Int32, message: String, token: UUID) {
+    guard client != nil, token == clientToken, phase != .off else { return }
     client = nil
+    clientToken = nil
     let retired = status == 3 ? "The capture this connection was bound to has ended or changed. " : ""
     let reason = "\(retired)The local tool server stopped\(message.isEmpty ? "." : ": \(message)")"
     phase = .stopped

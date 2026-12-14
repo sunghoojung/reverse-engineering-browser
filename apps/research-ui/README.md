@@ -2101,7 +2101,16 @@ capture, fetch anything or change a row.
 | Location | Responsibility |
 | --- | --- |
 | `index.html`, `app.css` | Document structure and visual layout |
-| `app_state.js`, `evidence_models.js`, `app.js` | Initial state and DOM bindings, evidence validation and projection, interaction and rendering |
+| `app_state.js`, `app.js` | Initial state and DOM bindings, interaction and rendering |
+| `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
+| `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
+| `evidence_models_request_records.js` | Request child record decoders: request_target, request_body, response_body, header blocks, cookie lists, script cookies and memory_cache_reuse |
+| `evidence_models_responses.js` | Checks of what the backend serves: broker events and refusals, artifacts and canvas captures, the API Collection, the Origin Trace, request signal profiles and Wasm inspection windows |
+| `evidence_models_requests.js` | Traffic rows from native network records: request identity, resource type, target and timing, each row's lifecycle and the child records and watch match joined to it |
+| `evidence_models_vm.js` | VM findings, the request a VM view follows, the VM analysis document, owned opcode experiment records, host links and the session source join |
+| `evidence_models_vm_opcodes.js` | Opcode workspace building blocks: effects, byte coverage, traversal, handlers, snapshots, dispatch samples, evidence classes, machine state and handler tables |
+| `evidence_models_vm_dispatch.js` | Dispatch inventory and classification, native Wasm, JavaScript and guest rows, JavaScript dispatch arming and observed claims |
+| `evidence_models_vm_workspace.js` | The opcode workspace document, nested guests, the workspace a finding opens and the handler rows VM Lab shows |
 | `wasm_inspection.js` | Paged Inspect: 1,000-row pages of `inspect_wasm` read as the editor moves, byte-offset location and backend Find over every row, with Cancel for the first index |
 | `wasm_identification.js`, `wasm_identification.css` | The Inspect identification summary, its Details list and the Functions menu badges, all read from `get_wasm_identification` |
 | `backend_map.js`, `backend_map.css` | The Backend screen: Stack by scope with cited signals, Hosts & routes with declared-only hosts, read from `get_backend_map`; citations open Traffic rows through the request index |
@@ -2152,8 +2161,10 @@ capture, fetch anything or change a row.
 
 The browser scripts load in the order declared in `index.html`. They use the
 same page scope so the native shell and browser development path share one
-implementation without a bundler. `evidence_models.js` contains evidence
-validation and projections; `source_syntax.js` and its parts own source
+implementation without a bundler. `evidence_models.js` and its
+`evidence_models_*.js` parts contain evidence validation and projections, and
+checks that run them outside the page read them in that order through
+`tools/evidence-models-source.mjs`; `source_syntax.js` and its parts own source
 display algorithms. Live refresh and DOM updates belong in `app.js`.
 The native scheme handler and packaging script explicitly list shipped assets.
 

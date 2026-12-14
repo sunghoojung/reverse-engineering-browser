@@ -33,7 +33,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
   @MainActor
   func assertLayout(_ ui: Harness, _ scope: String, _ context: String,
-                            file: StaticString = #filePath, line: UInt = #line) async throws {
+                    file: StaticString = #filePath, line: UInt = #line) async throws {
     // Layout is judged as it paints: a ResizeObserver resizes a canvas after
     // layout in the same frame, so a probe between the DOM change and that
     // frame measures a size the user never sees.
@@ -48,8 +48,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
   // The same state in the light theme, set the way the theme toggle sets it,
   // without a click that could close an overlaid sidebar. Frames can stop
-  // (a covered window, a starved machine), so this wait, like settle() and
-  // every in-page wait for two frames here, also ends on a timer.
+  // (a covered window, a starved machine), so this wait for two of them also
+  // ends on a timer, as Harness.swift's settle() does.
   @MainActor
   func lightScreenshot(_ ui: Harness, _ name: String, _ size: String, scope: String = "#debugger-sidebar") async throws {
     _ = try await ui.value("""
@@ -81,7 +81,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
 
   @MainActor
   func assertFullyVisible(_ ui: Harness, _ selector: String, _ context: String,
-                                  file: StaticString = #filePath, line: UInt = #line) async throws {
+                          file: StaticString = #filePath, line: UInt = #line) async throws {
     let box = try await ui.json("__rebUiProbe.box(\(String(reflecting: selector)))")
     let height = box["height"] as? Double ?? 0
     XCTAssertGreaterThan(height, 0, "\(context): missing \(selector)", file: file, line: line)
@@ -95,7 +95,7 @@ final class OriginTraceRenderedUITests: XCTestCase {
   // for fixed chrome, at-rest analysis, and product-driven keyboard navigation.
   @MainActor
   func revealAndAssertFullyVisible(_ ui: Harness, _ selector: String, _ context: String,
-                                          file: StaticString = #filePath, line: UInt = #line) async throws {
+                                   file: StaticString = #filePath, line: UInt = #line) async throws {
     try await ui.reveal(selector, block: "center")
     try await assertFullyVisible(ui, selector, context, file: file, line: line)
     print("RENDERED_UI_REVEALED \(context) \(try await ui.json("__rebUiProbe.box(\(String(reflecting: selector)))"))")
@@ -175,19 +175,5 @@ final class OriginTraceRenderedUITests: XCTestCase {
     }
     print("RENDERED_UI_AGENT_MEMORY \(label) app=\(rss["app"] ?? 0) web=\(rss["web"] ?? 0) backend=\(rss["backend"] ?? 0) tool_server=\(rss["tool_server"] ?? 0)")
     return rss
-  }
-
-  // Earlier rows of this session come back after a reload, citations included,
-  // so an answer is the cited row after the latest matching question.
-  private func answered(_ question: String) -> String {
-    "(() => { const rows = [...document.querySelectorAll('#agent-log .agent-row')]; " +
-      "const asked = rows.findLastIndex(row => row.classList.contains('agent-row-user') && row.textContent.includes(\(String(reflecting: question)))); " +
-      "return asked >= 0 && rows.slice(asked + 1).some(row => row.querySelector('.agent-cite')); })()"
-  }
-
-  func settled(_ question: String) -> String {
-    "(\(answered(question)) && (() => { const rows = [...document.querySelectorAll('#agent-log .agent-row')]; " +
-      "const asked = rows.findLastIndex(row => row.classList.contains('agent-row-user') && row.textContent.includes(\(String(reflecting: question)))); " +
-      "return rows.slice(asked + 1).some(row => row.querySelector('.agent-cite-note')); })())"
   }
 }

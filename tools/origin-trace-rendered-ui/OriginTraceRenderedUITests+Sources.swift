@@ -15,7 +15,7 @@ extension OriginTraceRenderedUITests {
   // pass under the divider at whatever offset the window size leaves.
   @MainActor
   func assertGraphDividerClear(_ ui: Harness, _ context: String,
-                                       file: StaticString = #filePath, line: UInt = #line) async throws {
+                               file: StaticString = #filePath, line: UInt = #line) async throws {
     let sweep = try await ui.json("""
       (() => { const wrap = document.querySelector('#source-code-wrap'), start = wrap.scrollTop, found = [];
         const from = Math.max(0, Math.min(start, wrap.scrollHeight - wrap.clientHeight - 19));

@@ -37,10 +37,11 @@ const DEBUGGER_STACK_STATES = Object.freeze({captured: 'stack captured', no_scri
   not_retained_budget: 'stack not retained (older build budget)'});
 const DEBUGGER_ID = /^(0|[1-9][0-9]{0,19})$/;
 
-// The registry is ready before the sidebar mounts: index.html loads this file
-// second, so any later script can add sections whenever it evaluates.
+// The registry is ready before the sidebar mounts: only command_palette.js and
+// evidence_chips.js load before this file, so any later script can add sections
+// whenever it evaluates.
 const debuggerSidebarSections = new Map();
-// The phase 1 ids, reserved once this file has registered them.
+// The built-in ids, reserved once debugger_sidebar_mount.js has registered them.
 const debuggerSidebarReserved = new Set();
 let debuggerSidebarController = null;
 

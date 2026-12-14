@@ -173,7 +173,7 @@
         vmHostLinksStatus: 'loading',
         vmHostLinksGeneration: 0,
         vmStealthSession: false,
-        // capture_options.wasm_sampling from the session context (app.js):
+        // capture_options.wasm_sampling from the session context (vm_lab.js):
         // null until that read answers, and for a session without Wasm streams.
         vmWasmSampling: null,
         vmWasmSamplingRead: null,

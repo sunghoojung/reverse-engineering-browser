@@ -513,8 +513,9 @@ pause lasts and never stored. `tools/check-debugger-pause-ui.mjs` drives the
 sections offline.
 
 Sections come from one registry, so a later change adds its own; the pausing
-debugger adds its sections here. `debugger_sidebar.js` loads right after
-`command_palette.js`, so `addSection` exists while any later script evaluates:
+debugger adds its sections here. Only `command_palette.js` and
+`evidence_chips.js` load before `debugger_sidebar.js`, so `addSection` exists
+while any later script evaluates:
 
 ```js
 const remove = globalThis.RebDebuggerSidebar.addSection({
@@ -2332,7 +2333,8 @@ or a later script defines; `screen_controls.js` and `app_start.js` also
 declare startup steps, each a function that holds startup statements unchanged.
 `app.js` is the one part that runs anything while it loads: all of startup, in
 order, calling each step once where its statements belong, so no other task can
-run in the middle of startup.
+run in the middle of startup. `make native-only-check` fails when another part
+registers an event listener, timer or observer while it loads.
 [`tools/research-ui-app.mjs`](../../tools/research-ui-app.mjs) names these files
 in load order for the checks that read production code by text. The native
 scheme handler, packaging script and backend `UI_ASSETS` explicitly list shipped

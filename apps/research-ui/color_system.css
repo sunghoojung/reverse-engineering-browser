@@ -141,8 +141,8 @@
 .block-graph-fn-row > .block-graph-fn-analyst { flex: 0 1 auto; max-width: 45%; margin-left: auto; font-size: 11px; }
 
 /* Nine workspaces fit the rail at the 560 px minimum window only with tighter
-   spacing; a taller window keeps the roomier rail. Last, so it overrides the
-   rail sizes above. */
+   spacing; a taller window keeps the roomier rail. This sheet is linked after
+   shell_layout.css and control_system.css, so it overrides their rail sizes. */
 @media (max-height: 620px) {
   .app[data-sidebar="rail"] .sidebar { gap: 6px; padding: 6px 6px 4px; }
   .app[data-sidebar="rail"] .sidebar-head { gap: 4px; }

@@ -664,7 +664,7 @@ final class LiveSessionCoordinator {
     return url
   }
 
-  // The launcher's REB_CAPTURE_CATEGORY_MASK grammar (scripts/run-live-session.sh):
+  // The launcher's REB_CAPTURE_CATEGORY_MASK grammar (scripts/live-session/options.sh):
   // up to 10 decimal digits, or 0x and up to 8 hex digits, naming a mask from 1
   // to 4095. Unset or empty is the launcher default, 4095. Anything else is nil;
   // the launcher refuses it, and it must never read as every category.

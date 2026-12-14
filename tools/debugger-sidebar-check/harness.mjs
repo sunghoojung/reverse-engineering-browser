@@ -15,11 +15,21 @@ const root = fileURLToPath(new URL('../..', import.meta.url));
 const scriptPath = process.argv[2] ? resolve(process.argv[2]) : join(root, 'apps/research-ui/debugger_sidebar.js');
 // The sidebar's parts in the order index.html loads them after it, each read
 // from beside the script and run as a script of its own, as the page runs them.
+// A part missing beside a given copy is empty, since a copy from before the
+// split holds the whole sidebar. The shipped sidebar must have every part.
+const part = async name => {
+  try {
+    return await readFile(join(dirname(scriptPath), name), 'utf8');
+  } catch (error) {
+    if (!process.argv[2] || error.code !== 'ENOENT') throw error;
+    return '';
+  }
+};
 const html = await readFile(join(root, 'apps/research-ui/index.html'), 'utf8');
 const parts = [...html.matchAll(/<script src="(debugger_sidebar_\w+\.js)"><\/script>/g)].map(match => match[1]);
 assert(parts.length > 0, 'index.html loads the debugger sidebar parts');
 const scripts = [{name: 'debugger_sidebar.js', text: await readFile(scriptPath, 'utf8')},
-  ...await Promise.all(parts.map(async name => ({name, text: await readFile(join(dirname(scriptPath), name), 'utf8')})))];
+  ...await Promise.all(parts.map(async name => ({name, text: await part(name)})))];
 const css = await readFile(join(dirname(scriptPath), 'debugger_sidebar.css'), 'utf8');
 const {parseHTML} = createRequire(new URL('../ui-startup-deps/', import.meta.url))('linkedom');
 // The poll interval in the script; waits below are measured against it.

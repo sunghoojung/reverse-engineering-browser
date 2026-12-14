@@ -1,0 +1,159 @@
+//! Browser-internal exclusions.
+use super::*;
+
+fn exclusion(sequence: u64, producer: u32, class: u8, count: u64) -> Value {
+    let mut payload = vec![1, 0, 16, 0, class, 0, 0, 0];
+    payload.extend(count.to_le_bytes());
+    let mut event = event(sequence, "network", "capture_exclusion", 0, "");
+    event["payload"] = json!(hex::encode(&payload));
+    event["payload_size"] = json!(16);
+    event["initiator_process_id"] = json!(producer);
+    event["frame_id"] = json!("0");
+    event["tab_id"] = json!(0);
+    event
+}
+
+#[test]
+fn browser_internal_exclusions_are_named_counts_not_gaps() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let mut lines = [
+        exclusion(1, 40, 16, 3),
+        exclusion(2, 40, 16, 5),
+        exclusion(3, 41, 16, 2),
+        exclusion(4, 41, 19, 1),
+        exclusion(5, 0, 64, 1),
+        exclusion(6, 0, 64, 2),
+        exclusion(8, 41, 65, 2),
+        exclusion(9, 0, 66, 1),
+        exclusion(11, 0, 67, 3),
+        exclusion(12, 41, 70, 4),
+        exclusion(13, 41, 70, 9),
+        exclusion(14, 41, 71, 2),
+        exclusion(15, 41, 68, 2),
+        exclusion(16, 0, 68, 1),
+        exclusion(17, 0, 69, 4),
+    ]
+    .map(|event| event.to_string())
+    .to_vec();
+    let mut orphan = event(10, "network", "request_started", 0, "GET example.test");
+    orphan["tab_id"] = json!(0);
+    orphan["request_id"] = json!("77");
+    orphan["browser_context_id_high"] = json!("3");
+    orphan["browser_context_id_low"] = json!("4");
+    lines.push(orphan.to_string());
+    // A shared storage worklet's fetch: unresolved by design, a warning.
+    let mut worklet = event(1, "network", "request_initiated", 0, "GET example.test");
+    worklet["process_id"] = json!(31);
+    worklet["request_id"] = json!("5");
+    worklet["frame_id"] = json!("9");
+    worklet["loader_kind"] = json!(20);
+    worklet["tab_id"] = json!(0);
+    lines.push(worklet.to_string());
+    let mut dirty = exclusion(7, 42, 16, 9);
+    let mut bytes = hex::decode(dirty["payload"].as_str().unwrap()).unwrap();
+    bytes[5] = 1;
+    dirty["payload"] = json!(hex::encode(bytes));
+    lines.push(dirty.to_string());
+    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let state = CaptureState {
+        instance_id: "1:2",
+        capture_mode: "live",
+        broker_connected: true,
+        capture_stopped: false,
+        artifact_receiver_configured: false,
+        artifact_receiver_connected: false,
+    };
+    let summary = summarize(&store, &artifacts, &state);
+    assert_eq!(
+        summary["exclusions"],
+        json!([
+            {"class": "chrome", "unit": "requests", "count": "7"},
+            {"class": "devtools", "unit": "requests", "count": "1"},
+            {"class": "webui_renderer", "unit": "renderer_processes", "count": "2"},
+            {"class": "extension_worker", "unit": "requests", "count": "2"},
+            {"class": "devtools_load", "unit": "requests", "count": "1"},
+            {"class": "webui_request", "unit": "requests", "count": "3"},
+            {"class": "service_worker_no_page", "unit": "requests", "count": "3"},
+            {"class": "browser_prefetch", "unit": "requests", "count": "4"},
+            {"class": "memory_cache_reuse", "unit": "reuses", "count": "9"},
+            {"class": "non_ordinary_page_reuse", "unit": "reuses", "count": "2"},
+        ])
+    );
+    let reuses = summary["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|check| check["code"] == "memory_cache_reuse_not_recorded")
+        .unwrap();
+    assert_eq!(reuses["severity"], "info");
+    // Reuses in pages no tab owns are not the budget's overflow.
+    assert_eq!(reuses["count"], "9");
+    let checks = summary["checks"].as_array().unwrap();
+    assert_eq!(checks[0]["code"], "network_tab_unresolved");
+    assert_eq!(checks[0]["severity"], "error");
+    assert_eq!(
+        summary["request_tabs"]["unresolved_requests"],
+        json!([
+            {"process_id": 31, "request_id": "5", "reason": "no_document"},
+            {"process_id": 7, "request_id": "77", "reason": "no_loader_kind"}
+        ])
+    );
+    assert!(
+        checks[0]["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("1 requests have no tab (no_loader_kind 1).")
+    );
+    assert_eq!(checks[0]["count"], "1");
+    let no_document = checks
+        .iter()
+        .find(|check| check["code"] == "network_tab_no_document")
+        .unwrap();
+    assert_eq!(
+        (
+            no_document["severity"].as_str(),
+            no_document["count"].as_str()
+        ),
+        (Some("warning"), Some("1"))
+    );
+    assert_eq!(
+        summary["request_tabs"]["unresolved_reasons"],
+        json!({"no_document": "1", "no_loader_kind": "1"})
+    );
+    let no_tab = checks
+        .iter()
+        .find(|check| check["code"] == "no_tab_traffic_excluded")
+        .unwrap();
+    assert_eq!(no_tab["count"], "10");
+    assert!(no_tab["message"].as_str().unwrap().contains(
+        "(extension workers 2, DevTools loads 1, service workers no page used 3, browser prefetches with no page 4)"
+    ));
+    assert!(
+        no_tab["message"]
+            .as_str()
+            .unwrap()
+            .contains("Extension traffic in Advanced options")
+    );
+    assert_eq!(summary["events"]["sequence_gaps"], "0");
+    let checks = summary["checks"].as_array().unwrap();
+    assert!(checks.iter().all(|check| check["code"] != "named_gap"));
+    let excluded = checks
+        .iter()
+        .find(|check| check["code"] == "browser_internal_excluded")
+        .unwrap();
+    assert_eq!(excluded["severity"], "info");
+    assert_eq!(excluded["count"], "11");
+    let message = excluded["message"].as_str().unwrap();
+    assert!(message.contains(
+        "11 browser-internal requests were not recorded (chrome 7, devtools 1, webui_request 3)"
+    ));
+    assert!(message.contains("2 WebUI renderer processes were not admitted"));
+    assert!(message.contains("Browser-internal traffic in Advanced options"));
+    assert!(
+        !message.contains("REB_"),
+        "the notice names the app control"
+    );
+}

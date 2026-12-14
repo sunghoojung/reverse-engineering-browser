@@ -87,6 +87,7 @@ export async function checkNativeRequestBacktrace(root) {
   const app=await readResearchUiApp(root);
   const models=evidenceModelsSource(root);
   const navigation=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
+  const originTrace=await readFile(join(root,'apps/research-ui/origin_trace_view.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
   const fixture=investigationFixture({handle:async()=>false,release(){}});
   const initiated={...fixture.event,type:'request_initiated'};
@@ -113,7 +114,7 @@ export async function checkNativeRequestBacktrace(root) {
   const api=runInNewContext(models+'\n'+navigation+'\n'+
     section('      function requestTraceRoot(', '      function requestSignalProfileSelection(')+
     section('      function originTraceSelection(', '      function traceStepDetails(')+
-    section('      function renderBacktrace(', '      function collectionFolder(')+
+    originTrace.slice(originTrace.indexOf('      function renderBacktrace('))+
     ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
   assert(api.isBrokerEvent(initiated));assert(api.isBrokerEvent(started));assert(api.isOriginTraceResponse(trace));
   const native=api.requestsFromEvents([initiated,started]);
@@ -349,7 +350,6 @@ export function investigationFixture(base) {
 // including the independently reproduced same-workspace and retained-root races.
 async function checkInvestigationReturns(root) {
   const app=await readResearchUiApp(root);
-  const inspector=await readFile(join(root,'apps/research-ui/request_inspector.js'),'utf8');
   const nav=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
   const selection=section('      function selectRequest(', '      function moveRequestSelection(');
@@ -479,7 +479,7 @@ async function checkInvestigationReturns(root) {
     const node=()=>({children:[],setAttribute(){},append(...children){this.children.push(...children);},replaceChildren(...children){this.children=children;}});
     const elements={evidenceRows:node(),evidenceCount:node(),evidenceLinkCount:node()};
     const context=createContext({state,elements,evidencePackagePanel:{sync(){}},evidenceWorkspace:{sync(){}},sampleEvidence:[{value:'must not substitute sample data'}],document:{querySelectorAll:()=>[],querySelector:()=>({hidden:true}),createElement:node},integerText:(event,key)=>String(event[key]),formatMilliseconds:String,renderBacktrace(){}});
-    runInContext(nav.slice(nav.indexOf('const investigationId ='),nav.indexOf('function investigationEventIdentity('))+'\n'+rootFunction+'\n'+inspector.slice(inspector.indexOf('      function renderEvidence('))+section('      function originTraceSelection(', '      async function refreshOriginTrace('),context);
+    runInContext(nav.slice(nav.indexOf('const investigationId ='),nav.indexOf('function investigationEventIdentity('))+'\n'+rootFunction+'\n'+section('      function renderEvidence(', '      async function refreshOriginTrace('),context);
     context.renderEvidence();assert.equal(elements.evidenceRows.children.length,0);assert.equal(elements.evidenceLinkCount.textContent,'0','Completed stale trace cannot become an Evidence count');
     state.originTrace=null;context.renderEvidence();assert.equal(elements.evidenceRows.children.length,0,'Live requests never fall back to sample evidence');
   }

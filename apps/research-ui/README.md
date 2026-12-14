@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `tool_workspaces.css` | The Console panel, experiment cards, Collection, Analyst, Tools and VM Findings |
 | `shell_layout.css` | The status bar, each screen's responsive layout and the sidebar |
 | `traffic_ledger.css` | The Traffic ledger, its splits, footer and inspector tabs; Fingerprinting results; the Flow, Analyst and Tools hierarchy |
 | `console_workbench.css` | Pane dividers, Wasm inspection states, the Console's tools and workbench, source facts and Evidence packages |

@@ -108,6 +108,7 @@ function createAgentPanelSession(ctx) {
     },
     cancelSignIn: () => { call('subscriptionCancel', {provider: 'chatgpt'}).catch(() => {}); },
     check: () => checkSubscription(),
+    addKey,
   };
 
   async function signOut() {

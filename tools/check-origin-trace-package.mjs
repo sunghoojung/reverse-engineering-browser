@@ -63,6 +63,8 @@ export async function checkPackageContract() {
   const coordinator = await readFile(join(root, 'apps/research-ui/macos/LiveSessionCoordinator.swift'), 'utf8');
   assert(coordinator.includes('resourcesURL.appendingPathComponent("research-ui", isDirectory: true)'));
   assert(coordinator.includes('resourcesURL.appendingPathComponent("run-live-session.sh")'));
+  // The launcher's parts ship beside it in Resources, where it sources them.
+  assert(build.includes('cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"'));
   assert(native.includes('(NSApp.modalWindow ?? window).makeKeyAndOrderFront(nil)'),
     'Activation/reopen must preserve the active modal alert keyboard target');
   assert(coordinator.includes('let prefix = "REB_LIVE_SESSION_FAILURE: "'));
@@ -318,6 +320,13 @@ async function main() {
     assert(graphLayoutLicenses.includes('Mozilla Public License Version 2.0') && graphLayoutLicenses.includes('{fmt} contributors'), 'the vendored graph layout code ships its license notices');
     assert((await stat(join(resources, 'OriginTrace.icns'))).size > 0);
     await access(join(resources, 'run-live-session.sh'), constants.X_OK);
+    // The launcher ships whole: the entry and every part it sources, unchanged.
+    const launcherParts = (await readdir(join(root, 'scripts/live-session'))).sort();
+    assert.deepEqual((await readdir(join(resources, 'live-session'))).sort(), launcherParts);
+    for (const [packaged, source] of [['run-live-session.sh', 'scripts/run-live-session.sh'],
+      ...launcherParts.map(part => [`live-session/${part}`, `scripts/live-session/${part}`])]) {
+      assert.deepEqual(await readFile(join(resources, packaged)), await readFile(join(root, source)), packaged);
+    }
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], {cwd: temporary, stdio: 'pipe'});
     const entitlements = binary => execFileSync('codesign', ['-d', '--entitlements', '-', '--xml', join(app, 'Contents/MacOS', binary)],
       {cwd: temporary, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});

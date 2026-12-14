@@ -1,10 +1,10 @@
 import assert from 'node:assert/strict';
-import {readFile, readdir, access, mkdir, mkdtemp, realpath, stat, writeFile, rm, symlink} from 'node:fs/promises';
+import {readFile, readdir, access, cp, mkdir, mkdtemp, realpath, stat, writeFile, rm, symlink} from 'node:fs/promises';
 import {tmpdir} from 'node:os';
 import {execFileSync, spawn, spawnSync} from 'node:child_process';
 import {fileURLToPath} from 'node:url';
 import {dirname, join} from 'node:path';
-import {readLiveSessionLauncher} from './live-session-launcher.mjs';
+import {liveSessionLauncherParts, readLiveSessionLauncher} from './live-session-launcher.mjs';
 const root = fileURLToPath(new URL('..', import.meta.url));
 // The packaged app always runs the launcher with macOS /bin/bash 3.2.
 const shell = process.platform === 'darwin' ? '/bin/bash' : 'bash';
@@ -32,6 +32,53 @@ assert.doesNotMatch(pack, /cp[^\n]*OriginTraceDebuggerTransport/);
 assert.match(pack, /rm -f "\$\{macos_path\}\/OriginTraceDebuggerTransport"/);
 assert.match(pack, /OriginTraceNativeConsole/);
 console.log('PASS native-only launch: no CDP flags, retired options rejected, transport absent, native console preserved');
+
+// The entry checks every part it sources before it sources any, and finds
+// them beside its own physical path. A symlink run by a relative path from
+// another folder still reaches the launcher's validation; a copy without its
+// parts stops at once with the cause, even run from a folder that holds a
+// live-session/ of its own, and a copy missing one part names it.
+{
+  const parts = await liveSessionLauncherParts();
+  const entry = await read('scripts/run-live-session.sh');
+  const checked = entry.match(/^for live_session_part in ([a-z -]+); do$/m);
+  assert(checked, 'The entry checks its parts before it sources them');
+  assert.deepEqual(checked[1].split(' ').map(name => `${name}.sh`), parts, 'The entry checks exactly the parts it sources, in order');
+  assert.deepEqual((await readdir(join(root, 'scripts/live-session'))).sort(), [...parts].sort(),
+    'scripts/live-session holds only the parts the entry sources');
+  const folder = await realpath(await mkdtemp(join(tmpdir(), 'reb-launcher-parts-')));
+  try {
+    const sessions = join(folder, 'sessions');
+    const run = (script, cwd) => spawnSync(shell, [script], {cwd, encoding:'utf8',
+      env:{...process.env, REB_CDP_NETWORK_CAPTURE:'1', REB_LIVE_SESSION_ROOT:sessions}});
+    const reachesValidation = result => {
+      assert.equal(result.status, 2, result.stderr);
+      assert.match(result.stderr, /CDP capture and debugger transport were removed/);
+    };
+    await symlink(join(root, 'scripts/run-live-session.sh'), join(folder, 'linked launcher'));
+    reachesValidation(run('linked launcher', folder));
+    const copy = join(folder, 'copy');
+    await mkdir(copy);
+    await cp(join(root, 'scripts/run-live-session.sh'), join(copy, 'run-live-session.sh'));
+    const missing = name => `REB_LIVE_SESSION_FAILURE: The live session launcher ${join(copy, 'run-live-session.sh')} ` +
+      `is missing its part live-session/${name}, which must sit beside it as in scripts/ of a checkout or ` +
+      'Contents/Resources/ of Origin Trace.app. Copy the launcher together with its live-session folder.';
+    const refused = (result, name) => {
+      assert.equal(result.status, 1, result.stderr);
+      assert.deepEqual(result.stderr.trimEnd().split('\n'), [missing(name)]);
+      assert.equal(result.stdout, '');
+    };
+    refused(run(join(copy, 'run-live-session.sh'), join(root, 'scripts')), parts[0]);
+    await cp(join(root, 'scripts/live-session'), join(copy, 'live-session'), {recursive:true});
+    reachesValidation(run(join(copy, 'run-live-session.sh'), folder));
+    await rm(join(copy, 'live-session', parts.at(-1)));
+    refused(run(join(copy, 'run-live-session.sh'), folder), parts.at(-1));
+    await assert.rejects(access(sessions), {code:'ENOENT'}, 'A refused launch creates no session folder');
+  } finally {
+    await rm(folder, {recursive:true, force:true});
+  }
+  console.log('PASS launcher parts: checked before any runs, found beside the physical entry from any folder, and a copy without them is refused naming the part');
+}
 
 const section = (start, end) => {
   const from = launch.indexOf(start);
@@ -890,8 +937,19 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   // defers the trap until it ends, so the trap runs inside that window.
   const forkLine = '    LC_ALL=C grep -a -q -F -e "${flag//-/_}" "${image}" &\n';
   assert(launch.includes(forkLine), 'Missing live launcher boundary: V8 flag scan fork');
-  const windowed = at('run-live-session-window.sh');
-  await writeFile(windowed, launch.replace(forkLine, `${forkLine}    sleep 2\n`), {mode:0o755});
+  // The copy keeps the launcher's layout, its parts beside it, and pauses in
+  // the part that forks the readers.
+  const windowed = at('window/run-live-session-window.sh');
+  await cp(join(root, 'scripts/live-session'), at('window/live-session'), {recursive:true});
+  await writeFile(windowed, await read('scripts/run-live-session.sh'), {mode:0o755});
+  const forking = [];
+  for (const part of await liveSessionLauncherParts()) {
+    const text = await read(`scripts/live-session/${part}`);
+    if (!text.includes(forkLine)) continue;
+    forking.push(part);
+    await writeFile(at(`window/live-session/${part}`), text.replace(forkLine, `${forkLine}    sleep 2\n`));
+  }
+  assert.equal(forking.length, 1, 'One launcher part forks the V8 flag scans');
   await stopMidScan(windowed, 'SIGTERM', 143, 1);
   await rm(mode.hold);
   console.log('PASS refusal waits for every scan, and SIGTERM or SIGINT mid-scan, even before a reader PID is saved, stops and reaps every reader');

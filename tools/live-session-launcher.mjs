@@ -2,9 +2,11 @@
 // sources from scripts/live-session/, in order, in one shell. Checks that read
 // or slice the launcher's text read it here: the entry with each part inlined
 // where the entry sources it, without the part's header, which is the program
-// bash runs.
+// bash runs. Run as a script, this prints that text; with --shellcheck, make
+// lint checks it whole, which follows variables from one part to the next.
+import {spawnSync} from 'node:child_process';
 import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
+import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
@@ -32,6 +34,19 @@ export async function readLiveSessionLauncher(directory = root) {
   for (const name of await liveSessionLauncherParts(directory)) {
     parts.set(name, withoutHeader(name, await readFile(join(directory, 'scripts/live-session', name), 'utf8')));
   }
+  if (parts.size === 0) throw new Error('scripts/run-live-session.sh sources no live-session part');
   return entry.replace(sourceLine, (_, name) => parts.get(name));
 }
 
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const launcher = await readLiveSessionLauncher();
+  if (process.argv.includes('--shellcheck')) {
+    const result = spawnSync('shellcheck', ['-'], {input: launcher, stdio: ['pipe', 'inherit', 'inherit']});
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      console.error('Line numbers are in the launcher with its parts inlined: node tools/live-session-launcher.mjs');
+    }
+    process.exit(result.status ?? 1);
+  }
+  process.stdout.write(launcher);
+}

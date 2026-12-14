@@ -33,9 +33,9 @@ The backend folds every network lifecycle record (`request_initiated` through
 and every `request_target` and `request_body` child of the event store, in
 store order, into one row per request. Row identity, method,
 path, status, type, time, tab and the target join follow `requestsFromEvents`
-in `apps/research-ui/evidence_models.js`; `make request-index-check` replays one
-fixture through both and requires equal rows, sort orders, search and filter
-matches, sizes and timelines.
+in `apps/research-ui/evidence_models_requests.js`; `make request-index-check`
+replays one fixture through both and requires equal rows, sort orders, search
+and filter matches, sizes and timelines.
 Browser keys that correlate a loader with its renderer request are learned in
 store order, so a key that only a later record establishes does not merge rows
 already indexed.

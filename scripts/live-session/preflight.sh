@@ -185,7 +185,7 @@ locate_brave_v8_image() {
 
 # A stopped launcher must not leave readers behind. No helper has started yet,
 # so every background job is a scan, and the job table already holds a reader
-# whose PID the loop below had not yet recorded when the signal arrived.
+# whose PID the scan had not yet recorded when the signal arrived.
 stop_brave_v8_scans() {
   local readers
   readers="$(jobs -p)"
@@ -194,6 +194,26 @@ stop_brave_v8_scans() {
     kill -TERM ${readers} 2>/dev/null || true
   fi
   wait 2>/dev/null || true
+}
+
+# Look for one name in the V8 image as the flag scans below do: in the
+# background, under traps that stop and reap the reader. Run in the foreground
+# with no trap, SIGTERM would kill Bash and leave the reader running, and
+# SIGINT would wait for the reader and then be ignored. Returns grep's status:
+# 0 for a name that is present, 1 for one that is absent, anything else for a
+# file that could not be read.
+scan_brave_v8_image() {
+  local image="$1"
+  local name="$2"
+  local scan_pid
+  local status=0
+  trap 'stop_brave_v8_scans; exit 143' TERM
+  trap 'stop_brave_v8_scans; exit 130' INT
+  LC_ALL=C grep -a -q -F -e "${name}" "${image}" &
+  scan_pid=$!
+  wait "${scan_pid}" || status=$?
+  trap - TERM INT
+  return "${status}"
 }
 
 # V8 stops parsing --js-flags at the first name it does not define and ignores
@@ -314,7 +334,7 @@ if [[ "${native_request_stacks:-0}" == 1 ]]; then
   if [[ "${native_request_stacks_if_supported:-0}" == 1 ]] &&
      stack_image="$(locate_brave_v8_image "${brave_binary}")"; then
     stack_scan_status=0
-    LC_ALL=C grep -a -q -F -e reb_request_stacks "${stack_image}" || stack_scan_status=$?
+    scan_brave_v8_image "${stack_image}" reb_request_stacks || stack_scan_status=$?
     if (( stack_scan_status == 1 )); then
       request_stacks_state=browser_unsupported
     fi
@@ -330,7 +350,7 @@ if [[ "${request_stacks_state}" == on && "${native_promise_stacks:-0}" == 1 ]]; 
   if [[ "${native_request_stacks_if_supported:-0}" == 1 ]] &&
      stack_image="$(locate_brave_v8_image "${brave_binary}")"; then
     stack_scan_status=0
-    LC_ALL=C grep -a -q -F -e reb_promise_stacks "${stack_image}" || stack_scan_status=$?
+    scan_brave_v8_image "${stack_image}" reb_promise_stacks || stack_scan_status=$?
     if (( stack_scan_status == 1 )); then
       promise_stacks_state=browser_unsupported
     fi

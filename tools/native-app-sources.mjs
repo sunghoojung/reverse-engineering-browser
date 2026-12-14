@@ -12,6 +12,7 @@ export const nativeAppSourceFiles = [
   'SchemeTaskRegistry.swift',
   'EvidenceStores.swift',
   'LocalContentHandler.swift',
+  'LocalContentHandler+APICollection.swift',
 ];
 
 export async function readNativeAppSource(root) {

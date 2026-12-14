@@ -14,6 +14,7 @@ import {fileURLToPath} from 'node:url';
 // state, then app.js, which runs startup.
 export const researchUiAppFiles = Object.freeze([
   'fingerprint_canvas.js',
+  'fingerprint_view.js',
   'app.js',
 ]);
 

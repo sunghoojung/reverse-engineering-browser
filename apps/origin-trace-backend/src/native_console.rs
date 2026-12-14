@@ -3,12 +3,12 @@
 //! `connect_live`, then evaluate, runtime commands and document-start rules in
 //! it. This file keeps the public handle, the action dispatch and the request
 //! validation, because protocol/openapi.json cites them here (bind_live, launch
-//! and interrupt among them) and tests/http.rs reads the action names from
-//! `Inner::action` in this file. The record format is in `wire`, the wire
-//! connection in `session`, the owned processes in `process`, the live binding
-//! in `live`, running commands in `running`, reads in `reads`, document-start
-//! grammar and report parts in `document_start`, frame relations in `frames`,
-//! and refusals in `refusals`.
+//! and interrupt among them) and tests/http/openapi_contract.rs reads the
+//! action names from `Inner::action` in this file. The record format is in
+//! `wire`, the wire connection in `session`, the owned processes in `process`,
+//! the live binding in `live`, running commands in `running`, reads in `reads`,
+//! document-start grammar and report parts in `document_start`, frame relations
+//! in `frames`, and refusals in `refusals`.
 mod document_start;
 mod frames;
 mod live;

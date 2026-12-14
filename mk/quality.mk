@@ -48,11 +48,11 @@ check: native-wasm-golden-check wasm-readable-values-check native-js-golden-chec
 		REB_OWNED_VM_TEST_HELPER="$(abspath $(NATIVE_VM_FIXTURE_BINARY))")
 	$(call ignored-rust-test,--test owned_vm_http,owned_vm_real_helper_http_cli_lifecycle,\
 		REB_OWNED_VM_TEST_HELPER="$(abspath $(NATIVE_VM_FIXTURE_BINARY))")
-	$(call ignored-rust-test,--test http,source_facts_real_worker_http_and_cli,\
+	$(call ignored-rust-test,--test http,deobfuscator_worker::source_facts_real_worker_http_and_cli,\
 		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
-	$(call ignored-rust-test,--test http,js_invocation_sites_real_worker_resolves_names_and_positions,\
+	$(call ignored-rust-test,--test http,js_invocation_sites::js_invocation_sites_real_worker_resolves_names_and_positions,\
 		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
-	$(call ignored-rust-test,--test http,decoder_real_worker_holds_inputs_of_any_size_over_http_and_cli,\
+	$(call ignored-rust-test,--test http,decoder::decoder_real_worker_holds_inputs_of_any_size_over_http_and_cli,\
 		REB_DECODER_TEST_WORKER="$(abspath $(DECODER_BINARY))")
 
 # Owned dispatch-shape fixtures: each checked-in .wasm must be exactly what the

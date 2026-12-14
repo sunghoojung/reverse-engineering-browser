@@ -140,7 +140,7 @@ the new archives, then change together: the revisions and digests here,
 `ENGINE_REVISION` in `src/graph_layout.rs`, `triskel_revision` and the fmt
 version in `scripts/build-research-app.sh`, the revision in
 [`protocol/http-api.md`](../../../protocol/http-api.md#graph-layout) and the
-route test in `tests/http.rs`. Keep each entry in `FIXES` in
+route test in `tests/http/graph_layout.rs`. Keep each entry in `FIXES` in
 [`build.rs`](../build.rs) that the new revision still needs, and drop the ones
 upstream has fixed, with the notice in `scripts/build-research-app.sh`. Then run
 the `graph_layout` unit tests, whose seeded random graphs and recorded failure

@@ -269,5 +269,5 @@ with its later end. Others check that a growing store folds forward to the
 graph a fresh fold gives, that identities and artifacts that arrive late are
 joined without counting twice, that a cancelled fold stays consistent, and
 that a client pages one generation while the store grows and is told when it
-is gone. `tests/http.rs` checks both routes' statuses. The packaged app's
-rendered UI test opens the Flow workspace and checks its layout.
+is gone. `tests/http/openapi_responses.rs` checks both routes' statuses. The
+packaged app's rendered UI test opens the Flow workspace and checks its layout.

@@ -1,0 +1,390 @@
+//! One HTTP request to the loopback API, shared by `reb-api call` and the MCP
+//! tools: the response read within its limits, and errors reduced to known
+//! fields.
+use super::endpoint::root_url;
+use serde_json::{Value, json};
+use std::{
+    collections::BTreeMap,
+    io::{Read, Seek, SeekFrom, Write},
+    time::Duration,
+};
+
+/// Extra client time for an operation that deliberately waits on the server,
+/// named by `x-reb-wait-parameter` in milliseconds, so the configured timeout
+/// stays a bound on transport time rather than on the requested wait.
+pub(super) fn wait_allowance(definition: &Value, params: &BTreeMap<String, String>) -> f64 {
+    let Some(name) = definition["x-reb-wait-parameter"].as_str() else {
+        return 0.0;
+    };
+    let default = definition["parameters"]
+        .as_array()
+        .and_then(|items| items.iter().find(|item| item["name"] == name))
+        .and_then(|item| item["schema"]["default"].as_u64());
+    let milliseconds = params
+        .get(name)
+        .and_then(|value| value.parse::<u64>().ok())
+        .or(default)
+        .unwrap_or(0)
+        .min(60_000);
+    milliseconds as f64 / 1000.0
+}
+
+/// A backend that predates filtered reads ignores the filter parameters and
+/// returns the unfiltered tail. Operations that echo their filters declare the
+/// echo key; its absence after a filtered call means the filters were ignored.
+/// A spooled body is read from `spool` and left at its start.
+pub(super) fn ignored_filters(
+    definition: &Value,
+    params: &BTreeMap<String, String>,
+    completed: &CompletedExchange,
+    spool: Option<&mut std::fs::File>,
+) -> Option<String> {
+    let key = definition["x-reb-filter-echo"].as_str()?;
+    let filtered = params
+        .keys()
+        .any(|name| !matches!(name.as_str(), "limit" | "If-None-Match"));
+    if !filtered || completed.status != 200 || completed.unreadable {
+        return None;
+    }
+    let echoed = match spool.filter(|_| completed.spooled) {
+        Some(file) => {
+            let echoed = has_key(std::io::BufReader::new(&mut *file), key);
+            file.seek(SeekFrom::Start(0)).ok()?;
+            echoed
+        }
+        None => has_key(completed.bytes.as_slice(), key),
+    };
+    if echoed? {
+        return None;
+    }
+    Some(format!(
+        "The backend ignored the filters for {} and returned unfiltered records, so it predates filtered reads. Rebuild or update Origin Trace. The unfiltered result was discarded.",
+        definition["operationId"]
+            .as_str()
+            .unwrap_or("this operation")
+    ))
+}
+/// Whether a JSON document is an object with top-level `key`, read as a
+/// stream: a spooled body can be larger than memory. `None` when it is not
+/// JSON.
+fn has_key(body: impl Read, key: &str) -> Option<bool> {
+    use serde::de::{IgnoredAny, MapAccess, SeqAccess, Visitor};
+    struct Keys<'a>(&'a str);
+    impl<'de> Visitor<'de> for Keys<'_> {
+        type Value = bool;
+        fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
+            formatter.write_str("a JSON document")
+        }
+        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+            let mut found = false;
+            while let Some(name) = map.next_key::<String>()? {
+                map.next_value::<IgnoredAny>()?;
+                found |= name == self.0;
+            }
+            Ok(found)
+        }
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+            while seq.next_element::<IgnoredAny>()?.is_some() {}
+            Ok(false)
+        }
+        fn visit_bool<E>(self, _: bool) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_i64<E>(self, _: i64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_u64<E>(self, _: u64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_f64<E>(self, _: f64) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_str<E>(self, _: &str) -> Result<bool, E> {
+            Ok(false)
+        }
+        fn visit_unit<E>(self) -> Result<bool, E> {
+            Ok(false)
+        }
+    }
+    let mut deserializer = serde_json::Deserializer::from_reader(body);
+    let found = serde::Deserializer::deserialize_any(&mut deserializer, Keys(key)).ok()?;
+    deserializer.end().ok()?;
+    Some(found)
+}
+
+pub(super) struct CompletedExchange {
+    pub(super) status: u16,
+    pub(super) headers: BTreeMap<String, String>,
+    /// The body, unless it was spooled.
+    pub(super) bytes: Vec<u8>,
+    /// The success body was streamed whole to the request's spool, which is
+    /// left at its start.
+    pub(super) spooled: bool,
+    /// The body could not be read. `bytes` is a fixed diagnostic, not a partial response.
+    pub(super) unreadable: bool,
+}
+/// The most of a body read into memory: an error body, or a success body
+/// the MCP projection parses whole to omit content and summarize. A CLI
+/// success body is spooled instead, with no limit.
+const MEMORY_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+pub(super) struct ExchangeRequest<'a> {
+    pub(super) method: &'a str,
+    pub(super) path: &'a str,
+    pub(super) definition: &'a Value,
+    pub(super) base: &'a str,
+    pub(super) params: &'a BTreeMap<String, String>,
+    pub(super) body: Option<Vec<u8>>,
+    pub(super) timeout: f64,
+    pub(super) json_errors: bool,
+    pub(super) missing_body: &'a str,
+    pub(super) expected_instance: Option<&'a str>,
+    /// Where a success body streams. Evidence package exports and
+    /// comparisons are validated in memory within their own byte limits.
+    pub(super) spool: Option<&'a mut std::fs::File>,
+}
+pub(super) async fn exchange(
+    request: ExchangeRequest<'_>,
+) -> Result<CompletedExchange, Box<dyn std::error::Error>> {
+    let ExchangeRequest {
+        method,
+        path,
+        definition,
+        base,
+        params,
+        body,
+        timeout,
+        json_errors,
+        missing_body,
+        expected_instance,
+        spool,
+    } = request;
+    let mut url = root_url(base)?;
+    let mut route = path.to_owned();
+    let definitions = definition["parameters"]
+        .as_array()
+        .cloned()
+        .unwrap_or_default();
+    for parameter in &definitions {
+        if parameter["required"] == true
+            && !params.contains_key(parameter["name"].as_str().unwrap())
+        {
+            return Err(format!("Missing parameter: {}", parameter["name"]).into());
+        }
+    }
+    let mut headers = Vec::new();
+    let mut query = Vec::new();
+    for (name, value) in params {
+        let parameter = definitions
+            .iter()
+            .find(|parameter| parameter["name"] == name.as_str())
+            .ok_or_else(|| format!("Unknown parameter: {name}"))?;
+        match parameter["in"].as_str() {
+            Some("path") => {
+                if value.is_empty() {
+                    return Err("Path parameter cannot be empty".into());
+                }
+                let encoded = url::form_urlencoded::byte_serialize(value.as_bytes())
+                    .collect::<String>()
+                    .replace('+', "%20");
+                route = route.replace(&format!("{{{name}}}"), &encoded);
+            }
+            Some("query") => query.push((name.clone(), value.clone())),
+            Some("header") => headers.push((name.clone(), value.clone())),
+            _ => return Err("Unsupported parameter location".into()),
+        }
+    }
+    url = url.join(&route)?;
+    if !query.is_empty() {
+        url.query_pairs_mut().extend_pairs(query);
+    }
+    let binary = definition["responses"]["200"]["content"]
+        .get("application/octet-stream")
+        .is_some();
+    let export_package = definition["operationId"] == "export_evidence_package";
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs_f64(timeout))
+        .build()?;
+    let mut request = client.request(method.parse()?, url).header(
+        "accept",
+        if binary {
+            "application/octet-stream"
+        } else {
+            "application/json"
+        },
+    );
+    for (name, value) in headers {
+        request = request.header(name, value);
+    }
+    if let Some(instance) = expected_instance {
+        request = request.header("x-reb-expected-instance", instance);
+    }
+    if definition.get("requestBody").is_some() {
+        let raw = body.ok_or(missing_body)?;
+        let limit = definition["x-max-body-bytes"]
+            .as_u64()
+            .unwrap_or(2 * 1024 * 1024);
+        if raw.len() as u64 > limit {
+            return Err("Request body exceeds its byte limit".into());
+        }
+        if definition["operationId"] == "compare_evidence_packages" {
+            origin_trace_backend::evidence_comparison::preflight(&raw)?;
+            request = request.header("content-type", "application/json").body(raw);
+        } else if matches!(
+            definition["operationId"].as_str(),
+            Some("validate_evidence_package" | "export_evidence_package" | "compare_float32")
+        ) {
+            if definition["operationId"] == "compare_float32" {
+                origin_trace_backend::float32::validate_request_bytes(&raw)?;
+            } else {
+                origin_trace_backend::evidence_package::parse_bytes(&raw)?;
+            }
+            request = request.header("content-type", "application/json").body(raw);
+        } else {
+            let parsed: Value = serde_json::from_slice(&raw)?;
+            if !parsed.is_object() {
+                return Err("Request body must be a JSON object".into());
+            }
+            request = request.json(&parsed);
+        }
+    } else if body.is_some() {
+        return Err("Operation does not accept a body".into());
+    }
+    let mut response = request.send().await?;
+    let status = response.status();
+    let response_headers = response
+        .headers()
+        .iter()
+        .map(|(name, value)| {
+            (
+                name.as_str().to_owned(),
+                value.to_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect::<BTreeMap<_, _>>();
+    if status.as_u16() == 304 {
+        return Ok(CompletedExchange {
+            status: 304,
+            headers: response_headers,
+            bytes: Vec::new(),
+            spooled: false,
+            unreadable: false,
+        });
+    }
+    let compare = definition["operationId"] == "compare_evidence_packages";
+    if let Some(file) = spool.filter(|_| status.is_success() && !export_package && !compare) {
+        let mut writer = std::io::BufWriter::new(&mut *file);
+        while let Some(chunk) = response.chunk().await? {
+            writer.write_all(&chunk)?;
+        }
+        writer.flush()?;
+        drop(writer);
+        file.seek(SeekFrom::Start(0))?;
+        if !binary {
+            serde_json::from_reader::<_, serde::de::IgnoredAny>(std::io::BufReader::new(
+                &mut *file,
+            ))?;
+            file.seek(SeekFrom::Start(0))?;
+        }
+        return Ok(CompletedExchange {
+            status: status.as_u16(),
+            headers: response_headers,
+            bytes: Vec::new(),
+            spooled: true,
+            unreadable: false,
+        });
+    }
+    let mut bytes = Vec::new();
+    // An exported package is validated whole before it is written, and a
+    // comparison page is parsed whole, so both are read at any size.
+    let response_limit = if (export_package || compare) && status.is_success() {
+        usize::MAX
+    } else {
+        MEMORY_RESPONSE_BYTES
+    };
+    loop {
+        let chunk = match response.chunk().await {
+            Ok(chunk) => chunk,
+            Err(_) if json_errors && !status.is_success() => {
+                return Ok(CompletedExchange {
+                    status: status.as_u16(),
+                    headers: response_headers,
+                    bytes: br#"{"error":"API error response could not be read"}"#.to_vec(),
+                    spooled: false,
+                    unreadable: true,
+                });
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let Some(chunk) = chunk else {
+            break;
+        };
+        if bytes.len().saturating_add(chunk.len()) > response_limit {
+            if json_errors && !status.is_success() {
+                return Ok(CompletedExchange {
+                    status: status.as_u16(),
+                    headers: response_headers,
+                    bytes: br#"{"error":"API response exceeds 64 MiB"}"#.to_vec(),
+                    spooled: false,
+                    unreadable: true,
+                });
+            }
+            return Err(if status.is_success() {
+                "API response exceeds the 64 MiB a result is read into memory to omit content and summarize. Narrow the read with the operation's view, filter, limit or paging parameters"
+            } else {
+                "API response exceeds 64 MiB"
+            }
+            .into());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if status.is_success() && !binary {
+        if export_package {
+            let result = origin_trace_backend::evidence_package::validate_bytes(&bytes)?;
+            if result["status"] != "valid" {
+                return Err("The exported evidence package failed validation".into());
+            }
+        } else {
+            let _: Value = serde_json::from_slice(&bytes)?;
+        }
+    }
+    Ok(CompletedExchange {
+        status: status.as_u16(),
+        headers: response_headers,
+        bytes,
+        spooled: false,
+        unreadable: false,
+    })
+}
+
+// This mode projects known fields only. A legacy or non-JSON response must
+// never turn into a raw body/header dump or a prose-derived reason.
+pub(super) fn bounded_http_error(spec: &Value, status: u16, bytes: &[u8]) -> Value {
+    let value = serde_json::from_slice::<Value>(bytes).unwrap_or(Value::Null);
+    let message = value["error"]
+        .as_str()
+        .unwrap_or("API returned an unrecognized error response");
+    let mut end = message.len().min(512);
+    while !message.is_char_boundary(end) {
+        end -= 1;
+    }
+    let mut result = json!({"http_status":status,"code":"unspecified","details":{},
+        "error":&message[..end],"error_truncated":end < message.len()});
+    if value["error"].is_string()
+        && spec["components"]["schemas"]["ErrorCode"]["enum"]
+            .as_array()
+            .is_some_and(|codes| codes.contains(&value["code"]))
+    {
+        result["code"] = value["code"].clone();
+        let schema =
+            json!({"$ref":"#/components/schemas/ErrorDetails","components":spec["components"]});
+        if jsonschema::validator_for(&schema)
+            .is_ok_and(|validator| validator.is_valid(&value["details"]))
+            && origin_trace_backend::action_guidance::valid_details(spec, &value["details"])
+        {
+            result["details"] = value["details"].clone();
+        }
+    }
+    result
+}

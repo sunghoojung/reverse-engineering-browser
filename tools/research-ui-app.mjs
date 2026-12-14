@@ -30,6 +30,7 @@ export const researchUiAppFiles = Object.freeze([
   'local_analyst_actions.js',
   'source_catalog.js',
   'source_window.js',
+  'source_content.js',
   'app.js',
 ]);
 

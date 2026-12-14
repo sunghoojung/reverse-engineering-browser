@@ -257,13 +257,13 @@ several memories and tables, a function body over 200 KB, float results such
 as `1e300`, exact float spellings, the deadline at an import call, import
 results and records kept whole, overlapping and repeated reads stored once and
 read back in pages, an evicted run's memory removed with it, and inline reads
-of earlier records still paged. `tests/http.rs` covers the confirmation
-refusal, hash mismatch, contract shapes, storage and listing, that the captured
-bytes and manifest are unchanged after runs, a 2 MiB write and 7 MiB of reads
-read back whole through HTTP and `reb-api`, and two runs at once, the second
-waiting its turn. `tests/mcp_stdio.rs` checks that `--permission` read-only,
-ask and auto list and send none of the three operations and that full runs and
-reads a 512 KiB read in pages, and keeps the review's proofs of concept
-(repeated expectations, fuel and import counts, and a read-only listing of a
-Full run's inputs digest) as tests that those channels are closed below Full
-access.
+of earlier records still paged. `tests/http/wasm_runs.rs` covers the
+confirmation refusal, hash mismatch, contract shapes, storage and listing, that
+the captured bytes and manifest are unchanged after runs, a 2 MiB write and
+7 MiB of reads read back whole through HTTP and `reb-api`, and two runs at
+once, the second waiting its turn. `tests/mcp_stdio.rs` checks that
+`--permission` read-only, ask and auto list and send none of the three
+operations and that full runs and reads a 512 KiB read in pages, and keeps the
+review's proofs of concept (repeated expectations, fuel and import counts, and
+a read-only listing of a Full run's inputs digest) as tests that those channels
+are closed below Full access.

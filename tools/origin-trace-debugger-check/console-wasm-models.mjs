@@ -5,6 +5,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {root} from './harness.mjs';
+import {evidenceModelsSource} from '../evidence-models-source.mjs';
 
 const sourceSyntax = (await Promise.all(["source_syntax.js", "source_syntax_mapping.js", "source_syntax_pretty.js", "source_syntax_tokens.js", "source_syntax_highlight.js"]
   .map(name => readFile(join(root, "apps/research-ui", name), "utf8")))).join("\n");
@@ -60,7 +61,7 @@ const deep = Array.from({length: 10000}, (_, index) => `p${index}`).join(".") + 
 assert.equal(completionQuery(deep, deep.length).path.length, 10000);
 console.log("PASS local console completions of any source, chain or name length, lexical exclusions, property chains and UTF-16 replacement");
 const ui = runInNewContext(
-  (await readFile(join(root, "apps/research-ui/evidence_models.js"), "utf8")) +
+  evidenceModelsSource(root) +
     ";({isBrokerEvent,isWasmInspection})",
   { TextEncoder, URL },
 );

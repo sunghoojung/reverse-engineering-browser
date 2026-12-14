@@ -4,10 +4,11 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const directory = process.argv[2];
 assert(directory, 'Supply the artifact analysis directory from the pipeline');
-const model = await readFile(new URL('../apps/research-ui/evidence_models.js', import.meta.url), 'utf8');
+const model = evidenceModelsSource();
 const analysis = JSON.parse(await readFile(join(directory, 'vm-analysis-v1.json'), 'utf8'));
 const workspace = JSON.parse(await readFile(join(directory, 'vm-opcode-workspace-v2.json'), 'utf8'));
 assert(runInNewContext(`${model}\nisVmAnalysisDocument(analysis) && isVmOpcodeWorkspaceDocument(workspace)`,

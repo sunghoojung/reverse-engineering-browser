@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
-const source=readFileSync(new URL('../apps/research-ui/evidence_models.js',import.meta.url),'utf8');
+import {evidenceModelsSource} from './evidence-models-source.mjs';
+const source=evidenceModelsSource();
 const {isVmOwnedExperimentRecord:valid,sameVmOwnedExperimentRequest:same}=new Function(source+'\nreturn {isVmOwnedExperimentRecord,sameVmOwnedExperimentRequest};')();
 const effect={operation:'add_modulo_2_64',value:'12',next_pc:'3',branch_taken:null};
 const request={command_id:'owned-test',fixture:'register',workspace_digest:'a'.repeat(64),source_artifact_sha256:'32f42d2408c8b2b77539c49ad458f3923d819fedc323e6529bbff7e83b14a52e',interpreter_artifact_id:'107',finding_id:'f-1',opcode:2,effect_id:'native-register-add_modulo_2_64-v1',inputs:{left:'7',right:'5'},expected:effect};

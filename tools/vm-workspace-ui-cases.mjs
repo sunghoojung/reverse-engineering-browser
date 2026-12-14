@@ -2,10 +2,11 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 export async function workspaceUiCases() {
   const root = new URL('../', import.meta.url);
-  const model = await readFile(new URL('apps/research-ui/evidence_models.js', root), 'utf8');
+  const model = evidenceModelsSource(root);
   const cases = {};
   for (const name of ['complete', 'partial']) {
     cases[name] = JSON.parse(await readFile(new URL(`tests/research_ui/fixtures/vm-byte-coverage-${name}-v2.json`, root), 'utf8'));

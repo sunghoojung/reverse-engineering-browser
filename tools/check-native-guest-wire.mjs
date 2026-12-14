@@ -2,8 +2,9 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import {execFileSync} from 'node:child_process';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 const root = new URL('../',import.meta.url);
-const source = fs.readFileSync(new URL('apps/research-ui/evidence_models.js',root),'utf8');
+const source = evidenceModelsSource(root);
 const model = new Function(source+'\nreturn {isBrokerEvent,isVmOpcodeWorkspaceDocument,isVmHostLinksDocument,vmNativeRowIdentityText};')();
 const path = process.env.REB_NATIVE_GUEST_WORKSPACE_INPUT;
 const exe = process.env.REB_NATIVE_GUEST_GOLDEN;

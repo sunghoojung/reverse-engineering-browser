@@ -3,6 +3,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {notebookModels} from './check-investigation-notebook.mjs';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 export function analystFixtureLibrary(empty) {
@@ -83,7 +84,7 @@ async function controllerFixture(root) {
       return Response.json(before);
     }};
   f.context=context;
-  f.ui=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8'))+'\n'+
+  f.ui=runInNewContext(evidenceModelsSource(root)+'\n'+
     (await readFile(join(root,'apps/research-ui/source_facts.js'),'utf8'))+'\n'+section+
     '\n;({renderLocalAnalyst,selectAnalystFile,selectAnalystFolder,saveAnalystFile,saveAnalystFolder,createAnalystFile,createAnalystFolder,deleteAnalystFile,deleteAnalystFolder,refreshLocalAnalyst,discardAnalystDraft,moveAnalystTreeSelection,guardUnsavedWorkUnload,hasUnsavedWork,analystHasUnsavedWork,isLocalAnalystWorkspace})',context);
   assert(f.ui.isLocalAnalystWorkspace(f.server));f.ui.renderLocalAnalyst();

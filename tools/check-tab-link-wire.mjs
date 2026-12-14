@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const root = new URL('../', import.meta.url);
 const exe = process.env.REB_TAB_LINK_TEST ?? new URL('build/tests/tab-link-test', root).pathname;
 assert(fs.existsSync(exe), `missing ${exe}; build it with make build/tests/tab-link-test`);
-const source = fs.readFileSync(new URL('apps/research-ui/evidence_models.js', root), 'utf8');
+const source = evidenceModelsSource(root);
 const model = new Function(`${source}\nreturn {requestsFromEvents, isBrokerEvent, isBrokerResponse};`)();
 const tabs = createRequire(import.meta.url)('../apps/research-ui/request_tabs.js');
 

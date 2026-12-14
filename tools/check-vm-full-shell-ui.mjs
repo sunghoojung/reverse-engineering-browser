@@ -16,6 +16,7 @@ import contextualEvidence from '../apps/research-ui/vm_contextual_evidence.js';
 if (process.argv.length > 2) throw new Error(`Unexpected arguments: ${process.argv.slice(2).join(' ')}`);
 import debuggerModel from '../apps/research-ui/vm_debugger.js';
 import {recordCompatibilityDemo} from './generate-vm-compatibility-demo.mjs';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 import {contextualFixture} from './check-vm-contextual-ui.mjs';
 
 // Decode source literals without evaluating their contents. Compile the cooked
@@ -57,7 +58,7 @@ function compileLiteralEvaluations(source) {
 const root = fileURLToPath(new URL('..', import.meta.url));
 const output = process.env.REB_VM_FULL_SHELL_OUTPUT || join(root, 'build/vm-workspace-ui-qa/full-shell');
 const html = await readFile(join(root, 'apps/research-ui/index.html'), 'utf8');
-const model = await readFile(join(root, 'apps/research-ui/evidence_models.js'), 'utf8');
+const model = evidenceModelsSource(root);
 const fixture = JSON.parse(await readFile(join(root, 'tests/research_ui/fixtures/vm-opcode-workspace-v2.json'), 'utf8'));
 const workspace = fixture.workspaces[0];
 // Source-backed diagnostic copy, not runtime evidence. The Rust producer test

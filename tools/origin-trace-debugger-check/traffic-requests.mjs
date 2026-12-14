@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {checkVmRequestLinkageUI} from '../check-vm-request-linkage-ui.mjs';
+import {evidenceModelsSource} from '../evidence-models-source.mjs';
 import {appSection, root, sourceFactsUI, trafficDocument, TrafficFixtureNode, uiRequest} from './harness.mjs';
 import {packageGolden} from './evidence-package.mjs';
 import {retainedTraffic, trafficSource, trafficUI} from './traffic-table-comparison.mjs';
@@ -112,7 +113,7 @@ console.log("PASS Traffic 500-row paging, sorting, anchored eviction, stable lif
 
 // Request profiles belong to an exact retained request, even while headers or
 // JSON bodies are pending. Exercise production selection, validation and commit.
-const signalProfileSource = (await readFile(join(root, 'apps/research-ui/evidence_models.js'), 'utf8')) +
+const signalProfileSource = evidenceModelsSource(root) +
   appSection('      function requestSignalRoot(', '      function signalEventKey(') +
   appSection('      function requestSignalProfileSelection(', '      function renderFields(') +
   ';({refresh:refreshRequestSignalProfile,selection:requestSignalProfileSelection,validate:isRequestSignalProfile})';
@@ -264,7 +265,7 @@ console.log('PASS unlinked rows cannot become exact VM queries; native pivot pre
 // Additive machine-readable failure reasons must not make the bundled UI
 // reject its existing application result envelope. Exercise the actual validators.
 const applicationResults = runInNewContext(
-  (await readFile(join(root, "apps/research-ui/evidence_models.js"), "utf8")) +
+  evidenceModelsSource(root) +
   appSection("      const analystExactKeys =", "      function isLocalAnalystWorkspace") +
   appSection("      function isLocalAnalystResult", "      function analystFolder(") +
   appSection("      function isJwtInspection", "      function decoderBytesToBase64") +

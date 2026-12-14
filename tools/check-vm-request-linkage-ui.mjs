@@ -10,6 +10,7 @@ import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath, pathToFileURL} from 'node:url';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const repository = fileURLToPath(new URL('..', import.meta.url));
 const copy = value => structuredClone(value);
@@ -78,8 +79,9 @@ function response(body, status = 200, etag = 'analysis-a') {
 }
 
 async function loadHarness(root) {
-  const [app, chips, model, initial] = await Promise.all(['app.js', 'evidence_chips.js', 'evidence_models.js', 'app_state.js']
+  const [app, chips, initial] = await Promise.all(['app.js', 'evidence_chips.js', 'app_state.js']
     .map(name => readFile(join(root, 'apps/research-ui', name), 'utf8')));
+  const model = evidenceModelsSource(root);
   const code = chips + '\n' + model + '\n' + initial.slice(0, initial.indexOf('      const elements =')) + '\n' +
     section(app, '      function acceptVmOpcodeWorkspace(', '      function setNetworkNotice(') +
     section(app, '      function textElement(', '      function emptyListboxOption(') +

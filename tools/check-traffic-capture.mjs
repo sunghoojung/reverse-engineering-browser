@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
 import {createRequire} from 'node:module';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const {parseHTML} = createRequire(new URL('ui-startup-deps/', import.meta.url))('linkedom');
 
@@ -58,7 +59,8 @@ console.log('PASS saved reb-traffic-capture-v1 export copy: synthetic credential
 // a LinkeDOM document (no rendering or focus).
 {
   const ui = name => readFile(new URL(`../apps/research-ui/${name}`, import.meta.url), 'utf8');
-  const [models, app, chips] = await Promise.all(['evidence_models.js', 'app.js', 'evidence_chips.js'].map(ui));
+  const [app, chips] = await Promise.all(['app.js', 'evidence_chips.js'].map(ui));
+  const models = evidenceModelsSource();
   const start=app.indexOf('      // A capture notice the researcher dismissed');
   const end=app.indexOf('      function textElement(',start);
   assert(start>=0 && end>start);

@@ -6,11 +6,12 @@ import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
 import {createRequire} from 'node:module';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const root = new URL('../', import.meta.url);
 const exe = process.env.REB_NETWORK_SCOPE_TEST ?? new URL('build/tests/network-scope-test', root).pathname;
 assert(fs.existsSync(exe), `missing ${exe}; build it with make build/tests/network-scope-test`);
-const source = fs.readFileSync(new URL('apps/research-ui/evidence_models.js', root), 'utf8');
+const source = evidenceModelsSource(root);
 const model = new Function(`${source}\nreturn {requestsFromEvents, isBrokerEvent};`)();
 const scope = createRequire(import.meta.url)('../apps/research-ui/network_scope.js');
 

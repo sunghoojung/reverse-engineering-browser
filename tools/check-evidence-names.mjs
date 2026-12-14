@@ -7,6 +7,7 @@ import {spawn} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const copy = value => JSON.parse(JSON.stringify(value));
 const settle = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -20,7 +21,7 @@ export async function namesModels(root, overrides = {}, extra = '', exports = ''
   const context = {console, TextEncoder, TextDecoder, Uint8Array, Response, AbortController, setTimeout, clearTimeout, structuredClone, Event,
     CustomEvent: class extends Event {constructor(type, init) {super(type); this.detail = init?.detail;}}, ...overrides};
   context.globalThis = context;
-  return runInNewContext([await read('apps/research-ui/evidence_models.js'), empty, section('      const analystExactKeys', '      function isLocalAnalystRunner'),
+  return runInNewContext([evidenceModelsSource(root), empty, section('      const analystExactKeys', '      function isLocalAnalystRunner'),
     section('      function requestTraceRoot(', '      function requestSignalProfileSelection('),
     await read('apps/research-ui/evidence_package.js'), await read('apps/research-ui/investigation_navigation.js'),
     await read('apps/research-ui/investigation_notebook.js'), await read('apps/research-ui/evidence_names.js'), extra,

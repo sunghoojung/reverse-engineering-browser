@@ -7,6 +7,7 @@ import {runInNewContext} from 'node:vm';
 import {sourceFactsServer} from '../check-source-facts-ui.mjs';
 import {checkSourcesHistoryFixture} from '../check-sources-history.mjs';
 import {checkSourcesTreeFixture} from '../check-sources-tree.mjs';
+import {evidenceModelsSource} from '../evidence-models-source.mjs';
 import {root} from './harness.mjs';
 import {ui} from './console-wasm-models.mjs';
 import {ownedPayload, ownershipHash} from './sources-ownership.mjs';
@@ -122,7 +123,7 @@ async function sourceFactsBrowserFixture() {
 // Keep fixture routing admissible to the normal refresh path before launching
 // Chrome; a blanket offline events response would prevent artifact discovery.
 const sourcesFixtureControl = await sourceFactsBrowserFixture();
-const sourcesFixtureModels = runInNewContext((await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8'))+';({isBrokerResponse,isArtifactResponse})',{TextEncoder});
+const sourcesFixtureModels = runInNewContext(evidenceModelsSource(root)+';({isBrokerResponse,isArtifactResponse})',{TextEncoder});
 async function sourcesFixtureResponse(url) {
   const response={destroyed:false,writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}};
   assert(await sourcesFixtureControl.handle({url},response));return response;

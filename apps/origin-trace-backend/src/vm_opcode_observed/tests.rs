@@ -58,12 +58,23 @@ fn put(payload: &mut [u8], at: usize, value: u64, width: usize) {
 
 /// The shipped strict UI consumer, run on an exact backend document.
 fn ui_accepts(document: &Value) -> bool {
-    let model = Path::new(env!("CARGO_MANIFEST_DIR")).join("../research-ui/evidence_models.js");
+    let ui = Path::new(env!("CARGO_MANIFEST_DIR")).join("../research-ui");
     let file = tempfile::NamedTempFile::new().unwrap();
     fs::write(file.path(), serde_json::to_vec(document).unwrap()).unwrap();
     let output = std::process::Command::new("node")
-        .args(["--eval", "const fs=require('node:fs');const validate=new Function(fs.readFileSync(process.argv[1],'utf8')+'\\nreturn isVmOpcodeWorkspaceDocument;')();process.exit(validate(JSON.parse(fs.readFileSync(process.argv[2],'utf8')))?0:3);"])
-        .arg(model)
+        .args([
+            "--eval",
+            r#"
+const fs = require('node:fs'), path = require('node:path');
+// evidence_models.js and its parts, in the order index.html loads them.
+const html = fs.readFileSync(path.join(process.argv[1], 'index.html'), 'utf8');
+const model = [...html.matchAll(/<script src="(evidence_models(?:_[a-z0-9_]+)?\.js)"><\/script>/g)]
+  .map(match => fs.readFileSync(path.join(process.argv[1], match[1]), 'utf8')).join('\n');
+const validate = new Function(model + '\nreturn isVmOpcodeWorkspaceDocument;')();
+process.exit(validate(JSON.parse(fs.readFileSync(process.argv[2], 'utf8'))) ? 0 : 3);
+"#,
+        ])
+        .arg(ui)
         .arg(file.path())
         .output()
         .expect("Node.js runs the shipped UI validator");

@@ -89,6 +89,7 @@ agent_chatgpt_source="${repo_root}/apps/research-ui/macos/AgentChatGPTAuth.swift
 agent_sources=(
   "${repo_root}/apps/research-ui/macos/AgentChildProcess.swift"
   "${repo_root}/apps/research-ui/macos/AgentCLILocator.swift"
+  "${repo_root}/apps/research-ui/macos/AgentCLIStatus.swift"
 )
 cargo build --locked --release --manifest-path "${repo_root}/apps/deobfuscator-worker/Cargo.toml"
 deobfuscation_binary="${repo_root}/apps/deobfuscator-worker/target/release/reb-deobfuscator-worker"

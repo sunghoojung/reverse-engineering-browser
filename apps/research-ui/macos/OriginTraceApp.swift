@@ -182,10 +182,10 @@ extension LocalContentHandler {
 }
 
 final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSMenuItemValidation, NSMenuDelegate {
-  private var window: NSWindow?
+  private(set) var window: NSWindow?
   private(set) weak var webView: WKWebView?
-  private var contentHandler: LocalContentHandler?
-  private var closeGuard: NativeCloseGuard?
+  private(set) var contentHandler: LocalContentHandler?
+  private(set) var closeGuard: NativeCloseGuard?
   private var clientProjectExport: NativeClientProjectExport?
   private(set) var agentBridge: NativeAgentBridge?
   private(set) var sessionPanel: NativeSessionPanel?
@@ -218,11 +218,11 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   // inherited REB_CAPTURE_REQUEST_CONTENT, in reopens as well.
   private(set) var panelChoseMode = false
   // Continue Offline holds for the rest of the run: a reopen starts nothing.
-  private var automaticSessionSuppressed = false
+  var automaticSessionSuppressed = false
   // The panel shows a start or failure decision. Nothing starts a session
   // behind it, so a reopen while it is open changes nothing.
   private var liveSessionDecisionOpen: Bool { sessionPanel?.decisionOpen ?? false }
-  private var localApplicationURL: URL?
+  private(set) var localApplicationURL: URL?
   // The live workspace the app last opened, so its page is recognized after
   // its session ends.
   private var liveWorkspaceURL: URL?
@@ -662,7 +662,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
 
   // The only way the app replaces the window's document. The close guard and
   // project export trust only the URL loaded here.
-  private func load(_ url: URL) {
+  func load(_ url: URL) {
     closeGuard?.prepareForLoad(url)
     clientProjectExport?.prepareForLoad(url)
     agentBridge?.prepareForLoad(url)
@@ -722,7 +722,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
   }
 
   // The bundled backend's arguments: these evidence stores and the app's own.
-  private func storedBackendArguments(_ stores: EvidenceStores) -> [String] {
+  func storedBackendArguments(_ stores: EvidenceStores) -> [String] {
     [
       "--store", stores.events.path, "--trace-store", stores.trace.path,
       "--signal-store", stores.signals.path, "--artifacts", stores.artifacts.path,
@@ -730,93 +730,6 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
       "--js-invocation-site-store", InvocationSiteSet.storeURL(
         environment: ProcessInfo.processInfo.environment, applicationSupport: originTraceSupportURL()).path,
     ]
-  }
-
-  // Opens an ended session's folder in the offline workspace, asking first
-  // about unsaved work in the current document. A running session keeps
-  // running; Open Live Workspace returns to it.
-  private func reviewSession(_ folder: URL) {
-    guard let contentHandler, let localApplicationURL else { return }
-    guard let session = RecordedSession.at(folder) else {
-      presentSessionReviewError(
-        "\((folder.path as NSString).abbreviatingWithTildeInPath) holds no event store, so it is not a live session folder.")
-      return
-    }
-    guard !RecordedSession.recording(session.folder) else {
-      presentSessionReviewError(
-        "This session is still recording. Open Live Workspace shows it while it runs; open it here once it has ended.")
-      return
-    }
-    closeGuard?.replaceDocument(.init(
-      question: "Open this session with unsaved or unconfirmed changes?",
-      actionTitle: "Open Session"
-    ) { [weak self] in
-      guard let self else { return }
-      self.sessionPanel?.content = .hidden
-      // As after Continue Offline, a reopen starts nothing behind the review.
-      self.automaticSessionSuppressed = true
-      let stores = EvidenceStores.session(session.folder)
-      contentHandler.open(stores, backendArguments: self.storedBackendArguments(stores))
-      self.load(localApplicationURL)
-      self.presentOriginTraceWindow()
-    })
-  }
-
-  private func presentSessionReviewError(_ message: String) {
-    let alert = NSAlert()
-    alert.alertStyle = .warning
-    alert.messageText = "Origin Trace could not open this session"
-    alert.informativeText = message
-    if let window { alert.beginSheetModal(for: window) } else { alert.runModal() }
-  }
-
-  private var recordedSessionsRoot: URL {
-    RecordedSession.root(environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
-  }
-
-  @objc func openSession(_ sender: Any?) {
-    let panel = NSOpenPanel()
-    panel.canChooseDirectories = true
-    panel.canChooseFiles = false
-    panel.allowsMultipleSelection = false
-    panel.canCreateDirectories = false
-    panel.directoryURL = recordedSessionsRoot
-    panel.prompt = "Open Session"
-    panel.message = "Choose a live session folder to open its evidence in the offline workspace."
-    let open = { [weak self] (response: NSApplication.ModalResponse) in
-      guard response == .OK, let url = panel.url else { return }
-      self?.reviewSession(url)
-    }
-    if let window { panel.beginSheetModal(for: window, completionHandler: open) } else { open(panel.runModal()) }
-  }
-
-  @objc private func openRecentSession(_ sender: NSMenuItem) {
-    guard let folder = sender.representedObject as? URL else { return }
-    reviewSession(folder)
-  }
-
-  @objc private func showSessionFolders(_ sender: Any?) {
-    try? FileManager.default.createDirectory(
-      at: recordedSessionsRoot, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-    NSWorkspace.shared.open(recordedSessionsRoot)
-  }
-
-  // Open Recent Session lists the newest ended sessions each time it opens.
-  func menuNeedsUpdate(_ menu: NSMenu) {
-    menu.removeAllItems()
-    let sessions = RecordedSession.recent(in: recordedSessionsRoot, limit: 10)
-    if sessions.isEmpty {
-      menu.addItem(withTitle: "No Ended Sessions", action: nil, keyEquivalent: "").isEnabled = false
-    }
-    for session in sessions {
-      let item = menu.addItem(withTitle: session.title, action: #selector(openRecentSession(_:)), keyEquivalent: "")
-      item.target = self
-      item.representedObject = session.folder
-      item.toolTip = (session.folder.path as NSString).abbreviatingWithTildeInPath
-    }
-    menu.addItem(.separator())
-    menu.addItem(withTitle: "Show Session Folders in Finder", action: #selector(showSessionFolders(_:)), keyEquivalent: "")
-      .target = self
   }
 
   func configuredAutomaticSystemKeychain() -> Bool {
@@ -853,7 +766,7 @@ final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegat
     return explicitSessionArguments.isDisjoint(with: CommandLine.arguments)
   }
 
-  private func presentOriginTraceWindow() {
+  func presentOriginTraceWindow() {
     guard let window else { return }
     if window.isMiniaturized {
       window.deminiaturize(nil)

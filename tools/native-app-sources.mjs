@@ -19,6 +19,7 @@ export const nativeAppSourceFiles = [
   'LocalContentHandler+RequestSignals.swift',
   'OriginTraceApp+Menus.swift',
   'OriginTraceApp+Settings.swift',
+  'OriginTraceApp+SessionReview.swift',
 ];
 
 export async function readNativeAppSource(root) {

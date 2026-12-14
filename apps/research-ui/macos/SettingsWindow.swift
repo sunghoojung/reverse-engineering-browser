@@ -169,8 +169,9 @@ final class SettingsWindow: NSObject {
     add(sharingButton, after: 2)
     add(indented(sharingStatus), after: 6)
     add(indented(Self.label(
-      "Not this switch: coding agents connected through scripts/reb-api-mcp.sh follow their own --permission or "
-        + "--allow-content flags, chosen for each connection, and send what those flags allow to their own provider.",
+      "Not this switch: coding agents connected through \(Self.unbroken("scripts/reb-api-mcp.sh")) follow their own "
+        + "\(Self.unbroken("--permission")) or \(Self.unbroken("--allow-content")) flags, chosen for each connection, "
+        + "and send what those flags allow to their own provider.",
       id: "settings-mcp-note")), after: 12)
     row("Destination", destinationValue)
     row("Permission level", levelValue)
@@ -250,6 +251,13 @@ final class SettingsWindow: NSObject {
     label.preferredMaxLayoutWidth = textWidth
     if let id { label.setAccessibilityIdentifier(id) }
     return label
+  }
+
+  // Keeps a command-line token on one line: AppKit would otherwise end a line
+  // with the "--" of "--permission". U+2060 (word joiner) after each hyphen
+  // and slash is invisible and is not read aloud.
+  private static func unbroken(_ token: String) -> String {
+    token.replacingOccurrences(of: "-", with: "-\u{2060}").replacingOccurrences(of: "/", with: "/\u{2060}")
   }
 
   private static func value(id: String) -> NSTextField {

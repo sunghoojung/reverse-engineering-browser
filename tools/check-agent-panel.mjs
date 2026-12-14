@@ -749,6 +749,8 @@ export async function checkAgentPanel() {
   assert.match(byId('agent-surface').textContent, /The in-app agent sends nothing from this session to a model provider/);
   assert.match(byId('agent-surface').textContent, /scripts\/reb-api-mcp\.sh follow their own --permission or --allow-content flags, not this switch/,
     'the notice says reb-api mcp clients keep their own flags');
+  assert.deepEqual([...byId('agent-surface').querySelectorAll('.agent-nowrap')].map(node => node.textContent),
+    ['scripts/reb-api-mcp.sh', '--permission', '--allow-content'], 'flags and the script path never break across lines');
   assert.equal(byId('agent-turn-on'), null, 'there is no way to turn the agent on');
   assert.equal(byId('agent-composer').hidden, true);
   byId('agent-open-settings').click();

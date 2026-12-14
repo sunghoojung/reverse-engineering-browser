@@ -850,7 +850,17 @@
   function welcome(className, name, title, text) {
     const node = element('div', `agent-center ${className}`);
     node.append(icon(name, 'agent-center-icon'), element('h3', 'agent-center-title', title));
-    if (text) node.append(element('p', 'agent-center-text', text));
+    if (text) node.append(centerText(text));
+    return node;
+  }
+
+  // Command-line flags and script paths stay whole on one line: WebKit would
+  // otherwise break "--permission" between its two hyphens. Still text nodes.
+  function centerText(text) {
+    const node = element('p', 'agent-center-text');
+    text.split(/(--[a-z][a-z-]*|scripts\/[\w.-]+)/).forEach((part, index) => {
+      if (part) node.append(index % 2 ? element('span', 'agent-nowrap', part) : document.createTextNode(part));
+    });
     return node;
   }
 

@@ -5446,8 +5446,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
       XCTAssertEqual(status.stringValue, "Off for this session: the in-app agent sends nothing captured to a model provider.")
       // The switch is the in-app agent's; reb-api mcp clients keep their own flags.
       let mcpNote: NSTextField = try settingsView(settings, "settings-mcp-note")
-      XCTAssertTrue(mcpNote.stringValue.contains("scripts/reb-api-mcp.sh") && mcpNote.stringValue.contains("--permission or --allow-content"),
-        mcpNote.stringValue)
+      // Word joiners (U+2060) keep each flag on one line; the words are plain.
+      let mcpText = mcpNote.stringValue.replacingOccurrences(of: "\u{2060}", with: "")
+      XCTAssertTrue(mcpText.contains("scripts/reb-api-mcp.sh") && mcpText.contains("--permission or --allow-content"), mcpText)
       let disclosure: NSTextField = try settingsView(settings, "settings-agent-disclosure")
       XCTAssertTrue(disclosure.stringValue.contains("your question, the excerpts you pin and the results of the tools")
         && disclosure.stringValue.contains("Full access also sends captured content"), disclosure.stringValue)

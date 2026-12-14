@@ -1081,7 +1081,10 @@ The specification describes current HTTP API routes, query parameters,
 body-size ceilings, conditional responses and known application errors. Trace,
 request-signal and VM schemas are embedded from their versioned protocol files
 so the OpenAPI document is portable. Update embedded schemas whenever their
-versioned source changes.
+versioned source changes. A backend test fails when the `VmOpcodeWorkspace`
+component differs from
+[`vm-opcode-workspace-v2.schema.json`](vm-opcode-workspace-v2.schema.json) in
+anything but `$schema`, `$id` and `x-source`, descriptions included.
 The VM HTTP response additionally allows its actual optional `selection` and
 `results_view` fields.
 

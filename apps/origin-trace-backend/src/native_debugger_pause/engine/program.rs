@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Val {
+pub(super) enum Val {
     Undefined,
     Int(i64),
     Str(String),

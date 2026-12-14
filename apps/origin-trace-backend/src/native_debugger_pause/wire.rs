@@ -51,7 +51,7 @@ pub(super) fn operation(action: &str) -> Option<u16> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Status {
+pub(super) enum Status {
     Ok,
     Malformed,
     StaleDocument,

@@ -43,7 +43,7 @@ collect([1, 2, 3]);
 /// domain, which an inspector session does not dispatch, so this contract
 /// does not claim them; phase 1 records all four without pausing.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum BreakpointKind {
+enum BreakpointKind {
     Line,
     Conditional,
     Logpoint,

@@ -488,4 +488,18 @@ extension OriginTraceRenderedUITests {
       "if (document.documentElement.dataset.theme === 'light') document.querySelector('#theme-toggle').click(); return true;")
     try await ui.waitUntil("document.documentElement.dataset.theme === 'dark'", "the dark theme did not come back")
   }
+
+  // Earlier rows of this session come back after a reload, citations included,
+  // so an answer is the cited row after the latest matching question.
+  private func answered(_ question: String) -> String {
+    "(() => { const rows = [...document.querySelectorAll('#agent-log .agent-row')]; " +
+      "const asked = rows.findLastIndex(row => row.classList.contains('agent-row-user') && row.textContent.includes(\(String(reflecting: question)))); " +
+      "return asked >= 0 && rows.slice(asked + 1).some(row => row.querySelector('.agent-cite')); })()"
+  }
+
+  private func settled(_ question: String) -> String {
+    "(\(answered(question)) && (() => { const rows = [...document.querySelectorAll('#agent-log .agent-row')]; " +
+      "const asked = rows.findLastIndex(row => row.classList.contains('agent-row-user') && row.textContent.includes(\(String(reflecting: question)))); " +
+      "return rows.slice(asked + 1).some(row => row.querySelector('.agent-cite-note')); })())"
+  }
 }

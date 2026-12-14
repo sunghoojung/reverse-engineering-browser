@@ -17,7 +17,7 @@
   // looked up, so they publish RebAgentModel for tools/check-agent-panel.mjs
   // even in a page without the dock.
   const model = createAgentPanelModel();
-  const {PIN_BYTES, PIN_TOTAL_BYTES, utf8Bytes, formatBytes, clipPin, createTranscriptModel, PERMISSIONS, permissionRank, permissionInfo} = model;
+  const {PIN_BYTES, PIN_TOTAL_BYTES, utf8Bytes, formatBytes, clipUnits, clipPin, createTranscriptModel, PERMISSIONS, permissionRank, permissionInfo} = model;
 
   /* ---- View ---- */
 
@@ -398,7 +398,7 @@
     const clipped = clipPin(text);
     const bytes = utf8Bytes(clipped.text);
     if (total() + bytes > PIN_TOTAL_BYTES) { appendNotice(`This turn already has ${formatBytes(total())} pinned. Remove a pin first.`); return; }
-    view.pins.push({label: label.slice(0, 120), text: clipped.text, bytes, totalBytes: clipped.totalBytes, truncated: clipped.truncated});
+    view.pins.push({label: clipUnits(label, 120), text: clipped.text, bytes, totalBytes: clipped.totalBytes, truncated: clipped.truncated});
     renderComposer();
     input.focus();
   }

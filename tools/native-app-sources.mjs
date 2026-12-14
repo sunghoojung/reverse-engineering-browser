@@ -13,6 +13,7 @@ export const nativeAppSourceFiles = [
   'EvidenceStores.swift',
   'LocalContentHandler.swift',
   'LocalContentHandler+APICollection.swift',
+  'LocalContentHandler+AnalystWorkspace.swift',
 ];
 
 export async function readNativeAppSource(root) {

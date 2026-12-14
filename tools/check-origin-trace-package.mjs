@@ -5,6 +5,7 @@ import {constants, readFileSync} from 'node:fs';
 import {tmpdir} from 'node:os';
 import {join, resolve} from 'node:path';
 import {fileURLToPath} from 'node:url';
+import {nativeAppSourceFiles, readNativeAppSource} from './native-app-sources.mjs';
 
 const root = fileURLToPath(new URL('..', import.meta.url));
 
@@ -24,7 +25,8 @@ export async function checkPackageContract() {
     assert.match(asset, /^[a-z][a-z0-9_]*\.(?:html|css|js)$/);
     assert((await stat(join(root, 'apps/research-ui', asset))).size > 0);
   }
-  const native = await readFile(join(root, 'apps/research-ui/macos/OriginTraceApp.swift'), 'utf8');
+  const native = await readNativeAppSource(root);
+  for (const name of nativeAppSourceFiles) assert(build.includes(`apps/research-ui/macos/${name}"`), `The app compiles ${name}`);
   // JavaScriptCore interprets every script unless its process may map JIT
   // pages, so only the analyst runner is signed with that entitlement.
   assert.match(build, /codesign --force --sign - --entitlements "\$\{analyst_runner_entitlements\}"/);

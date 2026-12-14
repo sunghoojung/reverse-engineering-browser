@@ -6,6 +6,7 @@ import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {checkSourceFactsUI} from '../check-source-facts-ui.mjs';
+import {readNativeAppSource} from '../native-app-sources.mjs';
 import {root} from './harness.mjs';
 
 // The fixture serves the same declared public leaves as the product. Inspect
@@ -41,7 +42,7 @@ const nativeStateMarker=(await readFile(join(root,'apps/research-ui/app_state.js
 for(const [search,expected] of [['',false],['?x=a%2Bb&x=c%26d',false],['?native=1',true],['?native=0&native=2',true],['?%6Eative=1',true],['?Native=1',false]]){
   let native=false;runInNewContext(nativeStateMarker,{location:{search},URLSearchParams,document:{documentElement:{classList:{add(name){assert.equal(name,'native-shell');native=true;}}}}});assert.equal(native,expected);
 }
-const nativeAppSource=await readFile(join(root,'apps/research-ui/macos/OriginTraceApp.swift'),'utf8');
+const nativeAppSource=await readNativeAppSource(root);
 assert.match(nativeAppSource,/return nativeUIURL\(arguments\[urlFlag \+ 1\]\)/);
 // The app loads documents through one function; each caller passes a
 // normalized live URL, the requested --ui-url or the bundled workspace. A

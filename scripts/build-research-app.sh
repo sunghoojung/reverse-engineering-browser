@@ -44,6 +44,11 @@ info_plist="${repo_root}/apps/research-ui/macos/Info.plist"
 minimum_macos="$(plutil -extract LSMinimumSystemVersion raw -o - "${info_plist}")"
 swiftc=(xcrun swiftc -target "$(uname -m)-apple-macos${minimum_macos}")
 swift_source="${repo_root}/apps/research-ui/macos/OriginTraceApp.swift"
+# What OriginTraceApp.swift held besides the application delegate's launch and
+# the reb:// routes, one file per type or extension. Only the app compiles them.
+app_sources=(
+  "${repo_root}/apps/research-ui/macos/NativeUIURL.swift"
+)
 stored_evidence_backend_source="${repo_root}/apps/research-ui/macos/StoredEvidenceBackend.swift"
 workspace_lease_source="${repo_root}/apps/research-ui/macos/NativeWorkspaceLease.swift"
 analyst_runner_source="${repo_root}/apps/research-ui/macos/AnalystRunner.swift"
@@ -237,6 +242,7 @@ smoke "${repo_root}/build/check-stored-evidence-backend" "${macos_path}/OriginTr
   -framework WebKit \
   -framework Security \
   "${swift_source}" "${stored_evidence_backend_source}" "${workspace_lease_source}" "${decoder_service_source}" "${agent_core_source}" "${agent_cli_source}" "${agent_chatgpt_source}" "${agent_bridge_source}" "${session_panel_source}" "${page_outbox_source}" "${live_session_source}" "${live_session_options_source}" "${preferences_source}" "${settings_window_source}" "${recorded_session_source}" "${close_guard_source}" "${close_smoke_source}" "${client_project_export_source}" "${client_project_smoke_source}" \
+  "${app_sources[@]}" \
   -o "${macos_path}/OriginTrace"
 
 "${macos_path}/OriginTrace" --check-native-ui-url

@@ -1,0 +1,203 @@
+//! What a failure, refusal, gap or response body case means, in plain
+//! language. The reason itself always stays beside its meaning.
+
+/// What an `artifact_capture_failed` reason means when the reason alone does
+/// not say it. Unknown reasons are reported as they are.
+pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "disk_reserve" => {
+            "storing them would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later artifacts are kept again once there is room"
+        }
+        "compiled_script_source_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_compiled record keeps its source length and digest"
+        }
+        "stack_script_source_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_identity record keeps its source length and digest, and its frames report source_backlog"
+        }
+        "wasm_module_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; the module's compile record keeps its length and digest"
+        }
+        "runtime_typed_array_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a typed array was not copied"
+        }
+        "canvas_data_url_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; the canvas.toDataURL call is recorded without its image"
+        }
+        "generated_artifact_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a generated artifact was not sent"
+        }
+        "compiled_script_source_budget" | "compiled_script_source_too_large" => {
+            "a source budget or size limit of the browser that recorded this session. Current capture keeps every source whole"
+        }
+        _ => return None,
+    })
+}
+
+fn content_noun(category: &str) -> &'static str {
+    match category {
+        "request_body" => "request bodies",
+        "response_body" => "response bodies",
+        "request_headers" => "request header blocks",
+        "response_headers" => "response header blocks",
+        "cookie_list" => "cookie lists",
+        _ => "full request targets",
+    }
+}
+
+pub(super) fn content_meaning(category: &str, reason: &str, count: u64) -> String {
+    let what = content_noun(category);
+    let headers = matches!(
+        category,
+        "request_headers" | "response_headers" | "cookie_list"
+    );
+    let why = match reason {
+        "not_captured_block_limit" if category == "cookie_list" => {
+            "were longer than a cookie list record can describe (4 GiB), or than the 2 MiB list limit of the browser that recorded this session, so only their counts and size are recorded"
+        }
+        "not_captured_block_limit" => {
+            "were longer than a header record can describe (4 GiB), or than the 320 KiB block limit of the browser that recorded this session, so only their header count and size are recorded"
+        }
+        "not_captured_session_budget" if headers => {
+            "arrived after their configuration retained 64 MiB of header blocks and cookie lists, a limit of the browser that recorded this session. Current capture has none"
+        }
+        "not_captured_session_budget" | "not_retained_session_budget" => {
+            "arrived after this session's content budget was used, a limit of the browser that recorded this session. Current capture keeps every body and target whole"
+        }
+        "not_captured_disk_reserve" => {
+            "were refused because storing them would have left less free disk than the artifact receiver's reserve (4 GiB by default). Free space on the store's volume: later content is kept again once there is room"
+        }
+        "not_captured_url" if headers => {
+            "had no HTTP(S) URL or a hop the capture no longer tracked, or, from a browser older than this one, a URL longer than 8 KiB"
+        }
+        "captured_truncated" => {
+            "were longer than 16 MiB, so only their first 16 MiB is retained, a limit of the browser that recorded this session. Current capture keeps every body whole"
+        }
+        "not_captured_type" => {
+            "were images, audio, video or fonts that page elements load, which the browser that recorded this session skipped. Current content sessions keep them"
+        }
+        "not_captured_body_kind" => {
+            "had a part the browser does not read, so they are described but not read"
+        }
+        "not_captured_read_incomplete" => {
+            "had a file, blob or stream part that changed, failed or was cancelled before it was read whole"
+        }
+        "not_captured_credential_form" => {
+            "were password form posts, which keep neither bytes nor a digest"
+        }
+        "not_captured_url" | "not_retained_url" => {
+            "had no HTTP(S) or WebSocket origin, or exceeded Chromium's URL limit"
+        }
+        "not_captured_artifact_unavailable" | "not_retained_artifact_unavailable" => {
+            "had no artifact channel: the Artifact category was off or the receiver was disconnected"
+        }
+        _ => "were refused by the in-flight memory pool, the artifact channel or the receiver",
+    };
+    format!("{count} {what} {why}.")
+}
+
+/// Plain-language meaning of a producer gap reason, from its shape. The reason
+/// itself stays in the check, so an unfamiliar one is never hidden.
+pub(super) fn gap_meaning(reason: &str) -> &'static str {
+    if reason == "service_worker_page_decision_unshared" {
+        "A service-worker request's class 68 answer was evicted before its other half asked, so that half decided alone: the request may have one half recorded without the other, as a row without a tab, or one half left out. The count is the evicted answers (protocol/native-network-v3.md)."
+    } else if reason == "native_js_invocation_ids_exhausted" {
+        "V8 used every invocation ID of this renderer process, so its later calls of tracked functions were not recorded. A new session starts new renderer processes."
+    } else if reason == "native_js_dispatch_ids_exhausted" {
+        "V8 used every dispatch activation ID of this renderer process, so later activations of armed dispatch sites were not recorded. A new session starts new renderer processes."
+    } else if reason == "native_wasm_module_backlog" {
+        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is the refused records: the build that recorded this session named each one in its own sequence slot (protocol/native-wasm-dispatch-v1.md)."
+    } else if reason == "native_guest_module_backlog" {
+        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is guest adapter configurations, not records: an adapter names this once per configuration (protocol/native-wasm-guest-v1.md)."
+    } else if reason.ends_with("_module_backlog") {
+        "A renderer's 256 MiB artifact credit had less room left than these Wasm records' module copies needed, because the browser had not yet copied out earlier modules, scripts and buffers, so those records were not sent; a record with a smaller module, or one naming a module already sent, could still be. The count is sample windows, not records: each Wasm stream names this once per sample window (the first execution after a window's second closes it, and a budget reset or a new configuration closes it sooner), and br_table and call_indirect keep the refused sites as overflow identities and an omitted count (protocol/native-wasm-dispatch-v1.md)."
+    } else if reason.contains("filtered") {
+        "A sample policy excluded these observations before a sample slot was taken. Retained observations are unchanged."
+    } else if reason.contains("limit_or_invalid") || reason.contains("module_invalid") {
+        "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."
+    } else if reason.contains("budget") || reason.contains("limit") || reason.contains("capped") {
+        "A sampling budget or limit was reached, so later occurrences were not sampled. Sample fewer sites, or start a new session for a fresh budget."
+    } else if reason.contains("unavailable") || reason.contains("lost") {
+        "A capture stage was unavailable, so these observations were not recorded."
+    } else if reason.contains("unresolved")
+        || reason.contains("mismatch")
+        || reason.contains("omitted")
+        || reason.contains("unbound")
+    {
+        "Linkage for these observations could not be established, so they are recorded without it."
+    } else if reason.contains("unsupported") || reason.contains("left_liftoff") {
+        "This execution was outside document Liftoff code, so it was named and not sampled."
+    } else {
+        "The capture refused or dropped these observations for this reason."
+    }
+}
+
+/// What the first check a refused record failed means
+/// (protocol/broker-refusal-v1.md).
+pub(super) fn refusal_meaning(reason: &str) -> &'static str {
+    match reason {
+        "protocol_version" => "an event protocol version this broker does not read",
+        "header_size" => "a header size other than 144 bytes",
+        "process_id" => "the process ID the broker reserves for its own records",
+        "payload_size" => "a payload size over 128 bytes",
+        "reserved" => "reserved bytes that are not zero",
+        "category" => "an unknown category",
+        "type" => "an unknown event type, or a broker_refusal a producer sent",
+        "flags" => "unknown flags",
+        "network_class" => "a scheme class or loader kind this record cannot carry",
+        _ => "a payload its type's validator refused",
+    }
+}
+
+/// What each request's response body case of the request index means
+/// (protocol/native-network-v3.md "Bodies the proxy never sees").
+pub(super) fn body_case_meaning(case: &str) -> &'static str {
+    match case {
+        "captured" => "retained in full",
+        "captured_truncated" => {
+            "retained up to the 16 MiB capture limit of the browser that recorded this session"
+        }
+        "partial" => "still arriving; the newest snapshot is retained",
+        "aborted" => "the network failed mid-body; what arrived is retained",
+        "cancelled" => "the page or browser stopped reading; what arrived is retained",
+        "empty" => "the body had no bytes",
+        "not_modified" => "HTTP 304: the server sent no body",
+        "redirected" => {
+            "redirected, then ended with no other response; Chromium discards redirect bodies"
+        }
+        "not_captured_type" => {
+            "images, audio, video or fonts that page elements load, which the browser that recorded this session skipped"
+        }
+        "not_captured_artifact_unavailable" => {
+            "no artifact channel: the Artifact category was off or the receiver was disconnected"
+        }
+        "not_captured_transfer_refused" => {
+            "refused by the in-flight memory pool, the artifact channel or the receiver"
+        }
+        "not_captured_session_budget" => {
+            "arrived after the response body budget of the browser that recorded this session was used"
+        }
+        "not_captured_disk_reserve" => {
+            "refused by the artifact receiver's free-disk reserve; earlier snapshots it kept are retained"
+        }
+        "malformed" => "the response body record is malformed",
+        "source_artifact" => "a script or Wasm response, retained as a source artifact",
+        "no_record" => {
+            "the browser saw a response but no body record is indexed: not a content capture session, or still arriving"
+        }
+        "memory_cache" => "reused from Blink's memory cache: no request was made",
+        "service_worker" => {
+            "answered by a service worker in the renderer, which the browser proxy never sees"
+        }
+        "failed_before_response" => "failed before any response",
+        "cancelled_before_response" => "cancelled before any response",
+        "interrupted" => "observation ended before the outcome was known",
+        "end_lost" => {
+            "a service worker ended it, but its start slot was reused, so its outcome was not recorded"
+        }
+        "pending" => "no response or end yet",
+        "renderer_answered" => {
+            "answered in the renderer without a URL loader (data:, blob: and other local schemes)"
+        }
+        _ => "ended with no response record",
+    }
+}

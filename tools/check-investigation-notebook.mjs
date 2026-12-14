@@ -6,6 +6,7 @@ import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
 import {webcrypto} from 'node:crypto';
 import {investigationFixture} from './check-investigation-navigation.mjs';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 const copy = value => JSON.parse(JSON.stringify(value));
 
 export async function notebookModels(root, overrides = {}) {
@@ -14,7 +15,7 @@ export async function notebookModels(root, overrides = {}) {
   const empty = state.slice(state.indexOf('      const emptyLocalAnalystWorkspace'), state.indexOf('      const emptyDecoderEngine'));
   const validator = app.slice(app.indexOf('      const analystExactKeys'), app.indexOf('      function isLocalAnalystRunner'));
   const context = {console, TextEncoder, TextDecoder, Uint8Array, Response, AbortController, setTimeout, clearTimeout, structuredClone, crypto: webcrypto, ...overrides};
-  return runInNewContext((await read('apps/research-ui/evidence_models.js'))+'\n'+empty+'\n'+validator+'\n'+
+  return runInNewContext(evidenceModelsSource(root)+'\n'+empty+'\n'+validator+'\n'+
     (await read('apps/research-ui/evidence_package.js'))+'\n'+(await read('apps/research-ui/investigation_navigation.js'))+'\n'+
     (await read('apps/research-ui/investigation_notebook.js'))+'\n;({api:RebInvestigationNotebook,empty:emptyLocalAnalystWorkspace,validateLibrary:isLocalAnalystWorkspace})', context);
 }

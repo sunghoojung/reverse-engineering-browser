@@ -6,6 +6,7 @@
 import assert from 'node:assert/strict';
 import {execFileSync} from 'node:child_process';
 import fs from 'node:fs';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const root = new URL('../', import.meta.url);
 const exe = process.env.REB_DEBUGGER_OBSERVATION_TEST ??
@@ -28,7 +29,7 @@ cases.forEach((item, index) => {
   assert.equal(verdicts[index], item.valid, `Python validator disagrees on: ${item.name}`);
 });
 
-const source = fs.readFileSync(new URL('apps/research-ui/evidence_models.js', root), 'utf8');
+const source = evidenceModelsSource(root);
 const model = new Function(`${source}
 return {isBrokerEvent, isBrokerResponse, requestsFromEvents};`)();
 const types = new Set();

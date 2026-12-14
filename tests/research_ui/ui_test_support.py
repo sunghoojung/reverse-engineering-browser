@@ -21,10 +21,24 @@ class _ShippedScripts(HTMLParser):
                 self.names.append(source)
 
 
-def read_ui_sources() -> str:
+def _shipped_scripts() -> list[str]:
     parser = _ShippedScripts()
     parser.feed((UI_DIRECTORY / "index.html").read_text(encoding="utf-8"))
+    return parser.names
+
+
+def read_ui_sources() -> str:
     return "\n".join(
         (UI_DIRECTORY / name).read_text(encoding="utf-8")
-        for name in ("index.html", "app.css", *parser.names)
+        for name in ("index.html", "app.css", *_shipped_scripts())
+    )
+
+
+def read_evidence_models() -> str:
+    """evidence_models.js and its evidence_models_*.js parts, in their
+    index.html order: classic scripts that share one page scope."""
+    return "\n".join(
+        (UI_DIRECTORY / name).read_text(encoding="utf-8")
+        for name in _shipped_scripts()
+        if name == "evidence_models.js" or name.startswith("evidence_models_")
     )

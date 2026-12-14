@@ -3,13 +3,14 @@
 // produces from the same events. The Rust ignored test writes the golden.
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 const root = new URL('../', import.meta.url);
 const path = process.env.REB_REQUEST_INDEX_GOLDEN;
 assert(path && fs.existsSync(path), 'set REB_REQUEST_INDEX_GOLDEN to the golden the Rust test writes');
 const golden = JSON.parse(fs.readFileSync(path, 'utf8'));
 const load = (files, names) => new Function(`${files.map(file => fs.readFileSync(new URL(file, root), 'utf8')).join('\n')}\nreturn {${names}};`)();
-const {requestsFromEvents} = load(['apps/research-ui/evidence_models.js'], 'requestsFromEvents');
+const {requestsFromEvents} = new Function(`${evidenceModelsSource()}\nreturn {requestsFromEvents};`)();
 const view = load(['apps/research-ui/request_stack.js', 'apps/research-ui/traffic_view.js', 'apps/research-ui/traffic_view_rows.js',
   'apps/research-ui/traffic_view_coverage.js', 'apps/research-ui/traffic_filter.js',
   'apps/research-ui/traffic_response.js'], `trafficSortedRequests, trafficSearchRequests,

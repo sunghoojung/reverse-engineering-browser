@@ -1,0 +1,411 @@
+// Traffic rows from native network records: request identity across browser
+// and renderer, resource type, target and timing, each row's lifecycle, and
+// the child records and watch match joined to it. A part of the evidence
+// models; loads after evidence_models.js.
+
+      // A child record joins its exact parent lifecycle record, never by URL.
+      function requestChildOf(details, parent, type) {
+        return parent ? details.find(event => event.type === type && event.parent_event_id === parent.sequence_number &&
+          event.session_id === parent.session_id && event.process_id === parent.process_id) ?? null : null;
+      }
+
+      // The first request_watch_match of a request (protocol/native-debugger-observation-v1.md),
+      // as the request index's watch names it. The rule is the backend decoder's
+      // debugger_observation beside the record; one the core refuses names no rule.
+      function requestWatchMatch(details) {
+        const match = details.filter(event => event.type === 'request_watch_match')
+          .reduce((first, event) => !first || BigInt(event.sequence_number) < BigInt(first.sequence_number) ? event : first, null);
+        if (!match) return null;
+        // ruleRead: a decode came with the record (a store read); the polling
+        // window carries none, so its rule is then not read here, not absent.
+        const decoded = match.debugger_observation?.status === 'decoded' ? match.debugger_observation.detail : null;
+        return {sessionId: match.session_id, processId: match.process_id, sequenceNumber: match.sequence_number, frameId: match.frame_id,
+          rule: Number.isInteger(decoded?.rule) ? decoded.rule : null,
+          methodMatched: typeof decoded?.method_matched === 'boolean' ? decoded.method_matched : null,
+          ruleRead: match.debugger_observation !== undefined};
+      }
+
+      function attachRequestDetails(requests, events, browserRequestKeys) {
+        const byId = new Map(requests.map(request => [request.id, request]));
+        for (const event of events) {
+          if (event.category !== 'network' || !networkRequestDetailTypes.has(event.type)) continue;
+          // A child whose lifecycle record left the retained window stays unattached.
+          byId.get(requestIdentity(event, browserRequestKeys))?.details.push(event);
+        }
+        for (const request of requests) {
+          const start = request.events.find(event => event.type === 'request_started') ?? null;
+          const bodyEvent = requestChildOf(request.details, start, 'request_body');
+          request.body = bodyEvent ? decodeRequestBodyRecord(bodyEvent) ?? {malformed: true} : null;
+          // The final response's newest body record: a later end supersedes partial snapshots.
+          const newest = (latest, event) => !latest || BigInt(event.sequence_number) > BigInt(latest.sequence_number) ? event : latest;
+          const response = request.events.filter(event => event.type === 'response_started').reduce(newest, null);
+          request.responseStarted = response ? {sequenceNumber: response.sequence_number, sessionId: response.session_id,
+            processId: response.process_id, monotonicTimeNs: response.monotonic_time_ns} : null;
+          request.redirected = request.events.some(event => event.type === 'request_redirected');
+          const responseBody = response ? request.details.filter(event => event.type === 'response_body' &&
+            event.parent_event_id === response.sequence_number && event.session_id === response.session_id &&
+            event.process_id === response.process_id).reduce(newest, null) : null;
+          request.responseBody = responseBody ? decodeResponseBodyRecord(responseBody) ?? {malformed: true} : null;
+          // A refusal, or any newest record without bytes, does not hide the
+          // snapshots of the same response, newest first: Traffic shows the
+          // newest one the receiver did not refuse.
+          const snapshots = response && request.responseBody && (request.responseBody.malformed || request.responseBody.artifactId === '0')
+            ? request.details.filter(event => event.type === 'response_body' && event.parent_event_id === response.sequence_number &&
+              event.session_id === response.session_id && event.process_id === response.process_id)
+              .map(event => decodeResponseBodyRecord(event)).filter(item => item?.state === 'partial' && item.capturedLength !== '0')
+              .sort((left, right) => BigInt(right.sequenceNumber) > BigInt(left.sequenceNumber) ? 1 : BigInt(right.sequenceNumber) < BigInt(left.sequenceNumber) ? -1 : 0)
+            : [];
+          request.responseBodyEarlier = snapshots[0] ?? null;
+          request.responseBodySnapshots = snapshots;
+          request.redirectedBody = request.events.some(event => event.type === 'request_redirected' &&
+            requestChildOf(request.details, event, 'response_body'));
+          // Header blocks join an exact lifecycle parent of this request.
+          const parents = new Set(request.events.map(event => `${event.session_id}:${event.process_id}:${event.sequence_number}`));
+          request.headerBlocks = request.details
+            .filter(event => (event.type === 'request_headers' || event.type === 'response_headers') &&
+              parents.has(`${event.session_id}:${event.process_id}:${event.parent_event_id}`))
+            .map(event => decodeHeaderBlockRecord(event) ?? {malformed: true, kind: event.type === 'response_headers' ? 'response' : 'request',
+              sequenceNumber: event.sequence_number});
+          request.cookieLists = request.details
+            .filter(event => event.type === 'cookie_list' &&
+              parents.has(`${event.session_id}:${event.process_id}:${event.parent_event_id}`))
+            .map(event => decodeCookieListRecord(event) ?? {malformed: true, sequenceNumber: event.sequence_number});
+          const targetEvent = requestChildOf(request.details, request.targetEvent, 'request_target');
+          const target = targetEvent ? decodeRequestTargetRecord(targetEvent) : null;
+          request.targetMalformed = Boolean(targetEvent) && !target;
+          if (!target || request.targetKind !== 'host') continue;
+          if (request.schemeOnly) {
+            request.host = request.path;
+            request.target = target.target;
+            request.urlTruncated = target.truncated;
+            request.targetLength = target.targetLength;
+            request.path = `${request.path}${target.target}`;
+            request.targetKind = 'url';
+            request.hostOnly = false;
+            continue;
+          }
+          const host = request.path;
+          // Rows show these exact captured bytes; the composed URL is for copying.
+          request.host = target.port ? `${host}:${target.port}` : host;
+          request.target = target.target;
+          request.urlTruncated = target.truncated;
+          request.targetLength = target.targetLength;
+          request.fullTarget = target.truncated ? target : null;
+          request.path = target.scheme
+            ? `${target.scheme}://${host}${target.port ? `:${target.port}` : ''}${target.target}`
+            : `${host}${target.target}`;
+          request.targetKind = target.scheme ? 'url' : 'path';
+          request.hostOnly = false;
+        }
+      }
+
+      function legacyBrowserRequestKey(event) {
+        const session = integerText(event, 'session_id');
+        const requestId = integerText(event, 'request_id');
+        if (requestId === '0') return null;
+        // A reuse's initiator fields name its source row, not a loader of its own.
+        return event.initiator_process_id > 0 && event.type !== 'memory_cache_reuse'
+          ? `S${session}:R${event.initiator_process_id}:B${requestId}`
+          : `S${session}:P${event.process_id}:F${integerText(event, 'frame_id')}:B${requestId}`;
+      }
+
+      function browserRequestKey(event) {
+        const session = integerText(event, 'session_id');
+        const requestId = integerText(event, 'request_id');
+        if (requestId === '0') return null;
+        const context = browserContextToken(event);
+        return context
+          ? `S${session}:P${event.process_id}:C${context}:B${requestId}`
+          : legacyBrowserRequestKey(event);
+      }
+
+      function rendererRequestIdentity(event) {
+        return `S${integerText(event, 'session_id')}:R${event.process_id}:${integerText(event, 'request_id')}`;
+      }
+
+      function correlatedRendererIdentity(event) {
+        return `S${integerText(event, 'session_id')}:R${event.initiator_process_id}:${event.initiator_request_id}`;
+      }
+
+      function buildBrowserRequestKeys(events) {
+        const keys = new Map();
+        for (const event of events) {
+          if (event.protocol_version < 2 || integerText(event, 'request_id') === '0') continue;
+          if (event.type === 'request_initiated' || event.type === 'memory_cache_reuse') {
+            const fallbackKey = legacyBrowserRequestKey(event);
+            if (fallbackKey) keys.set(fallbackKey, rendererRequestIdentity(event));
+            continue;
+          }
+          if (event.initiator_process_id === 0) continue;
+          const identity = correlatedRendererIdentity(event);
+          const primaryKey = browserRequestKey(event);
+          const fallbackKey = legacyBrowserRequestKey(event);
+          if (primaryKey && !keys.has(primaryKey)) keys.set(primaryKey, identity);
+          if (fallbackKey && !keys.has(fallbackKey)) keys.set(fallbackKey, identity);
+        }
+        return keys;
+      }
+
+      function requestIdentity(event, browserRequestKeys) {
+        const session = integerText(event, 'session_id');
+        if (event.protocol_version === 1) {
+          return `S${session}:P${event.process_id}:E${integerText(event, 'sequence_number')}`;
+        }
+
+        const requestId = integerText(event, 'request_id');
+        if (['request_initiated', 'request_initiator_stack', 'memory_cache_reuse'].includes(event.type)) {
+          return rendererRequestIdentity(event);
+        }
+        const hasInitiator = event.initiator_process_id > 0;
+        const correlatedId = hasInitiator
+          ? correlatedRendererIdentity(event)
+          : requestId !== '0' && browserContextToken(event)
+            ? browserRequestKey(event)
+            : requestId !== '0'
+              ? legacyBrowserRequestKey(event)
+            : `S${session}:P${event.process_id}:E${integerText(event, 'sequence_number')}`;
+        const requestKey = browserRequestKey(event);
+        return requestKey ? browserRequestKeys.get(requestKey) ?? correlatedId : correlatedId;
+      }
+
+      // A resource type that says only "other" is classed by its response MIME type.
+      function mimeTypeFilter(mime) {
+        if (mime === 'text/css') return 'css';
+        if (['text/javascript', 'application/javascript', 'application/x-javascript', 'text/ecmascript',
+          'application/ecmascript'].includes(mime)) return 'js';
+        if (mime === 'text/html' || mime === 'application/xhtml+xml') return 'doc';
+        if (mime.startsWith('image/')) return 'img';
+        if (mime.startsWith('font/') || mime.startsWith('application/font-') || mime.startsWith('application/x-font-') ||
+          mime === 'application/vnd.ms-fontobject') return 'font';
+        if (mime.startsWith('audio/') || mime.startsWith('video/')) return 'media';
+        return 'other';
+      }
+
+      // Blink ResourceType at the pin, from a memory_cache_reuse record.
+      function memoryCacheTypeFilter(resourceType) {
+        return {1: 'img', 2: 'css', 3: 'js', 4: 'font', 10: 'media', 11: 'media'}[resourceType] ?? 'other';
+      }
+
+      function resourceTypeFilter(event, previous, payload, response) {
+        if (event.type === 'memory_cache_reuse') {
+          return memoryCacheTypeFilter(decodeMemoryCacheReuse(event)?.resourceType);
+        }
+        if (/^application\/wasm(?:;|$)/i.test(payload)) return 'wasm';
+        if (event.protocol_version >= 2 && event.type === 'request_started') {
+          return resourceTypeFilters.get(event.resource_type) ?? 'other';
+        }
+        const type = previous?.type ?? 'other';
+        return type === 'other' && response?.mimeType ? mimeTypeFilter(response.mimeType) : type;
+      }
+
+      // response_started carries "mime; protocol=alpn", or "synthetic_shields; mime"
+      // for a Shields-synthesized response (the browser network sink).
+      function responseMetadata(payload) {
+        const synthetic = payload.startsWith('synthetic_shields; ');
+        const text = synthetic ? payload.slice(19) : payload;
+        const at = synthetic ? -1 : text.indexOf('; protocol=');
+        const essence = (at < 0 ? text : text.slice(0, at)).split(';')[0].trim();
+        const protocol = at < 0 ? '' : text.slice(at + 11).trim();
+        return {mimeType: /^[a-z0-9!#$%&'*+.^_`|~-]+\/[a-z0-9!#$%&'*+.^_`|~-]+$/i.test(essence) ? essence.toLowerCase() : null,
+          protocol: /^[\x21-\x7e]{1,32}$/.test(protocol) ? protocol : null};
+      }
+
+      function nonNegativeLength(event, field) {
+        if (!isCanonicalInteger(event[field], int64Min, int64Max, true)) return null;
+        const value = BigInt(event[field]);
+        return value >= 0n ? Number(value) : null;
+      }
+
+      function networkTargetFromPayload(payload, eventType) {
+        const source = payload.trim();
+        if (!source) return null;
+        const methodTarget = source.match(/^([A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31})\s+(\S+)$/);
+        if (['request_initiated', 'request_started', 'request_redirected'].includes(eventType) && methodTarget) {
+          return {method: methodTarget[1], value: methodTarget[2], kind: 'host'};
+        }
+        // Network payloads intentionally retain only a destination host. A
+        // terminal event can arrive without its request-start event, so keep
+        // a host-only target when it is independently recognizable. Avoid
+        // treating status labels such as "completed" as destinations.
+        const host = source.match(/^(?:localhost|(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+[A-Za-z]{2,63}|(?:\d{1,3}\.){3}\d{1,3})(?::\d{1,5})?$/)?.[0];
+        return host ? {method: null, value: host, kind: 'host'} : null;
+      }
+
+      // Hostless URLs (data:, blob:) and browser schemes name their scheme, so
+      // a row never reads as a bare host of the web.
+      function scopedNetworkTarget(target, payload, event) {
+        const scheme = requestSchemeClassNames.get(event.scheme_class);
+        if (!scheme || event.scheme_class <= 4 || !['request_initiated', 'request_started'].includes(event.type)) return target;
+        if (target?.kind === 'host' && target.method) return {...target, value: `${scheme}://${target.value}`};
+        const method = target ? null : payload.match(/^([A-Z][A-Z0-9!#$%&'*+.^_`|~-]{0,31}) $/)?.[1];
+        return method ? {method, value: `${scheme}:`, kind: 'host', schemeOnly: true} : target;
+      }
+
+      // A reuse names its host, or its scheme for a URL with no web host. Blink
+      // keeps only GET resources in the memory cache, and preloads and static
+      // data are GET too.
+      function memoryCacheTarget(event) {
+        const reuse = decodeMemoryCacheReuse(event);
+        const scheme = requestSchemeClassNames.get(event.scheme_class);
+        if (!reuse || !scheme) return null;
+        if (event.scheme_class <= 4) return {method: 'GET', value: reuse.host, kind: 'host'};
+        return reuse.host ? {method: 'GET', value: `${scheme}://${reuse.host}`, kind: 'host'}
+          : {method: 'GET', value: `${scheme}:`, kind: 'host', schemeOnly: true};
+      }
+
+      function requestsFromEvents(events, origin = 'live') {
+        const requests = new Map();
+        const lifecycleEvents = events.filter(event => event.category === 'network' && networkLifecycleTypes.has(event.type));
+        const browserRequestKeys = buildBrowserRequestKeys(lifecycleEvents);
+        lifecycleEvents.forEach(event => {
+          const payload = decodePayload(event);
+          const target = event.type === 'memory_cache_reuse' ? memoryCacheTarget(event)
+            : scopedNetworkTarget(networkTargetFromPayload(payload, event.type), payload, event);
+          const id = requestIdentity(event, browserRequestKeys);
+          const previous = requests.get(id);
+          const timestamp = integerValue(event, 'monotonic_time_ns');
+          const firstTimestamp = previous && previous.firstTimestamp < timestamp ? previous.firstTimestamp : timestamp;
+          const lastTimestamp = previous && previous.lastTimestamp > timestamp ? previous.lastTimestamp : timestamp;
+          const incomingRank = lifecycleRanks.get(event.type) ?? 0;
+          const rank = Math.max(previous?.rank ?? 0, incomingRank);
+          // These native proxy dispositions end observation, not the underlying
+          // network operation (a redirect may continue in a different loader).
+          const interruption = event.protocol_version >= 3 && event.type === 'request_failed' &&
+            event.error_code === -3 && ['proxy_destroyed', 'redirect_handoff'].includes(payload);
+          const interrupted = previous?.interrupted || interruption;
+          const failed = previous?.failed || (!interruption && (event.type === 'request_failed' || (event.protocol_version >= 2 && event.error_code !== 0)));
+          const numericStatus = event.protocol_version >= 2 ? event.status_code : 0;
+          const previousStatusRank = previous?.statusRank ?? 0;
+          const hasNewerStatus = numericStatus > 0 && incomingRank >= previousStatusRank;
+          const status = failed
+            ? 'failed'
+            : interrupted
+              ? 'incomplete'
+            : hasNewerStatus
+              ? numericStatus
+              : previous?.status ?? 'pending';
+          const targetRank = target && incomingRank >= (previous?.targetRank ?? 0)
+            ? incomingRank
+            : previous?.targetRank ?? 0;
+          const updatesTarget = Boolean(target) && targetRank === incomingRank;
+          const terminal = rank >= 5;
+          const versioned = event.protocol_version >= 2;
+          const response = versioned && event.type === 'response_started' ? responseMetadata(payload) : null;
+          const ended = versioned && incomingRank === 5;
+          // A renderer completion carries the response's cache and service-worker
+          // flags, and a service worker's end without a response its own.
+          const answered = response !== null || (versioned && ['request_completed', 'request_failed'].includes(event.type));
+          // A memory-cache reuse is the renderer's own row; no loader made it.
+          const rendererRow = event.type === 'request_initiated' || event.type === 'memory_cache_reuse';
+          // Initiator inputs: 1 renderer record, 2 service-worker start, 4 versioned record.
+          const initiatorBits = (previous?.initiatorBits ?? 0) |
+            (rendererRow || (versioned && event.initiator_process_id > 0) ? 1 : 0) |
+            (versioned && event.type === 'request_started' && (event.flags & 4) !== 0 ? 2 : 0) | (versioned ? 4 : 0);
+          const loaderObserved = Boolean(previous?.loaderObserved) || !rendererRow;
+          // A renderer completion with from_service_worker is what the page
+          // received; the browser's records on such a row are a race network
+          // request (protocol/native-network-v3.md).
+          const workerAnswer = versioned && ['request_completed', 'request_failed'].includes(event.type) &&
+            (event.flags & 4) !== 0 && event.initiator_process_id === 0 && !browserContextToken(event)
+            ? {failed: event.type === 'request_failed', code: numericStatus, errorCode: event.error_code}
+            : previous?.workerAnswer ?? null;
+          requests.set(id, {
+            id,
+            path: updatesTarget ? target.value : previous?.path ?? 'Unidentified network event',
+            method: updatesTarget && target.method ? target.method : previous?.method ?? 'EVENT',
+            status,
+            time: terminal ? formatMilliseconds(lastTimestamp - firstTimestamp) : 'pending',
+            type: resourceTypeFilter(event, previous, payload, response),
+            origin: ['live', 'demo'].includes(origin) ? origin : 'live',
+            targetKind: updatesTarget ? target.kind : previous?.targetKind ?? 'unknown',
+            hostOnly: (updatesTarget ? target.kind : previous?.targetKind) === 'host',
+            schemeOnly: updatesTarget ? Boolean(target.schemeOnly) : previous?.schemeOnly ?? false,
+            schemeClass: event.scheme_class > 0 ? event.scheme_class : previous?.schemeClass ?? 0,
+            browserObserved: Boolean(previous?.browserObserved || browserContextToken(event)),
+            start: 8,
+            mid: Math.min(80, 18 + rank * 11),
+            end: Math.min(94, 30 + rank * 12),
+            event: incomingRank >= (previous?.rank ?? 0) ? event : previous.event,
+            events: [...(previous?.events ?? []), event],
+            details: [],
+            targetEvent: updatesTarget ? event : previous?.targetEvent ?? null,
+            failed,
+            interrupted,
+            rank,
+            statusRank: hasNewerStatus ? incomingRank : previousStatusRank,
+            code: hasNewerStatus ? numericStatus : previous?.code ?? 0,
+            workerAnswer,
+            endLost: false,
+            targetRank,
+            tabId: event.protocol_version === 3 && event.tab_id > 0
+              ? String(event.tab_id) : previous?.tabId ?? '0',
+            operation: incomingRank >= (previous?.rank ?? 0) ? event.type : previous.operation,
+            firstTimestamp,
+            lastTimestamp,
+            transferSize: ended ? nonNegativeLength(event, 'encoded_data_length') : previous?.transferSize ?? null,
+            resourceSize: ended ? nonNegativeLength(event, 'decoded_body_length') : previous?.resourceSize ?? null,
+            fromCache: Boolean(previous?.fromCache) || (answered && (event.flags & 2) !== 0),
+            fromServiceWorker: Boolean(previous?.fromServiceWorker) || (answered && (event.flags & 4) !== 0),
+            memoryCache: Boolean(previous?.memoryCache) || event.type === 'memory_cache_reuse',
+            staticData: Boolean(previous?.staticData) || Boolean(event.type === 'memory_cache_reuse' &&
+              decodeMemoryCacheReuse(event)?.staticData),
+            // The row of the request whose response a version 2 reuse names.
+            memoryCacheSource: (event.type === 'memory_cache_reuse' ? decodeMemoryCacheReuse(event)?.source : null) ??
+              previous?.memoryCacheSource ?? null,
+            mimeType: response ? response.mimeType : previous?.mimeType ?? null,
+            protocol: response ? response.protocol : previous?.protocol ?? null,
+            responseTimestamp: previous?.responseTimestamp ?? (response ? timestamp : null),
+            errorCode: versioned && event.error_code !== 0 ? event.error_code : previous?.errorCode ?? 0,
+            loaderObserved,
+            initiatorBits,
+            initiator: initiatorBits & 2 ? 'worker' : initiatorBits & 1 ? 'renderer' : initiatorBits & 4 && loaderObserved ? 'browser' : null,
+            mainFrame: Boolean(previous?.mainFrame) || (versioned && event.type === 'request_started' && event.resource_type === 0)
+          });
+        });
+        const rows = [...requests.values()];
+        for (const row of rows) {
+          const answer = row.workerAnswer;
+          row.raceNetwork = Boolean(answer) && row.browserObserved;
+          if (!answer) continue;
+          const code = answer.code > 0 ? answer.code : row.code;
+          row.failed = answer.failed;
+          row.interrupted = false;
+          row.status = answer.failed ? 'failed' : code > 0 ? code : 'pending';
+          row.errorCode = answer.errorCode;
+        }
+        // A reuse is a finished load; an MHTML archive resource has no HTTP status.
+        for (const row of rows) if (row.memoryCache && row.status === 'pending') row.status = 'finished';
+        // A service worker's end the renderer could not join to its start
+        // names the row by process and request ID, as a request_tab_link does.
+        const byId = new Map(rows.map(row => [row.id, row]));
+        for (const event of events) {
+          if (event.category !== 'network' || event.type !== 'gap' || !(event.initiator_process_id > 0) ||
+              decodePayload(event) !== 'service_worker_end_lost') continue;
+          const row = byId.get(correlatedRendererIdentity(event));
+          if (!row) continue;
+          row.endLost = true;
+          if (row.rank < 5 && !row.failed && !row.interrupted) row.status = 'incomplete';
+        }
+        attachRequestDetails(rows, events, browserRequestKeys);
+        for (const row of rows) row.watch = requestWatchMatch(row.details);
+        // A walked initiator stack tells script starts from parser starts (protocol/native-network-v3.md).
+        for (const row of rows) {
+          // A navigation script started names its renderer stack.
+          if (row.details.some(event => event.type === 'navigation_initiator_link')) {
+            row.initiator = 'script';
+            continue;
+          }
+          if (row.initiator !== 'renderer') continue;
+          const stack = row.details.find(event => event.type === 'request_initiator_stack');
+          const stackState = typeof stack?.payload === 'string' ? Number.parseInt(stack.payload.slice(8, 10), 16) : 0;
+          // Version 3 names the thread whose isolate walked it: 2-4 are workers.
+          const thread = typeof stack?.payload === 'string' && stack.payload.startsWith('03')
+            ? Number.parseInt(stack.payload.slice(160, 162), 16) : 0;
+          if (thread >= 2 && thread <= 4 && stackState !== 3) {
+            row.initiator = stackState === 2 ? 'worker_loader' : stackState === 6 ? 'worker_unwalked' : 'worker_script';
+          }
+          else if ([1, 4, 5].includes(stackState)) row.initiator = 'script';
+          else if (stackState === 2) row.initiator = 'parser';
+        }
+        return rows;
+      }

@@ -6,6 +6,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from '../evidence-models-source.mjs';
 import {appSection, appSource, root, sourceFactsUI, TrafficFixtureNode} from './harness.mjs';
 
 // Adversarial Sources ownership tests run production functions, not a second
@@ -29,7 +30,7 @@ const canvasProductionRules=runInNewContext(
   appSection('      const nativeCanvasCaptureDisplayLimit =','      const nativeCanvasDrawingMethods')+
   appSection('      const canvasDataUrlPattern =','      function canvasReadbackName(')+
   ';({nativeCanvasCaptureDisplayLimit,canvasPreviewReadLimit,canvasDataUrlPattern,canvasPreviewAxisLimit,canvasPreviewPixelLimit,canvasGalleryPixelLimit,inspectCanvasPng})', {atob});
-const ownershipModels = await readFile(join(root, 'apps/research-ui/evidence_models.js'), 'utf8');
+const ownershipModels = evidenceModelsSource(root);
 // The shipped paged Inspect client, wired as app.js wires it. A fresh client
 // stands for one that released a module's pages.
 const ownershipWasmInspection = await readFile(join(root, 'apps/research-ui/wasm_inspection.js'), 'utf8') + `

@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 // Authored catalogs and inert source bytes for offline model checks only.
 export async function sourcesTreeFixture(base) {
@@ -34,7 +33,7 @@ export async function sourcesTreeFixture(base) {
 
 export async function checkSourcesTreeFixture(base,root) {
   const fixture=await sourcesTreeFixture(base);
-  const model=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8'))+';({isBrokerResponse,isArtifactResponse})',{TextEncoder});
+  const model=runInNewContext(evidenceModelsSource(root)+';({isBrokerResponse,isArtifactResponse})',{TextEncoder});
   const request=async url=>{
     const response={destroyed:false,writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}};
     assert(await fixture.handle({url,method:'GET'},response));assert.equal(response.status,200);return response;

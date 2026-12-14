@@ -1,7 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFile} from 'node:fs/promises';
-import {join} from 'node:path';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 // Authored local HTTP documents only. Reuse the Sources fixture's immutable
 // readers; never substitute a product loader, cache, renderer or history.
@@ -57,7 +56,7 @@ export async function sourcesHistoryFixture(base) {
 
 export async function checkSourcesHistoryFixture(base,root) {
   const fixture=await sourcesHistoryFixture(base);
-  const model=runInNewContext((await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8'))+';({isArtifactResponse,isWasmInspection})',{TextEncoder});
+  const model=runInNewContext(evidenceModelsSource(root)+';({isArtifactResponse,isWasmInspection})',{TextEncoder});
   const request=async url=>{
     const response={destroyed:false,writeHead(status,headers){this.status=status;this.headers=headers;},end(body){this.body=body;}};
     assert(await fixture.handle({url,method:'GET'},response));return response;

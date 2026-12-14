@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {runInNewContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 export async function ownedOpcodeExperimentUiCase() {
   const root=new URL('../',import.meta.url);
   const document=JSON.parse(await readFile(new URL('tests/research_ui/fixtures/vm-opcode-workspace-v2.json',root),'utf8'));
@@ -12,7 +13,7 @@ export async function ownedOpcodeExperimentUiCase() {
   workspace.machine_state={register_count:3,stack_observed:null};
   workspace.coverage={complete:false,handler_count:2,retained_snapshot_bytes:0,characterized_bytes:0,uncharacterized_bytes:0,attributions:[],omissions:[{reason:'snapshot-bytes-unavailable'}]};
   document.summary.handler_count=2;document.summary.sample_count=0;document.summary.snapshot_count=0;
-  const model=await readFile(new URL('apps/research-ui/evidence_models.js',root),'utf8');
+  const model=evidenceModelsSource(root);
   assert(runInNewContext(model+';isVmOpcodeWorkspaceDocument(value)',{value:document,TextEncoder}));
   return document;
 }

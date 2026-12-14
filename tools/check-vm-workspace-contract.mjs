@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-const source = readFileSync(new URL('../apps/research-ui/evidence_models.js', import.meta.url), 'utf8');
+import {evidenceModelsSource} from './evidence-models-source.mjs';
+const source = evidenceModelsSource();
 const api = new Function(source + '\nreturn {isVmOpcodeEffect,isVmOpcodeEffects,isVmByteCoverage,isVmInstructionTraversal};')();
 const effectRow = (operation, instruction_size, operand_layout, kind) => ({effect_id:operation, evidence_class:'inferred',
   operation, instruction_size, operand_layout, reads:[], writes:[], flow:{kind,target_operand:null,target_offset:null},

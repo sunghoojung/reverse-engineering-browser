@@ -6,7 +6,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from ui_test_support import UI_DIRECTORY, read_ui_sources
+from ui_test_support import UI_DIRECTORY, read_evidence_models, read_ui_sources
 
 FIXTURE = Path(__file__).parent / "fixtures" / "vm-opcode-workspace-v2.json"
 
@@ -27,7 +27,7 @@ class VmLabTests(unittest.TestCase):
         node = shutil.which("node")
         if node is None:
             self.skipTest("Node.js is not installed")
-        model = (UI_DIRECTORY / "evidence_models.js").read_text(encoding="utf-8")
+        model = read_evidence_models()
         completed = subprocess.run(
             [node],
             input=model + "\n" + exercise,

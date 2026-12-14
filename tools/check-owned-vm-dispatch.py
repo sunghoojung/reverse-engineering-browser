@@ -4,6 +4,7 @@
 import argparse
 import hashlib
 import json
+import re
 import struct
 import subprocess
 import tempfile
@@ -33,7 +34,10 @@ def check_artifact_scoped_ui(repository, analyzer, artifacts, store, artifact):
     assert document["analysis_digest"] == analysis["document_digest"]
     assert len(analysis["results"]) == 2
     assert len({row["finding_id"] for row in analysis["results"]}) == 1
-    model = (repository / "apps/research-ui/evidence_models.js").read_text()
+    # evidence_models.js and its parts, in the order index.html loads them.
+    ui = repository / "apps/research-ui"
+    model = "\n".join((ui / name).read_text() for name in re.findall(
+        r'<script src="(evidence_models(?:_[a-z0-9_]+)?\.js)"></script>', (ui / "index.html").read_text()))
     app = (repository / "apps/research-ui/app.js").read_text()
     presentation = app[app.index("      function vmSessionPresentation"):app.index("      function renderVmSessionStatus")]
     exercise = "\nconst analysis=" + json.dumps(analysis) + ";const document=" + json.dumps(document) + ";" + r"""

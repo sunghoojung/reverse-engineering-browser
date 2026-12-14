@@ -70,19 +70,22 @@ fn event(opcode: u32) -> Value {
 /// Runs the shipped strict consumer on the document the store wrote, not a
 /// hand-written fixture that could miss a backend/frontend bound.
 fn assert_ui_accepts(root: &std::path::Path) {
-    let model = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../research-ui/evidence_models.js");
+    let ui = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../research-ui");
     let checked = std::process::Command::new("node")
         .args([
             "--eval",
             r#"
-const fs = require('node:fs');
-const validate = new Function(fs.readFileSync(process.argv[1], 'utf8') +
-  '\nreturn isVmOpcodeWorkspaceDocument;')();
+const fs = require('node:fs'), path = require('node:path');
+// evidence_models.js and its parts, in the order index.html loads them.
+const html = fs.readFileSync(path.join(process.argv[1], 'index.html'), 'utf8');
+const model = [...html.matchAll(/<script src="(evidence_models(?:_[a-z0-9_]+)?\.js)"><\/script>/g)]
+  .map(match => fs.readFileSync(path.join(process.argv[1], match[1]), 'utf8')).join('\n');
+const validate = new Function(model + '\nreturn isVmOpcodeWorkspaceDocument;')();
 const document = JSON.parse(fs.readFileSync(process.argv[2], 'utf8'));
 if (!validate(document)) throw new Error('Backend workspace rejected by shipped UI validator');
 "#,
         ])
-        .arg(model)
+        .arg(ui)
         .arg(root.join("analysis/vm-opcode-workspace-v2.json"))
         .output()
         .expect("Node.js is required for the shipped UI contract regression");

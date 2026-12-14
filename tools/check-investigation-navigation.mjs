@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import {readFile} from 'node:fs/promises';
 import {join} from 'node:path';
 import {runInNewContext,createContext,runInContext} from 'node:vm';
+import {evidenceModelsSource} from './evidence-models-source.mjs';
 
 export async function checkInvestigationCore(root) {
   const app = await readFile(join(root,'apps/research-ui/app.js'),'utf8');
@@ -35,7 +36,7 @@ export async function checkInvestigationCore(root) {
   history.clear();assert.equal(view.count,0);
   assert(!/localStorage|sessionStorage|pushState|replaceState/.test(source),'Evidence navigation never persists history');
   for(const asset of ['apps/origin-trace-backend/src/app.rs','apps/research-ui/macos/OriginTraceApp.swift','scripts/build-research-app.sh','apps/research-ui/index.html']) assert((await readFile(join(root,asset),'utf8')).includes('investigation_navigation.js'),asset);
-  const evidence = runInNewContext((await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8'))+';({isBrokerResponse,isOriginTraceResponse,requestsFromEvents})',{TextDecoder});
+  const evidence = runInNewContext(evidenceModelsSource(root)+';({isBrokerResponse,isOriginTraceResponse,requestsFromEvents})',{TextDecoder});
   const fixture = investigationFixture({handle:async()=>false,release(){}});
   assert(evidence.isBrokerResponse({count:1,events:[fixture.event]}),'Synthetic investigation event must pass normal broker admission');
   assert(evidence.isOriginTraceResponse(fixture.trace),'Synthetic trace must pass the production trace contract');
@@ -83,7 +84,7 @@ export async function checkInvestigationCore(root) {
 // rows, with only DOM leaves and HTTP delivery faked.
 export async function checkNativeRequestBacktrace(root) {
   const app=await readFile(join(root,'apps/research-ui/app.js'),'utf8');
-  const models=await readFile(join(root,'apps/research-ui/evidence_models.js'),'utf8');
+  const models=evidenceModelsSource(root);
   const navigation=await readFile(join(root,'apps/research-ui/investigation_navigation.js'),'utf8');
   const section=(a,b)=>{const start=app.indexOf(a),end=app.indexOf(b,start+1);assert(start>=0&&end>start,`Missing retained app boundary: ${a} → ${b}`);return app.slice(start,end);};
   const fixture=investigationFixture({handle:async()=>false,release(){}});

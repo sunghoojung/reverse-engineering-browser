@@ -13,9 +13,55 @@ const {parseHTML} = require('./ui-startup-deps/node_modules/linkedom');
 const root = path.resolve(__dirname, '..');
 const ui = path.join(root, 'apps/research-ui');
 
+// What `load` registers while it runs: event listeners on a node, the window or
+// a media query (on- properties included), timers and observers.
+function registeredDuring(window, load) {
+  const found = [], undo = [];
+  const note = (owner, name, label) => {
+    const original = owner?.[name];
+    if (typeof original !== 'function') return;
+    owner[name] = function (...args) {
+      found.push(label(args));
+      return original.apply(this, args);
+    };
+    undo.push(() => { owner[name] = original; });
+  };
+  const listener = ([type]) => `addEventListener('${type}')`;
+  // The window's method is bound to the node method, so it is taken first.
+  note(window, 'addEventListener', listener);
+  let nodes = window.document;
+  while (!Object.hasOwn(nodes, 'addEventListener')) nodes = Object.getPrototypeOf(nodes);
+  note(nodes, 'addEventListener', listener);
+  for (const name of ['setTimeout', 'setInterval', 'setImmediate', 'requestAnimationFrame', 'requestIdleCallback', 'queueMicrotask']) {
+    note(window, name, () => `${name}()`);
+  }
+  for (const name of ['MutationObserver', 'ResizeObserver', 'IntersectionObserver', 'PerformanceObserver']) {
+    note(window[name]?.prototype, 'observe', () => `${name}.observe()`);
+  }
+  const {matchMedia} = window;
+  window.matchMedia = query => {
+    const heard = () => { found.push(`matchMedia('${query}') listener`); };
+    return {...matchMedia(query), addEventListener: heard, addListener: heard};
+  };
+  undo.push(() => { window.matchMedia = matchMedia; });
+  // Only elements route on- properties through addEventListener.
+  const handlers = () => [['window', window], ['document', window.document]].flatMap(([owner, target]) =>
+    Object.keys(target).filter(name => name.startsWith('on') && typeof target[name] === 'function')
+      .map(name => [`${owner}.${name}`, target[name]]));
+  const before = new Map(handlers());
+  try {
+    load();
+  } finally {
+    undo.reverse().forEach(restore => restore());
+  }
+  return [...found, ...handlers().filter(([name, value]) => before.get(name) !== value).map(([name]) => `${name} =`)];
+}
+
 // Shared with check-native-only-ui.mjs: one offline loader for every shipped
-// script, so both checks exercise the same production controllers.
-function loadShippedUi() {
+// script, so both checks exercise the same production controllers. The scripts
+// named in `declarationOnly` are watched, and what they register while loading
+// is returned in `registered`.
+function loadShippedUi({declarationOnly = []} = {}) {
   const {window: linked} = parseHTML(fs.readFileSync(path.join(ui, 'index.html'), 'utf8'));
   // LinkeDOM's window answers every read of navigator with a new object, so a
   // clipboard set on one was lost. The page's window keeps one navigator.
@@ -72,18 +118,29 @@ function loadShippedUi() {
   context.globalThis = window;
   const scripts = [...window.document.querySelectorAll('script[src]')];
   assert(scripts.length > 0, 'the real entrypoint must declare scripts');
+  const registered = [], watched = new Set();
   for (const script of scripts) {
     const relative = script.getAttribute('src');
     const filename = path.resolve(ui, relative);
     assert(filename.startsWith(ui + path.sep), 'only shipped local scripts may execute');
-    vm.runInContext(fs.readFileSync(filename, 'utf8'), context, {filename: relative, timeout: 10000});
+    const run = () => vm.runInContext(fs.readFileSync(filename, 'utf8'), context, {filename: relative, timeout: 10000});
+    if (!declarationOnly.includes(relative)) run();
+    else {
+      watched.add(relative);
+      registered.push(...registeredDuring(window, run).map(what => `${relative}: ${what}`));
+    }
   }
+  assert.equal(watched.size, declarationOnly.length, 'every declaration-only script must be one the entrypoint loads');
   const release = () => process.removeListener('unhandledRejection', onRejection);
-  return {window, context, scripts, forbidden, asyncErrors, release};
+  return {window, context, scripts, forbidden, asyncErrors, registered, release};
 }
 
 async function main() {
-  const {context, scripts, forbidden, asyncErrors, release} = loadShippedUi();
+  // app.js is the one application script that runs anything while it loads.
+  const {researchUiAppFiles} = await import('./research-ui-app.mjs');
+  const parts = researchUiAppFiles.filter(name => name !== 'app.js');
+  const {context, scripts, forbidden, asyncErrors, registered, release} = loadShippedUi({declarationOnly: parts});
+  assert.deepEqual(registered, [], 'application script parts must only declare while they load');
   // These are the actual production controllers, not copied definitions.
   vm.runInContext(`
     showScreen('sources'); showScreen('traffic'); showScreen('api-collection');
@@ -125,6 +182,7 @@ async function main() {
   assert.deepEqual(forbidden, [], 'startup/navigation must not attempt CDP transport');
   assert.deepEqual(asyncErrors, [], 'all asynchronous startup failures must be handled');
   release();
+  console.log(`PASS ${parts.length} application script parts register no listener, timer or observer while loading`);
   console.log(`PASS ${scripts.length} actual shipped scripts, retained navigation and native observation panel (offline DOM model; no browser rendering/focus or live capture claimed)`);
 }
 module.exports = {loadShippedUi};

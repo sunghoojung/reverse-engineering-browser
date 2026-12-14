@@ -61,10 +61,13 @@ class CiScope(unittest.TestCase):
             ),
             "full",
         )
-        self.assertEqual(
-            self.mode("docs/README.md", "apps/research-ui/macos/OriginTraceApp.swift"),
-            "full",
-        )
+        for path in (
+            "apps/research-ui/macos/OriginTraceApp.swift",
+            "apps/research-ui/macos/OriginTraceApp+Navigation.swift",
+            "apps/research-ui/macos/LocalContentHandler+Artifacts.swift",
+            "apps/research-ui/macos/AgentSession.swift",
+        ):
+            self.assertEqual(self.mode("docs/README.md", path), "full")
 
     def test_skip_logic_and_build_files_force_the_full_gate(self):
         for path in (

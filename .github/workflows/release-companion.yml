@@ -15,7 +15,11 @@ on:
       - "tools/companion-warning-ui/**"
       - "tools/origin-trace-rendered-ui/**"
       - "apps/research-ui/macos/Info.plist"
-      - "apps/research-ui/macos/OriginTraceApp.swift"
+      - "apps/research-ui/macos/OriginTraceApp*.swift"
+      - "apps/research-ui/macos/LocalContentHandler*.swift"
+      - "apps/research-ui/macos/NativeUIURL.swift"
+      - "apps/research-ui/macos/SchemeTaskRegistry.swift"
+      - "apps/research-ui/macos/EvidenceStores.swift"
       - "apps/origin-trace-backend/Cargo.toml"
       - "apps/origin-trace-backend/Cargo.lock"
 

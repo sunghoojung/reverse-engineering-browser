@@ -25,8 +25,6 @@ const partToNearest = (source, first, ...lasts) => {
   assert(start >= 0 && Number.isFinite(end), `Missing production boundary: ${first}`);
   return source.slice(start, end);
 };
-const trafficList = await readFile(new URL('../apps/research-ui/traffic_list.js', import.meta.url), 'utf8');
-const trafficRequests = await readFile(new URL('../apps/research-ui/traffic_requests.js', import.meta.url), 'utf8');
 
 function fixture(appSource = app, trafficSource = traffic, count = 5000, extra = {}) {
   const stats = {};
@@ -135,7 +133,7 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   // by renderShellStatus in a baseline app.js from before the split.
   const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
   const api = runInNewContext(trafficSource + '\n' +
-    trafficList.slice(trafficList.indexOf('      function requestDomain(')) + trafficRequests + part(appSource, '      // A truncated or scheme-less target is not a URL to copy', '      function requestTraceRoot(') + rebuild + instrument +
+    part(appSource, '      function requestDomain(', '      function requestTraceRoot(') + rebuild + instrument +
     `;({renderRequests, selectRequest, moveRequestSelection, remountTrafficRows, renderTrafficNotKept: typeof renderTrafficNotKept === 'function' ? renderTrafficNotKept : undefined, ${added.map(name => `${name}: typeof ${name} === 'function' ? ${name} : undefined`).join(', ')}})`, context);
   const rows = () => elements.requestRows.querySelectorAll('.request-row');
   return {state, elements, document, stats, clearStats, api, rows, nodes, context};

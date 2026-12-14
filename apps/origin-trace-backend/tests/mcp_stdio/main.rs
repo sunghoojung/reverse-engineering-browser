@@ -1,230 +1,21 @@
+//! End-to-end tests of `reb-api mcp`, the stdio MCP projection of the
+//! loopback API. They stay one test binary (`--test mcp_stdio`), linked once,
+//! with one child module per topic beside this file. The shared harness is in
+//! support.rs.
+mod support;
+
 use serde_json::{Value, json};
 use std::{
     io::{BufRead, BufReader, Read, Write},
     net::TcpListener,
-    process::{Child, ChildStdin, Command, Stdio},
+    process::{ChildStdin, Command, Stdio},
     time::{Duration, Instant},
 };
-
-struct Server {
-    child: Child,
-    url: String,
-    _root: tempfile::TempDir,
-}
-impl Drop for Server {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-impl Server {
-    fn start() -> Self {
-        Self::start_on(0)
-    }
-    fn start_on(port: u16) -> Self {
-        Self::start_config(port, None, None)
-    }
-    /// A backend that serves the pausing debugger through this peer socket.
-    fn start_with_debugger(socket: &std::path::Path) -> Self {
-        Self::start_config(0, None, Some(socket))
-    }
-    fn start_config(
-        port: u16,
-        active_endpoint: Option<&std::path::Path>,
-        debugger_socket: Option<&std::path::Path>,
-    ) -> Self {
-        let root = tempfile::tempdir().unwrap();
-        let endpoint = root.path().join("endpoint");
-        let mut command = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
-        if let Some(socket) = debugger_socket {
-            command.arg("--native-debugger-socket").arg(socket);
-        }
-        if let Some(active_endpoint) = active_endpoint {
-            command
-                .arg("--active-endpoint-file")
-                .arg(active_endpoint)
-                .arg("--socket")
-                .arg(root.path().join("owned-disconnected-broker.sock"));
-        }
-        let mut child = command
-            .args(["--port", &port.to_string(), "--endpoint-file"])
-            .arg(&endpoint)
-            .args(["--store"])
-            .arg(root.path().join("events.jsonl"))
-            .args(["--trace-store"])
-            .arg(root.path().join("trace.jsonl"))
-            .args(["--signal-store"])
-            .arg(root.path().join("signals.jsonl"))
-            .args(["--artifacts"])
-            .arg(root.path().join("artifacts"))
-            .args(["--api-collection"])
-            .arg(root.path().join("collection.json"))
-            .args(["--local-analyst"])
-            .arg(root.path().join("analyst.json"))
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .unwrap();
-        let deadline = Instant::now() + Duration::from_secs(20);
-        let url = loop {
-            if let Ok(url) = std::fs::read_to_string(&endpoint) {
-                let url = url.trim().to_owned();
-                // Session and canonical files are separate atomic publications.
-                // Wait for both requested readiness signals, not just the first.
-                if !url.is_empty()
-                    && active_endpoint.is_none_or(|path| {
-                        std::fs::read_to_string(path).is_ok_and(|active| active.trim() == url)
-                    })
-                {
-                    break url;
-                }
-            }
-            assert!(
-                child.try_wait().unwrap().is_none(),
-                "backend exited during startup"
-            );
-            assert!(Instant::now() < deadline, "backend endpoint timeout");
-            std::thread::sleep(Duration::from_millis(20));
-        };
-        Self {
-            child,
-            url,
-            _root: root,
-        }
-    }
-}
-
-struct Mcp {
-    child: Child,
-    stdin: ChildStdin,
-    stdout: BufReader<std::process::ChildStdout>,
-    next_id: u64,
-}
-impl Drop for Mcp {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-impl Mcp {
-    fn start(url: &str, allow_effects: bool) -> Self {
-        let mut args = vec![
-            "mcp".to_owned(),
-            "--base-url".to_owned(),
-            url.to_owned(),
-            "--timeout".to_owned(),
-            "15".to_owned(),
-        ];
-        if allow_effects {
-            args.push("--allow-effects".to_owned());
-        }
-        Self::start_with(args)
-    }
-
-    fn start_with(args: Vec<String>) -> Self {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_reb-api"));
-        command
-            .args(&args)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
-        Self::from_command(&mut command)
-    }
-
-    fn from_command(command: &mut Command) -> Self {
-        let mut child = command.spawn().unwrap();
-        let stdin = child.stdin.take().unwrap();
-        let stdout = BufReader::new(child.stdout.take().unwrap());
-        let mut mcp = Self {
-            child,
-            stdin,
-            stdout,
-            next_id: 1,
-        };
-        let response = mcp.request(
-            "initialize",
-            json!({
-                "protocolVersion": "2025-06-18",
-                "capabilities": {},
-                "clientInfo": {"name": "reb-api-test", "version": "0.6.0"}
-            }),
-        );
-        assert_eq!(response["result"]["protocolVersion"], "2025-06-18");
-        assert_eq!(response["result"]["serverInfo"]["name"], "origin-trace");
-        assert_eq!(response["result"]["serverInfo"]["version"], "0.6.0");
-        mcp.notify(json!({
-            "jsonrpc": "2.0",
-            "method": "notifications/initialized"
-        }));
-        mcp
-    }
-
-    fn request(&mut self, method: &str, params: Value) -> Value {
-        let id = self.next_id;
-        self.next_id += 1;
-        self.send(&json!({
-            "jsonrpc": "2.0",
-            "id": id,
-            "method": method,
-            "params": params
-        }));
-        self.read_matching(id)
-    }
-
-    fn notify(&mut self, message: Value) {
-        self.send(&message);
-    }
-
-    fn send(&mut self, message: &Value) {
-        serde_json::to_writer(&mut self.stdin, message).unwrap();
-        self.stdin.write_all(b"\n").unwrap();
-        self.stdin.flush().unwrap();
-    }
-
-    fn read_matching(&mut self, id: u64) -> Value {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            assert!(
-                Instant::now() < deadline,
-                "timed out waiting for MCP response {id}"
-            );
-            let mut line = String::new();
-            let count = self.stdout.read_line(&mut line).unwrap();
-            assert!(count > 0, "MCP server closed stdout");
-            let message: Value = serde_json::from_str(line.trim()).unwrap();
-            if message["id"] == id {
-                return message;
-            }
-        }
-    }
-
-    /// Waits for the server to exit on its own, with stdin still open.
-    fn exit_code(&mut self) -> Option<i32> {
-        let deadline = Instant::now() + Duration::from_secs(20);
-        loop {
-            if let Some(status) = self.child.try_wait().unwrap() {
-                return status.code();
-            }
-            assert!(Instant::now() < deadline, "retired MCP server kept running");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    }
-}
-
-fn specification() -> Value {
-    serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap()
-}
-
-fn operation<'a>(spec: &'a Value, id: &str) -> (&'a str, &'a str, &'a Value) {
-    for (path, item) in spec["paths"].as_object().unwrap() {
-        for (method, definition) in item.as_object().unwrap() {
-            if definition["operationId"] == id {
-                return (method, path, definition);
-            }
-        }
-    }
-    panic!("missing operation {id}");
-}
+use support::agent::AgentFixture;
+use support::{
+    Mcp, Server, at_level, closed_loopback, operation, publish, refused, repo_path,
+    response_schema, specification, tool_names, tool_text,
+};
 
 fn required_parameters(definition: &Value) -> Vec<String> {
     definition["parameters"]
@@ -240,24 +31,6 @@ fn is_binary(definition: &Value) -> bool {
     definition["responses"]["200"]["content"]
         .get("application/octet-stream")
         .is_some()
-}
-
-fn response_schema(spec: &Value, definition: &Value) -> Value {
-    let schema = &definition["responses"]["200"]["content"]["application/json"]["schema"];
-    let mut document = if let Some(reference) = schema["$ref"].as_str() {
-        let pointer = reference.strip_prefix('#').unwrap();
-        spec.pointer(pointer).unwrap().clone()
-    } else {
-        schema.clone()
-    };
-    if let Some(object) = document.as_object_mut() {
-        object.insert("components".to_owned(), spec["components"].clone());
-    }
-    document
-}
-
-fn tool_text(message: &Value) -> &str {
-    message["result"]["content"][0]["text"].as_str().unwrap()
 }
 
 /// A retained artifact of `kind` in the backend's store, with `body` as its
@@ -387,17 +160,6 @@ fn analyst_runs_need_the_sensitive_confirmation_only_for_a_sensitive_artifact() 
     );
 }
 
-/// One `reb-api mcp` connection at a permission level.
-fn at_level(server: &Server, level: &str) -> Mcp {
-    Mcp::start_with(vec![
-        "mcp".into(),
-        "--base-url".into(),
-        server.url.clone(),
-        "--permission".into(),
-        level.into(),
-    ])
-}
-
 fn run_wasm(mcp: &mut Mcp, body: Value) -> Value {
     mcp.request(
         "tools/call",
@@ -413,15 +175,6 @@ fn stored_runs(server: &Server) -> Value {
     );
     assert_eq!(listed["result"]["isError"], false, "{listed}");
     serde_json::from_str(tool_text(&listed)).unwrap()
-}
-
-/// A call the projection refused before sending anything: a JSON-RPC error
-/// that carries no tool result.
-fn refused(answer: &Value) -> bool {
-    answer.get("result").is_none()
-        && answer["error"]["message"]
-            .as_str()
-            .is_some_and(|message| message.ends_with("No request was sent"))
 }
 
 const SECRET_MODULE: &str =
@@ -1178,13 +931,6 @@ fn serve_http(status: &str, body: &[u8]) -> String {
     format!("http://{address}")
 }
 
-fn closed_loopback() -> String {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    drop(listener);
-    format!("http://127.0.0.1:{port}")
-}
-
 #[test]
 fn mcp_help_names_explicit_endpoint_sources_and_effects_flag() {
     let output = Command::new(env!("CARGO_BIN_EXE_reb-api"))
@@ -1413,19 +1159,6 @@ fn reb_api_mcp_wrapper_selects_one_session_and_can_pass_effects() {
     );
 }
 
-/// Publishes `url` at `path` as a running backend does. The file has a live
-/// publisher until the returned value drops.
-fn publish(path: &std::path::Path, url: &str) -> origin_trace_backend::PublishedEndpoint {
-    let address = url.trim_start_matches("http://").parse().unwrap();
-    origin_trace_backend::PublishedEndpoint::new(Some(path), address).unwrap()
-}
-
-fn repo_path(relative: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative)
-}
-
 struct LiveApi {
     url: String,
     addr: std::net::SocketAddr,
@@ -1434,6 +1167,7 @@ struct LiveApi {
     stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
     worker: Option<std::thread::JoinHandle<()>>,
 }
+
 impl LiveApi {
     fn start() -> Self {
         use std::sync::{
@@ -1480,6 +1214,7 @@ impl LiveApi {
         }
     }
 }
+
 fn serve_live_request(
     stream: &mut std::net::TcpStream,
     health: &std::sync::Mutex<Value>,
@@ -1520,6 +1255,7 @@ fn serve_live_request(
     )?;
     stream.write_all(&bytes)
 }
+
 fn fixture_session_context(health: &Value) -> Value {
     let capture = health["capture_mode"].as_str().unwrap_or("unknown");
     let broker = health["broker_connected"].as_bool() == Some(true);
@@ -1561,6 +1297,7 @@ fn fixture_session_context(health: &Value) -> Value {
         "consistency": "independent_debugger_snapshot_and_manifest_tail"
     })
 }
+
 impl Drop for LiveApi {
     fn drop(&mut self) {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1936,207 +1673,10 @@ fn session_context_reports_actual_mcp_admission_and_action_guidance() {
     }
 }
 
+// The JavaScript worker re-runs this harness with `--ignored --exact
+// __reb_javascript_worker`, so the entry stays at the crate root, where its
+// test path is the bare name.
 origin_trace_backend::javascript_worker_test_entry!();
-
-fn tool_names(response: &Value) -> Vec<String> {
-    response["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|tool| tool["name"].as_str().unwrap().to_owned())
-        .collect()
-}
-
-/// A stand-in for run-live-session.sh: it runs the real backend in live mode
-/// with the same ready line, TERM cleanup and capture labels, records the
-/// switches it was given, and copies the invocation site file it was asked to
-/// arm. A stand-in browser records how it was invoked and, like a connected
-/// capture browser, adds a native record to the session's store.
-#[cfg(unix)]
-struct AgentFixture {
-    root: tempfile::TempDir,
-    home: std::path::PathBuf,
-    sessions: std::path::PathBuf,
-    socket: std::path::PathBuf,
-    record: std::path::PathBuf,
-    _broker: std::os::unix::net::UnixListener,
-}
-
-#[cfg(unix)]
-impl AgentFixture {
-    fn new() -> Self {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let home = root.path().join("home");
-        let sessions = root.path().join("sessions");
-        std::fs::create_dir_all(&home).unwrap();
-        let socket = root.path().join("broker.sock");
-        let broker = std::os::unix::net::UnixListener::bind(&socket).unwrap();
-        let record = root.path().join("brave-args");
-        let brave = root.path().join("brave.sh");
-        let event = r#"{"protocol_version":3,"session_id":"1","sequence_number":"1","monotonic_time_ns":"1","navigation_id":"1","frame_id":"1","artifact_id":"0","request_id":"1","process_id":7,"category":"network","type":"request_started","payload_encoding":"hex","payload":"","payload_size":0}"#;
-        std::fs::write(
-            &brave,
-            format!(
-                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{record}'\nfor arg; do case $arg in --user-data-dir=*) profile=${{arg#--user-data-dir=}};; esac; done\nprintf '%s\\n' '{event}' >> \"$(dirname \"$profile\")/events.jsonl\"\n",
-                record = record.display()
-            ),
-        )
-        .unwrap();
-        let launcher = root.path().join("launcher.sh");
-        std::fs::write(
-            &launcher,
-            format!(
-                r#"#!/bin/bash
-set -euo pipefail
-mkdir -p "$REB_LIVE_SESSION_ROOT"
-dir="$REB_LIVE_SESSION_ROOT/$((4242 + $(ls "$REB_LIVE_SESSION_ROOT" | wc -l)))"
-mkdir -p "$dir/profile" "$dir/artifacts"
-printf '%s\n' "$REB_NATIVE_WASM_DISPATCH $REB_CAPTURE_CATEGORY_MASK $REB_USE_SYSTEM_KEYCHAIN $REB_CONSOLE_DOCUMENT_START $REB_CAPTURE_REQUEST_CONTENT ${{REB_NATIVE_JS_INVOCATION_SITES-unset}} ${{REB_NATIVE_JS_INVOCATION_DIGESTS-unset}}" > "$dir/options"
-printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_IF_SUPPORTED-unset}} ${{REB_JS_INVOCATION_SITE_STORE-unset}}" > "$dir/site-store"
-printf '%s\n' "${{REB_NATIVE_JS_INVOCATION_LIVE-unset}}" > "$dir/live"
-printf '%s\n' "${{REB_NATIVE_REQUEST_STACKS-unset}} ${{REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED-unset}} ${{REB_NATIVE_PROMISE_STACKS-unset}}" > "$dir/stacks"
-printf '%s\n' "${{REB_RESEARCH_PROFILE_ROOT-unset}} ${{REB_FRESH_PROFILE-unset}} ${{REB_CAPTURE_DURATION_SECONDS-unset}} ${{REB_NATIVE_QUIET_MODE-unset}} ${{REB_CAPTURE_CANVAS_IMAGES-unset}} ${{REB_CAPTURE_BROWSER_INTERNAL-unset}} ${{REB_CAPTURE_EXTENSION_TRAFFIC-unset}} ${{REB_NATIVE_DEBUGGER-unset}}" > "$dir/session"
-labels=()
-if [[ -n "${{REB_NATIVE_JS_INVOCATION_SITES-}}" ]]; then
-  cp "$REB_NATIVE_JS_INVOCATION_SITES" "$dir/sites"
-  labels+=(--js-invocation-session-sites "$REB_NATIVE_JS_INVOCATION_SITES" --js-invocation-session-state armed)
-  [[ "$REB_NATIVE_JS_INVOCATION_DIGESTS" == 1 ]] && labels+=(--js-invocation-session-digests)
-  # The real launcher's following session, for a Brave that follows revisions.
-  if [[ "${{REB_NATIVE_JS_INVOCATION_LIVE-0}}" == 1 ]]; then
-    printf '0\n' > "$dir/generation"
-    labels+=(--js-invocation-session-generation "$dir/generation")
-  fi
-fi
-# The real launcher's labels.
-[[ "$REB_CAPTURE_REQUEST_CONTENT" == 1 ]] && labels+=(--session-request-content)
-[[ "$REB_CONSOLE_DOCUMENT_START" == 1 ]] && labels+=(--session-document-start)
-[[ "${{REB_NATIVE_REQUEST_STACKS-0}}" == 1 ]] && labels+=(--session-request-stacks)
-ln -s "test-host-$$" "$dir/profile/SingletonLock"
-# The stand-in broker holds its event store guard for its life, as the real
-# broker does; the backend reads that lock as the broker running.
-guard="$dir/events.jsonl.reb-lock-v1"
-printf 'REB_EVIDENCE_GUARD_V1\n' > "$guard"
-chmod 600 "$guard"
-python3 -I -c 'import fcntl, os, sys, time
-fd = os.open(sys.argv[1], os.O_RDONLY)
-fcntl.flock(fd, fcntl.LOCK_EX)
-open(sys.argv[2], "w").close()
-time.sleep(3600)' "$guard" "$dir/broker.ready" &
-broker=$!
-echo "$broker" > "$dir/broker.pid"
-for _ in $(seq 1 400); do [[ -e "$dir/broker.ready" ]] && break; sleep 0.05; done
-"{backend}" --port 0 --endpoint-file "$dir/research-ui.endpoint" \
-  --active-endpoint-file "$REB_ACTIVE_ENDPOINT_FILE" \
-  --store "$dir/events.jsonl" --trace-store "$dir/trace.jsonl" \
-  --signal-store "$dir/signals.jsonl" --artifacts "$dir/artifacts" \
-  --api-collection "$dir/c.json" --local-analyst "$dir/a.json" \
-  --js-invocation-site-store "$REB_JS_INVOCATION_SITE_STORE" \
-  --socket "$TEST_BROKER_SOCKET" --brave-binary "$REB_BRAVE_BINARY" \
-  --brave-profile "$dir/profile" --launcher-pid "$$" ${{labels[@]+"${{labels[@]}}"}} >/dev/null 2>&1 &
-backend=$!
-trap 'kill "$broker" 2>/dev/null || true; wait "$broker" 2>/dev/null || true; kill "$backend" 2>/dev/null; wait "$backend" 2>/dev/null; echo ended > "$dir/ended"; exit 0' TERM
-for _ in $(seq 1 400); do [[ -s "$dir/research-ui.endpoint" ]] && break; sleep 0.05; done
-echo "Origin Trace live session $(basename "$dir")"
-# A test that fails before it ends this session removes the root without
-# stopping it. The backend waits on this launcher, so stop it here instead of
-# leaving both running.
-while kill -0 "$backend" 2>/dev/null && [[ -d "$dir" ]]; do sleep 0.2; done
-if [[ ! -d "$dir" ]]; then
-  kill "$broker" "$backend" 2>/dev/null || true
-  exit 0
-fi
-wait "$backend"
-"#,
-                backend = env!("CARGO_BIN_EXE_origin-trace-backend")
-            ),
-        )
-        .unwrap();
-        for script in [&brave, &launcher] {
-            std::fs::set_permissions(script, std::fs::Permissions::from_mode(0o700)).unwrap();
-        }
-        Self {
-            home,
-            sessions,
-            socket,
-            record,
-            _broker: broker,
-            root,
-        }
-    }
-
-    /// `reb-api mcp` that may start sessions, run from a shell whose
-    /// environment carries every capture switch the packaged app sets. None
-    /// of them may reach an agent session.
-    fn mcp(&self) -> Mcp {
-        self.mcp_with(&["--allow-effects", "--allow-session-start"])
-    }
-
-    fn mcp_with(&self, admission: &[&str]) -> Mcp {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_reb-api"));
-        command
-            .arg("mcp")
-            .args(admission)
-            .args(["--require-live", "--timeout", "15"])
-            .env("HOME", &self.home)
-            .env(
-                "REB_LIVE_SESSION_SCRIPT",
-                self.root.path().join("launcher.sh"),
-            )
-            .env("REB_LIVE_SESSION_ROOT", &self.sessions)
-            .env("REB_BRAVE_BINARY", self.root.path().join("brave.sh"))
-            .env("REB_CONSOLE_DOCUMENT_START", "1")
-            .env("REB_CAPTURE_REQUEST_CONTENT", "1")
-            .env(
-                "REB_NATIVE_JS_INVOCATION_SITES",
-                self.root.path().join("sites.json"),
-            )
-            .env("REB_NATIVE_JS_INVOCATION_DIGESTS", "1")
-            .env("REB_NATIVE_JS_INVOCATION_IF_SUPPORTED", "1")
-            .env("REB_NATIVE_REQUEST_STACKS", "1")
-            .env("REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED", "1")
-            .env("REB_NATIVE_PROMISE_STACKS", "1")
-            .env("REB_CAPTURE_DURATION_SECONDS", "60")
-            .env(
-                "REB_RESEARCH_PROFILE_ROOT",
-                self.root.path().join("app-profiles"),
-            )
-            .env("REB_FRESH_PROFILE", "1")
-            // Only a session that names the pausing debugger turns it on.
-            .env("REB_NATIVE_DEBUGGER", "1")
-            .env("REB_CAPTURE_BROWSER_INTERNAL", "1")
-            .env("REB_CAPTURE_EXTENSION_TRAFFIC", "1")
-            .env(
-                "REB_JS_INVOCATION_SITE_STORE",
-                self.root.path().join("app-sites.json"),
-            )
-            .env("TEST_BROKER_SOCKET", &self.socket)
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::null());
-        Mcp::from_command(&mut command)
-    }
-
-    fn session(&self, id: &str) -> std::path::PathBuf {
-        self.sessions.join(id)
-    }
-
-    fn agent_sessions(&self) -> std::path::PathBuf {
-        self.home.join(".config/origin-trace/agent-sessions")
-    }
-
-    fn wait_ended(&self, id: &str) {
-        let path = self.session(id).join("ended");
-        let deadline = Instant::now() + Duration::from_secs(10);
-        while !path.exists() {
-            assert!(
-                Instant::now() < deadline,
-                "the launcher was not asked to stop"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
-    }
-}
 
 /// Browser use end to end on a session this connection started: the
 /// browser tools are listed at full, page text is never a model parameter,
@@ -3163,6 +2703,7 @@ struct ObservationStore {
     path: std::path::PathBuf,
     sequence: u64,
 }
+
 impl ObservationStore {
     const PROCESS: u64 = 4747;
     fn append(&mut self, category: &str, kind: &str, fields: Value, payload: &[u8]) -> String {

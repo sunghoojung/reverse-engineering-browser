@@ -2214,7 +2214,9 @@ capture, fetch anything or change a row.
 
 | Location | Responsibility |
 | --- | --- |
-| `index.html`, `app.css` | Document structure and visual layout |
+| `index.html` | Document structure |
+| `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
@@ -2314,6 +2316,13 @@ run in the middle of startup.
 in load order for the checks that read production code by text. The native
 scheme handler, packaging script and backend `UI_ASSETS` explicitly list shipped
 assets.
+
+The stylesheets apply in the order `index.html` links them: `app.css` and
+the stylesheets listed right after it above, in that order, then the feature
+stylesheets. `app.css` and those listed after it were one stylesheet split at
+section boundaries, so a later rule still overrides an earlier one of the same
+specificity: add a rule to the file that holds its screen's section, and move
+a rule to another file only where the cascade order stays the same.
 
 Traffic shows every native request row independently; host, method and time
 never merge rows. A row is hidden only by an explicit, counted, reversible
@@ -2429,7 +2438,7 @@ for text on its own base, so the light theme darkens each one, keeping its hue,
 to at least 4.6:1 on every panel.
 
 Every color keeps one meaning on every screen. The tokens sit at the top of
-`app.css` and the rules that apply them in its closing color system block:
+`app.css` and the rules that apply them in `color_system.css`:
 
 | Meaning | Colors | Where |
 | --- | --- | --- |

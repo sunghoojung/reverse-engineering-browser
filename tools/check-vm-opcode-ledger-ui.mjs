@@ -17,7 +17,7 @@ await assert.rejects(() => model.inspectLedger(text, definition + ' '));
 await assert.rejects(() => model.inspectLedger(text.replace('"entries":', '"entries":[],"entries":'), definition));
 await assert.rejects(() => model.inspectLedger(' '.repeat(1048577), definition));
 const context = {TextEncoder, crypto: webcrypto};
-const browserSource = await Promise.all(['captured_client.js', 'vm_static.js', 'vm_opcode_ledger.js'].map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')));
+const browserSource = await Promise.all(['captured_client_templates.js', 'captured_client.js', 'captured_export_dialog.js', 'vm_static.js', 'vm_opcode_ledger.js'].map(name => readFile(new URL('../apps/research-ui/' + name, import.meta.url), 'utf8')));
 const portable = runInNewContext(browserSource.join('\n') + ';vmOpcodeLedger', context);
 assert.deepEqual(JSON.parse(JSON.stringify(await portable.inspectLedger(text, definition))), inspectLedger(text, definition));
 const source = await readFile(new URL('../apps/research-ui/vm_opcode_ledger_view.js', import.meta.url), 'utf8');

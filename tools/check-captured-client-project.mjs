@@ -10,7 +10,7 @@ import {runInNewContext} from 'node:vm';
 import {network,savedRequests} from './saved-traffic-fixture.mjs';
 
 const root = resolve(new URL('..',import.meta.url).pathname);
-const code = await Promise.all(['traffic_view.js','captured_client.js'].map(name=>readFile(join(root,'apps/research-ui',name),'utf8')));
+const code = await Promise.all(['traffic_view.js','captured_client_templates.js','captured_client.js','captured_export_dialog.js'].map(name=>readFile(join(root,'apps/research-ui',name),'utf8')));
 const globals = {TextEncoder,TextDecoder,Uint8Array,URL,atob,btoa,AbortController,setTimeout,clearTimeout};
 const api = runInNewContext(code.join('\n')+'\n;({capturedRequestIdentity,capturedClientCapture,capturedClientRun,capturedClientProject,capturedClientZip,capturedClientIssues,capturedClientSend})',globals);
 const copy = value => JSON.parse(JSON.stringify(value));

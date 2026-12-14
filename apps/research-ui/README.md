@@ -2123,7 +2123,8 @@ capture, fetch anything or change a row.
 | `traffic_copy.js` | The row menu (right-click, Shift+F10 and the strip's Copy): Copy URL, Copy as cURL and Copy as fetch from the row's HAR entry, and Export HAR… |
 | `evidence_names.js` | Researcher names: exact identities, the closed names document, its Analyst-library store, the inline rename editor and the command palette provider |
 | `wasm_function_names.js` | Wasm function names in Inspect, the Graph and its function list, Flow cards, Initiator frames and cross-references: inert name spans, the F2 and Rename entry points, and in-place refresh after a rename |
-| `captured_client.js`, `captured_export_formats.js` | Saved-capture identity, local export dialog, and the client-project/HAR/SDL generators shared with offline commands |
+| `captured_client.js`, `captured_client_templates.js`, `captured_export_formats.js` | Saved-capture identity and the client-project/HAR/SDL generators shared with offline commands; the templates file holds the project's fixed Go sources and README |
+| `captured_export_dialog.js` | The local Export dialog over those generators and the backend's HAR of Traffic rows |
 | `source_tree.js` | The Sources navigator: frame, group, origin and folder model, hand-parsed non-special URLs, mounted-window rows, keyboard, type-ahead and filter; `app.js` supplies the catalog and the open path |
 | `debugger_sidebar.js`, `debugger_sidebar.css` | The Sources debugger sidebar: its section registry, the Threads view, Watch rules, Observations and Pausing, and their reads of `get_native_debugger` and `get_request_stack` |
 | `debugger_pause.js`, `debugger_pause.css` | The pausing debugger experiment: its five sidebar sections (Pause, Breakpoints, Call stack, Scope, Watch), their `native_debugger_action` commands and the title bar's **Pausing debugger on** label |

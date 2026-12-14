@@ -513,8 +513,9 @@ pause lasts and never stored. `tools/check-debugger-pause-ui.mjs` drives the
 sections offline.
 
 Sections come from one registry, so a later change adds its own; the pausing
-debugger adds its sections here. `debugger_sidebar.js` loads right after
-`command_palette.js`, so `addSection` exists while any later script evaluates:
+debugger adds its sections here. Only `command_palette.js` and
+`evidence_chips.js` load before `debugger_sidebar.js`, so `addSection` exists
+while any later script evaluates:
 
 ```js
 const remove = globalThis.RebDebuggerSidebar.addSection({

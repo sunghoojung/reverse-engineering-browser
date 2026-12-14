@@ -238,7 +238,8 @@ chips.formatEvidenceTime(ns);   // {text: '+12.345 s', title, exact}; timeElemen
 The status bar is four slots: the connection chip (Live, Stored, Ended,
 Stopped, Degraded, Not responding, Offline or Malformed, whose facts list the
 session, backend, broker, artifact receiver, retained evidence and last
-update), the request count, one gap chip and **Local only**. The gap chip is
+update), the request count, one gap chip and **Local only**, which is hidden
+while the session on screen has data sharing on. The gap chip is
 the total of every class the summaries count, in the tone of the worst; a
 single class keeps its own noun (`2 sampling budgets (vm)`), and zero gaps
 draws no chip. Its breakdown has one row per class with its scope, meaning and
@@ -794,7 +795,8 @@ list or sign-in check is killed, a CLI ends with every process it started, a
 Grok session still checking its setup never starts, and the agent turns off
 ([`check-agent-sharing.swift`](../../tools/check-agent-sharing.swift) drives
 each of these through the bridge). While the live session on screen shares,
-the titlebar shows **Data sharing on**, and clicking it opens Settings.
+the titlebar shows **Data sharing on**, and clicking it opens Settings; the
+status bar's **Local only** mark is hidden until sharing is off again.
 
 Data sharing does not gate `reb-api mcp`. Coding agents connected through
 `scripts/reb-api-mcp.sh` follow their own `--permission` or `--allow-content`

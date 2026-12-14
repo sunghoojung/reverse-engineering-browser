@@ -5421,8 +5421,9 @@ final class OriginTraceRenderedUITests: XCTestCase {
     let ui = try await prepare(windowSizes[0])
     let expected = try Expectations.load()
     try await ui.waitUntil("document.getElementById('session-sharing').hidden === false", "the titlebar does not say data sharing is on")
-    let shown = try await ui.json("({text: document.getElementById('session-sharing').textContent, title: document.getElementById('session-sharing').title})")
+    let shown = try await ui.json("({text: document.getElementById('session-sharing').textContent, title: document.getElementById('session-sharing').title, localOnly: document.getElementById('local-only').hidden})")
     XCTAssertEqual(shown["text"] as? String, "Data sharing on", "\(shown)")
+    XCTAssertEqual(shown["localOnly"] as? Bool, true, "the status bar claims Local only beside Data sharing on: \(shown)")
     XCTAssertTrue((shown["title"] as? String ?? "").contains("model provider"), "\(shown)")
     for size in windowSizes {
       try await ui.resize(width: size.width, height: size.height)
@@ -5455,6 +5456,8 @@ final class OriginTraceRenderedUITests: XCTestCase {
       var stored = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.settingsStore))) as? [String: Any]
       XCTAssertEqual(stored?["data_sharing"] as? Bool, false, "\(String(describing: stored))")
       try await ui.waitUntil("document.getElementById('session-sharing').hidden", "the titlebar still names data sharing")
+      let localOnly = try await ui.value("document.getElementById('local-only').hidden") as? Bool
+      XCTAssertEqual(localOnly, false, "the status bar says Local only again once sharing is off")
       if try await ui.value("document.getElementById('agent-dock').hidden") as? Bool == true { try await ui.click("#agent-toggle") }
       try await ui.waitUntil("document.getElementById('agent-surface').textContent.includes('Data sharing is off')",
         "the dock does not say data sharing is off")

@@ -509,14 +509,18 @@
 
   // Data sharing for the session on screen (macos/Preferences.swift): while
   // it is on, the titlebar says so for the whole session, as it names the
-  // functions a capture tracks, and the label opens Settings. Native sends it
-  // with every state. The stored workspace (reb:) has no agent, so nothing
-  // there can be shared and the label stays hidden.
+  // functions a capture tracks, and the label opens Settings. The status
+  // bar's Local only mark would then contradict it, so it is hidden until
+  // sharing is off again. Native sends sharing with every state. The stored
+  // workspace (reb:) has no agent, so nothing there can be shared: the label
+  // stays hidden and the mark shown.
   const sharingLabel = document.getElementById('session-sharing');
+  const localOnlyMark = document.getElementById('local-only');
   function renderSharing(sharing) {
     if (!sharingLabel || !sharing || typeof sharing !== 'object') return;
     const on = sharing.on === true && globalThis.location?.protocol !== 'reb:';
     sharingLabel.hidden = !on;
+    if (localOnlyMark) localOnlyMark.hidden = on;
     if (!on) return;
     sharingLabel.title = 'Data sharing is on for this session: once you turn the agent on, what its permission level allows goes to its model provider. '
       + 'Open Settings to turn sharing off, which applies at once.';

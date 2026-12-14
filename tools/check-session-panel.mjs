@@ -433,10 +433,14 @@ assert.deepEqual(posted.at(-1), {op: 'start', mode: 'metadata'}, 'a held mode st
 // Data sharing rides on every state: the titlebar names it while the session
 // on screen has it on, and the label opens Settings.
 const sharingLabel = document.getElementById('session-sharing');
+const localOnlyMark = document.getElementById('local-only');
 assert(sharingLabel, 'index.html declares the data sharing label');
+assert(localOnlyMark, 'index.html declares the Local only mark');
 assert.equal(sharingLabel.hidden, true, 'hidden until native says sharing is on');
+assert.equal(localOnlyMark.hidden, false, 'the status bar says Local only while sharing is off');
 push({panel: 'hidden', sharing: {on: true, saved: true}});
 assert.equal(sharingLabel.hidden, false, 'the titlebar names data sharing while it is on');
+assert.equal(localOnlyMark.hidden, true, 'Local only is not claimed while data sharing is on');
 assert.equal(sharingLabel.textContent, 'Data sharing on');
 assert.match(sharingLabel.title, /model provider/);
 assert.match(sharingLabel.getAttribute('aria-label'), /^Data sharing on\. /);
@@ -445,8 +449,10 @@ await settle();
 assert.deepEqual(posted.at(-1), {op: 'openSettings'}, 'the label opens Settings');
 push({panel: 'hidden', sharing: {on: false, saved: true}});
 assert.equal(sharingLabel.hidden, true, 'a session without sharing shows no label');
+assert.equal(localOnlyMark.hidden, false, 'Local only returns once sharing is off');
 push({panel: 'hidden'});
 assert.equal(sharingLabel.hidden, true, 'a state without sharing changes nothing');
+assert.equal(localOnlyMark.hidden, false);
 
 // A session that ended after it started, with its folder: Review Session opens
 // its evidence, Start Again repeats the choices. A close the researcher chose

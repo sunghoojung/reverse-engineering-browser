@@ -37,7 +37,30 @@ The driver, [`check-origin-trace-rendered-ui.mjs`](../check-origin-trace-rendere
 the bundle is built unhosted and the host is supplied only in the `.xctestrun`
 description. This is the documented format, not a private launch path.
 
-Inside the app, [`OriginTraceRenderedUITests.swift`](OriginTraceRenderedUITests.swift)
+The tests are the methods of one `XCTestCase` class,
+`OriginTraceRenderedUITests`. XCTest runs them in alphabetical order of their
+names, some start from state an earlier one leaves (Analyst with a saved file,
+for one), and the driver names them as `OriginTraceRenderedUITests/<test>` in
+`--only` and the launch pass, so the class stays whole across files:
+
+- [`OriginTraceRenderedUITests.swift`](OriginTraceRenderedUITests.swift)
+  declares the class with its stored properties, which an extension cannot
+  hold, and the helpers several areas share.
+- Each `OriginTraceRenderedUITests+<Area>.swift` extends it with one screen's
+  or feature's tests and their own helpers: `Traffic`, `TrafficRequestDetail`,
+  `Sources`, `Wasm`, `VmLab`, `Debugger`, `Console`, `Flow`, `Backtrace`,
+  `BackendMap`, `Workspace` (dividers, navigation, keyboard order and removed
+  features), `AgentDock`, `StartPanel`, `LiveSession`, `NativeWorkspace`,
+  `Decoder` and `Settings` (with the two launch-pass tests).
+- [`Harness.swift`](Harness.swift) drives the window and page,
+  [`PageSignal.swift`](PageSignal.swift) hands a test a message the page posts
+  as it arrives, and [`Expectations.swift`](Expectations.swift) decodes the
+  fixture facts the driver passes in `REB_RENDERED_UI_EXPECT`.
+
+A new Swift file must also join the test target's Sources build phase in
+[`project.pbxproj`](OriginTraceRenderedUITests.xcodeproj/project.pbxproj).
+
+Inside the app, [`Harness.swift`](Harness.swift)
 reactivates the same instance through Launch Services, because `xcodebuild`
 starts the host in the background and WebKit ignores input to an inactive
 window. Clicks and keys both reactivate the host before sending `NSEvent`s to
@@ -65,8 +88,8 @@ the one it ran in ends it. WebKit's public `callAsyncJavaScript` and
 transient activation when that gesture ends, after any timer or fetch the
 script started. A harness script that ended between a native press and its
 click took the click's activation, and WebKit refused the clipboard write the
-click made with `NotAllowedError`. The driver refuses a harness that calls the
-public methods.
+click made with `NotAllowedError`. The driver refuses any harness Swift file
+that calls the public methods.
 
 No smoke flag or test hook exists in the product, and nothing here uses the
 Chrome DevTools Protocol. The evidence is synthetic; this suite does not

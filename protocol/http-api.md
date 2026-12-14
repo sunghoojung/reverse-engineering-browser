@@ -1079,12 +1079,12 @@ scheme behavior is not guaranteed to match the Rust backend in every detail.
 
 The specification describes current HTTP API routes, query parameters,
 body-size ceilings, conditional responses and known application errors. Trace,
-request-signal and VM schemas are embedded from their versioned protocol files
-so the OpenAPI document is portable. Update embedded schemas whenever their
-versioned source changes. A backend test fails when the `VmOpcodeWorkspace`
-component differs from
-[`vm-opcode-workspace-v2.schema.json`](vm-opcode-workspace-v2.schema.json) in
-anything but `$schema`, `$id` and `x-source`, descriptions included.
+request-signal, evidence package, owned opcode experiment and VM schemas are
+embedded from their versioned protocol files so the OpenAPI document is
+portable. Update embedded schemas whenever their versioned source changes. A
+backend test pairs every embedded copy with its `*.schema.json` file and fails
+when a copy differs from its file in anything but `$schema`, `$id` and
+`x-source`, descriptions included, or when a new copy has no pair.
 The VM HTTP response additionally allows its actual optional `selection` and
 `results_view` fields.
 

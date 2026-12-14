@@ -1,0 +1,164 @@
+//! The tool list, its descriptions and input schemas, and the projection
+//! policy it requires.
+use super::*;
+
+#[test]
+fn tools_follow_the_openapi_read_only_projection() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let listed = tools(&spec, &ops, false).unwrap();
+    let names = listed
+        .iter()
+        .map(|tool| tool["name"].as_str().unwrap().to_owned())
+        .collect::<std::collections::BTreeSet<_>>();
+    let eligible = ops
+        .iter()
+        .filter(|(_, operation)| read_only_eligible(&spec, &operation.2))
+        .map(|(id, _)| id.clone())
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(names, eligible);
+    assert!(names.contains("get_health"));
+    assert!(names.contains("get_analysis_catalog"));
+    assert!(!names.contains("debugger_action"));
+    assert!(!names.contains("get_vm_analysis"));
+    let health = listed
+        .iter()
+        .find(|tool| tool["name"] == "get_health")
+        .unwrap();
+    assert_eq!(health["annotations"]["readOnlyHint"], true);
+    assert_eq!(health["annotations"]["destructiveHint"], false);
+    assert_eq!(health["annotations"]["openWorldHint"], false);
+    assert_eq!(health["inputSchema"]["additionalProperties"], false);
+    assert!(health["title"].as_str().unwrap().contains("health"));
+    let all = tools(&spec, &ops, true).unwrap();
+    assert_eq!(all.len(), ops.len());
+    for tool in listed.iter().chain(all.iter()) {
+        assert!(
+            !schema_has_ref_or_extension(&tool["inputSchema"]),
+            "{} input schema still has an OpenAPI $ref or extension",
+            tool["name"]
+        );
+        jsonschema::validator_for(&tool["inputSchema"]).unwrap_or_else(|error| {
+            panic!("{} input schema did not compile: {error}", tool["name"])
+        });
+        if tool["annotations"]["readOnlyHint"] == true {
+            assert_eq!(tool["annotations"]["destructiveHint"], false);
+        }
+    }
+    assert!(!all.iter().any(|tool| tool["name"] == "debugger_action"
+        || tool["name"] == "get_debugger"
+        || tool["name"] == "get_debugger_source"));
+    let capture = all
+        .iter()
+        .find(|tool| tool["name"] == "capture_action")
+        .unwrap();
+    assert_eq!(capture["annotations"]["destructiveHint"], true);
+    let analysis = all
+        .iter()
+        .find(|tool| tool["name"] == "get_vm_analysis")
+        .unwrap();
+    assert_eq!(analysis["annotations"]["readOnlyHint"], false);
+    assert_eq!(analysis["annotations"]["destructiveHint"], true);
+    assert!(all.iter().any(|tool| {
+        tool["name"] == "get_artifact_content"
+            && tool["description"]
+                .as_str()
+                .unwrap()
+                .contains("does not return this binary body")
+    }));
+}
+
+#[test]
+fn tool_descriptions_name_action_inputs_and_parameter_meaning() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    let all = tools(&spec, &ops, true).unwrap();
+    let find = |name: &str| all.iter().find(|tool| tool["name"] == name).unwrap();
+    let text = |name: &str| find(name)["description"].as_str().unwrap().to_owned();
+    let console = text("native_console_action");
+    assert!(console.contains("start(document_start?, url)"), "{console}");
+    assert!(
+        console.contains("arm_document_start(confirm_document_start=true, scripts, session_id)"),
+        "{console}"
+    );
+    assert!(
+        console.contains("connect_live(binding_id, confirm_live=true, target_id)"),
+        "{console}"
+    );
+    let capture = text("capture_action");
+    assert!(capture.contains("stop()") && capture.contains("clear(confirm=true)"));
+    assert!(text("get_events").starts_with("Read native events"));
+    assert!(text("get_session_summary").contains("checks"));
+    let after = find("get_events")["inputSchema"]["properties"]["after"]["description"]
+        .as_str()
+        .unwrap();
+    assert!(after.starts_with("Byte cursor"), "{after}");
+    assert!(after.contains("Canonical decimal"), "{after}");
+    for tool in &all {
+        let description = tool["description"].as_str().unwrap();
+        assert!(description.len() <= 2048, "{}", tool["name"]);
+        assert!(!description.contains("Existing local research UI operation"));
+    }
+    let read_only = tools(&spec, &ops, false).unwrap();
+    for name in ["get_session_summary", "wait_for_events", "get_events"] {
+        assert!(read_only.iter().any(|tool| tool["name"] == name), "{name}");
+    }
+}
+
+#[test]
+fn projection_requires_the_page_policy() {
+    let mut spec = specification().unwrap();
+    spec["x-reb-mcp"]["page"] = json!({"extension": "page"});
+    let ops = operations(&spec).unwrap();
+    let error = tools(&spec, &ops, false).unwrap_err();
+    assert!(error.contains("Unsupported MCP page policy"), "{error}");
+}
+
+#[test]
+fn projection_rejects_an_unknown_oversized_json_policy() {
+    let mut spec = specification().unwrap();
+    spec["x-reb-mcp"]["oversized_json"] = json!("truncate");
+    let ops = operations(&spec).unwrap();
+    let error = tools(&spec, &ops, false).unwrap_err();
+    assert!(error.contains("Unsupported x-reb-mcp"), "{error}");
+}
+
+fn schema_has_ref_or_extension(value: &serde_json::Value) -> bool {
+    match value {
+        serde_json::Value::Object(fields) => {
+            fields
+                .keys()
+                .any(|key| key == "$ref" || key.starts_with("x-"))
+                || fields.values().any(schema_has_ref_or_extension)
+        }
+        serde_json::Value::Array(items) => items.iter().any(schema_has_ref_or_extension),
+        _ => false,
+    }
+}
+
+/// Page text and credential values are set by the projection, never by
+/// the model: neither parameter appears in any tool's input schema.
+#[test]
+fn hidden_parameters_never_reach_input_schemas() {
+    let spec = specification().unwrap();
+    let ops = operations(&spec).unwrap();
+    assert_eq!(
+        super::hidden_parameters(&spec, "get_browser_snapshot"),
+        ["page_text"]
+    );
+    assert_eq!(
+        super::hidden_parameters(&spec, "get_request_headers"),
+        ["credential_values"]
+    );
+    assert!(super::hidden_parameters(&spec, "get_browser_tabs").is_empty());
+    for tool in super::tools(&spec, &ops, true).unwrap() {
+        let properties = tool["inputSchema"]["properties"].as_object().unwrap();
+        for hidden in ["page_text", "credential_values"] {
+            assert!(
+                !properties.contains_key(hidden),
+                "{} {hidden}",
+                tool["name"]
+            );
+        }
+    }
+}

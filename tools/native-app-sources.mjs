@@ -11,6 +11,7 @@ export const nativeAppSourceFiles = [
   'NativeUIURL.swift',
   'SchemeTaskRegistry.swift',
   'EvidenceStores.swift',
+  'LocalContentHandler.swift',
 ];
 
 export async function readNativeAppSource(root) {

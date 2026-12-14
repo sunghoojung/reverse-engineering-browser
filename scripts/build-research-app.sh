@@ -50,6 +50,7 @@ app_sources=(
   "${repo_root}/apps/research-ui/macos/NativeUIURL.swift"
   "${repo_root}/apps/research-ui/macos/SchemeTaskRegistry.swift"
   "${repo_root}/apps/research-ui/macos/EvidenceStores.swift"
+  "${repo_root}/apps/research-ui/macos/LocalContentHandler.swift"
 )
 stored_evidence_backend_source="${repo_root}/apps/research-ui/macos/StoredEvidenceBackend.swift"
 workspace_lease_source="${repo_root}/apps/research-ui/macos/NativeWorkspaceLease.swift"

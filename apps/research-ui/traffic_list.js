@@ -1,0 +1,529 @@
+// The Traffic list's state around its rows: the requests rebuilt from each poll
+// and request index answer with the index-only facts, the tab and domain scope
+// strip, the footer's window status and its bodies-not-kept notice, the sort
+// buttons and the empty and unread states. Declarations only: loading it uses
+// nothing that app.js or a later script defines.
+
+      function rebuildTrafficRequests() {
+        // Hidden Traffic must not keep the previous request snapshot alive.
+        state.trafficRenderedView = null;
+        const loaded = state.trafficLoaded;
+        // The selection keeps its last window copy, so it survives leaving the window (#437).
+        const selected = state.selectedRequestId === null ? null : state.nativeRequests.find(request => request.id === state.selectedRequestId);
+        if (loaded && selected && trafficRecordCount(selected) >= trafficRecordCount(loaded.get(selected.id))) loaded.set(selected.id, selected);
+        // Without an index answer this list is state.requests itself, so only the selection may stay.
+        if (loaded && !trafficIndexActive()) for (const id of loaded.keys()) if (id !== state.selectedRequestId) loaded.delete(id);
+        if (!loaded?.size) {
+          state.requests = state.nativeRequests;
+          applyTrafficIndexAnswer();
+          return;
+        }
+        // Rows read on selection stay selectable and replace a window copy with fewer records.
+        const merged = state.nativeRequests.map(request => {
+          const read = loaded.get(request.id);
+          return read && trafficRecordCount(read) > trafficRecordCount(request) ? read : request;
+        });
+        const windowIds = new Set(state.nativeRequests.map(request => request.id));
+        for (const [id, request] of loaded) if (!windowIds.has(id)) merged.push(request);
+        state.requests = merged;
+        applyTrafficIndexAnswer();
+      }
+
+      // A service_worker_end_lost gap names its row by initiator fields, not
+      // request ID, so neither the network window nor a row's store read holds
+      // it; the index row does (protocol/native-network-v3.md). In place, since
+      // each poll builds fresh rows and the rebuild marks them again.
+      function markTrafficEndLost(request) {
+        if (request.endLost) return;
+        request.endLost = true;
+        if (request.rank < 5 && !request.failed && !request.interrupted) request.status = 'incomplete';
+      }
+
+      // Every retained row takes the index-only facts of its row in the last
+      // index answer. Polls and index answers arrive in either order, so both
+      // run this: a poll for its fresh rows, an answer for the rows it names.
+      function applyTrafficIndexAnswer() {
+        const rows = state.trafficIndex?.answer?.()?.rows ?? [];
+        const indexed = new Map(rows.map(row => [row.id, row]));
+        if (indexed.size) for (const request of state.requests) if (indexed.has(request.id)) copyTrafficIndexFacts(request, indexed.get(request.id));
+      }
+
+      // The index alone knows End lost, every row's body answer (a window row
+      // can lack its response_started), the row a reuse names with its body,
+      // and a store copy's tabs (protocol/request-index-v2.md). Copied in
+      // place; the row is then checked against the index.
+      function copyTrafficIndexFacts(request, indexed) {
+        if (!indexed) return;
+        if (indexed.endLost) markTrafficEndLost(request);
+        // A watch match's rule, where no decode came with the record (the
+        // stored-evidence window's own event window carries none).
+        if (indexed.watch && (!request.watch || request.watch.ruleRead === false)) request.watch = indexed.watch;
+        if (indexed.memoryCacheSourceRow) request.memoryCacheSourceRow = indexed.memoryCacheSourceRow;
+        if (indexed.responseBodyIndex) request.responseBodyIndex = indexed.responseBodyIndex;
+        // Tab sets and links have no request ID, so a store read lacks them;
+        // window rows link their own from the window's tab records.
+        if (request.tabsFromIndex) {
+          Object.assign(request, {tabIds: indexed.tabIds, tabLink: indexed.tabLink, tabLinkLabel: indexed.tabLinkLabel,
+            extensionId: indexed.extensionId, tabReason: indexed.tabReason});
+        }
+        request.indexChecked = true;
+      }
+
+      // The newest window keeps no gap records (event_window.rs), so until an
+      // index answer has held a row, its Pending cannot rule out End lost.
+      function trafficIndexUnchecked(request) {
+        return Boolean(request && state.trafficIndex && state.sessionMode !== 'preview' && request.origin !== 'sample' &&
+          !request.indexRow && request.indexChecked !== true);
+      }
+
+      // What the selected row shows from the index: an answer that changes it
+      // redraws the strip and the inspector, as the table already follows it.
+      function trafficIndexFactsKey(request) {
+        return request ? JSON.stringify([request.endLost, request.status, request.indexChecked, request.tabIds, request.tabLink,
+          request.extensionId, request.tabReason, request.responseBodyIndex, request.memoryCacheSourceRow, request.watch]) : null;
+      }
+
+      // Each index answer, first or later, reaches the rows retained for
+      // selection, so the inspector never keeps a Pending the table has
+      // replaced with End lost.
+      function trafficIndexChanged() {
+        const selected = state.selectedRequestId === null ? null : state.requests.find(request => request.id === state.selectedRequestId);
+        const before = trafficIndexFactsKey(selected);
+        applyTrafficIndexAnswer();
+        renderRequests();
+        renderNetworkNotice();
+        const current = state.selectedRequestId === null ? null : state.requests.find(request => request.id === state.selectedRequestId);
+        if (current && (current !== selected || trafficIndexFactsKey(current) !== before)) {
+          updateSelectionSummary(current);
+          renderInspector();
+        }
+      }
+
+      function requestDomain(request) { return trafficRequestDomain(request); }
+
+      function requestTabGroups() {
+        const groups = new Map();
+        state.requests.forEach(request => requestTabsOf(request).forEach(id => {
+          const group = groups.get(id) ?? {id, requests: [], firstTimestamp: request.firstTimestamp};
+          group.requests.push(request);
+          if (request.firstTimestamp < group.firstTimestamp) group.firstTimestamp = request.firstTimestamp;
+          groups.set(id, group);
+        }));
+        return [...groups.values()].sort((left, right) =>
+          left.firstTimestamp < right.firstTimestamp ? -1 : left.firstTimestamp > right.firstTimestamp ? 1 : 0);
+      }
+
+      function trafficLocalScopes() {
+        const groups = requestTabGroups().map(group => ({id: group.id, count: group.requests.length,
+          domains: [...new Set(group.requests.map(requestDomain))],
+          title: group.requests.map(request => String(request.tabTitle ?? '').trim()).find(Boolean),
+          page: globalThis.RebRequestTabs?.tabPageLabel(group.requests, requestDomain) ?? null}));
+        const scoped = state.requests.filter(requestInScope);
+        const domainCounts = new Map();
+        for (const request of scoped) { const domain = requestDomain(request); domainCounts.set(domain, (domainCounts.get(domain) ?? 0) + 1); }
+        return {total: state.requests.length, groups, scopedCount: scoped.length,
+          domains: [...domainCounts.keys()].sort((left, right) => left.localeCompare(right)).map(domain => [domain, domainCounts.get(domain)])};
+      }
+
+      function trafficIndexScopes(answer) {
+        // Rows with no tab are a capture error listed from the footer, not a tab.
+        const groups = answer.facets.tabs.filter(tab => tab.tab_id !== '0').map(tab => ({id: tab.tab_id,
+          count: tab.count, domains: tab.domains, title: null, page: null}));
+        const unresolved = answer.facets.tabs.find(tab => tab.tab_id === '0')?.count ?? 0;
+        return {total: answer.through, groups, unresolved, domains: answer.facets.domains.map(entry => [entry.domain, entry.count]),
+          scopedCount: state.requestTabId === 'all' ? answer.through
+            : state.requestTabId === 'unresolved' ? unresolved : groups.find(group => group.id === state.requestTabId)?.count ?? 0};
+      }
+
+      // `countsKnown` is false until anything has been read; zero would misstate the session.
+      function renderRequestScopes(scopes = trafficLocalScopes(), countsKnown = true) {
+        const groups = scopes.groups;
+        const availableTabs = new Set(groups.map(group => group.id));
+        if (state.requestTabId !== 'all' && !availableTabs.has(state.requestTabId) &&
+            !(state.requestTabId === 'unresolved' && (scopes.unresolved === undefined
+              ? state.requests.some(request => !requestTabsOf(request).length) : scopes.unresolved > 0))) state.requestTabId = 'all';
+        const oldScopes = new Map([...elements.requestTabScopes.children].map(button => [button.dataset.scopeId, button]));
+        const focusedScope = elements.requestTabScopes.contains(document.activeElement) ? document.activeElement : null;
+        const buttons = [{id: 'all', label: 'All tabs', count: scopes.total}, ...groups.map((group, index) => {
+          const title = group.title;
+          const page = group.page ?? group.domains.find(value => value && value !== 'unknown');
+          const fallback = `Tab ${index + 1}`;
+          const label = globalThis.RebRequestTabs?.scopeLabel(group.id) ??
+            (title ? (title.length > 42 ? `${title.slice(0, 41)}…` : title) : page || fallback);
+          return {
+            id: group.id,
+            label,
+            count: group.count,
+            domains: group.domains
+          };
+        })].map(scope => {
+          let button = oldScopes.get(scope.id);
+          const created = !button;
+          if (!button) {
+            button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'request-tab-scope';
+            button.dataset.scopeId = scope.id;
+            button.append(document.createElement('strong'), document.createElement('span'));
+          }
+          button.setAttribute('role', 'tab');
+          button.setAttribute('aria-selected', String(state.requestTabId === scope.id));
+          button.tabIndex = state.requestTabId === scope.id ? 0 : -1;
+          if (button.children[0].textContent !== scope.label) button.children[0].textContent = scope.label;
+          const count = countsKnown ? String(scope.count) : '';
+          if (button.children[1].textContent !== count) button.children[1].textContent = count;
+          button.title = scope.id === 'all' ? 'Show requests from every captured browser tab, each once'
+            : scope.id.startsWith('extension:') ? `Extension ${scope.id.slice(10)} · ${scope.domains.join(', ')}`
+              : `${scope.label} · ${scope.domains.join(', ')} · tab id ${scope.id}`;
+          if (created) button.addEventListener('click', () => {
+            state.requestTabId = scope.id;
+            state.requestDomain = 'all';
+            renderRequests();
+            elements.requestTabScopes.querySelector('[aria-selected="true"]')?.focus();
+          });
+          if (created) button.addEventListener('keydown', event => {
+            if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+            event.preventDefault();
+            const tabs = [...elements.requestTabScopes.querySelectorAll('.request-tab-scope')];
+            const current = tabs.indexOf(button);
+            const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1
+              : (current + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length;
+            tabs[next].click();
+          });
+          return button;
+        });
+        buttons.forEach((button, index) => {
+          if (elements.requestTabScopes.children[index] !== button) elements.requestTabScopes.insertBefore(button, elements.requestTabScopes.children[index] ?? null);
+        });
+        while (elements.requestTabScopes.children.length > buttons.length) elements.requestTabScopes.lastElementChild.remove();
+        fitRequestTabScopes();
+        if (focusedScope && document.activeElement !== focusedScope) (buttons.includes(focusedScope) ? focusedScope : buttons[0])?.focus({preventScroll: true});
+
+        const domains = scopes.domains.map(([domain]) => domain);
+        if (state.requestDomain !== 'all' && !domains.includes(state.requestDomain)) state.requestDomain = 'all';
+        const oldOptions = new Map([...elements.requestDomain.children].map(option => [option.value, option]));
+        const options = [['all', countsKnown ? `All domains (${scopes.scopedCount})` : 'All domains'], ...scopes.domains.map(([domain, count]) => [domain, `${domain} (${count})`])]
+          .map(([value, label]) => {
+            const option = oldOptions.get(value) ?? document.createElement('option'); option.value = value;
+            if (option.textContent !== label) option.textContent = label;
+            return option;
+          });
+        options.forEach((option, index) => {
+          if (elements.requestDomain.children[index] !== option) elements.requestDomain.insertBefore(option, elements.requestDomain.children[index] ?? null);
+        });
+        while (elements.requestDomain.children.length > options.length) elements.requestDomain.lastElementChild.remove();
+        elements.requestDomain.value = state.requestDomain;
+        // A long domain truncates in the closed control; the tooltip holds the full value.
+        elements.requestDomain.title = elements.requestDomain.selectedOptions?.[0]?.textContent ?? '';
+      }
+
+      // The strip shows whole chips only, never one cut at its edge. Chips past
+      // its width are hidden and listed in the "+N tabs" menu after it, which
+      // selects them; the selected chip always stays in the strip. Widths are
+      // read only when the chips or the selection change, or the row resizes.
+      function fitRequestTabScopes(force = false) {
+        const strip = elements.requestTabScopes, more = strip?.nextElementSibling;
+        if (!more?.classList?.contains('request-tab-more')) return;
+        const chips = [...strip.children];
+        const key = JSON.stringify(chips.map(chip => [chip.dataset.scopeId, chip.textContent, chip.getAttribute('aria-selected')]));
+        if (!more.fitObserver && typeof ResizeObserver === 'function') {
+          more.fitObserver = new ResizeObserver(() => fitRequestTabScopes(true));
+          more.fitObserver.observe(strip.parentElement);
+        }
+        if (!more.fitWired) {
+          more.fitWired = true;
+          more.addEventListener('change', () => {
+            const chip = [...strip.children].find(node => node.dataset.scopeId === more.value);
+            more.value = '';
+            chip?.click();
+          });
+        }
+        if (!force && more.fitKey === key) return;
+        const width = strip.parentElement.clientWidth;
+        // Off screen there is nothing to fit; the observer fits it once shown.
+        if (!(width > 0)) { more.fitKey = null; return; }
+        more.fitKey = key;
+        for (const chip of chips) chip.hidden = false;
+        more.hidden = true;
+        strip.dataset.measuring = 'true';
+        const widths = chips.map(chip => chip.getBoundingClientRect().width);
+        delete strip.dataset.measuring;
+        const gap = parseFloat(getComputedStyle(strip).columnGap) || 0;
+        const selected = chips.findIndex(chip => chip.getAttribute('aria-selected') === 'true');
+        // The menu is measured at its widest label before the chips are fitted,
+        // and keeps that width: a closed select otherwise widens to its longest option.
+        let menuWidth = 0;
+        if (chips.length > 1) {
+          more.hidden = false;
+          more.style.width = '';
+          more.replaceChildren(new Option(`+${chips.length - 1} tabs`, ''));
+          menuWidth = more.getBoundingClientRect().width;
+        }
+        // The strip at its narrowest: the selected tab whole and, beside other
+        // tabs, the menu. watchTrafficSplit (traffic_view.js) puts the strip on
+        // the filter's line only where this much fits.
+        const kept = selected >= 0 ? widths[selected] : chips.length === 1 ? widths[0] : 0;
+        const need = String(Math.ceil(kept + (menuWidth ? (kept ? gap : 0) + menuWidth : 0)));
+        if (strip.parentElement.dataset.need !== need) strip.parentElement.dataset.need = need;
+        if (widths.reduce((sum, value) => sum + value, 0) + gap * Math.max(0, chips.length - 1) <= width + 0.5) { more.hidden = true; return; }
+        more.style.width = `${menuWidth}px`;
+        const budget = width - menuWidth - gap;
+        let used = selected >= 0 ? widths[selected] : -gap, full = false;
+        const hidden = chips.filter((chip, index) => {
+          if (index === selected) return false;
+          if (!full && used + gap + widths[index] <= budget) { used += gap + widths[index]; return false; }
+          full = true;
+          return true;
+        });
+        for (const chip of hidden) chip.hidden = true;
+        const label = `+${hidden.length} ${hidden.length === 1 ? 'tab' : 'tabs'}`;
+        more.replaceChildren(new Option(label, ''), ...hidden.map(chip =>
+          new Option(`${chip.children[0].textContent}${chip.children[1].textContent ? ` (${chip.children[1].textContent})` : ''}`, chip.dataset.scopeId)));
+        more.value = '';
+        more.title = `${hidden.length} more browser ${hidden.length === 1 ? 'tab' : 'tabs'}: ${hidden.map(chip => chip.children[0].textContent).join(', ')}`;
+      }
+
+      // A row linked to several tabs is in each of them; no tab is a capture error.
+      function requestTabsOf(request) {
+        return globalThis.RebRequestTabs?.rowTabs(request) ?? (request.tabId && request.tabId !== '0' ? [request.tabId] : []);
+      }
+
+      function requestInScope(request) {
+        if (state.requestTabId === 'all') return true;
+        const tabs = requestTabsOf(request);
+        return state.requestTabId === 'unresolved' ? tabs.length === 0 : tabs.includes(state.requestTabId);
+      }
+
+      function trafficRequestFilterKey() {
+        const range = state.trafficRange;
+        return JSON.stringify([state.requestTabId, state.requestDomain, state.requestType,
+          elements.requestFilter.value.trim().toLowerCase(),
+          state.trafficSort, state.trafficSortDirection, state.trafficFlags, range && `${range.from}:${range.to}`]);
+      }
+
+      // Bodies and full URLs a session listed but did not keep: the artifact
+      // receiver refused them to keep its free-disk reserve, or a session an
+      // older browser recorded used a content budget of that browser. The
+      // counts are the session summary's, which covers the whole session (its
+      // newest 64 MiB of events); until it answers, or when it is older than
+      // the loaded rows, the loaded rows give a lower bound.
+      const TRAFFIC_NOT_KEPT = [
+        {key: 'disk_reserve', label: 'Disk reserve reached', one: 'body', many: 'bodies',
+          meaning: 'not stored, to keep the free-disk reserve. Free disk space to keep later bodies',
+          reasons: [['request_body', 'not_captured_disk_reserve'], ['response_body', 'not_captured_disk_reserve']],
+          refused: request => request.body?.state === 'not_captured_disk_reserve' || request.responseBody?.state === 'not_captured_disk_reserve'},
+        {key: 'session_budget', label: 'Older content budget', one: 'body or URL', many: 'bodies or URLs',
+          meaning: 'not kept by the browser that recorded this session. Current capture keeps every body whole',
+          reasons: [['request_body', 'not_captured_session_budget'], ['request_target', 'not_retained_session_budget'],
+            ['response_body', 'not_captured_session_budget']],
+          refused: request => request.body?.state === 'not_captured_session_budget' ||
+            request.fullTarget?.retention === 'not_retained_session_budget' || request.responseBody?.state === 'not_captured_session_budget'},
+      ];
+      function renderTrafficNotKept() {
+        const notice = document.querySelector('#request-not-kept');
+        if (!notice) return;
+        const loaded = TRAFFIC_NOT_KEPT.map(() => 0);
+        for (const request of state.requests) TRAFFIC_NOT_KEPT.forEach((entry, index) => { if (entry.refused(request)) loaded[index] += 1; });
+        // Every session's summary is read once, a stored one included, since a
+        // refusal can be outside the loaded rows; it is read again, at most
+        // every 30 s, in a content session or while a refusal shows.
+        const last = state.trafficNotKept?.use ?? null;
+        const counted = last && Object.values(last.counts).some(Boolean);
+        if (!last || counted || state.requestContentCaptureEnabled || loaded.some(Boolean)) refreshTrafficNotKept();
+        const use = state.trafficNotKept?.use ?? null;
+        // Exact only while nothing has arrived since the summary was read: a
+        // live session whose event store changed, or a read that failed after
+        // it, makes the figure a lower bound. Other backends gain no events.
+        const current = Boolean(use) && !use.stale &&
+          (state.sessionMode !== 'live' || (use.marker !== null && use.marker === (state.eventEtag ?? null)));
+        const shown = TRAFFIC_NOT_KEPT.map((entry, index) => {
+          const summary = use ? use.counts[entry.key] ?? 0 : null;
+          const count = Math.max(loaded[index], summary ?? 0);
+          return {entry, count, exact: summary !== null && current && !use.bounded && summary >= loaded[index]};
+        }).filter(item => item.count > 0);
+        notice.hidden = shown.length === 0;
+        const toggle = notice.querySelector('#request-not-kept-toggle'), line = notice.querySelector('#request-not-kept-text');
+        if (!shown.length) {
+          if (line) line.textContent = '';
+          toggleTrafficNotKept(false);
+          return;
+        }
+        const text = `${shown.map(({entry, count, exact}) => `${entry.label}: ${exact ? '' : 'at least '}`
+          + `${count.toLocaleString('en-US')} ${count === 1 ? entry.one : entry.many} ${entry.meaning}`).join(' · ')}.`;
+        if (line && line.textContent !== text) line.textContent = text;
+        // The short stacked layout shows only this one-line button while a
+        // request is open; it opens the sentence beside it (placeTrafficNotKept).
+        const label = shown.length === 1 ? shown[0].entry.label : 'Bodies not kept';
+        if (toggle && toggle.textContent !== label) toggle.textContent = label;
+        placeTrafficNotKept();
+      }
+
+      function toggleTrafficNotKept(open) {
+        const notice = document.querySelector('#request-not-kept');
+        const toggle = notice?.querySelector('#request-not-kept-toggle');
+        if (!toggle) return;
+        const next = open ?? notice.dataset.expanded !== 'true';
+        notice.dataset.expanded = String(next);
+        toggle.setAttribute('aria-expanded', String(next));
+        placeTrafficNotKept();
+      }
+
+      // The stacked layout's open sentence is fixed to the window (app.css):
+      // above its button when it fits there or that side has more room, below
+      // it otherwise, and always inside the window. Elsewhere the sentence is
+      // in the footer's flow and keeps no placement.
+      function placeTrafficNotKept() {
+        const notice = document.querySelector('#request-not-kept');
+        const toggle = notice?.querySelector('#request-not-kept-toggle');
+        const line = notice?.querySelector('#request-not-kept-text');
+        if (!toggle || !line) return;
+        line.style.left = line.style.top = '';
+        if (notice.dataset.expanded !== 'true' || getComputedStyle(line).position !== 'fixed') return;
+        const anchor = toggle.getBoundingClientRect(), gap = 6, edge = 4;
+        const width = line.offsetWidth, height = line.offsetHeight;
+        const above = anchor.top - gap - edge, below = innerHeight - anchor.bottom - gap - edge;
+        const top = height <= above || above >= below ? anchor.top - gap - height : anchor.bottom + gap;
+        line.style.left = `${Math.max(edge, Math.min(anchor.right - width, innerWidth - width - edge))}px`;
+        line.style.top = `${Math.max(edge, Math.min(top, innerHeight - height - edge))}px`;
+      }
+
+      // The summary's counts of bodies not kept, whether they cover less than
+      // the whole store (still indexing, or stopped at a record it cannot
+      // read), and the event poll's tag when it was read (`marker`), so a later
+      // store change is known. Read at most every 30 s while Traffic shows; a
+      // refused or malformed read keeps the last answer, marked stale.
+      function refreshTrafficNotKept() {
+        const use = state.trafficNotKept;
+        if (typeof fetch !== 'function' || use?.pending || (use && Date.now() - use.at < 30000)) return;
+        if (document.querySelector('#screen-traffic')?.hidden === true) return;
+        state.trafficNotKept = {at: Date.now(), pending: true, use: use?.use ?? null};
+        const marker = state.eventEtag ?? null;
+        const integer = text => /^(0|[1-9][0-9]{0,19})$/.test(text ?? '') ? Number(text) : null;
+        fetch('/api/session/summary', {cache: 'no-store'})
+          .then(response => response.ok ? response.json() : null)
+          .then(summary => {
+            if (!Array.isArray(summary?.checks)) throw new Error('No session summary');
+            const next = {counts: {}, marker, stale: false,
+              bounded: summary.events?.scope !== 'store'};
+            for (const entry of TRAFFIC_NOT_KEPT) {
+              for (const check of summary.checks) {
+                if (check?.code !== 'request_content_not_retained' ||
+                    !entry.reasons.some(([category, reason]) => check.category === category && check.reason === reason)) continue;
+                next.counts[entry.key] = (next.counts[entry.key] ?? 0) + (integer(check.count) ?? 0);
+              }
+            }
+            state.trafficNotKept = {at: Date.now(), pending: false, use: next};
+          })
+          .catch(() => {
+            const kept = state.trafficNotKept?.use ?? null;
+            state.trafficNotKept = {at: Date.now(), pending: false, use: kept && {...kept, stale: true}};
+          })
+          .finally(renderTrafficNotKept);
+      }
+
+      // A null visible count is a query the request index has not answered yet.
+      // `totals`: the index's matching sizes, hidden browser-internal rows and rows without a tab.
+      function renderTrafficWindowStatus(visibleCount, totalCount, outside, note = '', totals = null) {
+        const bytes = value => trafficBytesLabel(value).replace(' ', '\u00a0');
+        // A count is [text, true]: it stays on one line. Other items may wrap.
+        const items = [];
+        // A null total is a session nothing has been read from yet: no counts, the note leads.
+        if (totalCount !== null) {
+          items.push([`${visibleCount === null ? '' : `${visibleCount.toLocaleString('en-US')} / `}${totalCount.toLocaleString('en-US')} requests`, true]);
+          if (totals?.sizes) items.push([`${bytes(totals.sizes.transferred)} transferred`, true], [`${bytes(totals.sizes.resources)} resources`, true]);
+          if (totals?.hiddenInternal) items.push([`${totals.hiddenInternal.toLocaleString('en-US')}\u00a0browser-internal hidden`, true]);
+        }
+        // An item's leading number stays on the line of the word it counts.
+        for (const item of globalThis.RebNetworkScope?.captureExclusionItems(state.captureExclusions) ?? []) items.push([item.replace(' ', '\u00a0'), false]);
+        if (outside) items.push(['Selection outside filter', false]);
+        if (note) items.push([note, false]);
+        if (totalCount === null && items.length) items[0][0] = items[0][0].replace(/^./, letter => letter.toUpperCase());
+        // Each item is its own span, so a narrow footer breaks lines between
+        // items and never inside a count, such as "98.0 kB transferred". The
+        // text is the items joined by " · ", each separator ending the item
+        // before it in a span of its own. Beside a short stacked inspector the
+        // footer's buttons follow the counts (app.css), which hides the last
+        // count's separator.
+        const status = document.querySelector('#request-window-status');
+        if (status.textContent !== items.map(([text]) => text).join(' · ')) {
+          const lastCount = items.findLastIndex(([, count]) => count);
+          status.replaceChildren(...items.map(([text, count], index) => {
+            const span = document.createElement('span');
+            if (count) span.className = 'request-window-count';
+            const label = document.createElement('span');
+            label.textContent = text;
+            span.append(label);
+            if (index < items.length - 1) {
+              const separator = document.createElement('span');
+              separator.className = 'request-window-separator';
+              if (index === lastCount) separator.dataset.lastCount = 'true';
+              separator.textContent = ' · ';
+              span.append(separator);
+            }
+            return span;
+          }));
+        }
+        const unresolved = totals?.unresolved ?? state.requests.filter(request => globalThis.RebRequestTabs?.isUnresolved(request)).length;
+        const errors = document.querySelector('#request-unresolved');
+        errors.hidden = unresolved === 0;
+        errors.textContent = globalThis.RebRequestTabs?.unresolvedNotice(unresolved) ?? '';
+        errors.setAttribute('aria-pressed', String(state.requestTabId === 'unresolved'));
+        // Header and cookie gaps are one footer item, with their reasons a click away.
+        if (typeof renderTrafficHeaderGaps === 'function') {
+          renderTrafficHeaderGaps(document.querySelector('#request-header-gaps'),
+            document.querySelector('#request-header-gaps-detail'), state.headerCoverage);
+        }
+        renderTrafficNotKept();
+      }
+
+      // The waterfall spans the selected time range, else the timeline of every matching start.
+      function trafficScale(timeline) {
+        if (!timeline || timeline.first === null) return null;
+        const range = state.trafficRange;
+        const [start, end] = range ? [range.from, range.to] : [timeline.first, timeline.last];
+        return {start, end: end > start ? end : start + 1n, origin: timeline.first};
+      }
+
+      function renderTrafficSortButtons() {
+        document.querySelectorAll('[data-request-sort]').forEach(button => {
+          const active = button.dataset.requestSort === state.trafficSort;
+          button.setAttribute('aria-pressed', String(active));
+          button.setAttribute('aria-label', `${button.dataset.column ?? button.dataset.requestSort}: ${active ? state.trafficSortDirection === 1 ? 'ascending' : 'descending' : 'not sorted'}. Activate to sort.`);
+          button.querySelector('span').textContent = active ? state.trafficSortDirection === 1 ? ' ↑' : ' ↓' : '';
+        });
+      }
+
+      function renderTrafficEmpty(text) {
+        const empty = document.createElement('div');
+        empty.className = 'request-empty';
+        empty.setAttribute('role', 'status');
+        empty.textContent = text;
+        const hadFocus = elements.requestRows.contains(document.activeElement);
+        // A later resize must not remount rows this empty state replaced.
+        elements.requestRows.trafficBlock = null;
+        elements.requestRows.replaceChildren(empty);
+        elements.requestRows.tabIndex = 0;
+        if (hadFocus) elements.requestRows.focus({preventScroll: true});
+      }
+
+      function trafficEmptyText(total) {
+        return total === 0
+          ? state.sessionMode === 'live' ? 'No live requests yet. Start a capture in the attached browser.'
+            : state.sessionMode === 'demo' ? 'No developer evidence is available.' : 'No capture session is running.'
+          : 'No requests match the current filters. Clear the filter or choose another type.';
+      }
+
+      // Until a poll or an index read answers, the session's requests are
+      // unknown, not zero: say so with the connection reason and show no counts.
+      function trafficUnreadReason() {
+        if (state.eventPollAnswered || state.trafficIndex?.answer()) return null;
+        return {connecting: 'the local evidence broker has not answered yet',
+          unresponsive: 'the local evidence broker did not answer within 10 seconds',
+          unreachable: 'the local evidence broker is disconnected', malformed: 'the broker returned malformed event data'}[state.connection] ?? null;
+      }
+
+      // Until the index first answers, or without a backend, the newest window serves Traffic.
+      function trafficIndexActive() {
+        const index = state.trafficIndex;
+        return Boolean(index) && state.sessionMode !== 'preview' && !(index.error() && !index.answer());
+      }

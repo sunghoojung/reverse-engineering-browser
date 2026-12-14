@@ -17,6 +17,15 @@ const part = (source, first, last) => {
   assert(start >= 0 && end > start, `Missing production boundary: ${first}`);
   return source.slice(start, end);
 };
+// The nearest of several ends, so one extraction reads both the split
+// scripts and a baseline app.js from before the split.
+const partToNearest = (source, first, ...lasts) => {
+  const start = source.indexOf(first);
+  const end = Math.min(...lasts.map(last => source.indexOf(last, start)).filter(at => at > start));
+  assert(start >= 0 && Number.isFinite(end), `Missing production boundary: ${first}`);
+  return source.slice(start, end);
+};
+const trafficList = await readFile(new URL('../apps/research-ui/traffic_list.js', import.meta.url), 'utf8');
 
 function fixture(appSource = app, trafficSource = traffic, count = 5000, extra = {}) {
   const stats = {};
@@ -121,9 +130,11 @@ function fixture(appSource = app, trafficSource = traffic, count = 5000, extra =
   `;
   const added = ['selectTrafficRow', 'loadTrafficRequest', 'rebuildTrafficRequests', 'renderIndexedRequests', 'trafficIndexActive', 'createTrafficIndex',
     'trafficIndexChanged', 'trafficIndexUnchecked', 'trafficIndexRequest'];
-  const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? part(appSource, '      function rebuildTrafficRequests(', '      function renderShellStatus(') : '';
+  // rebuildTrafficRequests is followed by requestDomain in traffic_list.js and
+  // by renderShellStatus in a baseline app.js from before the split.
+  const rebuild = appSource.includes('      function rebuildTrafficRequests(') ? partToNearest(appSource, '      function rebuildTrafficRequests(', '      function requestDomain(', '      function renderShellStatus(') : '';
   const api = runInNewContext(trafficSource + '\n' +
-    part(appSource, '      function requestDomain(', '      function requestTraceRoot(') + rebuild + instrument +
+    trafficList.slice(trafficList.indexOf('      function requestDomain(')) + part(appSource, '      function renderRequests(selectionOnly', '      function requestTraceRoot(') + rebuild + instrument +
     `;({renderRequests, selectRequest, moveRequestSelection, remountTrafficRows, renderTrafficNotKept: typeof renderTrafficNotKept === 'function' ? renderTrafficNotKept : undefined, ${added.map(name => `${name}: typeof ${name} === 'function' ? ${name} : undefined`).join(', ')}})`, context);
   const rows = () => elements.requestRows.querySelectorAll('.request-row');
   return {state, elements, document, stats, clearStats, api, rows, nodes, context};

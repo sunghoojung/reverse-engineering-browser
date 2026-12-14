@@ -199,7 +199,7 @@
 #screen-backtrace .trace-row .step-index { color: var(--faint); font: 11px var(--mono); }
 #screen-backtrace .trace-row .step-title { font: 12px var(--mono); }
 /* Each link: line style says how sure, colour says what it is. Lineage rows
- * and the Related rail set both from flowLinkKind (flow_workspace.js). */
+ * and the Related rail set both from flowLinkKind (flow_workspace_related.js). */
 :is(.trace-line, .flow-link-line) { --link: var(--faint); display: block; width: 22px; height: 3px; border-radius: 2px; background: var(--link); }
 :is(.trace-line, .flow-link-line)[data-kind="call"] { --link: var(--fw-foam); }
 :is(.trace-line, .flow-link-line):is([data-kind="request"], [data-kind="data"]) { --link: var(--fw-rose); }

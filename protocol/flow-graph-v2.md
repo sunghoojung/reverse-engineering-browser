@@ -2,8 +2,11 @@
 
 Status: implemented in the Rust backend (`apps/origin-trace-backend/src/flow_graph.rs`
 and `src/flow_graph/`) and the Flow workspace's **Graph** pane
-(`apps/research-ui/flow_graph.js`, with `flow_graph_model.js`,
-`flow_graph_layout.js` and `flow_graph_worker.js`).
+(`apps/research-ui/flow_graph.js` and its `flow_graph_viewport.js`,
+`flow_graph_draw.js`, `flow_graph_select.js`, `flow_graph_details.js` and
+`flow_graph_input.js` parts, with `flow_graph_model.js`, `flow_graph_layout.js`
+and its `flow_graph_layout_order.js`, `flow_graph_layout_place.js` and
+`flow_graph_layout_route.js` stages, and `flow_graph_worker.js`).
 
 Version 2 replaces version 1, which folded at most 16,384 stacks, 32,768
 nodes and 131,072 edges, read one source budget and stopped at a 30-second

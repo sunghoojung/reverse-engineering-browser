@@ -996,20 +996,34 @@
     <script src="request_stack.js"></script>
     <!-- The Triskel route's client, for both layout workers and the flow graph's on-thread fallback. -->
     <script src="graph_layout_client.js"></script>
+    <script src="block_graph_model.js"></script>
     <!-- Loaded here as well so the page and the Worker share one script; it does work only inside the Worker. -->
     <script src="block_graph_layout.js"></script>
     <script src="block_graph.js"></script>
+    <script src="block_graph_view.js"></script>
+    <script src="block_graph_panels.js"></script>
     <script src="wasm_runner.js"></script>
     <script src="wasm_readable.js"></script>
     <script src="wasm_diff_view.js"></script>
     <!-- The Graph pane's model, layout and pipeline: its Worker loads the same
          three, and the page runs the pipeline itself where no Worker starts. -->
     <script src="flow_graph_model.js"></script>
+    <script src="flow_graph_layout_order.js"></script>
+    <script src="flow_graph_layout_place.js"></script>
+    <script src="flow_graph_layout_route.js"></script>
     <script src="flow_graph_layout.js"></script>
     <script src="flow_graph_worker.js"></script>
     <script src="flow_graph.js"></script>
+    <script src="flow_graph_viewport.js"></script>
+    <script src="flow_graph_draw.js"></script>
+    <script src="flow_graph_select.js"></script>
+    <script src="flow_graph_details.js"></script>
+    <script src="flow_graph_input.js"></script>
     <script src="flow_timeline.js"></script>
     <script src="flow_workspace.js"></script>
+    <script src="flow_workspace_cfg.js"></script>
+    <script src="flow_workspace_related.js"></script>
+    <script src="flow_workspace_keys.js"></script>
     <script src="vm_static_view.js"></script>
     <script src="vm_contextual.js"></script>
     <script src="vm_contextual_evidence.js"></script>

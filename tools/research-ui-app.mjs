@@ -13,6 +13,7 @@ import {fileURLToPath} from 'node:url';
 // Load order: feature scripts that only declare functions, constants and
 // state, then app.js, which runs startup.
 export const researchUiAppFiles = Object.freeze([
+  'fingerprint_canvas.js',
   'app.js',
 ]);
 

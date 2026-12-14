@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `control_system.css` | Shared controls and overlays, the command palette, Search all files, researcher names and invocation sites |
 | `color_system.css` | The color system that applies the tokens, and the rail's minimum-height spacing |
 | `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |

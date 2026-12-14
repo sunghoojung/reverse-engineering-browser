@@ -87,7 +87,7 @@ export function createConsoleFixture() {
 // divider temporarily expands a scrollport during restore/measure/reapply.
 async function checkConsolePaneScroll(root) {
   let total=620, mainSize=360, trackWrites=0, serial=0, visible=true;const mutations=[],extraOwners=[];
-  // The workspace panels stand 6 px apart (app.css); the divider sits in that gap.
+  // The workspace panels stand 6 px apart (control_system.css); the divider sits in that gap.
   const gap=6;
   const queue=new Map(), documentEvents={}, windowEvents={}, parents=new Map();
   const scrollOwner=(contentHeight,extent)=>{let top=0,left=0;return {isConnected:true,contentHeight,

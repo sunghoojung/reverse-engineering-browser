@@ -112,8 +112,9 @@ function initializePaneLayout() {
           !tracks.every(track => /^\d+(?:\.\d+)?px$/.test(track))) return null;
       const [a, b] = panes.map(pane => pane.getBoundingClientRect());
       const horizontal = configuration.axis === 'x';
-      // The workspace panels stand apart by the grid's gap (app.css); panes
-      // that far apart still share the split, and its handle sits in the gap.
+      // The workspace panels stand apart by the grid's gap
+      // (control_system.css); panes that far apart still share the split, and
+      // its handle sits in the gap.
       const gap = parseFloat(horizontal ? style.columnGap : style.rowGap) || 0;
       if (horizontal ? Math.abs(b.left - a.right - gap) > 2 || Math.abs(a.top - b.top) > 2
         : Math.abs(b.top - a.bottom - gap) > 2 || Math.abs(a.left - b.left) > 2) return null;

@@ -2215,7 +2215,7 @@ capture, fetch anything or change a row.
 | Location | Responsibility |
 | --- | --- |
 | `index.html`, `app.css` | Document structure and visual layout |
-| `app_state.js`, `app.js` | Initial state and DOM bindings, interaction and rendering |
+| `app_state.js` | Initial state and DOM bindings |
 | `evidence_models.js` | Evidence validation and projection, loaded before its parts: the event vocabulary and field ranges, payload and integer checks, sequence gaps and queue drops, named gaps and their chip glossary, the capture gap classes and the event window |
 | `evidence_models_vm_records.js` | Native Wasm br_table, call_indirect and execution outcome, JavaScript dispatch, JavaScript invocation and Wasm guest record decoders |
 | `evidence_models_request_records.js` | Request child record decoders: request_target, request_body, response_body, header blocks, cookie lists, script cookies and memory_cache_reuse |
@@ -2225,6 +2225,17 @@ capture, fetch anything or change a row.
 | `evidence_models_vm_opcodes.js` | Opcode workspace building blocks: effects, byte coverage, traversal, handlers, snapshots, dispatch samples, evidence classes, machine state and handler tables |
 | `evidence_models_vm_dispatch.js` | Dispatch inventory and classification, native Wasm, JavaScript and guest rows, JavaScript dispatch arming and observed claims |
 | `evidence_models_vm_workspace.js` | The opcode workspace document, nested guests, the workspace a finding opens and the handler rows VM Lab shows |
+| `app.js` | Shared helpers (notices, small DOM and text helpers, the request selection reset and count, the shell status and status bar, screen routing and tab keyboard navigation), then all of startup, the one part that runs anything while it loads: the panels the screens share, the sidebar navigation, the sidebar shell, the command palette, researcher names, the notebook and the VM menus, with a call of each startup step where it runs |
+| `screen_controls.js`, `app_start.js` | Startup steps that `app.js` runs once each, in order: each screen's controls, then the Console's Traffic handoff, the theme, renaming by researcher name, the first render, the poll and the VM menus |
+| `evidence_poll.js` | The evidence poll: the session time origin, `refresh()` and the reads after a valid poll, the connection state and the stored window's standalone preview |
+| `fingerprint_canvas.js`, `fingerprint_view.js` | Fingerprinting: the Canvas readback gallery and its bounded reads, then the screen's overview, request profile, detail and activity list |
+| `traffic_list.js`, `traffic_requests.js`, `traffic_selection.js`, `request_inspector.js` | Traffic's application side: rebuilding requests from each poll and the list state around the rows, drawing the rows, selecting a row, and the request inspector with whole-body reads and the Evidence pane |
+| `origin_trace_view.js` | The selected request's origin trace, the lookups the Flow workspace asks for and the Backtrace list |
+| `source_catalog.js`, `source_window.js`, `source_content.js`, `source_deobfuscation.js`, `source_loading.js` | Sources' application side: the catalog and selection, the paged editor window and Find, drawing the code, static cleanup, and loading a source |
+| `vm_lab_sections.js`, `vm_lab_workspace.js`, `vm_lab.js` | The VM screen: its reads and finding sections, the opcode workspace, and the top level with `renderVmLab` |
+| `api_collection.js` | The API Collection screen and its local document |
+| `local_analyst.js`, `local_analyst_view.js`, `local_analyst_actions.js` | The Analyst: its workspace model, the screen, and its folder, file and run actions |
+| `decoder_tools.js` | The Tools screen: the native Decoder, JWT inspection and creation, and the Float32 tab |
 | `wasm_inspection.js` | Paged Inspect: 1,000-row pages of `inspect_wasm` read as the editor moves, byte-offset location and backend Find over every row, with Cancel for the first index |
 | `wasm_identification.js`, `wasm_identification.css` | The Inspect identification summary, its Details list and the Functions menu badges, all read from `get_wasm_identification` |
 | `backend_map.js`, `backend_map.css` | The Backend screen: Stack by scope with cited signals, Hosts & routes with declared-only hosts, read from `get_backend_map`; citations open Traffic rows through the request index |
@@ -2271,7 +2282,7 @@ capture, fetch anything or change a row.
 | `wasm_diff_view.js`, `wasm_diff_view.css` | Compare with: the module picker, status filters and paged function match table read from `/api/wasm/diff`, with jumps to Graph on either module |
 | `value_flow_view.js`, `value_flow_view.css` | Trace value: the Inspect row it follows, cancellable paged value-flow reads, the seed-rooted tree of sources, sinks, paths and callers with offset links, a virtual row window and the role marks on Inspect rows; the analysis is `../origin-trace-backend/src/wasm_value_flow.rs` and `wasm_value_slice.rs` over `wasm_def_use.rs` |
 | `xrefs_view.js`, `xrefs_view.css` | The cross-references dock: selection following, the paged and virtualized list, and links to existing rows; the projection is [`/api/xrefs`](../../protocol/http-api.md#cross-references) in `../origin-trace-backend/src/xrefs.rs` |
-| `source_search.js` | Search all files: the paged, cancellable client of the backend's artifact search, coverage notes and the results panel; `app.js` supplies the catalog's text kinds, names and the open path |
+| `source_search.js` | Search all files: the paged, cancellable client of the backend's artifact search, coverage notes and the results panel; `screen_controls.js` supplies the catalog's text kinds, names and the open path |
 | `source_syntax.js` | Source documents (the sparse line index, windows and chunked Find), source names, display formatting and the inert hex view for Wasm and guest bytecode artifacts, without DOM or application state; its parts load after it in this order |
 | `source_syntax_mapping.js` | Offsets between an original and the text shown for it: window rows mapped to original lines, the whitespace-only layout map and derived segments in UTF-16 units |
 | `source_syntax_pretty.js` | The in-page pretty printer for JavaScript, JSON, CSS and markup, which changes only whitespace |
@@ -2291,8 +2302,18 @@ implementation without a bundler. `evidence_models.js` and its
 `evidence_models_*.js` parts contain evidence validation and projections, and
 checks that run them outside the page read them in that order through
 `tools/evidence-models-source.mjs`; `source_syntax.js` and its parts own source
-display algorithms. Live refresh and DOM updates belong in `app.js`.
-The native scheme handler and packaging script explicitly list shipped assets.
+display algorithms. Live refresh and DOM updates belong in the application
+script, which is split by feature. Every part but `app.js` loads just before it
+and only declares functions, constants and state, using nothing that `app.js`
+or a later script defines; `screen_controls.js` and `app_start.js` also
+declare startup steps, each a function that holds startup statements unchanged.
+`app.js` is the one part that runs anything while it loads: all of startup, in
+order, calling each step once where its statements belong, so no other task can
+run in the middle of startup.
+[`tools/research-ui-app.mjs`](../../tools/research-ui-app.mjs) names these files
+in load order for the checks that read production code by text. The native
+scheme handler, packaging script and backend `UI_ASSETS` explicitly list shipped
+assets.
 
 Traffic shows every native request row independently; host, method and time
 never merge rows. A row is hidden only by an explicit, counted, reversible

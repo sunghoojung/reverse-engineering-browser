@@ -46,9 +46,9 @@ limits even when the search budget is sufficient.
 
 ## Ownership and privacy
 
-`traffic_view.js` owns bounded matching and content navigation; `app.js` owns
-scope, status, result rendering, and live refresh. Search inserts captured text
-through existing text-node rendering. It does not execute captured markup,
-retrieve bodies, enable content capture, transmit queries, mutate baseline
-pages, or change any wire or storage contract. Sensitive header values remain
-redacted at the capture boundary under [SAFETY.md](../../SAFETY.md).
+`traffic_view.js` owns bounded matching and content navigation; the application
+script owns scope, status, result rendering, and live refresh. Search inserts
+captured text through existing text-node rendering. It does not execute captured
+markup, retrieve bodies, enable content capture, transmit queries, mutate
+baseline pages, or change any wire or storage contract. Sensitive header values
+remain redacted at the capture boundary under [SAFETY.md](../../SAFETY.md).

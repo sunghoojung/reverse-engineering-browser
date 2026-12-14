@@ -2151,8 +2151,8 @@ capture, fetch anything or change a row.
 The browser scripts load in the order declared in `index.html`. They use the
 same page scope so the native shell and browser development path share one
 implementation without a bundler. `evidence_models.js` contains evidence
-validation and projections; `source_syntax.js` and its parts own source display algorithms.
-Live refresh and DOM updates belong in `app.js`.
+validation and projections; `source_syntax.js` and its parts own source
+display algorithms. Live refresh and DOM updates belong in `app.js`.
 The native scheme handler and packaging script explicitly list shipped assets.
 
 Traffic shows every native request row independently; host, method and time

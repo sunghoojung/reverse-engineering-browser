@@ -3,9 +3,10 @@
 // evidence stores exported by `make native-wasm-golden-check` from the real C++
 // encoders. Nothing here is captured from a website.
 //
-// The rows and artifacts come from the builders in evidence-fixture/, one
-// module per kind of evidence. buildEvidence assembles them in store order,
-// and this module re-exports the names the rendered tests check.
+// Most rows and artifacts come from the builders in evidence-fixture/, one
+// module per kind of evidence. buildEvidence assembles them in store order and
+// adds the remaining artifact records itself; this module keeps the original
+// public names.
 import assert from 'node:assert/strict';
 import {cp, mkdir, readFile, writeFile} from 'node:fs/promises';
 import {join} from 'node:path';

@@ -2118,6 +2118,7 @@ capture, fetch anything or change a row.
 | `traffic_headers.js` | The Headers tab: hops from native header records, checked block reads, Raw and copy |
 | `traffic_cookies.js` | The Cookies tab: checked cookie list reads, request and response tables, filtered-out cookies, sort, copy and name provenance |
 | `traffic_payload.js` | The Payload tab: query parameters, the parsed and source request body, find and copy, and Capture details |
+| `traffic_payload_model.js` | The Payload tab's toggles and body model: query pairs, multipart parts, binary detection, source rows, the JSON tree and Find counts, without DOM |
 | `traffic_index.js` | The request index client: the read block's rows, totals and facets, and a selected row's records from the event store |
 | `traffic_filter.js` | The filter grammar, Invert, Hide internal, 3rd-party, Failed and the time range over the newest window, mirroring the request index |
 | `traffic_columns.js` | Column widths, hidden columns, the header menu, saved layout and fitting columns to the table width |

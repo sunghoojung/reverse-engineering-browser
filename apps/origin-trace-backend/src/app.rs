@@ -38,7 +38,7 @@ use std::{
 };
 use tokio::sync::{Mutex, OwnedSemaphorePermit, Semaphore};
 
-const UI_ASSETS: [&str; 108] = [
+const UI_ASSETS: [&str; 109] = [
     "index.html",
     "block_graph.css",
     "block_graph.js",
@@ -114,6 +114,7 @@ const UI_ASSETS: [&str; 108] = [
     "traffic_response.js",
     "traffic_headers.js",
     "traffic_cookies.js",
+    "traffic_payload_model.js",
     "traffic_payload.js",
     "traffic_index.js",
     "traffic_filter.js",

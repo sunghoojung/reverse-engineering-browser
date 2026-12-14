@@ -2216,6 +2216,7 @@ capture, fetch anything or change a row.
 | --- | --- |
 | `index.html` | Document structure |
 | `app.css` | The Rosé Pine Moon and Dawn tokens, element defaults and the window shell |
+| `console_workbench.css` | Pane dividers, Wasm inspection states, the Console's tools and workbench, source facts and Evidence packages |
 | `evidence_notebook.css` | Collection's desk, return navigation, Evidence, Float32, the investigation notebook, source windows and the Export dialog |
 | `vm_workspace.css` | VM Findings and Execution, the program workspace, the owned VM debugger and VM color roles |
 | `vm_workbench.css` | VM static bytecode, contextual imports, analysis packs and the docked workbench |
@@ -3879,7 +3880,7 @@ Minimum pane sizes keep controls and empty states usable. The Sources toolbar
 stays one row (a rename field wraps below it); its narrow details overlay starts below those controls. Saved widths are suspended when the
 responsive layout stacks panes or lacks enough space. Returning to a wide window restores them. Handles follow scrolling and
 are clipped to the active workspace. A handle reaches `--pane-divider-reach`
-(4 px, set in `app.css`) from the split, centered in a grid gap where panes
+(4 px, set in `console_workbench.css`) from the split, centered in a grid gap where panes
 have one (the workspace's 6 px gap leaves 1 px over each panel's edge), so a pane edge that holds controls or
 scrolling rows keeps that strip clear: the Sources graph and linear split pads
 the graph footer and starts the linear scrollport below it, so no row can

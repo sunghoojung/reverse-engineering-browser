@@ -17,8 +17,8 @@ function initializePaneLayout() {
     { id: 'value-flow', parent: '#source-view-split', panes: ['#source-code-wrap', '#value-flow:not([data-empty])'], axis: 'y', minimum: [72, 80], label: 'Inspect listing and Trace value' },
     { id: 'decoder', parent: '.decoder-grid', panes: ['.decoder-column:first-child', '.decoder-column:last-child'], axis: 'x', minimum: [340, 300], label: 'Decoder pipeline and output' }
   ];
-  // How far each handle reaches into both panes. app.css owns the length so the
-  // panes that keep it clear of controls use the same value.
+  // How far each handle reaches into both panes. console_workbench.css owns
+  // the length so the panes that keep it clear of controls use the same value.
   const reach = parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--pane-divider-reach')) || 4;
   let saved = {};
   try {

@@ -2255,6 +2255,7 @@ capture, fetch anything or change a row.
 | `source_tree.js` | The Sources navigator: frame, group, origin and folder model, hand-parsed non-special URLs, mounted-window rows, keyboard, type-ahead and filter; `app.js` supplies the catalog and the open path |
 | `debugger_sidebar.js`, `debugger_sidebar.css` | The Sources debugger sidebar: its section registry, the controller and its reads of `get_native_debugger`, the Threads view, Watch rules, Observations with their reads of `get_request_stack`, and Pausing; its parts load after it in this order |
 | `debugger_sidebar_records.js` | What a record or answer says, without DOM: counts, sizes and times as text, a record's identity and words, and the checks that keep a malformed record or answer out |
+| `debugger_sidebar_dom.js` | The sidebar's nodes, notes and flags, a replacement that keeps focus between polls, and the virtual listbox Threads and Observations share |
 | `debugger_sidebar_mount.js` | Registers the built-in sections and mounts the sidebar with the Sources workspace's hooks; it loads last of the sidebar's files |
 | `debugger_pause.js`, `debugger_pause.css` | The pausing debugger experiment: its five sidebar sections (Pause, Breakpoints, Call stack, Scope, Watch), their `native_debugger_action` commands and the title bar's **Pausing debugger on** label |
 | `wasm_diff_view.js`, `wasm_diff_view.css` | Compare with: the module picker, status filters and paged function match table read from `/api/wasm/diff`, with jumps to Graph on either module |

@@ -26,6 +26,7 @@ export const researchUiAppFiles = Object.freeze([
   'api_collection.js',
   'local_analyst.js',
   'local_analyst_view.js',
+  'decoder_tools.js',
   'app.js',
 ]);
 

@@ -189,7 +189,7 @@ function renderTrafficRows(container, requests, options) {
       row.setAttribute('role', 'option'); row.dataset.requestId = request.id;
       // A reused row keeps its element, so its handlers are the latest
       // render's: a row first drawn from the newest window selects through
-      // the request index once the index draws it (app.js selectTrafficRow).
+      // the request index once the index draws it (traffic_selection.js selectTrafficRow).
       row.addEventListener('click', () => (container.trafficBlock?.options.onSelect ?? onSelect)(row.dataset.requestId));
       row.addEventListener('keydown', event => (container.trafficBlock?.options.onKey ?? onKey)(event));
       row.addEventListener('animationend', () => row.classList.remove('is-new'));

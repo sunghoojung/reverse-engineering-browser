@@ -338,7 +338,7 @@ function trafficPayloadQuerySection(query, shown, panel) {
     dispose: () => area?.dispose()};
 }
 
-// Cancel during a read and Read the body after one, handled by app.js.
+// Cancel during a read and Read the body after one, handled by screen_controls.js.
 function trafficPayloadReadButton(action, label, key) {
   const button = trafficPayloadButton(label, 'secondary-button traffic-body-read');
   button.dataset.contentAction = action;

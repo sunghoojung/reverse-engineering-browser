@@ -173,7 +173,7 @@
       /* The not-kept line becomes a one-line button among the footer's own; it
          opens the whole sentence over the rows without moving them. The
          sentence is fixed to the window beside its button (placeTrafficNotKept
-         in app.js), so a ledger shorter than the sentence, or a footer an open
+         in traffic_list.js), so a ledger shorter than the sentence, or a footer an open
          breakdown has grown, cannot clip it. */
       #screen-traffic .traffic-grid[data-short-split="true"] .request-window > .request-not-kept { flex: 0 0 auto; }
       #screen-traffic .traffic-grid[data-short-split="true"] .request-not-kept-toggle { display: inline-block; }

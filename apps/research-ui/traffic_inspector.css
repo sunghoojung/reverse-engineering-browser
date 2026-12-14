@@ -107,7 +107,7 @@
         border-bottom: 1px solid var(--line);
         background: var(--chrome);
       }
-      /* The strip holds whole chips only. app.js moves chips that do not fit
+      /* The strip holds whole chips only. traffic_list.js moves chips that do not fit
          into the "+N tabs" menu after it and keeps the selected chip shown. */
       .request-tab-row {
         min-width: 0;
@@ -152,7 +152,7 @@
         font-weight: 600;
       }
       .request-tab-scope span { color: var(--faint); font: 10px var(--mono); }
-      /* Natural chip widths, read while app.js fits the strip. */
+      /* Natural chip widths, read while traffic_list.js fits the strip. */
       .request-tab-scopes[data-measuring="true"] > .request-tab-scope { flex-shrink: 0; }
       .request-tab-scope[hidden], .request-tab-more[hidden] { display: none; }
       .request-tab-more {

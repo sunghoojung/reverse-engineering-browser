@@ -45,9 +45,15 @@ for (let index = 0; index < argv.length; index += 1) {
 
 // WebKit's public script calls run a harness script as a user gesture and
 // consume the page's activation when it ends, which can take a later click's.
-// Harness.script and Harness.evaluate run scripts without one.
-const gestureScripts = (await readFile(join(harness, 'OriginTraceRenderedUITests.swift'), 'utf8')).split('\n')
-  .flatMap((line, index) => /\.(callAsyncJavaScript|evaluateJavaScript)\(/.test(line) ? [`line ${index + 1}: ${line.trim()}`] : []);
+// Harness.script and Harness.evaluate run scripts without one. The harness
+// spans several Swift files, so every one of them is read.
+const harnessSources = (await readdir(harness)).filter(name => name.endsWith('.swift')).sort();
+assert(harnessSources.includes('OriginTraceRenderedUITests.swift'), 'The rendered UI harness has no OriginTraceRenderedUITests.swift');
+const gestureScripts = [];
+for (const name of harnessSources) {
+  gestureScripts.push(...(await readFile(join(harness, name), 'utf8')).split('\n')
+    .flatMap((line, index) => /\.(callAsyncJavaScript|evaluateJavaScript)\(/.test(line) ? [`${name} line ${index + 1}: ${line.trim()}`] : []));
+}
 assert.deepEqual(gestureScripts, [], 'Run harness JavaScript through Harness.script or Harness.evaluate, without a user gesture');
 
 assert.equal(process.platform, 'darwin', 'Rendered UI acceptance runs in the packaged macOS app');

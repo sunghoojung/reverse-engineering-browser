@@ -266,9 +266,11 @@ metadata-only, content, whole bodies past 4 and 16 MiB, each body kind,
 password forms, unavailable, refused and unsupported-URL outcomes for bodies
 and full targets, and redirect targets, checking every produced record with
 the core validator.
-`tests/network_request_test.cpp` (in `make native-tests`) checks overlay/core
-layout parity, content-type normalization, every state and many malformed
-records, and the receiver's sensitive policy and manifest round trip.
+The network-request-test binary (in `make native-tests`) checks overlay/core
+layout parity, content-type normalization and the receiver's sensitive policy
+and manifest round trip in `tests/network_request_test.cpp`, and every body
+state, every target and many malformed records in
+`tests/network_request_test_bodies.cpp`.
 `make network-request-wire-check` compares the C++ verdicts with the Python
 validator and the shipped decoders. `make native-artifact-capture-check` runs
 request bodies and an 8 KB full target through the real sinks, the production

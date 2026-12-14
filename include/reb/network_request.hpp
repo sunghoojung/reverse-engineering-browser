@@ -11,7 +11,9 @@
 namespace reb {
 // Network request target and body records, see protocol/native-network-v2.md.
 // The Brave overlay's common/native_network_request.h is the producer half of
-// this ABI; tests/network_request_test.cpp keeps the two in step.
+// this ABI; tests/network_request_test.cpp (layout parity) and
+// tests/network_request_test_bodies.cpp (body and target round trips) keep the
+// two in step.
 inline constexpr std::uint16_t kRequestPayloadVersion = 1;
 // Version 1 targets predate full-target retention and keep byte 9 zero.
 inline constexpr std::uint16_t kRequestTargetPayloadVersion = 2;

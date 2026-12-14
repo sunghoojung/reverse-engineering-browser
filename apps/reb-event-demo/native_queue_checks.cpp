@@ -1,0 +1,279 @@
+#include <array>
+#include <atomic>
+#include <barrier>
+#include <chrono>
+#include <cstddef>
+#include <cstdint>
+#include <iostream>
+#include <limits>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <type_traits>
+
+#include "components/reverse_engineering_browser/common/native_console_messages.h"
+#include "components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "native_checks.hpp"
+
+namespace event_demo {
+
+bool CheckNativeConsoleMessages() {
+  // Queue counters and their owned strings must never acquire separate owners.
+  static_assert(!std::is_copy_constructible_v<reb::NativeConsoleMessages>);
+  static_assert(!std::is_copy_assignable_v<reb::NativeConsoleMessages>);
+  static_assert(!std::is_move_constructible_v<reb::NativeConsoleMessages>);
+  static_assert(!std::is_move_assignable_v<reb::NativeConsoleMessages>);
+  reb::NativeConsoleMessages queue;
+  const auto reply = [](std::string_view records, std::uint32_t dropped, bool more = false) {
+    return "{\"status\":\"ok\",\"messages\":[" + std::string(records) +
+           "],\"dropped\":" + std::to_string(dropped) + ",\"more\":" + (more ? "true" : "false") +
+           "}";
+  };
+  const std::string empty = reply("", 0);
+  if (queue.Poll() != empty)
+    return false;
+
+  // Every message is kept whole and in order, with no count bound. Quoted
+  // controls and UTF-8 remain serialized inert text.
+  std::string expected;
+  for (unsigned i = 0; i < 10000; ++i) {
+    const auto record = "{\"text\":\"雪\\n\\\"\\\\\",\"id\":" + std::to_string(i) + "}";
+    queue.Push(record);
+    if (!expected.empty())
+      expected += ',';
+    expected += record;
+  }
+  if (queue.Poll() != reply(expected, 0) || queue.Poll() != empty)
+    return false;
+
+  // A message far larger than a page arrives whole, alone, and the rest
+  // follow on the next poll.
+  const std::string huge =
+      "{\"text\":\"" + std::string(reb::kNativeConsolePageBytes + 1024 * 1024, 'x') + "\"}";
+  queue.Push(huge);
+  queue.Push("{}");
+  if (queue.Poll() != reply(huge, 0, true) || queue.Poll() != reply("{}", 0) ||
+      queue.Poll() != empty)
+    return false;
+
+  // A backlog larger than a page drains as several pages, each whole and in
+  // order, and none is lost.
+  const std::string mebibyte = "{\"text\":\"" + std::string(1024 * 1024 - 12, 'y') + "\"}";
+  const std::size_t backlog = 3 * reb::kNativeConsolePageBytes / mebibyte.size();
+  for (std::size_t i = 0; i < backlog; ++i)
+    queue.Push(mebibyte);
+  std::size_t received = 0;
+  for (bool more = true; more;) {
+    const auto page = queue.Poll();
+    if (page.size() > reb::kNativeConsolePageBytes + 128)
+      return false;
+    for (std::size_t at = page.find("{\"text"); at != std::string::npos;
+         at = page.find("{\"text", at + 1))
+      ++received;
+    more = page.ends_with(",\"more\":true}");
+  }
+  if (received != backlog)
+    return false;
+
+  // Only an owner that stops polling for this many bytes loses the oldest
+  // messages, and the loss is reported once with the next page.
+  const std::size_t over = reb::NativeConsoleMessages::kRetainedBytes / mebibyte.size() + 3;
+  for (std::size_t i = 0; i < over; ++i)
+    queue.Push(mebibyte);
+  const auto first = queue.Poll();
+  if (first.find("\"dropped\":3,") == std::string::npos)
+    return false;
+  while (queue.Poll().ends_with(",\"more\":true}")) {
+  }
+  if (queue.Poll() != empty)
+    return false;
+
+  queue.Push("{}");
+  queue.Push("");
+  if (queue.Poll() != reply("{}", 1))
+    return false;
+  queue.Drop(std::numeric_limits<std::uint32_t>::max());
+  queue.Drop();
+  if (queue.Poll() != reply("", reb::NativeConsoleMessages::kDropLimit))
+    return false;
+  queue.Push(huge);
+  queue.Drop();
+  queue.Reset();
+  if (queue.Poll() != empty)
+    return false;
+
+  std::cout
+      << "Native console messages: escaping=passed no_count_limit=passed whole_message=passed "
+         "paging=passed unpolled_backlog=passed rejected_record=passed "
+         "drop_saturation=passed reset=passed\n";
+  return true;
+}
+
+bool CheckNativeQueueLimits() {
+  reb::NativeProbeQueue queue;
+  reb::NativeProbeEvent event;
+  for (std::uint64_t sequence = 1; sequence <= reb::kNativeProbeQueueCapacity; ++sequence) {
+    event.header.sequence_number = sequence;
+    if (!queue.TryPush(event)) {
+      return false;
+    }
+  }
+  const reb::NativeProbeEvent gap = reb::MakeNativeProbeGapEvent(event, 23);
+  if (queue.TryPush(event) || queue.TryPush(gap, reb::NativeProbeDropWeight(gap)) ||
+      queue.DroppedCount() != 24) {
+    return false;
+  }
+  for (std::uint64_t sequence = 1; sequence <= reb::kNativeProbeQueueCapacity; ++sequence) {
+    if (!queue.TryPop(event) || event.header.sequence_number != sequence) {
+      return false;
+    }
+  }
+  if (!queue.Empty() || queue.TryPop(event) || !queue.TryPush(event) || !queue.TryPop(event) ||
+      queue.DroppedCount() != 24) {
+    return false;
+  }
+  for (std::size_t index = 0; index < reb::kNativeProbeQueueCapacity; ++index) {
+    if (!queue.TryPush(event)) {
+      return false;
+    }
+  }
+  const reb::NativeProbeEvent saturated_gap =
+      reb::MakeNativeProbeGapEvent(event, std::numeric_limits<std::uint64_t>::max());
+  if (queue.TryPush(saturated_gap, reb::NativeProbeDropWeight(saturated_gap)) ||
+      queue.TryPush(event) || queue.DroppedCount() != std::numeric_limits<std::uint64_t>::max()) {
+    return false;
+  }
+  std::cout << "Native queue limits: capacity=" << reb::kNativeProbeQueueCapacity
+            << " bytes=" << sizeof(queue) << " weighted_drops=24 saturation=passed\n";
+  return true;
+}
+
+bool CheckNativeQueueNotifications(const std::uint64_t iterations) {
+  reb::NativeProbeQueue queue;
+  std::barrier iteration_barrier(2);
+  // The end barrier publishes these results; the next start barrier prevents
+  // the producer from changing them until the consumer has inspected them.
+  bool producer_pushed = false;
+  bool producer_notified = false;
+  std::thread producer([&] {
+    reb::NativeProbeEvent event;
+    for (std::uint64_t iteration = 0; iteration < iterations; ++iteration) {
+      event.header.sequence_number = iteration + 1;
+      iteration_barrier.arrive_and_wait();
+      producer_pushed = queue.TryPush(event);
+      producer_notified = producer_pushed && queue.MarkNotificationPending();
+      iteration_barrier.arrive_and_wait();
+    }
+  });
+
+  std::uint64_t stranded = 0;
+  std::uint64_t invalid = 0;
+  for (std::uint64_t iteration = 0; iteration < iterations; ++iteration) {
+    // Model an existing wake-up after Drain has removed the previous batch.
+    static_cast<void>(queue.MarkNotificationPending());
+    iteration_barrier.arrive_and_wait();
+    queue.ClearNotificationPending();
+    const bool saw_empty = queue.Empty();
+    if (!saw_empty) {
+      static_cast<void>(queue.MarkNotificationPending());
+    }
+    iteration_barrier.arrive_and_wait();
+    if (saw_empty && producer_pushed && !producer_notified) {
+      ++stranded;
+    }
+    reb::NativeProbeEvent event;
+    if (!producer_pushed || !queue.TryPop(event) || event.header.sequence_number != iteration + 1 ||
+        !queue.Empty()) {
+      ++invalid;
+    }
+    queue.ClearNotificationPending();
+  }
+  producer.join();
+  std::cout << "Native queue handoffs: iterations=" << iterations << " stranded=" << stranded
+            << " invalid=" << invalid << " dropped=" << queue.DroppedCount() << '\n';
+  return stranded == 0 && invalid == 0 && queue.DroppedCount() == 0;
+}
+
+bool CheckNativeQueueProducers() {
+  reb::NativeProbeQueue queue;
+  constexpr std::size_t kProducerCount = 4;
+  constexpr std::uint64_t kEventsPerProducer = 100'000;
+  std::atomic<std::size_t> producers_done{0};
+  std::array<std::thread, kProducerCount> producers;
+  for (std::size_t index = 0; index < producers.size(); ++index) {
+    producers[index] = std::thread([&, index] {
+      reb::NativeProbeEvent event;
+      event.header.thread_id = static_cast<std::uint32_t>(index);
+      for (std::uint64_t sequence = 1; sequence <= kEventsPerProducer; ++sequence) {
+        event.header.sequence_number = sequence;
+        if (queue.TryPush(event)) {
+          static_cast<void>(queue.MarkNotificationPending());
+        }
+      }
+      producers_done.fetch_add(1, std::memory_order_release);
+    });
+  }
+  std::uint64_t consumed = 0;
+  std::uint64_t invalid = 0;
+  std::array<std::uint64_t, kProducerCount> last_sequences{};
+  while (producers_done.load(std::memory_order_acquire) != kProducerCount || !queue.Empty()) {
+    reb::NativeProbeEvent event;
+    if (!queue.TryPop(event)) {
+      queue.ClearNotificationPending();
+      std::this_thread::yield();
+      continue;
+    }
+    ++consumed;
+    if (event.header.thread_id >= kProducerCount ||
+        event.header.sequence_number <= last_sequences[event.header.thread_id]) {
+      ++invalid;
+    } else {
+      last_sequences[event.header.thread_id] = event.header.sequence_number;
+    }
+  }
+  for (std::thread& producer : producers) {
+    producer.join();
+  }
+  const std::uint64_t attempted = kEventsPerProducer * kProducerCount;
+  std::cout << "Native queue producers: attempted=" << attempted << " consumed=" << consumed
+            << " dropped=" << queue.DroppedCount() << " invalid=" << invalid << '\n';
+  return invalid == 0 && consumed + queue.DroppedCount() == attempted && queue.Empty();
+}
+
+bool MeasureNativeQueueReuse(const std::uint64_t iterations) {
+  reb::NativeProbeQueue queue;
+  reb::NativeProbeEvent event;
+  constexpr std::uint64_t kBatchSize = 32;
+  std::uint64_t produced = 0;
+  std::uint64_t consumed = 0;
+  std::uint64_t notifications = 0;
+  const auto start = std::chrono::steady_clock::now();
+  while (produced < iterations) {
+    for (std::uint64_t index = 0; index < kBatchSize && produced < iterations; ++index) {
+      event.header.sequence_number = ++produced;
+      if (!queue.TryPush(event)) {
+        return false;
+      }
+      if (queue.MarkNotificationPending()) {
+        ++notifications;
+      }
+    }
+    while (queue.TryPop(event)) {
+      if (event.header.sequence_number != ++consumed) {
+        return false;
+      }
+    }
+    queue.ClearNotificationPending();
+  }
+  const auto elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - start);
+  std::cout << "Native queue bounded batches: produced=" << produced << " consumed=" << consumed
+            << " dropped=" << queue.DroppedCount() << " notifications=" << notifications
+            << " ns_per_event=" << elapsed.count() * 1'000'000'000.0 / static_cast<double>(consumed)
+            << '\n';
+  const std::uint64_t expected_notifications =
+      iterations / kBatchSize + (iterations % kBatchSize != 0 ? 1U : 0U);
+  return consumed == iterations && queue.DroppedCount() == 0 && queue.Empty() &&
+         notifications == expected_notifications;
+}
+
+}  // namespace event_demo

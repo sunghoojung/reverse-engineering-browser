@@ -55,9 +55,14 @@ $(NATIVE_VM_FIXTURE_BINARY): $(BUILD_DIR)/apps/reb-native-vm-fixture/main.o $(BU
 	$(BUILD_DIR)/src/analysis/native_vm_recorder.o $(BUILD_DIR)/src/analysis/owned_vm_fixture.o \
 	$(BUILD_DIR)/src/capture/event.o $(BUILD_DIR)/src/capture/vm_dispatch.o $(BUILD_DIR)/src/capture/vm_finding.o
 
-$(DEMO_BINARY): $(BUILD_DIR)/apps/reb-event-demo/main.o \
+DEMO_OBJECTS := $(BUILD_DIR)/apps/reb-event-demo/main.o \
+	$(BUILD_DIR)/apps/reb-event-demo/native_queue_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_observation_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_source_checks.o \
+	$(BUILD_DIR)/apps/reb-event-demo/worker_transfer_checks.o
+$(DEMO_BINARY): $(DEMO_OBJECTS) \
 	$(BUILD_DIR)/src/capture/event.o $(NATIVE_CONSOLE_MESSAGES_OBJECT) $(NATIVE_PROBE_QUEUE_OBJECT) $(NATIVE_WORKER_SOURCE_OBJECT) $(NATIVE_WORKER_OBSERVATION_OBJECT) $(NATIVE_WORKER_TRANSFER_OBJECT) $(NATIVE_WORKER_AUTHORITY_OBJECT) $(NATIVE_WORKER_TRANSFER_GATE_OBJECT)
-$(BUILD_DIR)/apps/reb-event-demo/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(DEMO_OBJECTS): CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(PRODUCER_BINARY): $(BUILD_DIR)/apps/reb-event-producer/main.o \
 	$(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/transport/local_ipc.o \
@@ -67,8 +72,12 @@ $(EVENT_TEST_BINARY): $(BUILD_DIR)/tests/event_test.o \
 $(EVENT_BROKER_TEST_BINARY): $(BUILD_DIR)/tests/event_broker_test.o \
 	$(BUILD_DIR)/src/evidence/event_broker.o \
 	$(BUILD_DIR)/src/capture/event.o
+ARTIFACT_OBJECTS := $(BUILD_DIR)/src/evidence/artifact.o \
+	$(BUILD_DIR)/src/evidence/artifact_manifest.o \
+	$(BUILD_DIR)/src/evidence/artifact_store.o \
+	$(BUILD_DIR)/src/evidence/artifact_stream.o
 $(ARTIFACT_TEST_BINARY): $(BUILD_DIR)/tests/artifact_test.o \
-	$(BUILD_DIR)/src/evidence/artifact.o
+	$(ARTIFACT_OBJECTS)
 $(VM_DISPATCH_TEST_BINARY): $(BUILD_DIR)/tests/vm_dispatch_test.o \
 	$(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/capture/vm_dispatch.o
@@ -85,22 +94,32 @@ $(BROKER_BINARY): $(BUILD_DIR)/services/event-broker/main.o \
 	$(BUILD_DIR)/src/evidence/origin_trace.o \
 	$(BUILD_DIR)/src/evidence/request_signal_profile.o
 $(ARTIFACT_PRODUCER_BINARY): $(BUILD_DIR)/apps/reb-artifact-producer/main.o \
-	$(BUILD_DIR)/src/evidence/artifact.o \
+	$(ARTIFACT_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(ARTIFACT_RECEIVER_BINARY): $(BUILD_DIR)/services/artifact-receiver/main.o \
-	$(BUILD_DIR)/src/evidence/artifact.o \
+	$(ARTIFACT_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
 $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
-	$(BUILD_DIR)/src/analysis/heap_snapshot.o
+	$(BUILD_DIR)/src/analysis/heap_snapshot.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_diff.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_graph.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_json.o \
+	$(BUILD_DIR)/src/analysis/heap_snapshot_load.o
+DECODER_OBJECTS := $(BUILD_DIR)/src/analysis/decoder.o \
+	$(BUILD_DIR)/src/analysis/decoder_codecs.o \
+	$(BUILD_DIR)/src/analysis/decoder_inspect.o \
+	$(BUILD_DIR)/src/analysis/decoder_json.o \
+	$(BUILD_DIR)/src/analysis/decoder_jwt.o \
+	$(BUILD_DIR)/src/analysis/decoder_sha2.o
 $(DECODER_BINARY): $(BUILD_DIR)/apps/reb-decoder/main.o \
-	$(BUILD_DIR)/src/analysis/decoder.o
+	$(DECODER_OBJECTS)
 $(NATIVE_CONSOLE_BINARY): $(BUILD_DIR)/apps/native-console/main.o $(NATIVE_CONSOLE_IO_OBJECT)
 $(BUILD_DIR)/apps/native-console/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(DECODER_BINARY): LDLIBS += $(ZLIB_LIBS)
 
 # Authored sanitizer fixtures call the same parser through a test-only process.
 # Never package this driver.
-$(BUILD_DIR)/reb-decoder-test: $(BUILD_DIR)/tools/decoder-test-driver.o $(BUILD_DIR)/src/analysis/decoder.o mk/native.mk
+$(BUILD_DIR)/reb-decoder-test: $(BUILD_DIR)/tools/decoder-test-driver.o $(DECODER_OBJECTS) mk/native.mk
 	@mkdir -p $(@D)
 	$(CXX) $(filter %.o,$^) $(LDFLAGS) $(LDLIBS) $(ZLIB_LIBS) -o $@
 
@@ -141,7 +160,7 @@ $(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TE
 
 -include $(NATIVE_OBJECTS:.o=.d)
 
-$(BUILD_DIR)/check-decoder-scale: $(BUILD_DIR)/tools/check-decoder-scale.o $(BUILD_DIR)/src/analysis/decoder.o
+$(BUILD_DIR)/check-decoder-scale: $(BUILD_DIR)/tools/check-decoder-scale.o $(DECODER_OBJECTS)
 	@mkdir -p $(@D)
 	$(CXX) $(filter %.o,$^) $(LDFLAGS) $(LDLIBS) $(ZLIB_LIBS) -o $@
 -include $(BUILD_DIR)/tools/check-decoder-scale.d
@@ -177,9 +196,13 @@ $(JS_INVOCATION_TEST): $(BUILD_DIR)/tests/js_invocation_test.o $(BUILD_DIR)/src/
 
 # Overlay producer and core consumer of the network request target/body records
 # and the request_body artifact policy of the production receiver.
-$(BUILD_DIR)/tests/network_request_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
-$(NETWORK_REQUEST_TEST): $(BUILD_DIR)/tests/network_request_test.o $(BUILD_DIR)/src/capture/event.o \
-	$(BUILD_DIR)/src/evidence/artifact.o
+NETWORK_REQUEST_TEST_OBJECTS := $(BUILD_DIR)/tests/network_request_test.o \
+	$(BUILD_DIR)/tests/network_request_test_bodies.o \
+	$(BUILD_DIR)/tests/network_request_test_headers.o \
+	$(BUILD_DIR)/tests/network_request_test_responses.o
+$(NETWORK_REQUEST_TEST_OBJECTS): CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(NETWORK_REQUEST_TEST): $(NETWORK_REQUEST_TEST_OBJECTS) $(BUILD_DIR)/src/capture/event.o \
+	$(ARTIFACT_OBJECTS)
 $(BUILD_DIR)/tests/network_scope_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(NETWORK_SCOPE_TEST): $(BUILD_DIR)/tests/network_scope_test.o $(BUILD_DIR)/src/capture/event.o
 $(BUILD_DIR)/tests/tab_link_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
@@ -188,7 +211,7 @@ $(TAB_LINK_TEST): $(BUILD_DIR)/tests/tab_link_test.o $(BUILD_DIR)/src/capture/ev
 # Overlay producer and core consumer of request stack records and artifacts.
 $(BUILD_DIR)/tests/request_stack_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(REQUEST_STACK_TEST): $(BUILD_DIR)/tests/request_stack_test.o $(BUILD_DIR)/src/capture/event.o \
-	$(BUILD_DIR)/src/evidence/artifact.o $(BUILD_DIR)/src/evidence/origin_trace.o
+	$(ARTIFACT_OBJECTS) $(BUILD_DIR)/src/evidence/origin_trace.o
 $(BUILD_DIR)/tests/debugger_observation_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 $(DEBUGGER_OBSERVATION_TEST): $(BUILD_DIR)/tests/debugger_observation_test.o $(BUILD_DIR)/src/capture/event.o \
 	$(BUILD_DIR)/src/evidence/event_broker.o $(BUILD_DIR)/src/evidence/origin_trace.o

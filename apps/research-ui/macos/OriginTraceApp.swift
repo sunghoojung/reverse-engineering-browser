@@ -181,7 +181,7 @@ extension LocalContentHandler {
   }
 }
 
-private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSMenuItemValidation, NSMenuDelegate {
+final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigationDelegate, NSMenuItemValidation, NSMenuDelegate {
   private var window: NSWindow?
   private weak var webView: WKWebView?
   private var contentHandler: LocalContentHandler?
@@ -594,7 +594,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
 
   // MARK: Settings
 
-  @objc private func showSettings(_ sender: Any?) {
+  @objc func showSettings(_ sender: Any?) {
     let settings = settingsWindow ?? makeSettingsWindow()
     settingsWindow = settings
     NSApp.activate(ignoringOtherApps: true)
@@ -734,7 +734,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
   // Shows the running session's workspace, asking first about unsaved work in
   // the current document. After Stay the session keeps running and this menu
   // item opens its workspace later.
-  @objc private func openLiveWorkspace(_ sender: Any?) {
+  @objc func openLiveWorkspace(_ sender: Any?) {
     guard let url = readyLiveWorkspaceURL, let webView, webView.url != url else { return }
     guard !webView.isLoading else {
       // Ask about the current document once it has loaded.
@@ -824,7 +824,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
     RecordedSession.root(environment: ProcessInfo.processInfo.environment, originTrace: originTraceSupportURL())
   }
 
-  @objc private func openSession(_ sender: Any?) {
+  @objc func openSession(_ sender: Any?) {
     let panel = NSOpenPanel()
     panel.canChooseDirectories = true
     panel.canChooseFiles = false
@@ -875,7 +875,7 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
 
   // Nothing changes, including a running session, until unsaved work in the
   // current document is settled.
-  @objc private func newLiveSession(_ sender: Any?) {
+  @objc func newLiveSession(_ sender: Any?) {
     closeGuard?.replaceDocument(.init(
       question: "Start a new live session with unsaved or unconfirmed changes?",
       actionTitle: "Start New Session"
@@ -1120,93 +1120,6 @@ private final class OriginTraceApp: NSObject, NSApplicationDelegate, WKNavigatio
       return nil
     }
     return nativeUIURL(arguments[urlFlag + 1])
-  }
-
-  private func configureApplicationMenu() {
-    let mainMenu = NSMenu()
-
-    let applicationMenuItem = NSMenuItem()
-    let applicationMenu = NSMenu(title: "Origin Trace")
-    applicationMenu.addItem(
-      withTitle: "About Origin Trace",
-      action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)),
-      keyEquivalent: ""
-    )
-    applicationMenu.addItem(.separator())
-    applicationMenu.addItem(
-      withTitle: "Settings…",
-      action: #selector(showSettings(_:)),
-      keyEquivalent: ","
-    ).target = self
-    applicationMenu.addItem(.separator())
-    let newSessionItem = applicationMenu.addItem(
-      withTitle: "New Live Session…",
-      action: #selector(newLiveSession(_:)),
-      keyEquivalent: "n"
-    )
-    newSessionItem.target = self
-    applicationMenu.addItem(
-      withTitle: "Open Live Workspace",
-      action: #selector(openLiveWorkspace(_:)),
-      keyEquivalent: ""
-    ).target = self
-    applicationMenu.addItem(
-      withTitle: "Open Session…",
-      action: #selector(openSession(_:)),
-      keyEquivalent: "o"
-    ).target = self
-    let recentMenu = NSMenu(title: "Open Recent Session")
-    recentMenu.delegate = self
-    applicationMenu.addItem(withTitle: "Open Recent Session", action: nil, keyEquivalent: "").submenu = recentMenu
-    applicationMenu.addItem(.separator())
-    applicationMenu.addItem(
-      withTitle: "Hide Origin Trace",
-      action: #selector(NSApplication.hide(_:)),
-      keyEquivalent: "h"
-    )
-    applicationMenu.addItem(.separator())
-    applicationMenu.addItem(
-      withTitle: "Quit Origin Trace",
-      action: #selector(NSApplication.terminate(_:)),
-      keyEquivalent: "q"
-    )
-    applicationMenuItem.submenu = applicationMenu
-    mainMenu.addItem(applicationMenuItem)
-
-    let editMenuItem = NSMenuItem()
-    let editMenu = NSMenu(title: "Edit")
-    editMenu.addItem(withTitle: "Undo", action: Selector(("undo:")), keyEquivalent: "z")
-    let redoItem = editMenu.addItem(withTitle: "Redo", action: Selector(("redo:")), keyEquivalent: "z")
-    redoItem.keyEquivalentModifierMask = [.command, .shift]
-    editMenu.addItem(.separator())
-    editMenu.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-    editMenu.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-    editMenu.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
-    editMenu.addItem(.separator())
-    editMenu.addItem(
-      withTitle: "Select All",
-      action: #selector(NSText.selectAll(_:)),
-      keyEquivalent: "a"
-    )
-    editMenuItem.submenu = editMenu
-    mainMenu.addItem(editMenuItem)
-
-    let windowMenuItem = NSMenuItem()
-    let windowMenu = NSMenu(title: "Window")
-    windowMenu.addItem(
-      withTitle: "Minimize",
-      action: #selector(NSWindow.performMiniaturize(_:)),
-      keyEquivalent: "m"
-    )
-    windowMenu.addItem(
-      withTitle: "Zoom",
-      action: #selector(NSWindow.performZoom(_:)),
-      keyEquivalent: ""
-    )
-    windowMenuItem.submenu = windowMenu
-    mainMenu.addItem(windowMenuItem)
-    NSApp.windowsMenu = windowMenu
-    NSApp.mainMenu = mainMenu
   }
 
   private func configureApplicationIcon(resourcesURL: URL) {

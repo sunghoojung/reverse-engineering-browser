@@ -8,9 +8,9 @@
 use crate::{
     artifact_lookup,
     error::Result,
-    event_index::{self, Indexes, Totals},
+    event_index::{self, Indexes},
     index_db::{self, Position, SqlResult},
-    request_tabs::{self, RequestTabs},
+    request_tabs::RequestTabs,
     session_context,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -26,12 +26,14 @@ mod exclusions;
 mod header_coverage;
 mod meanings;
 mod refusals;
+mod stored;
 
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
 use meanings::{body_case_meaning, content_meaning, failure_meaning, gap_meaning, refusal_meaning};
 use refusals::Refusals;
+use stored::Stored;
 
 /// What the answer lists; each list says how many it leaves out.
 const FRAMES: usize = 32;
@@ -165,248 +167,6 @@ impl Fold {
 
 fn check(code: &str, severity: &str, message: impl Into<String>) -> Value {
     json!({"code": code, "severity": severity, "message": message.into()})
-}
-
-/// The stored counts the answer lists, read at one position of the index.
-struct Stored {
-    totals: Totals,
-    total: u64,
-    first: Option<u64>,
-    last: Option<u64>,
-    by_type: Vec<(String, String, u64)>,
-    sessions: Vec<(u64, u64)>,
-    sessions_total: u64,
-    frames: Vec<Value>,
-    frames_total: u64,
-    exclusions: BTreeMap<u8, u64>,
-    /// artifact_capture_failed reasons, most frequent first.
-    failures: Vec<(String, u64)>,
-    content: Vec<(String, String, u64)>,
-    unattributed_blocks: u64,
-    unattributed_lists: u64,
-    missing: BTreeMap<String, u64>,
-    request_tabs: Value,
-    unresolved: BTreeMap<String, u64>,
-}
-
-impl Stored {
-    fn empty() -> Self {
-        Self {
-            totals: Totals {
-                indexed_to: 0,
-                sequence_gaps: 0,
-                sequence_gaps_saturated: false,
-                queue_drops: 0,
-                queue_drops_saturated: false,
-                named_gaps: Vec::new(),
-                broker_refusals: Vec::new(),
-                malformed_lines: 0,
-            },
-            total: 0,
-            first: None,
-            last: None,
-            by_type: Vec::new(),
-            sessions: Vec::new(),
-            sessions_total: 0,
-            frames: Vec::new(),
-            frames_total: 0,
-            exclusions: BTreeMap::new(),
-            failures: Vec::new(),
-            content: Vec::new(),
-            unattributed_blocks: 0,
-            unattributed_lists: 0,
-            missing: BTreeMap::new(),
-            request_tabs: request_tabs::empty_document(),
-            unresolved: BTreeMap::new(),
-        }
-    }
-
-    fn read(connection: &Connection, position: &Position) -> Result<Self> {
-        let rows = |sql: &str| -> Result<Vec<(String, String, u64)>> {
-            connection
-                .prepare_cached(sql)
-                .sql()?
-                .query_map([], |row| {
-                    Ok((row.get(0)?, row.get(1)?, row.get::<_, i64>(2)? as u64))
-                })
-                .sql()?
-                .map(|row| row.sql())
-                .collect()
-        };
-        let number = |sql: &str| -> Result<u64> {
-            Ok(connection
-                .query_row(sql, [], |row| row.get::<_, i64>(0))
-                .sql()? as u64)
-        };
-        let (total, first, last) = connection
-            .query_row(
-                "SELECT events, first_ns, last_ns FROM totals WHERE id = 0",
-                [],
-                |row| {
-                    Ok((
-                        row.get::<_, i64>(0)? as u64,
-                        row.get::<_, Option<i64>>(1)?.map(|time| time as u64),
-                        row.get::<_, Option<i64>>(2)?.map(|time| time as u64),
-                    ))
-                },
-            )
-            .sql()?;
-        let sessions = connection
-            .prepare_cached(&format!(
-                "SELECT session, count FROM summary_sessions ORDER BY count DESC, session LIMIT {SESSIONS}"
-            ))
-            .sql()?
-            .query_map([], |row| {
-                Ok((row.get::<_, i64>(0)? as u64, row.get::<_, i64>(1)? as u64))
-            })
-            .sql()?
-            .map(|row| row.sql())
-            .collect::<Result<Vec<_>>>()?;
-        let busiest = connection
-            .prepare_cached(&format!(
-                "SELECT id, session, tab, navigation, frame, count, first_ns, last_ns FROM summary_frames
-                 ORDER BY count DESC, session, tab, navigation, frame LIMIT {FRAMES}"
-            ))
-            .sql()?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    [1, 2, 3, 4, 5, 6, 7].map(|column| row.get::<_, i64>(column).map(|v| v as u64)),
-                ))
-            })
-            .sql()?
-            .map(|row| row.sql())
-            .collect::<Result<Vec<_>>>()?;
-        let mut frames = Vec::new();
-        for (id, columns) in busiest {
-            let [session, tab, navigation, frame, count, first, last] =
-                columns.map(|value| value.unwrap_or(0));
-            let types = connection
-                .prepare_cached(&format!(
-                    "SELECT type, count FROM summary_frame_types WHERE frame = ?1
-                     ORDER BY count DESC, type LIMIT {FRAME_TYPES}"
-                ))
-                .sql()?
-                .query_map([id], |row| {
-                    Ok(json!({"type": row.get::<_, String>(0)?,
-                        "count": (row.get::<_, i64>(1)? as u64).to_string()}))
-                })
-                .sql()?
-                .map(|row| row.sql())
-                .collect::<Result<Vec<_>>>()?;
-            let kinds: i64 = connection
-                .prepare_cached("SELECT count(*) FROM summary_frame_types WHERE frame = ?1")
-                .sql()?
-                .query_row([id], |row| row.get(0))
-                .sql()?;
-            frames.push(json!({
-                "session_id": session.to_string(),
-                "tab_id": tab,
-                "navigation_id": navigation.to_string(),
-                "frame_id": frame.to_string(),
-                "count": count.to_string(),
-                "first_time_ns": first.to_string(),
-                "last_time_ns": last.to_string(),
-                "types_omitted": (kinds as usize).saturating_sub(types.len()),
-                "types": types,
-            }));
-        }
-        let mut exclusions = BTreeMap::new();
-        let (mut unattributed_blocks, mut unattributed_lists) = (0u64, 0u64);
-        let newest = connection
-            .prepare_cached("SELECT kind, class, count FROM summary_newest")
-            .sql()?
-            .query_map([], |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, u8>(1)?,
-                    row.get::<_, i64>(2)? as u64,
-                ))
-            })
-            .sql()?
-            .map(|row| row.sql())
-            .collect::<Result<Vec<_>>>()?;
-        for (kind, class, count) in newest {
-            let total = match kind {
-                0 => exclusions.entry(class).or_default(),
-                1 => &mut unattributed_blocks,
-                _ => &mut unattributed_lists,
-            };
-            *total = total.saturating_add(count);
-        }
-        let refusals =
-            rows("SELECT category, reason, count FROM summary_refusals ORDER BY category, reason")?;
-        let mut failures = refusals
-            .iter()
-            .filter(|(category, ..)| category == "artifact")
-            .map(|(_, reason, count)| (reason.clone(), *count))
-            .collect::<Vec<_>>();
-        failures.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
-        let unresolved = counts_named(connection, "unresolved:")?;
-        Ok(Self {
-            totals: event_index::totals(connection, position)?,
-            total,
-            first,
-            last,
-            by_type: rows(
-                "SELECT category, type, count FROM summary_types ORDER BY count DESC, category, type",
-            )?,
-            sessions,
-            sessions_total: number("SELECT count(*) FROM summary_sessions")?,
-            frames,
-            frames_total: number("SELECT count(*) FROM summary_frames")?,
-            exclusions,
-            failures,
-            content: refusals
-                .into_iter()
-                .filter(|(category, ..)| category != "artifact")
-                .collect(),
-            unattributed_blocks,
-            unattributed_lists,
-            missing: counts_named(connection, "missing:")?,
-            request_tabs: request_tabs::document(connection, &unresolved)?,
-            unresolved,
-        })
-    }
-
-    fn count(&self, kind: &str) -> u64 {
-        self.by_type
-            .iter()
-            .filter(|(_, name, _)| name == kind)
-            .map(|(_, _, count)| count)
-            .sum()
-    }
-
-    fn events_document(&self, position: &Position, scope: &str) -> Value {
-        let totals = &self.totals;
-        json!({
-            "scope": scope,
-            "scan_start": "0",
-            "scan_end": position.indexed_to.to_string(),
-            "store_end": position.file_end.to_string(),
-            "total": self.total.to_string(),
-            "first_time_ns": self.first.map(|time| time.to_string()),
-            "last_time_ns": self.last.map(|time| time.to_string()),
-            "by_type": self.by_type.iter().map(|(category, kind, count)| json!({
-                "category": category, "type": kind, "count": count.to_string()
-            })).collect::<Vec<_>>(),
-            "sessions": self.sessions.iter().map(|(session, count)| json!({
-                "session_id": session.to_string(), "count": count.to_string()
-            })).collect::<Vec<_>>(),
-            "sessions_omitted": (self.sessions_total as usize).saturating_sub(self.sessions.len()),
-            "frames": self.frames,
-            "frames_omitted": (self.frames_total as usize).saturating_sub(self.frames.len()),
-            "malformed_lines": totals.malformed_lines.to_string(),
-            "sequence_gaps": totals.sequence_gaps.to_string(),
-            "sequence_gaps_saturated": totals.sequence_gaps_saturated,
-            "queue_drops": totals.queue_drops.to_string(),
-            "queue_drops_saturated": totals.queue_drops_saturated,
-            "named_gaps": totals.named_gaps.iter().map(|gap| json!({
-                "category": gap.category, "reason": gap.reason, "count": gap.count.to_string()
-            })).collect::<Vec<_>>(),
-            "broker_refusals": crate::broker_refusal::counts_json(&totals.broker_refusals),
-        })
-    }
 }
 
 /// The summary of the whole session, from the event index and the artifact

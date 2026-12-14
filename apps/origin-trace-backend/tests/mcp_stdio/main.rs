@@ -212,7 +212,7 @@ impl Mcp {
 }
 
 fn specification() -> Value {
-    serde_json::from_str(include_str!("../../../protocol/openapi.json")).unwrap()
+    serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap()
 }
 
 fn operation<'a>(spec: &'a Value, id: &str) -> (&'a str, &'a str, &'a Value) {

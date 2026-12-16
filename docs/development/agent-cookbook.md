@@ -58,7 +58,8 @@ checks:
 - `named_gap` with a `reason` containing `budget` or `limit`: a sampling
   budget filled and later occurrences were not sampled. Recipe 6.
 - `queue_drops` or `sequence_gaps`: records were lost. Counts are within the
-  scanned range only.
+  scanned range only. Browsers through v0.6.0 also skip one sequence number for
+  each request body they read, and nothing is lost there.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.

@@ -239,12 +239,15 @@ The status bar is four slots: the connection chip (Live, Stored, Ended,
 Stopped, Degraded, Not responding, Offline or Malformed, whose facts list the
 session, backend, broker, artifact receiver, retained evidence and last
 update), the request count, one gap chip and **Local only**, which is hidden
-while the session on screen has data sharing on. The gap chip is
-the total of every class the summaries count, in the tone of the worst; a
-single class keeps its own noun (`2 sampling budgets (vm)`), and zero gaps
-draws no chip. Its breakdown has one row per class with its scope, meaning and
-reasons, says when a queue drop can overlap a sequence gap, and offers **Show
-in Evidence**, which opens Evidence's Coverage & gaps. The Traffic and VM gap
+while the session on screen has data sharing on. The gap chip totals lost
+evidence, in the tone of the worst class. A sampling budget counts times a
+limit filled and a policy exclusion is the session's own choice, so neither is
+a lost record: both are named beside the total (`14 gaps · capture limits`),
+and alone they read **Capture limits**. A single class keeps its own noun
+(`2 sampling budgets (vm)`), and zero gaps draws no chip. Its breakdown has one
+row per class, losses first, with its scope, meaning and reasons, says when a
+queue drop can overlap a sequence gap and that limits are not in the total, and
+offers **Show in Evidence**, which opens Evidence's Coverage & gaps. The Traffic and VM gap
 lines are notices of one chip per class plus their limits (`newest 5,000
 events` before the request index answers, `newest 64 MiB` before the event
 index catches up) and Traffic's `N failed` chip, which is the Failed filter.
@@ -1927,8 +1930,11 @@ categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,
 `native_js_dispatch_budget_incomplete`, `native_js_dispatch_site_budget_incomplete`,
 `native_guest_sample_limit` and `native_guest_browser_sample_budget`) are
-counted as sampling budgets, in the limit tone: retained observations are exact
-and later ones were not sampled. That includes the per-function and per-call-site Wasm budgets. A
+sampling budgets: retained observations are exact and later ones were not
+sampled. That includes the per-function and per-call-site Wasm budgets. A
+renderer names a budget once each time it fills, so those counts are filled
+limits, in the limit tone. The browser names each record it refuses, so the
+`_browser_` reasons count lost records, in the loss tone. A
 function, module, call-site, or stream refusal also keeps a compact overflow
 identity up to a ring of 32, and identities past the ring are a count; those
 records are not full observations. Each one-second window has its own ring

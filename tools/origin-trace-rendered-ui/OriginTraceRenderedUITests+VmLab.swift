@@ -462,21 +462,22 @@ extension OriginTraceRenderedUITests {
   }
 
   // A live Wasm page exhausted two 16-observation budgets. Those named vm gaps
-  // are sampling limits: the status bar's gap chip counts them as sampling
-  // budgets, not queue drops, Traffic and Fingerprinting keep their coverage,
-  // and VM Lab's chip opens both reasons with their raw tokens.
+  // are sampling limits: the status bar's gap chip names them beside its total
+  // and lists them as sampling budgets, not queue drops, Traffic and
+  // Fingerprinting keep their coverage, and VM Lab's chip opens both reasons
+  // with their raw tokens.
   @MainActor
   func test14NamedBudgetGapsStayInVmScope() async throws {
     let expected = try Expectations.load()
     let budgets = "\(expected.namedGapReasons.count) sampling budgets (vm)"
     // The fixture also holds one network gap (service_worker_end_lost), so
-    // the status bar shows one mixed total and a row per class.
-    let total = "\(expected.namedGapReasons.count + 1) gaps"
+    // the status bar counts that one, names the limits, and has a row per class.
+    let total = "1 gap · capture limits"
     for size in windowSizes {
       let ui = try await prepare(size)
       try await show(ui, "traffic")
       let footer = try await ui.value("document.querySelector('#gap-status .ev-chip')?.textContent ?? ''") as? String ?? ""
-      XCTAssertEqual(footer, total, "\(size.name): the status bar counts the vm budgets with the network loss, not queue drops")
+      XCTAssertEqual(footer, total, "\(size.name): the status bar counts the network loss and names the vm budgets as limits")
       // Every chip label shows whole, and the count keeps its space before "requests".
       let bar = try await ui.json("""
         ({summary: document.querySelector('#request-summary').innerText,

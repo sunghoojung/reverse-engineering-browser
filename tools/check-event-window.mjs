@@ -417,7 +417,8 @@ const controlledBudgets = [
   assert.deepEqual(Array.from(classes, entry => [entry.key, api.captureGapClassChip(entry).text]),
     [['budget:vm', '2 sampling budgets (vm)'], ['policy:vm', '1 policy exclusion (vm)']]);
   const chip = api.captureGapStatusChip(classes);
-  assert.equal(chip.text, '3 gaps');
+  assert.equal(chip.text, 'Capture limits', 'Limits alone are not gaps');
+  assert.equal(chip.breakdown.title, 'Capture limits');
   assert.equal(chip.tone, 'limit', 'Budgets and policy exclusions alone are limits');
   assert.deepEqual(Array.from(chip.breakdown.rows, row => row.label), ['Sampling budgets · vm', 'Sample policy · vm']);
   assert.equal(chip.breakdown.note, '');
@@ -499,11 +500,13 @@ api.acceptEventWindow({...liveResponse, queue_drops: '7', named_gaps: [...liveRe
 assert.equal(api.shownQueueDrops(), 3n);
 {
   const chip = statusChip();
-  assert.equal(chip.text, '7 gaps');
+  assert.equal(chip.text, '5 gaps · capture limits', 'The total is lost evidence; a filled sampling budget is not');
   assert.equal(chip.tone, 'loss');
   assert.deepEqual(Array.from(chip.breakdown.rows, row => [row.label, row.count]),
     [['Queue drops', 3n], ['Reported lost · vm', 2n], ['Sampling budgets · vm', 2n]]);
-  assert.equal(chip.breakdown.note, '', 'No sequence gap, so nothing overlaps');
+  assert.equal(chip.breakdown.note, 'The total counts lost evidence. Capture limits are listed here and not added to it.',
+    'No sequence gap, so nothing overlaps');
+  assert.equal(chip.breakdown.rows[2].detail, 'Retained observations are exact; later ones were not sampled. Each count is one time a limit filled, not a lost record. A session started with Every Wasm record has no Wasm window to fill.');
   assert.deepEqual(Array.from(chip.breakdown.rows[1].reasons, entry => [entry.token, entry.count]), [['native_wasm_dispatch_transport_unavailable', 2n]]);
 }
 api.renderNetworkNotice();
@@ -649,6 +652,30 @@ assert.equal(api.shownBrokerRefusals().map(entry => `${entry.reason}:${entry.cou
     'A reserved header field or record byte was not zero. Click to copy reserved.');
   assert.equal(chips.reason('reserved').meaning, '', 'a refusal reason adds no glossary entry another reason could inherit');
   bar.remove();
+}
+// A limit class never outranks a loss: refusals are listed before it, and one
+// lost record beside limits reads as one gap.
+{
+  const mixed = api.captureGapStatusChip(api.captureGapClasses({namedGaps: [{category: 'vm', reason: 'native_guest_sample_limit', count: 9n}],
+    brokerRefusals: [{category: 'canvas', reason: 'reserved', count: 1n}]}));
+  assert.equal(mixed.text, '1 gap · capture limits');
+  assert.deepEqual(Array.from(mixed.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
+    ['Refused by the broker · canvas:1:loss', 'Sampling budgets · vm:9:limit']);
+  assert.doesNotMatch(mixed.breakdown.rows[1].detail, /Every Wasm record/, 'the guest adapter sets its own sample limit');
+}
+// The browser names each record it refused past its own limit, so those count
+// as lost beside a renderer's filled limit.
+{
+  const refused = ['native_wasm_dispatch_browser_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
+    'native_wasm_dispatch_browser_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
+    'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'];
+  const mixed = api.captureGapStatusChip(api.captureGapClasses({namedGaps: [
+    {category: 'vm', reason: 'native_wasm_dispatch_budget_incomplete', count: 40n},
+    ...refused.map(reason => ({category: 'vm', reason, count: 2n}))]}));
+  assert.equal(mixed.text, '12 gaps · capture limits');
+  assert.equal(mixed.tone, 'loss');
+  assert.deepEqual(Array.from(mixed.breakdown.rows, row => `${row.label}:${row.count}:${row.tone}`),
+    ['Past a browser limit · vm:12:loss', 'Sampling budgets · vm:40:limit']);
 }
 // With another class the chip totals both, a row each.
 state.sequenceGaps = 1n;

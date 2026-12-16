@@ -1,0 +1,104 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index 5a2bf8a6a09eb046750cbb19ab954665c8a79f82..386d9fad4730b3d2d1f59e9fd6b19b178b63f34c 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -1232,6 +1232,11 @@ struct PendingRuntimeBuffer {
+   std::size_t size = 0;
+   v8::Global<v8::Context> context;
+   v8::Global<v8::Value> buffer;
++  // The ArrayBuffer behind |buffer| and where in it |buffer| starts. Empty for
++  // a small array that still holds its own bytes: asking for one moves them.
++  v8::Global<v8::ArrayBuffer> array_buffer;
++  std::size_t offset = 0;
++  bool wasm_memory = false;
+   v8::Global<v8::String> source;
+   v8::Global<v8::String> name;
+ };
+@@ -1286,6 +1291,31 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+     if (!sink.RuntimeBufferHasSignal(generation, context_id, frame_id, size,
+                                      script_id, allocator.is_eval))
+       return;
++    v8::HandleScope handle_scope(isolate_);
++    v8::Local<v8::ArrayBuffer> array_buffer;
++    std::size_t offset = 0;
++    if (buffer->IsArrayBuffer()) {
++      array_buffer = buffer.As<v8::ArrayBuffer>();
++    } else {
++      auto view = buffer.As<v8::ArrayBufferView>();
++      if (view->HasBuffer()) {
++        array_buffer = view->Buffer();
++        offset = view->ByteOffset();
++      }
++    }
++    // Several typed views are often made of one buffer at once. All are read at
++    // the same checkpoint with no script in between, so a waiting view of the
++    // same bytes by the same script already stands for this one.
++    if (!array_buffer.IsEmpty() &&
++        pending_.Contains([&](const PendingRuntimeBuffer& waiting) {
++          return waiting.generation == generation &&
++                 waiting.execution_context_id == context_id &&
++                 waiting.script_id == script_id && waiting.offset == offset &&
++                 waiting.size == size && waiting.array_buffer == array_buffer;
++        }))
++      return;
++    if (!pending_.CanRetain())
++      ReleaseDetached();
+     if (!pending_.CanRetain()) {
+       sink.RecordRuntimeBufferOmission(generation, frame_id,
+                                         "runtime_buffer_checkpoint_limit");
+@@ -1300,6 +1330,12 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+     pending.size = size;
+     pending.context.Reset(isolate_, allocator.context);
+     pending.buffer.Reset(isolate_, buffer);
++    pending.offset = offset;
++    if (!array_buffer.IsEmpty()) {
++      pending.array_buffer.Reset(isolate_, array_buffer);
++      // Page code cannot detach a Wasm memory's buffer; only growth empties it.
++      pending.wasm_memory = !array_buffer->IsDetachable();
++    }
+     pending.source.Reset(isolate_, allocator.source);
+     // An empty name is an eval or a script with no source URL; the sink
+     // stores script://<id> for it. A name longer than any URL can carry source
+@@ -1337,6 +1373,31 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+     });
+   }
+ 
++  // Whether the buffer's bytes have left it, so no checkpoint can read them.
++  bool Detached(const PendingRuntimeBuffer& pending) const {
++    return !pending.array_buffer.IsEmpty() &&
++           pending.array_buffer.Get(isolate_)->WasDetached();
++  }
++
++  // Growing a Wasm memory moves its bytes to a new buffer and empties every
++  // view of the old one; any other buffer was transferred or detached.
++  static void RecordDetached(const PendingRuntimeBuffer& pending) {
++    reb::NativeProbeSink::Get().RecordRuntimeBufferOmission(
++        pending.generation, pending.frame_id,
++        pending.wasm_memory ? "runtime_buffer_wasm_memory_grown"
++                            : "runtime_buffer_detached");
++  }
++
++  // One task can grow a Wasm memory many times. Each growth leaves dead views
++  // that would otherwise hold every place and refuse the live one.
++  void ReleaseDetached() {
++    pending_.DrainIf(
++        [this](const PendingRuntimeBuffer& waiting) {
++          return Detached(waiting);
++        },
++        [](PendingRuntimeBuffer dead) { RecordDetached(dead); });
++  }
++
+   void Drain() {
+     scheduled_ = false;
+     if (!isolate_)
+@@ -1362,6 +1423,10 @@ class RuntimeBufferSnapshots final : public V8PerIsolateData::UserData {
+                                          "runtime_buffer_context_destroyed");
+         return;
+       }
++      if (Detached(pending)) {
++        RecordDetached(pending);
++        return;
++      }
+       auto value = pending.buffer.Get(isolate_);
+       v8::Local<v8::ArrayBuffer> buffer;
+       std::size_t offset = 0;

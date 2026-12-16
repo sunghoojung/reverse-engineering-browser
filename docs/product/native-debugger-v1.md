@@ -338,15 +338,9 @@ What remains:
   Brave build from these inputs has to produce the records.
 - A `pause` aimed at a busy same-process iframe stops the next JavaScript the
   renderer runs, which is usually another document's, so it rarely lands in
-  the selected one. The stop is ended at once, but the v0.6.0 Brave labels it
-  reason 5 (the page's own `debugger;`) even with quiet mode on, because
-  `OnForeignPause` does not consult the pending pause request. The fix
-  belongs with the next Brave build: any change under `browser/` makes the
-  paired release check fail until a new Brave is pinned.
-- With that build, also update the pausing debugger part of
-  [`browser/integration/brave/README.md`](../../browser/integration/brave/README.md):
-  its sources are compiled into the v0.6.0 Brave, and `make live` and the app
-  now set `--reb-native-debugger` when a session opts in. It is held for the
-  same reason.
+  the selected one. The stop is ended at once. The v0.6.0 Brave labels it
+  reason 5 (the page's own `debugger;`) even with quiet mode on; the sources
+  now label it reason 4 (pause), which the next paired Brave build has to
+  show live.
 - Phase 3 in the packaged app: a rendered test of the paused sections against
   a peer, and its screenshots.

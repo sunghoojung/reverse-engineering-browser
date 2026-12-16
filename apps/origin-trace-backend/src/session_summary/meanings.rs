@@ -20,6 +20,18 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         "runtime_typed_array_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a typed array was not copied"
         }
+        "runtime_buffer_checkpoint_limit" => {
+            "one task made more than 16 buffers, so these were not read when it ended. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
+        }
+        "runtime_buffer_checkpoint_invalid" => {
+            "each buffer was detached, resized or shared before its task ended. Builds through v0.6.0 also report every view a growing Wasm memory replaced here"
+        }
+        "runtime_buffer_wasm_memory_grown" => {
+            "the page's Wasm memory grew before the task ended, which empties every earlier view of it. A view made after the last growth covers the same memory and is read as its own snapshot"
+        }
+        "runtime_buffer_detached" => {
+            "the page transferred or detached each buffer before its task ended, so its bytes had left it"
+        }
         "canvas_data_url_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; the canvas.toDataURL call is recorded without its image"
         }
@@ -114,6 +126,15 @@ pub(super) fn gap_meaning(reason: &str) -> &'static str {
         "A sample policy excluded these observations before a sample slot was taken. Retained observations are unchanged."
     } else if reason.contains("limit_or_invalid") || reason.contains("module_invalid") {
         "The record was malformed or outside a structural bound, so it was refused before a sample slot was taken."
+    } else if matches!(
+        reason,
+        "native_wasm_dispatch_budget_incomplete"
+            | "native_wasm_indirect_budget_incomplete"
+            | "native_wasm_dispatch_function_budget_incomplete"
+            | "native_wasm_indirect_function_budget_incomplete"
+            | "native_wasm_indirect_site_budget_incomplete"
+    ) {
+        "A one-second Wasm sampling budget filled. Retained samples are exact, and the next second samples again. The count is the windows that filled, not lost records. A session started with wasm_every_record has no such window (protocol/native-wasm-dispatch-v1.md)."
     } else if reason.contains("budget") || reason.contains("limit") || reason.contains("capped") {
         "A sampling budget or limit was reached, so later occurrences were not sampled. Sample fewer sites, or start a new session for a fresh budget."
     } else if reason.contains("unavailable") || reason.contains("lost") {

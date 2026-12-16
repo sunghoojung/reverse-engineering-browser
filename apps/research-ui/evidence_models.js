@@ -262,6 +262,13 @@
         'native_wasm_dispatch_function_budget_incomplete', 'native_wasm_indirect_function_budget_incomplete',
         'native_wasm_indirect_site_budget_incomplete'
       ]);
+      // The browser's own ceilings. It names each record it refused in that
+      // record's sequence slot, so these count lost records, not filled limits.
+      const browserLimitRefusalReasons = new Set([
+        'native_wasm_dispatch_browser_budget_incomplete', 'native_wasm_indirect_browser_budget_incomplete',
+        'native_wasm_dispatch_browser_function_budget_incomplete', 'native_wasm_indirect_browser_function_budget_incomplete',
+        'native_wasm_indirect_browser_site_budget_incomplete', 'native_guest_browser_sample_budget'
+      ]);
       // Allow and deny decisions. They are not capacity losses and they do not
       // spend a sample slot. The reason string stays in the sentence.
       const samplePolicyFilterGapLabels = new Map([
@@ -361,9 +368,12 @@
         {kind: 'backlog', tone: 'loss', noun: ['module backlog', 'module backlogs'], label: 'Module backlog',
           matches: gap => moduleBacklogGapLabels.has(gap.reason),
           detail: 'The renderer\'s artifact credit had too little room left for Wasm records\' module copies, so they were not sent. Each count is one stream\'s sample window, or one guest adapter configuration, not a record.'},
+        {kind: 'browser_limit', tone: 'loss', noun: ['record past a browser limit', 'records past a browser limit'], label: 'Past a browser limit',
+          matches: gap => browserLimitRefusalReasons.has(gap.reason),
+          detail: 'The browser refused each of these records for passing its own sampling limit.'},
         {kind: 'budget', tone: 'limit', noun: ['sampling budget', 'sampling budgets'], label: 'Sampling budgets',
-          matches: gap => samplingBudgetGapLabels.has(gap.reason),
-          detail: 'Retained observations are exact; later ones were not sampled.'},
+          matches: gap => samplingBudgetGapLabels.has(gap.reason) && !browserLimitRefusalReasons.has(gap.reason),
+          detail: 'Retained observations are exact; later ones were not sampled. Each count is one time a limit filled, not a lost record.'},
         {kind: 'policy', tone: 'limit', noun: ['policy exclusion', 'policy exclusions'], label: 'Sample policy',
           matches: gap => samplePolicyFilterGapLabels.has(gap.reason),
           detail: 'The sample policy excluded these executions; none took a sample slot.'}
@@ -373,7 +383,7 @@
         if (sequenceGaps > 0n) {
           classes.push({key: 'sequence', tone: 'loss', count: sequenceGaps, atLeast: state.sequenceGapsSaturated === true,
             noun: ['sequence gap', 'sequence gaps'], label: 'Sequence gaps',
-            detail: 'Sequence IDs absent between the first and last record of a process; a late arrival can still close one.'});
+            detail: 'Sequence IDs absent between the first and last record of a process; a late arrival can still close one. Browsers through v0.6.0 also skip one ID for each request body they read, and nothing is lost there.'});
         }
         if (queueDrops > 0n) {
           classes.push({key: 'drops', tone: 'loss', count: queueDrops, atLeast: state.queueDropsSaturated === true,
@@ -389,8 +399,10 @@
           const matching = namedGaps.filter(definition.matches);
           for (const category of [...new Set(matching.map(gap => gap.category))]) {
             const gaps = matching.filter(gap => gap.category === category);
+            const windows = definition.kind === 'budget' && gaps.some(gap => wasmWindowBudgetReasons.has(gap.reason));
             classes.push({key: `${definition.kind}:${category}`, tone: definition.tone, count: namedGapTotal(gaps), atLeast: false,
-              noun: definition.noun, suffix: `(${category})`, label: `${definition.label} · ${category}`, detail: definition.detail,
+              noun: definition.noun, suffix: `(${category})`, label: `${definition.label} · ${category}`,
+              detail: windows ? `${definition.detail} A session started with Every Wasm record has no Wasm window to fill.` : definition.detail,
               reasons: gaps.map(gap => ({token: gap.reason, count: gap.count}))});
           }
         }
@@ -422,25 +434,33 @@
             actions: extra.actions ?? []}};
       }
 
-      // The status bar's one gap chip: the total of every class, in the tone
-      // of the worst, opening one row per class. Nothing when every count is
-      // zero. A single class keeps its own noun.
+      // The status bar's one gap chip, in the tone of the worst class, opening
+      // one row per class. Its total is lost evidence only: a sampling budget
+      // counts times a limit filled and a policy exclusion the session's own
+      // choice, so neither is a lost record. Both are named beside the total and
+      // keep their counts in the breakdown. Nothing when every count is zero. A
+      // single class keeps its own noun.
       function captureGapStatusChip(classes, actions = []) {
         if (!classes.length) return null;
         if (classes.length === 1) {
           const single = captureGapClassChip(classes[0], {actions});
           return {...single, key: 'gaps', prefer: 'above'};
         }
-        const total = classes.reduce((sum, gapClass) => sum + gapClass.count, 0n);
-        const atLeast = classes.some(gapClass => gapClass.atLeast);
-        const text = `${atLeast ? '≥' : ''}${RebEvidenceChips.formatCount(total)} gaps`;
+        const losses = classes.filter(gapClass => gapClass.tone === 'loss');
+        const limits = classes.filter(gapClass => gapClass.tone !== 'loss');
+        const total = losses.reduce((sum, gapClass) => sum + gapClass.count, 0n);
+        const atLeast = losses.some(gapClass => gapClass.atLeast);
+        const lost = `${atLeast ? '≥' : ''}${RebEvidenceChips.formatCount(total)} ${total === 1n && !atLeast ? 'gap' : 'gaps'}`;
+        const text = !losses.length ? 'Capture limits' : limits.length ? `${lost} · capture limits` : lost;
         const overlap = classes.some(gapClass => gapClass.key === 'drops') && classes.some(gapClass => gapClass.key === 'sequence');
-        return {key: 'gaps', tone: classes.some(gapClass => gapClass.tone === 'loss') ? 'loss' : 'limit', text, prefer: 'above',
+        const notes = [overlap ? 'Counts can overlap: a queue drop can also leave a sequence gap.' : '',
+          losses.length && limits.length ? 'The total counts lost evidence. Capture limits are listed here and not added to it.' : ''];
+        return {key: 'gaps', tone: losses.length ? 'loss' : 'limit', text, prefer: 'above',
           name: `${text} in ${eventCountScopeLabel()}`,
-          breakdown: {title: 'Capture gaps', scope: eventCountScopeTitle(),
-            rows: classes.map(gapClass => ({label: gapClass.label, count: gapClass.count, atLeast: gapClass.atLeast, tone: gapClass.tone,
+          breakdown: {title: losses.length ? 'Capture gaps' : 'Capture limits', scope: eventCountScopeTitle(),
+            rows: [...losses, ...limits].map(gapClass => ({label: gapClass.label, count: gapClass.count, atLeast: gapClass.atLeast, tone: gapClass.tone,
               detail: gapClass.detail, reasons: gapClass.reasons})),
-            note: overlap ? 'Counts can overlap: a queue drop can also leave a sequence gap.' : '', actions}};
+            note: notes.filter(Boolean).join(' '), actions}};
       }
 
       function isCaptureTotal(value) {

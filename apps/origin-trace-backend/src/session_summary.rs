@@ -344,7 +344,9 @@ pub fn build(
         checks.push(check(
             "sequence_gaps",
             "warning",
-            format!("{holes} sequence numbers are absent inside the stored events."),
+            format!(
+                "{holes} sequence numbers are absent inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there."
+            ),
         ));
     }
     // A producer wrote a record the broker refused: a capture bug, and the

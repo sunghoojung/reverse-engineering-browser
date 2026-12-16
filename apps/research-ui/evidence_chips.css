@@ -33,7 +33,8 @@
 .ev-chip[data-tone="neutral"]:hover, .ev-chip[data-tone="neutral"][aria-expanded="true"] { background: var(--panel-3); color: var(--text); }
 .ev-chip[aria-pressed="true"] { border-color: var(--tone); background: color-mix(in srgb, var(--tone) 22%, transparent); }
 .ev-chip:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.ev-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The chip's line height of 1 would let this overflow cut the tails of g and p. */
+.ev-chip-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.4; }
 .ev-chip-dot { width: 6px; height: 6px; flex: none; border-radius: 50%; background: currentColor; }
 .ev-chip-chevron { width: 9px; height: 9px; opacity: 0.8; transition: transform 150ms ease; }
 .ev-chip[aria-expanded="true"] .ev-chip-chevron { transform: rotate(180deg); }

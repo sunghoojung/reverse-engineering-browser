@@ -11,7 +11,7 @@ Rebuild Brave with the tracked V8 patch `0010`, Chromium patch `0020` and the
 overlay. Launch a native live session with
 `REB_NATIVE_JS_DISPATCH_SITES=/absolute/path/sites.json`. The launcher adds
 `--js-flags=--reb-js-dispatch-capture` and
-`--reb-js-dispatch-sites=/absolute/path/sites.json`. The category mask must
+`--reb-js-dispatch-sites=` with its own copy of the file. The category mask must
 include VM (512). The site file is read once per session, must be identical
 for the browser lifetime, and changing it needs a browser restart. The flag
 alone arms nothing, and the file alone emits nothing.
@@ -31,7 +31,10 @@ Workers, worklets and service workers are unsupported.
 
 `native-js-dispatch-sites-v1` is exact compact canonical JSON (keys sorted,
 no whitespace, no trailing newline), at most 128 KiB, validated by
-[the schema](native-js-dispatch-sites-v1.schema.json):
+[the schema](native-js-dispatch-sites-v1.schema.json). The browser refuses the
+whole capture over any other spelling and reports nothing, so the launcher
+checks the named file before anything starts, refuses a broken one with its
+cause, and passes the browser a copy in this spelling from the session folder:
 
 ```json
 {"sites":[{"anchor_offset":120,"artifact_id":"12","artifact_sha256":"<64 lowercase hex>","byte_offset":118,"shape":"switch","source_length":456,"source_sha256":"<64 lowercase hex>"}],"version":1}

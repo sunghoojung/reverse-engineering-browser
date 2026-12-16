@@ -36,6 +36,7 @@ mod native_console;
 mod native_debugger;
 pub mod native_debugger_pause;
 mod native_guest_binding;
+pub mod native_probe_file;
 mod origin_trace;
 mod owned_vm_debugger;
 mod request_cookies;

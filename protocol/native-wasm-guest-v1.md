@@ -12,8 +12,13 @@ Set `REB_NATIVE_WASM_DISPATCH=1` and
 `REB_NATIVE_WASM_GUEST_ADAPTER=/absolute/path/adapter.json` when launching a
 native session. The category mask must include VM (512) and artifacts (1024);
 include Canvas (1) for the public fixture's synchronous host probe.
-The adapter is immutable for the browser lifetime, bounded to 8192 bytes, and
-must exactly match canonical compact JSON (no trailing newline). See
+The adapter is immutable for the browser lifetime and bounded to 8192 bytes.
+The file may be written in any JSON spelling: before anything starts, the
+launcher checks it against these rules, refuses a broken one with its cause,
+and gives the browser a private copy in the session folder. That copy is
+canonical compact JSON (keys sorted, no whitespace, no trailing newline), the
+only spelling the browser's `--reb-wasm-guest-adapter` switch accepts; the
+browser refuses the whole capture over any other and reports nothing. See
 [native-wasm-guest-adapter-v1.schema.json](native-wasm-guest-adapter-v1.schema.json)
 for one site and
 [native-wasm-guest-adapter-v2.schema.json](native-wasm-guest-adapter-v2.schema.json)
@@ -50,7 +55,8 @@ index past 255. When the shared limit is reached the
 next sample at any site records `native_guest_sample_limit`, as with one site.
 The browser's session parser refuses a malformed version 2 adapter (too large,
 0 or more than 8 sites, a duplicate or out-of-order site, a per-site or zero
-budget, or version 1 keys mixed in) and the native session does not start.
+budget, or version 1 keys mixed in) and the native session does not start. The
+launcher refuses the same files first, so its message names what is wrong.
 
 ## Capture and identity
 

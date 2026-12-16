@@ -2496,6 +2496,7 @@ void NativeWasmExecutionOutcomes() {
 #include "network_scope_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
+#include "wasm_backlog_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
 // thread state: nothing is allocated on a thread that never saw capture.
@@ -2559,6 +2560,12 @@ int main() {
   Run<&NativeWasmRecordBatches>();
   Run<&NativeWasmScopeGaps>();
   Run<&NativeWasmExecutionOutcomes>();
+  Run<&NativeWasmModuleBacklogIsCoalesced>();
+  Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
+  Run<&NativeGuestModuleBacklogIsCoalesced>();
+  Run<&NativeWasmCreditReturnsOnEveryRefusal>();
+  Run<&NativeGuestCreditReturnsOnEveryRefusal>();
+  Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();
   Run<&NativeJsInvocationRevisions>();

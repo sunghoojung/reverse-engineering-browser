@@ -369,6 +369,10 @@ field is not a parent edge, and guest positions remain unproven.
 `make check` includes actual C++ encoding → Rust verified artifact/workspace →
 shipped JavaScript validation, including malformed and maximum-width goldens.
 Portable native tests cover admission, expiry, masks, cap/drop, ACK and lifecycle.
+`make native-probe-admission-check` holds the whole artifact credit while
+100,000 executions per stream run and checks the named gaps, overflow
+identities and omitted counts above, that no sequence number or sample index
+was spent, that nothing was allocated, and that the credit is exact to the byte.
 These do not prove that a full Brave browser builds or the native V8 cctests run.
 Before live acceptance, replay complete stacks on the pinned Brave-initialized
 tree, compile the browser and run an owned two-selector Wasm fixture, including
@@ -787,7 +791,9 @@ The count is not incremented until that admission is visible, so the record
 cannot mix two executions or name an older epoch. The counter word is tagged
 with that admission's budget epoch. Installing a later epoch's scope stores a
 new tag and a zero count, so a late increment cannot be added to the next
-epoch. A probe queue that cannot take the coalesced budget gap does not also
+epoch. A producer still holding an earlier window's admission, on another
+thread, never replaces a later window's scope, so it cannot reset that
+window's count; its own execution stays uncounted. A probe queue that cannot take the coalesced budget gap does not also
 push the identity; that execution is one queue drop, and it does not consume
 a ring slot. A probe queue that cannot take an identity does not consume a
 ring slot either; that loss stays a queue drop. A probe queue that cannot

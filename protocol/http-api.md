@@ -547,8 +547,8 @@ backend belongs to. Both actions refuse with 409 `idle_backend` unless
 - `list_inputs`, `click`, `type`, `press` and `scroll` send trusted input to
   the session's page on macOS. The backend finds the capture browser by the
   process holding its profile lock and reads the page through the browser's
-  accessibility tree, which it turns on with `AXManualAccessibility`; that
-  tree spans cross-origin frames. The page is the tab's largest HTTP(S) web
+  accessibility tree, which the browser builds once a client has read its
+  application role; that tree spans cross-origin frames. The page is the tab's largest HTTP(S) web
   area, never DevTools, a side panel or a `chrome://` or `brave://` page.
   `list_inputs` returns up to 200 controls with a short `role`, an accessible
   `name` of at most 120 characters, a viewport rectangle in points, `visible`

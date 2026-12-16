@@ -39,6 +39,9 @@ const ENTER: u16 = 36;
 const FLAG_COMMAND: u64 = 0x0010_0000;
 const AX_SUCCESS: i32 = 0;
 const AX_ACTION_UNSUPPORTED: i32 = -25206;
+/// `kProcessTransformToUIElementApplication`: registered with the window
+/// server, with no Dock icon or menu bar.
+const UI_ELEMENT: u32 = 4;
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -51,6 +54,12 @@ struct CGPoint {
 struct CGSize {
     width: f64,
     height: f64,
+}
+/// `ProcessSerialNumber`; `{0, 2}` is `kCurrentProcess`.
+#[repr(C)]
+struct ProcessSerial {
+    high: u32,
+    low: u32,
 }
 #[repr(C)]
 struct CFRange {
@@ -107,6 +116,7 @@ struct Api {
         *mut CFIndex,
     ) -> CFIndex,
     cf_url_string: unsafe extern "C" fn(CFTypeRef) -> CFTypeRef,
+    transform: unsafe extern "C" fn(*const ProcessSerial, u32) -> i32,
 }
 // Function pointers and the immortal kCFBooleanTrue constant.
 unsafe impl Send for Api {}
@@ -187,6 +197,7 @@ fn load() -> Option<Api> {
             cf_length: f!("CFStringGetLength"),
             cf_bytes: f!("CFStringGetBytes"),
             cf_url_string: f!("CFURLGetString"),
+            transform: f!("TransformProcessType"),
         })
     }
 }
@@ -501,8 +512,9 @@ impl Drop for InputLock {
 fn browser(pid: i32) -> Result<(Ax, Ax)> {
     let app = Ax(Cf(unsafe { (api().ax_application)(pid) }));
     // Chromium builds its web accessibility tree only for a client that
-    // asks; this attribute is its documented request.
-    app.set_true("AXManualAccessibility");
+    // reads the application's role. It refuses AXManualAccessibility, which
+    // is Electron's request.
+    let _ = app.role();
     let window = app
         .element("AXFocusedWindow")
         .or_else(|| app.element("AXMainWindow"))
@@ -660,6 +672,18 @@ fn hits(point: (f64, f64), pid: i32, scope: &Ax) -> bool {
     hit(point).is_some_and(|element| element.pid() == Some(pid) && element.within(scope))
 }
 
+/// Registers this helper with the window server, once. Until a process is
+/// registered, macOS answers no system-wide focus question, so every focus
+/// check before an input would fail. Registering as a UI element also keeps a
+/// later screenshot from registering it as a second Origin Trace in the Dock.
+fn register() {
+    static REGISTERED: std::sync::Once = std::sync::Once::new();
+    REGISTERED.call_once(|| {
+        let current = ProcessSerial { high: 0, low: 2 };
+        unsafe { (api().transform)(&current, UI_ELEMENT) };
+    });
+}
+
 /// Loads the frameworks and checks Accessibility before any browser call.
 fn ready() -> Result<()> {
     if API.get_or_init(load).is_none() {
@@ -671,6 +695,7 @@ fn ready() -> Result<()> {
     if unsafe { (api().ax_trusted)() } == 0 {
         return Err(untrusted());
     }
+    register();
     unsafe {
         (api().ax_timeout)((system().0).0, 1.0);
     }

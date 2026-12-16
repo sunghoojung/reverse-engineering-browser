@@ -33,10 +33,25 @@ class NativeRuntimeSnapshotQueue final {
     }
     return false;
   }
+  // Whether a payload that satisfies the predicate already waits.
+  template <typename Predicate>
+  bool Contains(Predicate predicate) const {
+    for (const auto& entry : entries_) {
+      if (entry && predicate(*entry))
+        return true;
+    }
+    return false;
+  }
   template <typename Visitor>
   void Drain(Visitor visitor) {
+    DrainIf([](const Payload&) { return true; }, std::move(visitor));
+  }
+  // Hands over and frees only the payloads the predicate names, so one that can
+  // no longer be read does not keep out one that can.
+  template <typename Predicate, typename Visitor>
+  void DrainIf(Predicate predicate, Visitor visitor) {
     for (auto& entry : entries_) {
-      if (!entry)
+      if (!entry || !predicate(*entry))
         continue;
       Payload payload = std::move(*entry);
       entry.reset();

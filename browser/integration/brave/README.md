@@ -494,7 +494,18 @@ script. The currently executing mutator never becomes the source parent.
 Pending storage is separately capped at 16 objects, of any size: each keeps its
 buffer and source alive for the rest of one task, and its bytes are read once,
 at the checkpoint, into the artifact transfer. Rejected pending entries name
-`runtime_buffer_checkpoint_limit`.
+`runtime_buffer_checkpoint_limit`. Typed views one script makes of the same
+bytes of one buffer are one entry: they are read at the same checkpoint with no
+script in between, so a second copy could only repeat the first.
+
+Growing a Wasm memory moves its bytes to a new buffer and empties every view of
+the old one. A QuickJS debug build grows nine times in its first task and makes
+three captured views each time, so 24 of those 27 views are dead before the
+checkpoint. When all places are taken, entries whose buffer was emptied give
+theirs back, so dead views cannot keep out a view of the final memory. An
+emptied entry names `runtime_buffer_wasm_memory_grown`, or
+`runtime_buffer_detached` when page code transferred or detached the buffer.
+
 Disable, expiry or generation changes stop the drain before retained handle
 access or byte copying. Context destruction, detach, shared/resizable backing,
 and changed lengths fail closed at the checkpoint with named omissions. Isolate

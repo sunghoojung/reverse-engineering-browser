@@ -5,8 +5,9 @@
 # inlined (tools/live-session-launcher.mjs).
 #
 # Before any helper starts: the session folder and its private files, the
-# Brave executable and helper binaries, a profile another Brave still holds,
-# and the project V8 flags, refused when the Brave build does not define them.
+# Brave executable and helper binaries, the native probe files in the spelling
+# Brave reads, a profile another Brave still holds, and the project V8 flags,
+# refused when the Brave build does not define them.
 
 mkdir -p "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
 chmod 700 "${session_directory}" "${artifact_store_path}" "${profile_path}" "${native_console_directory}"
@@ -69,6 +70,28 @@ fi
 if [[ -z "${brave_binary}" || ! -x "${brave_binary}" ]]; then
   fail_live_session 1 "A complete Brave app build is required. Build Brave, or set REB_BRAVE_BINARY to the custom Brave executable."
 fi
+
+# Brave reads each of these files in one exact spelling: sorted keys, no
+# whitespace, no trailing newline. It refuses the whole capture over any other,
+# or over a broken rule, and reports nothing. So the analyzer checks the file
+# here and writes the spelling Brave accepts into the session folder.
+prepare_native_probe_file() {
+  local setting="$1" kind="$2" input="$3" output="$4" cause
+  if ! cause="$("${vm_analyzer}" --prepare "${kind}" --input "${input}" --output "${output}" 2>&1)"; then
+    fail_live_session 2 "${setting} ${input} ${cause//$'\n'/ }"
+  fi
+}
+if [[ -n "${native_guest_adapter}" ]]; then
+  prepare_native_probe_file REB_NATIVE_WASM_GUEST_ADAPTER guest-adapter \
+    "${native_guest_adapter}" "${session_directory}/native-wasm-guest-adapter.json"
+  native_guest_adapter="${session_directory}/native-wasm-guest-adapter.json"
+fi
+if [[ -n "${native_js_dispatch_sites}" ]]; then
+  prepare_native_probe_file REB_NATIVE_JS_DISPATCH_SITES js-dispatch-sites \
+    "${native_js_dispatch_sites}" "${session_directory}/native-js-dispatch-sites.json"
+  native_js_dispatch_sites="${session_directory}/native-js-dispatch-sites.json"
+fi
+readonly native_guest_adapter native_js_dispatch_sites
 
 # Chromium's loader finds its framework relative to the path it was started
 # from, so the launcher checks and starts the real file, not a symlink to it.

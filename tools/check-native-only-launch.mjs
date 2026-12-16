@@ -233,8 +233,8 @@ try {
     assert.equal(result.status,2,result.stderr);
     assert.match(result.stderr,/between 1 and 8192/);
   }
-  // Native browser code owns strict recipe validation; the shell only gates
-  // opt-in, file bounds and propagation as a single argument.
+  // The analyzer checks the recipe before any helper starts; the launch flags
+  // pass whatever file it prepared as a single argument.
   await writeFile(adapterPath,'{}');
   const result = spawnSync(shell,['-c',`set -eu; brave_arguments=(); native_quiet_mode=1; native_wasm_dispatch=1; native_wasm_call_indirect=0; native_guest_adapter="$TEST_ADAPTER"; ${flagsCode}
     printf '%s\\n' "${'${brave_arguments[@]-}'}"`],{env:{...process.env,TEST_ADAPTER:adapterPath},encoding:'utf8'});
@@ -477,6 +477,7 @@ try {
   const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
   const at = name => join(preflight, name);
   const receipts = at('receipts');
+  const prepared = at('prepared');
   const scans = at('scans');
   const started = at('started');
   const finished = at('finished');
@@ -523,6 +524,15 @@ exec /bin/sleep "$@"
     helpers[variable] = join(bin, role);
     await writeFile(helpers[variable], recorder(role), {mode:0o755});
   }
+  // The analyzer prepares the native probe files during the preflight, as the
+  // real one does: a good file becomes the copy Brave reads, a bad one its cause.
+  await writeFile(helpers.REB_VM_ANALYZER, `#!/bin/sh
+if [ "$1" = --prepare ]; then
+  printf '%s\\n' "$*" >> ${quote(prepared)}
+  if ${quote(systemGrep)} -q broken "$4"; then echo 'is not valid at /sites/0: a broken rule' >&2; exit 1; fi
+  tr -d ' \\n' < "$4" > "$6"; exit 0
+fi
+${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   const allNames = ['reb_ignore_debugger_statements', 'reb_wasm_br_table_dispatch',
     'reb_wasm_call_indirect_dispatch', 'reb_wasm_guest_capture', 'reb_js_dispatch_capture'];
   // V8's flag table keeps each name as a NUL-terminated string among unrelated
@@ -610,7 +620,7 @@ exec /bin/sleep "$@"
     REB_CAPTURE_CATEGORY_MASK:'4095', REB_NATIVE_QUIET_MODE:'0', REB_NATIVE_WASM_DISPATCH:'0',
     REB_NATIVE_WASM_CALL_INDIRECT:'0', REB_NATIVE_WASM_GUEST_ADAPTER:'', REB_NATIVE_JS_DISPATCH_SITES:'',
     REB_NATIVE_JS_INVOCATION_SITES:'', REB_NATIVE_JS_INVOCATION_DIGESTS:'0', REB_NATIVE_REQUEST_STACKS:'0', ...requested});
-  const clearReceipts = () => Promise.all([receipts, scans, started, finished].map(file => rm(file, {force:true})));
+  const clearReceipts = () => Promise.all([receipts, prepared, scans, started, finished].map(file => rm(file, {force:true})));
   const launchWith = async (executable, requested, cwd) => {
     await clearReceipts();
     const result = spawnSync(shell, [join(root, 'scripts/run-live-session.sh')],
@@ -870,6 +880,33 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   console.log('PASS wrapper and incomplete builds report an unlocatable V8 library; read errors report an uninspectable one');
 
   accepted(await launchWith(release.executable, switches.every), every, release.framework);
+  // Brave refuses a whole capture over a probe file in any other spelling and
+  // says nothing, so each session gets checked copies, and a broken file stops
+  // the launch with its cause before any helper starts.
+  for (const [setting, kind, name] of [
+    ['REB_NATIVE_WASM_GUEST_ADAPTER', 'guest-adapter', 'native-wasm-guest-adapter.json'],
+    ['REB_NATIVE_JS_DISPATCH_SITES', 'js-dispatch-sites', 'native-js-dispatch-sites.json'],
+  ]) {
+    const written = at(`written ${kind}.json`);
+    await writeFile(written, '{ "version": 1 }\n');
+    const launched = await launchWith(release.executable, {...switches.packaged, [setting]:written});
+    assert.deepEqual(launched.receipts, ['broker'], launched.stderr);
+    const [call, ...rest] = await lines(prepared);
+    assert.deepEqual(rest, [], `${setting} alone is prepared`);
+    const [, input, output] = call.match(/^--prepare \S+ --input (.+) --output (.+)$/);
+    assert.equal(call, `--prepare ${kind} --input ${written} --output ${output}`);
+    assert.equal(input, written);
+    assert.match(output, new RegExp(`^${at('sessions')}/[0-9]+/${name.replaceAll('.', '\\.')}$`));
+    assert.equal(await readFile(output, 'utf8'), '{"version":1}');
+    assert.equal(await readFile(written, 'utf8'), '{ "version": 1 }\n', 'The named file is left as written');
+    await writeFile(written, '{"broken":1}');
+    const refusal = await launchWith(release.executable, {...switches.packaged, [setting]:written});
+    assert.equal(refusal.status, 2, refusal.stderr);
+    assert.deepEqual(refusal.stderr.trimEnd().split('\n'),
+      [`${prefix}${setting} ${written} is not valid at /sites/0: a broken rule`]);
+    assert.deepEqual(refusal.receipts, [], 'A refused probe file must start no helper and no browser');
+  }
+  console.log('PASS native probe files reach Brave as checked copies in the session folder; a broken one stops the launch with its cause before any helper');
   accepted(await launchWith(release.executable, switches.packaged), packaged, release.framework);
   const componentDll = await braveApp({marker: '@rpath/libchrome_dll.dylib', libv8: allNames});
   accepted(await launchWith(componentDll.executable, switches.every), every, componentDll.libv8);

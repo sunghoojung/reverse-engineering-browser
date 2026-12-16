@@ -335,7 +335,9 @@ instead of in the agent sessions' shared research profile. `"js_invocation_sites
 taken from the environment; `options` in the result and
 `capture_options` in `get_session_context` show what the session runs with.
 A guest adapter
-needs `"guest_adapter": "/absolute/path/recipe.json"` with `wasm_dispatch`.
+needs `"guest_adapter": "/absolute/path/recipe.json"` with `wasm_dispatch`. Any
+JSON spelling of it works, and a file that breaks a rule is refused at once with
+the rule it breaks.
 An error names the launcher's reason, for example a Brave build that lacks a
 requested V8 flag; nothing is left running. From a shell, `reb-api session
 start --confirm-sensitive-capture --url ...` does the same and prints the

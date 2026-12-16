@@ -64,8 +64,9 @@ readonly native_wasm_module_allowlist="${REB_NATIVE_WASM_MODULE_ALLOWLIST:-}"
 # Every Wasm record: no per-window pacing in the renderer and no browser
 # ceiling, so each execution the filters admit is a full record.
 readonly native_wasm_every_record="${REB_NATIVE_WASM_EVERY_RECORD:-0}"
-readonly native_guest_adapter="${REB_NATIVE_WASM_GUEST_ADAPTER:-}"
-readonly native_js_dispatch_sites="${REB_NATIVE_JS_DISPATCH_SITES:-}"
+# preflight.sh checks these two and points them at copies Brave can read.
+native_guest_adapter="${REB_NATIVE_WASM_GUEST_ADAPTER:-}"
+native_js_dispatch_sites="${REB_NATIVE_JS_DISPATCH_SITES:-}"
 readonly native_js_invocation_sites="${REB_NATIVE_JS_INVOCATION_SITES:-}"
 native_js_invocation_digests="${REB_NATIVE_JS_INVOCATION_DIGESTS:-}"
 # The packaged app sets this for the saved sites it arms in every capture: a

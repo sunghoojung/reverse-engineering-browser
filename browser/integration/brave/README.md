@@ -494,7 +494,18 @@ script. The currently executing mutator never becomes the source parent.
 Pending storage is separately capped at 16 objects, of any size: each keeps its
 buffer and source alive for the rest of one task, and its bytes are read once,
 at the checkpoint, into the artifact transfer. Rejected pending entries name
-`runtime_buffer_checkpoint_limit`.
+`runtime_buffer_checkpoint_limit`. Typed views one script makes of the same
+bytes of one buffer are one entry: they are read at the same checkpoint with no
+script in between, so a second copy could only repeat the first.
+
+Growing a Wasm memory moves its bytes to a new buffer and empties every view of
+the old one. A QuickJS debug build grows nine times in its first task and makes
+three captured views each time, so 24 of those 27 views are dead before the
+checkpoint. When all places are taken, entries whose buffer was emptied give
+theirs back, so dead views cannot keep out a view of the final memory. An
+emptied entry names `runtime_buffer_wasm_memory_grown`, or
+`runtime_buffer_detached` when page code transferred or detached the buffer.
+
 Disable, expiry or generation changes stop the drain before retained handle
 access or byte copying. Context destruction, detach, shared/resizable backing,
 and changed lengths fail closed at the checkpoint with named omissions. Isolate
@@ -560,19 +571,25 @@ costs one relaxed load while disarmed. See
 
 ## Pausing debugger (experiment)
 
-These sources are tracked but have never been compiled into Brave or run
-live: they merged by maintainer decision without `make brave-probe-check`.
-The only check they get here is `make native-debugger-pause-compile`, a
-syntax-only compile of the overlay against stand-in declarations of the
-pinned types, which nothing links or runs. The `BUILD.gn` entries are
-unconditional, so a compile error in them fails every Brave build from these
-inputs whether or not the experiment is on. The compile and live checks still
-owed are listed under Acceptance still required in
+These sources merged by maintainer decision without `make brave-probe-check`.
+The v0.6.0 Brave was the first build to compile them, and the whole path ran
+live against it on 2026-12-13 (the contract's
+[Live verification](../../../protocol/native-debugger-pause-v1.md#live-verification)).
+On this repository the only check they get is
+`make native-debugger-pause-compile`, a syntax-only compile of the overlay
+against stand-in declarations of the pinned types, which nothing links or
+runs. The `BUILD.gn` entries are unconditional, so a compile error in them
+fails every Brave build from these inputs whether or not the experiment is
+on. A later change to them is uncompiled until the next Brave build; what is
+still owed is listed under Acceptance still required in
 [native debugger v1](../../../docs/product/native-debugger-v1.md#acceptance-still-required).
 
 `--reb-native-debugger=<socket path>` makes the browser open one private
-command socket and lets a renderer create the pausing debugger. It is never
-set by the packaged app or by `make live`. Without it the renderer creates no
+command socket and lets a renderer create the pausing debugger.
+`scripts/run-live-session.sh` passes it, with a socket in a fresh 0700
+directory, only for a session started with the "Pausing debugger
+(experiment)" option (`REB_NATIVE_DEBUGGER=1`), and gives the backend the
+same path with `--native-debugger-socket`. Without it the renderer creates no
 agent and no inspector session. This experiment adds no probe to a hot path:
 V8's own breakpoint machinery does the pausing, so the only cost when the
 switch is absent is one command-line check per frame.

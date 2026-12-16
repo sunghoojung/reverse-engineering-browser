@@ -716,7 +716,6 @@ void NativeNetworkCaptureSink::EmitRequestBody(const NativeProbeEmitter emitter,
       summary.content_type_length != 0
           ? std::string(summary.content_type.data(), summary.content_type_length)
           : std::string("application/octet-stream");
-  NativeProbeEvent event = MakeChildEvent(NativeProbeType::kRequestBody, parent);
   if (summary.kind == NativeRequestBodyKind::kNone) {
     summary.state = NativeRequestBodyState::kNoBody;
   } else if (bytes_only && summary.body_length == 0) {
@@ -764,6 +763,10 @@ void NativeNetworkCaptureSink::EmitRequestBody(const NativeProbeEmitter emitter,
     }
     return;
   }
+  // Made only here: a deferred body's record takes its own sequence number
+  // when it is written, so one taken before the returns above would read as a
+  // lost record.
+  NativeProbeEvent event = MakeChildEvent(NativeProbeType::kRequestBody, parent);
   event.inline_payload = EncodeNativeRequestBodyPayload(summary);
   emitter(event);
 }

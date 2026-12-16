@@ -105,6 +105,85 @@ void BodyReadWaits() {
                "request until read or hashed, streams never wait, every end releases\n";
 }
 
+// A number the sink takes and never writes reads as a lost record. Each way a
+// body can be recorded, at once or after its read, hash or flush, leaves the
+// browser sequence whole.
+void RequestBodyNumbering() {
+  auto& sink = reb::NativeNetworkCaptureSink::Get();
+  auto& artifacts = reb::NativeArtifactCaptureSink::Get();
+  const auto mask = reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kNetwork);
+  base::test_now_ns = 100;
+  const auto whole = [](const std::size_t records) {
+    std::vector<std::uint64_t> numbers;
+    for (const auto& event : events) {
+      numbers.push_back(event.header.sequence_number);
+    }
+    std::sort(numbers.begin(), numbers.end());
+    assert(CountType(reb::NativeProbeType::kRequestBody) == records);
+    for (std::size_t i = 1; i < numbers.size(); ++i) {
+      assert(numbers[i] == numbers[i - 1] + 1);
+    }
+  };
+  network::ResourceRequest request;
+  request.method = "POST";
+  request.url = GURL("https", "api.example.test", "/collect", "");
+  const auto send = [&](const std::uint64_t id) {
+    sink.RecordRequestStarted(id, 0, 0, 4, 5, 11, 12, request, reb::NativeBrowserLoaderKind(2));
+    sink.TeeRequestBody(id, request);
+  };
+  reb::NativeRequestBodyReadOutcome outcome;
+  outcome.state = reb::NativeRequestBodyState::kCaptured;
+
+  // Three bodies in memory, read out of order.
+  events.clear();
+  artifacts.read_calls.clear();
+  sink.SetEmitter(Emit, 22, mask, 200, true);
+  request.request_body = BytesBody({Bytes("token")});
+  for (const std::uint64_t id : {401U, 402U, 403U}) {
+    send(id);
+  }
+  assert(artifacts.read_calls.size() == 3);
+  for (const std::size_t index : {2U, 0U, 1U}) {
+    assert(std::move(artifacts.read_calls[index].record).Run(outcome) != 0);
+  }
+  whole(3);
+
+  // A file part, a refused read, no body, and one still reading at the flush.
+  events.clear();
+  artifacts.read_calls.clear();
+  request.request_body = std::make_shared<network::ResourceRequestBody>();
+  request.request_body->elements_mutable()->emplace_back(network::DataElementFile{});
+  send(404);
+  assert(std::move(artifacts.read_calls[0].record).Run(outcome) != 0);
+  artifacts.read_admission = reb::NativeRequestContentAdmission::kRefused;
+  request.request_body = BytesBody({Bytes("token")});
+  send(405);
+  artifacts.read_admission = reb::NativeRequestContentAdmission::kQueued;
+  request.request_body = nullptr;
+  send(406);
+  request.request_body = BytesBody({Bytes("token")});
+  send(407);
+  sink.FlushDeferredBodies();
+  whole(4);
+
+  // Metadata only: hashed apart, and recorded at once without a worker.
+  events.clear();
+  sink.SetEmitter(Emit, 23, mask, 200);
+  send(408);
+  send(409);
+  assert(base::ThreadPool::RunPending() == 2);
+  base::ThreadPool::refuse = true;
+  send(410);
+  base::ThreadPool::refuse = false;
+  whole(3);
+
+  sink.SetEmitter(nullptr, 0, 0, 0);
+  artifacts.read_calls.clear();
+  base::SequencedTaskRunner::RunPosted();
+  std::cout << "PASS native request body numbering: read, hashed, refused, absent and flushed "
+               "bodies leave no hole in the browser sequence\n";
+}
+
 void RequestContent() {
   auto& sink = reb::NativeNetworkCaptureSink::Get();
   auto& artifacts = reb::NativeArtifactCaptureSink::Get();

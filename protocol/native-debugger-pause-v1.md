@@ -500,8 +500,8 @@ later phase and version 1 refuses them), `u8` flags (bit 0 the stack was
 deeper than the bound), `u16` frames recorded (at most 1,024), `u16` async
 frames (at most 32), `u64` lease id at offset 8, `u32` breakpoint id at
 offset 16, which only a breakpoint pause carries. Reason 5 cannot occur while
-quiet mode is on, except for the mislabeled stop in another document that
-[Live verification](#live-verification) describes.
+quiet mode is on, except for the stop in another document that the v0.6.0
+Brave mislabels, as [Live verification](#live-verification) describes.
 
 `debugger_resumed` (80): `u8` end (1 resume, 2 step, 3 release, 4 lease
 expired, 5 authorization cleared, 6 a stop in another document of the same
@@ -584,11 +584,12 @@ session.
   so it is ended at once as above. A breakpoint or an exception pause stops
   such a document reliably, and the interface says so. With quiet mode on,
   the v0.6.0 Brave recorded that stop's `debugger_paused` with reason 5,
-  which the sentence above rules out: `OnForeignPause` in
-  `native_debugger_pause_session.cc` does not consult the pending pause
-  request the way `OnPaused` does. Until a Brave build records such a stop
-  as reason 4, a reason 5 record with 0 frames that ends at once (end 6)
-  right after a `pause` came from that request, not from the page.
+  which the record layout above rules out: in that build `OnForeignPause` in
+  `native_debugger_pause_session.cc` did not consult the pending pause
+  request the way `OnPaused` does. In its recordings, a reason 5 record with
+  0 frames that ends at once (end 6) right after a `pause` came from that
+  request, not from the page. From the next paired Brave build such a stop
+  is reason 4; that has not been run live.
 - The Sources debugger sidebar, served by the session's backend and driven in
   a browser: Allow pausing, pause on exceptions, a conditional breakpoint and
   a logpoint from its form, the call stack and frame choice, scopes, a watch,

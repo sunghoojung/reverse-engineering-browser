@@ -882,9 +882,30 @@ void RuntimeCheckpointQueue() {
     sink.RecordRuntimeBufferOmission(item.generation, 8, "runtime_buffer_checkpoint_unavailable");
   });
   assert(Drain(events) == 16 && retained.expired() && copies == 1);
+  // Growing a Wasm memory empties every earlier view of it. Emptied entries
+  // give their places back when a live one needs one, and only they do.
+  assert(!pending.Contains([](const Snapshot&) { return true; }));
+  auto live = std::make_shared<std::array<std::uint8_t, 32>>();
+  std::vector<std::uint64_t> kept;
+  for (std::uint64_t script = 0; script < 16; ++script)
+    assert(pending.Push({current, script, live, script % 4 != 3}));
+  assert(!pending.CanRetain());
+  pending.DrainIf([](const Snapshot& item) { return item.detached; },
+                  [&](Snapshot item) {
+                    assert(item.detached);
+                    sink.RecordRuntimeBufferOmission(item.generation, 8,
+                                                     "runtime_buffer_wasm_memory_grown");
+                  });
+  assert(Drain(events) == 12 && pending.size() == 4);
+  assert(pending.Contains([](const Snapshot& item) { return item.allocator_script == 15; }) &&
+         !pending.Contains([](const Snapshot& item) { return item.allocator_script == 14; }));
+  assert(pending.Push({current, 99, live}));
+  pending.Drain([&](Snapshot item) { kept.push_back(item.allocator_script); });
+  std::sort(kept.begin(), kept.end());
+  assert((kept == std::vector<std::uint64_t>{3, 7, 11, 15, 99}) && pending.size() == 0);
   transport.Disable();
   std::cout << "PASS native checkpoint queue: later writes, allocator identity, disable/session, "
-               "detach, teardown and the sixteen-entry limit\n";
+               "detach, teardown, the sixteen-entry limit and places dead entries give back\n";
 }
 
 void DisabledExpiredAndMalformed() {
@@ -2475,6 +2496,7 @@ void NativeWasmExecutionOutcomes() {
 #include "network_scope_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
+#include "wasm_backlog_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
 // thread state: nothing is allocated on a thread that never saw capture.
@@ -2538,6 +2560,12 @@ int main() {
   Run<&NativeWasmRecordBatches>();
   Run<&NativeWasmScopeGaps>();
   Run<&NativeWasmExecutionOutcomes>();
+  Run<&NativeWasmModuleBacklogIsCoalesced>();
+  Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
+  Run<&NativeGuestModuleBacklogIsCoalesced>();
+  Run<&NativeWasmCreditReturnsOnEveryRefusal>();
+  Run<&NativeGuestCreditReturnsOnEveryRefusal>();
+  Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();
   Run<&NativeJsInvocationRevisions>();

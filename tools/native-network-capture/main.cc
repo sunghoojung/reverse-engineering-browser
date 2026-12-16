@@ -437,6 +437,7 @@ int main() {
          "synthetic/abort provenance, terminal-once/session rollover, truncation/queue loss\n";
   RequestContent();
   BodyReadWaits();
+  RequestBodyNumbering();
   HeaderBlocks();
   CookieLists();
   NavigationLinks();

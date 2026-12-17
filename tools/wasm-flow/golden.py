@@ -120,7 +120,7 @@ class Scenario:
         ('settle', k, 'value' or 'reject') for the k-th promise a host returned, then a microtask
         checkpoint. A binding is ('host',), ('wasm', instance number, function index),
         ('suspending',) WebAssembly.Suspending(a host function) or ('promising', instance number,
-        function index) WebAssembly.promising(an export). A call also ends in a microtask checkpoint.
+        function index) a host function that calls WebAssembly.promising(an export). A call also ends in a microtask checkpoint.
         tape: one list of actions per host call, in the order the calls begin: ('mem', a, b),
         ('reenter', instance, function, propagate), ('throw',), ('terminate',), ('suspend',) the host
         returns a pending promise, ('settle', k, mode) it settles one, ('checkpoint',) it runs

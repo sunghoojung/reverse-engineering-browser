@@ -236,7 +236,9 @@ def run_function(w, inst, fi, host_flag, caller):
 def host_function(b):
     """What an import binding runs. ('host', fn) is a JavaScript function that fn stands for;
     ('suspending', fn) is WebAssembly.Suspending(that function); ('promising', instance, function
-    index) is WebAssembly.promising(an export), also a JavaScript function."""
+    index) is a host function that calls WebAssembly.promising(an export). It cannot be the
+    promising function itself: V8 links an imported exported function as a direct Wasm call, which
+    stays on the caller's stack and starts none of its own."""
     if b[0] == 'host':
         return b[1]
     if b[0] == 'suspending':

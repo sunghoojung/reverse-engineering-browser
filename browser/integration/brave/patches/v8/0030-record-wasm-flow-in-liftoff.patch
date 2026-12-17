@@ -10404,10 +10404,10 @@ index 0000000..f998382
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..7012c0f
+index 0000000..672501d
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1611 @@
+@@ -0,0 +1,1636 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -10937,6 +10937,7 @@ index 0000000..7012c0f
 +ScenarioRun* g_run = nullptr;
 +
 +void HostCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
++void PromisingCallback(const v8::FunctionCallbackInfo<v8::Value>& info);
 +
 +// One scenario in one session: the modules compile when first used, instances
 +// number from 1 in the order the steps make them, and the hosts do what the
@@ -10981,6 +10982,15 @@ index 0000000..7012c0f
 +      session_.isolate()->PerformMicrotaskCheckpoint();
 +    }
 +    return nanoseconds;
++  }
++
++  // The host function of an import of kind 3: runs the export on a stack of
++  // its own, and does not wait for the promise it returns.
++  void CallPromising(int instance, int function_index) {
++    v8::HandleScope scope(session_.isolate());
++    CHECK(session_.CallExport(instances_[instance - 1].Get(session_.isolate()),
++                              ExportName(instance, function_index),
++                              RebSession::Via::kPromising));
 +  }
 +
 +  // What a host function does. |instance| is the instance that imports it.
@@ -11125,15 +11135,24 @@ index 0000000..7012c0f
 +                  .ToLocal(&host));
 +        s.Set(host_table, name.c_str(),
 +              s.Construct("WebAssembly.Suspending", {host}));
++      } else if (import.kind == 3) {
++        // A host function that calls the export through WebAssembly.promising.
++        // The promising function itself cannot be the import: V8 links an
++        // imported exported function as a direct Wasm call, which stays on the
++        // caller's stack and never starts one of its own.
++        v8::Local<v8::Function> host;
++        CHECK(v8::Function::New(
++                  s.context(), PromisingCallback,
++                  v8::Integer::New(s.isolate(), static_cast<int32_t>(
++                                                    import.a << 16 | import.b)))
++                  .ToLocal(&host));
++        s.Set(host_table, name.c_str(), host);
 +      } else {
 +        v8::Local<v8::Object> exports =
 +            s.Get(instances_[import.a - 1].Get(s.isolate()), "exports")
 +                .As<v8::Object>();
-+        v8::Local<v8::Value> function =
-+            s.Get(exports, ExportName(import.a, import.b).c_str());
-+        // Kind 3 is that export seen through WebAssembly.promising.
 +        s.Set(host_table, name.c_str(),
-+              import.kind == 3 ? s.Promising(function) : function);
++              s.Get(exports, ExportName(import.a, import.b).c_str()));
 +      }
 +    }
 +    v8::Local<v8::Object> imports = v8::Object::New(s.isolate());
@@ -11154,6 +11173,12 @@ index 0000000..7012c0f
 +  std::vector<int> imports_of_;
 +  size_t host_calls_ = 0;
 +};
++
++void PromisingCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
++  CHECK_NOT_NULL(g_run);
++  const int32_t target = info.DataV2().As<v8::Integer>()->Value();
++  g_run->CallPromising(target >> 16, target & 0xFFFF);
++}
 +
 +void HostCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 +  CHECK_NOT_NULL(g_run);

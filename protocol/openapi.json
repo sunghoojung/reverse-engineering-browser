@@ -3552,7 +3552,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/RecordingFunctions"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingFunctions"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RecordingFunctionSummary"
+                    }
+                  ]
                 }
               }
             }

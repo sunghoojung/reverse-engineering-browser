@@ -177,6 +177,16 @@ void Stream::Unmap() {
   }
 }
 
+void Stream::KeepHeaderOnly() {
+  const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+  const std::size_t keep = (kRingHeaderBytes + page - 1) / page * page;
+  if (map != nullptr && map_bytes > keep) {
+    munmap(static_cast<char*>(map) + keep, map_bytes - keep);
+    // What stays is the one page; the rest of the range is not mapped any more.
+    map_bytes = keep;
+  }
+}
+
 ChunkWriter::ChunkWriter(std::string directory, const std::uint64_t stream)
     : directory_(std::move(directory)), stream_(stream) {}
 
@@ -209,7 +219,7 @@ int ChunkWriter::OpenChunk() {
   descriptor_ = descriptor;
   chunk_words_ = 0;
   digest_ = reb::artifact_detail::Sha256();
-  sync_file_ = std::make_shared<SyncFile>(duplicate);
+  sync_file_ = std::make_shared<SyncFile>(duplicate, path);
   new_sync_files_.push_back(sync_file_);
   return 0;
 }
@@ -263,7 +273,13 @@ int ChunkWriter::Append(const std::uint64_t* words, std::uint64_t count) {
       done += static_cast<std::uint64_t>(written);
       remaining -= static_cast<std::uint64_t>(written);
     }
+    // Reading the words again can fault when a page truncated the ring file under
+    // the mapping. The fault ends the call at once (fault_guard.hpp); the digest
+    // is then not trusted and the chunk is hashed from the file when it closes.
+    const bool trusted_before = !dirty_digest_;
+    dirty_digest_ = true;
     digest_.Update(bytes, static_cast<std::size_t>(take * 8U));
+    dirty_digest_ = !trusted_before;
     sync_file_->dirty.store(true, std::memory_order_relaxed);
     words_ += take;
     chunk_words_ += take;
@@ -309,7 +325,7 @@ std::vector<ChunkRecord> ChunkWriter::Chunks(const bool include_open) const {
   return chunks;
 }
 
-std::uint64_t ChunkWriter::Resume(std::string& damage) {
+std::uint64_t ChunkWriter::Resume(std::string& damage, const std::vector<ChunkRecord>& listed) {
   const std::string stream_directory = StreamDirectoryPath(directory_, stream_);
   std::vector<std::uint64_t> numbers;
   if (DIR* directory = opendir(stream_directory.c_str())) {
@@ -367,6 +383,18 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
       ChunkRecord record;
       record.words = in_file;
       record.sha256 = HexDigest(digest.Final());
+      // A chunk the earlier recorder's manifest listed with a digest was whole
+      // when it was listed. What it holds now must be what it held then:
+      // hashing what is on the drive now would make the damage of the time no
+      // recorder ran the new reference, and the verifier would call it whole.
+      if (index < listed.size() && !listed[index].sha256.empty() &&
+          (listed[index].words != in_file || listed[index].sha256 != record.sha256)) {
+        damage = "chunk " + std::to_string(index) +
+                 " changed while no recorder ran: it no longer matches the digest the manifest " +
+                 "gave it when it was sealed";
+        close(descriptor);
+        return words_;
+      }
       done_.push_back(std::move(record));
       if (header.words != in_file) {
         const ChunkHeader finished = MakeChunkHeader(stream_, index, words_, in_file);
@@ -394,7 +422,7 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
     digest_ = digest;
     const int duplicate = dup(descriptor);
     if (duplicate >= 0) {
-      sync_file_ = std::make_shared<SyncFile>(duplicate);
+      sync_file_ = std::make_shared<SyncFile>(duplicate, path);
       new_sync_files_.push_back(sync_file_);
     }
     words_ += in_file;

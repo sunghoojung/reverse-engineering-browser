@@ -172,17 +172,14 @@ void TestKilledAtRandomMoments() {
 
 // -- A producer killed after every store -----------------------------------------
 
-// The pid of a process that has ended: a ring claimed with it is the ring of a
-// producer that was killed, which the recorder finds out the way it does for a
-// real one.
-pid_t DeadPid() {
+// A process that lives until it is killed, to claim a ring with: the recorder
+// finds out that the producer is gone the way it does for a real one.
+pid_t IdleProcess() {
   pid_t pid = 0;
-  const char* const args[] = {"/usr/bin/true", nullptr};
+  const char* const args[] = {"/bin/sleep", "600", nullptr};
   if (posix_spawn(&pid, args[0], nullptr, nullptr, const_cast<char* const*>(args), environ) != 0) {
-    std::cerr << "cannot start /usr/bin/true\n";
-    std::exit(2);
+    return -1;
   }
-  Reap(pid);
   return pid;
 }
 
@@ -196,7 +193,6 @@ pid_t DeadPid() {
 // branch word with decisions, or nothing.
 void TestKilledAfterEveryStore() {
   struct Killed {};
-  const pid_t dead = DeadPid();
   std::vector<std::uint64_t> points;
   for (std::uint64_t point = 1; point <= 400; ++point) {
     points.push_back(point);
@@ -239,8 +235,13 @@ void TestKilledAfterEveryStore() {
       const std::uint64_t seed = 7000 + point;
       MappedRing ring;
       Check(ring.Map(rings[index].descriptor), "a producer maps its ring");
-      // It lives, so the recorder drains it, until the store it is killed at.
-      Check(RingProducer::TryClaim(ring.view, static_cast<std::uint32_t>(getpid()), 1, kThreadMain),
+      // It lives, so the recorder drains it, until the store it is killed at. Its
+      // process is a real one that this test kills there: the recorder asks about
+      // the process it saw claim the ring, and the ring's own word is the page's
+      // to write, so a death cannot be told to it by writing a dead id there.
+      const pid_t holder = IdleProcess();
+      Check(holder > 0, "the producer's process starts");
+      Check(RingProducer::TryClaim(ring.view, static_cast<std::uint32_t>(holder), 1, kThreadMain),
             "a producer claims its ring");
       RingProducer producer;
       producer.Start(ring.view, WaitPolicy{});
@@ -259,9 +260,9 @@ void TestKilledAfterEveryStore() {
           ApplyItem(model, rng, item);
         }
       } catch (const Killed&) {
-        // The process is gone from now on: the ring says a process that ended.
-        ring.view.header().process_id.store(static_cast<std::uint32_t>(dead),
-                                            std::memory_order_release);
+        // The process is gone from now on.
+        kill(holder, SIGKILL);
+        Reap(holder);
       }
       begun[index] = item + 1;
       done[index] = item;

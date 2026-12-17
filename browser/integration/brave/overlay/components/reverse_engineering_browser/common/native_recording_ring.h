@@ -58,6 +58,13 @@ inline constexpr std::uint32_t kProducerWriting = 1;
 inline constexpr std::uint32_t kProducerEnded = 2;
 inline constexpr std::uint32_t kProducerGaveUp = 3;
 
+// What the recorder stores in `process_id` of a ring nobody claimed when it
+// stopped keeping that ring. It is the recorder's own compare-and-swap from 0, so
+// a thread that still holds the descriptor and claims later loses the swap and
+// finds no ring, instead of writing into a file the recording has forgotten. No
+// process has this id.
+inline constexpr std::uint32_t kProcessRetired = 0xFFFFFFFFU;
+
 // `thread_kind`.
 inline constexpr std::uint32_t kThreadMain = 1;
 inline constexpr std::uint32_t kThreadDedicatedWorker = 2;

@@ -13,7 +13,7 @@
 //! that is complete up to its last checkpoint and nothing beyond.
 use super::{
     error::{Reason, Result, StreamError},
-    inputs::{Group, Inputs, Open},
+    inputs::{Group, Inputs, More, Open, Tail},
     registry::{Begin, BlobInfo, Import, InstanceInfo, JsFunction, JsScript, ModuleInfo, Registry},
     stats::{Bloom, EventRow, FnStat, Stats},
     walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
@@ -33,7 +33,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 6;
+const VERSION: i64 = 7;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -875,7 +875,7 @@ fn put_frame(out: &mut Vec<u8>, f: &Frame) {
 
 fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + s.frames.len() * 24);
-    out.push(3);
+    out.push(4);
     out.extend_from_slice(&s.pos.word.to_le_bytes());
     out.extend_from_slice(&s.pos.bits.to_le_bytes());
     out.extend_from_slice(&s.step.to_le_bytes());
@@ -939,6 +939,27 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     }
     put(&mut out, i.undescribed);
     put(&mut out, i.shared_buffers);
+    put(&mut out, i.dropped);
+    match i.first_dropped {
+        Some(word) => {
+            out.push(1);
+            put(&mut out, word);
+        }
+        None => out.push(0),
+    }
+    match i.more {
+        Some(m) => {
+            out.push(1);
+            out.push(m.kind);
+            put(&mut out, m.at);
+            out.push(m.full as u8 | (m.straddle as u8) << 1 | (m.last3 as u8) << 2);
+            let (tag, a, b) = m.tail.to_parts();
+            out.push(tag);
+            put(&mut out, a);
+            put(&mut out, b);
+        }
+        None => out.push(0),
+    }
     match i.group {
         Some(g) => {
             out.push(1);
@@ -1004,7 +1025,7 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     let bad = || StreamError::new(Reason::Index, "a checkpoint is not a snapshot");
     let mut reader = Take { bytes, at: 0 };
     let mut take = |n: usize| reader.take(n);
-    if take(1)?[0] != 3 {
+    if take(1)?[0] != 4 {
         return Err(bad());
     }
     let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -1079,6 +1100,26 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     }
     inputs.undescribed = u64_(take(8)?);
     inputs.shared_buffers = u64_(take(8)?);
+    inputs.dropped = u64_(take(8)?);
+    if take(1)?[0] != 0 {
+        inputs.first_dropped = Some(u64_(take(8)?));
+    }
+    if take(1)?[0] != 0 {
+        let kind = take(1)?[0];
+        let at = u64_(take(8)?);
+        let bits = take(1)?[0];
+        let tag = take(1)?[0];
+        let (a, b) = (u64_(take(8)?), u64_(take(8)?));
+        let tail = Tail::from_parts(tag, a, b).ok_or_else(bad)?;
+        inputs.more = Some(More {
+            kind,
+            at,
+            full: bits & 1 != 0,
+            tail,
+            straddle: bits & 2 != 0,
+            last3: bits & 4 != 0,
+        });
+    }
     if take(1)?[0] != 0 {
         let entity = u64_(take(8)?);
         let kind = take(1)?[0];

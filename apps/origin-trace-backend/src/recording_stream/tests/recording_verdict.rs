@@ -238,7 +238,7 @@ fn a_complete_recording_can_hold_not_all_of_its_inputs() {
     assert_eq!(s.inputs.marked, 5);
     assert_eq!(
         s.inputs.marks_by_reason.to_array(),
-        [1, 0, 0, 2, 1, 0, 0, 0, 1]
+        [1, 0, 0, 2, 1, 0, 0, 0, 1, 0]
     );
     assert_eq!((s.inputs.streams, s.inputs.streams_held), (2, 0));
     assert!(

@@ -450,6 +450,15 @@ impl<'a> Walker<'a> {
             }
             match result {
                 Ok(Prog::Go) => {}
+                Ok(Prog::End) => {
+                    // A record whose layout wants words the stream does not
+                    // hold is cut, as a record that names more words than
+                    // the stream has is.
+                    if self.cut.is_none() {
+                        self.cut = self.inputs.unfinished();
+                    }
+                    return Ok(Prog::End);
+                }
                 Ok(other) => return Ok(other),
                 Err(e) if e.reason == Reason::CutRecord => {
                     self.cut = e.pos.map(|p| p.word);
@@ -553,9 +562,16 @@ impl<'a> Walker<'a> {
                 }
             }
             let Item::Record(h, _) = item else {
+                // A decision or an entry: it ends any outside input record
+                // that a `host_more` could still continue. The end of the
+                // words does not: more may still be written.
+                if item != Item::End {
+                    self.inputs.interrupt(self.cursor.pos().word)?;
+                }
                 return Ok(Prog::Go);
             };
             if !is_annotation(h.kind) {
+                self.inputs.interrupt(self.cursor.pos().word)?;
                 return Ok(Prog::Go);
             }
             self.cursor.take_record(&mut self.rec)?;
@@ -640,11 +656,12 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
-            kind::HOST_ENTITY..=kind::HOST_GET => {
+            kind::HOST_ENTITY..=kind::HOST_MORE => {
                 self.inputs.apply(&self.rec, &self.reg, &mut self.skipped)?;
             }
             kind::STREAM_END => {
                 fixed(1)?;
+                self.inputs.interrupt(index)?;
                 self.inputs.close_group(index)?;
                 if self.rec.words[0] != index {
                     return Err(StreamError::at_word(

@@ -135,9 +135,11 @@ pub struct Verdict {
 /// The verdict of the outside inputs of one stream. `whole` says the control
 /// flow is whole; control flow can be whole while some input values are marked
 /// as not held, so the two are told apart. All inputs are held when the
-/// coverage has bit 2, no cell names a reason, no entity has content of a kind
-/// the contract does not describe (flag bit 6) and no buffer is shared with a
-/// second agent.
+/// coverage has bit 2 and the stream has none of the five marks the contract
+/// lists: a `not kept` cell, an entity with content of a kind the contract does
+/// not describe (flag bit 6), a `host_buffer` record of flag 2, a `host_read` of
+/// kind 7 (shared memory visible to a second agent) and a `host_read` of kind 11
+/// (crossings dropped while the recorder was writing).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 pub struct InputsVerdict {
     /// `held`, `not_held`, or `pending` while nothing says they are not and
@@ -153,8 +155,11 @@ pub struct InputsVerdict {
     pub first_mark: Option<(u64, u8)>,
     /// Entities with content of a kind the contract does not describe.
     pub entities_not_described: u64,
-    /// Buffers shared with a second agent.
+    /// `host_read` records of kind 7: a shared buffer became visible to a
+    /// second agent.
     pub shared_buffers: u64,
+    /// Crossings the recorder dropped while it was writing a record.
+    pub crossings_dropped: u64,
     /// Why they are not held, one line each.
     pub reasons: Vec<String>,
 }
@@ -194,8 +199,15 @@ fn inputs_verdict(
     }
     if summary.shared_buffers > 0 {
         reasons.push(format!(
-            "{} buffers are shared with a second agent, whose writes the stream cannot see",
+            "{} shared buffers became visible to a second agent (host_read kind 7), whose writes the stream cannot place",
             summary.shared_buffers
+        ));
+    }
+    if summary.dropped > 0 {
+        reasons.push(format!(
+            "{} crossings were dropped while the recorder was writing a record (host_read kind 11, the first at word {})",
+            summary.dropped,
+            summary.first_dropped.unwrap_or(0)
         ));
     }
     let state = if !reasons.is_empty() {
@@ -217,6 +229,7 @@ fn inputs_verdict(
         first_mark: summary.first_mark,
         entities_not_described: summary.undescribed,
         shared_buffers: summary.shared_buffers,
+        crossings_dropped: summary.dropped,
         reasons,
     }
 }

@@ -1753,15 +1753,29 @@ must agree with.
   The verdict names control flow and outside inputs apart, because control flow
   can be whole while some input values are marked as not held. `whole` and
   `complete` are the control flow. A stream's `inputs` has `state` `held`,
-  `not_held` or `pending`: all its inputs are held when the coverage has bit 2,
-  no cell names a reason, no entity has flag bit 6 (content of a kind the
-  contract does not describe) and no buffer is shared with a second agent, and
-  the stream is read to its end without a failure; `pending` while nothing says
-  they are not held and the stream is not read to its end. It counts the marks
-  by reason (`marks_by_reason`: too_large, too_deep, too_many, accessor, proxy,
-  unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
-  contract's `not kept` cell), names the word and reason of the first mark, and
-  counts the entities not described and the shared buffers. The recording's
+  `not_held` or `pending`: all its inputs are held when the coverage has bit 2
+  and the stream has none of the five marks the contract lists (a `not kept`
+  cell of any reason, an entity with flag bit 6 for content of a kind the
+  contract does not describe, a `host_buffer` record of flag 2, a `host_read` of
+  kind 7 where shared memory became visible to a second agent, and a
+  `host_read` of kind 11 for crossings dropped while the recorder was writing),
+  and the stream is read to its end without a failure; `pending` while nothing
+  says they are not held and the stream is not read to its end. It counts the
+  marks by reason (`marks_by_reason`: too_large, too_deep, too_many, accessor,
+  proxy, unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
+  contract's `not kept` cell, and not_watched, the reason 10 only a
+  `host_buffer` record names), names the word and reason of the first mark, and
+  counts the entities not described, the shared buffers (`host_read` kind 7) and
+  the crossings dropped (`crossings_dropped`, the counts of the `host_read`
+  records of kind 11 added up). A `SharedArrayBuffer` that no second agent sees
+  is no mark. A record of more than 255 words is read in pieces, one `host_more`
+  at a time, so a crossing of any size costs the memory of one piece; the pieces
+  are joined by the contract's rules, and a `host_more` that follows no record
+  of its kind, or one whose words did not reach a multiple of 255, or a layout
+  that stops where it needs more, fails condition 4 at that word, never guessed.
+  A counted list that stops short is a mark of reason 3 at the word where the
+  rest should be, and a stream that ends inside a record is cut, as for any
+  record. The recording's
   `inputs` is `held` when every listed stream holds all its inputs and nothing
   in the manifest (an incomplete reason, an unlisted stream folder, an unreadable
   manifest) could have lost an input record, with the marks of all streams

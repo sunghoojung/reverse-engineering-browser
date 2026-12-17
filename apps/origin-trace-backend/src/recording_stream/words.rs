@@ -66,9 +66,12 @@ pub mod kind {
     pub const HOST_LABEL: u8 = 0x3a;
     pub const HOST_WRITE: u8 = 0x3b;
     pub const HOST_GET: u8 = 0x3c;
-    /// The first and last kind of the outside inputs. `0x3d` is reserved.
+    /// The next words of the outside input record before it, which has more
+    /// than 255 words.
+    pub const HOST_MORE: u8 = 0x3d;
+    /// The first and last kind of the outside inputs.
     pub const HOST_FIRST: u8 = 0x30;
-    pub const HOST_LAST: u8 = 0x3d;
+    pub const HOST_LAST: u8 = HOST_MORE;
 }
 
 /// Blob kinds.
@@ -127,7 +130,7 @@ pub fn kind_name(kind: u8) -> &'static str {
         HOST_LABEL => "host_label",
         HOST_WRITE => "host_write",
         HOST_GET => "host_get",
-        HOST_LAST => "reserved",
+        HOST_MORE => "host_more",
         _ => "unknown",
     }
 }

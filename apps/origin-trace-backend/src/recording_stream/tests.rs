@@ -9,6 +9,7 @@ pub(crate) mod files;
 mod fuzz;
 mod golden;
 mod inputs;
+mod inputs_more;
 mod js_cases;
 mod js_fuzz;
 mod js_ref;

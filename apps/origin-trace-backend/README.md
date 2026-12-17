@@ -123,7 +123,9 @@ and the [`reb-api-workflow` skill](../../.agents/skills/reb-api-workflow/SKILL.m
 (`source`, chunks of 2,097,152 words with bounded memory), the cursor and
 registry (`cursor`, `registry`), the walker that runs the stored Wasm and
 JavaScript against the stream (`walk*`, with `wasm_map` and `js_code` decoding
-the stored code), the outside input records (`inputs`), the index
+the stored code), the outside input records (`inputs`; a record of more than 255 words is
+read one piece at a time, `inputs/tail.rs` keeping what the next `host_more` must hold, so a crossing of any size costs
+one piece of memory), the index
 (`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
 `recording-index/`), the verifier (`verify`) and the queries (`query`,
 `service`). `src/app/recording.rs` serves them; see

@@ -29053,7 +29053,8 @@
           "unsupported",
           "internal",
           "budget",
-          "unreadable"
+          "unreadable",
+          "not_watched"
         ],
         "properties": {
           "too_large": {
@@ -29091,9 +29092,13 @@
           "unreadable": {
             "type": "integer",
             "minimum": 0
+          },
+          "not_watched": {
+            "type": "integer",
+            "minimum": 0
           }
         },
-        "description": "How many values are marked as not held, by the reason of the contract's `not kept` cell: 1 too_large, 2 too_deep, 3 too_many (a defect of the recorder), 4 accessor, 5 proxy, 6 unsupported, 7 internal, 8 budget, 9 unreadable."
+        "description": "How many values and ranges are marked as not held, by the reason of the contract's `not kept` cell: 1 too_large, 2 too_deep, 3 too_many (a defect of the recorder), 4 accessor, 5 proxy, 6 unsupported, 7 internal, 8 budget, 9 unreadable, and 10 not_watched, which only a `host_buffer` record names."
       },
       "RecordingInputsVerdict": {
         "type": "object",
@@ -29107,9 +29112,10 @@
           "first_mark",
           "entities_not_described",
           "shared_buffers",
+          "crossings_dropped",
           "reasons"
         ],
-        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, no cell names a reason, no entity has flag bit 6 (content of a kind the contract does not describe) and no buffer is shared with a second agent, and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
+        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, the stream has none of the contract's five marks (a `not kept` cell of any reason, an entity with flag bit 6 for content of a kind the contract does not describe, a `host_buffer` record of flag 2, a `host_read` of kind 7 where shared memory became visible to a second agent, a `host_read` of kind 11 for crossings dropped while the recorder was writing), and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
         "properties": {
           "state": {
             "enum": [
@@ -29166,7 +29172,13 @@
           },
           "shared_buffers": {
             "type": "integer",
-            "minimum": 0
+            "minimum": 0,
+            "description": "`host_read` records of kind 7: a shared buffer became visible to a second agent."
+          },
+          "crossings_dropped": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Crossings the recorder dropped while it was writing a record, added up over the `host_read` records of kind 11."
           },
           "reasons": {
             "type": "array",

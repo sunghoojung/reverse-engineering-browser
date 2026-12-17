@@ -14,13 +14,13 @@ use std::time::Duration;
 
 const M56: u64 = (1 << 56) - 1;
 
-fn cell(tag: u8, data: u64) -> u64 {
+pub(super) fn cell(tag: u8, data: u64) -> u64 {
     (tag as u64) << 56 | data
 }
-fn int(v: i64) -> u64 {
+pub(super) fn int(v: i64) -> u64 {
     cell(4, v as u64 & M56)
 }
-fn short(s: &[u8]) -> u64 {
+pub(super) fn short(s: &[u8]) -> u64 {
     assert!(s.len() <= 7);
     let data = s
         .iter()
@@ -28,64 +28,64 @@ fn short(s: &[u8]) -> u64 {
         .fold(0u64, |d, (n, b)| d | (*b as u64) << (8 * n));
     cell(0x10 + s.len() as u8, data)
 }
-fn obj(kind: u8, n: u64) -> u64 {
+pub(super) fn obj(kind: u8, n: u64) -> u64 {
     cell(0x0c, (kind as u64) << 48 | n)
 }
-fn not_kept(reason: u8, measure: u64) -> u64 {
+pub(super) fn not_kept(reason: u8, measure: u64) -> u64 {
     cell(0x0d, (reason as u64) << 48 | measure)
 }
-fn attrs(bits: u64) -> u64 {
+pub(super) fn attrs(bits: u64) -> u64 {
     cell(7, bits)
 }
-fn double(v: f64) -> [u64; 2] {
+pub(super) fn double(v: f64) -> [u64; 2] {
     [cell(5, 0), v.to_bits()]
 }
-const UNDEF: u64 = 0;
-const NULL: u64 = 1 << 56;
-const FALSE: u64 = 2 << 56;
-const TRUE: u64 = 3 << 56;
-const HOLE: u64 = 6 << 56;
+pub(super) const UNDEF: u64 = 0;
+pub(super) const NULL: u64 = 1 << 56;
+pub(super) const FALSE: u64 = 2 << 56;
+pub(super) const TRUE: u64 = 3 << 56;
+pub(super) const HOLE: u64 = 6 << 56;
 
-fn descriptor(kind: u8, flags: u8, size: u64) -> u64 {
+pub(super) fn descriptor(kind: u8, flags: u8, size: u64) -> u64 {
     (kind as u64) << 56 | (flags as u64) << 48 | size
 }
 
 /// A stream with the coverage of all three inputs, and what an encoder needs
 /// to number what it defines.
-struct S {
-    w: Writer,
-    entities: u64,
+pub(super) struct S {
+    pub(super) w: Writer,
+    pub(super) entities: u64,
 }
 
 impl S {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let mut w = Writer::new();
         // stream_begin: header, t, version, flag hash, coverage.
         w.words[4] = 7;
         Self { w, entities: 0 }
     }
 
-    fn rec(&mut self, kind: u8, payload: u64, parts: &[&[u64]]) -> u64 {
+    pub(super) fn rec(&mut self, kind: u8, payload: u64, parts: &[&[u64]]) -> u64 {
         let words: Vec<u64> = parts.iter().flat_map(|p| p.iter().copied()).collect();
         let at = self.w.next_index();
         self.w.record(kind, payload, &words);
         at
     }
 
-    fn string1(&mut self, bytes: &[u8]) -> u64 {
+    pub(super) fn string1(&mut self, bytes: &[u8]) -> u64 {
         cell(8, self.w.blob(5, bytes))
     }
-    fn string2(&mut self, units: &[u16]) -> u64 {
+    pub(super) fn string2(&mut self, units: &[u16]) -> u64 {
         let bytes: Vec<u8> = units.iter().flat_map(|u| u.to_le_bytes()).collect();
         cell(9, self.w.blob(5, &bytes))
     }
-    fn big(&mut self, negative: bool, magnitude: &[u8]) -> u64 {
+    pub(super) fn big(&mut self, negative: bool, magnitude: &[u8]) -> u64 {
         let mut bytes = vec![negative as u8];
         bytes.extend_from_slice(magnitude);
         cell(0x0a, self.w.blob(5, &bytes))
     }
 
-    fn entity(&mut self, kind: u8, flags: u8, name: u64, extra: &[u64]) -> u64 {
+    pub(super) fn entity(&mut self, kind: u8, flags: u8, name: u64, extra: &[u64]) -> u64 {
         self.entities += 1;
         self.rec(
             0x30,
@@ -95,14 +95,14 @@ impl S {
         self.entities
     }
 
-    fn call(&mut self, call_kind: u64, callback: u64, parts: &[&[u64]]) -> u64 {
+    pub(super) fn call(&mut self, call_kind: u64, callback: u64, parts: &[&[u64]]) -> u64 {
         self.rec(0x32, call_kind << 42 | callback, parts)
     }
-    fn ret(&mut self, flags: u64, callback: u64, parts: &[&[u64]]) -> u64 {
+    pub(super) fn ret(&mut self, flags: u64, callback: u64, parts: &[&[u64]]) -> u64 {
         self.rec(0x33, flags << 42 | callback, parts)
     }
 
-    fn words(mut self) -> Vec<u64> {
+    pub(super) fn words(mut self) -> Vec<u64> {
         self.w.end(2);
         self.w.finish()
     }
@@ -123,7 +123,7 @@ pub(super) fn stream_with_marks(bits: u64, marks: &[u8]) -> Vec<u64> {
     s.words()
 }
 
-fn read(words: Vec<u64>) -> (Verdict, BuildReport) {
+pub(super) fn read(words: Vec<u64>) -> (Verdict, BuildReport) {
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, words, "ended")], true);
     let reader = open(&disk, 1);
@@ -131,7 +131,7 @@ fn read(words: Vec<u64>) -> (Verdict, BuildReport) {
     (reader.verdict(None).unwrap(), report)
 }
 
-fn whole_verdict(words: Vec<u64>) -> Verdict {
+pub(super) fn whole_verdict(words: Vec<u64>) -> Verdict {
     let (v, report) = read(words);
     assert!(report.error.is_none(), "{:?}", report.error);
     assert!(v.whole, "{v:#?}");
@@ -140,11 +140,11 @@ fn whole_verdict(words: Vec<u64>) -> Verdict {
 }
 
 /// The reason and word of the decoder's error.
-fn error_of(words: Vec<u64>) -> (Reason, u64) {
+pub(super) fn error_of(words: Vec<u64>) -> (Reason, u64) {
     error_of_case(words, "")
 }
 
-fn error_of_case(words: Vec<u64>, what: &str) -> (Reason, u64) {
+pub(super) fn error_of_case(words: Vec<u64>, what: &str) -> (Reason, u64) {
     let (_, report) = read(words);
     let Some(error) = report.error else {
         panic!("{what}: the stream decoded to word {}", report.words_read);
@@ -723,7 +723,7 @@ fn an_unknown_sub_kind_is_visible_and_decoding_goes_on() {
         );
     }
     // A kind that is reserved, and a kind that exists nowhere.
-    for kind in [0x3d, 0x3e, 0x3f] {
+    for kind in [0x3e, 0x3f] {
         let mut s = S::new();
         s.rec(kind, 0, &[&[1, 2]]);
         let (v, report) = read(s.words());
@@ -760,7 +760,7 @@ fn values_not_held_are_counted_by_reason_and_leave_the_control_flow_whole() {
         let i = &v.inputs;
         assert_eq!((i.state, i.held), ("not_held", false), "reason {reason}");
         assert_eq!(i.marked, 1, "reason {reason}");
-        let mut counts = [0u64; 9];
+        let mut counts = [0u64; 10];
         counts[usize::from(reason) - 1] = 1;
         assert_eq!(i.marks_by_reason.to_array(), counts, "reason {reason}");
         assert_eq!(i.first_mark, Some((at + 5, reason)), "reason {reason}");
@@ -771,13 +771,14 @@ fn values_not_held_are_counted_by_reason_and_leave_the_control_flow_whole() {
         assert_eq!(v.outside_inputs.values_lost, lost, "reason {reason}");
     }
     // A buffer block that was not kept says it in its flags, and counts too.
-    for reason in 1..=9u64 {
+    // Reason 10, not watched, is only ever a buffer's.
+    for reason in 1..=10u64 {
         let mut s = S::new();
         let buffer = s.entity(6, 0, UNDEF, &[]);
         s.rec(0x36, 2 << 42 | buffer, &[&[0, 65536, reason]]);
         let (v, _) = read(s.words());
         assert!(v.whole, "reason {reason}: {v:#?}");
-        let mut counts = [0u64; 9];
+        let mut counts = [0u64; 10];
         counts[reason as usize - 1] = 1;
         assert_eq!(
             v.inputs.marks_by_reason.to_array(),
@@ -807,7 +808,7 @@ fn marks_are_counted_by_reason_across_the_stream() {
     assert!(v.whole, "{v:#?}");
     assert_eq!(
         v.inputs.marks_by_reason.to_array(),
-        [1, 1, 0, 3, 0, 0, 2, 0, 1]
+        [1, 1, 0, 3, 0, 0, 2, 0, 1, 0]
     );
     assert_eq!(v.inputs.marked, 8);
     assert_eq!(v.inputs.first_mark, Some((first, 4)));
@@ -900,11 +901,18 @@ fn undescribed_entities_and_shared_buffers_are_not_held() {
     assert_eq!(v.inputs.marked, 0);
     assert!(v.inputs.reasons[0].contains("flag bit 6"), "{:?}", v.inputs);
 
-    // A shared buffer is kind 6 with flag bit 0; another kind with bit 0 is
-    // only a shared entity.
+    // A shared buffer is no mark in itself: one agent can hold a
+    // `SharedArrayBuffer` and race with nobody. The mark is the `host_read` of
+    // kind 7 where it becomes visible to a second agent.
     let mut s = S::new();
     s.entity(6, 1, UNDEF, &[]);
     s.entity(3, 1, UNDEF, &[]);
+    let v = whole_verdict(s.words());
+    assert_eq!(v.inputs.state, "held", "{:?}", v.inputs);
+    assert_eq!(v.inputs.shared_buffers, 0);
+    let mut s = S::new();
+    let buffer = s.entity(6, 1, UNDEF, &[]);
+    s.rec(0x39, 7, &[&[obj(6, buffer), int(5)]]);
     let (v, _) = read(s.words());
     assert!(v.whole, "{v:#?}");
     assert_eq!(v.inputs.state, "not_held");
@@ -913,7 +921,7 @@ fn undescribed_entities_and_shared_buffers_are_not_held() {
         (0, 1)
     );
     assert!(
-        v.inputs.reasons[0].contains("shared with a second agent"),
+        v.inputs.reasons[0].contains("second agent"),
         "{:?}",
         v.inputs
     );
@@ -991,7 +999,12 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     // Marks and entities the verdict of the inputs counts, early, so that every
     // later checkpoint has to carry them.
     s.entity(5, 0x40, UNDEF, &[]);
-    s.entity(6, 1, UNDEF, &[]);
+    let shared = s.entity(6, 1, UNDEF, &[]);
+    // Shared memory that a second agent can see, and crossings the recorder
+    // dropped.
+    s.rec(0x39, 7, &[&[obj(6, shared), int(1)]]);
+    s.rec(0x39, 11, &[&[3]]);
+    s.rec(0x39, 11, &[&[2]]);
     let marks_at = s.w.next_index();
     s.call(
         2,
@@ -1047,13 +1060,14 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     assert_eq!(got.inputs, wanted.inputs);
     assert_eq!(
         got.inputs.marks_by_reason.to_array(),
-        [0, 0, 0, 0, 2, 0, 0, 0, 1]
+        [0, 0, 0, 0, 2, 0, 0, 0, 1, 0]
     );
     assert_eq!(got.inputs.first_mark, Some((marks_at + 4, 5)));
     assert_eq!(
         (got.inputs.entities_not_described, got.inputs.shared_buffers),
         (1, 1)
     );
+    assert_eq!(got.inputs.crossings_dropped, 5);
     assert_eq!(got.outside_inputs.open_crossings, 0);
     drop((disk_one, disk_two));
 }

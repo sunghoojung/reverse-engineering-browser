@@ -1,12 +1,12 @@
-//! Outside input records, kinds `0x30` to `0x3c`
+//! Outside input records, kinds `0x30` to `0x3d`
 //! ([contract](../../../../protocol/native-recording-stream-v1.md), "Outside
 //! inputs").
 //!
 //! A crossing is a place where page code meets what is not page code: the
 //! embedder or the machine. This decoder reads one record at a time and holds
 //! only a few numbers between them, so a crossing of any size costs no more
-//! memory than its largest record (255 words), and the walk can stop and
-//! start again at any checkpoint.
+//! memory than one piece (255 words), and the walk can stop and start again at
+//! any checkpoint, between the pieces of a record too.
 //!
 //! What it checks:
 //!
@@ -18,7 +18,10 @@
 //! - the nesting: a `host_return` closes the `host_call` that is open, a
 //!   `host_exit` the `host_enter`;
 //! - that no value was left out: a `not kept` cell for the reasons 1, 2, 3 and
-//!   8 is a defect of the recording, and the stream is then not complete.
+//!   8 is a defect of the recording, and the inputs are then not held (the
+//!   control flow stays whole);
+//! - that a record of more than 255 words is joined to its `host_more` records
+//!   by the contract's rules (see [`tail`]).
 //!
 //! A sub-kind this reader does not know (a write kind, a read kind, a
 //! callback kind added after it was written) is counted and shown by its
@@ -35,8 +38,12 @@ use super::{
     error::{Reason, Result, StreamError},
     registry::Registry,
     walk::Skipped,
-    words::{blob, kind},
+    words::{MAX_RECORD_WORDS, blob, kind},
 };
+
+mod tail;
+use tail::{Item, Prop, Then};
+pub use tail::{More, Tail};
 
 /// A crossing the walker is inside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,17 +78,24 @@ pub struct Inputs {
     /// The first of them: the word it stands in and its reason.
     pub first_lost: Option<(u64, u8)>,
     /// Every `not kept` cell and every reason word of a buffer, by reason 1 to
-    /// 9 (index 0 to 8).
-    pub marks: [u64; 9],
+    /// 10 (index 0 to 9).
+    pub marks: [u64; 10],
     /// The first mark of any reason: its word and reason.
     pub first_mark: Option<(u64, u8)>,
     /// Entities whose content is of a kind the contract does not describe
     /// (descriptor flag bit 6).
     pub undescribed: u64,
-    /// `ArrayBuffer`s shared with a second agent (kind 6, flag bit 0), whose
-    /// writes by that agent the stream cannot see.
+    /// `host_read` records of kind 7: a shared buffer became visible to a
+    /// second agent, whose writes the stream cannot place.
     pub shared_buffers: u64,
+    /// Crossings the recorder dropped while it was writing a record
+    /// (`host_read` of kind 11, the counts added up), and the first such
+    /// record's word.
+    pub dropped: u64,
+    pub first_dropped: Option<u64>,
     pub group: Option<Group>,
+    /// The last record, which a `host_more` may continue.
+    pub more: Option<More>,
     /// Crossings opened and not closed yet, the innermost last.
     pub open: Vec<Open>,
 }
@@ -98,10 +112,12 @@ pub struct ByReason {
     pub internal: u64,
     pub budget: u64,
     pub unreadable: u64,
+    /// Reason 10, which only a `host_buffer` record names.
+    pub not_watched: u64,
 }
 
 impl ByReason {
-    pub fn from_array(n: [u64; 9]) -> Self {
+    pub fn from_array(n: [u64; 10]) -> Self {
         Self {
             too_large: n[0],
             too_deep: n[1],
@@ -112,10 +128,11 @@ impl ByReason {
             internal: n[6],
             budget: n[7],
             unreadable: n[8],
+            not_watched: n[9],
         }
     }
 
-    pub fn to_array(self) -> [u64; 9] {
+    pub fn to_array(self) -> [u64; 10] {
         [
             self.too_large,
             self.too_deep,
@@ -126,6 +143,7 @@ impl ByReason {
             self.internal,
             self.budget,
             self.unreadable,
+            self.not_watched,
         ]
     }
 
@@ -141,7 +159,7 @@ impl ByReason {
 
     /// The marks that are there, as `3 too_large, 1 budget`.
     pub fn describe(self) -> String {
-        const NAMES: [&str; 9] = [
+        const NAMES: [&str; 10] = [
             "too_large",
             "too_deep",
             "too_many",
@@ -151,6 +169,7 @@ impl ByReason {
             "internal",
             "budget",
             "unreadable",
+            "not_watched",
         ];
         self.to_array()
             .iter()
@@ -185,6 +204,10 @@ pub struct InputSummary {
     pub undescribed: u64,
     #[serde(skip)]
     pub shared_buffers: u64,
+    #[serde(skip)]
+    pub dropped: u64,
+    #[serde(skip)]
+    pub first_dropped: Option<u64>,
 }
 
 impl InputSummary {
@@ -192,8 +215,9 @@ impl InputSummary {
         let (word, reason) = self.first_lost.map_or((-1, 0), |(w, r)| (w as i64, r));
         let (mark_word, mark_reason) = self.first_mark.map_or((-1, 0), |(w, r)| (w as i64, r));
         let marks: Vec<String> = self.by_reason.to_array().map(|n| n.to_string()).to_vec();
+        let dropped_word = self.first_dropped.map_or(-1, |w| w as i64);
         format!(
-            "{},{},{},{},{},{word},{reason},{mark_word},{mark_reason},{},{},{}",
+            "{},{},{},{},{},{word},{reason},{mark_word},{mark_reason},{},{},{dropped_word},{},{}",
             self.records,
             self.entities,
             self.crossings,
@@ -201,6 +225,7 @@ impl InputSummary {
             self.values_lost,
             self.undescribed,
             self.shared_buffers,
+            self.dropped,
             marks.join(",")
         )
     }
@@ -210,9 +235,9 @@ impl InputSummary {
             .split(',')
             .map(|p| p.parse().ok())
             .collect::<Option<_>>()?;
-        let (head, marks) = n.split_at_checked(11)?;
-        let head: [i64; 11] = head.try_into().ok()?;
-        let marks: [i64; 9] = marks.try_into().ok()?;
+        let (head, marks) = n.split_at_checked(13)?;
+        let head: [i64; 13] = head.try_into().ok()?;
+        let marks: [i64; 10] = marks.try_into().ok()?;
         let [
             records,
             entities,
@@ -225,6 +250,8 @@ impl InputSummary {
             mark_reason,
             undescribed,
             shared,
+            dropped_word,
+            dropped,
         ] = head;
         Some(Self {
             records: records as u64,
@@ -237,6 +264,8 @@ impl InputSummary {
             first_mark: (mark_word >= 0).then_some((mark_word as u64, mark_reason as u8)),
             undescribed: undescribed as u64,
             shared_buffers: shared as u64,
+            dropped: dropped as u64,
+            first_dropped: (dropped_word >= 0).then_some(dropped_word as u64),
         })
     }
 }
@@ -254,22 +283,29 @@ impl Inputs {
             first_mark: self.first_mark,
             undescribed: self.undescribed,
             shared_buffers: self.shared_buffers,
+            dropped: self.dropped,
+            first_dropped: self.first_dropped,
         }
     }
 }
 
-const ENTITY_KINDS: std::ops::RangeInclusive<u8> = 1..=12;
-const ENTITY_BUFFER: u8 = 6;
+const ENTITY_KINDS: std::ops::RangeInclusive<u8> = 1..=16;
 const ENTITY_VIEW: u8 = 7;
 const ENTITY_SYMBOL: u8 = 11;
 const ENTITY_FUNCTION: u8 = 2;
 const ENTITY_ARRAY: u8 = 4;
 const ENTITY_CALLBACK: u8 = 12;
 const ENTITY_OTHER: u8 = 10;
+const ENTITY_MAP: u8 = 13;
+const ENTITY_SET: u8 = 14;
+const ENTITY_REGEXP: u8 = 15;
+const ENTITY_BOXED: u8 = 16;
 
 /// The reasons a `not kept` cell can name, and which of them mean the
-/// recording lost a value it could have kept.
+/// recording lost a value it could have kept. Reason 10 stands only in a
+/// `host_buffer` record.
 const NOT_KEPT_REASONS: std::ops::RangeInclusive<u8> = 1..=9;
+const BUFFER_REASONS: std::ops::RangeInclusive<u64> = 1..=10;
 
 pub fn lost_reason(reason: u8) -> bool {
     matches!(reason, 1 | 2 | 3 | 8)
@@ -313,10 +349,18 @@ struct Reader<'a> {
     reach: u64,
     lost: u64,
     first_lost: Option<(u64, u8)>,
-    marks: [u64; 9],
+    marks: [u64; 10],
     first_mark: Option<(u64, u8)>,
     /// The last cell read.
     last: Option<Cell>,
+    /// What the words after this piece must be, and whether the piece ended
+    /// inside a `double`.
+    tail: Tail,
+    straddle: bool,
+    /// `host_read` records of kind 7 and the crossings kind 11 counted.
+    shared: u64,
+    dropped: u64,
+    first_dropped: Option<u64>,
 }
 
 impl<'a> Reader<'a> {
@@ -328,9 +372,14 @@ impl<'a> Reader<'a> {
             reach: 0,
             lost: 0,
             first_lost: None,
-            marks: [0; 9],
+            marks: [0; 10],
             first_mark: None,
             last: None,
+            tail: Tail::Done,
+            straddle: false,
+            shared: 0,
+            dropped: 0,
+            first_dropped: None,
         }
     }
 
@@ -411,11 +460,24 @@ impl<'a> Reader<'a> {
             0x04 => Ok(Cell::Int),
             0x05 => {
                 unused(self, Cell::Double)?;
-                // The IEEE 754 bits, whatever they are.
-                self.raw()?;
+                // The IEEE 754 bits, whatever they are. A piece of 255 words
+                // may end between the two words of a cell: the bits are then
+                // the first word of the next piece.
+                if self.rest() == 0 && self.rec.count == MAX_RECORD_WORDS {
+                    self.straddle = true;
+                } else {
+                    self.raw()?;
+                }
                 Ok(Cell::Double)
             }
-            0x06 => unused(self, Cell::Hole),
+            0x06 => {
+                // A run of holes, 1 to 2^32 - 1 (an array is no longer); 0
+                // is read as 1.
+                if data >> 32 != 0 {
+                    return Err(self.bad("a hole run is longer than an array can be"));
+                }
+                Ok(Cell::Hole)
+            }
             0x07 if data & !7 == 0 => Ok(Cell::Attributes),
             0x08..=0x0a if data >= 1 => {
                 self.blob(data, tag == 0x09, tag == 0x0a)?;
@@ -504,32 +566,18 @@ impl<'a> Reader<'a> {
     }
 
     /// A count word and that many cells, to the end of the record. The count
-    /// is the number of cells the record would hold if it had room and is
-    /// never changed by a cut: a record that could not hold them all keeps its
-    /// first words and ends with one `not kept` cell of reason 3, so it holds
-    /// fewer cells than it counts. A record that ends before its count
-    /// without that cell lost its words in some other way. Either one is a
-    /// defect of the recording, and is counted as a value left out.
+    /// is the number of cells the record holds, the same whether the record
+    /// is one piece or several. A record that ends before its count lost its
+    /// words some other way than the contract names, and is counted as a
+    /// value left out (see [`Inputs::close`]).
     fn counted(&mut self) -> Result<()> {
-        let count = self.raw()?;
-        let mut n = 0u64;
-        while self.rest() > 0 {
-            if n == count {
-                return Err(self.bad(format!("a record counts {count} cells and holds more")));
-            }
-            self.value()?;
-            n += 1;
-        }
-        self.short(n, count);
-        Ok(())
-    }
-
-    /// Notes a record that holds fewer cells than it counts, unless its last
-    /// cell is the marker that says why (and was noted when it was read).
-    fn short(&mut self, held: u64, count: u64) {
-        if held < count && self.last != Some(Cell::NotKept(3)) {
-            self.note_mark(3);
-        }
+        let left = self.raw()?;
+        self.tail = Tail::List {
+            left,
+            item: Item::Value,
+            then: Then::Nothing,
+        };
+        self.run_tail()
     }
 }
 
@@ -566,9 +614,14 @@ impl Inputs {
         Ok(())
     }
 
-    /// Reads one record of kind `0x30` to `0x3c`.
+    /// Reads one record of kind `0x30` to `0x3d`.
     pub fn apply(&mut self, rec: &Record, reg: &Registry, skipped: &mut Skipped) -> Result<()> {
         let k = rec.header.kind;
+        if k == kind::HOST_MORE {
+            return self.apply_more(rec, reg);
+        }
+        // The record before is whole: nothing continues it any more.
+        self.interrupt(rec.index)?;
         if !matches!(k, kind::HOST_ENTITY | kind::HOST_SLOTS | kind::HOST_BUFFER) {
             self.close_group(rec.index)?;
         }
@@ -591,11 +644,20 @@ impl Inputs {
             _ => unreachable!("only kinds 0x30 to 0x3c are read here"),
         };
         if let Some(sub) = unknown {
+            // Its words are not read, whatever their number, and a
+            // `host_more` after it is stepped over the same way.
             skipped.records += 1;
             skipped.first.get_or_insert((rec.index, k, Some(sub)));
+            r.tail = Tail::Skip;
         } else {
             r.done()?;
         }
+        self.absorb(&r, rec)?;
+        self.open(rec, &r, k, rec.index)
+    }
+
+    /// Takes what a piece of a record counted and named.
+    fn absorb(&mut self, r: &Reader, rec: &Record) -> Result<()> {
         self.lost += r.lost;
         if let Some(first) = r.first_lost {
             self.first_lost.get_or_insert(first);
@@ -605,6 +667,11 @@ impl Inputs {
         }
         if let Some(first) = r.first_mark {
             self.first_mark.get_or_insert(first);
+        }
+        self.shared_buffers += r.shared;
+        self.dropped = self.dropped.saturating_add(r.dropped);
+        if let Some(first) = r.first_dropped {
+            self.first_dropped.get_or_insert(first);
         }
         match &mut self.group {
             Some(group) => group.reach = group.reach.max(r.reach),
@@ -641,14 +708,10 @@ impl Inputs {
         if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x7f != 0 {
             return Err(r.bad("an entity descriptor names an unknown kind or flag"));
         }
-        // Content the contract does not describe, and a buffer another agent
-        // writes, are what a reader cannot hold: the verdict of the inputs
-        // counts them.
+        // Content the contract does not describe is what a reader cannot
+        // hold: the verdict of the inputs counts it.
         if flags & 0x40 != 0 {
             self.undescribed += 1;
-        }
-        if entity_kind == ENTITY_BUFFER && flags & 1 != 0 {
-            self.shared_buffers += 1;
         }
         r.string_or_undefined()?;
         match entity_kind {
@@ -667,6 +730,16 @@ impl Inputs {
             // objects of kind 10 have nothing after the name.
             ENTITY_OTHER if r.rest() > 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
+            }
+            // A regular expression: its source, its flags and `lastIndex`.
+            ENTITY_REGEXP => {
+                r.string()?;
+                r.string()?;
+                r.value()?;
+            }
+            // A boxed primitive: the primitive it holds.
+            ENTITY_BOXED => {
+                r.value()?;
             }
             _ => {}
         }
@@ -695,29 +768,14 @@ impl Inputs {
         // The kind says how to group the items. A piece of an entity that is
         // not the one just defined is checked cell by cell only.
         let kind = self.group.filter(|g| g.entity == number).map(|g| g.kind);
-        match kind {
-            Some(ENTITY_ARRAY) => {
-                while r.rest() > 0 {
-                    r.expect("an element", |c| c != Cell::Attributes)?;
-                }
-            }
-            Some(_) => {
-                while r.rest() > 0 {
-                    if r.expect("a key or attributes", |c| {
-                        c == Cell::Attributes || c.is_key()
-                    })? == Cell::Attributes
-                    {
-                        r.key()?;
-                    }
-                    r.value()?;
-                }
-            }
-            None => {
-                while r.rest() > 0 {
-                    r.cell()?;
-                }
-            }
-        }
+        r.tail = match kind {
+            Some(ENTITY_ARRAY) => Tail::Elements,
+            Some(ENTITY_MAP) => Tail::Entries { value: false },
+            Some(ENTITY_SET) => Tail::Items,
+            Some(_) => Tail::Props(Prop::KeyOrAttributes),
+            None => Tail::Any,
+        };
+        r.run_tail()?;
         Ok(None)
     }
 
@@ -765,7 +823,7 @@ impl Inputs {
             }
             _ => {
                 let reason = r.raw()?;
-                if !(1..=9).contains(&reason) {
+                if !BUFFER_REASONS.contains(&reason) {
                     return Err(r.bad("host_buffer names an unknown reason"));
                 }
                 r.note_mark(reason as u8);
@@ -916,16 +974,14 @@ fn callback(r: &mut Reader) -> Result<Option<u32>> {
             r.string_or_undefined()?;
             r.value()?;
             r.int()?;
+            // The attributes as keys and values, then the promise.
             let count = r.raw()?;
-            if count > 127 {
-                return Err(r.bad("a dynamic import names more attributes than a record holds"));
-            }
-            for _ in 0..2 * count {
-                r.string()?;
-            }
-            r.expect("an object or undefined", |c| {
-                c == Cell::Undefined || matches!(c, Cell::Object(_))
-            })?;
+            r.tail = Tail::List {
+                left: count.saturating_mul(2),
+                item: Item::Str,
+                then: Then::Promise,
+            };
+            r.run_tail()?;
         }
         4 | 12 => {
             r.object()?;
@@ -958,24 +1014,31 @@ fn callback(r: &mut Reader) -> Result<Option<u32>> {
             r.int()?;
             r.string()?;
             let count = r.raw()?;
-            let mut n = 0u64;
-            while n < count && r.rest() > 0 {
-                r.value()?;
-                n += 1;
-            }
-            if n < count && r.rest() == 0 {
-                r.short(n, count);
-                return Ok(None);
-            }
-            r.expect("a script ID or an object", |c| {
-                c == Cell::Int || matches!(c, Cell::Object(_))
-            })?;
+            r.tail = Tail::List {
+                left: count,
+                item: Item::Value,
+                then: Then::Answer,
+            };
+            r.run_tail()?;
         }
         15 => {
             r.string_or_undefined()?;
             r.expect("an object or undefined", |c| {
                 c == Cell::Undefined || matches!(c, Cell::Object(_))
             })?;
+        }
+        16 => {
+            // An access check of an object made from a template: the object
+            // and whether the callback allowed it.
+            r.object()?;
+            r.int()?;
+        }
+        17 => {
+            // Near the heap limit: the limit, the limit the heap started
+            // with, and the answer.
+            r.int()?;
+            r.int()?;
+            r.int()?;
         }
         other => return Ok(Some(other)),
     }
@@ -1034,9 +1097,12 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             r.int()?;
         }
         7 => {
+            // A shared buffer became visible to a second agent: from here the
+            // page can read bytes the stream cannot place.
             no_flags(r)?;
             r.object()?;
             r.int()?;
+            r.shared += 1;
         }
         9 => {
             if !matches!(flags, 0 | 2) {
@@ -1057,6 +1123,15 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             } else {
                 r.raw()?;
             }
+        }
+        11 => {
+            // Crossings the recorder dropped while it was writing a record:
+            // how many since the last such record.
+            no_flags(r)?;
+            let word = r.rec.index;
+            let count = r.raw()?;
+            r.dropped = r.dropped.saturating_add(count);
+            r.first_dropped.get_or_insert(word);
         }
         other => return Ok(Some(other)),
     }
@@ -1111,6 +1186,14 @@ fn write(r: &mut Reader) -> Result<Option<u32>> {
             r.int()?;
             r.int()?;
             r.int()?;
+        }
+        18 => {
+            // An `ArrayBuffer` was detached: the buffer, and the detach key
+            // when the embedder gave one.
+            r.object()?;
+            if r.rest() > 0 {
+                r.key()?;
+            }
         }
         other => return Ok(Some(other)),
     }

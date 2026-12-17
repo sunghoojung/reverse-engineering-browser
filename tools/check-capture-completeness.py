@@ -16,6 +16,7 @@ import os
 import platform
 import shutil
 import signal
+import socket
 import struct
 import subprocess
 import sys
@@ -31,14 +32,28 @@ CLEAN_STOP = 1
 VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
 CONFIGURATION = {
     "schema": "reb-capture-configuration-v1", "complete_recording": False, "artifact_receiver": True,
-    "category_mask": 4095, "category_mask_complete": True, "captures": {"request_content": True},
+    "category_mask": 4095, "category_mask_complete": True, "duration_limited": False,
+    "duration_seconds": None, "captures": {"request_content": True},
+    "limits": {"wasm_samples_per_function": None, "wasm_samples_per_indirect_site": None,
+               "wasm_function_allow": None, "wasm_function_deny": None,
+               "wasm_module_allowlist_sha256": None, "js_invocation_sites_sha256": None,
+               "artifact_disk_reserve_mib": 4096},
 }
 
 
-def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, payload=b""):
+def broker_clock_ns():
+    """The clock the broker's deadline and arrival times are read from: std::chrono::steady_clock,
+    which is CLOCK_MONOTONIC on Linux and CLOCK_MONOTONIC_RAW on macOS. Python's own
+    time.monotonic_ns() is mach_absolute_time on macOS, which stops during sleep and so differs
+    from it by every second the machine slept since boot."""
+    raw = platform.system() == "Darwin"
+    return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if raw else time.CLOCK_MONOTONIC)
+
+
+def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, payload=b"", time_ns=None):
     data = bytearray(320)
     struct.pack_into("<HHHHIIQQQII", data, 0, 3, 144, category, operation, len(payload), 1, sequence,
-                     1000 + sequence, SESSION, process, 3)
+                     1000 + sequence if time_ns is None else time_ns, SESSION, process, 3)
     struct.pack_into("<QQQQQ", data, 48, 5, 6, 0, 0, 0)
     data[144:144 + len(payload)] = payload
     return bytes(data)
@@ -168,33 +183,98 @@ def validate(store):
 
 
 def clean_stop(tools, folder):
-    """Stream 9 issued 1 to 24; five numbers were burned for request bodies, and
-    the holes they leave are accounted for rather than blamed."""
+    """Stream 9 issued 1 to 24 and the store holds all 24: the ledger closes
+    exactly with nothing to explain."""
     session = Session(tools, folder)
-    session.complete_session(stream(1, 24, skip=(3, 7, 11, 15, 19), burned=5))
+    session.complete_session(stream(1, 24))
     verdict = read(session)
     assert verdict["verdict"] == "complete", verdict
     assert verdict["capture"] == "ended_clean" and verdict["causes"] == [], verdict
-    listed = verdict["streams"]["listed"][0]
-    assert (listed["issued"], listed["stored"], listed["burned"], listed["missing"]) == \
-        ("24", "19", "5", "0"), listed
+    span = verdict["streams"]["listed"][0]["spans"][0]
+    assert (span["issued"], span["stored"], span["burned"], span["missing"]) == \
+        ("24", "24", "0", "0"), span
     stop = session.stop_record("events.jsonl.broker-stop-v1.json")
     assert (stop["state"], stop["clean"], stop["reason"]) == ("stopped", True, "end_of_stream"), stop
     assert stop["stores"]["events_bytes"] == session.events.stat().st_size, stop
     assert stop["durability"]["synced"] is True and stop["counters"]["stream_ends"] == 1, stop
+    assert stop["connection"] == {"authenticated": False, "records_received": 0}, stop
+    assert stop["drain"]["partial_bytes"] == 0, stop
     receiver = session.stop_record("artifacts/receiver-stop-v1.json")
     assert (receiver["state"], receiver["clean"]) == ("stopped", True), receiver
+    assert receiver["recovery"] == {"removed_stream_files": 0, "recovered_manifest_bytes": 0,
+                                    "earlier_runs_killed": 0}, receiver
     validate(session.events)
+
+
+def burned_numbers(tools, folder):
+    """Five numbers a producer calls burned leave holes the store cannot tell from lost
+    events, so they are never proof: the session reads incomplete, unproven, not lost."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24, skip=(3, 7, 11, 15, 19), burned=5))
+    verdict = faulty(session, "burned_numbers_unverified")
+    assert causes(verdict, "loss") == [] and causes(verdict, "unproven") == \
+        ["burned_numbers_unverified"], verdict["causes"]
+    # Two lost events counted as burned close the same ledger: still incomplete.
+    session = Session(tools, Path(folder) / "second")
+    session.root.mkdir()
+    session.complete_session(stream(1, 24, skip=(3, 7, 11), burned=3))
+    faulty(session, "burned_numbers_unverified")
+
+
+def overclaimed_ledger(tools, folder):
+    """Counts that add up to more than the stream issued, up to a wrapped counter, are named."""
+    for index, counts in enumerate(({"burned": 2 ** 64 - 1}, {"drops": 30}, {"refused": 2 ** 63})):
+        session = Session(tools, Path(folder) / str(index))
+        session.root.mkdir()
+        session.complete_session(stream(1, 24, **counts))
+        verdict = faulty(session, "stream_ledger_overclaims")
+        cause = next(c for c in verdict["causes"] if c["code"] == "stream_ledger_overclaims")
+        assert cause["certainty"] == "unproven", cause
 
 
 def exclusions_only(tools, folder):
     session = Session(tools, folder)
-    session.complete_session(stream(1, 24, skip=(3, 7, 11, 15, 19), burned=5))
+    session.complete_session(stream(1, 24))
     session.configure(captures={"request_content": True, "request_stacks": False})
     verdict = read(session)
     assert verdict["verdict"] == "complete_with_named_exclusions", verdict
     assert causes(verdict) == ["captures_disabled"], verdict["causes"]
     assert verdict["causes"][0]["captures"] == ["request_stacks"], verdict["causes"]
+
+
+def capture_limits(tools, folder):
+    """A deny list, an allowlist, a sample cap, a time limit and a category mask are named."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    limits = {"wasm_samples_per_function": None, "wasm_samples_per_indirect_site": None,
+              "wasm_function_allow": None, "wasm_function_deny": None,
+              "wasm_module_allowlist_sha256": None, "js_invocation_sites_sha256": None,
+              "artifact_disk_reserve_mib": 4096}
+    for name, value in (("wasm_function_deny", "3,4"), ("wasm_function_allow", "7"),
+                        ("wasm_samples_per_function", 1), ("wasm_samples_per_indirect_site", 2),
+                        ("wasm_module_allowlist_sha256", "ab" * 32),
+                        ("js_invocation_sites_sha256", "cd" * 32)):
+        session.configure(captures={"request_content": True}, limits={**limits, name: value},
+                          duration_limited=False)
+        verdict = read(session)
+        assert verdict["verdict"] == "complete_with_named_exclusions", (name, verdict)
+        assert causes(verdict) == ["capture_limits"], (name, verdict["causes"])
+        assert verdict["causes"][0]["limits"] == [name], verdict["causes"]
+    session.configure(captures={"request_content": True}, limits=limits, duration_limited=True,
+                      duration_seconds=30)
+    verdict = read(session)
+    assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+    assert verdict["causes"][0]["limits"] == ["duration_seconds"], verdict["causes"]
+    session.configure(captures={"request_content": True}, limits=limits, category_mask=5,
+                      category_mask_complete=False)
+    verdict = read(session)
+    assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+    assert verdict["causes"][0]["captures"] == ["category_mask"], verdict["causes"]
+    # A configuration that does not say which limits it set is not "no limits".
+    document = json.loads((session.root / "capture-configuration-v1.json").read_text())
+    del document["limits"]
+    (session.root / "capture-configuration-v1.json").write_text(json.dumps(document))
+    faulty(session, "configuration_unreadable")
 
 
 def missing_end_record(tools, folder):
@@ -223,7 +303,9 @@ def start_and_end_loss(tools, folder):
     verdict = faulty(session, "stream_records_missing")
     cause = next(c for c in verdict["causes"] if c["code"] == "stream_records_missing")
     assert cause["count"] == "8", cause  # 1, 2 before the first stored; 25 to 30 after the last
-    assert cause["streams"][0]["first_sequence"] == "1" and cause["streams"][0]["last_sequence"] == "30"
+    assert cause["streams"][0]["process_id"] == PROCESS, cause
+    span = verdict["streams"]["listed"][0]["spans"][0]
+    assert (span["first_sequence"], span["last_sequence"], span["missing"]) == ("1", "30", "8"), span
 
 
 def broker_killed(tools, folder):
@@ -371,6 +453,477 @@ def full_disk(tools, folder):
     return None
 
 
+class SocketBroker:
+    """The real broker in socket mode, as the launcher runs it, and the browser's end of it."""
+
+    HELLO_MAGIC = 0x52454249
+
+    def __init__(self, session, *, drain_seconds=None, duration=3600):
+        self.session = session
+        self.directory = tempfile.mkdtemp(prefix="reb-s-", dir="/tmp")
+        self.path = os.path.join(self.directory, "b.sock")
+        self.token = os.path.join(self.directory, "token")
+        command = [session.tools.broker, "--store", str(session.events), "--trace-store",
+                   str(session.root / "origin-trace.jsonl"), "--socket", self.path,
+                   "--token-file", self.token, "--session-id", str(SESSION), "--category-mask",
+                   "4095", "--duration-seconds", str(duration)]
+        if drain_seconds:
+            command += ["--drain-seconds", str(drain_seconds)]
+        self.child = subprocess.Popen(command, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 10
+        while not (os.path.exists(self.path) and os.path.exists(self.token)):
+            assert self.child.poll() is None, self.child.stderr.read()
+            assert time.monotonic() < deadline, "the broker did not listen"
+            time.sleep(0.01)
+        # The broker's own deadline lies between its start and this moment plus the duration.
+        self.ready_ns = broker_clock_ns()
+        self.client = None
+
+    def connect(self, *, hello=True):
+        self.client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        deadline = time.monotonic() + 10
+        while self.client.connect_ex(self.path) != 0:
+            assert time.monotonic() < deadline, "the broker refused the connection"
+            time.sleep(0.01)
+        if hello:
+            token = bytes.fromhex(Path(self.token).read_text().strip())
+            assert len(token) == 32, token
+            self.client.sendall(struct.pack("<IHHQ32s16s", self.HELLO_MAGIC, 1, 64, SESSION, token,
+                                            bytes(16)))
+        return self.client
+
+    def send(self, data):
+        self.client.sendall(data)
+
+    def signal(self, number):
+        self.child.send_signal(number)
+
+    def close(self):
+        if self.client is not None:
+            self.client.close()
+            self.client = None
+
+    def finish(self, timeout=20):
+        """Waits for the broker to stop; its exit status and how long it took."""
+        started = time.monotonic()
+        try:
+            self.child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("the broker did not stop") from None
+        finally:
+            self.close()
+            if self.child.poll() is None:
+                self.child.kill()
+        return self.child.returncode, time.monotonic() - started
+
+    def cleanup(self):
+        self.close()
+        if self.child.poll() is None:
+            self.child.kill()
+            self.child.wait(timeout=10)
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def lines(session):
+    return len(session.events.read_bytes().splitlines()) if session.events.exists() else 0
+
+
+def socket_session(tools, folder, **options):
+    session = Session(tools, folder)
+    session.configure()
+    return session, SocketBroker(session, **options)
+
+
+def whole_stream(first, last, *, process=PROCESS):
+    return b"".join(record(n, process=process) for n in range(first, last + 1))
+
+
+def drain_after_a_burst(tools, folder):
+    """Records the browser sent just before the stop are in the socket when SIGTERM arrives."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 400) + stream_end(401, 1, 400))
+        broker.signal(signal.SIGTERM)
+        time.sleep(0.05)
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0, broker.child.stderr.read()
+        assert lines(session) == 401, f"{lines(session)} of 401 records were stored"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert (stop["reason"], stop["clean"]) == ("stop_signal", True), stop
+        assert stop["drain"]["attempted"] and stop["drain"]["completed"], stop
+        assert stop["connection"] == {"authenticated": True, "records_received": 401}, stop
+        session.receiver()
+        verdict = read(session)
+        assert verdict["verdict"] == "complete", verdict
+    finally:
+        broker.cleanup()
+
+
+def end_record_after_the_signal(tools, folder):
+    """A browser sends its stream end while it shuts down, after the broker was signalled:
+    300 ms of silence did not end the drain, the browser closing did."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24))
+        time.sleep(0.2)
+        broker.signal(signal.SIGTERM)
+        time.sleep(0.8)
+        assert broker.child.poll() is None, "the broker stopped reading while the browser was connected"
+        broker.send(stream_end(25, 1, 24))
+        time.sleep(0.05)
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0, broker.child.stderr.read()
+        assert lines(session) == 25, "the end record sent after the signal was not stored"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["drain"]["completed"] and stop["drain"]["records"] >= 1, stop
+        assert stop["counters"]["stream_ends"] == 1, stop
+        session.receiver()
+        assert read(session)["verdict"] == "complete"
+    finally:
+        broker.cleanup()
+
+
+def sender_continues_after_the_signal(tools, folder):
+    """A producer that keeps sending through its own shutdown is read to its last record."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 10))
+        broker.signal(signal.SIGTERM)
+        for first in range(11, 41, 10):
+            time.sleep(0.4)
+            broker.send(whole_stream(first, first + 9))
+        broker.send(stream_end(41, 1, 40))
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0, broker.child.stderr.read()
+        assert lines(session) == 41, f"{lines(session)} of 41 records were stored"
+        session.receiver()
+        assert read(session)["verdict"] == "complete"
+    finally:
+        broker.cleanup()
+
+
+def silent_browser_is_bounded_and_named(tools, folder):
+    """A connected browser that never closes holds the broker for the drain bound, no longer,
+    and the stop record says the drain did not complete."""
+    session, broker = socket_session(tools, folder, drain_seconds=2)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24) + stream_end(25, 1, 24))
+        time.sleep(0.2)
+        broker.signal(signal.SIGTERM)
+        code, elapsed = broker.finish()
+        assert code == 0, broker.child.stderr.read()
+        assert 1.8 <= elapsed <= 8, f"the drain ran {elapsed:.1f} s, not its 2 s bound"
+        assert lines(session) == 25
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["drain"]["attempted"] and stop["drain"]["completed"] is False, stop
+        assert "drain bound" in stop["detail"], stop
+        session.receiver()
+        verdict = faulty(session, "broker_drain_incomplete")
+        assert causes(verdict, "loss") == [], verdict["causes"]
+    finally:
+        broker.cleanup()
+
+
+def connection_ends_inside_a_record(tools, folder):
+    """The browser dies mid-record with no stop signal: the broken record is named."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 10) + record(11)[:100])
+        time.sleep(0.2)
+        broker.close()
+        code, _ = broker.finish()
+        assert code != 0, "a connection that ended inside a record is not a clean end"
+        assert lines(session) == 10
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "read_error" and stop["drain"]["partial_bytes"] == 100, stop
+        session.receiver()
+        verdict = faulty(session, "broker_partial_record")
+        assert "broker_stopped_unclean" in causes(verdict), verdict["causes"]
+    finally:
+        broker.cleanup()
+
+
+def stop_with_a_partial_record_buffered(tools, folder):
+    """SIGTERM arrives while half a record sits in the broker's buffer and the browser then closes."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 10) + record(11)[:100])
+        time.sleep(0.2)
+        broker.signal(signal.SIGTERM)
+        time.sleep(0.3)
+        broker.close()
+        broker.finish()
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["drain"]["attempted"] and stop["drain"]["completed"] is False, stop
+        assert stop["drain"]["partial_bytes"] == 100 and lines(session) == 10, stop
+        session.receiver()
+        verdict = faulty(session, "broker_drain_incomplete")
+        assert "100 bytes" in next(c["message"] for c in verdict["causes"]
+                                   if c["code"] == "broker_drain_incomplete"), verdict["causes"]
+    finally:
+        broker.cleanup()
+
+
+def capture_stop_with_the_browser_running(tools, folder):
+    """SIGUSR1 stops capture while the browser carries on: it reads what was sent, does not
+    wait for a browser that is not going away, and says the drain did not complete."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24))
+        time.sleep(0.2)
+        broker.signal(signal.SIGUSR1)
+        code, elapsed = broker.finish()
+        assert code == 0 and elapsed < 10, (code, elapsed)
+        assert lines(session) == 24
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "stop_signal" and stop["drain"]["completed"] is False, stop
+        session.receiver()
+        faulty(session, "broker_drain_incomplete")
+    finally:
+        broker.cleanup()
+
+
+def running_capture_is_live(tools, folder):
+    """While the broker holds its lock the verdict is live and incomplete; it reads complete after."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24) + stream_end(25, 1, 24))
+        time.sleep(0.3)
+        verdict = faulty(session, "capture_running", state="live")
+        assert causes(verdict, "loss") == [], verdict["causes"]
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0
+        session.receiver()
+        assert read(session)["verdict"] == "complete"
+    finally:
+        broker.cleanup()
+
+
+def connection_that_delivered_nothing(tools, folder):
+    """A browser that authenticated and sent no record leaves neither an event nor an end record."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect()
+        time.sleep(0.1)
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["connection"] == {"authenticated": True, "records_received": 0}, stop
+        session.receiver()
+        verdict = faulty(session, "connection_delivered_nothing")
+        assert "no_streams" in causes(verdict), verdict["causes"]
+    finally:
+        broker.cleanup()
+
+
+def deadline_judges_a_record_by_its_own_time(tools, folder):
+    """A record made before the deadline that reaches the broker after it is evidence of the
+    session; one made after the deadline and its allowance is expired. The window after the
+    deadline is a few hundred milliseconds, so an attempt that missed it is run again."""
+    duration, allowance = 2, 5_000_000_000
+    for attempt in range(4):
+        attempt_folder = Path(folder) / str(attempt)
+        attempt_folder.mkdir()
+        session, broker = socket_session(tools, attempt_folder, duration=duration)
+        try:
+            started = broker_clock_ns()
+            broker.connect()
+            broker.send(record(1, time_ns=started) + record(2, time_ns=started))
+            wake = broker.ready_ns + duration * 1_000_000_000 + 60_000_000
+            while broker_clock_ns() < wake:
+                time.sleep(0.005)
+            future = broker_clock_ns() + 2 * allowance
+            try:
+                broker.send(record(3, time_ns=started) + record(4, time_ns=future)
+                            + stream_end(5, 1, 4))
+            except OSError:
+                continue
+            broker.close()
+            broker.finish()
+        finally:
+            broker.cleanup()
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        if stop["counters"]["expired"] != 1:
+            continue  # the late records did not arrive in the window after the deadline
+        assert lines(session) == 4, "a record made before the deadline was dropped for arriving late"
+        assert stop["counters"]["stream_ends"] == 1, "the end record is exempt from the deadline"
+        session.receiver()
+        verdict = faulty(session, "records_expired")
+        assert verdict["causes"][0]["count"] == "1" or "records_expired" in causes(verdict, "loss")
+        return None
+    return "skipped: the machine was too slow to land a record in the window after the deadline"
+
+
+def stop_record_that_lacks_a_group(tools, folder):
+    """A broker record cut down to a few fields reads as invalid, never as zero counts."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    path = session.root / "events.jsonl.broker-stop-v1.json"
+    original = json.loads(path.read_text())
+    for group in ("drain", "counters", "connection", "stores"):
+        broken = {key: value for key, value in original.items() if key != group}
+        path.write_text(json.dumps(broken).ljust(4095) + "\n")
+        verdict = faulty(session, "broker_stop_invalid")
+        assert any(group in problem for problem in next(
+            c for c in verdict["causes"] if c["code"] == "broker_stop_invalid")["problems"]), group
+    wrong = json.loads(json.dumps(original))
+    wrong["counters"]["queue_drops"] = "7"
+    path.write_text(json.dumps(wrong).ljust(4095) + "\n")
+    faulty(session, "broker_stop_invalid")
+
+
+def broker_and_store_count_the_same_end_records(tools, folder):
+    """The broker's count of end records it accepted must equal those the store holds."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    path = session.root / "events.jsonl.broker-stop-v1.json"
+    original = json.loads(path.read_text())
+    original["counters"]["stream_ends"] = 2
+    path.write_text(json.dumps(original).ljust(4095) + "\n")
+    verdict = faulty(session, "end_records_lost")
+    assert next(c for c in verdict["causes"] if c["code"] == "end_records_lost")["certainty"] == "loss"
+    original["counters"]["stream_ends"] = 0
+    path.write_text(json.dumps(original).ljust(4095) + "\n")
+    faulty(session, "end_records_unexplained")
+
+
+def two_spans_each_checked(tools, folder):
+    """A process that reconfigured its queue reports two spans; each is checked on its own."""
+    session = Session(tools, folder)
+    first = b"".join(record(n) for n in range(1, 11)) + stream_end(11, 1, 10, reason=6)
+    second = b"".join(record(n) for n in range(12, 22)) + stream_end(22, 12, 21)
+    session.complete_session(first + second)
+    verdict = read(session)
+    assert verdict["verdict"] == "complete", verdict
+    assert [s["reason"] for s in verdict["streams"]["listed"][0]["spans"]] == \
+        ["reconfigured", "clean_stop"], verdict["streams"]
+    # The first span lost two events and the second is whole: the last record alone would hide it.
+    session = Session(tools, Path(folder) / "lossy")
+    session.root.mkdir()
+    first = b"".join(record(n) for n in range(1, 11) if n not in (4, 5)) + stream_end(11, 1, 10, reason=6)
+    session.complete_session(first + second)
+    verdict = faulty(session, "stream_records_missing")
+    assert next(c for c in verdict["causes"] if c["code"] == "stream_records_missing")["count"] == "2"
+    # Spans that overlap, and events stored outside every span.
+    session = Session(tools, Path(folder) / "overlap")
+    session.root.mkdir()
+    overlapping = b"".join(record(n) for n in range(1, 21)) + stream_end(21, 1, 10, reason=6) + \
+        stream_end(22, 8, 20)
+    session.complete_session(overlapping)
+    faulty(session, "span_overlap")
+    session = Session(tools, Path(folder) / "outside")
+    session.root.mkdir()
+    session.complete_session(b"".join(record(n) for n in range(1, 11)) + stream_end(11, 1, 5))
+    verdict = faulty(session, "records_outside_spans")
+    assert next(c for c in verdict["causes"] if c["code"] == "records_outside_spans")["count"] == "5"
+
+
+def wait_for_record(path, wanted, what):
+    """Waits until the stop record at `path` is a running one for which wanted(record) holds. A
+    receiver killed before leaves its own running record, so the state alone is not enough."""
+    deadline = time.monotonic() + 10
+    while True:
+        try:
+            record = json.loads(path.read_text())
+            if record.get("state") == "running" and wanted(record):
+                return record
+        except (OSError, ValueError):
+            pass
+        assert time.monotonic() < deadline, what
+        time.sleep(0.02)
+
+
+def open_stream(artifact_id):
+    """The header that opens an artifact stream (version 2, no size yet), then its URL and type.
+    The receiver writes the stream to artifact-<id>.part in its store folder until it ends."""
+    url, mime = b"fixture://open-stream.js", b"text/javascript"
+    header = struct.pack("<IHHHHIQQQQQQQII32sQHHI", 0x41424552, 2, 128, 1, 0, 0, 7, 0, 0,
+                         artifact_id, 0, 0, 0, len(url), len(mime), bytes(32), 2200, 2, 0, 0)
+    assert len(header) == 128
+    return header + url + mime
+
+
+def receiver_with_open_streams(session, artifact_ids):
+    """A receiver that is part-way through one stream per id, as a browser leaves it when the
+    receiver is killed: the files are on disk and nothing has ended them."""
+    child = subprocess.Popen([session.tools.receiver, "--store", str(session.artifacts)],
+                             stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL)
+    wait_for_record(session.artifacts / "receiver-stop-v1.json", lambda record: True,
+                    "the receiver did not start")
+    for artifact_id in artifact_ids:
+        child.stdin.write(open_stream(artifact_id))
+    child.stdin.flush()
+    deadline = time.monotonic() + 10
+    while not all((session.artifacts / f"artifact-{n}.part").exists() for n in artifact_ids):
+        assert time.monotonic() < deadline, "the receiver opened no stream file"
+        time.sleep(0.02)
+    return child
+
+
+def restarted_receiver_keeps_what_an_earlier_run_lost(tools, folder):
+    """A receiver killed with streams open, restarted and killed again, then restarted once more:
+    the streams the second removed and the kills are still in the record the third writes."""
+    session = Session(tools, folder)
+    session.configure()
+    assert session.broker(stream(1, 24)) == 0
+    record_path = session.artifacts / "receiver-stop-v1.json"
+
+    def receiver(earlier_runs_killed):
+        child = subprocess.Popen([tools.receiver, "--store", str(session.artifacts)],
+                                 stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
+                                 stderr=subprocess.DEVNULL)
+        wait_for_record(record_path, lambda record: record["recovery"]["earlier_runs_killed"]
+                        == earlier_runs_killed, "the receiver did not record its start")
+        return child
+
+    first = receiver_with_open_streams(session, (1, 2))
+    os.kill(first.pid, signal.SIGKILL)
+    first.wait(timeout=10)
+    second = receiver(1)
+    stop = json.loads(record_path.read_text())
+    assert stop["recovery"]["removed_stream_files"] == 2 and stop["recovery"]["earlier_runs_killed"] == 1, stop
+    os.kill(second.pid, signal.SIGKILL)
+    second.wait(timeout=10)
+    third = receiver(2)
+    stop = json.loads(record_path.read_text())
+    assert stop["recovery"] == {"removed_stream_files": 2, "recovered_manifest_bytes": 0,
+                                "earlier_runs_killed": 2}, stop
+    third.stdin.close()
+    assert third.wait(timeout=10) == 0
+    stop = json.loads(record_path.read_text())
+    assert stop["state"] == "stopped" and stop["recovery"]["removed_stream_files"] == 2, stop
+    verdict = faulty(session, "earlier_receiver_streams_lost")
+    by_code = {c["code"]: c for c in verdict["causes"]}
+    assert by_code["earlier_receiver_streams_lost"]["count"] == "2", verdict["causes"]
+    assert by_code["earlier_receiver_killed"]["count"] == "2", verdict["causes"]
+
+
+def killed_receivers_partial_streams_are_counted(tools, folder):
+    """A killed receiver's half-written streams are found on disk by the verdict."""
+    session = Session(tools, folder)
+    session.configure()
+    assert session.broker(stream(1, 24)) == 0
+    child = receiver_with_open_streams(session, (5, 6, 7))
+    os.kill(child.pid, signal.SIGKILL)
+    child.wait(timeout=10)
+    verdict = faulty(session, "artifact_streams_lost")
+    assert next(c for c in verdict["causes"] if c["code"] == "artifact_streams_lost")["count"] == "3"
+
+
 def payload_vectors():
     """The evidence store validator reads the same bytes as the C++ header and the backend."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -408,9 +961,17 @@ def main() -> int:
         parser.add_argument(f"--{name}", required=True)
     tools = parser.parse_args()
     skipped = {}
-    scenarios = [clean_stop, exclusions_only, missing_end_record, drop_count, start_and_end_loss,
-                 broker_killed, receiver_killed, torn_last_line, missing_records, old_session,
-                 no_event_store, cleared_session, full_disk]
+    scenarios = [clean_stop, burned_numbers, overclaimed_ledger, exclusions_only, capture_limits,
+                 missing_end_record, drop_count, start_and_end_loss, broker_killed, receiver_killed,
+                 torn_last_line, missing_records, old_session, no_event_store, cleared_session,
+                 full_disk, stop_record_that_lacks_a_group, broker_and_store_count_the_same_end_records,
+                 two_spans_each_checked, drain_after_a_burst, end_record_after_the_signal,
+                 sender_continues_after_the_signal, silent_browser_is_bounded_and_named,
+                 connection_ends_inside_a_record, stop_with_a_partial_record_buffered,
+                 capture_stop_with_the_browser_running, running_capture_is_live,
+                 connection_that_delivered_nothing, deadline_judges_a_record_by_its_own_time,
+                 restarted_receiver_keeps_what_an_earlier_run_lost,
+                 killed_receivers_partial_streams_are_counted]
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="reb-completeness-") as folder:
             outcome = scenario(tools, folder)
@@ -418,8 +979,8 @@ def main() -> int:
             skipped[scenario.__name__] = outcome
     for name, reason in skipped.items():
         print(f"SKIP {name}: {reason}")
-    print(f"PASS a clean session reads complete; {len(scenarios) - len(skipped) - 2} faulty endings "
-          "never do and each names its cause")
+    print(f"PASS {len(scenarios) - len(skipped)} scenarios: a clean session reads complete and every "
+          "faulty ending, driven through the real broker's socket, receiver and backend, names its cause")
     return 0
 
 

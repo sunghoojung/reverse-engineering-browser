@@ -34,6 +34,20 @@ concurrency:
   cancel-in-progress: true
 jobs:
   standalone-runtime:
+    # Apple Silicon runs arm64 code, and Liftoff and the builtins are generated
+    # for one processor. The second job builds V8 for arm64 on the same x64
+    # runner and runs the tests in V8's simulator.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - v8-target-cpu: x64
+            name: standalone-runtime
+            cache: native-v8-ubuntu26-clang23
+          - v8-target-cpu: arm64
+            name: standalone-runtime-arm64
+            cache: native-v8-arm64-ubuntu26-clang23
+    name: ${{ matrix.name }}
     runs-on: ubuntu-26.04
     timeout-minutes: 180
     steps:
@@ -58,8 +72,8 @@ jobs:
         uses: actions/cache/restore@v4
         with:
           path: ${{ runner.temp }}/reb-native-ccache
-          key: native-v8-ubuntu26-clang23-${{ hashFiles('browser/config/v8.rev', 'tools/native-llvm23-release.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: native-v8-ubuntu26-clang23-${{ hashFiles('browser/config/v8.rev', 'tools/native-llvm23-release.json') }}-
+          key: ${{ matrix.cache }}-${{ hashFiles('browser/config/v8.rev', 'tools/native-llvm23-release.json') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: ${{ matrix.cache }}-${{ hashFiles('browser/config/v8.rev', 'tools/native-llvm23-release.json') }}-
       # GN comes from the revision V8's DEPS pins, so the V8 pin and the
       # compiler name the binary exactly. The script checks the cached digest
       # and rebuilds on any mismatch.
@@ -79,6 +93,7 @@ jobs:
           --work-dir "$RUNNER_TEMP/reb-native-v8"
           --receipt build/native-v8-runtime.json
           --jobs "$(nproc)"
+          --v8-target-cpu ${{ matrix.v8-target-cpu }}
           --ccache-dir "$RUNNER_TEMP/reb-native-ccache"
           --gn-cache-dir "$RUNNER_TEMP/reb-native-gn"
       - name: Preserve successful compiler objects even after a later failure
@@ -104,7 +119,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: native-v8-runtime-${{ github.run_id }}
+          name: native-v8-runtime-${{ matrix.v8-target-cpu }}-${{ github.run_id }}
           path: |
             build/native-v8-runtime.json
             build/native-llvm23.json

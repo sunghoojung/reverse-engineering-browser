@@ -7,6 +7,7 @@ module reb.mojom;
 
 import "mojo/public/mojom/base/shared_memory.mojom";
 import "mojo/public/mojom/base/big_buffer.mojom";
+import "mojo/public/mojom/base/file.mojom";
 
 // One request rule of a kept debugger watch scope.
 struct NativeWatchRequestRule {
@@ -95,6 +96,13 @@ interface NativeProbeClient {
   // The browser copied out a generated artifact's content, so the renderer may
   // send that many more bytes against kNativeRendererArtifactCreditBytes.
   ReleaseArtifactCredit(uint64 bytes);
+  // --reb-complete-recording: ring files the recorder service created for this
+  // process (protocol/native-recording-stream-v1.md, "Shared ring"). Each
+  // thread that runs script claims one with a compare-and-swap in the file, so
+  // a worker never waits for a message to get its ring. Sent right after
+  // Configure, so the main isolate has its ring before any document runs, and
+  // again when a renderer asks for more. A ring of another session is refused.
+  GrantRecordingRings(uint64 session_id, array<mojo_base.mojom.File> rings);
 };
 
 // One physical br_table execution (protocol/native-wasm-dispatch-v1.md).
@@ -233,6 +241,10 @@ interface NativeProbeHost {
   // as its request_target artifact, named by `origin` (scheme, host and
   // explicit port). protocol/native-network-v3.md, Memory-cache reuse.
   CaptureRendererTarget(array<uint8> event_record, string origin, string target);
+  // The renderer took its last free recording ring below the low-water mark, or
+  // found none. Asks for `count` more worker rings; the answer is a
+  // GrantRecordingRings, and nothing waits for it.
+  RequestRecordingRings(uint32 count);
   CaptureGeneratedArtifact(uint16 kind,
                            uint16 capture_origin,
                            uint64 creator_event_id,

@@ -335,7 +335,8 @@ void CheckQuitStalled(const std::string& root) {
   // would miss by far more.
   constexpr std::uint64_t kSocketBufferRecords = 4096;
   Require(Number(loss, "lost") <= 30'000 && Number(loss, "lost") >= 30'000 - kSocketBufferRecords,
-          "it counts what it could not send");
+          "it counts what it could not send: lost=" + loss.at("lost") + " ring=" + loss.at("ring") +
+              " spill=" + loss.at("spill") + " in_flight=" + loss.at("in_flight"));
   // Let the writer finish before the process goes.
   scenario.broker.Resume();
   Require(WaitFor([&] { return scenario.broker.Eof(); }), "the writer ends once the broker reads");

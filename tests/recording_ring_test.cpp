@@ -88,8 +88,8 @@ void TestClaimIsExclusive() {
 // A consumer that drains a ring in small random steps, as a recorder under
 // load would, and keeps the words it took.
 struct SteppingConsumer {
-  explicit SteppingConsumer(const RingView& ring, const std::uint64_t seed)
-      : consumer(ring), ring(ring), rng(seed) {}
+  explicit SteppingConsumer(const RingView& view, const std::uint64_t seed)
+      : consumer(view), ring(view), rng(seed) {}
 
   void Run() {
     while (!stop.load()) {

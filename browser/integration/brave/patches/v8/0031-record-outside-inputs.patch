@@ -2186,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..b302365
+index 0000000..d218a48
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1920 @@
+@@ -0,0 +1,1915 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3048,17 +3048,12 @@ index 0000000..b302365
 +      block += size;
 +      continue;
 +    }
-+    // A run of changed blocks is one record.
-+    size_t end = block + size;
-+    while (end < length) {
-+      const size_t next = std::min(kBlockSize, length - end);
-+      if (std::memcmp(state->known.data() + end, now + end, next) == 0) break;
-+      end += next;
-+    }
-+    AppendBufferRange(number, block, end - block, now + block, false);
-+    std::memcpy(state->known.data() + block, now + block, end - block);
++    // One record for each changed block, whole, as the contract says: a
++    // record stays one block long however much the embedder wrote.
++    AppendBufferRange(number, block, size, now + block, false);
++    std::memcpy(state->known.data() + block, now + block, size);
 +    changed = true;
-+    block = end;
++    block += size;
 +  }
 +  return changed;
 +}
@@ -5032,7 +5027,7 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..f7f83bd
+index 0000000..1ccce25
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -0,0 +1,3053 @@
@@ -6140,7 +6135,7 @@ index 0000000..f7f83bd
 +  for (const HostRecord* record : buffers) {
 +    CHECK_EQ(0, (record->payload >> 42) & 2);
 +    CHECK_EQ(0, record->words[0] % 65536);
-+    CHECK_EQ(true, record->words[1] <= 65536);
++    CHECK(record->words[1] <= 65536);
 +  }
 +  // The first call changed bytes 70000 and 140001 (blocks at 65536 and
 +  // 131072); the second 70001 and 140002, and byte 0 stayed what it was.

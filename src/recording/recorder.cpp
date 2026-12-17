@@ -706,7 +706,7 @@ std::vector<std::string> Recorder::UnservedReasons() const {
 }
 
 bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
-  const std::string text = ManifestToJson(manifest);
+  std::string text = ManifestToJson(manifest);
   const std::string final_path = ManifestPath(options_.directory);
   const std::string temporary = final_path + ".tmp";
   bool released_reserve = false;
@@ -731,22 +731,42 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
       }
       close(descriptor);
     }
+    // The replace needs room too: a volume with a megabyte free can refuse it
+    // after the temporary file was written. It is retried like a write.
+    const char* failed_step = "cannot write the manifest: ";
+    if (failure == 0) {
+      failure = (options_.rename ? options_.rename(temporary.c_str(), final_path.c_str())
+                                 : rename(temporary.c_str(), final_path.c_str())) == 0
+                    ? 0
+                    : errno;
+      failed_step = "cannot replace the manifest: ";
+    }
     if (failure == 0) {
       break;
     }
     unlink(temporary.c_str());
     if ((failure == ENOSPC || failure == EDQUOT) && !released_reserve) {
       // The one use of the space kept back for this: the manifest that says the
-      // disk is full has to be written onto a full disk.
+      // disk is full has to be written onto a full disk. Nothing else may take
+      // it: the recorder stops storing first, and a store that is already
+      // running ends before the space comes back.
       released_reserve = true;
+      const std::string reason =
+          "the disk is full, so the manifest is written into the space kept back for it";
+      StopForDiskFull(reason);
+      { const std::lock_guard<std::mutex> store_lock(store_mutex_); }
+      // This manifest was built before the reason existed, and it may be the last.
+      Manifest amended = manifest;
+      if (std::find(amended.incomplete.begin(), amended.incomplete.end(), reason) ==
+          amended.incomplete.end()) {
+        amended.incomplete.push_back(reason);
+      }
+      text = ManifestToJson(amended);
       unlink((options_.directory + "/reserve.bin").c_str());
+      Trace("reserve-released");
       continue;
     }
-    error = std::string("cannot write the manifest: ") + std::strerror(failure);
-    return false;
-  }
-  if (rename(temporary.c_str(), final_path.c_str()) != 0) {
-    error = std::string("cannot replace the manifest: ") + std::strerror(errno);
+    error = std::string(failed_step) + std::strerror(failure);
     return false;
   }
   const int directory = open(options_.directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -774,15 +794,33 @@ void Recorder::RetireStreams(const std::vector<std::shared_ptr<Stream>>& sealed)
     }
   }
   for (const auto& stream : gone) {
+    // The mapping stays, header only, for `unserved_threads` (see
+    // UnservedReasons). A file that is still mapped keeps its blocks after the
+    // unlink, and on a volume that has just filled up those are the blocks the
+    // last manifest needs.
+    stream->KeepHeaderOnly();
+    if (WordsAreFinal(*stream)) {
+      static_cast<void>(truncate(stream->ring_path.c_str(), static_cast<off_t>(kRingHeaderBytes)));
+    }
     unlink(stream->ring_path.c_str());
     Trace("ring-unlinked:" + std::to_string(stream->number));
   }
-  // The mapping stays, header only, for `unserved_threads` (see UnservedReasons).
   const std::lock_guard<std::mutex> lock(mutex_);
   for (const auto& stream : gone) {
-    stream->KeepHeaderOnly();
     retired_streams_.push_back(stream);
   }
+}
+
+// True when no thread writes a word of this ring any more, so that the words
+// can be given back to the volume. A thread that ended, gave up waiting or whose
+// process is gone writes none; one that is still running when its stream was
+// sealed for a full disk or a damaged ring may, and a store into a block that
+// is gone would end its page.
+bool Recorder::WordsAreFinal(Stream& stream) {
+  const std::lock_guard<std::mutex> lock(stream.mutex);
+  const StreamState state = stream.final_record.state;
+  return state == StreamState::kEnded || state == StreamState::kProducerGone ||
+         state == StreamState::kGaveUp;
 }
 
 void Recorder::SyncFiles() {

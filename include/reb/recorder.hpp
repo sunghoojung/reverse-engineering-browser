@@ -55,8 +55,12 @@ struct RecorderOptions final {
   bool full_sync = true;
   // For tests: told, from the commit thread, of each step whose order is a rule
   // of durability ("before-manifest", "synced:<chunk file>",
-  // "manifest-durable", "ring-unlinked:<stream>"). Empty in service.
+  // "manifest-durable", "reserve-released", "ring-unlinked:<stream>"). Empty in
+  // service.
   std::function<void(const std::string&)> trace;
+  // Stands for rename(2) where the manifest replaces its older self, so that a
+  // test can make the volume refuse exactly that step. Null: the real one.
+  std::function<int(const char*, const char*)> rename;
 };
 
 struct GrantedRing final {
@@ -162,6 +166,8 @@ class Recorder final {
   Manifest BuildManifest(bool closed, std::vector<std::shared_ptr<detail::Stream>>* sealed) const;
   [[nodiscard]] bool WriteManifestFile(const Manifest& manifest, std::string& error);
   void SyncFiles();
+  [[nodiscard]] static bool WordsAreFinal(detail::Stream& stream);
+  [[nodiscard]] bool StoreOneWord(detail::Stream& stream, std::uint64_t word);
   void RetireStreams(const std::vector<std::shared_ptr<detail::Stream>>& sealed);
   [[nodiscard]] std::uint64_t FreeBytes() const;
   void Log(const std::string& line) const;
@@ -183,6 +189,9 @@ class Recorder final {
   // Set when the descriptor limit holds `max_rings` below what was asked.
   std::string limit_note_;
 
+  // Held by every store of words into a chunk file, and taken for a moment by
+  // the manifest writer before it gives the reserve back (see WriteManifestFile).
+  std::mutex store_mutex_;
   std::mutex sync_mutex_;
   std::vector<std::shared_ptr<detail::SyncFile>> sync_files_;
 

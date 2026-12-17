@@ -849,6 +849,9 @@ int main(const int argc, char* argv[]) {
   }
   char resolved[4096];
   self_path = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
+  // `--only <step name>` runs one step, to look at a failure that shows only
+  // under load.
+  const std::string only = argc >= 3 && std::string(argv[1]) == "--only" ? argv[2] : "";
   const std::uint64_t started = NowMs();
   struct Step {
     const char* name;
@@ -870,6 +873,9 @@ int main(const int argc, char* argv[]) {
       {"full disk on a small image", TestFullDiskOnSmallImage},
   };
   for (const Step& step : steps) {
+    if (!only.empty() && only != step.name) {
+      continue;
+    }
     const int before = failures;
     const std::uint64_t step_started = NowMs();
     step.run();

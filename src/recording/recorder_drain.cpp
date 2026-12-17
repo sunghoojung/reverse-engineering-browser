@@ -69,6 +69,12 @@ bool Recorder::HasSpaceFor(const std::uint64_t bytes) {
   return FreeBytes() >= options_.disk_reserve_bytes + bytes;
 }
 
+bool Recorder::StoreOneWord(Stream& stream, const std::uint64_t word) {
+  const std::lock_guard<std::mutex> store_lock(store_mutex_);
+  return !disk_full_.load(std::memory_order_acquire) && HasSpaceFor(8) &&
+         stream.writer->Append(&word, 1) == 0;
+}
+
 bool Recorder::HasClaim(Stream& stream) {
   if (stream.claimed_seen.load(std::memory_order_acquire)) {
     return true;
@@ -117,7 +123,13 @@ bool Recorder::StoreWords(Stream& stream, const std::uint64_t to) {
     }
     int error = 0;
     if (!Touch(stream, [&] {
-          error = stream.writer->Append(reinterpret_cast<const std::uint64_t*>(run.begin), count);
+          const std::lock_guard<std::mutex> store_lock(store_mutex_);
+          // A full disk was found since the check above; the space the manifest
+          // writer is about to free is not for words.
+          error =
+              disk_full_.load(std::memory_order_acquire)
+                  ? ENOSPC
+                  : stream.writer->Append(reinterpret_cast<const std::uint64_t*>(run.begin), count);
         })) {
       // The ring was shortened while its words were read. The words before the
       // cut that were written count; the chunk's digest is read from the file.
@@ -248,7 +260,7 @@ bool Recorder::DrainStream(Stream& stream, const bool check_liveness) {
     return true;
   }
   if (stream.stored == last.finished) {
-    if (!HasSpaceFor(8) || stream.writer->Append(&pending, 1) != 0) {
+    if (!StoreOneWord(stream, pending)) {
       StopForDiskFull("the recorder stopped: the last word of a stream could not be stored");
       return true;
     }

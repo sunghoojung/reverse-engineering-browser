@@ -92,6 +92,7 @@ fn instructions_name_only_real_tools() {
         "fresh_profile",
         "promise_stacks",
         "native_debugger",
+        "complete_recording",
         "select_document",
         "confirm_pause",
         "set_breakpoint",

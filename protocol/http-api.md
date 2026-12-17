@@ -462,12 +462,17 @@ every live session (agent, app or `make live`): `request_content`,
 this Brave honors it is `document_start_supported` in `get_native_console`),
 `native_debugger` (the session turned on the pausing debugger experiment and
 its backend was given the debugger socket; whether the browser answers is
-`availability` in `get_native_debugger`), and `js_invocation` with `state`
+`availability` in `get_native_debugger`), `complete_recording` (the session
+started with the complete recording experiment, which keeps request content,
+request stacks, Wasm dispatch and every Wasm record; it is a label, not a
+proof, and gaps and drops are still reported by `get_session_summary`), and
+`js_invocation` with `state`
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
 `digests`. `run-live-session.sh` passes the backend
 `--session-request-content`, `--session-canvas-images`,
-`--session-request-stacks` and `--session-document-start`; they grant and
-enable nothing. Idle and demo
+`--session-request-stacks`, `--session-document-start` and, only after it
+found the browser able to record completely, `--session-complete-recording`;
+they grant and enable nothing. Idle and demo
 backends report `source: not_live` with everything off. Site labels and
 source URLs stay in `get_js_invocation_sites`.
 
@@ -584,7 +589,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
+`js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -601,8 +607,9 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile` and `native_debugger` are off. A switch whose bits the mask
-lacks stays off. `duration_seconds` left unset runs the session until it is
+`extension_traffic`, `fresh_profile`, `native_debugger` and `complete_recording` are off. A switch
+whose bits the mask lacks stays off, except that `complete_recording` is refused with a mask that
+lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
 carries over; `fresh_profile` gives one session a new, empty profile in its
@@ -625,6 +632,7 @@ agent session.
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
+| `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks, Wasm dispatch sampling and every Wasm record, and lets a page wait for room instead of dropping a record. It sets those four, so asking for it beside one of them `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |

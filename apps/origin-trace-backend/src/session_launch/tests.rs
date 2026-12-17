@@ -313,10 +313,7 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
     }
     // The default request stacks stay droppable by an older Brave; a complete
     // recording never is.
-    assert!(
-        StartOptions::from_json(&json!({}))
-            .request_stacks_if_supported
-    );
+    assert!(StartOptions::from_json(&json!({})).request_stacks_if_supported);
 }
 
 #[test]
@@ -334,8 +331,9 @@ fn launcher_refusals_name_the_option_to_change() {
     );
     assert_eq!(with_option_names("Brave is missing"), "Brave is missing");
     assert!(
-        with_option_names("turn it off with REB_COMPLETE_RECORDING=0.")
-            .ends_with("(For this start: REB_COMPLETE_RECORDING is the option complete_recording.)")
+        with_option_names("turn it off with REB_COMPLETE_RECORDING=0.").ends_with(
+            "(For this start: REB_COMPLETE_RECORDING is the option complete_recording.)"
+        )
     );
     assert!(
         with_option_names("turn that capture off with REB_NATIVE_REQUEST_STACKS=0.")

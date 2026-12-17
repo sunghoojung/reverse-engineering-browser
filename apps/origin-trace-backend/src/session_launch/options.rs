@@ -123,7 +123,9 @@ impl StartOptions {
         let complete = self.complete_recording;
         let invocation = self.js_invocation_sites.is_some() || self.js_invocation_saved_sites;
         self.wasm_dispatch = switches.wasm_dispatch.unwrap_or(complete || holds(1536));
-        self.wasm_call_indirect = switches.wasm_call_indirect.unwrap_or(complete || holds(1536));
+        self.wasm_call_indirect = switches
+            .wasm_call_indirect
+            .unwrap_or(complete || holds(1536));
         self.wasm_every_record = switches
             .wasm_every_record
             .unwrap_or(self.wasm_every_record || complete);

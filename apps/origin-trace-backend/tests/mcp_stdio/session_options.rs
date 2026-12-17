@@ -394,7 +394,10 @@ fn agent_complete_recording_is_named_never_inherited() {
     let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
     assert_eq!(context["capture_options"]["complete_recording"], false);
     // Named: everything it implies is on and the label says so.
-    let started = call(&mut mcp, json!({"complete_recording": true, "timeout_seconds": 30}));
+    let started = call(
+        &mut mcp,
+        json!({"complete_recording": true, "timeout_seconds": 30}),
+    );
     assert_eq!(
         started["result"]["isError"],
         false,

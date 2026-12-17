@@ -30,11 +30,15 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod ends;
 mod fold;
 mod schema;
 mod stored;
 mod totals;
 
+#[cfg(test)]
+pub use ends::UnreportedStream;
+pub use ends::{Ends, Problem, ReportedStream, Span, ends};
 use fold::{EventFold, fold_edge, fold_profile, malformed_profile};
 pub(crate) use schema::EVENT_SCHEMA;
 use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};

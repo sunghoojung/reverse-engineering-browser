@@ -1,8 +1,8 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index c1f4c00..b0f5d9d 100644
+index 4bf3e97..174a85a 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -5316,6 +5316,7 @@ v8_header_set("v8_internal_headers") {
+@@ -5317,6 +5317,7 @@ v8_header_set("v8_internal_headers") {
        "src/wasm/wasm-objects.h",
        "src/wasm/wasm-opcodes-inl.h",
        "src/wasm/wasm-opcodes.h",
@@ -10,7 +10,7 @@ index c1f4c00..b0f5d9d 100644
        "src/wasm/wasm-result.h",
        "src/wasm/wasm-serialization.h",
        "src/wasm/wasm-stack-wrapper-cache.h",
-@@ -6936,6 +6937,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+@@ -6938,6 +6939,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
        "src/wasm/wasm-module.cc",
        "src/wasm/wasm-objects.cc",
        "src/wasm/wasm-opcodes.cc",
@@ -19,7 +19,7 @@ index c1f4c00..b0f5d9d 100644
        "src/wasm/wasm-serialization.cc",
        "src/wasm/wasm-stack-wrapper-cache.cc",
 diff --git a/src/builtins/builtins-definitions.h b/src/builtins/builtins-definitions.h
-index 896a613..fab60d6 100644
+index 0c0b392..86a65e7 100644
 --- a/src/builtins/builtins-definitions.h
 +++ b/src/builtins/builtins-definitions.h
 @@ -1507,6 +1507,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
@@ -50,10 +50,10 @@ index 2096db0..903fe07 100644
    auto info = Parameter<Smi>(Descriptor::kInfo);
    TailCallRuntime(Runtime::kWasmRebTraceExecutionReturn, NoContextConstant(),
 diff --git a/src/codegen/external-reference.cc b/src/codegen/external-reference.cc
-index d8fff83..e307b46 100644
+index 33e8e65..d6eb9f8 100644
 --- a/src/codegen/external-reference.cc
 +++ b/src/codegen/external-reference.cc
-@@ -54,6 +54,7 @@
+@@ -55,6 +55,7 @@
  #if V8_ENABLE_WEBASSEMBLY
  #include "src/wasm/wasm-external-refs.h"
  #include "src/wasm/wasm-js.h"
@@ -61,7 +61,7 @@ index d8fff83..e307b46 100644
  #endif  // V8_ENABLE_WEBASSEMBLY
  
  #ifdef V8_INTL_SUPPORT
-@@ -600,6 +601,8 @@ FUNCTION_REFERENCE(wasm_shrink_stack, wasm::shrink_stack)
+@@ -606,6 +607,8 @@ FUNCTION_REFERENCE(wasm_shrink_stack, wasm::shrink_stack)
  FUNCTION_REFERENCE(wasm_f32_trunc, wasm::f32_trunc_wrapper)
  FUNCTION_REFERENCE(wasm_f32_floor, wasm::f32_floor_wrapper)
  FUNCTION_REFERENCE(wasm_f32_ceil, wasm::f32_ceil_wrapper)
@@ -71,10 +71,10 @@ index d8fff83..e307b46 100644
  FUNCTION_REFERENCE(wasm_f64_trunc, wasm::f64_trunc_wrapper)
  FUNCTION_REFERENCE(wasm_f64_floor, wasm::f64_floor_wrapper)
 diff --git a/src/codegen/external-reference.h b/src/codegen/external-reference.h
-index 60711ee..98d7049 100644
+index 9782c7b..103ecdd 100644
 --- a/src/codegen/external-reference.h
 +++ b/src/codegen/external-reference.h
-@@ -287,6 +287,8 @@ enum class IsolateFieldId : uint8_t;
+@@ -291,6 +291,8 @@ enum class IsolateFieldId : uint8_t;
    IF_WASM(V, wasm_code_pointer_table, "GetProcessWideWasmCodePointerTable()")  \
    IF_WASM(V, wasm_grow_stack, "wasm::grow_stack")                              \
    IF_WASM(V, wasm_shrink_stack, "wasm::shrink_stack")                          \
@@ -84,10 +84,10 @@ index 60711ee..98d7049 100644
    IF_WASM(V, wasm_f32_floor, "wasm::f32_floor_wrapper")                        \
    IF_WASM(V, wasm_f32_nearest_int, "wasm::f32_nearest_int_wrapper")            \
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..a3d3470 100644
+index 87dd4a0..c7b7256 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
-@@ -160,6 +160,7 @@
+@@ -161,6 +161,7 @@
  #include "src/wasm/wasm-engine.h"
  #include "src/wasm/wasm-module.h"
  #include "src/wasm/wasm-objects-inl.h"
@@ -95,7 +95,7 @@ index dec3a45..a3d3470 100644
  
  #if V8_ENABLE_DRUMBRAKE
  #include "src/wasm/interpreter/wasm-interpreter.h"
-@@ -3221,6 +3222,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
+@@ -3225,6 +3226,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
    // Compute handler and stack unwinding information by performing a full walk
    // over the stack and dispatching according to the frame type.
    bool ignore_next_frame = false;
@@ -105,7 +105,7 @@ index dec3a45..a3d3470 100644
    for (StackFrameIterator iter(this, thread_local_top());; iter.Advance()) {
      if (ignore_next_frame) {
        ignore_next_frame = false;
-@@ -3235,6 +3239,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
+@@ -3239,6 +3243,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
      int visited_frames = iter.frame()->iteration_depth();
  #if V8_ENABLE_WEBASSEMBLY
      if (iter.frame()->type() == StackFrame::WASM_JSPI) {
@@ -115,7 +115,7 @@ index dec3a45..a3d3470 100644
        if (catchable_by_js && iter.frame()->LookupCode()->builtin_id() !=
                                   Builtin::kJSToWasmStressSwitchStacksAsm) {
          Tagged<Code> code =
-@@ -3257,6 +3264,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
+@@ -3261,6 +3268,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
      DCHECK(!iter.done());
  
      StackFrame* frame = iter.frame();
@@ -125,7 +125,7 @@ index dec3a45..a3d3470 100644
  
      // The debugger implements the "restart frame" feature by throwing a
      // terminate exception. Check and if we need to restart `frame`,
-@@ -3392,6 +3402,7 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
+@@ -3397,6 +3407,7 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
          }
  #endif  // V8_ENABLE_DRUMBRAKE
  
@@ -133,7 +133,7 @@ index dec3a45..a3d3470 100644
          return FoundHandler(iter, {}, wasm_code->instruction_start(), offset,
                              wasm_code->constant_pool(), return_sp, frame->fp(),
                              visited_frames);
-@@ -3609,6 +3620,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
+@@ -3618,6 +3629,9 @@ Tagged<Object> Isolate::UnwindAndFindHandler() {
          break;
      }
  
@@ -144,7 +144,7 @@ index dec3a45..a3d3470 100644
        // Remove per-frame stored materialized objects.
        bool removed = materialized_object_store_->Remove(frame->fp());
 diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
-index 589ec8f..26f9f35 100644
+index da3fdfc..58e5a09 100644
 --- a/src/execution/reb-recorder.cc
 +++ b/src/execution/reb-recorder.cc
 @@ -5,6 +5,10 @@
@@ -158,8 +158,8 @@ index 589ec8f..26f9f35 100644
  #include <algorithm>
  #include <bit>
  #include <cstring>
-@@ -24,6 +28,9 @@ uint64_t RebRecorder::Coverage() {
-   uint64_t coverage = 0;
+@@ -26,6 +30,9 @@ uint64_t RebRecorder::Coverage() {
+   if (interpreter::RebCoversJavaScript()) coverage |= kCoversJavaScript;
    // Each change that records one kind of execution sets its bit here, from the
    // flag values in force, not from --reb-recording alone.
 +#if V8_ENABLE_WEBASSEMBLY
@@ -200,10 +200,10 @@ index 29ac411..3308e70 100644
  
    static char* Iterate(RootVisitor* v, char* thread_storage) {
 diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
-index 37a4484..c4477f5 100644
+index 51e2697..75e5564 100644
 --- a/src/flags/flag-definitions.h
 +++ b/src/flags/flag-definitions.h
-@@ -3254,6 +3254,24 @@ DEFINE_BOOL(reb_recording, false,
+@@ -3275,6 +3275,24 @@ DEFINE_NEG_IMPLICATION(reb_recording, parallel_compile_tasks_for_lazy)
  
  DEFINE_BOOL(cache_prototype_transitions, true, "cache prototype transitions")
  
@@ -370,10 +370,10 @@ index 80160f9..5da8972 100644
  }  // namespace
  
 diff --git a/src/runtime/runtime.h b/src/runtime/runtime.h
-index a62c995..5662c89 100644
+index 3d28ab8..a1aafbc 100644
 --- a/src/runtime/runtime.h
 +++ b/src/runtime/runtime.h
-@@ -731,6 +731,7 @@ constexpr bool CanTriggerGC(T... properties) {
+@@ -732,6 +732,7 @@ constexpr bool CanTriggerGC(T... properties) {
    F(WasmRebTraceExecutionEnter, 1, 1)                           \
    F(WasmRebTraceExecutionReturn, 1, 1)                          \
    F(WasmRebTraceExecutionTail, 1, 1)                            \
@@ -2195,10 +2195,10 @@ index 3e995ec..6a1b8bb 100644
    if (!HeaderMatches(data, enabled_features, compile_imports)) return {};
  
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index cb53138..65d74d8 100644
+index f3658c2..d4504df 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -288,6 +288,8 @@ v8_cluster_source_set("cctest_sources") {
+@@ -289,6 +289,8 @@ v8_cluster_source_set("cctest_sources") {
        "wasm/test-jump-table-assembler.cc",
        "wasm/test-liftoff-for-fuzzing.cc",
        "wasm/test-liftoff-inspection.cc",
@@ -2207,6 +2207,1147 @@ index cb53138..65d74d8 100644
        "wasm/test-run-wasm-64.cc",
        "wasm/test-run-wasm-atomics.cc",
        "wasm/test-run-wasm-atomics64.cc",
+diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
+index e0743a2..3026ad4 100644
+--- a/test/cctest/test-reb-js-recording.cc
++++ b/test/cctest/test-reb-js-recording.cc
+@@ -89,8 +89,16 @@ constexpr uint8_t kJsRealm = 0x15;
+ constexpr uint8_t kJsUncovered = 0x16;
+ constexpr uint8_t kJsScript = 0x17;
+ 
++// The Wasm records the decoder follows. The others (0x23 to 0x26 and 0x28 to
++// 0x2b) are met as tokens it does not model, and it stops at the first.
++constexpr uint8_t kWasmModuleRecord = 0x20;
++constexpr uint8_t kWasmInstanceRecord = 0x21;
++constexpr uint8_t kWasmEnterRecord = 0x22;
++constexpr uint8_t kWasmUnwindRecord = 0x27;
++
+ constexpr uint8_t kBlobBytecodeTable = 1;
+ constexpr uint8_t kBlobFunctionCode = 2;
++constexpr uint8_t kBlobWasmModuleBytes = 3;
+ constexpr uint8_t kBlobSourceText = 4;
+ 
+ // js_script flags of the contract.
+@@ -150,6 +158,12 @@ enum class Tok : uint8_t {
+   kTaskBegin,
+   kTaskEnd,
+   kFunction,
++  // JavaScript or the host called a Wasm function.
++  kWasmEnter,
++  // An unbroken run of Wasm frames that an exception removed.
++  kWasmUnwind,
++  // A Wasm record the decoder does not model.
++  kWasmOther,
+ };
+ 
+ struct Token {
+@@ -163,7 +177,9 @@ struct Token {
+   // the task kind.
+   uint32_t aux = 0;
+   // Bit: 0 or 1. Switch: the table index or 2^48 - 1. Realm: the debug
+-  // context ID.
++  // context ID. Wasm enter: the function reference, and offset is the offset
++  // of the JavaScript frame below, or 2^32 - 1. Wasm unwind: the frames
++  // removed. Wasm other: aux is the record kind.
+   uint64_t value = 0;
+ };
+ 
+@@ -288,8 +304,23 @@ std::vector<uint8_t> EncodeWtf8(const std::u16string& units) {
+   return out;
+ }
+ 
++// A wasm_module record: the module's byte length and the blob that holds them.
++struct WasmModuleDef {
++  uint64_t length = 0;
++  uint64_t blob = 0;
++};
++
++// A wasm_instance record, its continuations joined: the module and one word per
++// imported function, as the contract says.
++struct WasmInstanceDef {
++  uint64_t module = 0;
++  std::vector<uint64_t> imports;
++};
++
+ struct StreamData {
+   std::vector<Token> tokens;
++  std::map<uint64_t, WasmModuleDef> wasm_modules;
++  std::map<uint64_t, WasmInstanceDef> wasm_instances;
+   std::map<uint32_t, FunctionDef> functions;
+   std::map<uint64_t, Blob> blobs;
+   // js_script records by script ID, in the order the stream wrote them.
+@@ -302,7 +333,7 @@ struct StreamData {
+   std::vector<uint64_t> uncovered;
+   size_t records = 0;
+   size_t unknown_records = 0;
+-  // Records of the Wasm kinds: none until the patch that records Wasm is in.
++  // Records of the Wasm kinds.
+   size_t wasm_records = 0;
+   // The first thing wrong with the stream's structure, or empty.
+   std::string problem;
+@@ -566,13 +597,69 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+           problem("js_uncovered shape");
+         out.uncovered.push_back(payload);
+         break;
++      case kWasmModuleRecord: {
++        ++out.wasm_records;
++        if (count != 6) {
++          problem("wasm_module shape");
++          break;
++        }
++        if (out.wasm_modules.count(payload) != 0)
++          problem("wasm_module is written twice");
++        WasmModuleDef def;
++        def.length = body[4];
++        def.blob = body[5];
++        out.wasm_modules[payload] = def;
++        break;
++      }
++      case kWasmInstanceRecord: {
++        ++out.wasm_records;
++        if (count < 1) {
++          problem("wasm_instance shape");
++          break;
++        }
++        WasmInstanceDef& def = out.wasm_instances[payload];
++        if (def.module == 0) {
++          def.module = body[0];
++        } else if (def.module != body[0]) {
++          problem("wasm_instance continues with another module");
++        }
++        for (size_t k = 1; k < count; ++k) def.imports.push_back(body[k]);
++        break;
++      }
++      case kWasmEnterRecord:
++        ++out.wasm_records;
++        if (count != 1) {
++          problem("wasm_enter shape");
++          break;
++        }
++        if (body[0] > 0xffffffffu)
++          problem("wasm_enter names a caller offset above 32 bits");
++        token.kind = Tok::kWasmEnter;
++        token.value = payload;
++        token.offset = static_cast<uint32_t>(body[0]);
++        out.tokens.push_back(token);
++        break;
++      case kWasmUnwindRecord:
++        ++out.wasm_records;
++        if (count != 0) {
++          problem("wasm_unwind shape");
++          break;
++        }
++        token.kind = Tok::kWasmUnwind;
++        token.value = payload;
++        out.tokens.push_back(token);
++        break;
+       default:
+         // The time, event, checkpoint and end records carry nothing the
+-        // decoder needs, and neither do the Wasm records (0x20 to 0x2b): the
+-        // JavaScript frames that stand around Wasm are in the JavaScript
+-        // records. Anything else is a record this stream should not hold.
++        // decoder needs. The other Wasm records (0x23 to 0x26 and 0x28 to
++        // 0x2b) are tokens it does not model, so that a stream that holds one
++        // stops the decoder instead of being read wrongly. Anything else is a
++        // record this stream should not hold.
+         if (kind >= 0x20 && kind <= 0x2b) {
+           ++out.wasm_records;
++          token.kind = Tok::kWasmOther;
++          token.aux = kind;
++          out.tokens.push_back(token);
+         } else if (kind != 0x02 && kind != 0x03 && kind != 0x07 &&
+                    kind != 0x08) {
+           ++out.unknown_records;
+@@ -1100,6 +1187,16 @@ struct DecodeResult {
+   // prefix (TraceEnter's own prefix is not counted) in the functions that ran.
+   uint64_t constant_jump_decisions = 0;
+   uint64_t entries_from_wasm = 0;
++  // Wasm frames the decoder followed, and what they did: the calls into Wasm
++  // from JavaScript or the host (wasm_enter), the calls that stood on a Wasm
++  // frame, the decisions and the return bits of Wasm frames, and the Wasm
++  // frames an exception removed (wasm_unwind).
++  uint64_t wasm_frames = 0;
++  uint64_t wasm_enters = 0;
++  uint64_t wasm_calls = 0;
++  uint64_t wasm_bits = 0;
++  uint64_t wasm_return_bits = 0;
++  uint64_t wasm_unwinds = 0;
+   uint64_t wide_instructions = 0;
+   uint64_t extra_wide_instructions = 0;
+   // How often each (bytecode, operand scale, arm) was decided. The arm is 0
+@@ -1128,6 +1225,12 @@ struct DecodeResult {
+     catches += other.catches;
+     constant_jump_decisions += other.constant_jump_decisions;
+     entries_from_wasm += other.entries_from_wasm;
++    wasm_frames += other.wasm_frames;
++    wasm_enters += other.wasm_enters;
++    wasm_calls += other.wasm_calls;
++    wasm_bits += other.wasm_bits;
++    wasm_return_bits += other.wasm_return_bits;
++    wasm_unwinds += other.wasm_unwinds;
+     wide_instructions += other.wide_instructions;
+     extra_wide_instructions += other.extra_wide_instructions;
+     max_depth = std::max(max_depth, other.max_depth);
+@@ -1161,11 +1264,241 @@ bool MarkAt(const std::string& source, uint32_t position, int32_t* number) {
+   return true;
+ }
+ 
++// ---------------------------------------------------------------------------
++// Wasm modules, as far as the decoder follows them: the bytes the stream
++// carries in a wasm_module blob, split into function bodies, and a body into
++// the few opcodes the programs here use. Anything else stops the decoder with
++// the opcode, rather than being read wrongly.
++
++struct WasmOp {
++  enum Kind : uint8_t { kStraight, kIf, kElse, kEnd, kReturn, kCall };
++  Kind kind = kStraight;
++  uint32_t offset = 0;
++  // A call: the index of the function it calls.
++  uint32_t call = 0;
++  // An if: the op of its else, or 0 when it has none (an else is never the
++  // first op). An if and an else: the op of the end that closes them.
++  size_t else_at = 0;
++  size_t end_at = 0;
++  // An end: whether it closes the function.
++  bool function_end = false;
++};
++
++struct WasmModuleInfo {
++  struct Body {
++    size_t begin = 0;
++    size_t end = 0;
++    bool decoded = false;
++    std::vector<WasmOp> ops;
++  };
++  std::vector<uint8_t> bytes;
++  uint32_t imported_functions = 0;
++  std::vector<Body> bodies;
++};
++
++bool ReadLeb32(const std::vector<uint8_t>& bytes, size_t* at, size_t end,
++               uint32_t* out) {
++  uint32_t result = 0;
++  for (uint32_t shift = 0; shift < 35; shift += 7) {
++    if (*at >= end) return false;
++    const uint8_t byte = bytes[(*at)++];
++    result |= static_cast<uint32_t>(byte & 0x7f) << shift;
++    if ((byte & 0x80) == 0) {
++      *out = result;
++      return true;
++    }
++  }
++  return false;
++}
++
++// A signed LEB128 the decoder has no use for.
++bool SkipLeb(const std::vector<uint8_t>& bytes, size_t* at, size_t end) {
++  for (int count = 0; count < 5; ++count) {
++    if (*at >= end) return false;
++    if ((bytes[(*at)++] & 0x80) == 0) return true;
++  }
++  return false;
++}
++
++// Splits a module into its function bodies and counts the functions it
++// imports. The imports must all be functions, which is all the programs here
++// import.
++bool ReadWasmModule(const std::vector<uint8_t>& bytes, WasmModuleInfo* module,
++                    std::string* why) {
++  module->bytes = bytes;
++  static const uint8_t kHeader[] = {0, 0x61, 0x73, 0x6d, 1, 0, 0, 0};
++  if (bytes.size() < sizeof(kHeader) ||
++      std::memcmp(bytes.data(), kHeader, sizeof(kHeader)) != 0) {
++    *why = "the bytes are not a Wasm module";
++    return false;
++  }
++  size_t at = sizeof(kHeader);
++  while (at < bytes.size()) {
++    const uint8_t id = bytes[at++];
++    uint32_t size;
++    if (!ReadLeb32(bytes, &at, bytes.size(), &size) ||
++        size > bytes.size() - at) {
++      *why = "a section is cut short";
++      return false;
++    }
++    const size_t end = at + size;
++    if (id == 2) {
++      uint32_t count;
++      if (!ReadLeb32(bytes, &at, end, &count)) {
++        *why = "the import section is cut short";
++        return false;
++      }
++      for (uint32_t i = 0; i < count; ++i) {
++        // The module name and the field name, then the kind and the type.
++        for (int name = 0; name < 2; ++name) {
++          uint32_t length;
++          if (!ReadLeb32(bytes, &at, end, &length) || length > end - at) {
++            *why = "an import name is cut short";
++            return false;
++          }
++          at += length;
++        }
++        uint32_t type;
++        if (at >= end || bytes[at++] != 0 ||
++            !ReadLeb32(bytes, &at, end, &type)) {
++          *why = "an import that is not a function";
++          return false;
++        }
++        ++module->imported_functions;
++      }
++    } else if (id == 10) {
++      uint32_t count;
++      if (!ReadLeb32(bytes, &at, end, &count)) {
++        *why = "the code section is cut short";
++        return false;
++      }
++      for (uint32_t i = 0; i < count; ++i) {
++        uint32_t length;
++        if (!ReadLeb32(bytes, &at, end, &length) || length > end - at) {
++          *why = "a function body is cut short";
++          return false;
++        }
++        WasmModuleInfo::Body body;
++        body.begin = at;
++        body.end = at + length;
++        module->bodies.push_back(body);
++        at += length;
++      }
++    }
++    at = end;
++  }
++  return true;
++}
++
++// Reads the ops of one body: nop, drop, local.get, i32.const, if, else, end,
++// return and call.
++bool DecodeWasmBody(const WasmModuleInfo& module, WasmModuleInfo::Body* body,
++                    std::string* why) {
++  const std::vector<uint8_t>& bytes = module.bytes;
++  size_t at = body->begin;
++  const size_t end = body->end;
++  uint32_t groups;
++  if (!ReadLeb32(bytes, &at, end, &groups)) {
++    *why = "the locals are cut short";
++    return false;
++  }
++  for (uint32_t i = 0; i < groups; ++i) {
++    uint32_t count;
++    if (!ReadLeb32(bytes, &at, end, &count) || at >= end) {
++      *why = "the locals are cut short";
++      return false;
++    }
++    ++at;  // The type of the group.
++  }
++  struct Open {
++    size_t if_op;
++    size_t else_op;
++  };
++  std::vector<Open> open;
++  while (at < end) {
++    WasmOp op;
++    op.offset = static_cast<uint32_t>(at);
++    const uint8_t code = bytes[at++];
++    switch (code) {
++      case 0x01:  // nop
++      case 0x1a:  // drop
++        break;
++      case 0x20: {  // local.get
++        uint32_t index;
++        if (!ReadLeb32(bytes, &at, end, &index)) {
++          *why = "a local.get is cut short";
++          return false;
++        }
++        break;
++      }
++      case 0x41:  // i32.const
++        if (!SkipLeb(bytes, &at, end)) {
++          *why = "an i32.const is cut short";
++          return false;
++        }
++        break;
++      case 0x04:  // if, with a block type of one byte
++        if (at >= end) {
++          *why = "an if is cut short";
++          return false;
++        }
++        ++at;
++        op.kind = WasmOp::kIf;
++        open.push_back({body->ops.size(), 0});
++        break;
++      case 0x05:  // else
++        if (open.empty() || open.back().else_op != 0) {
++          *why = "an else with no if";
++          return false;
++        }
++        op.kind = WasmOp::kElse;
++        open.back().else_op = body->ops.size();
++        body->ops[open.back().if_op].else_at = body->ops.size();
++        break;
++      case 0x0b:  // end
++        op.kind = WasmOp::kEnd;
++        if (open.empty()) {
++          op.function_end = true;
++          body->ops.push_back(op);
++          if (at != end) {
++            *why = "code after the end of the function";
++            return false;
++          }
++          body->decoded = true;
++          return true;
++        }
++        body->ops[open.back().if_op].end_at = body->ops.size();
++        if (open.back().else_op != 0)
++          body->ops[open.back().else_op].end_at = body->ops.size();
++        open.pop_back();
++        break;
++      case 0x0f:  // return
++        op.kind = WasmOp::kReturn;
++        break;
++      case 0x10:  // call
++        op.kind = WasmOp::kCall;
++        if (!ReadLeb32(bytes, &at, end, &op.call)) {
++          *why = "a call is cut short";
++          return false;
++        }
++        break;
++      default:
++        *why = "an opcode the decoder does not follow: " + std::to_string(code);
++        return false;
++    }
++    body->ops.push_back(op);
++  }
++  *why = "a function without an end";
++  return false;
++}
++
+ class Decoder {
+  public:
+   Decoder(const StreamData& stream,
+           const std::map<int32_t, std::string>& sources)
+-      : stream_(stream), sources_(sources) {}
++      : stream_(stream),
++        sources_(sources),
++        covers_wasm_((stream.coverage & Recorder::kCoversWasm) != 0) {}
+ 
+   DecodeResult Run() {
+     result_ = DecodeResult();
+@@ -1191,9 +1524,19 @@ class Decoder {
+   }
+ 
+  private:
++  // A JavaScript frame stands at |offset| of |function|. A Wasm frame has no
++  // function: it stands at op |pc| of |wasm|, and |in_call| says that it made
++  // the call at that op and waits for the return bit, with whatever the callee
++  // is above it, a Wasm frame, a host function or JavaScript the host called.
+   struct Frame {
+-    Function* function;
+-    uint32_t offset;
++    Function* function = nullptr;
++    uint32_t offset = 0;
++    WasmModuleInfo::Body* wasm = nullptr;
++    const WasmModuleInfo* wasm_module = nullptr;
++    uint64_t wasm_instance = 0;
++    uint32_t wasm_function = 0;
++    size_t pc = 0;
++    bool in_call = false;
+   };
+ 
+   // What the last steps were, for a failure report.
+@@ -1239,6 +1582,15 @@ class Decoder {
+         return "js_catch function " + std::to_string(token->function) +
+                " handler " + std::to_string(token->offset) + " thrown at " +
+                std::to_string(token->aux);
++      case Tok::kWasmEnter:
++        return "wasm_enter " + std::to_string(token->value >> 20) + "." +
++               std::to_string(token->value & 0xfffff) + " caller " +
++               std::to_string(token->offset);
++      case Tok::kWasmUnwind:
++        return "wasm_unwind " + std::to_string(token->value);
++      case Tok::kWasmOther:
++        return "a Wasm record of kind " + std::to_string(token->aux) +
++               ", which the decoder does not model";
+       default:
+         return "metadata";
+     }
+@@ -1255,6 +1607,12 @@ class Decoder {
+     text += "\n  frames: " + std::to_string(frames_.size());
+     for (size_t i = frames_.size(); i > 0 && frames_.size() - i < 4; --i) {
+       const Frame& frame = frames_[i - 1];
++      if (frame.function == nullptr) {
++        text += "\n    Wasm function " + std::to_string(frame.wasm_instance) +
++                "." + std::to_string(frame.wasm_function) + " op " +
++                std::to_string(frame.pc) + (frame.in_call ? ", in a call" : "");
++        continue;
++      }
+       const Instruction* at = frame.function->At(frame.offset);
+       text += "\n    function " + std::to_string(frame.function->def.number) +
+               " (script " + std::to_string(frame.function->def.script_id) +
+@@ -1435,6 +1793,9 @@ class Decoder {
+         break;
+       }
+       const Frame& frame = frames_[at - 1];
++      // V8's own stack leaves out the frames that have no script, Wasm frames
++      // among them.
++      if (frame.function == nullptr) continue;
+       const uint32_t offset =
+           at == frames_.size() ? instruction.offset : frame.offset;
+       const auto& positions = frame.function->position_at;
+@@ -1546,6 +1907,11 @@ class Decoder {
+   bool WouldHaveBeenAmbiguous(uint32_t offset) const {
+     if (frames_.size() < 2)
+       return false;
++    // A Wasm frame is not a JavaScript frame that returns with no bit.
++    if (frames_.back().function == nullptr ||
++        frames_[frames_.size() - 2].function == nullptr) {
++      return false;
++    }
+     bool unused = false;
+     if (FollowStraight(frames_.back(), kNone32, &unused) !=
+         StraightEnd::kReturns)
+@@ -1587,11 +1953,249 @@ class Decoder {
+     ++result_.entries;
+     ++result_.instructions;
+     Consume();
+-    frames_.push_back({function, function->instructions[0].size});
++    Frame frame;
++    frame.function = function;
++    frame.offset = function->instructions[0].size;
++    frames_.push_back(frame);
++    result_.max_depth = std::max<uint64_t>(result_.max_depth, frames_.size());
++    return true;
++  }
++
++  // The module of |number|, read from the blob the stream wrote for it.
++  WasmModuleInfo* GetWasmModule(uint64_t number) {
++    auto found = wasm_modules_.find(number);
++    if (found != wasm_modules_.end()) return found->second.get();
++    auto def = stream_.wasm_modules.find(number);
++    if (def == stream_.wasm_modules.end()) {
++      Fail("module " + std::to_string(number) + " has no wasm_module record");
++      return nullptr;
++    }
++    auto blob = stream_.blobs.find(def->second.blob);
++    if (blob == stream_.blobs.end() ||
++        blob->second.kind != kBlobWasmModuleBytes ||
++        blob->second.bytes.size() != def->second.length) {
++      Fail("module " + std::to_string(number) + " names no blob of its bytes");
++      return nullptr;
++    }
++    auto module = std::make_unique<WasmModuleInfo>();
++    std::string why;
++    if (!ReadWasmModule(blob->second.bytes, module.get(), &why)) {
++      Fail("module " + std::to_string(number) + ": " + why);
++      return nullptr;
++    }
++    WasmModuleInfo* raw = module.get();
++    wasm_modules_[number] = std::move(module);
++    return raw;
++  }
++
++  // A Wasm function begins, called from JavaScript, from a host function or
++  // from Wasm: the frame, and the 1 that every function's prologue appends.
++  // |reference| is the function's instance (bits 47..20) and index (19..0).
++  bool EnterWasmFunction(uint64_t reference) {
++    const uint64_t instance_number = (reference >> 20) & 0xfffffff;
++    const uint32_t index = static_cast<uint32_t>(reference & 0xfffff);
++    const auto instance = stream_.wasm_instances.find(instance_number);
++    if (instance == stream_.wasm_instances.end()) {
++      return Fail("instance " + std::to_string(instance_number) +
++                  " has no wasm_instance record");
++    }
++    WasmModuleInfo* module = GetWasmModule(instance->second.module);
++    if (module == nullptr) return false;
++    if (index < module->imported_functions ||
++        index - module->imported_functions >= module->bodies.size()) {
++      return Fail("function " + std::to_string(index) + " of instance " +
++                  std::to_string(instance_number) + " is not defined");
++    }
++    WasmModuleInfo::Body* body =
++        &module->bodies[index - module->imported_functions];
++    if (!body->decoded) {
++      std::string why;
++      if (!DecodeWasmBody(*module, body, &why)) {
++        return Fail("function " + std::to_string(index) + " of module " +
++                    std::to_string(instance->second.module) + ": " + why);
++      }
++    }
++    Frame frame;
++    frame.wasm = body;
++    frame.wasm_module = module;
++    frame.wasm_instance = instance_number;
++    frame.wasm_function = index;
++    frames_.push_back(frame);
++    ++result_.wasm_frames;
+     result_.max_depth = std::max<uint64_t>(result_.max_depth, frames_.size());
++    const Token* token = Peek();
++    if (token == nullptr || token->kind != Tok::kBit || token->value != 1)
++      return Fail("a Wasm function has no prologue decision of 1");
++    Consume();
++    ++result_.wasm_bits;
+     return true;
+   }
+ 
++  // The call of the Wasm frame on top, at its op. A call to a Wasm function
++  // puts that function's frame above it; a call to a host function (a
++  // `wasm_instance` import with bit 63 clear) puts nothing there, and what the
++  // host does next, JavaScript or Wasm or nothing, is the next token.
++  bool StepWasmCall(uint32_t function) {
++    Frame& caller = frames_.back();
++    const auto instance = stream_.wasm_instances.find(caller.wasm_instance);
++    if (instance == stream_.wasm_instances.end())
++      return Fail("a Wasm frame of an instance with no wasm_instance record");
++    uint64_t target;
++    bool host = false;
++    if (function < caller.wasm_module->imported_functions) {
++      if (function >= instance->second.imports.size()) {
++        return Fail("a call of import " + std::to_string(function) +
++                    ", which wasm_instance does not list");
++      }
++      const uint64_t import = instance->second.imports[function];
++      host = (import >> 63) == 0;
++      target = import & ((uint64_t{1} << 48) - 1);
++    } else {
++      target = (caller.wasm_instance << 20) | function;
++    }
++    ++result_.wasm_calls;
++    caller.in_call = true;
++    if (host) return true;
++    return EnterWasmFunction(target);
++  }
++
++  // JavaScript that the Wasm frame on top reached through a call that leaves no
++  // Wasm frame above it, so the entry is made by that frame. Route 3 is a
++  // function that the Wasm frame called itself, and it names no JavaScript
++  // caller. Routes 1 and 2 are a function that a host function called back, one
++  // through a builtin and one from the embedder: they name the nearest
++  // JavaScript frame below the Wasm frames, where there is one.
++  bool EnterFromWasm(const Token& token) {
++    const uint8_t route = static_cast<uint8_t>(token.aux);
++    if (route == 3) {
++      if (token.offset != kNone32)
++        return Fail("an entry from Wasm names a JavaScript caller");
++      ++result_.entries_from_wasm;
++      return Enter(token);
++    }
++    if (route != 1 && route != 2) {
++      return Fail("an entry of route " + std::to_string(route) +
++                  " with a Wasm frame on top");
++    }
++    uint32_t expected = kNone32;
++    for (size_t at = frames_.size(); at > 0; --at) {
++      const Frame& below = frames_[at - 1];
++      if (below.function == nullptr) continue;
++      const Instruction* standing = below.function->At(below.offset);
++      if (standing == nullptr)
++        return Fail("the JavaScript frame below stands between instructions");
++      expected = standing->offset;
++      break;
++    }
++    if (token.offset != expected) {
++      return Fail("an entry through a host function names offset " +
++                  std::to_string(token.offset) + ", and the JavaScript frame " +
++                  "below the Wasm frames stands at " +
++                  std::to_string(expected));
++    }
++    return Enter(token);
++  }
++
++  // An exception removed |token.value| Wasm frames, the run directly above the
++  // frame that the next record names, or all of them.
++  bool UnwindWasm(const Token& token) {
++    if (token.value == 0 || token.value > frames_.size())
++      return Fail("wasm_unwind removes more frames than there are");
++    for (uint64_t i = 0; i < token.value; ++i) {
++      if (frames_[frames_.size() - 1 - static_cast<size_t>(i)].wasm == nullptr)
++        return Fail("wasm_unwind removes a JavaScript frame");
++    }
++    for (uint64_t i = 0; i < token.value; ++i) frames_.pop_back();
++    ++result_.wasm_unwinds;
++    Consume();
++    return true;
++  }
++
++  // One step of the Wasm frame on top.
++  bool StepWasm() {
++    if (++work_ > kWorkLimit) return Fail("the decoder does not end");
++    Frame& frame = frames_.back();
++    const Token* token = Peek();
++    if (frame.in_call) {
++      if (token == nullptr) return Fail("a Wasm call has no return bit");
++      switch (token->kind) {
++        case Tok::kEntry:
++          return EnterFromWasm(*token);
++        case Tok::kWasmEnter:
++          // A host function called Wasm: a Wasm frame is nearer than any
++          // JavaScript frame, so the record names none.
++          if (token->offset != kNone32) {
++            return Fail(
++                "wasm_enter names a JavaScript caller, with a Wasm frame "
++                "nearer");
++          }
++          ++result_.wasm_enters;
++          Consume();
++          return EnterWasmFunction(token->value);
++        case Tok::kWasmUnwind:
++          return UnwindWasm(*token);
++        case Tok::kUnwind:
++          // A frame that never ran its first bytecode is not in the stack.
++          if ((token->aux & kUnwindEntered) != 0)
++            return Fail("js_unwind names a frame, and a Wasm frame is on top");
++          ++result_.unwinds;
++          ++result_.unentered_unwinds;
++          Consume();
++          return true;
++        case Tok::kBit:
++          if (token->value != 0)
++            return Fail("the return bit after a Wasm call is 1");
++          Consume();
++          ++result_.wasm_return_bits;
++          frame.in_call = false;
++          ++frame.pc;
++          return true;
++        default:
++          return Fail("a Wasm call returns with no bit");
++      }
++    }
++    if (frame.pc >= frame.wasm->ops.size())
++      return Fail("a Wasm frame ran off its code");
++    const WasmOp& op = frame.wasm->ops[frame.pc];
++    switch (op.kind) {
++      case WasmOp::kStraight:
++        ++frame.pc;
++        return true;
++      case WasmOp::kIf: {
++        if (token == nullptr || token->kind != Tok::kBit)
++          return Fail("a Wasm if has no decision");
++        const bool taken = token->value != 0;
++        Consume();
++        ++result_.wasm_bits;
++        if (taken) {
++          ++frame.pc;
++        } else {
++          frame.pc = op.else_at != 0 ? op.else_at + 1 : op.end_at;
++        }
++        return true;
++      }
++      case WasmOp::kElse:
++        // The then arm ran to its else.
++        frame.pc = op.end_at;
++        return true;
++      case WasmOp::kEnd:
++        if (!op.function_end) {
++          ++frame.pc;
++          return true;
++        }
++        // The frame leaves, with no word of its own: a Wasm caller reads its
++        // return bit, and a JavaScript or host caller has none to read.
++        frames_.pop_back();
++        return true;
++      case WasmOp::kReturn:
++        frames_.pop_back();
++        return true;
++      case WasmOp::kCall:
++        return StepWasmCall(op.call);
++    }
++    return Fail("a Wasm op the decoder does not know");
++  }
++
+   // One instruction of the top frame, taking its decision from the stream.
+   bool StepTop() {
+     Frame& frame = frames_.back();
+@@ -1725,10 +2329,25 @@ class Decoder {
+           Consume();
+           continue;
+         }
++        if (token->kind == Tok::kWasmEnter) {
++          // The host called Wasm, with no frame below.
++          if (token->offset != kNone32) {
++            Fail("wasm_enter names a caller but no frame is live");
++            return;
++          }
++          ++result_.wasm_enters;
++          Consume();
++          if (!EnterWasmFunction(token->value)) return;
++          continue;
++        }
+         Fail("a token that needs a frame, with none live");
+         return;
+       }
+       Frame& top = frames_.back();
++      if (top.function == nullptr) {
++        if (!StepWasm()) return;
++        continue;
++      }
+       if (token != nullptr) {
+         const Instruction* standing = top.function->At(top.offset);
+         if (standing == nullptr) {
+@@ -1750,7 +2369,12 @@ class Decoder {
+             // JavaScript called Wasm, which called JavaScript. The entry names
+             // no offset: the top frame is parked at one of its calls, and a
+             // reader of JavaScript records alone takes the first call it
+-            // reaches that can start JavaScript.
++            // reaches that can start JavaScript. A stream that covers Wasm has
++            // the Wasm frames in it, and the entry comes from the one on top.
++            if (covers_wasm_) {
++              Fail("an entry from Wasm with no Wasm frame on top");
++              return;
++            }
+             if (CanHaveCalled(top, *standing, route)) {
+               ++result_.entries_from_wasm;
+               if (!Enter(*token))
+@@ -1791,6 +2415,42 @@ class Decoder {
+             return;
+           }
+         }
++        if (token->kind == Tok::kWasmEnter) {
++          // JavaScript called Wasm, directly, through a builtin or through the
++          // host. Like an entry, it names the offset the top frame is parked
++          // at, and the top frame runs on with no decision to reach it.
++          if (token->offset == parked) {
++            if (!CanHaveCalled(top, *standing, 1)) {
++              Fail("the top frame stands at " + standing->info->name +
++                   ", which cannot have called Wasm");
++              return;
++            }
++            ++result_.wasm_enters;
++            Consume();
++            if (!EnterWasmFunction(token->value)) return;
++            continue;
++          }
++          if (token->offset == kNone32) {
++            Fail("wasm_enter names no caller while a JavaScript frame is live");
++            return;
++          }
++          if (parked > token->offset) {
++            Fail("the top frame is past offset " +
++                 std::to_string(token->offset) +
++                 ", where wasm_enter says it was");
++            return;
++          }
++          if (!Deterministic(standing->flow)) {
++            Fail("the top frame stands at " + standing->info->name +
++                 " before the call a wasm_enter names, and takes no step "
++                 "without a decision");
++            return;
++          }
++        }
++        if (token->kind == Tok::kWasmUnwind) {
++          Fail("wasm_unwind with a JavaScript frame on top");
++          return;
++        }
+         if (token->kind == Tok::kUnwind) {
+           ++result_.unwinds;
+           if ((token->aux & kUnwindEntered) == 0) {
+@@ -1836,6 +2496,9 @@ class Decoder {
+   const std::map<int32_t, std::string>& sources_;
+   std::unique_ptr<BytecodeTable> table_;
+   std::map<uint32_t, std::unique_ptr<Function>> functions_;
++  std::map<uint64_t, std::unique_ptr<WasmModuleInfo>> wasm_modules_;
++  // Whether the stream says it covers Wasm, which puts the Wasm frames in it.
++  const bool covers_wasm_;
+   std::vector<Frame> frames_;
+   size_t next_ = 0;
+   uint64_t work_ = 0;
+@@ -1847,6 +2510,51 @@ class Decoder {
+ // ---------------------------------------------------------------------------
+ // Running programs in a recording isolate.
+ 
++#if V8_ENABLE_WEBASSEMBLY
++// What --reb-recording implies for Wasm (flag-definitions.h): Liftoff only, so
++// that every decision is recorded where it is taken, and nothing that would
++// run Wasm another way. A flag scope applies no implications, so a run that
++// records says them here, as it does for the JavaScript tiers; a run that
++// does not record leaves every one of them as it was.
++class RebWasmFlags final {
++ public:
++  explicit RebWasmFlags(bool recording)
++      : liftoff_only_(&i::v8_flags.liftoff_only,
++                      recording || i::v8_flags.liftoff_only),
++        tier_up_(&i::v8_flags.wasm_tier_up,
++                 !recording && i::v8_flags.wasm_tier_up),
++        dynamic_tiering_(&i::v8_flags.wasm_dynamic_tiering,
++                         !recording && i::v8_flags.wasm_dynamic_tiering),
++        module_cache_(&i::v8_flags.wasm_native_module_cache,
++                      !recording && i::v8_flags.wasm_native_module_cache),
++        inline_js_wasm_calls_(
++            &i::v8_flags.turbo_inline_js_wasm_calls,
++            !recording && i::v8_flags.turbo_inline_js_wasm_calls),
++        inlining_body_(&i::v8_flags.wasm_in_js_inlining_body,
++                       !recording && i::v8_flags.wasm_in_js_inlining_body),
++        inlining_wrapper_(
++            &i::v8_flags.wasm_in_js_inlining_wrapper,
++            !recording && i::v8_flags.wasm_in_js_inlining_wrapper),
++        inlining_(&i::v8_flags.wasm_inlining,
++                  !recording && i::v8_flags.wasm_inlining),
++        deopt_(&i::v8_flags.wasm_deopt, !recording && i::v8_flags.wasm_deopt),
++        growable_stacks_(&i::v8_flags.wasm_growable_stacks,
++                         !recording && i::v8_flags.wasm_growable_stacks) {}
++
++ private:
++  i::FlagScope<bool> liftoff_only_;
++  i::FlagScope<bool> tier_up_;
++  i::FlagScope<bool> dynamic_tiering_;
++  i::FlagScope<bool> module_cache_;
++  i::FlagScope<bool> inline_js_wasm_calls_;
++  i::FlagScope<bool> inlining_body_;
++  i::FlagScope<bool> inlining_wrapper_;
++  i::FlagScope<bool> inlining_;
++  i::FlagScope<bool> deopt_;
++  i::FlagScope<bool> growable_stacks_;
++};
++#endif  // V8_ENABLE_WEBASSEMBLY
++
+ struct RunOptions {
+   bool recording = true;
+   // The tiers a recording isolate must not have. A test that wants to see what
+@@ -1906,7 +2614,12 @@ class RebJsRun final {
+         flush_bytecode_(&i::v8_flags.flush_bytecode, options.flush_bytecode),
+         lazy_source_positions_(&i::v8_flags.enable_lazy_source_positions,
+                                options.lazy_source_positions),
+-        async_stack_traces_(&i::v8_flags.async_stack_traces, false) {
++        async_stack_traces_(&i::v8_flags.async_stack_traces, false)
++#if V8_ENABLE_WEBASSEMBLY
++        ,
++        wasm_flags_(options.recording)
++#endif
++  {
+     v8::Isolate::CreateParams params;
+     params.array_buffer_allocator = CcTest::array_buffer_allocator();
+     if (options.snapshot != nullptr)
+@@ -2530,6 +3243,9 @@ class RebJsRun final {
+   // A stack trace that follows the awaiting async functions has frames that
+   // are not on the stack.
+   i::FlagScope<bool> async_stack_traces_;
++#if V8_ENABLE_WEBASSEMBLY
++  RebWasmFlags wasm_flags_;
++#endif
+   v8::Isolate* isolate_ = nullptr;
+   std::vector<v8::Global<v8::Context>> contexts_;
+   // Keep every script alive, so the end of a run can still read its source.
+@@ -4149,7 +4865,9 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
+       "%s instructions=%llu entries=%llu decisions=%llu return_bits=%llu "
+       "collisions=%llu "
+       "switches=%llu fall_throughs=%llu unwinds=%llu unentered_unwinds=%llu "
+-      "catches=%llu entries_from_wasm=%llu max_depth=%llu\n",
++      "catches=%llu entries_from_wasm=%llu max_depth=%llu "
++      "wasm_frames=%llu wasm_enters=%llu wasm_calls=%llu wasm_bits=%llu "
++      "wasm_return_bits=%llu wasm_unwinds=%llu\n",
+       label, static_cast<unsigned long long>(total.instructions),
+       static_cast<unsigned long long>(total.entries),
+       static_cast<unsigned long long>(total.bits),
+@@ -4161,7 +4879,13 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
+       static_cast<unsigned long long>(total.unentered_unwinds),
+       static_cast<unsigned long long>(total.catches),
+       static_cast<unsigned long long>(total.entries_from_wasm),
+-      static_cast<unsigned long long>(total.max_depth));
++      static_cast<unsigned long long>(total.max_depth),
++      static_cast<unsigned long long>(total.wasm_frames),
++      static_cast<unsigned long long>(total.wasm_enters),
++      static_cast<unsigned long long>(total.wasm_calls),
++      static_cast<unsigned long long>(total.wasm_bits),
++      static_cast<unsigned long long>(total.wasm_return_bits),
++      static_cast<unsigned long long>(total.wasm_unwinds));
+   PrintStackStats(label);
+   PrintScriptStats(label);
+   std::fflush(stdout);
+@@ -5107,6 +5831,197 @@ UNINITIALIZED_TEST(RebJsMoreCorpusDecodesToTheRealExecution) {
+   FailIfAny(failures);
+ }
+ 
++// ---------------------------------------------------------------------------
++// JavaScript and Wasm in both directions, with both kinds of records on.
++
++namespace {
++
++// One program that calls Wasm from JavaScript and JavaScript from Wasm, four
++// levels deep, and throws across both:
++//
++//   (module
++//     (import "env" "f" (func $f))
++//     (import "env" "g" (func $g))
++//     (func (export "run") (param i32)
++//       local.get 0
++//       if call $f else nop end
++//       call $leaf
++//       call $g)
++//     (func $leaf nop)
++//     (func (export "inner") call $g))
++//
++// A calls run, whose f calls JavaScript that calls inner, whose g calls
++// JavaScript. C and D throw from g: through one Wasm frame into JavaScript
++// that catches in C, and through two Wasm runs and two JavaScript frames in D.
++// Each Wasm function makes several calls, one of them a direct Wasm call, and
++// `run` takes a decision of its own.
++const Program kCrossingProgram = {"javascript-and-wasm-in-both-directions",
++                                  R"JS(
++var bytes = new Uint8Array([
++  0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,0x01,0x08,0x02,0x60,
++  0x00,0x00,0x60,0x01,0x7f,0x00,0x02,0x11,0x02,0x03,0x65,0x6e,
++  0x76,0x01,0x66,0x00,0x00,0x03,0x65,0x6e,0x76,0x01,0x67,0x00,
++  0x00,0x03,0x04,0x03,0x01,0x00,0x00,0x07,0x0f,0x02,0x03,0x72,
++  0x75,0x6e,0x00,0x02,0x05,0x69,0x6e,0x6e,0x65,0x72,0x00,0x04,
++  0x0a,0x1a,0x03,0x0f,0x00,0x20,0x00,0x04,0x40,0x10,0x00,0x05,
++  0x01,0x0b,0x10,0x03,0x10,0x01,0x0b,0x03,0x00,0x01,0x0b,0x04,
++  0x00,0x10,0x01,0x0b]);
++var wasm = new WebAssembly.Module(bytes);
++var calm, thrown, deep;
++function plain() { mark(3); }
++function thrower() { mark(7); throw new Error('thrown'); }
++function viaInner() { mark(1); calm.exports.inner(); mark(2); }
++function deepInner() { mark(12); deep.exports.inner(); mark(13); }
++calm = new WebAssembly.Instance(wasm, {env: {f: viaInner, g: plain}});
++thrown = new WebAssembly.Instance(wasm, {env: {f: viaInner, g: thrower}});
++deep = new WebAssembly.Instance(wasm, {env: {f: deepInner, g: thrower}});
++function A() {
++  mark(4);
++  calm.exports.run(1);
++  mark(5);
++  calm.exports.run(0);
++  mark(6);
++}
++function C() {
++  try { thrown.exports.run(0); } catch (e) { mark(8); }
++  mark(9);
++}
++function D() {
++  try { deep.exports.run(1); } catch (e) { mark(10); }
++  mark(11);
++}
++A(); C(); D();
++mark(14);
++)JS",
++                                  false, false};
++
++}  // namespace
++
++// The decoder follows the stream of that program to its end: every Wasm frame
++// from the wasm_enter that began it to the return bit or wasm_unwind that
++// ended it, with the JavaScript frames between them, and the mark calls it
++// reaches are the ones that really happened, in order, on the same stacks.
++UNINITIALIZED_TEST(RebJsCrossesIntoWasmAndBack) {
++  RebJsRun run;
++  const RunResult outcome = run.Script(kCrossingProgram.source);
++  std::string problems;
++  if (!outcome.ok) problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  DumpStream(kCrossingProgram.name, run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  const StreamData& stream = verdict.stream;
++  const DecodeResult& decoded = verdict.decoded;
++  constexpr uint64_t kBoth =
++      Recorder::kCoversJavaScript | Recorder::kCoversWasm;
++  if ((stream.coverage & kBoth) != kBoth)
++    problems += "  the stream does not claim both JavaScript and Wasm\n";
++  if (stream.wasm_records == 0)
++    problems += "  no Wasm records with the JavaScript records\n";
++  if (stream.wasm_modules.size() != 1 || stream.wasm_instances.size() != 3)
++    problems += "  not one wasm_module and three wasm_instance records\n";
++  const std::vector<int32_t> expected = {4, 1, 3, 2,  3, 5,  3,  6,
++                                         7, 8, 9, 12, 7, 10, 11, 14};
++  if (run.marks != expected) {
++    problems += "  the program did not do what it says: marks " +
++                Join(run.marks, 0, run.marks.size()) + "\n";
++  }
++  // Wasm called from JavaScript six times (A twice and once inside viaInner,
++  // C once, D twice), JavaScript called from Wasm seven times, and Wasm frames
++  // unwound three times (C's run, D's inner and D's run).
++  if (decoded.wasm_enters != 6) {
++    problems += "  " + std::to_string(decoded.wasm_enters) +
++                " calls into Wasm, not 6\n";
++  }
++  if (decoded.wasm_frames != 9) {
++    problems +=
++        "  " + std::to_string(decoded.wasm_frames) + " Wasm frames, not 9\n";
++  }
++  if (decoded.entries_from_wasm != 7) {
++    problems += "  " + std::to_string(decoded.entries_from_wasm) +
++                " entries from Wasm, not 7\n";
++  }
++  if (decoded.wasm_unwinds != 3) {
++    problems += "  " + std::to_string(decoded.wasm_unwinds) +
++                " wasm_unwind records, not 3\n";
++  }
++  if (decoded.unwinds != 3 || decoded.catches != 2) {
++    problems += "  " + std::to_string(decoded.unwinds) + " js_unwind and " +
++                std::to_string(decoded.catches) +
++                " js_catch records, not 3 and 2\n";
++  }
++  if (decoded.wasm_bits == 0 || decoded.wasm_return_bits == 0)
++    problems += "  no Wasm decisions or return bits\n";
++  if (decoded.max_depth < 6) problems += "  the frames never stood six deep\n";
++  DecodeResult total;
++  total.Add(decoded);
++  PrintCorpusTotal("REB_JS_WASM_CROSSING_TOTAL", total);
++  std::string failures;
++  Report(kCrossingProgram.name, problems, &failures);
++  FailIfAny(failures);
++}
++
++namespace {
++
++// The rule of the contract (Uncovered): a reader clears the JavaScript
++// coverage bit at the first js_uncovered record, and no other bit.
++uint64_t CoverageAfterUncovered(const StreamData& stream) {
++  uint64_t coverage = stream.coverage;
++  if (!stream.uncovered.empty())
++    coverage &= ~static_cast<uint64_t>(Recorder::kCoversJavaScript);
++  return coverage;
++}
++
++}  // namespace
++
++// A recording run claims JavaScript and Wasm together, in the one coverage
++// word, and a js_uncovered record takes back the JavaScript claim only: the
++// Wasm claim still stands, because a function that Ignition ran with no
++// TraceEnter says nothing about Wasm.
++UNINITIALIZED_TEST(RebJsUncoveredClearsOnlyTheJavaScriptBit) {
++  RebJsRun run;
++  constexpr uint64_t kBoth =
++      Recorder::kCoversJavaScript | Recorder::kCoversWasm;
++  const uint64_t claimed = Recorder::Coverage();
++  CHECK_EQ(kBoth, claimed & kBoth);
++  {
++    // Compiled without the flag, this has no TraceEnter, though it runs under
++    // the traced handlers of the recording isolate.
++    i::FlagScope<bool> off(&i::v8_flags.reb_recording, false);
++    CHECK(
++        run.Script("function untraced(f) { if (f) { return f(); } return 1; }\n"
++                   "untraced(null);\n")
++            .ok);
++  }
++  // Wasm and JavaScript run and are recorded, then a traced function that an
++  // untraced one calls.
++  CHECK(run.Script(kCrossingProgram.source).ok);
++  CHECK(run.Script("function traced() { return 1; }\n"
++                   "untraced(traced);\n")
++            .ok);
++  const Capture capture = run.Finish();
++  const StreamData stream = ParseStream(capture.words);
++  CHECK_WITH_MSG(stream.problem.empty(), stream.problem.c_str());
++  // The stream began with both claims, and the claim is what the recorder
++  // computed from the flags of the isolate.
++  CHECK_EQ(claimed, stream.coverage);
++  CHECK_EQ(kBoth, stream.coverage & kBoth);
++  CHECK(std::find(stream.uncovered.begin(), stream.uncovered.end(), 3u) !=
++        stream.uncovered.end());
++  CHECK(stream.wasm_records > 0);
++  // What a reader makes of it: no JavaScript claim, the Wasm claim, and every
++  // other bit as it was.
++  const uint64_t after = CoverageAfterUncovered(stream);
++  CHECK_EQ(Recorder::kCoversWasm, after & kBoth);
++  CHECK_EQ(
++      stream.coverage & ~static_cast<uint64_t>(Recorder::kCoversJavaScript),
++      after);
++  std::printf("REB_JS_COVERAGE claimed=%llu after_uncovered=%llu\n",
++              static_cast<unsigned long long>(stream.coverage),
++              static_cast<unsigned long long>(after));
++  std::fflush(stdout);
++}
++
+ // ---------------------------------------------------------------------------
+ // Programs with a mark in every arm.
+ 
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
 index 0000000..668c9cd

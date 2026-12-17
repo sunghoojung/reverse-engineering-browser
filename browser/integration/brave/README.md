@@ -581,6 +581,31 @@ observer the Console installs only while exceptions are watched. Each hook
 costs one relaxed load while disarmed. See
 [native debugger observation v1](../../../protocol/native-debugger-observation-v1.md).
 
+## Stream end records (contract only)
+
+A stored session can say whether it is complete only if the browser reports,
+for each span of each event stream it numbered, the first and last sequence
+number it issued and how many of those numbers stand for events that never
+reached the broker. The record is `capture_stream_end` (type 54, category
+`runtime`, a 64-byte payload), written when a span ends: by the producer at a
+clean stop, or by the browser process for a renderer that exited, from the
+renderer's shared memory, with `stream_process_id` naming that renderer. The
+layout, the exact ledger
+`issued = stored + queue_drops + burned + refused + unpublished + excluded`,
+where `excluded_events` (bytes 12 to 16) counts the numbers the browser left out
+on purpose by a session rule, which only the browser counts and never the page,
+and the six reasons (including `stalled`, which a later record restates, and `reconfigured`,
+which ends a span of a stream that may go on) are in
+[capture completeness v1](../../../protocol/capture-completeness-v1.md). A
+writer and this tree's tests decode the same fixed bytes,
+[`capture-stream-end-v1.vectors.json`](../../../protocol/capture-stream-end-v1.vectors.json).
+The overlay that writes the record is not part of this tree yet. Until it is, a
+session from this browser reads `incomplete` with `browser_end_missing`, which
+is true. Each request body the browser reads burns one sequence number in
+builds through v0.6.0; a writer reports those in `burned_sequences`, and the
+verdict then says the store cannot show those numbers were not events
+(`burned_numbers_unverified`) instead of reading complete.
+
 ## Pausing debugger (experiment)
 
 These sources merged by maintainer decision without `make brave-probe-check`.
@@ -734,6 +759,45 @@ register. No embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
 
+V8 patch `0029` records JavaScript control flow into that stream. With
+`--reb-recording`, V8 runs only Ignition, flushes no bytecode, collects source
+positions eagerly and compiles on the main thread from no code cache, and every
+function starts with a `TraceEnter` bytecode that numbers it on its first run
+and appends its entry, its bytecode and the table to read it. The conditional
+jumps, `JumpLoop`, both switch bytecodes, `Return` and `SuspendGenerator` have
+traced twin handlers that an isolate swaps into its own dispatch table only
+while recording: the stock table and the stock bytecode are untouched, and a
+normal isolate allocates nothing. The two that leave a frame append a 0 as the
+last thing before they do, so that every frame leaves one word, which is how the
+caller of an entry is always the frame on top of a reader's stack. The unwinder
+appends `js_unwind` and `js_catch`, and the funnels that
+start work (embedder calls, microtasks, finalization cleanup, inspector
+evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
+`test-reb-js-recording` cctests decode the stream of a broad corpus and of
+generated programs and compare it with the calls the programs really made and
+with V8's own block coverage counters; they also print the recording overhead
+and bytes per executed bytecode. They count the arms of each jump and switch
+bytecode at each operand scale and fail unless every one that JavaScript can
+reach sees both, run the decoder over programs that put a mark in every arm,
+over JavaScript entered from Wasm and from a host function above a Wasm frame,
+over a debugger that stops at every location and with a `DebugBreak` on every
+jump, and over a hundred thousand functions from one eval. Code that a
+snapshot made without the flag holds has no `TraceEnter`: it is dropped when
+the snapshot loads and compiles again with one, and a function met without it
+anyway puts a `js_uncovered` record in the stream, which clears the JavaScript
+coverage bit, instead of stopping the page. The patch has no per-architecture
+code, and CI runs these tests on x64 and on the arm64 simulator.
+
+With `REB_JS_STREAM_DIR` set, each decoded run also writes what another reader
+needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
+chunk files, as the contract's stored layout), `<name>/marks.txt` (what
+`mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
+The stream carries its own bytecode table and function code, so nothing else
+registers them, and the text and name of every script as well (`js_script`, so a
+browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
+are V8's own copies, there to compare with the stream's. Without the variable
+nothing is written.
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`
@@ -748,6 +812,18 @@ arm64 half is compiled and its cctests run in V8's arm64 simulator in the
 `test-reb-wasm-flow` cctests run in the native V8 CI jobs; their vectors come from the independent model in
 [`tools/wasm-flow`](../../../tools/wasm-flow/README.md), and `make
 wasm-flow-check` fails when the copy inside the patch drifts from the model.
+
+With `0029` and `0030` both present the stream holds the records of both, and
+the decoder of the `test-reb-js-recording` cctests follows both: it reads the
+module bytes of each `wasm_module` blob, keeps Wasm frames on the same stack as
+the JavaScript frames, and takes the decisions and return bits of each from the
+stream. `RebJsCrossesIntoWasmAndBack` runs one program that calls Wasm from
+JavaScript and JavaScript from Wasm, four levels deep and with exceptions across
+both, and the decoder must end with every word used and the `mark()` calls and
+stacks of the real run. `RebJsUncoveredClearsOnlyTheJavaScriptBit` shows that a
+recording isolate claims both coverage bits and that a `js_uncovered` takes back
+the JavaScript bit alone. The JavaScript runs of that file set the Wasm flags
+that `--reb-recording` implies, as they do for the JavaScript tiers.
 
 ## Native JavaScript invocation identity (opt-in)
 

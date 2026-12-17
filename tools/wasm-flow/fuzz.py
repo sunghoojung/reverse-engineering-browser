@@ -129,7 +129,11 @@ class Gen:
         return bytes(a.b)
 
 
-def make_world(seed, fuel, host_p=0.5):
+def make_world(seed, fuel, host_p=0.5, log=None, host_is_native=False):
+    """`log`, when given, gets one list of host actions per host call, in call order:
+    ('mem', a, b), ('reenter', instance number, function index, propagate), ('throw',).
+    `host_is_native`: the hosts are not JavaScript, so no JavaScript frame is below a
+    function that a host calls and the caller of a re-entry is none."""
     rng = random.Random(seed)
     hrng = random.Random(seed ^ 0x5A5A)
     w = World(fuel=fuel, max_depth=rng.choice([6, 12, 40]))
@@ -145,32 +149,61 @@ def make_world(seed, fuel, host_p=0.5):
         mods.append(parse_module(build_module([('h', 'x%d' % i) for i in range(nimp)], bodies, table, 2)))
     targets = []        # (instance, function index) the host may re-enter
 
+    open_calls = []
+
+    def emit(op):
+        if log is not None:
+            open_calls[-1].append(op)
+
+    def entry(fn):
+        """The function as an import: one log entry per call."""
+        if log is None:
+            return fn
+
+        def logged(w, inst, pc):
+            cur = []
+            log.append(cur)
+            open_calls.append(cur)
+            try:
+                fn(w, inst, pc)
+            finally:
+                open_calls.pop()
+        return logged
+
     def h_rand(w, inst, pc):
-        struct.pack_into('<I', inst.mem, 0, hrng.getrandbits(32))
-        struct.pack_into('<I', inst.mem, 4, hrng.getrandbits(32))      # perturbs the Wasm PRNG
+        a, b = hrng.getrandbits(32), hrng.getrandbits(32)
+        struct.pack_into('<I', inst.mem, 0, a)
+        struct.pack_into('<I', inst.mem, 4, b)      # perturbs the Wasm PRNG
+        emit(('mem', a, b))
 
     def h_reenter(w, inst, pc):
         h_rand(w, inst, pc)
         if hrng.random() < host_p:
             tgt = hrng.choice(targets)
+            caller = hrng.getrandbits(16)
             try:
-                w.call_export(tgt[0], tgt[1], caller=hrng.getrandbits(16))
+                w.call_export(tgt[0], tgt[1], caller=None if host_is_native else caller)
             except InFlight as e:
-                if e.kind == 'term' or hrng.random() >= .6:
+                prop = e.kind == 'term' or hrng.random() >= .6
+                emit(('reenter', tgt[0].no, tgt[1], prop))
+                if prop:
                     raise           # a termination cannot be caught; otherwise the host lets it go
+                return
+            emit(('reenter', tgt[0].no, tgt[1], False))
 
     def h_throw(w, inst, pc):
         h_rand(w, inst, pc)
         if hrng.random() < .4:
+            emit(('throw',))
             raise InFlight('host')
         if hrng.random() < .3:
             h_reenter(w, inst, pc)
 
-    i2 = w.instantiate(mods[1], [('host', h_throw), ('host', h_reenter)])
-    i1 = w.instantiate(mods[0], [('host', h_rand), ('host', h_reenter), ('wasm', i2, 2)])
+    i2 = w.instantiate(mods[1], [('host', entry(h_throw)), ('host', entry(h_reenter))])
+    i1 = w.instantiate(mods[0], [('host', entry(h_rand)), ('host', entry(h_reenter)), ('wasm', i2, 2)])
     for inst in (i1, i2):
         targets += [(inst, inst.mod.nimports + k) for k in range(len(inst.mod.funcs))]
-    return w, mods, targets, hrng, h_throw, h_reenter
+    return w, mods, targets, hrng, entry(h_throw), entry(h_reenter)
 
 
 def run_case(seed, fuel):

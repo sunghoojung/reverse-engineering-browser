@@ -718,9 +718,23 @@ V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
 of 64-bit words from its creation on. Until an embedder installs a sink the
 words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
-register. Nothing appends branches and no embedder installs a sink yet. See the
+register. No embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
+
+V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
+Wasm records of that contract (modules, instances, entries, callees, traps,
+landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`
+then implies `--liftoff-only` and turns off the native module cache, inlining of
+Wasm into JavaScript, deopts, growable stacks and deserialized code, so no Wasm
+function runs in a tier that records nothing. A function that Liftoff cannot
+compile, or a build that is not x64 or arm64, stops the process instead of
+running unrecorded. The inline append (x64 and arm64) uses the scratch
+registers and calls the recorder out of line only for a full word. The
+arm64 half has not been compiled by anyone yet. The `test-reb-wasm-flow` cctests
+run in the native V8 CI job; their vectors come from the independent model in
+[`tools/wasm-flow`](../../../tools/wasm-flow/README.md), and `make
+wasm-flow-check` fails when the copy inside the patch drifts from the model.
 
 ## Native JavaScript invocation identity (opt-in)
 

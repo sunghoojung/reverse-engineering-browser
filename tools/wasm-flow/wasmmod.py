@@ -189,8 +189,10 @@ def build_module(imports, bodies, table, ntags=1):
     sec += section(4, vec([bytes([0x70, 0]) + uleb(max(1, len(table)))]))
     sec += section(5, vec([bytes([0]) + uleb(1)]))
     sec += section(13, vec([bytes([0]) + uleb(0)] * ntags))
+    # Every function is exported as f<k> (k counts from the first function that is not
+    # an import) and the memory as mem, so that a host written outside Python can reach it.
     sec += section(7, vec([name('f%d' % i) + bytes([0]) + uleb(len(imports) + i)
-                           for i in range(len(bodies))]))
+                           for i in range(len(bodies))] + [name('mem') + bytes([2, 0])]))
     if table:
         sec += section(9, vec([bytes([0, 0x41, 0, 0x0B]) + vec([uleb(t) for t in table])]))
     codes = []

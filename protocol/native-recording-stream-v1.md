@@ -190,19 +190,21 @@ function index (bits 19..0).
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
 | `0x20` | `wasm_module` | module number | the 32 bytes of the module's SHA-256, its byte length, blob number of its bytes |
-| `0x21` | `wasm_instance` | instance number | module number, then one word per imported function: bit 63 clear for a host function; set for a Wasm function, with its function reference in bits 47..0. More than 254 imports continue in `wasm_instance` records with the same number |
-| `0x22` | `wasm_enter` | function reference | bytecode offset of the nearest JavaScript frame below, whether it called directly, through a builtin or through the host; 2^32 - 1 when a Wasm frame is nearer or there is none |
+| `0x21` | `wasm_instance` | instance number | module number, then one word per imported function: bit 63 clear for a host function; set for a Wasm function, with its function reference in bits 47..0. More than 254 imports continue in `wasm_instance` records with the same number, each starting with the module number again |
+| `0x22` | `wasm_enter` | function reference | bytecode offset of the nearest JavaScript frame below, whether it called directly, through a builtin or through the host; 2^32 - 1 when a Wasm frame is nearer or there is none. A tail call out of a frame that a host entered appends it again |
 | `0x23` | `wasm_callee` | function reference | none |
 | `0x24` | `wasm_callee_host` | 0 | none |
-| `0x25` | `wasm_trap` | function reference | module offset (low 32 bits), trap reason (high 32); Wasm frames on the stack |
-| `0x26` | `wasm_land` | function reference | module offset of the handler, Wasm frames removed above it |
+| `0x25` | `wasm_trap` | function reference | module offset of the instruction (low 32 bits), trap reason (high 32): the `MessageTemplate` value of the V8 named in `stream_begin`; Wasm frames on the stack |
+| `0x26` | `wasm_land` | function reference | module offset of the `try` or `try_table` opcode that owns the handler, Wasm frames removed above it. A legacy `delegate` forwards the exception and appends no landing of its own |
 | `0x27` | `wasm_unwind` | Wasm frames removed | none |
-| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack |
-| `0x29` | `wasm_grow` | memory index | old pages, new pages or 2^64 - 1 for a refusal |
-| `0x2a` | `wasm_suspend` | stack number | none |
+| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode |
+| `0x29` | `wasm_grow` | memory index | old pages, new pages or 2^64 - 1 for a refusal. Only the `memory.grow` instruction writes it; `WebAssembly.Memory.grow` from JavaScript does not |
+| `0x2a` | `wasm_suspend` | stack number: the suspended stack, numbered from 1 in the order the isolate first used them | none |
 | `0x2b` | `wasm_resume` | stack number | none |
 
-Module and instance numbers count from 1 in each stream. A module offset is a
+Module and instance numbers count from 1 in each stream. An instance number of
+2^28 or more, or a function index of 2^20 or more, stops the process with a failed
+check, because a function reference could not hold it. A module offset is a
 byte offset in the module's wire bytes; 2^32 - 1 means the function prologue. A
 count of Wasm frames covers every frame whose prologue bit was appended, so a
 function that overflows the stack in its own prologue counts too.
@@ -212,15 +214,19 @@ function that overflows the stack in its own prologue counts too.
 | Where | Bits |
 | --- | --- |
 | function prologue, before the stack check | 1, always 1 |
-| `if`, `br_if`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail` | 1; 1 when the block is entered or the branch is taken |
+| `if`, `br_if`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail` | 1; 1 when the block is entered or the branch is taken. A `br_on_*` that Liftoff decides while compiling appends nothing |
 | `br_table` with *n* targets besides the default | the smallest width that holds 0..n, at least 1; the clamped index, so *n* is the default |
 | `br` to a loop | 1, always 1 |
-| after a call to an import, `call_indirect` or `call_ref` returns | 1, always 0 |
+| after any call that is not a tail call returns | 1, always 0 |
 | at a landing, for a handler with *n* clauses | the smallest width that holds 0..n; the clause taken, or *n* for none |
 
 `call_indirect`, `call_ref` and their tail forms append `wasm_callee` or
 `wasm_callee_host` after their checks pass. A direct call appends nothing: the
 callee's prologue bit stands for it. Tail calls have no return bit.
+
+The return bit follows every call that is not a tail call, not only calls to
+imports: a callee that tail-calls a host function leaves no frame behind, so
+without the bit a decoder could not tell where that host returned to.
 
 Each of these is needed. Without the prologue bit, the loop bit, the return bit,
 the one-bit minimum or the frame counts, two different executions can leave the

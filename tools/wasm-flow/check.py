@@ -18,6 +18,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cases
 import fuzz
+import golden
 from stream import Stream, decisions_of, is_record
 
 
@@ -56,6 +57,26 @@ def check_writer():
     print('writer: word layout, boundaries at 62 decisions for widths 1 to 24: ok')
 
 
+def check_patch_copy():
+    """The cctest data in the V8 patch is what golden.py writes now."""
+    root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    patch_dir = os.path.join(root, 'browser', 'integration', 'brave', 'patches', 'v8')
+    patches = sorted(f for f in os.listdir(patch_dir) if f.startswith('0030-'))
+    if not patches:
+        print('golden: no 0030 patch yet, the cctest data is not compared')
+        return True
+    with open(os.path.join(patch_dir, patches[0])) as f:
+        copy = golden.patch_copy(f.read())
+    if copy is None:
+        print('golden: %s does not add test/cctest/wasm/test-reb-wasm-flow-data.h' % patches[0])
+        return False
+    if copy != golden.render():
+        print('golden: the cctest data in %s differs from what golden.py writes; regenerate it' % patches[0])
+        return False
+    print('golden: the cctest data in %s is what golden.py writes' % patches[0])
+    return True
+
+
 def main(argv):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument('--cases', type=int, default=300, help='random worlds (default 300)')
@@ -66,7 +87,11 @@ def main(argv):
     bad, tot = fuzz.fuzz(args.cases, args.seed)
     print('fuzz: %d worlds from seed %d, %d mismatches' % (args.cases, args.seed, bad))
     fuzz.report(tot)
-    return 0 if ok and not bad else 1
+    hand, fuzzed = golden.all_scenarios()
+    print('golden: %d hand scenarios and %d random worlds for the V8 cctests: decoder and interpreter agree'
+          % (len(hand), len(fuzzed)))
+    shipped = check_patch_copy()
+    return 0 if ok and not bad and shipped else 1
 
 
 if __name__ == '__main__':

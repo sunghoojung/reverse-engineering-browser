@@ -14,7 +14,7 @@ from wasmmod import *
 PROLOGUE = 0xFFFFFFFF      # module offset of a function's prologue
 NO_CALLER = 0xFFFFFFFF     # wasm_enter: the caller is not JavaScript
 REASON_TERMINATION, REASON_OVERFLOW = 1, 2
-TRAP_OOB, TRAP_UNREACHABLE, TRAP_DIV0, TRAP_TABLE_OOB, TRAP_NULL = 2, 1, 6, 4, 5
+TRAP_OOB, TRAP_UNREACHABLE, TRAP_DIV0, TRAP_TABLE_OOB, TRAP_NULL, TRAP_REM0 = 2, 1, 6, 4, 5, 7
 
 # Ablation switches used by cases.py to show that each element is needed.
 ABL = set()
@@ -307,7 +307,7 @@ def exec_body(w, inst, fi, f):
                     r = (a2 * b2) & 0xFFFFFFFF
                 elif c in (0x6E, 0x70):
                     if b2 == 0:
-                        raise trap(TRAP_DIV0, pc)
+                        raise trap(TRAP_DIV0 if c == 0x6E else TRAP_REM0, pc)
                     r = a2 // b2 if c == 0x6E else a2 % b2
                 elif c == 0x71:
                     r = a2 & b2

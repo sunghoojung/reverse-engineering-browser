@@ -130,6 +130,9 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
 
   queue_mappings_.push_back(std::move(mapping));
   queue_.store(queue, std::memory_order_release);
+  // Before the emitters, so every number a record of this configuration takes
+  // is published; the mapping is kept for the life of the process.
+  NativeProbeSink::Get().BindSequenceQueue(queue);
   wasm_capture_epoch_.store(wasm_capture_epoch, std::memory_order_release);
   NativeProbeSink::Get().SetNativeWasmDispatchEmitter(&EmitWasmDispatch);
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(&EmitWasmIndirect);
@@ -221,6 +224,9 @@ void NativeProbeTransport::Disable() {
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(nullptr);
   NativeProbeSink::Get().SetNativeWasmExecutionEmitter(nullptr);
   NativeProbeSink::Get().SetEmitters(nullptr, nullptr, 0, 0, 0, false);
+  // After the emitters: a probe that is still running takes its last number
+  // from the queue, and every number after this one is refused.
+  NativeProbeSink::Get().UnbindSequenceQueue();
   queue_.store(nullptr, std::memory_order_release);
 }
 
@@ -259,7 +265,11 @@ bool NativeProbeTransport::EmitWasmDispatch(const NativeWasmDispatchObservation&
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -286,7 +296,11 @@ bool NativeProbeTransport::EmitWasmIndirect(const NativeWasmIndirectObservation&
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -313,7 +327,11 @@ bool NativeProbeTransport::EmitWasmExecution(const NativeWasmExecutionObservatio
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -341,7 +359,9 @@ bool NativeProbeTransport::EmitNativeGuest(const NativeGuestCapture& capture,
                                            std::uint64_t generation) noexcept {
   auto& transport = Get();
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(capture.dispatch, generation) ||
+  if (!epoch || capture.dispatch.header.sequence_number == 0 ||
+      capture.invocation.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(capture.dispatch, generation) ||
       capture.bytecode_bytes.size() > kNativeGuestSnapshotLimit ||
       capture.adapter_json.size() > kNativeGuestAdapterLimit)
     return false;
@@ -352,6 +372,10 @@ bool NativeProbeTransport::EmitNativeGuest(const NativeGuestCapture& capture,
   const auto invocation = EventRecordBytes(capture.invocation);
   const auto dispatch = EventRecordBytes(capture.dispatch);
   transport.FlushWasmRecords();
+  // The invocation marker repeats its number in each sample of an activation:
+  // only its first send is a new number.
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(capture.invocation_is_new ? 2 : 1);
   (*host)->CaptureNativeGuest(
       epoch, invocation, dispatch, capture.execution_context_id, capture.document_token_high,
       capture.document_token_low, std::string(capture.source_url),
@@ -363,7 +387,7 @@ bool NativeProbeTransport::EmitNativeGuestHost(const NativeProbeEvent& event,
                                                std::uint64_t generation) noexcept {
   auto& transport = Get();
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
-  if (!epoch || !event.header.parent_event_id ||
+  if (!epoch || !event.header.parent_event_id || event.header.sequence_number == 0 ||
       !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
@@ -371,6 +395,8 @@ bool NativeProbeTransport::EmitNativeGuestHost(const NativeProbeEvent& event,
       !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   transport.FlushWasmRecords();
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(1);
   (*host)->CaptureNativeGuestHost(epoch, EventRecordBytes(event));
   return true;
 }
@@ -382,7 +408,7 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
                                               const std::string_view target,
                                               const std::uint64_t generation) noexcept {
   auto& transport = Get();
-  if (!transport.queue_.load(std::memory_order_acquire) ||
+  if (!transport.queue_.load(std::memory_order_acquire) || child.header.sequence_number == 0 ||
       !NativeProbeSink::Get().CanAdmitEvent(child, generation)) {
     return false;
   }
@@ -391,6 +417,8 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
     return false;
   }
   transport.FlushWasmRecords();
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(1);
   (*host)->CaptureRendererTarget(EventRecordBytes(child), std::string(origin), std::string(target));
   return true;
 }
@@ -417,9 +445,17 @@ NativeProbeEmitStatus NativeProbeTransport::EmitEvent(
   // publishes that queue before enabling its new sink generation. A stale
   // producer can therefore finish only in the retained old mapping, never in
   // a replacement mapping (including reconfiguration with the same session ID).
-  if (!queue || !NativeProbeSink::Get().CanAdmitEvent(event, config_generation)) {
+  // Number 0: the stream ended and no successor is bound yet, so the record is
+  // in no stream and nothing counts it.
+  if (event.header.sequence_number == 0) {
     return NativeProbeEmitStatus::kRejected;
   }
+  if (!queue || !NativeProbeSink::Get().CanAdmitEvent(event, config_generation)) {
+    NativeProbeSink::Get().NoteSequenceUnadmitted();
+    return NativeProbeEmitStatus::kRejected;
+  }
+  // A full or closed queue counts the refusal itself, in records and in
+  // numbers (NativeProbeQueue::TryPush).
   if (!queue->TryPush(event, NativeProbeDropWeight(event))) {
     return NativeProbeEmitStatus::kQueueFull;
   }
@@ -497,8 +533,14 @@ void NativeProbeTransport::WasmRecordBatch::Send() {
 void NativeProbeTransport::WasmRecordBatch::SendLocked() {
   if (records.empty())
     return;
-  if (host)
+  // Before the send, so a number is never both in the browser's hands and
+  // missing from this count; a process killed between the two leaves a
+  // number the browser reads as missing and reports.
+  if (host) {
+    if (queue)
+      queue->NoteNumbersSentByMojo(records.size());
     host->CaptureWasmRecords(epoch, std::move(records));
+  }
   records.clear();
 }
 
@@ -534,8 +576,10 @@ void NativeProbeTransport::AppendWasmRecord(const mojo::SharedRemote<mojom::Nati
     if (batch.epoch != epoch)
       batch.SendLocked();
     // A batch goes to the remote its first record was recorded with.
-    if (batch.records.empty())
+    if (batch.records.empty()) {
       batch.host = host;
+      batch.queue = queue_.load(std::memory_order_acquire);
+    }
     batch.epoch = epoch;
     batch.records.push_back(std::move(record));
     if (batch.records.size() >= kWasmRecordsPerMessage) {

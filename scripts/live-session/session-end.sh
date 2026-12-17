@@ -29,6 +29,23 @@ last_log_line() {
   printf '%s\n' "${line:-nothing}"
 }
 
+# What the browser's capture transport wrote to its own stderr as it stopped: a
+# REB_TRANSPORT_LOSS line names the records it could not deliver to the broker
+# (a lost connection, or a quit that ran out of time), a REB_TRANSPORT_FLUSH
+# line the count it delivered at a clean quit. A sentence for the end report,
+# empty when the log has neither. Only a line that starts the log line counts:
+# Chromium's own copy of it carries a prefix.
+transport_note() {
+  local loss flush
+  loss="$(grep -E '^REB_TRANSPORT_LOSS ' "${brave_log}" 2>/dev/null | tail -n 1 | cut -c1-400 || true)"
+  flush="$(grep -E '^REB_TRANSPORT_FLUSH ' "${brave_log}" 2>/dev/null | tail -n 1 | cut -c1-400 || true)"
+  if [[ -n "${loss}" ]]; then
+    printf ' The browser reported records it could not deliver to the broker: %s.' "${loss#REB_TRANSPORT_LOSS }"
+  elif [[ -n "${flush}" ]]; then
+    printf ' The browser delivered its queue to the broker at quit: %s.' "${flush#REB_TRANSPORT_FLUSH }"
+  fi
+}
+
 # Why the session closed when Brave or a helper stopped on its own, in
 # `stop_cause`, and the launcher's exit status in `stop_status`: 0 for an end
 # the researcher chose, so the app does not show it as a fault. Quitting Brave
@@ -41,10 +58,10 @@ brave_stopped() {
   reap_child "${brave_pid}"
   brave_pid=""
   if [[ "${child_ending}" == "exited with status 0" ]]; then
-    stop_cause="Brave was closed, so the live session ended. Its evidence stays in ${session_directory}."
+    stop_cause="Brave was closed, so the live session ended. Its evidence stays in ${session_directory}.$(transport_note)"
     stop_status=0
   else
-    stop_cause="Brave ${child_ending}, so the live session ended. See: ${brave_log}"
+    stop_cause="Brave ${child_ending}, so the live session ended.$(transport_note) See: ${brave_log}"
   fi
 }
 helper_stopped() {
@@ -118,4 +135,8 @@ else
   fi
   wait "${broker_pid}"
   broker_pid=""
+  transport_summary="$(transport_note)"
+  if [[ -n "${transport_summary}" ]]; then
+    echo "Capture transport:${transport_summary}"
+  fi
 fi

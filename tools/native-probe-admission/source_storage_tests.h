@@ -7,6 +7,7 @@
 
 #include "compiled_script_tests.h"
 #include "refused_compile_tests.h"
+#include "wasm_module_record_tests.h"
 
 namespace {
 using SteadyClock = std::chrono::steady_clock;
@@ -363,4 +364,51 @@ void OversizedScriptAndModuleAreRecords() {
     assert(payload.start_line == 3 && payload.start_column == 4 && payload.script_id == 0);
     assert(payload.source_length == 100);
   }
+}
+
+// Every number a source or module record takes ends as a record its stream
+// carries or a count, and a stream the browser has ended issues none: the
+// record is not made, no text is sent, the credit it would have held is not
+// kept, and the closed queue counts the refused take.
+void SourceRecordsTakeTheNumbersOfTheirStream() {
+  ConfigureCompiledScripts(true);
+  const auto first = std::make_unique<NativeProbeQueue>();
+  sink.BindSequenceQueue(first.get());
+  const std::uint64_t begin = first->FirstSequence();
+  // A control: with the numbering open a text and a module each take one
+  // number, carry it in their record and send their bytes.
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 1, ScriptBytes(1)));
+  sink.RecordCompiledScript(WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                                       NativeCompiledScriptOutcome::kCompiled, 30, ValidModule()));
+  assert(compiled_events.size() == 2 && compiled_sources.size() == 2);
+  assert(compiled_events[0].header.sequence_number == begin);
+  assert(compiled_events[1].header.sequence_number == begin + 1);
+  assert(first->NextSequence() == begin + 2 && first->ClosedTakes() == 0);
+  sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
+
+  // The browser ends the stream. Nothing is sent for the text that would have
+  // held all the credit, nor for a module, and each take is counted once.
+  const std::uint64_t at_close = first->Close();
+  sink.RecordCompiledScript(CreditHog(2));
+  sink.RecordCompiledScript(WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                                       NativeCompiledScriptOutcome::kSyntaxError, 0,
+                                       MalformedModule(), "bad module"));
+  assert(compiled_events.size() == 2 && compiled_sources.size() == 2);
+  assert(first->ClosedTakes() == 2);
+  // The refused takes moved the retired queue's own word, which is why the
+  // next stream continues from the number the close returned and not from it.
+
+  // The next stream continues from the number the close returned, and the
+  // credit the refused text would have held was never kept: a text that takes
+  // all of it is still sent.
+  const auto second = std::make_unique<NativeProbeQueue>();
+  second->SetStartHint(at_close);
+  sink.BindSequenceQueue(second.get());
+  assert(second->FirstSequence() == at_close);
+  sink.RecordCompiledScript(CreditHog(3));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  assert(compiled_events.back().header.sequence_number == at_close);
+  assert(second->NextSequence() == at_close + 1 && second->ClosedTakes() == 0);
+  sink.ForgetSequenceQueueForTesting();
+  first->ReopenSequencesForTesting();
 }

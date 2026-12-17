@@ -343,6 +343,11 @@ class NativeArtifactCaptureSink final {
   // and held Wasm observation into a gap in its own slot, publishing held
   // hosts unparented.
   void FlushPendingWork(std::string_view guest_reason, std::string_view wasm_reason);
+  // Settles every transfer still waiting for the receiver as failed, naming
+  // detail, while the emitter can still record the result. A configuration
+  // that ends otherwise drops them: its acknowledgments arrive after the
+  // generation moved on and are ignored.
+  void FailArtifactsInFlight(const std::string& detail);
   std::vector<GuestGroup> guest_groups_;
   std::map<GuestEventKey, GuestInvocation> guest_invocations_;
   std::map<GuestEventKey, GuestDispatch> guest_dispatches_;

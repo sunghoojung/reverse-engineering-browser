@@ -3142,9 +3142,18 @@ void NativeProbeSink::NoteVmDispatchLoss(const std::uint64_t generation,
 
 NativeProbeEmitStatus NativeProbeSink::EmitStatus(const NativeProbeEvent& event,
                                                   const std::uint64_t generation) const noexcept {
+  // Number 0 is a record the numbering refused (the stream ended and no
+  // successor is bound yet): it is in no stream, so nothing counts it.
+  if (event.header.sequence_number == 0) {
+    return NativeProbeEmitStatus::kRejected;
+  }
   const auto emitter = emitter_.load(std::memory_order_acquire);
-  return emitter && CanAdmitEvent(event, generation) ? emitter(event, generation)
-                                                     : NativeProbeEmitStatus::kRejected;
+  if (emitter && CanAdmitEvent(event, generation)) {
+    return emitter(event, generation);
+  }
+  // It took a number and goes no further: its stream counts it.
+  next_sequence_.NoteUnadmitted();
+  return NativeProbeEmitStatus::kRejected;
 }
 
 void NativeProbeSink::PublishVmDispatchBudgetGap() noexcept {
@@ -6014,6 +6023,7 @@ void NativeProbeSink::RecordNativeWasmGuest(std::uint64_t execution_context_id,
     invocation.inline_payload = EncodeNativeWasmGuestInvocationPayload(payload);
   }
   capture.invocation = state->invocation_event;
+  capture.invocation_is_new = new_marker;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.parent_event_id = capture.invocation.header.sequence_number;
   NativeWasmGuestDispatchPayload payload;

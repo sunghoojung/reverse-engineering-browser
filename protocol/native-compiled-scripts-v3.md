@@ -402,6 +402,19 @@ record's digest, length and lineage do not. The renderer reports
 `not_permitted`, and the browser independently refuses both capture origins
 outside content capture with `script_source_capture_disabled`.
 
+### Sequence numbers
+
+A record takes its number from the stream of the process it belongs to, only
+when it is offered to that stream, and the number then ends as a record the
+stream carries or a count ([native stream end](native-stream-end-v1.md)): a
+record the full ring refuses is counted as a dropped number, and one the sink
+turns away before the ring (the configuration ended while it was made) as an
+unadmitted number. When the browser has ended the stream the renderer is given
+number 0, and the record is not made: no record, no text, no gap and no credit
+held for the text, and the closed queue counts the refused take. This holds for
+a script, a module, a Wasm module and the gaps beside them, so a record that
+exists carries a number its stream accounts for.
+
 ## Limits
 
 No source is too large and no session runs out of source. What bounds memory

@@ -24,6 +24,20 @@ grace_deadline() {
   echo $((SECONDS + $1 + 1))
 }
 
+# How long the browser gets to exit after SIGTERM before it is killed. Chromium
+# tears down its renderers and flushes its profile on a quit, and its capture
+# probes send their last records and final counts while it does. The broker
+# reads the connection until the browser closes it, for at most its own bound
+# (kDefaultDrainSeconds in services/event-broker/main.cpp, 30 s), which is
+# longer than this grace so a browser that is killed here has closed its
+# connection before the broker gives up. REB_BROWSER_STOP_GRACE_SECONDS can
+# shorten it, for the launcher's own tests; it cannot lengthen it.
+browser_stop_grace=20
+if [[ "${REB_BROWSER_STOP_GRACE_SECONDS:-}" =~ ^[1-9][0-9]?$ ]] &&
+   ((REB_BROWSER_STOP_GRACE_SECONDS < browser_stop_grace)); then
+  browser_stop_grace="${REB_BROWSER_STOP_GRACE_SECONDS}"
+fi
+
 # An open native UI can keep HTTP event streams alive during graceful shutdown.
 # Signal every owned child before waiting so one blocked helper cannot postpone
 # shutdown of the others. All children share one bounded grace period.
@@ -83,7 +97,16 @@ cleanup() {
       *) unrecorded+=("${job_pid}") ;;
     esac
   done
-  stop_processes 5 "${brave_pid}" "${analyzer_pid}" "${broker_pid}" \
+  # The browser stops first and is waited for, then the rest. The broker reads
+  # the browser's connection until the browser closes it, so the browser's last
+  # records and its stream end records reach the store only if the broker is
+  # still reading when the browser sends them. A broker and a receiver that are
+  # signalled together with the browser stop before they arrive.
+  if [[ -n "${brave_pid}" ]]; then
+    stop_processes "${browser_stop_grace}" "${brave_pid}"
+    brave_pid=""
+  fi
+  stop_processes 5 "${analyzer_pid}" "${broker_pid}" \
     "${artifact_receiver_pid}" "${ui_pid}" ${unrecorded[@]+"${unrecorded[@]}"}
   artifact_receiver_pid=""
   if [[ -S "${socket_path}" ]]; then

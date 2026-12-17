@@ -273,8 +273,13 @@ const role = process.argv[2];
 const root = process.env.REB_CLEANUP_TEST_ROOT;
 process.on("SIGTERM", () => {
   writeFileSync(join(root, role + ".term"), String(Date.now()));
-  if (!process.env.REB_CLEANUP_TEST_STUBBORN.split(",").includes(role)) process.exit(0);
+  if (process.env.REB_CLEANUP_TEST_STUBBORN.split(",").includes(role)) return;
+  // A browser that takes a while to quit, as Chromium does while it flushes.
+  const slow = role === "browser" ? Number(process.env.REB_CLEANUP_TEST_BROWSER_SLOW_MS || 0) : 0;
+  if (slow > 0) setTimeout(() => process.exit(0), slow);
+  else process.exit(0);
 });
+process.on("exit", () => writeFileSync(join(root, role + ".exit"), String(Date.now())));
 // The broker's graceful stop request; Node would otherwise start its inspector.
 process.on("SIGUSR1", () => {
   writeFileSync(join(root, role + ".usr1"), String(Date.now()));
@@ -296,7 +301,15 @@ setInterval(() => {}, 1000);
     // closes does: an end they chose, reported with status 0.
     {name: "responsive-browser-exit", stubborn: [], signal: "browser", code: 0},
     {name: "shared-grace-and-analyzer-worker", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
-    {name: "coordinator-cancellation", stubborn: [], signal: "coordinator", code: 143},
+    // The browser quits slowly after SIGTERM. The broker and the receiver must
+    // not hear of the stop until it has gone: they read its last records and
+    // final counts while it shuts down.
+    {name: "coordinator-cancellation", stubborn: [], signal: "coordinator", code: 143,
+      slowBrowser: 700, browserFirst: "exit"},
+    // A browser that ignores SIGTERM is killed after its own grace, still
+    // before anything else is signalled.
+    {name: "stubborn-browser-is-killed-first", stubborn: [], signal: "coordinator", code: 143,
+      browserStubborn: true, grace: 1, browserFirst: "killed", longest: 9000},
     {name: "browser-exits-without-connecting", stubborn: [], signal: null, code: 1, embedded: 0, longest: 12500},
   ]) {
     const embedded = scenario.embedded ?? 1;
@@ -329,8 +342,11 @@ touch "\${session_handshake}"
 ${monitor}`);
     const child = spawn("bash", [script], {
       detached: true,
-      env: {...process.env, REB_CLEANUP_TEST_ROOT: directory, REB_CLEANUP_TEST_STUBBORN: scenario.stubborn.join(","),
-        REB_CLEANUP_TEST_BROWSER_EXIT: embedded ? "" : "1"},
+      env: {...process.env, REB_CLEANUP_TEST_ROOT: directory,
+        REB_CLEANUP_TEST_STUBBORN: [...scenario.stubborn, ...(scenario.browserStubborn ? ["browser"] : [])].join(","),
+        REB_CLEANUP_TEST_BROWSER_EXIT: embedded ? "" : "1",
+        REB_CLEANUP_TEST_BROWSER_SLOW_MS: String(scenario.slowBrowser ?? 0),
+        REB_BROWSER_STOP_GRACE_SECONDS: scenario.grace ? String(scenario.grace) : ""},
     });
     let output = "";
     for (const pipe of [child.stdout, child.stderr]) pipe.on("data", chunk => { output = (output + chunk).slice(-16384); });
@@ -387,6 +403,23 @@ ${monitor}`);
       // Only an embedded session owns a handshake file.
       if (embedded) await assert.rejects(access(handshake));
       for (const [role, pid] of Object.entries(pids)) assert.equal(alive(pid), false, `${scenario.name} orphaned ${role} ${pid}\n${output}`);
+      if (scenario.browserFirst) {
+        const at = async name => Number(await readFile(join(directory, name), "utf8"));
+        const browserTerm = await at("browser.term");
+        const others = await Promise.all(["broker", "receiver", "ui", "analyzer"].map(role => at(`${role}.term`)));
+        // Nothing else hears of the stop until the browser has gone: it quit
+        // (`exit`) or was killed after its grace and never wrote an exit.
+        assert(Math.min(...others) >= browserTerm, `Helpers were signalled before the browser: ${others} ${browserTerm}`);
+        if (scenario.browserFirst === "exit") {
+          const gone = await at("browser.exit");
+          assert(gone - browserTerm >= 500, `The fixture browser did not take its time to quit: ${gone - browserTerm}ms`);
+          assert(Math.min(...others) >= gone, `Helpers were signalled before the browser had exited: ${others} ${gone}`);
+        } else {
+          assert.match(output, new RegExp(`forcing owned child ${pids.browser} to stop`));
+          assert(Math.min(...others) - browserTerm >= 1000, `The stubborn browser was not given its grace: ${others} ${browserTerm}`);
+          await assert.rejects(access(join(directory, "browser.exit")));
+        }
+      }
       if (scenario.stubborn.length) {
         for (const role of scenario.stubborn) assert.match(output, new RegExp(`forcing owned child ${pids[role]} to stop`));
         // The shared grace is wall-clock time, so stubborn helpers get all of it.

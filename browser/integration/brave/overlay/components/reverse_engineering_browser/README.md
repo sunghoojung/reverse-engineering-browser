@@ -330,14 +330,16 @@ the pending omitted count and starts a new ring. See
 [overflow identities](../../../../../../protocol/native-wasm-dispatch-v1.md#overflow-identities).
 Full Wasm records do not use the probe queue: each renderer thread sends them
 to `NativeProbeHost` in `CaptureWasmRecords` batches of up to 512, flushed
-when the recording task ends and before the thread's next other message. See
+when the recording task ends, before the thread's next other message, and by the
+IO thread at most 20 ms after the batch's first record. See
 [batches](../../../../../../protocol/native-wasm-dispatch-v1.md#producer-and-identity).
 See the [capability boundary and acceptance gates](../../../../../../protocol/vm-opcode-workspace-v2.md#native-browser-capability-boundary).
-The VM category also permits 32-byte through 16-MiB snapshots of runtime-created
-`ArrayBuffer`, `Uint8Array`, `Uint16Array`, and `Uint32Array` data. The V8 hook
-uses an embedder callback and never wraps JavaScript constructors. At most 16
-snapshots are submitted per renderer and per browser session, then all bytes
-use the existing bounded artifact transfer queue.
+The VM category also permits snapshots, from 32 bytes and with no maximum, of
+runtime-created `ArrayBuffer`, `Uint8Array`, `Uint16Array`, and `Uint32Array`
+data. The V8 hook uses an embedder callback and never wraps JavaScript
+constructors. At most 64 snapshots are submitted per renderer and 1024 per
+browser session, one for each content of a script; all bytes use the existing
+bounded artifact transfer queue.
 
 Native JavaScript dispatch observations (`js_dispatch_observation`, event 21)
 use `common/native_js_dispatch.h` for the 128-byte payload and the fixed 44-byte

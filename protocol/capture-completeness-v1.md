@@ -675,8 +675,8 @@ list them, and says so under "What it cannot see".
 **Nothing changes without `complete_recording`.** A configuration that says
 false, or that does not say, adds no recording cause, and the three gap events
 are `named_gap` as before. A `recording/` folder or a report in the folder of
-a session whose configuration says there was no complete recording contradicts
-the configuration, and is `configuration_contradicts_store` (unproven), as a
+a session whose configuration says there was no complete recording, or does not
+say, contradicts the configuration, and is `configuration_contradicts_store` (unproven), as a
 receiver's record does beside `artifact_receiver: false`.
 
 The answer's `recording` object gives the state (`judged`, `not_judged_yet`,
@@ -766,7 +766,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
-| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or says no complete recording and the folder holds a `recording/` folder or its report. |
+| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a complete recording and the folder holds a `recording/` folder or its report. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
 | `recording_not_judged_yet` | unproven | A complete recording while the session or its recorder runs. |
 | `recording_report_missing` | unproven | A complete recording of an ended session with no verification report. |
@@ -806,11 +806,11 @@ purpose, each with the reason:
 | `expired` against numbers the ledgers lack | Expired records took numbers in the browser's streams, so both show them, and both are loss. The word of the verdict is the same, and the counts describe different things (records the broker turned away; numbers a stream lacks). They are not subtracted from one another. |
 | `origin_trace_lines` and `request_signal_lines` against their files | Those stores hold analysis derived from the events, which the evidence can rebuild. Capture and interpretation stay separate: a derived store that differs is not evidence lost. |
 | The receiver's `streams.opened` against what it finished, aborted, abandoned or left open | Both numbers are one record's own, not two parts of the session. The manifest against `artifacts.accepted` is the check of what the receiver stored. |
+| The report's words against the events' counts | A recording's words are V8's, and an event is the browser's: different units, with no fixed ratio. The report decides what the recording holds, the events decide what the browser said, and they meet in one cause without being subtracted. |
+| The recording's streams against the event store's streams | A stream of the recording is a thread (workers included), a stream of the event store a process; the two do not map one to one. |
 | `drain.records` and `drain.stream_ends` against `counters` | One record's own numbers, and `connection.records_received` is already compared with what the broker handled. |
 | A manifest entry no event names | An artifact an analyzer wrote or one whose event was refused is still stored, so an entry nothing names is not a loss. |
 | An artifact's byte size or SHA-256 in an event against the manifest's | The events that carry them are the receiver's acknowledgment of the same store the manifest holds; `verify=contents` hashes the blobs against the manifest. |
-| The report's words against the events' counts | A recording's words are V8's, and an event is the browser's: different units, with no fixed ratio. The report decides what the recording holds, the events decide what the browser said, and they meet in one cause without being subtracted. |
-| The recording's streams against the event store's streams | A stream of the recording is a thread (workers included), a stream of the event store a process; the two do not map one to one. |
 | Wall-clock times (the broker's against the browser's) | They are different clock domains (the browser's steady clock against the broker's time ticks), so a difference is not evidence of anything. |
 
 A pair that stays out must not change a verdict by omission: where a number is

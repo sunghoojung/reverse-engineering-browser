@@ -623,19 +623,25 @@ pub(super) fn assess(
 ) -> (Value, Option<&'static str>) {
     let files = inputs.files;
     let recording = &files.recording;
-    match complete_recording(files) {
-        None => return (json!({"complete_recording": null}), None),
-        Some(false) => {
-            if recording.folder || recording.report != Report::Absent {
-                causes.push(Cause::new(
-                    "configuration_contradicts_store",
-                    Certainty::Unproven,
-                    "The capture configuration says the session was not a complete recording, but the session folder holds a recording folder or its verification report. One of them does not describe this session, so neither is taken as its recording.",
-                ));
-            }
-            return (json!({"complete_recording": false}), None);
+    let said = complete_recording(files);
+    if said != Some(true) {
+        // A configuration that is missing or unreadable is its own cause.
+        let readable = matches!(files.configuration, Record::Present(_));
+        if readable && (recording.folder || recording.report != Report::Absent) {
+            causes.push(Cause::new(
+                "configuration_contradicts_store",
+                Certainty::Unproven,
+                format!(
+                    "The capture configuration {}, but the session folder holds a recording folder or its verification report. One of them does not describe this session, so neither is taken as its recording.",
+                    if said.is_some() {
+                        "says the session was not a complete recording"
+                    } else {
+                        "does not say whether the session was a complete recording"
+                    }
+                ),
+            ));
         }
-        Some(true) => {}
+        return (json!({"complete_recording": said}), None);
     }
     let events = gap_events(inputs);
     let live = broker.ending == Ending::Live || recording.recorder_active == Some(true);

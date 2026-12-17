@@ -518,6 +518,26 @@ fn a_recording_beside_a_configuration_that_says_there_was_none_is_a_contradictio
         "unproven"
     );
     assert!(!has(&verdict, "recording_incomplete"));
+    // So is a configuration that leaves the field out, or holds no true or
+    // false in it: the recording on disk is never passed over without a word.
+    for value in [None, Some(json!("true"))] {
+        let mut case = whole_recording();
+        let Record::Present(configuration) = &mut case.files.configuration else {
+            panic!("the case has a configuration");
+        };
+        let fields = configuration.as_object_mut().unwrap();
+        match value {
+            None => fields.remove("complete_recording"),
+            Some(value) => fields.insert("complete_recording".to_owned(), value),
+        };
+        let verdict = case.verdict();
+        assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+        assert_eq!(
+            certainty(&verdict, "configuration_contradicts_store"),
+            "unproven"
+        );
+        assert_eq!(verdict["recording"], json!({"complete_recording": null}));
+    }
 }
 
 #[test]

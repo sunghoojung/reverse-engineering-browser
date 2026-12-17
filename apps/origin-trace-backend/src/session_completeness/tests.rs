@@ -177,7 +177,9 @@ fn a_named_exclusion_is_not_a_loss() {
 
 #[test]
 fn nothing_faulty_ever_reads_complete() {
-    let faults: Vec<(&str, Box<dyn Fn(&mut Case)>, &str)> = vec![
+    /// A named fault, how it breaks a clean case and the cause it must raise.
+    type Fault<'a> = (&'a str, Box<dyn Fn(&mut Case)>, &'a str);
+    let faults: Vec<Fault> = vec![
         (
             "broker killed",
             Box::new(|c| {

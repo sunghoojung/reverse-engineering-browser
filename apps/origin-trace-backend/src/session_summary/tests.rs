@@ -5,6 +5,7 @@ use super::*;
 mod exclusions;
 mod gaps;
 mod requests;
+mod scripts;
 
 /// The summary of a store, from its event index on disk beside it.
 fn summarize(store: &Path, artifacts: &Path, state: &CaptureState<'_>) -> Value {

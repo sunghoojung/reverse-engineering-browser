@@ -26,6 +26,7 @@ mod exclusions;
 mod header_coverage;
 mod meanings;
 mod refusals;
+mod script_sources;
 mod stored;
 #[cfg(test)]
 mod tests;
@@ -38,6 +39,7 @@ use meanings::{
     refusal_meaning,
 };
 use refusals::Refusals;
+use script_sources::ScriptSources;
 use stored::Stored;
 
 /// What the answer lists; each list says how many it leaves out.
@@ -151,6 +153,7 @@ pub(crate) struct Fold {
     request_tabs: RequestTabs,
     refusals: Refusals,
     header_coverage: HeaderCoverage,
+    script_sources: ScriptSources,
 }
 impl Fold {
     pub(crate) fn record(&mut self, event: &Value) {
@@ -159,6 +162,7 @@ impl Fold {
         self.request_tabs.record(event);
         self.refusals.record(event);
         self.header_coverage.record(event);
+        self.script_sources.record(event);
     }
 
     pub(crate) fn write(&mut self, transaction: &Transaction<'_>) -> Result<()> {
@@ -166,7 +170,8 @@ impl Fold {
         self.exclusions.write(transaction)?;
         self.request_tabs.write(transaction)?;
         self.refusals.write(transaction)?;
-        self.header_coverage.write(transaction)
+        self.header_coverage.write(transaction)?;
+        self.script_sources.write(transaction)
     }
 }
 
@@ -185,23 +190,34 @@ pub fn build(
     deadline: Instant,
 ) -> Result<Value> {
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
-    let (position, stopped, stored) = match indexes.summary_index(deadline)? {
-        Some(index) => {
-            let stored = Stored::read(index.connection, &index.position)?;
-            (index.position, index.stopped, stored)
-        }
-        None => (
-            Position {
-                epoch: String::new(),
-                indexed_to: 0,
-                scanned_to: 0,
-                file_end: 0,
-                reopened: false,
-            },
-            None,
-            Stored::empty(),
-        ),
-    };
+    let (position, stopped, stored, scripts, script_checks) =
+        match indexes.summary_index(deadline)? {
+            Some(index) => {
+                let stored = Stored::read(index.connection, &index.position)?;
+                let (scripts, script_checks) =
+                    script_sources::document(index.connection, artifacts, deadline)?;
+                (
+                    index.position,
+                    index.stopped,
+                    stored,
+                    scripts,
+                    script_checks,
+                )
+            }
+            None => (
+                Position {
+                    epoch: String::new(),
+                    indexed_to: 0,
+                    scanned_to: 0,
+                    file_end: 0,
+                    reopened: false,
+                },
+                None,
+                Stored::empty(),
+                script_sources::empty_document(),
+                Vec::new(),
+            ),
+        };
     let events_scope = if stopped.is_some() {
         "stopped"
     } else if position.caught_up(event_index::RECORD_BYTES as u64) {
@@ -334,6 +350,7 @@ pub fn build(
     for (reason, count) in &stored.missing {
         checks.push(missing_check(reason, *count));
     }
+    checks.extend(script_checks);
     let totals = &stored.totals;
     let drops = totals.queue_drops;
     let named: u64 = totals.named_gaps.iter().map(|gap| gap.count).sum();
@@ -603,6 +620,7 @@ pub fn build(
             let (name, unit) = exclusion_class(*class).unwrap();
             json!({"class": name, "unit": unit, "count": count.to_string()})
         }).collect::<Vec<_>>(),
+        "script_sources": scripts,
         "artifacts": {
             "scope": if manifest.stopped.is_some() { "stopped" } else if manifest.complete { "store" } else { "indexing" },
             "scan_end": manifest.indexed_to.to_string(),

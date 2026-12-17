@@ -23422,7 +23422,7 @@
       "Event": {
         "type": "object",
         "additionalProperties": true,
-        "description": "Native event record validated before HTTP delivery for protocol version, canonical identifiers, process ID, and bounded hexadecimal payload consistency. Additional native record fields remain extensible; see protocol/README.md. This schema does not yet describe every native event field. wasm_dispatch_observation and wasm_indirect_observation responses from get_events and wait_for_events include wasm_observation, js_invocation_start, js_invocation_settle and js_invocation_request responses include js_invocation, the six debugger observation types (40 to 45) include debugger_observation, and every read that returns broker_refusal records includes broker_refusal. The payload hex remains.",
+        "description": "Native event record validated before HTTP delivery for protocol version, canonical identifiers, process ID, and bounded hexadecimal payload consistency. Additional native record fields remain extensible; see protocol/README.md. This schema does not yet describe every native event field. wasm_dispatch_observation and wasm_indirect_observation responses from get_events and wait_for_events include wasm_observation, js_invocation_start, js_invocation_settle and js_invocation_request responses include js_invocation, the six debugger observation types (40 to 45) include debugger_observation, and every read that returns broker_refusal records includes broker_refusal, and every valid script_compiled record includes compiled_script. The payload hex remains.",
         "properties": {
           "wasm_observation": {
             "$ref": "#/components/schemas/WasmObservationDecode"
@@ -23435,6 +23435,9 @@
           },
           "broker_refusal": {
             "$ref": "#/components/schemas/BrokerRefusalDecode"
+          },
+          "compiled_script": {
+            "$ref": "#/components/schemas/CompiledScriptDecode"
           }
         }
       },
@@ -45573,6 +45576,199 @@
           }
         }
       },
+      "CompiledScriptDecode": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "Read-path decode of one valid script_compiled record (protocol/native-compiled-scripts-v3.md), placed beside the unchanged payload hex. A record the validators refuse has no decode. outcome, origin and world_id are null for a record written before version 3, which has none of them.",
+        "required": [
+          "version",
+          "kind",
+          "retention",
+          "outcome",
+          "origin",
+          "script_id",
+          "start_line",
+          "start_column",
+          "creator_script_id",
+          "creator_position",
+          "execution_context_id",
+          "source_length",
+          "sha256",
+          "world_id",
+          "fetch_request_id",
+          "flags",
+          "lone_surrogates",
+          "handler_attribute"
+        ],
+        "properties": {
+          "version": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 3
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "script",
+              "module",
+              "function",
+              "eval",
+              "function_constructor"
+            ]
+          },
+          "retention": {
+            "type": "string",
+            "description": "What became of the text: queued (sent to the artifact receiver), duplicate (the same digest was sent earlier on this thread), network_fetched (the response body is the text), not_permitted (no content capture), unavailable (no text), transfer_backlog (the renderer's credit was in use); source_budget and too_large are version 1's retired limits.",
+            "enum": [
+              "queued",
+              "duplicate",
+              "network_fetched",
+              "not_permitted",
+              "source_budget",
+              "too_large",
+              "unavailable",
+              "transfer_backlog"
+            ]
+          },
+          "outcome": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "compiled",
+              "syntax_error",
+              "blocked",
+              "failed",
+              null
+            ]
+          },
+          "origin": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "enum": [
+              "unknown",
+              "fetched",
+              "inline",
+              "scheduled_string",
+              "handler_attribute",
+              "javascript_url",
+              "embedder",
+              null
+            ]
+          },
+          "script_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "V8's script ID, null for a compile that produced no script.",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "start_column": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "creator_script_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The script that was running when this one compiled; null when none was.",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          },
+          "creator_position": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "UTF-16 offset of the call in the creator's source, null with no creator."
+          },
+          "execution_context_id": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "source_length": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "UTF-8 length of the text V8 compiled; 0 when it had none."
+          },
+          "sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$",
+            "description": "SHA-256 of the UTF-8 text, null when V8 gave none."
+          },
+          "world_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0,
+            "description": "Blink's world ID of the realm; null when unknown."
+          },
+          "fetch_request_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The renderer request that fetched a classic external script, the ID the network records use.",
+            "pattern": "^(0|[1-9][0-9]*)$",
+            "maxLength": 20
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "enum": [
+                "lone_surrogates",
+                "handler_element_scope",
+                "handler_form_owner_scope",
+                "handler_svg_event_alias",
+                "handler_onerror_signature",
+                "handler_name_truncated"
+              ]
+            }
+          },
+          "lone_surrogates": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": false,
+            "required": [
+              "count",
+              "first_index"
+            ],
+            "properties": {
+              "count": {
+                "$ref": "#/components/schemas/Uint64String"
+              },
+              "first_index": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "UTF-16 index of the first lone surrogate in the page's text."
+              }
+            }
+          },
+          "handler_attribute": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The content attribute an event handler compiled from, such as onclick."
+          }
+        }
+      },
       "BrokerRefusalDecode": {
         "description": "Read-path decode of one broker_refusal record (protocol/broker-refusal-v1.md), placed beside the unchanged payload hex by every read that returns events. status invalid means the record was rejected and no field is returned: the envelope is not protocol 3 with flags 0, zero network fields and an untruncated 128-byte hex payload; the payload version is not 1 or its trailing bytes are not zero; the category is not the refused one; the reason does not agree with the refused fields; or the header does not carry the identity the reason calls for. identity refused means the header carries the refused record's identifiers and sequence number as read; broker means the refused header could not name its place, so the record is on the broker's own stream (process 4294967295). refused holds the refused header fields as read; none of them was validated.",
         "oneOf": [
@@ -46208,7 +46404,8 @@
           "capture_state",
           "exclusions",
           "request_tabs",
-          "response_bodies"
+          "response_bodies",
+          "script_sources"
         ],
         "properties": {
           "protocol_version": {
@@ -46776,6 +46973,132 @@
                 }
               }
             },
+            "script_sources": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "Every script V8 compiled or tried to (script_compiled records, protocol/native-compiled-scripts-v3.md): counts by kind, outcome, origin and retention, and a join of each record's text digest to the stored sources and response bodies by SHA-256, with a named cause for each text that is not in the session. Records from before version 3 count as compiled, with no origin.",
+              "required": [
+                "records",
+                "join",
+                "causes"
+              ],
+              "properties": {
+                "records": {
+                  "$ref": "#/components/schemas/Uint64String"
+                },
+                "by_kind": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Uint64String"
+                }
+              },
+                "by_outcome": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Uint64String"
+                }
+              },
+                "by_origin": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Uint64String"
+                }
+              },
+                "by_retention": {
+                "type": "object",
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/Uint64String"
+                }
+              },
+                "lone_surrogate_records": {
+                  "$ref": "#/components/schemas/Uint64String",
+                  "description": "Records whose source text had lone UTF-16 surrogates, which the stored UTF-8 shows as U+FFFD."
+                },
+                "records_without_origin": {
+                  "$ref": "#/components/schemas/Uint64String",
+                  "description": "Records written before version 3, which name no outcome, origin or world."
+                },
+                "join": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "additionalProperties": false,
+                  "description": "Null when the session has no script_compiled record. Each distinct (session, digest) a record claims the text of (retention queued, duplicate or network_fetched) is looked up as a stored source and as a stored response body.",
+                  "required": [
+                    "claimed",
+                    "checked",
+                    "stored_source",
+                    "network_body",
+                    "queued_text_missing",
+                    "network_body_missing",
+                    "manifest_complete"
+                  ],
+                  "properties": {
+                    "claimed": {
+                      "$ref": "#/components/schemas/Uint64String"
+                    },
+                    "checked": {
+                      "$ref": "#/components/schemas/Uint64String",
+                      "description": "Digests the join looked up; a session with more than 100000 distinct claimed texts is checked in part."
+                    },
+                    "stored_source": {
+                      "$ref": "#/components/schemas/Uint64String",
+                      "description": "Texts a stored script, generated JavaScript or Wasm artifact has."
+                    },
+                    "network_body": {
+                      "$ref": "#/components/schemas/Uint64String",
+                      "description": "Texts found only as a stored response body."
+                    },
+                    "queued_text_missing": {
+                      "$ref": "#/components/schemas/Uint64String",
+                      "description": "Texts a record says were sent to the artifact receiver and neither a source nor a body has."
+                    },
+                    "network_body_missing": {
+                      "$ref": "#/components/schemas/Uint64String",
+                      "description": "Texts a record says the network service's response body carries and neither a body nor a source has."
+                    },
+                    "manifest_complete": {
+                      "type": "boolean",
+                      "description": "False while the artifact index has not reached the end of the manifest, when a text counted missing may still be found."
+                    }
+                  }
+                },
+                "causes": {
+                  "type": "array",
+                  "description": "Why script text is not in the session, in a fixed order: not_permitted, transfer_backlog, unavailable, source_budget and too_large count records; queued_text_missing and network_body_missing count distinct texts.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "reason",
+                      "count",
+                      "meaning"
+                    ],
+                    "properties": {
+                      "reason": {
+                        "type": "string",
+                        "enum": [
+                          "not_permitted",
+                          "transfer_backlog",
+                          "unavailable",
+                          "source_budget",
+                          "too_large",
+                          "queued_text_missing",
+                          "network_body_missing"
+                        ]
+                      },
+                      "count": {
+                        "$ref": "#/components/schemas/Uint64String"
+                      },
+                      "meaning": {
+                        "type": "string"
+                      }
+                    }
+                  }
+                }
+              }
+            },
           "checks": {
             "type": "array",
             "description": "What looks wrong or notable, most important first. Empty when nothing was found.",
@@ -46816,7 +47139,10 @@
                     "events_unreadable",
                     "artifact_manifest_unreadable",
                     "artifact_manifest_damaged",
-                    "summary_indexing"
+                    "summary_indexing",
+                    "script_text_missing",
+                    "script_join_limited",
+                    "script_join_indexing"
                   ]
                 },
                 "severity": {

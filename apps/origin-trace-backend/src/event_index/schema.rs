@@ -3,8 +3,9 @@
 
 /// The second layout adds the gap totals, the third the summary's counts,
 /// the fourth the debugger threads, the fifth their counts per kind, the
-/// sixth the broker refusals, the seventh the flow graph's record kind.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/7";
+/// sixth the broker refusals, the seventh the flow graph's record kind, the
+/// eighth the digests compiled script records claim a text for.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/8";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -60,6 +61,12 @@ pub(crate) const EVENT_SCHEMA: &str = "
     -- Counts kept as rows change: `tab_rows`, `tab_extension_rows`,
     -- `unresolved:<reason>` and `missing:<reason>`.
     CREATE TABLE IF NOT EXISTS summary_counts(name TEXT PRIMARY KEY, count INTEGER NOT NULL) WITHOUT ROWID;
+    -- The SHA-256 of each text a script_compiled record says is stored or
+    -- fetched (retention 1 to 3), per session: `claims` has bit `1 << retention`
+    -- for each retention claimed, `records` counts the records.
+    CREATE TABLE IF NOT EXISTS summary_scripts(session INTEGER NOT NULL, sha256 BLOB NOT NULL,
+        claims INTEGER NOT NULL, records INTEGER NOT NULL,
+        PRIMARY KEY(session, sha256)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS summary_drops(session INTEGER NOT NULL, time INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS summary_drops_time ON summary_drops(session, time);
     -- Each browser request's header hops and lifecycle, and why its final

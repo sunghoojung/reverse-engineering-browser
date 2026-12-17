@@ -9,6 +9,7 @@ mod artifact_text;
 mod backend_map;
 mod broker_refusal;
 mod capture;
+mod compiled_script;
 mod config;
 mod control_dependence;
 mod debugger_observation;

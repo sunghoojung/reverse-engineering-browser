@@ -41,6 +41,24 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         "generated_artifact_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a generated artifact was not sent"
         }
+        "compiled_script_source_not_delivered" => {
+            "the renderer's script_compiled record said the text was queued, and the transport refused it or lost it. The record keeps the length and digest, the next compile of the same text sends it again, and this record's parent names the script_compiled record"
+        }
+        "script_source_capture_disabled" => {
+            "the session did not capture request content, which retaining script text needs. The script_compiled record keeps the length and digest"
+        }
+        "generated_metadata_or_size_limit" => {
+            "the browser could not accept the record: a kind and origin it does not admit, no execution context, no URL or one too long, or content that was empty or too short to keep"
+        }
+        "generated_url_invalid" => {
+            "the URL the content came from was empty or longer than the artifact record allows"
+        }
+        "active_memory_limit" => {
+            "the browser had no room in its in-flight pool to hold the bytes while it copied them to the receiver. A later artifact is kept again once there is room"
+        }
+        "transfer_disconnected" => {
+            "the artifact receiver's connection ended or refused the transfer before the bytes were stored"
+        }
         "compiled_script_source_budget" | "compiled_script_source_too_large" => {
             "a source budget or size limit of the browser that recorded this session. Current capture keeps every source whole"
         }

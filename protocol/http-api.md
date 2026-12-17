@@ -859,6 +859,9 @@ plain message:
 | `events_unreadable` | Severity `error`: the event index cannot read a record (one longer than any record can be), so the counts cover the store before it and `events.scope` is `stopped`. |
 | `artifact_manifest_unreadable` | Severity `error`: the same for the artifact manifest; `artifacts.scope` is `stopped`. |
 | `artifact_manifest_damaged` | Severity `warning`: a malformed or duplicate manifest record, which no count includes and which makes artifact reads by ID fail until the manifest is replaced. |
+| `script_text_missing` | Severity `warning`: the text of some compiled scripts is not in the session, one check per `reason` ([native compiled scripts v3](native-compiled-scripts-v3.md#join-and-missing-text)). `not_permitted`, `transfer_backlog`, `unavailable`, `source_budget` and `too_large` count `script_compiled` records whose retention says no text was kept. `queued_text_missing` counts distinct texts a record says were sent to the artifact receiver that no stored source or response body has by SHA-256, and `network_body_missing` distinct texts a record says the network service's response body carries that no stored body or source has. |
+| `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
+| `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `response_bodies` counts every request's response body case from the request
@@ -873,6 +876,17 @@ total beside `cases`, count those rows, which Traffic opens.
 `complete` is false while the index is still reading the store. When the
 index cannot answer, `available` is false with a `reason` and the rest of the
 summary stands.
+
+`script_sources` counts every `script_compiled` record by kind, outcome
+(`compiled`, `syntax_error`, `blocked`, `failed`), origin (`fetched`, `inline`,
+`scheduled_string`, `handler_attribute`, `javascript_url`, `embedder`) and
+retention, and joins each claimed text's SHA-256 to the stored sources and
+response bodies: `join.stored_source` and `join.network_body` are the texts
+found, `join.queued_text_missing` and `join.network_body_missing` the ones that
+are not, and `causes` lists why with its meaning. Records written before
+version 3 count as `compiled` with no origin (`records_without_origin`). A
+session with no such record has `join` null. The join reads the digests the
+event index folded, so it covers the whole session without rereading records.
 
 `exclusions` lists those counts by class and unit; see
 [native network v3](native-network-v3.md#browser-internal-exclusion).
@@ -1402,6 +1416,18 @@ fails. The decode reads that record only. It does not build an opcode
 workspace or open the module, so a module the detector never admits still
 has rows here. It does not recover a
 guest PC or a sample the payload does not store.
+
+A valid `script_compiled` record includes `compiled_script` beside the hex
+`payload` on every read that returns events: its `kind`, `outcome`, `origin`,
+`retention`, V8 `script_id` (null for a compile that made no script), `sha256`
+and `source_length` of the text, the `creator_script_id` and
+`creator_position` that were running, the Blink `world_id`, the
+`fetch_request_id` of a fetched classic script (the ID the network records
+use), a handler's `handler_attribute`, `flags` and the
+`lone_surrogates` the text had ([native compiled scripts
+v3](native-compiled-scripts-v3.md)). A record the validators refuse has no
+`compiled_script`. Versions 1 and 2 decode with a null `outcome`, `origin` and
+`world_id`.
 
 A `broker_refusal` record includes `broker_refusal` beside the hex `payload`
 on every read that returns events. `status` `decoded` carries:

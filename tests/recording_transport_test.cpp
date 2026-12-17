@@ -945,7 +945,9 @@ void TestRestartDoesNotReadSealedChunks() {
                   for (const StreamRecord& record : manifest.streams) {
                     std::size_t with_digest = 0;
                     for (const ChunkRecord& chunk : record.chunks) {
-                      with_digest += chunk.sha256.empty() ? 0 : 1;
+                      if (!chunk.sha256.empty()) {
+                        ++with_digest;
+                      }
                     }
                     if (record.stream == stream && with_digest >= 3) {
                       return true;

@@ -408,7 +408,7 @@ async fn artifact_text_pages_search_and_wasm_row_windows_follow_the_contract() {
     );
     assert_eq!(
         folded["files"],
-        json!([{"artifact_id":"1","matches":3,"first_match":0,"valid_utf8":true}])
+        json!([{"artifact_id":"1","matches":3,"first_match":0,"valid_utf8":true,"lone_surrogates":0}])
     );
     assert_eq!(
         (

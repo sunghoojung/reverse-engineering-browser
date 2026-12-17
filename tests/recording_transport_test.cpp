@@ -3,6 +3,8 @@
 // many streams at once, a stalled and a killed recorder, a recorder that
 // restarts over what it left, and a disk that fills. Every stream is read back
 // from its files and compared with the stream the producer was making.
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -12,7 +14,9 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
 #include <memory>
 #include <string>
@@ -903,6 +907,135 @@ void TestRestartedRecorderKeepsProducer() {
   Check(report.streams.size() == 1, "one stream, the claimed one" + Describe(report));
 }
 
+// A recorder started again must not read back the chunks an earlier one sealed:
+// a recording can hold tens of GB, and a producer gives up when nothing is
+// drained for 30 seconds. The chunk files are never read for their digests, so a
+// byte flipped in a sealed chunk while no recorder ran is still found by the
+// verifier (a recorder that hashed the file again would have made the damage
+// the reference), and the restart goes on within a few seconds.
+void TestRestartDoesNotReadSealedChunks() {
+  const TempDirectory directory("restart-hash");
+  const std::string recording = directory.path() + "/recording";
+  auto recorder = std::make_unique<RecorderProcess>(recording, directory.path());
+  RecorderClient client;
+  Check(recorder->Connect(client), "the browser connects");
+  RecorderStatus status = RecorderStatus::kInvalid;
+  std::vector<ReceivedRing> rings;
+  std::string error;
+  Check(client.Grant(1, 1, 1, status, rings, error) && rings.size() == 2, "two rings arrive");
+  const std::string progress_path = directory.path() + "/progress";
+  const ProgressFile progress(progress_path, true);
+  constexpr std::uint64_t kSeed = 17;
+  const pid_t pid = SpawnProducer(rings[0].descriptor, kSeed, progress_path, "forever", 0);
+  const std::uint64_t stream = rings[0].ring.stream_number;
+  close(rings[0].descriptor);
+  close(rings[1].descriptor);
+  // Three full chunks sealed and listed with their digests in the manifest.
+  Check(WaitFor(60000,
+                [&] {
+                  // The first manifest is written a moment after the recorder starts.
+                  std::ifstream file(ManifestPath(recording), std::ios::binary);
+                  const std::string text((std::istreambuf_iterator<char>(file)),
+                                         std::istreambuf_iterator<char>());
+                  Manifest manifest;
+                  std::string ignored;
+                  if (!ParseManifest(text, manifest, ignored)) {
+                    return false;
+                  }
+                  for (const StreamRecord& record : manifest.streams) {
+                    std::size_t with_digest = 0;
+                    for (const ChunkRecord& chunk : record.chunks) {
+                      if (!chunk.sha256.empty()) {
+                        ++with_digest;
+                      }
+                    }
+                    if (record.stream == stream && with_digest >= 3) {
+                      return true;
+                    }
+                  }
+                  return false;
+                }),
+        "three chunks are sealed and listed with their digests");
+  recorder->Kill();
+  recorder.reset();
+  // Damage in the middle of the first sealed chunk, made while no recorder runs.
+  {
+    const std::string path = ChunkPath(recording, stream, 0);
+    const int descriptor = open(path.c_str(), O_RDWR);
+    Check(descriptor >= 0, "the first chunk is there");
+    std::uint8_t byte = 0;
+    const off_t where = static_cast<off_t>(kChunkHeaderBytes + 40000);
+    Check(pread(descriptor, &byte, 1, where) == 1, "a byte of it is read");
+    byte = static_cast<std::uint8_t>(byte ^ 0x5a);
+    Check(pwrite(descriptor, &byte, 1, where) == 1, "and flipped");
+    close(descriptor);
+  }
+  const std::uint64_t before = progress.get().done.load();
+  const std::uint64_t restarted = NowMs();
+  auto second = std::make_unique<RecorderProcess>(recording, directory.path());
+  Check(WaitFor(20000, [&] { return progress.get().done.load() > before + 100000; }),
+        "the producer goes on once the new recorder has the rings");
+  Check(NowMs() - restarted < 15000, "within a few seconds of the restart");
+  Check(progress.get().gave_up.load() == 0, "it never gave up");
+  kill(pid, SIGKILL);
+  Reap(pid);
+  Check(second->Stop() == 0, "the restarted recorder ends cleanly");
+  const VerifyReport report = VerifyRecording(recording);
+  const StreamVerdict* verdict = Find(report, stream);
+  Check(
+      verdict != nullptr && !verdict->whole() && !verdict->condition[2],
+      "the damaged chunk fails its digest, which the restart did not recompute" + Describe(report));
+  Check(!report.complete(), "so the recording is not complete");
+  // The manifest names the damaged chunk by the digest it had when it was sealed.
+  const Manifest manifest = ReadManifestFile(recording);
+  bool listed = false;
+  for (const StreamRecord& record : manifest.streams) {
+    listed = listed || (record.stream == stream && record.chunks.size() >= 3 &&
+                        !record.chunks[0].sha256.empty());
+  }
+  Check(listed, "and the manifest lists the first chunk, still with a digest");
+}
+
+// One recorder at a time runs over a recording, and the lock it holds says so to
+// anyone who reads the folder: capture clear refuses while it is held, and the
+// kernel releases it however the recorder ends.
+void TestOneRecorderAtATime() {
+  const TempDirectory directory("lock");
+  const std::string recording = directory.path() + "/recording";
+  const std::string lock_path = recording + "/" + kRecorderLockName;
+  auto held_by_other = [&] {
+    const int descriptor = open(lock_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+      return false;
+    }
+    const bool held = flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    close(descriptor);
+    return held;
+  };
+  {
+    Recorder first(Options(recording));
+    std::string error;
+    Check(first.Start(error), "the first recorder starts: " + error);
+    Check(held_by_other(), "a reader finds the lock held while it runs");
+    Recorder second(Options(recording));
+    Check(!second.Start(error) && error.find("another recorder") != std::string::npos,
+          "a second recorder over the same folder does not start: " + error);
+    Check(held_by_other(), "the first still holds it");
+    static_cast<void>(first.Finish());
+  }
+  Check(std::filesystem::exists(lock_path), "the lock file stays in the folder");
+  Check(!held_by_other(), "and is free once the recorder is gone");
+  // A recorder killed from outside leaves the lock free, as one that ended.
+  auto killed = std::make_unique<RecorderProcess>(recording, directory.path());
+  Check(WaitFor(5000, [&] { return held_by_other(); }), "a recorder process holds it");
+  killed->Kill();
+  killed.reset();
+  Check(!held_by_other(), "a killed recorder leaves it free");
+  auto again = std::make_unique<RecorderProcess>(recording, directory.path());
+  Check(WaitFor(5000, [&] { return held_by_other(); }), "and a new one takes it");
+  Check(again->Stop() == 0, "and ends cleanly");
+}
+
 // The recorder and the producer die together. Recovery keeps what the producer
 // stored, to the word.
 void TestKilledRecorderAndProducer() {
@@ -1110,9 +1243,6 @@ int main(const int argc, char* argv[]) {
   }
   char resolved[4096];
   self_path = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
-  // `--only <step name>` runs one step, to look at a failure that shows only
-  // under load.
-  const std::string only = argc >= 3 && std::string(argv[1]) == "--only" ? argv[2] : "";
   const std::uint64_t started = NowMs();
   struct Step {
     const char* name;
@@ -1134,12 +1264,16 @@ int main(const int argc, char* argv[]) {
       {"stalled recorder", TestStalledRecorder},
       {"killed recorder, never replaced", TestKilledRecorderAndRestart},
       {"killed recorder, started again", TestRestartedRecorderKeepsProducer},
+      {"restart reads no sealed chunk", TestRestartDoesNotReadSealedChunks},
+      {"one recorder at a time", TestOneRecorderAtATime},
       {"killed recorder and producer", TestKilledRecorderAndProducer},
       {"full disk by reserve", TestFullDiskByReserve},
       {"full disk on a small image", TestFullDiskOnSmallImage},
   };
+  // REB_RECORDING_TEST_ONLY=<part of a name> runs only the steps it names.
+  const char* const only = std::getenv("REB_RECORDING_TEST_ONLY");
   for (const Step& step : steps) {
-    if (!only.empty() && only != step.name) {
+    if (only != nullptr && std::string(step.name).find(only) == std::string::npos) {
       continue;
     }
     const int before = failures;

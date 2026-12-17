@@ -370,3 +370,86 @@ async fn capture_mode_rejects_contradictory_flags() {
         assert_eq!(refused["code"], "idle_backend");
     }
 }
+
+/// `capture clear` removes a complete recording (SAFETY.md) and says how much,
+/// but never while the recorder holds the folder: the refusal leaves the
+/// recording and every evidence file as they were.
+#[cfg(unix)]
+#[tokio::test]
+async fn capture_clear_removes_the_recording_only_after_its_recorder_is_gone() {
+    use std::{
+        fs,
+        os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    };
+    let recording = tempfile::tempdir().unwrap();
+    let folder = recording.path().join("recording");
+    let write = |relative: &str, bytes: &[u8]| {
+        let path = folder.join(relative);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, bytes).unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    };
+    write("recorder.lock", b"");
+    write("manifest.json", b"{\"closed\":true}");
+    write("streams/1/0.rebr", &[7; 1000]);
+    for directory in [".", "streams", "streams/1"] {
+        fs::set_permissions(folder.join(directory), fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let socket = tempfile::tempdir().unwrap();
+    let stale = socket.path().join("broker.sock");
+    drop(std::os::unix::net::UnixListener::bind(&stale).unwrap());
+    let server = Server::start_with_args(&[
+        "--socket".into(),
+        stale.display().to_string(),
+        "--broker-pid".into(),
+        "2147483647".into(),
+        "--session-request-content".into(),
+        "--session-complete-recording".into(),
+        "--recording-directory".into(),
+        folder.display().to_string(),
+    ])
+    .await;
+    // A broker that was killed: its guard is free and its socket is stale, so
+    // only the recorder stands between the clear and the files.
+    let mut broker = FakeBroker::start(server.root.path(), &socket.path().join("unused.sock"));
+    broker.kill();
+    let events = jsonl(&[metadata_event(1)]);
+    server.file("events.jsonl", &events);
+    let held = fs::File::open(folder.join("recorder.lock")).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    let refused = capture_action(&server, json!({"action":"clear","confirm":true}), 409).await;
+    assert_eq!(refused["code"], "state_conflict");
+    assert!(
+        refused["error"]
+            .as_str()
+            .unwrap()
+            .contains("recorder is still storing"),
+        "{refused}"
+    );
+    assert!(folder.join("streams/1/0.rebr").is_file());
+    assert_eq!(
+        fs::read(server.root.path().join("events.jsonl")).unwrap(),
+        events,
+        "a refused clear leaves the events"
+    );
+    // The kernel releases the lock when its holder goes, however it went.
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) }, 0);
+    drop(held);
+    let cleared = capture_action(&server, json!({"action":"clear","confirm":true}), 200).await;
+    assert_eq!(
+        cleared["recording_removed"],
+        json!({"files": 3, "bytes": 1015})
+    );
+    assert!(!folder.exists());
+    assert!(
+        fs::read(server.root.path().join("events.jsonl"))
+            .unwrap()
+            .is_empty()
+    );
+    // Nothing is left to remove, so the answer has nothing to count.
+    let again = capture_action(&server, json!({"action":"clear","confirm":true}), 200).await;
+    assert!(again.get("recording_removed").is_none(), "{again}");
+}

@@ -165,7 +165,7 @@ console.log('PASS native Wasm launch is explicit opt-in, category-gated, and com
   const run = variables => {
     const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off;
       native_wasm_dispatch=0; native_wasm_call_indirect=0; native_wasm_samples_per_function=; native_wasm_samples_per_indirect_site=;
-      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; ${variables}; ${labels}
+      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; ${variables}; ${labels}
 printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trimEnd().split('\n').filter(Boolean);
@@ -173,7 +173,10 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.deepEqual(run('capture_request_content=1'), ['--session-request-content']);
   assert.deepEqual(run('capture_request_content=0'), [], 'a metadata session names no content');
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
-    ['--session-request-content', '--session-complete-recording'], 'a complete recording is labeled, only once the launcher verified the browser');
+    ['--session-request-content', '--session-complete-recording', '--recording-directory', '/session/recording'],
+    'a complete recording is labeled, and its folder named for capture clear, only once the launcher verified the browser');
+  assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; complete_recording=1'), ['--session-request-content'],
+    'the setting alone names no recording folder');
   // The Wasm sampling labels name the streams and the allowances and filters
   // the launcher passes Brave, counted rather than listed.
   const quiet = 'capture_request_content=0';

@@ -288,6 +288,12 @@ otherwise it returns 409 `dependency_unavailable` and signals nothing. A stop
 that times out returns 408 `timeout` after the signal was delivered and stays
 `stop_requested`; repeating it signals again, and stop after `stopped`
 succeeds. `clear` empties the trace and signal stores before the event store.
+In a complete recording it first removes the recording folder, which holds page
+source and every step the page took, and says how much in `recording_removed`
+(`files` and `bytes`). It refuses with 409 `state_conflict`, and removes nothing,
+while the recorder still holds the folder's `recorder.lock` (end the session
+first) or when the folder, or anything in it, is a link or not private to the
+user.
 
 `curl --json` sends the required Content-Length; streaming/chunked request bodies
 are unsupported. Action bodies must be JSON objects within the per-operation

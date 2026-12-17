@@ -1,0 +1,176 @@
+# Complete recording: the live check after the Brave build
+
+Complete recording stores every page thread's stream of words on disk without
+dropping one, and checks the files when the session ends
+([contract](../../protocol/native-recording-stream-v1.md), [recorder](../../services/recorder/README.md)).
+Everything except the Brave half is proved on the host by `make check`. This
+page is what to run once a Brave built from this checkout exists, to prove the
+half only a Brave build can prove (the list is under "What only a Brave build
+proves" in the [Brave integration](../../browser/integration/brave/README.md#native-recording-stream-opt-in-in-progress)).
+
+Use a page you own or are authorized to test, never a public page you only
+watch ([SAFETY.md](../../SAFETY.md)). The page runs much slower, a script can
+notice that, and a busy page can fill the disk: the recorder stops before less
+than the artifact receiver's reserve (4 GiB by default) stays free, and the
+recording says so.
+
+## Before you start
+
+- A Brave Browser Development built from this checkout with the recording
+  patches applied: V8 `0028` (the stream writer; `0029` to `0031` add what each
+  kind of record holds) and Chromium `0072` (the transport)
+  ([build path](integrated-brave-build.md), [paired release](paired-release.md)).
+  The launcher looks for the switch name `reb-recorder-socket` in the browser
+  code and `reb_recording` in the V8 flag table, and refuses to start without
+  them, naming the file. That refusal is the first check, not a failure of the
+  build: an older Brave must be refused.
+- `make live`, the app, and `reb-api` all use the recorder and verifier that
+  belong with them: `build/` for `make live`, the app bundle
+  (`Origin Trace.app/Contents/MacOS/OriginTraceRecorder` and
+  `OriginTraceRecordingVerify`) for the app and for `start_live_session`.
+  `make app-build` builds both.
+- An owned page that exercises what the recording must keep: a script, a Wasm
+  module, a Worker, a `fetch`, a second tab. For example a folder with an
+  `index.html` that loads those, served on loopback:
+
+```sh
+cd "$PAGE_DIRECTORY"
+python3 - <<'PY'
+import http.server, socketserver
+class Handler(http.server.SimpleHTTPRequestHandler):
+    # Reverse DNS of the client can stall the answer for half a minute.
+    def address_string(self): return self.client_address[0]
+socketserver.TCPServer.allow_reuse_address = True
+socketserver.TCPServer(("127.0.0.1", 8765), Handler).serve_forever()
+PY
+```
+
+## Start
+
+Any one of these starts the same session. The mode is off unless you name it,
+and it is never read from a saved preference.
+
+```sh
+# 1. make live
+export REB_BRAVE_BINARY="/path/to/Brave Browser Development.app/Contents/MacOS/Brave Browser Development"
+export REB_LIVE_SESSION_ROOT="$HOME/reb-recording-check"     # the folder the session is kept in
+REB_COMPLETE_RECORDING=1 make live
+```
+
+2. The app: Start panel, choose **Content capture**, open **Advanced options**,
+   tick **Complete recording (experiment)**, start. The option needs Content
+   capture because the recording keeps request content.
+3. An agent or the command line (needs `--confirm-sensitive-capture`):
+
+```sh
+reb-api session start --url http://127.0.0.1:8765/ --localhost-only \
+  --confirm-sensitive-capture --complete-recording \
+  --brave-binary "$REB_BRAVE_BINARY" --sessions-root "$HOME/reb-recording-check" > session.json
+# or, over MCP, with --allow-effects --allow-session-start:
+#   start_live_session {"url": "http://127.0.0.1:8765/", "complete_recording": true}
+```
+
+Open the page, use it for a minute (load it, run what it runs, open a second
+tab, reload), then end the session by closing Brave, or `session_action`
+`end`, or `Ctrl-C` for `make live`. Keep the session folder: it is
+`$REB_LIVE_SESSION_ROOT/<session id>/` (the launcher prints it as the session
+directory).
+
+## What to look at while it runs
+
+| Where | What it should show |
+| --- | --- |
+| launcher output | `Recording files: every page thread's execution is stored in <session>/recording ...` |
+| app title bar, `get_session_context` | **Complete recording**; `capture_options.complete_recording: true` |
+| `<session>/recorder.log` | the recorder's own lines, no line that says it failed |
+| `<session>/recording/manifest.json` | rewritten about every 2 seconds: `closed: false`, streams `state: "writing"` with `words` growing |
+| `<session>/recording/streams/` | one folder per page thread (main thread and each worker), `*.rebr` chunks of up to 16 MiB |
+
+```sh
+SESSION="$REB_LIVE_SESSION_ROOT/<session id>"
+python3 - "$SESSION/recording/manifest.json" <<'PY'
+import json, sys
+m = json.load(open(sys.argv[1]))
+print("closed:", m["closed"], " incomplete:", m["incomplete"])
+for s in m["streams"]:
+    print(s["stream"], "kind", s["thread_kind"], "process", s["process_id"], s["state"], s["words"], "words")
+PY
+```
+
+`thread_kind` 1 is a main thread, 2 a dedicated worker, 3 a shared worker, 4 a
+service worker, 5 a worklet and 6 an audio worklet. Each renderer you opened must
+have a stream of kind 1, and every Worker you started one of its own. A page thread that finds no ring leaves the
+named gap `recording_rings_unavailable` in the event stream and a reason
+in `incomplete`; either is a finding, not noise.
+
+## What `complete` must say
+
+When the session ends the launcher prints one line and writes the report:
+
+```text
+Recording COMPLETE (N of N streams are whole). Report: <session>/recording-verification.txt
+```
+
+That is the pass, with all of these true:
+
+1. **The line says `COMPLETE` and `N of N`**, with N at least the number of
+   renderer main threads you opened (one per tab, plus workers). `NOT COMPLETE`
+   or `M of N` with M below N is a finding: send the report. **`Recording EMPTY
+   (0 of 0 streams are whole)` is not a pass**: no page thread reached the
+   recorder, so the browser's relay or the sink did not start.
+2. **`recording-verification.json` agrees**:
+
+```sh
+python3 - "$SESSION/recording-verification.json" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))
+assert r["complete"] is True and r["closed"] is True and r["manifest_readable"] is True
+assert r["incomplete"] == [] and r["unlisted_streams"] == []
+assert r["whole_streams"] == len(r["streams"]) >= 1
+assert all(s["whole"] and not s["failures"] for s in r["streams"])
+print("complete:", r["whole_streams"], "streams")
+PY
+```
+
+3. **Every stream ended cleanly**: `state` is `ended` or `producer_gone` in the
+   manifest, never `gave_up`, `disk_full`, `lost` or `writing`, and
+   `discarded_words` is 0.
+4. **The recorder closed it**: the launcher printed no `forcing the recorder to
+   stop` and no `the recorder ended with status`, and `recorder.log` ends
+   without an error.
+5. **No thread went unserved**: `get_session_summary` lists no
+   `recording_rings_unavailable` gap, and the manifest's `incomplete` is empty
+   (a thread that found no free ring is named there).
+6. **The page stayed usable**: it kept loading and answering during the
+   session, only slower. A tab that hangs or a gap that says a thread gave up
+   (`gave_up`) is a finding about the waiting rule, whatever else is true.
+
+The verifier checks conditions 1 to 4 of "Complete" in the contract. Condition 5,
+that the decoder consumes every word and finds every function, module and blob,
+is not checked and the report says so; `complete` is never a claim that
+everything decodes.
+
+Check it again at any time, by hand or after copying the folder:
+
+```sh
+build/reb-recording-verify "$SESSION/recording"               # text, exit 0 only if complete
+build/reb-recording-verify --json "$SESSION/recording"
+```
+
+## Clearing a session
+
+`capture clear` (the Fingerprinting screen's Clear, `capture_action` with
+`clear`) removes the recording with the other session files. The answer says how
+much went: `recording_removed: {"files": N, "bytes": M}`. It is refused, with
+nothing removed and nothing else cleared, while a recorder still holds
+`recording/recorder.lock` (the recorder lives until the session ends), and when
+the folder or any file in it is a link, another user's or readable by others.
+A session whose recording you no longer want after it ended is removed by
+deleting its folder, which holds nothing but this user's files.
+
+## If it does not pass
+
+Send the end line, `recording-verification.txt`, `recorder.log`, and
+`manifest.json` (its `streams[].state` and `incomplete` say which thread and why;
+none of them contain page data, only counts and names). Do not send the chunk
+files: they hold page source and request content.

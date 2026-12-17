@@ -969,7 +969,10 @@ against V8's own stream writer (extracted from V8 patch `0028`), the real
 recorder as a process and the real verifier: two streams of one renderer reach
 the disk whole, with every event, and the cases in
 `tools/native-probe-admission/README.md` cover the refusals, the waiting rule
-and the unserved threads. What only a Brave build proves:
+and the unserved threads. After a Brave build, the exact commands and the
+verdict that proves the rest are in
+[the live check](../../../docs/development/complete-recording-live-check.md).
+What only a Brave build proves:
 
 - that the renderer sandbox lets a thread map a ring descriptor that arrived as
   a `mojo_base.mojom.File` (the shared queue travels as a shared memory region,

@@ -23,6 +23,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_recording_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_script_cookie_sink.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_script_position.h"
 #include "mojo/public/cpp/base/big_buffer.h"
@@ -226,6 +227,29 @@ void NativeProbeTransport::ReleaseArtifactCredit(const std::uint64_t bytes) {
   NativeProbeSink::Get().ReleaseArtifactCredit(bytes);
 }
 
+void NativeProbeTransport::GrantRecordingRings(const std::uint64_t session_id,
+                                               std::vector<base::File> rings) {
+  // Only a session that keeps a complete recording has rings, and a ring of
+  // another session is refused by the sink. Refused here too when this
+  // configuration is not a complete recording: nothing could wait for them.
+  if (!NativeProbeSink::Get().IsCompleteRecording()) {
+    return;
+  }
+  NativeRecording& recording = NativeRecording::Get();
+  recording.SetRingRequester(&NativeProbeTransport::RequestRecordingRings);
+  recording.AddRings(session_id, std::move(rings));
+}
+
+// static
+void NativeProbeTransport::RequestRecordingRings(const std::uint32_t count) {
+  // Any thread may ask: the message goes out on that thread's own connection
+  // and nothing waits for the answer, which arrives on the main thread.
+  auto* const host = Get().HostForCurrentSequence();
+  if (*host) {
+    (*host)->RequestRecordingRings(count);
+  }
+}
+
 void NativeProbeTransport::NativeGuestModuleStatus(const std::uint64_t wasm_capture_epoch,
                                                    const std::uint64_t module_token,
                                                    const bool accepted) {
@@ -254,6 +278,8 @@ bool NativeProbeTransport::EmitWasmDispatch(const NativeWasmDispatchObservation&
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
       epoch != transport.wasm_capture_epoch_.load(std::memory_order_acquire))
     return false;
+  // Header only: the Wasm records of the stream hold the rest.
+  NativeRecording::NoteEvent(event);
   transport.AppendWasmRecord(
       *host, epoch,
       mojom::NativeWasmRecord::NewDispatch(mojom::NativeWasmDispatchRecord::New(
@@ -281,6 +307,8 @@ bool NativeProbeTransport::EmitWasmIndirect(const NativeWasmIndirectObservation&
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
       epoch != transport.wasm_capture_epoch_.load(std::memory_order_acquire))
     return false;
+  // Header only: the Wasm records of the stream hold the rest.
+  NativeRecording::NoteEvent(event);
   transport.AppendWasmRecord(
       *host, epoch,
       mojom::NativeWasmRecord::NewIndirect(mojom::NativeWasmIndirectRecord::New(
@@ -308,6 +336,8 @@ bool NativeProbeTransport::EmitWasmExecution(const NativeWasmExecutionObservatio
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
       epoch != transport.wasm_capture_epoch_.load(std::memory_order_acquire))
     return false;
+  // Header only: the Wasm records of the stream hold the rest.
+  NativeRecording::NoteEvent(event);
   transport.AppendWasmRecord(
       *host, epoch,
       mojom::NativeWasmRecord::NewExecution(mojom::NativeWasmExecutionRecord::New(
@@ -338,6 +368,8 @@ bool NativeProbeTransport::EmitNativeGuest(const NativeGuestCapture& capture,
   if (!*host || epoch != transport.wasm_capture_epoch_.load(std::memory_order_acquire) ||
       !NativeProbeSink::Get().CanAdmitEvent(capture.dispatch, generation))
     return false;
+  NativeRecording::NoteEvent(capture.invocation);
+  NativeRecording::NoteEvent(capture.dispatch);
   const auto invocation = EventRecordBytes(capture.invocation);
   const auto dispatch = EventRecordBytes(capture.dispatch);
   transport.FlushWasmRecords();
@@ -359,6 +391,7 @@ bool NativeProbeTransport::EmitNativeGuestHost(const NativeProbeEvent& event,
   if (!*host || epoch != transport.wasm_capture_epoch_.load(std::memory_order_acquire) ||
       !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
+  NativeRecording::NoteEvent(event);
   transport.FlushWasmRecords();
   (*host)->CaptureNativeGuestHost(epoch, EventRecordBytes(event));
   return true;
@@ -379,6 +412,7 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
   if (!*host) {
     return false;
   }
+  NativeRecording::NoteEvent(child);
   transport.FlushWasmRecords();
   (*host)->CaptureRendererTarget(EventRecordBytes(child), std::string(origin), std::string(target));
   return true;
@@ -409,6 +443,9 @@ NativeProbeEmitStatus NativeProbeTransport::EmitEvent(
   if (!queue || !NativeProbeSink::Get().CanAdmitEvent(event, config_generation)) {
     return NativeProbeEmitStatus::kRejected;
   }
+  // Before the queue, which may refuse it: a complete recording keeps the copy
+  // either way (protocol/native-recording-stream-v1.md, `event` records).
+  NativeRecording::NoteEvent(event);
   if (!queue->TryPush(event, NativeProbeDropWeight(event))) {
     return NativeProbeEmitStatus::kQueueFull;
   }

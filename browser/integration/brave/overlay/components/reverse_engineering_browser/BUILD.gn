@@ -114,6 +114,7 @@ component("renderer_sink") {
     "common/native_network_request.h",
     "common/native_network_scope.h",
     "common/native_probe_event.h",
+    "common/native_recording_ring.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
     "common/native_tab_link.h",
@@ -125,6 +126,8 @@ component("renderer_sink") {
     "renderer/native_fetch_owner.h",
     "renderer/native_probe_sink.cc",
     "renderer/native_probe_sink.h",
+    "renderer/native_recording_sink.cc",
+    "renderer/native_recording_sink.h",
     "renderer/native_renderer_request.h",
     "renderer/native_request_stack.cc",
     "renderer/native_request_stack.h",
@@ -142,6 +145,7 @@ component("renderer_sink") {
   deps = [
     "//base",
     "//crypto",
+    "//v8",
   ]
 }
 
@@ -258,6 +262,8 @@ source_set("browser") {
     "browser/native_probe_session.h",
     "browser/native_probe_socket_client.cc",
     "browser/native_probe_socket_client.h",
+    "browser/native_recording_relay.cc",
+    "browser/native_recording_relay.h",
     "browser/native_request_body_reader.cc",
     "browser/native_request_body_reader.h",
     "browser/native_response_body_capture.cc",
@@ -287,6 +293,7 @@ source_set("browser") {
     "common/native_network_scope.h",
     "common/native_probe_event.h",
     "common/native_probe_ipc.h",
+    "common/native_recording_protocol.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
     "common/native_tab_link.h",

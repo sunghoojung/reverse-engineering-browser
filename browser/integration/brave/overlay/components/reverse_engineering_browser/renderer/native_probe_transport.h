@@ -16,6 +16,7 @@
 #include <vector>
 #include "brave/components/reverse_engineering_browser/common/native_wasm_dispatch.h"
 
+#include "base/files/file.h"
 #include "base/memory/shared_memory_mapping.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/no_destructor.h"
@@ -69,6 +70,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
   void Disable() override;
   void NativeStackArtifactRefused(std::uint64_t creator_event_id) override;
   void ReleaseArtifactCredit(std::uint64_t bytes) override;
+  void GrantRecordingRings(std::uint64_t session_id, std::vector<base::File> rings) override;
   void NativeGuestModuleStatus(std::uint64_t wasm_capture_epoch,
                                std::uint64_t module_token,
                                bool accepted) override;
@@ -84,6 +86,8 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
 
   [[nodiscard]] NativeProbeEmitStatus EmitEvent(const NativeProbeEvent& event,
                                                 std::uint64_t config_generation) noexcept;
+  // Asks the browser for more recording rings. Any thread; nothing waits.
+  static void RequestRecordingRings(std::uint32_t count);
   static void CountExclusion(std::uint8_t exclusion_class,
                              std::uint64_t session_id,
                              std::uint64_t config_generation) noexcept;

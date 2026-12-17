@@ -1,8 +1,9 @@
 # shellcheck shell=bash disable=SC2034,SC2154
 # Part of the live session launcher: scripts/run-live-session.sh sources it
-# after cleanup.sh and before helpers.sh, in the same shell, and it is not run
-# on its own. Variables cross parts, so make lint checks them on the launcher
-# with every part inlined (tools/live-session-launcher.mjs).
+# after preflight.sh (which creates the session folder) and before cleanup.sh,
+# in the same shell, and it is not run on its own. Variables cross parts, so
+# make lint checks them on the launcher with every part inlined
+# (tools/live-session-launcher.mjs).
 #
 # The effective capture configuration, stored in the session folder before the
 # broker starts so a stored session can say which captures were switched off on

@@ -377,10 +377,12 @@ script it compiles, including `eval` and `Function` text on pages with no CSP an
 in workers, and every compile that failed or that CSP or Trusted Types refused,
 with where the text came from (V8 patch `0027`, Chromium patch `0070`), as
 described in [native compiled scripts](../../../protocol/native-compiled-scripts-v3.md).
-V8 also reports the wire bytes of every WebAssembly module object, once per
-module per isolate, whether it came from `WebAssembly.compile`,
-`WebAssembly.Module`, `WebAssembly.instantiate`, streaming, an embedder compile,
-structured clone or a code cache.
+V8 also reports the wire bytes of every WebAssembly module object it makes
+and of every set of bytes it refuses or finds invalid, whether they came from
+`WebAssembly.compile`, `WebAssembly.Module`, `WebAssembly.instantiate`,
+`WebAssembly.validate`, streaming, an embedder compile, structured clone or a
+code cache. Each load is a record; the renderer sends the bytes once and
+names later loads of the same bytes `duplicate`.
 Renderer hooks perform one inactive atomic check, charge each module to the
 renderer's 256 MiB artifact credit, and send bytes one way to the browser
 process. The browser copies shared

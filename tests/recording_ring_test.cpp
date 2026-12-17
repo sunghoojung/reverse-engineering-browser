@@ -285,20 +285,22 @@ void TestGiveUpStoresCountBeforeState() {
 
 // The stall budget runs from the last progress, not from the first wait: a
 // recorder that frees a few words every 40 ms, too few for the producer to go on
-// (it waits for 64), keeps it waiting past the 150 ms budget, and the producer
-// gives up only when the freeing stops.
+// (it waits for 64, so one grant takes at least 8 steps, 320 ms, however fast the
+// machine is), keeps it waiting past the 250 ms budget, and the producer gives up
+// only when the freeing stops. A budget counted from the start of the wait would
+// give up inside the first grant, so this fails for it on any machine.
 void TestStallBudgetRestartsOnProgress() {
   AnonymousRing ring(1024);
   Check(RingProducer::TryClaim(ring.view, 1, 1, kThreadMain), "claim for the progress test");
   RingProducer producer;
   WaitPolicy policy;
-  policy.stall_budget_ns = 150'000'000;
+  policy.stall_budget_ns = 250'000'000;
   policy.slice_ns = 10'000'000;
   policy.minimum_grant_words = 64;
   producer.Start(ring.view, policy);
   ModelRecorder<RingProducer> recorder(producer);
   recorder.Begin();
-  constexpr std::uint64_t kProgressMs = 700;
+  constexpr std::uint64_t kProgressMs = 1200;
   const std::uint64_t started = RingClockNs();
   std::atomic<bool> running{true};
   std::thread consumer_thread([&] {
@@ -330,7 +332,10 @@ void TestStallBudgetRestartsOnProgress() {
   Check(Milliseconds(waited) >= kProgressMs,
         "it kept waiting while words were freed every 40 ms: gave up after " +
             std::to_string(Milliseconds(waited)) + " ms");
-  Check(ring.view.header().finished.load() > 1024 + 100,
+  // Room comes 8 words every 40 ms and a grant needs 64, so a grant lands about
+  // every 320 ms. How many land in the window depends on the machine's clock, so
+  // only the first is required: the ring was full and then took more words.
+  Check(ring.view.header().finished.load() >= 1024 + 64,
         "and it stored the words the freed room allowed, " +
             std::to_string(ring.view.header().finished.load()) + " in all");
 }

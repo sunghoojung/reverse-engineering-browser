@@ -274,6 +274,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // Reports the browser verdict for module bytes sent with the guest dispatch
   // whose sequence number is module_token, if that configuration is current.
   void SendNativeStackArtifactRefused(std::uint64_t creator_event_id);
+  void SendNativeSourceArtifactSettled(std::uint64_t creator_event_id, bool stored);
   // Sends ReleaseArtifactCredit(bytes) when run; null for 0 bytes.
   base::OnceClosure ArtifactCreditRelease(std::uint64_t bytes);
   void SendReleaseArtifactCredit(std::uint64_t bytes);

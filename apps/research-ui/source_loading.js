@@ -100,8 +100,12 @@
             artifact.hexBytes = buffer;
           } else {
             let content;
-            try {content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(buffer); artifact.contentLossy = false;}
-            catch {content = new TextDecoder('utf-8', {fatal: false, ignoreBOM: true}).decode(buffer); artifact.contentLossy = true;}
+            // Lone surrogates are shown as U+FFFD, which keeps every offset, and
+            // counted apart from other invalid bytes, which make the text lossy.
+            const shown = sourceLoneSurrogates(buffer);
+            artifact.contentLoneSurrogates = shown.count;
+            try {content = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(shown.bytes); artifact.contentLossy = false;}
+            catch {content = new TextDecoder('utf-8', {fatal: false, ignoreBOM: true}).decode(shown.bytes); artifact.contentLossy = true;}
             if (canvasOwner && (artifact.contentLossy || !canvasDataUrlPattern.test(content))) {
               throw new Error('The retained bytes do not pass the image data URL validator.');
             }
@@ -118,7 +122,7 @@
           if (!canvasOwner && !state.sourceFormatted && sourceIdentity(selectedSource()) === identity) state.sourceFormatted = sourceFormatWanted(artifact);
         } catch (error) {
           if (current()) {
-            if (canvasOwner) for (const field of ['content', 'sourceTextLength', 'contentVerified', 'contentLossy', 'contentTruncated', 'contentLongLine']) delete artifact[field];
+            if (canvasOwner) for (const field of ['content', 'sourceTextLength', 'contentVerified', 'contentLossy', 'contentLoneSurrogates', 'contentTruncated', 'contentLongLine']) delete artifact[field];
             artifact.loadError = `Artifact bytes are unavailable: ${String(error.message).slice(0, 1024)}`;
           }
         } finally {

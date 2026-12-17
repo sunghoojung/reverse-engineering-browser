@@ -33,7 +33,7 @@ use crate::{
     error::{Error, Result},
     event_index::Indexes,
     evidence::Blobs,
-    request_stack,
+    lone_surrogates, request_stack,
     wasm_names::Names,
 };
 use axum::body::Bytes;
@@ -743,9 +743,11 @@ fn resolve(source: &Source, bytes: Result<&[u8]>) -> Resolved {
         }
         return (lines, names, None);
     }
-    let Ok(text) = std::str::from_utf8(bytes) else {
+    // U+FFFD for a lone surrogate keeps every byte offset and UTF-16 column.
+    let Some((text, _)) = lone_surrogates::text(bytes) else {
         return (lines, names, Some("source_not_utf8"));
     };
+    let text = &*text;
     let offsets: std::collections::BTreeSet<u32> = source
         .positions
         .iter()

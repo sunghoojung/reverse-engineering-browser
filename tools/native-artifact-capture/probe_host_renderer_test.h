@@ -181,6 +181,73 @@ void NativeProbeHostStackRefusal() {
                "and refuses content from a renderer that became browser-internal\n";
 }
 
+// A script or module text is answered once the receiver settles it: stored when
+// the receiver accepted it, not stored when it refused it, lost it or the queue
+// turned it away. The renderer calls a repeat `duplicate` only after `stored`.
+void NativeProbeHostSourceSettled() {
+  auto& session = reb::NativeProbeSession::Get();
+  session.active = true;
+  session.id = kSession;
+  session.mask = kMask;
+  session.expires = 200;
+  session.emitted = [](const NativeProbeEvent& event) { Emit(event); };
+  Configure(kSession, kMask);
+  auto& transfers = NativeArtifactSocketClient::Get().transfers;
+  transfers.clear();
+  RecordingProbeClient client;
+  reb::NativeProbeHost host(session, 1);
+  host.BindClient({&client});
+  const auto capture = [&](reb::NativeArtifactKind kind, reb::NativeArtifactCaptureOrigin origin,
+                           const std::uint64_t creator) {
+    const std::vector<std::uint8_t> bytes{1, 2, 3};
+    host.CaptureGeneratedArtifact(
+        static_cast<std::uint16_t>(kind), static_cast<std::uint16_t>(origin), creator, 77, kFrame,
+        "https://example.test/a.js", mojo_base::BigBuffer(std::span<const std::uint8_t>(bytes)), 0,
+        false, mojo_base::BigBuffer(std::span<const std::uint8_t>()), 0, 0);
+  };
+  using Settled = std::pair<std::uint64_t, bool>;
+  capture(reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kCompiledScript,
+          910);
+  Check(transfers.size() == 1 && client.settled_sources.empty(),
+        "A text in flight is not answered");
+  NativeArtifactCaptureSink::TransferCompleted(transfers.begin()->first,
+                                               reb::NativeArtifactReceiveStatus::kAccepted);
+  Check(client.settled_sources == std::vector<Settled>{{910, true}},
+        "A stored script text is answered stored, once");
+  transfers.clear();
+  capture(reb::NativeArtifactKind::kWasm, reb::NativeArtifactCaptureOrigin::kWebAssemblyCompile,
+          911);
+  NativeArtifactCaptureSink::TransferCompleted(transfers.begin()->first,
+                                               reb::NativeArtifactReceiveStatus::kIoError);
+  Check(client.settled_sources.size() == 2 && client.settled_sources.back() == Settled{911, false},
+        "A module the receiver could not store is answered not stored");
+  transfers.clear();
+  capture(reb::NativeArtifactKind::kJavaScript,
+          reb::NativeArtifactCaptureOrigin::kDynamicJavaScript, 912);
+  NativeArtifactCaptureSink::TransferCompleted(transfers.begin()->first,
+                                               reb::NativeArtifactReceiveStatus::kInvalid);
+  Check(client.settled_sources.size() == 3 && client.settled_sources.back() == Settled{912, false},
+        "A rejected eval text is answered not stored");
+  transfers.clear();
+  NativeArtifactSocketClient::Get().reject_next = true;
+  capture(reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kCompiledScript,
+          913);
+  Check(client.settled_sources.size() == 4 && client.settled_sources.back() == Settled{913, false},
+        "A text the queue turns away is answered not stored");
+  transfers.clear();
+  // Artifacts that are not source texts have no such answer.
+  capture(reb::NativeArtifactKind::kWasmError,
+          reb::NativeArtifactCaptureOrigin::kWebAssemblyCompile, 914);
+  NativeArtifactCaptureSink::TransferCompleted(transfers.begin()->first,
+                                               reb::NativeArtifactReceiveStatus::kAccepted);
+  Check(client.settled_sources.size() == 4, "Error text is not answered as a source");
+  transfers.clear();
+  session.active = false;
+  session.emitted = {};
+  std::cout << "PASS production NativeProbeHost answers a script or module text stored or not "
+               "stored, and no other artifact\n";
+}
+
 // protocol/native-network-v3.md "Memory-cache reuse": a reuse's target past
 // the inline prefix arrives over Mojo after its parent entered the ring. The
 // host drains the parent first, then emits the child in the slot the renderer

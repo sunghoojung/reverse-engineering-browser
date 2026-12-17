@@ -65,7 +65,8 @@ the artifact nor UTF-8 offsets. An armed site is therefore named by a key both
 sides can compute exactly from the same text:
 
 - `source_sha256`: SHA-256 of the script source as V8 compiles it, encoded as
-  UTF-16LE code units. The analyzer decodes the artifact as strict UTF-8 and
+  UTF-16LE code units. The analyzer decodes the artifact as strict UTF-8, reads
+  each lone surrogate's three-byte form as that one code unit, and
   removes one leading U+FEFF, because Blink's decoder strips the byte-order
   mark before V8 sees the text. V8 hashes its own `Script::source()` string
   (one-byte strings are widened). This is not the artifact digest, which hashes

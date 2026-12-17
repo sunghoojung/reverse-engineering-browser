@@ -316,7 +316,13 @@ byte-buffer API inputs, the modules Wasm observations and guest captures
 carry, runtime buffers, Canvas images and stack script sources use a separate
 one-way Mojo submission of any size, charged to a 256 MiB renderer credit that
 the browser returns once it no longer holds the buffer; see
-[native compiled scripts](../../../../../../protocol/native-compiled-scripts-v2.md).
+[native compiled scripts](../../../../../../protocol/native-compiled-scripts-v3.md).
+Blink tells the record where a compile came from through
+`renderer/native_compiled_script_scope.h`: a scope on the stack names the
+origin, the fetching request and, for an inline handler, the attribute and what
+it could see, and `NativeApplyCompiledScriptOrigin` copies it into the record
+the V8 callback fills. A scope is a few words on the stack and exists only while
+capture is enabled.
 The browser copies renderer-owned shared memory before validation and records
 the stable execution context plus exact capture origin. A dedicated writer
 thread drains the pool's frames to the authenticated artifact socket.

@@ -175,6 +175,9 @@ class NativeArtifactCaptureSink final {
                                 base::ScopedClosureRunner content_released);
   // `on_refused`, if set, runs once when the artifact is refused or lost, so a
   // renderer that claimed it captured can stop claiming it for later repeats.
+  // `on_stored`, if set, runs once when the receiver stored it: the one answer
+  // that lets a renderer call a later repeat a duplicate. Exactly one of the
+  // two runs for an artifact of a capture that is still current.
   // `content_released` runs once `content` is dropped, on every path.
   std::uint64_t CaptureGeneratedArtifact(NativeArtifactKind kind,
                                          NativeArtifactCaptureOrigin capture_origin,
@@ -185,7 +188,9 @@ class NativeArtifactCaptureSink final {
                                          mojo_base::BigBuffer content,
                                          std::uint64_t parent_artifact_id = 0,
                                          std::function<void()> on_refused = {},
-                                         base::ScopedClosureRunner content_released = {});
+                                         base::ScopedClosureRunner content_released = {},
+                                         std::uint32_t creator_process_id = 0,
+                                         std::function<void()> on_stored = {});
 
   // UI sequence. Queues a request target whole; every loss after that is one
   // event parented to the creator.
@@ -254,12 +259,18 @@ class NativeArtifactCaptureSink final {
     std::uint64_t generation = 0;
     // Only network creators share the browser event's sequence namespace.
     std::uint64_t parent_event_id = 0;
+    // The renderer that made a creator record in its own sequence namespace:
+    // a refusal names that record by this process and parent_event_id, in the
+    // marker's initiator_process_id, so renderers that count from 1 alike are
+    // not confused with each other or with the browser's records.
+    std::uint32_t creator_process_id = 0;
     NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
     bool response_body = false;
     // A header block or cookie list; its ACK decides whether later requests
     // can share it by artifact ID.
     bool shared_block = false;
     std::function<void()> on_refused = {};
+    std::function<void()> on_stored = {};
     // A request body still being read: no record exists yet to parent a loss
     // to, so a report sets read_lost and OnRequestBodyRead records it, naming
     // a disk reserve refusal (read_status) as its own state.
@@ -366,7 +377,9 @@ class NativeArtifactCaptureSink final {
                                                  std::uint64_t parent_artifact_id,
                                                  bool native_wasm_runtime,
                                                  std::function<void()> on_refused = {},
-                                                 base::ScopedClosureRunner content_released = {});
+                                                 base::ScopedClosureRunner content_released = {},
+                                                 std::uint32_t creator_process_id = 0,
+                                                 std::function<void()> on_stored = {});
 
   // The tee's observer: takes what the pool has room for and waits for the rest.
   std::size_t OnBodyData(std::uint64_t artifact_id,
@@ -395,7 +408,8 @@ class NativeArtifactCaptureSink final {
                   std::uint64_t frame_id,
                   const std::string& detail,
                   NativeProbeCategory category = NativeProbeCategory::kArtifact,
-                  std::uint64_t parent_event_id = 0) noexcept;
+                  std::uint64_t parent_event_id = 0,
+                  std::uint32_t initiator_process_id = 0) noexcept;
   [[nodiscard]] bool IsEnabledFor(NativeProbeCategory category) const noexcept;
   [[nodiscard]] bool IsCurrentCapture(std::uint64_t session_id,
                                       std::uint64_t generation) const noexcept;

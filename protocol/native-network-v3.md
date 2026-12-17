@@ -2443,7 +2443,7 @@ or 3.
 
 Version 3 hashes a source of any length; versions 1 and 2 hash one of at most
 16 MiB. The renderer charges a source to its 256 MiB
-[artifact credit](native-compiled-scripts-v2.md) before it sends the identity,
+[artifact credit](native-compiled-scripts-v3.md) before it sends the identity,
 so bit 1 means the source follows. The first `source_backlog` in a
 configuration also records an `artifact_capture_failed` event with reason
 `stack_script_source_backlog`, so the session's failure counts name it, and
@@ -2480,7 +2480,7 @@ not reach them all; `coverage` says what was read:
   at the function start position. The join ignores capture origin: the identity
   and every retained source hash the same UTF-8 text V8 compiled, so a network
   response body, the `stack_script` artifact retained during the walk, and the
-  [compiled script](native-compiled-scripts-v2.md) artifacts (`compiled_script`
+  [compiled script](native-compiled-scripts-v3.md) artifacts (`compiled_script`
   for inline, inserted and `blob:` scripts, `dynamic_javascript` for `eval` and
   `new Function` text) all resolve the frame. When several hold the same bytes,
   the session's newest is shown. `eval` and `new Function` frames resolve the

@@ -257,6 +257,10 @@ const resolution = extra => ({format: 'reb-js-invocation-site-resolution-v1', st
   const lossy = panel({responses: () => ({status: 200, body: set([])}), source: {source_type: 'artifact', kind: 'javascript', session_id: '1', artifact_id: '2', contentLossy: true}});
   await lossy.ui.refresh();
   assert.match(lossy.track.title, /not strict UTF-8/);
+  const lone = panel({responses: () => ({status: 200, body: set([])}), source: {source_type: 'artifact', kind: 'javascript', session_id: '1', artifact_id: '2', contentLoneSurrogates: 1}});
+  await lone.ui.refresh();
+  assert.equal(lone.track.disabled, true);
+  assert.match(lone.track.title, /lone surrogate.*not strict UTF-8/);
   // Stored-evidence native mode has no backend: nothing is fetched or offered.
   const offline = panel({protocol: 'reb:', responses: () => { throw new Error('No request may be sent'); }});
   await offline.ui.refresh();

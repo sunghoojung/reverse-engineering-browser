@@ -430,7 +430,7 @@ pages and the local HTTP/CLI contract.
 method, target, experiment, digest and expiry format. Offline preparation remains;
 live fulfillment and CLI arming/disarming were removed with CDP.
 
-[Native compiled scripts](native-compiled-scripts-v2.md) adds artifact capture
+[Native compiled scripts](native-compiled-scripts-v3.md) adds artifact capture
 origin 14, `compiled_script`, valid only for JavaScript with a nonzero execution
 context, and retires Blink's code generation hook as the producer of origin 2.
 
@@ -471,7 +471,10 @@ by script text key and UTF-16 anchor, with activation and parent activation.
 The [native recording stream](native-recording-stream-v1.md) is the one ordered,
 lossless record of what a page thread executed in a complete recording session:
 every branch, call, script, module and event. Its V8 writer exists, and
-JavaScript control flow records into it (V8 patch `0029`). The
+JavaScript control flow records into it (V8 patch `0029`). Kinds `0x30` to
+`0x3d` of that stream hold the *outside inputs*: every value and call that
+crosses between the page's code and the browser or the machine, so a recording
+can be replayed from the stream alone (V8 patch `0031`). The
 [recorder service](../services/recorder/README.md) and the verifier that carry
 and check its files exist; no renderer installs a sink yet.
 
@@ -517,7 +520,7 @@ counterpart.
 | 47 | `navigation_initiator_link` | `include/reb/request_stack.hpp` | [native network v3](native-network-v3.md#navigation_initiator_link-type-47) |
 | 48 | `async_task_stack` | `include/reb/request_stack.hpp` | [native network v3](native-network-v3.md#async_task_stack-type-48) |
 | 50 | `request_extension_link` | `include/reb/tab_link.hpp` | [native network v3](native-network-v3.md#request_extension_link-type-50) |
-| 51 | `script_compiled` | `include/reb/compiled_script.hpp` | [native compiled scripts](native-compiled-scripts-v2.md) |
+| 51 | `script_compiled` | `include/reb/compiled_script.hpp` | [native compiled scripts](native-compiled-scripts-v3.md) |
 | 52 | `memory_cache_reuse` | `include/reb/network_scope.hpp` | [native network v3](native-network-v3.md#memory_cache_reuse-type-52) |
 | 53 | `broker_refusal` | `include/reb/broker_refusal.hpp` | [broker refusal v1](broker-refusal-v1.md) |
 | 54 | `capture_stream_end` | `include/reb/capture_stream_end.hpp` | [capture completeness v1](capture-completeness-v1.md#the-browsers-end-record-capture_stream_end-type-54) |

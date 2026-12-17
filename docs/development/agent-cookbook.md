@@ -961,7 +961,8 @@ get_session_summary {}
 ```
 
 `complete_recording` turns on request content, request stacks, Wasm dispatch
-sampling and every Wasm record. Name none of them `false`, and give no Wasm
+sampling, every Wasm record and V8's code cache source hash, so a script that
+ran from a code cache ran the text its record digests. Name none of them `false`, and give no Wasm
 count, filter, module allowlist or `category_mask` other than 4095: the start
 is refused and the message names the option that contradicts it. A Brave that
 has no recorder (it does not define `--reb-recorder-socket`) also refuses the

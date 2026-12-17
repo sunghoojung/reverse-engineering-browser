@@ -1,0 +1,58 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/js_based_event_listener.cc b/third_party/blink/renderer/bindings/core/v8/js_based_event_listener.cc
+index 7cbbe26..387e3ea 100644
+--- a/third_party/blink/renderer/bindings/core/v8/js_based_event_listener.cc
++++ b/third_party/blink/renderer/bindings/core/v8/js_based_event_listener.cc
+@@ -5,6 +5,7 @@
+ #include "third_party/blink/renderer/bindings/core/v8/js_based_event_listener.h"
+ 
+ #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation_blink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_host_label.h"
+ #include "third_party/blink/renderer/bindings/core/v8/binding_security.h"
+ #include "third_party/blink/renderer/bindings/core/v8/to_v8_traits.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+@@ -235,6 +236,9 @@ void JSBasedEventListener::Invoke(
+       ObserveNativeListener(execution_context_of_event_target, *event,
+                             GetListenerObject(*event->currentTarget()));
+     }
++    // REB: in a complete recording, name the event the listener runs for.
++    reb::LabelNativeHost(isolate, reb::NativeHostLabelKind::kEvent,
++                         reb::debugger_observation::Latin1(event->type()));
+     // Step 10: Call a listener with event's currentTarget as receiver and event
+     // and handle errors if thrown.
+     InvokeInternal(*event->currentTarget(), *event, js_event);
+diff --git a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
+index a85c845..6ac500d 100644
+--- a/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
++++ b/third_party/blink/renderer/bindings/core/v8/script_promise_resolver.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "third_party/blink/renderer/bindings/core/v8/script_promise_resolver.h"
+ 
++#include "brave/components/reverse_engineering_browser/renderer/native_host_label.h"
+ #include "third_party/blink/public/platform/task_type.h"
+ #include "third_party/blink/renderer/bindings/core/v8/capture_source_location.h"
+ #include "third_party/blink/renderer/bindings/core/v8/v8_binding_for_core.h"
+@@ -180,6 +181,11 @@ void ScriptPromiseResolverBase::ResolveOrRejectImmediately() {
+       exception_context_.GetClassName(), exception_context_.GetPropertyName(),
+       lazy_source_location_.Get());
+ 
++  // REB: in a complete recording, name the web API that settles the promise.
++  reb::LabelNativePromise(script_state_->GetIsolate(),
++                          exception_context_.GetClassName(),
++                          exception_context_.GetPropertyName());
++
+   V8DoNotRunMicrotasksScope microtasks_scope(script_state_);
+   auto resolver = resolver_.Get(script_state_->GetIsolate());
+   if (state_ == kResolving) {
+diff --git a/third_party/blink/renderer/core/BUILD.gn b/third_party/blink/renderer/core/BUILD.gn
+index 260c62c..15fd13c 100644
+--- a/third_party/blink/renderer/core/BUILD.gn
++++ b/third_party/blink/renderer/core/BUILD.gn
+@@ -262,6 +262,7 @@ component("core") {
+ 
+   sources = [
+     "//brave/components/reverse_engineering_browser/renderer/native_debugger_observation_blink.h",
++    "//brave/components/reverse_engineering_browser/renderer/native_host_label.h",
+     "//brave/components/reverse_engineering_browser/renderer/native_worker_observation_blink.h",
+     "core_initializer.cc",
+     "core_initializer.h",

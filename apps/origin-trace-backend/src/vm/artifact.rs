@@ -4,7 +4,7 @@ use super::{
     ANTI, Runtime, dispatch_shape, document, event_node, event_value, failure, finding, input,
     js_rules::js, rank, runtime_weights, wasm_rules::wasm,
 };
-use crate::error::Result;
+use crate::{error::Result, lone_surrogates};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -18,7 +18,7 @@ fn classify_artifact(
     meter: &dispatch_shape::Meter,
 ) -> Option<dispatch_shape::Classified> {
     match runtime {
-        "javascript" => Some(dispatch_shape::javascript::classify(std::str::from_utf8(bytes).ok()?, meter)),
+        "javascript" => Some(dispatch_shape::javascript::classify(&lone_surrogates::text(bytes)?.0, meter)),
         "webassembly" => Some(dispatch_shape::wasm(bytes, meter).unwrap_or(
             dispatch_shape::Classified {
                 javascript: None,
@@ -286,14 +286,16 @@ pub(super) fn analyze_content(
     } else {
         "webassembly"
     };
-    let source = if runtime == "javascript" {
-        std::str::from_utf8(bytes).map_err(|_| "Artifact is not UTF-8 JavaScript".to_owned())?
+    // Each lone surrogate is analyzed as the U+FFFD it is shown as, which keeps
+    // every byte offset, and is counted in `replacement_character_count`.
+    let (source, lone) = if runtime == "javascript" {
+        lone_surrogates::text(bytes).ok_or_else(|| "Artifact is not UTF-8 JavaScript".to_owned())?
     } else {
-        ""
+        (std::borrow::Cow::Borrowed(""), 0)
     };
     let (observations, mut frontend, omissions) = if runtime == "javascript" {
-        let (obs, omissions) = js(source).map_err(|e| e.message)?;
-        (obs, json!({"replacement_character_count":0}), omissions)
+        let (obs, omissions) = js(&source).map_err(|e| e.message)?;
+        (obs, json!({"replacement_character_count": lone}), omissions)
     } else {
         let (obs, frontend) = wasm(bytes).map_err(|e| e.message)?;
         (obs, frontend, Vec::new())
@@ -331,7 +333,7 @@ pub(super) fn analyze_content(
     };
     let mut anti = Vec::new();
     for (id, weight, pattern) in ANTI.iter() {
-        if let Some(m) = pattern.find(source) {
+        if let Some(m) = pattern.find(&source) {
             anti.push(json!({"rule_id":id,"weight":weight,"coordinate":{"byte_offset":m.start(),"byte_size":m.len()},"detail":"Static anti-bot relevance signal. It does not establish VM structure."}));
         }
     }
@@ -345,7 +347,7 @@ pub(super) fn analyze_content(
         frontend,
         omissions,
         bytecode_snapshot: (runtime == "javascript" && tier != "none")
-            .then(|| crate::vm_bytecode::snapshot(source, "0")),
+            .then(|| crate::vm_bytecode::snapshot(&source, "0")),
         byte_count: bytes.len(),
     };
     Ok((content, roles))

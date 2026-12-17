@@ -1,0 +1,185 @@
+//! Two rules of the outside input records that the first reading of the
+//! contract left out and that V8's own streams showed:
+//!
+//! - which functions of the V8 API have `undefined` as the holder in a
+//!   `host_get` of kind 5 (`Context::Global`, `Module::GetModuleNamespace`);
+//! - which extra words an entity record has when its flag bit 3, content not
+//!   recorded, is set (a `Date`, a regular expression and a boxed primitive
+//!   have none, a function, a view and a callback keep theirs).
+//!
+//! Each rule has streams that must be read and streams that must be refused.
+use super::inputs::{
+    FALSE, S, TRUE, UNDEF, double, error_of_case, int, obj, read, short, whole_verdict,
+};
+use crate::recording_stream::error::Reason;
+
+const GET: u8 = 0x3c;
+/// Flag bit 3: the content of the entity is not recorded.
+const NO_CONTENT: u8 = 0x08;
+/// Flag bit 6: the content is of a kind the contract does not describe.
+const UNDESCRIBED: u8 = 0x40;
+
+/// A stream with one ordinary object (entity 1) for a get to name.
+fn with_object() -> S {
+    let mut s = S::new();
+    s.entity(3, NO_CONTENT, UNDEF, &[]);
+    s
+}
+
+/// `host_get` kind 5: the function's name, the holder, the result.
+#[test]
+fn a_get_of_kind_5_has_an_object_or_undefined_as_the_holder() {
+    for (what, holder) in [
+        ("a holder that is an object", obj(3, 1)),
+        ("Context::Global, which has no holder", UNDEF),
+    ] {
+        let mut s = with_object();
+        s.rec(GET, 5, &[&[short(b"Global"), holder, obj(3, 1)]]);
+        let v = whole_verdict(s.words());
+        assert_eq!(v.outside_inputs.values_lost, 0, "{what}");
+    }
+    for (what, holder) in [
+        ("an integer", int(1)),
+        ("true", TRUE),
+        ("false", FALSE),
+        ("a string", short(b"Global")),
+    ] {
+        let mut s = with_object();
+        s.rec(GET, 5, &[&[short(b"Global"), holder, obj(3, 1)]]);
+        let (reason, _) = error_of_case(s.words(), &format!("a kind 5 get whose holder is {what}"));
+        assert_eq!(reason, Reason::BadWord, "{what}");
+    }
+    // The name stands first, then the holder, then the result.
+    let mut s = with_object();
+    s.rec(GET, 5, &[&[short(b"Global"), UNDEF]]);
+    let (reason, _) = error_of_case(s.words(), "a kind 5 get with no result");
+    assert_eq!(reason, Reason::BadWord);
+}
+
+/// Only kind 5 may have no holder: the gets of a property, an element, a
+/// symbol and the prototype read from an object of the page.
+#[test]
+fn the_other_gets_still_need_an_object_as_the_holder() {
+    for (kind, key) in [
+        (1u64, short(b"k")),
+        (2, int(2)),
+        (3, obj(11, 2)),
+        (4, UNDEF),
+    ] {
+        // Entity 1 is the holder, entity 2 a symbol for the kind that names one.
+        let build = |holder: u64| {
+            let mut s = with_object();
+            s.entity(11, 0, short(b"sym"), &[]);
+            s.rec(GET, kind, &[&[holder, key, obj(3, 1)]]);
+            s.words()
+        };
+        whole_verdict(build(obj(3, 1)));
+        let (reason, _) = error_of_case(build(UNDEF), &format!("a kind {kind} get with no holder"));
+        assert_eq!(reason, Reason::BadWord, "kind {kind}");
+    }
+}
+
+/// An entity record of `kind` with the flags and the words after its name.
+fn entity_stream(kind: u8, flags: u8, extra: &[u64]) -> Vec<u64> {
+    let mut s = S::new();
+    // A view needs a buffer to name.
+    s.entity(6, 0, UNDEF, &[]);
+    s.entity(kind, flags, short(b"name"), extra);
+    s.words()
+}
+
+fn read_whole(words: Vec<u64>, what: &str) {
+    let (v, report) = read(words);
+    assert!(report.error.is_none(), "{what}: {:?}", report.error);
+    assert!(v.whole, "{what}: {v:#?}");
+}
+
+fn refuse(words: Vec<u64>, what: &str) {
+    let (reason, _) = error_of_case(words, what);
+    assert_eq!(reason, Reason::BadWord, "{what}");
+}
+
+/// A `Date`, a regular expression and a boxed primitive made by the page have
+/// no content in the stream (bit 3) and no words after the name; those the
+/// stream holds the content of have it.
+#[test]
+fn the_content_cells_of_an_entity_stand_when_bit_3_is_clear_and_only_then() {
+    let time = double(1.5);
+    let regexp = [short(b"a+b"), short(b"gi"), int(3)];
+    let boxed = [int(5)];
+
+    // Content recorded: the cells are there.
+    read_whole(entity_stream(10, 0, &time), "a Date with its time value");
+    read_whole(entity_stream(15, 0, &regexp), "a regular expression");
+    read_whole(entity_stream(16, 0, &boxed), "a boxed primitive");
+    // Content not recorded: the record ends after the name.
+    read_whole(entity_stream(10, NO_CONTENT, &[]), "a Date the page made");
+    read_whole(
+        entity_stream(15, NO_CONTENT, &[]),
+        "a regular expression the page made",
+    );
+    read_whole(
+        entity_stream(16, NO_CONTENT, &[]),
+        "a boxed primitive the page made",
+    );
+    // An object of kind 10 that is no Date and whose content the contract does
+    // not describe: nothing after the name, and the verdict counts it.
+    let (v, report) = read(entity_stream(10, UNDESCRIBED, &[]));
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert_eq!(v.inputs.entities_not_described, 1, "{v:#?}");
+
+    // Bit 3 clear and the cells missing.
+    refuse(entity_stream(10, 0, &[]), "a Date with no time value");
+    refuse(
+        entity_stream(15, 0, &[]),
+        "a regular expression with no cells",
+    );
+    refuse(entity_stream(16, 0, &[]), "a boxed primitive with no value");
+    // Bit 3 set and the cells there.
+    refuse(
+        entity_stream(10, NO_CONTENT, &time),
+        "a Date the page made, with a time value",
+    );
+    refuse(
+        entity_stream(15, NO_CONTENT, &regexp),
+        "a regular expression the page made, with its cells",
+    );
+    refuse(
+        entity_stream(16, NO_CONTENT, &boxed),
+        "a boxed primitive the page made, with its value",
+    );
+    // An object of kind 10 whose content is not described has no time value.
+    refuse(
+        entity_stream(10, UNDESCRIBED, &time),
+        "an object of undescribed content, with a time value",
+    );
+    refuse(
+        entity_stream(10, UNDESCRIBED | NO_CONTENT, &time),
+        "an object of undescribed content the page made, with a time value",
+    );
+}
+
+/// What says what a function, a view and a callback are is not content: it
+/// stands with bit 3 set, and a record without it is refused.
+#[test]
+fn the_words_that_say_what_an_entity_is_stand_whatever_bit_3_says() {
+    let function = [0x0000_0007_0000_0003u64];
+    let view = [obj(6, 1), int(16), int(2)];
+    let callback = [int(2)];
+    for (what, kind, extra) in [
+        ("a function", 2u8, &function[..]),
+        ("a view", 7, &view[..]),
+        ("a callback", 12, &callback[..]),
+    ] {
+        for flags in [0, NO_CONTENT] {
+            read_whole(
+                entity_stream(kind, flags, extra),
+                &format!("{what}, flags {flags:#x}"),
+            );
+            refuse(
+                entity_stream(kind, flags, &[]),
+                &format!("{what} with none of its words, flags {flags:#x}"),
+            );
+        }
+    }
+}

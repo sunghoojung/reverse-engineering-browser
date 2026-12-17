@@ -15,7 +15,9 @@
             source.source_type !== 'artifact' || payload.artifact_id !== source.artifact_id || payload.script_id !== null ||
             typeof original !== 'string' ||
             !/^[0-9a-f]{64}$/.test(payload.analysis?.source?.sha256) ||
-            !/^[0-9a-f]{64}$/.test(source.sha256) || payload.analysis.source.sha256 !== source.sha256 ||
+            !/^[0-9a-f]{64}$/.test(source.sha256) ||
+            // Lone surrogates are analyzed as U+FFFD, so the analyzed text has its own digest.
+            (!payload.lone_surrogates && payload.analysis.source.sha256 !== source.sha256) ||
             JSON.stringify(payload.analysis?.assumptions) !== JSON.stringify(expectedAssumptions) ||
             typeof representation?.text !== 'string' || !Array.isArray(representation.segments) ||
             !['utf-8-byte', 'unicode-code-point', undefined].includes(representation.offset_unit)) {
@@ -45,9 +47,12 @@
         if (new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes) !== original ||
             payload.analysis.source.byte_size !== bytes.length ||
             (source.source_type === 'artifact' && bytes.length !== source.byte_size)) throw new Error('The analyzer source byte size changed.');
+        if (payload.lone_surrogates !== undefined && !(Number.isSafeInteger(payload.lone_surrogates) && payload.lone_surrogates > 0)) {
+          throw new Error('The analyzer returned an invalid lone surrogate count.');
+        }
         if (!globalThis.crypto?.subtle) throw new Error('SHA-256 verification is unavailable in this workspace.');
         const hash = Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', bytes)), byte => byte.toString(16).padStart(2, '0')).join('');
-        if (hash !== payload.analysis.source.sha256 || (source.source_type === 'artifact' && hash !== source.sha256)) {
+        if (hash !== payload.analysis.source.sha256 || (source.source_type === 'artifact' && !payload.lone_surrogates && hash !== source.sha256)) {
           throw new Error('The analyzer original bytes do not match their UTF-8 SHA-256.');
         }
         const segments = sourceSegmentsUTF16(original, representation.text, representation.segments, representation.offset_unit);

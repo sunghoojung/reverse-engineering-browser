@@ -24,11 +24,20 @@ const quote = (text) => `'${text.replaceAll("'", "'\\''")}'`;
 
 // Brave's image is searched for the names the launcher relies on. The stand-in
 // image holds each name the packaged launcher itself looks for, so it never
-// goes stale against the launcher.
+// goes stale against the launcher: the names that begin with reb, and the name
+// of every V8 flag the launcher asks for, which preflight.sh looks for in the
+// V8 image with its dashes as underscores. A flag need not begin with reb: V8's
+// own --code-cache-source-hash-sha256 is asked for by a complete recording.
 async function standInBrowser(directory, browser, contents) {
   const preflight = await readFile(join(contents, "Resources/live-session/preflight.sh"), "utf8");
   const names = new Set(["reb-recorder-socket"]);
   for (const match of preflight.matchAll(/\breb[-_][a-z0-9_-]+/g)) names.add(match[0].replaceAll("-", "_"));
+  const flags = [...preflight.matchAll(/^\s*add_native_js_flag\s+--([a-z0-9-]+)/gm)].map((match) => match[1]);
+  // The launcher names its flags with one call each. A rewrite of that call
+  // that this pattern no longer reads would leave the stand-in without them
+  // again, so finding none is a failure of this check, not an empty list.
+  assert(flags.length >= 2 && flags.includes("reb-recording"), `no V8 flag was read from preflight.sh: ${flags}`);
+  for (const flag of flags) names.add(flag.replaceAll("-", "_"));
   const bundle = join(directory, "Stand-in Brave.app");
   const framework = join(bundle, "Contents/Frameworks/Stand-in Framework.framework/Versions/1");
   await mkdir(join(bundle, "Contents/MacOS"), { recursive: true });

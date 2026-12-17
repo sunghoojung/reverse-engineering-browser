@@ -1406,10 +1406,13 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifact(
     mojo_base::BigBuffer content,
     std::uint64_t parent_artifact_id,
     std::function<void()> on_refused,
-    base::ScopedClosureRunner content_released) {
+    base::ScopedClosureRunner content_released,
+    std::uint32_t creator_process_id,
+    std::function<void()> on_stored) {
   const std::uint64_t artifact_id = CaptureGeneratedArtifactInternal(
       kind, capture_origin, creator_event_id, execution_context_id, frame_id, source_url,
-      std::move(content), parent_artifact_id, false, on_refused, std::move(content_released));
+      std::move(content), parent_artifact_id, false, on_refused, std::move(content_released),
+      creator_process_id, std::move(on_stored));
   if (artifact_id == 0 && on_refused) {
     on_refused();
   }
@@ -1427,7 +1430,9 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
     const std::uint64_t parent_artifact_id,
     const bool native_wasm_runtime,
     std::function<void()> on_refused,
-    base::ScopedClosureRunner content_released) {
+    base::ScopedClosureRunner content_released,
+    const std::uint32_t creator_process_id,
+    std::function<void()> on_stored) {
   const bool is_runtime_typed_array =
       kind == NativeArtifactKind::kBytecodeBuffer &&
       capture_origin == NativeArtifactCaptureOrigin::kRuntimeTypedArray;
@@ -1440,6 +1445,9 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   if (!IsEnabledFor(result_category)) {
     return 0;
   }
+  // A renderer's creator record is named by its process and sequence; without
+  // the process the sequence could be any process's (see PendingContext).
+  const std::uint64_t parent_event = creator_process_id != 0 ? creator_event_id : 0;
   const std::uint64_t capture_session_id = session_id_.load(std::memory_order_relaxed);
   const std::uint64_t capture_generation = generation_.load(std::memory_order_acquire);
   const std::uint64_t artifact_id = next_artifact_id_.fetch_add(1, std::memory_order_relaxed);
@@ -1448,7 +1456,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   if (kind == NativeArtifactKind::kCanvasDataUrl &&
       !NativeProbeSession::Get().capture_canvas_images()) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "canvas_image_capture_disabled", result_category);
+               "canvas_image_capture_disabled", result_category, parent_event, creator_process_id);
     return 0;
   }
   const bool is_page_script_source =
@@ -1459,7 +1467,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   // decides, not the renderer's view of its configuration.
   if (is_page_script_source && !NativeProbeSession::Get().capture_request_content()) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "script_source_capture_disabled", result_category);
+               "script_source_capture_disabled", result_category, parent_event, creator_process_id);
     return 0;
   }
   // Inline source can embed per-user data, so a script a stack names follows
@@ -1469,7 +1477,8 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
       capture_origin == NativeArtifactCaptureOrigin::kStackScript &&
       !NativeProbeSession::Get().capture_request_content()) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "stack_script_content_capture_disabled", result_category);
+               "stack_script_content_capture_disabled", result_category, parent_event,
+               creator_process_id);
     return 0;
   }
   const bool valid_kind_and_origin =
@@ -1486,10 +1495,18 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
         (kind == NativeArtifactKind::kJavaScript &&
          capture_origin == NativeArtifactCaptureOrigin::kStackScript)) &&
        creator_event_id != 0) ||
-      (kind == NativeArtifactKind::kWasm &&
+      // The module's bytes, and the text of the error V8 gave for a module it
+      // refused, which names the compiled script record it explains.
+      ((kind == NativeArtifactKind::kWasm ||
+        (kind == NativeArtifactKind::kWasmError && creator_event_id != 0)) &&
        (capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyCompile ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyModule ||
-        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate)) ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyStreaming ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyImported ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyDeserialized ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyValidate)) ||
       (kind == NativeArtifactKind::kCanvasDataUrl &&
        capture_origin == NativeArtifactCaptureOrigin::kCanvasToDataUrl && creator_event_id != 0 &&
        execution_context_id == 0) ||
@@ -1500,14 +1517,16 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
       (is_runtime_typed_array && content.size() < kRuntimeTypedArrayMinBytes) ||
       source_url.empty() || source_url.size() > kNativeArtifactMaxUrlBytes) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "generated_metadata_or_size_limit", result_category);
+               "generated_metadata_or_size_limit", result_category, parent_event,
+               creator_process_id);
     return 0;
   }
   if (is_runtime_typed_array &&
       runtime_typed_array_count_.fetch_add(1, std::memory_order_relaxed) >=
           kRuntimeTypedArraySessionSnapshots) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "runtime_typed_array_session_limit", result_category);
+               "runtime_typed_array_session_limit", result_category, parent_event,
+               creator_process_id);
     return 0;
   }
 
@@ -1521,7 +1540,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
                                     : "text/plain";
   if (captured_url.empty() || captured_url.size() > kNativeArtifactMaxUrlBytes) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "generated_url_invalid", result_category);
+               "generated_url_invalid", result_category, parent_event, creator_process_id);
     return 0;
   }
 
@@ -1540,8 +1559,11 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   PendingContext context{.frame_id = frame_id,
                          .session_id = capture_session_id,
                          .generation = capture_generation,
+                         .parent_event_id = parent_event,
+                         .creator_process_id = creator_process_id,
                          .result_category = result_category,
-                         .on_refused = std::move(on_refused)};
+                         .on_refused = std::move(on_refused),
+                         .on_stored = std::move(on_stored)};
   if (content.size() > kNativeArtifactStreamChunkBytes) {
     // Larger content streams from the renderer's buffer as the pool drains,
     // so the browser holds that buffer, never a second whole copy. Each frame
@@ -1550,7 +1572,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
     NativeArtifactStream stream(memory_pool_, header, captured_url, mime_type, /*digest=*/true);
     if (!stream.is_open()) {
       EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-                 OpenFailure(stream), result_category);
+                 OpenFailure(stream), result_category, parent_event, creator_process_id);
       return 0;
     }
     pending_.emplace(artifact_id, std::move(context));
@@ -1568,7 +1590,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
       NativeArtifactPoolUse::kWhole);
   if (!reservation.is_valid()) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "active_memory_limit", result_category);
+               "active_memory_limit", result_category, parent_event, creator_process_id);
     return 0;
   }
   const std::span<const std::uint8_t> received(content);
@@ -1583,7 +1605,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   transfer->reservation = std::move(reservation);
   if (!NativeArtifactSocketClient::Get().Enqueue(std::move(transfer))) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-               "transfer_disconnected", result_category);
+               "transfer_disconnected", result_category, parent_event, creator_process_id);
     return 0;
   }
   pending_.emplace(artifact_id, std::move(context));
@@ -1675,6 +1697,9 @@ void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,
   if (context.on_refused && !accepted) {
     context.on_refused();
   }
+  if (context.on_stored && accepted) {
+    context.on_stored();
+  }
   if (context.shared_block) {
     NativeNetworkCaptureSink::Get().HeaderBlockSettled(artifact_id, accepted);
   }
@@ -1711,7 +1736,7 @@ void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,
   EmitResult(
       accepted ? NativeProbeType::kArtifactCaptured : NativeProbeType::kArtifactCaptureFailed,
       artifact_id, context.request_id, context.frame_id, detail, context.result_category,
-      context.parent_event_id);
+      context.parent_event_id, context.creator_process_id);
 }
 
 void NativeArtifactCaptureSink::EmitResult(const NativeProbeType type,
@@ -1720,7 +1745,8 @@ void NativeArtifactCaptureSink::EmitResult(const NativeProbeType type,
                                            const std::uint64_t frame_id,
                                            const std::string& detail,
                                            const NativeProbeCategory category,
-                                           const std::uint64_t parent_event_id) noexcept {
+                                           const std::uint64_t parent_event_id,
+                                           const std::uint32_t initiator_process_id) noexcept {
   const NativeProbeEmitter emitter = emitter_.load(std::memory_order_acquire);
   if (!emitter) {
     return;
@@ -1742,6 +1768,7 @@ void NativeArtifactCaptureSink::EmitResult(const NativeProbeType type,
   event.header.artifact_id = artifact_id;
   event.header.request_id = request_id;
   event.header.parent_event_id = parent_event_id;
+  event.header.initiator_process_id = initiator_process_id;
   const std::size_t size = std::min(detail.size(), event.inline_payload.size());
   std::transform(detail.begin(), detail.begin() + static_cast<std::ptrdiff_t>(size),
                  event.inline_payload.begin(), [](const char value) {

@@ -434,6 +434,53 @@ fn a_wasm_function_lists_static_calls_exports_and_sampled_callers() {
     assert_eq!(module_level["counts"]["in"]["matching"], 2);
 }
 
+/// An artifact a renderer made names its creator record by the renderer's
+/// process (the result event's initiator_process_id) and sequence. Another
+/// process has a record with the same sequence number, and the lookup must not
+/// take it for the creator.
+#[test]
+fn a_renderer_artifact_finds_its_creator_in_the_renderer_process() {
+    let creator = event(
+        5,
+        json!({"process_id":31,"category":"artifact","type":"script_compiled"}),
+    );
+    let decoy = event(5, json!({"process_id":42,"category":"network"}));
+    let capture = event(
+        9,
+        json!({"category":"artifact","type":"artifact_captured","artifact_id":"11",
+            "parent_event_id":"5","initiator_process_id":31}),
+    );
+    let manifest = |origin: &str, creator: &str| {
+        json!({"protocol_version":1,"artifact_id":"11","session_id":"7","navigation_id":"1","frame_id":"2",
+            "parent_artifact_id":"0","creator_event_id":creator,"execution_context_id":"1","capture_origin":origin,
+            "kind":"wasm","url":"https://synthetic.test/m.wasm","mime_type":"application/wasm",
+            "byte_size":8,"sha256":"a".repeat(64),"sensitive":false,"content_path":format!("blobs/{}.bin","a".repeat(64))})
+    };
+    let creator_row = |origin: &str| {
+        let fixture = fixture(
+            &[decoy.clone(), creator.clone(), capture.clone()],
+            &[manifest(origin, "5")],
+        );
+        let document = page(
+            &fixture,
+            &Cursors::default(),
+            "kind=artifact&session_id=7&artifact_id=11",
+        );
+        document["pages"]["in"]["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["kind"] == "artifact_creator")
+            .cloned()
+    };
+    let row = creator_row("webassembly_compile").expect("the renderer's record is the creator");
+    assert_eq!(row["operation"], "script_compiled");
+    // A browser creator shares the result event's process, and its
+    // initiator_process_id names a renderer request, not the creator.
+    let row = creator_row("network_response").expect("the browser's record is the creator");
+    assert_eq!(row["operation"], "request_started");
+}
+
 fn indirect_observation(sequence: u64, function: u32, resolution: u32, callee: u32) -> Value {
     let mut payload = [0u8; 128];
     payload[..4].copy_from_slice(&[1, 0, 128, 0]);

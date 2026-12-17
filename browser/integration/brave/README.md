@@ -398,9 +398,15 @@ gap; later artifacts are not attempted.
 
 The same category enables runtime-generated source capture. V8 reports every
 script it compiles, including `eval` and `Function` text on pages with no CSP and
-in workers, as described in [native compiled scripts](../../../protocol/native-compiled-scripts-v2.md).
-V8 also exposes copied byte buffers used by
-`WebAssembly.compile`, `WebAssembly.Module`, and `WebAssembly.instantiate`.
+in workers, and every compile that failed or that CSP or Trusted Types refused,
+with where the text came from (V8 patch `0027`, Chromium patch `0070`), as
+described in [native compiled scripts](../../../protocol/native-compiled-scripts-v3.md).
+V8 also reports the wire bytes of every WebAssembly module object it makes
+and of every set of bytes it refuses or finds invalid, whether they came from
+`WebAssembly.compile`, `WebAssembly.Module`, `WebAssembly.instantiate`,
+`WebAssembly.validate`, streaming, an embedder compile, structured clone or a
+code cache. Each load is a record; the renderer sends the bytes once and
+names later loads of the same bytes `duplicate`.
 Renderer hooks perform one inactive atomic check, charge each module to the
 renderer's 256 MiB artifact credit, and send bytes one way to the browser
 process. The browser copies shared
@@ -821,10 +827,45 @@ needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
 chunk files, as the contract's stored layout), `<name>/marks.txt` (what
 `mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
 The stream carries its own bytecode table and function code, so nothing else
-registers them, and the text and name of every script as well (`js_script`, so a
-browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
-are V8's own copies, there to compare with the stream's. Without the variable
-nothing is written.
+registers them, and the text, the name and the origin offsets of every script as
+well (`js_script`, so a browser process that dies keeps the sources it ran, and a
+reader can work out the line and column V8 shows in `Error.stack`): the
+`scripts/<id>.js` files are V8's own copies, there to compare with the
+stream's. The test writes them from the UTF-16 units it read one at a time,
+so a NUL stays a NUL and a lone surrogate is U+FFFD (a conversion to a C++
+string would have turned the NUL into a space). V8 appends no `stream_end` of its own accord (the embedder does, when
+it lets go of an isolate), so a dump ends with the one the test appends as the
+embedder, reason 1, before the file is written. Without the variable nothing is
+written.
+
+V8 patch `0031` records the outside inputs of that stream: with
+`--reb-recording` every call of page code into the browser, every call of the
+browser into page code, what the browser writes into the page's objects and
+queues for it, V8's questions to the browser and the machine's answers
+(`host_call`, `host_enter`, `host_write` and the other kinds `0x30` to `0x3d`).
+Coverage bit 2, the value 4 (`kCoversHostInputs`), is set only when TurboFan,
+Maglev and the fast API calls are off. The `test-reb-host-inputs` cctests run
+in the native V8 CI job and replay recorded runs from their streams. With
+`REB_JS_STREAM_DIR` set, each of them that runs programs through a recording
+isolate also leaves its stream and the scripts it ran as `host-inputs-<test>/`
+in the layout above (no `mark()` is called there, so `marks.txt` is empty), so
+that the job that reads every recording back with the backend's reader reads the
+outside input records too. A test that does not leave one says why in its
+source: it records nothing, makes isolates it does not keep, or holds a loss on
+purpose. Those isolates turn the baseline compilers, bytecode flushing and lazy
+source positions off, as the `test-reb-js-recording` runs do, so that their
+stream claims JavaScript coverage. The job also compiles the one object that has an ICU branch with ICU on, and runs
+`tools/check-native-api-classification.py`, which fails on a public V8 class
+that is not classified, on a method overload that is neither recorded,
+unobservable by page code nor a new object, and on an `Isolate` callback whose
+invoking function does not record it or run it on the embedder's side. Each hook
+is looked for in the body of its own function. Chromium patch `0071` labels the browser's tasks,
+events and promise settlements so a reader can tell what the browser was doing
+(`host_label`); it changes nothing the page sees. Its overlay header
+`native_host_label.h` is the only browser-side code, and the native V8 job
+compiles it against the patched public V8 header with
+`-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
+no Chromium build runs in CI.
 
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
@@ -848,7 +889,13 @@ the JavaScript frames, and takes the decisions and return bits of each from the
 stream. `RebJsCrossesIntoWasmAndBack` runs one program that calls Wasm from
 JavaScript and JavaScript from Wasm, four levels deep and with exceptions across
 both, and the decoder must end with every word used and the `mark()` calls and
-stacks of the real run. `RebJsUncoveredClearsOnlyTheJavaScriptBit` shows that a
+stacks of the real run. `RebJsWasmCallsJavaScriptThatCallsWasm` and
+`RebJsWasmCallsJavaScriptThatCallsWasmThatTraps` run the nesting that decoder
+cannot take apart, because it has no Wasm bytecode: JavaScript calls Wasm A, A
+decides and calls a JavaScript import, that JavaScript decides and calls Wasm B,
+B decides and returns (or traps, and the JavaScript catches it), and A decides
+again. They check the marks and the shape of the stream and leave the recording;
+the reader's job judges the decisions. `RebJsUncoveredClearsOnlyTheJavaScriptBit` shows that a
 recording isolate claims both coverage bits and that a `js_uncovered` takes back
 the JavaScript bit alone. The JavaScript runs of that file set the Wasm flags
 that `--reb-recording` implies, as they do for the JavaScript tiers.

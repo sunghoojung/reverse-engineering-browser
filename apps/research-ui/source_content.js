@@ -285,8 +285,8 @@
         // The status bar names the evidence state; the full provenance is its tooltip.
         const label = sourceViewLabel(source, view);
         elements.sourceViewKind.textContent = (state.sourceWasm && source?.kind === 'wasm') || !sourcePreviewLoaded(source) ? label
-          : `${state.sourceDeobfuscated && sourceDerivedView(source) ? 'Derived' : 'Original'}${source.contentLossy ? ' · lossy' : ''}`;
-        elements.sourceViewKind.title = label;
+          : `${state.sourceDeobfuscated && sourceDerivedView(source) ? 'Derived' : 'Original'}${source.contentLossy ? ' · lossy' : ''}${source.contentLoneSurrogates ? ' · lone surrogates as U+FFFD' : ''}`;
+        elements.sourceViewKind.title = [label, sourceLoneSurrogateNote(source?.contentLoneSurrogates ?? 0)].filter(Boolean).join(' · ');
         elements.sourceWasm.hidden = source?.kind !== 'wasm' || source?.source_type !== 'artifact';
         elements.sourceWasm.setAttribute('aria-pressed', String(state.sourceWasm));
         elements.sourceWasm.setAttribute('aria-label', state.sourceWasm ? 'Show original WASM hex' : 'Inspect WebAssembly module');
@@ -325,7 +325,7 @@
         }
         view ??= sourcePreviewLoaded(source) ? sourceDisplayView(source) : null;
         const original = sourceFactsPanel.original(source) !== undefined ? 'Verified original evidence'
-          : `Original evidence preview${source?.contentLossy ? ' · lossy UTF-8 display' : ''}`;
+          : `Original evidence preview${source?.contentLossy ? ' · lossy UTF-8 display' : ''}${source?.contentLoneSurrogates ? ` · ${sourceLoneSurrogateNote(source.contentLoneSurrogates)}` : ''}`;
         if (view?.formatError) return `${original} · ${view.formatError}`;
         if (view?.formatPending) return `${original} · formatting…`;
         if (view?.formatNotice && !state.sourceDeobfuscated) return `Pretty printed ${original.toLowerCase()} · whitespace layout · ${view.formatNotice}`;

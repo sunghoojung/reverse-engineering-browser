@@ -4,7 +4,7 @@
 use super::{Kinds, MIXED_FLAG, boundary, check};
 use crate::{
     error::{Error, Result},
-    evidence,
+    evidence, lone_surrogates,
     vm::js_lexer::{Kind as TokenKind, Lexer},
     wasm,
 };
@@ -336,7 +336,8 @@ pub(super) fn script_kinds(
         },
     ];
     let bytes = evidence::read(root, artifact)?;
-    let Ok(source) = String::from_utf8(bytes) else {
+    // U+FFFD for a lone surrogate keeps every byte offset of a token.
+    let Some((source, _)) = lone_surrogates::text(&bytes) else {
         return Ok(unclassified(
             byte_length,
             cell_count,

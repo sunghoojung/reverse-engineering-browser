@@ -163,7 +163,7 @@ bounded is memory in flight and free disk:
   until a sixteenth of the pool drains below that mark;
 - 256 MiB renderer credit for the content a renderer sent that the browser
   still holds: compiled script and stack script sources, Wasm modules, runtime
-  buffers and Canvas images ([native compiled scripts](../../protocol/native-compiled-scripts-v2.md#limits));
+  buffers and Canvas images ([native compiled scripts](../../protocol/native-compiled-scripts-v3.md#limits));
 - the receiver's free-disk reserve, 4 GiB by default
   ([disk reserve](../../services/artifact-receiver/README.md#disk-reserve));
 - 2 MiB source URL, url::kMaxURLChars, the longest URL Chromium carries

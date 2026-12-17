@@ -8,19 +8,33 @@ on:
       - 'browser/config/v8.rev'
       - 'browser/integration/brave/patches/v8/**'
       - 'tools/check-native-v8-runtime.py'
+      - 'tools/check-native-api-classification.py'
+      - 'tools/native_api_classification_tables.py'
+      - 'tools/check-native-host-label.*'
+      - 'browser/integration/brave/overlay/components/reverse_engineering_browser/renderer/native_host_label.h'
       - 'tools/install-native-llvm.py'
       - 'tools/native-llvm23-release.json'
       - '.github/workflows/native-v8-runtime.yml'
       - 'tools/quickjs-native-fixture/**'
+      # The reader of the recordings V8 writes: read-v8-recordings needs both.
+      - 'apps/origin-trace-backend/src/recording_stream/**'
+      - 'tools/read-v8-recordings.sh'
   pull_request:
     paths:
       - 'browser/config/v8.rev'
       - 'browser/integration/brave/patches/v8/**'
       - 'tools/check-native-v8-runtime.py'
+      - 'tools/check-native-api-classification.py'
+      - 'tools/native_api_classification_tables.py'
+      - 'tools/check-native-host-label.*'
+      - 'browser/integration/brave/overlay/components/reverse_engineering_browser/renderer/native_host_label.h'
       - 'tools/install-native-llvm.py'
       - 'tools/native-llvm23-release.json'
       - '.github/workflows/native-v8-runtime.yml'
       - 'tools/quickjs-native-fixture/**'
+      # The reader of the recordings V8 writes: read-v8-recordings needs both.
+      - 'apps/origin-trace-backend/src/recording_stream/**'
+      - 'tools/read-v8-recordings.sh'
 permissions:
   contents: read
 concurrency:
@@ -81,7 +95,12 @@ jobs:
         run: python3 tools/check-native-v8-runtime.py --self-test
       # One compile job per core: the hosted runner has 4 cores and 16 GiB,
       # and a V8 compile job peaks near 2 GiB.
+      - name: Make the folders the tests leave their recordings in
+        run: mkdir -p "$RUNNER_TEMP/reb-v8-recordings/javascript" "$RUNNER_TEMP/reb-v8-recordings/wasm"
       - name: Compile pinned native runtime and execute real C++ tests
+        env:
+          REB_JS_STREAM_DIR: ${{ runner.temp }}/reb-v8-recordings/javascript
+          REB_WASM_FLOW_DUMP_DIR: ${{ runner.temp }}/reb-v8-recordings/wasm
         run: >-
           python3 tools/check-native-v8-runtime.py
           --work-dir "$RUNNER_TEMP/reb-native-v8"
@@ -109,6 +128,14 @@ jobs:
         with:
           path: ${{ runner.temp }}/reb-native-gn
           key: ${{ steps.gn-cache.outputs.cache-primary-key }}
+      # What V8's own test programs recorded; no page is involved.
+      - name: Hand the recordings to the reader's job
+        uses: actions/upload-artifact@v7
+        with:
+          name: v8-recordings-${{ matrix.v8-target-cpu }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/reb-v8-recordings
+          if-no-files-found: error
+          retention-days: 3
       - name: Preserve build and test receipt
         if: always()
         uses: actions/upload-artifact@v7
@@ -119,3 +146,36 @@ jobs:
             build/native-llvm23.json
           if-no-files-found: warn
           retention-days: 7
+
+  # The V8 tests above check the writer with a decoder that sits beside it, and
+  # the backend's tests check the reader with streams this repository wrote.
+  # This job has the real writer on one side and the real reader on the other.
+  read-v8-recordings:
+    needs: standalone-runtime
+    strategy:
+      fail-fast: false
+      matrix:
+        v8-target-cpu: [x64, arm64]
+    name: read-v8-recordings-${{ matrix.v8-target-cpu }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      # As in ci.yml: the backend's layout engine needs GCC 14 or later.
+      CXX_x86_64_unknown_linux_gnu: g++-14
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Restore compiler cache
+        uses: ./.github/actions/ci-cache
+        with:
+          role: ubuntu-debug
+          save: "false"
+      - name: Fetch the recordings V8's tests left
+        uses: actions/download-artifact@v8
+        with:
+          name: v8-recordings-${{ matrix.v8-target-cpu }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/reb-v8-recordings
+      - name: Read every recording back
+        run: tools/read-v8-recordings.sh "$RUNNER_TEMP/reb-v8-recordings"

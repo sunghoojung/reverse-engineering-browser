@@ -182,8 +182,17 @@ it.
   confirmed by guessing. Source text that no response body carried (`eval` and
   `Function` strings, inline, inserted and `blob:` scripts) is page content and
   is sensitive capture: it is retained only with `REB_CAPTURE_REQUEST_CONTENT=1`,
-  which the packaged app's default content mode sets, whole at any length. See
-  [Native compiled scripts](protocol/native-compiled-scripts-v2.md).
+  which the packaged app's default content mode sets, whole at any length.
+  WebAssembly bytes are the exception, and are kept with Artifact capture alone,
+  without that opt-in: every set of bytes V8 is handed as a module, including a
+  call that failed, was blocked by the page's policy or only validated, is
+  stored, so a buffer the page passed to `WebAssembly.compile`,
+  `WebAssembly.validate` or `new WebAssembly.Module` is retained even when no
+  module resulted. A module is the code V8 ran; the bytes of a refused call are
+  data the page chose to hand to a decoder. V8's error text for such a call is
+  kept beside it. In a complete recording a thread of the page may wait up to 3
+  seconds for the browser to take a text, and the session says so if it gives
+  up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
 - Standalone probes remain inactive without an enabled session. Enabled artifact
   capture retains raw source URLs locally; metadata is not necessarily secret-free.
 - With Network capture on, every native request records its body's length,
@@ -282,11 +291,22 @@ it.
   no digests either.
 - A complete recording (`REB_COMPLETE_RECORDING=1`, off by default, only beside
   request content) is sensitive capture: it holds page source, Wasm module
-  bytes, event copies and every step the page's code took. Its files are
-  user-only, `capture clear` removes them (and refuses, removing nothing, while
-  the recorder still holds the folder) together with the index a reader builds
-  from them (`recording-index/`, user-only), evidence packages never contain
-  either, and it stops visibly at the artifact receiver's disk reserve. See
+  bytes, event copies and every step the page's code took. It also holds every
+  value that crosses between the page's code and the browser or the machine:
+  what the page's code passes to the browser's functions and what they return
+  (cookies, form and storage values, request and response data the page
+  handled), what the browser writes into the page's objects and queues for it,
+  the bytes it feeds a streaming compile, the clock, the random seed and local
+  time. These values exist only in the recording, are never copied into logs,
+  the event store, evidence packages or MCP results below the content
+  permission, and are as sensitive as the request bodies beside them. The
+  limits are values, not records: a value is whole unless it passes a safety
+  valve for what no machine could hold, and then the stream says so. Its files
+  are user-only, `capture clear` removes them (and refuses, removing nothing,
+  while the recorder still holds the folder) together with the index a reader
+  builds from them (`recording-index/`, user-only), evidence packages never
+  contain either, and it stops visibly at the artifact receiver's disk
+  reserve. See
   [Native recording stream](protocol/native-recording-stream-v1.md). The rules
   for turning it on are under
   [Observation and experiments](#observation-and-experiments).

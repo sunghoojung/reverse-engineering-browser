@@ -60,8 +60,19 @@ inline int GetCurrentProcId() {
 struct TestThreadId {
   int raw() const { return 1; }
 };
+struct TimeDelta {
+  std::int64_t ns = 0;
+};
+inline TimeDelta Nanoseconds(std::int64_t value) {
+  return {value};
+}
+inline TimeDelta Milliseconds(std::int64_t value) {
+  return {value * 1'000'000};
+}
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
+  // Only a complete recording waits, which this pipeline never starts.
+  static void Sleep(TimeDelta) {}
 };
 // Bindings in this pipeline are never run; any callback type accepts one.
 struct NullResult {
@@ -126,12 +137,6 @@ struct ThreadPool {
     return false;
   }
 };
-struct TimeDelta {
-  std::int64_t ns = 0;
-};
-inline TimeDelta Nanoseconds(std::int64_t value) {
-  return {value};
-}
 // This pipeline never reaches session expiry, and its artifacts fit the
 // in-flight pool, so no task is ever posted.
 struct SequencedTaskRunner {

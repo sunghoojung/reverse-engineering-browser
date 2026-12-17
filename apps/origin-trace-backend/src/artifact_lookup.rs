@@ -29,8 +29,10 @@ pub const SUFFIX: &str = ".lookup-v1";
 /// The second layout adds the summary's counts and manifest order, the
 /// third JavaScript artifacts by digest and URL, the fourth Wasm modules.
 /// The fifth folds records of any URL length, which the fourth recorded as
-/// damage past 8 KiB, and the sixth adds the flow graph's content by SHA-256.
-const FORMAT: &str = "reb-artifact-lookup-v1/6";
+/// damage past 8 KiB, the sixth adds the flow graph's content by SHA-256, and
+/// the seventh the retained response bodies, which the compiled script join
+/// reads.
+const FORMAT: &str = "reb-artifact-lookup-v1/7";
 const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS artifacts(id INTEGER PRIMARY KEY, start INTEGER NOT NULL, end INTEGER NOT NULL, parent INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS artifacts_parent ON artifacts(parent) WHERE parent != 0;
@@ -380,12 +382,13 @@ fn artifact_key(value: &Value) -> u64 {
     value["artifact_id"].as_str().unwrap().parse().unwrap()
 }
 
-/// What a flow graph reads by SHA-256: a stack artifact, or the retained
-/// source of a script or module.
+/// What is read by SHA-256: a stack artifact, the retained source of a script
+/// or module, or a retained response body.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Content {
     Stack = 1,
     Source = 2,
+    Body = 3,
 }
 
 /// Keeps a stack, script or module record as the newest of its SHA-256 in
@@ -399,6 +402,7 @@ fn digest(
     let content = match value["kind"].as_str() {
         Some("stack") => Content::Stack,
         Some("javascript" | "wasm") => Content::Source,
+        Some("response_body") => Content::Body,
         _ => return Ok(()),
     };
     // A validated record has a canonical session and a lowercase hex digest.
@@ -491,6 +495,62 @@ pub fn by_digest(
     Ok(Digests {
         epoch: position.epoch.clone(),
         indexed_to: position.indexed_to,
+        caught_up: position.caught_up(RECORD_BYTES as u64),
+        found,
+    })
+}
+
+/// Which of the wanted digests the manifest holds, and whether the index had
+/// reached the end of the manifest.
+pub struct Presence {
+    /// Every complete manifest record was indexed, so a digest not found is
+    /// not in the manifest.
+    pub caught_up: bool,
+    /// For each wanted digest, in the order asked, a mask with bit
+    /// `1 << content` set for each of the contents asked that holds it.
+    pub found: Vec<u8>,
+}
+
+/// For each (session, SHA-256) of `wanted`, which of `contents` the manifest
+/// holds, from the index brought up to the manifest until `deadline`. It reads
+/// no record, so it costs one index probe per digest and content.
+pub fn presence(
+    root: &Path,
+    contents: &[Content],
+    wanted: &[(u64, [u8; 32])],
+    deadline: Instant,
+) -> Result<Presence> {
+    let index = index(root);
+    let mut index = lock(&index);
+    let Some((mut file, position)) = index.open()? else {
+        return Ok(Presence {
+            caught_up: true,
+            found: vec![0; wanted.len()],
+        });
+    };
+    let position = index.fold(&mut file, position, deadline)?;
+    let connection = index.index.sidecar().connection();
+    let mut statement = connection
+        .prepare_cached("SELECT 1 FROM digests WHERE session = ?1 AND content = ?2 AND sha256 = ?3")
+        .sql()?;
+    let mut found = Vec::with_capacity(wanted.len());
+    for (session, sha256) in wanted {
+        let mut mask = 0u8;
+        for content in contents {
+            let present: Option<i64> = statement
+                .query_row(
+                    params![index_db::key(*session), *content as i64, &sha256[..]],
+                    |row| row.get(0),
+                )
+                .optional()
+                .sql()?;
+            if present.is_some() {
+                mask |= 1 << (*content as u8);
+            }
+        }
+        found.push(mask);
+    }
+    Ok(Presence {
         caught_up: position.caught_up(RECORD_BYTES as u64),
         found,
     })
@@ -711,6 +771,60 @@ mod tests {
             .unwrap()
             .write_all(bytes)
             .unwrap();
+    }
+
+    #[test]
+    fn digests_are_found_by_session_and_content_without_reading_records() {
+        let root = tempfile::tempdir().unwrap();
+        let line = |id: u64, session: &str, kind: &str, hash: &str| {
+            let value = json!({"protocol_version":1,"artifact_id":id.to_string(),
+                "session_id":session,"navigation_id":"1","frame_id":"1",
+                "parent_artifact_id":"0","creator_event_id":"0","kind":kind,
+                "url":"https://synthetic.invalid/source.js","mime_type":"text/javascript",
+                "byte_size":1,"sha256":hash,"sensitive":kind == "response_body",
+                "content_path":format!("blobs/{hash}.bin")});
+            format!("{value}\n")
+        };
+        let (script, body, other) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+        fs::write(
+            root.path().join("manifest.jsonl"),
+            [
+                line(1, "7", "javascript", &script),
+                line(2, "7", "response_body", &body),
+                line(3, "8", "response_body", &other),
+            ]
+            .concat(),
+        )
+        .unwrap();
+        let digest = |hash: &String| <[u8; 32]>::from_hex(hash).unwrap();
+        let wanted = [
+            (7, digest(&script)),
+            (7, digest(&body)),
+            // The same digest in another session is another text.
+            (7, digest(&other)),
+            (8, digest(&other)),
+            (8, digest(&script)),
+        ];
+        let found = presence(
+            root.path(),
+            &[Content::Source, Content::Body],
+            &wanted,
+            Instant::now() + LOOKUP_DEADLINE,
+        )
+        .unwrap();
+        assert!(found.caught_up);
+        let source = 1 << Content::Source as u8;
+        let response = 1 << Content::Body as u8;
+        assert_eq!(found.found, [source, response, 0, response, 0]);
+        // Only the content asked for is looked up.
+        let only_source = presence(
+            root.path(),
+            &[Content::Source],
+            &wanted,
+            Instant::now() + LOOKUP_DEADLINE,
+        )
+        .unwrap();
+        assert_eq!(only_source.found, [source, 0, 0, 0, 0]);
     }
 
     #[test]

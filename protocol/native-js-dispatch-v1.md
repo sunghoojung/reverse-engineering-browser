@@ -45,9 +45,12 @@ cause, and passes the browser a copy in this spelling from the session folder:
 - `shape` is `switch` or `indexed-call`.
 - `source_sha256` is SHA-256 over the script text as UTF-16LE code units.
   The text is the artifact decoded as strict UTF-8 with one leading U+FEFF
-  removed. `source_length` is its length in UTF-16 code units and
-  `anchor_offset < source_length` is the UTF-16 offset of the `switch`
-  keyword or of the `[` that opens the callee's computed member.
+  removed; a lone surrogate, which compiled script text keeps as its own
+  three-byte sequence ([compiled scripts](native-compiled-scripts-v3.md)), is
+  its own code unit, not the U+FFFD a reader shows for it. `source_length` is
+  its length in UTF-16 code units and `anchor_offset < source_length` is the
+  UTF-16 offset of the `switch` keyword or of the `[` that opens the callee's
+  computed member.
 - `artifact_id`, `artifact_sha256` (raw artifact bytes) and `byte_offset`
   (the static site's UTF-8 `location.byte_offset`) record where the site came
   from. The browser validates their format and does not use them for matching.

@@ -57,7 +57,7 @@ function ownedContext(patch = {}) {
     sourceFormatCache:new Map(),
     sourceDeobfuscated:false, sourceFormatted:false, sourceWasm:false, sessionMode:'live', ...patch.state};
   const sandbox = {console, state, TextEncoder, TextDecoder, Uint8Array, crypto, AbortController, setTimeout, clearTimeout, setInterval, clearInterval,
-    sourceFactsFields:sourceFactsUI.sourceFactsFields, sourceFactsIdentity:sourceFactsUI.sourceFactsIdentity, sourceFactsUnavailable:sourceFactsUI.sourceFactsUnavailable, sourceFactsReadBytes:sourceFactsUI.sourceFactsReadBytes,
+    sourceFactsFields:sourceFactsUI.sourceFactsFields, sourceFactsIdentity:sourceFactsUI.sourceFactsIdentity, sourceFactsUnavailable:sourceFactsUI.sourceFactsUnavailable, sourceFactsReadBytes:sourceFactsUI.sourceFactsReadBytes, sourceLoneSurrogates:sourceFactsUI.sourceLoneSurrogates, sourceLoneSurrogateNote:sourceFactsUI.sourceLoneSurrogateNote,
     appendSourceSyntax:(node,tokens)=>{node.textContent=tokens.map(value=>value.text).join('');}, sourceOccurrenceRange:()=>null,
     sourceFactsPanel:{original:()=>undefined,cancel(){}}, investigationBeforeSelection(){}, investigationPassiveSource:false, location:{protocol:'http:'}, document:{querySelector:()=>({hidden:true})},
     renderSources(){}, renderSourceHealth(){}, renderShellStatus(){}, renderFingerprintActivity(){}, applySourceSearch(){},
@@ -190,6 +190,24 @@ const ownedDeferred = () => {let resolve; const promise = new Promise(done=>{res
   await api.refreshArtifacts();
   assert.equal(state.artifacts.length,5000);assert.equal(state.artifactCatalogLimit,5000,'A full unpaged answer is reported as partial');
   sourceOwnershipReceipt.push({test:'catalog_reads_unpaged_native_reply',status:'passed',records:5000});
+}
+{
+  // Compiled script text keeps a lone surrogate as its own three-byte sequence,
+  // which is not valid UTF-8. The preview shows one U+FFFD for it and counts it,
+  // verifies the stored bytes, and does not call the text lossy; other damage still does.
+  const encode = text => new TextEncoder().encode(text);
+  const stored = new Uint8Array([...encode("var s = '"), 0xED, 0xA0, 0x80, ...encode("';")]);
+  const damaged = new Uint8Array([...encode("var s = '"), 0xFF, 0xED, 0xB0, 0x80, ...encode("';")]);
+  for (const [bytes, lossy, lone, shown] of [[stored, false, 1, "var s = '\uFFFD';"], [damaged, true, 1, "var s = '\uFFFD\uFFFD';"]]) {
+    const artifact = {...await ownedArtifact('1'), byte_size: bytes.length, sha256: await ownershipHash(bytes)};
+    const {api} = ownedContext({state: {artifacts: [artifact], selectedArtifactId: '1'}, fetch: async () => new Response(bytes)});
+    await api.loadArtifactContent(artifact);
+    assert(!artifact.loadError, artifact.loadError);
+    assert.equal(artifact.content, shown);
+    assert.equal(artifact.sourceTextLength, shown.length, 'one UTF-16 unit for each surrogate');
+    assert.equal([artifact.contentLossy, artifact.contentLoneSurrogates, artifact.contentVerified].join(), [lossy, lone, true].join());
+  }
+  sourceOwnershipReceipt.push({test: 'lone_surrogate_preview_shows_replacement_and_counts_it', status: 'passed'});
 }
 {
   const artifact=await ownedArtifact('1'); let reads=0, bytes='const b = 1;';

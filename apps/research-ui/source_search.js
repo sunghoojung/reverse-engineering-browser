@@ -142,6 +142,9 @@ function sourceSearchNotes(model, describe = id => ({name: `artifact ${id}`})) {
   if (coverage?.not_valid_utf8_count) {
     notes.push({kind: 'lossy', text: `${files(coverage.not_valid_utf8_count, 'file is', 'files are')} not valid UTF-8; text there is searched as decoded with replacement characters, so a miss is not proof of absence: ${named(coverage.not_valid_utf8, coverage.not_valid_utf8_count)}.`});
   }
+  if (coverage?.with_lone_surrogates_count) {
+    notes.push({kind: 'lone-surrogates', text: `${files(coverage.with_lone_surrogates_count, 'file holds', 'files hold')} lone surrogates, searched and shown as U+FFFD (display only; the retained bytes are unchanged): ${named(coverage.with_lone_surrogates, coverage.with_lone_surrogates_count)}.`});
+  }
   return notes;
 }
 

@@ -15,7 +15,11 @@ const SOURCE_TREE_GROUPS = Object.freeze([
 ]);
 const SOURCE_TREE_INTERNAL_SCHEMES = new Set(['chrome:', 'chrome-untrusted:', 'chrome-search:', 'brave:', 'devtools:']);
 // Renderer-generated artifacts carry their execution context's URL: the frame's document.
-const SOURCE_TREE_DOCUMENT_ORIGINS = new Set(['dynamic_javascript', 'webassembly_compile', 'webassembly_module', 'webassembly_instantiate']);
+const SOURCE_TREE_DOCUMENT_ORIGINS = new Set([
+  'dynamic_javascript', 'webassembly_compile', 'webassembly_module', 'webassembly_instantiate',
+  'webassembly_streaming', 'webassembly_embedder_compile', 'webassembly_imported',
+  'webassembly_deserialized', 'webassembly_validate'
+]);
 // Content sessions retain the HTML of a navigation as a response body with the frame's ID.
 function sourceTreeDocumentArtifact(source) {
   const mime = String(source.mime_type ?? '').split(';', 1)[0].trim().toLowerCase();

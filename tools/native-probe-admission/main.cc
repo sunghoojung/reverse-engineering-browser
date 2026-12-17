@@ -415,7 +415,7 @@ void RuntimeScriptProvenance() {
 }
 
 std::string captured_runtime_url;
-void CaptureRuntimeMetadata(reb::NativeArtifactKind,
+bool CaptureRuntimeMetadata(reb::NativeArtifactKind,
                             reb::NativeArtifactCaptureOrigin,
                             std::uint64_t,
                             std::uint64_t,
@@ -425,6 +425,7 @@ void CaptureRuntimeMetadata(reb::NativeArtifactKind,
                             const reb::NativeRuntimeScript&,
                             std::uint64_t) noexcept {
   captured_runtime_url = url;
+  return true;
 }
 reb::NativeProbeEmitStatus AcceptRuntimeEvent(const NativeProbeEvent&, std::uint64_t) noexcept {
   return reb::NativeProbeEmitStatus::kAdmitted;
@@ -2631,10 +2632,14 @@ void NativeWasmExecutionOutcomes() {
 #include "network_scope_tests.h"
 #include "recording_relay_tests.h"
 #include "recording_sink_tests.h"
+#include "refused_compile_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "sequence_publish_tests.h"
+#include "source_recording_tests.h"
+#include "source_storage_tests.h"
 #include "wasm_backlog_tests.h"
+#include "wasm_module_record_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
 // thread state: nothing is allocated on a thread that never saw capture.
@@ -2800,6 +2805,41 @@ int main() {
   Run<&CompiledScriptBacklogIsVisible>();
   Run<&CompiledScriptLargerThanTheCredit>();
   Run<&CompiledScriptRefusedRecordKeepsNothing>();
+  Run<&CompiledScriptCompleteRecordingSendsEveryText>();
+  Run<&SourceDuplicateNeedsTheBrowsersAnswer>();
+  Run<&SourceCompleteRecordingSendsAStoredTextOnce>();
+  Run<&SourceStoredTableComparesTheWholeDigest>();
+  Run<&SourceStoredTableNeverClaimsAnUnstoredDigest>();
+  Run<&SourceCompleteRecordingWaitsForCredit>();
+  Run<&SourceNoWaitWhereItCouldNotEnd>();
+  Run<&SourceCreditWaitEndsAndSaysSo>();
+  Run<&SourceRecordsTakeTheNumbersOfTheirStream>();
+  Run<&RefusedRepeatedTextIsReadOnlyAFewTimes>();
+  Run<&OversizedScriptAndModuleAreRecords>();
+  Run<&CompiledScriptOriginDecidesTheNetworkJoin>();
+  Run<&CompiledScriptRecordsOriginWorldAndFlags>();
+  Run<&CompiledScriptReportsLoneSurrogates>();
+  Run<&CompiledScriptRecordsFailedCompiles>();
+  Run<&RefusedCompileEveryRepeatIsARecord>();
+  Run<&RefusedCompileCreatorIsInTheIdentity>();
+  Run<&RefusedCompileCompleteRecordingSendsEveryText>();
+  Run<&RefusedCompileHashesInChunksAndCopiesOnce>();
+  Run<&RefusedCompileTextsThatDifferOnlyInTheTailAreNotEqual>();
+  Run<&RefusedCompileEncodesExactTextAcrossChunks>();
+  Run<&WasmModuleRecordsEveryOutcomeWithItsBytes>();
+  Run<&WasmModuleRecordsAValidatedModule>();
+  Run<&WasmModuleSecondLoadIsAnotherRecord>();
+  Run<&WasmModuleDigestMemoNamesTheModule>();
+  Run<&WasmModuleFailedCallBytesAreReadOnce>();
+  Run<&WasmModuleBytesPastTheLimitAreARecordAndAGap>();
+  Run<&WasmModuleRefusedBytesAreOfferedAgain>();
+  Run<&WasmModuleBytesNeedNoContentCapture>();
+  Run<&WasmModuleErrorTextBacklogIsVisible>();
+  Run<&WasmModuleOriginsFitOnlyModules>();
+  Run<&WasmModuleReportWhileDisabledRecordsNothing>();
+  Run<&CompiledScriptUndeliveredTextIsMarkedAndSentAgain>();
+  Run<&CompiledScriptScopeNamesTheOrigin>();
+  Run<&CompiledScriptCallbackCopiesTheScope>();
   Run<&CompiledScriptDisabledRecordsNothing>();
   Run<&recording_tests::RecordingStateIsNotMadeWhereNothingRecords>();
   Run<&recording_tests::RecordingRingsAreRefusedUnlessWhole>();
@@ -2810,6 +2850,7 @@ int main() {
   Run<&recording_tests::RecordingWaitEndsWithTheRecording>();
   Run<&recording_tests::RecordingCopiesEventsBeforeTheQueue>();
   Run<&recording_tests::RecordingRefusalsAreVisible>();
+  Run<&SourceRecordsAreCopiedIntoTheRecordingStream>();
   Run<&recording_tests::RecordingRelayAnnouncesAndSaysWhenItCannot>();
   Run<&recording_tests::RecordingRelayRefusesAReplyThatDisagreesWithItself>();
   Run<&recording_tests::RecordingRelayNeedsItsSwitches>();

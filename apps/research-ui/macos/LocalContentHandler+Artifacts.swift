@@ -55,7 +55,7 @@ extension LocalContentHandler {
       Set([
         "javascript", "wasm", "source_map", "response_body", "canvas_data_url", "request_body",
         "request_target",
-        "request_headers", "response_headers", "cookie_list", "stack",
+        "request_headers", "response_headers", "cookie_list", "stack", "wasm_error",
       ]).contains(kind),
       let url = artifact["url"] as? String,
       !url.isEmpty,
@@ -110,7 +110,8 @@ extension LocalContentHandler {
           "unknown", "network_response", "dynamic_javascript", "webassembly_compile",
           "webassembly_module", "webassembly_instantiate",
           "canvas_to_data_url", "network_request", "request_stack", "stack_script",
-          "compiled_script",
+          "compiled_script", "webassembly_streaming", "webassembly_embedder_compile",
+          "webassembly_imported", "webassembly_deserialized", "webassembly_validate",
         ]).contains(captureOrigin),
         networkRequest == (captureOrigin == "network_request"),
         (kind == "stack") == (captureOrigin == "request_stack"),
@@ -119,7 +120,10 @@ extension LocalContentHandler {
           || (executionContextID == "0" && artifact["creator_event_id"] as? String != "0"),
         captureOrigin != "dynamic_javascript" || (kind == "javascript" && executionContextID != "0"),
         captureOrigin != "compiled_script" || (kind == "javascript" && executionContextID != "0"),
-        !captureOrigin.hasPrefix("webassembly_") || (kind == "wasm" && executionContextID != "0")
+        !captureOrigin.hasPrefix("webassembly_")
+          || ((kind == "wasm" || kind == "wasm_error") && executionContextID != "0"),
+        kind != "wasm_error"
+          || (captureOrigin.hasPrefix("webassembly_") && artifact["creator_event_id"] as? String != "0")
       else {
         return false
       }

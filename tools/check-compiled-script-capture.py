@@ -4,7 +4,7 @@
 Needs a Brave built from this tree. Serves an owned loopback fixture, starts a
 visibly labeled content-capture session for that fixture only, and compares the
 stored records and artifacts with the exact source of each case. See
-protocol/native-compiled-scripts-v2.md.
+protocol/native-compiled-scripts-v3.md.
 """
 
 from __future__ import annotations
@@ -25,13 +25,19 @@ import urllib.request
 
 from live_acceptance.evidence import Api, Session
 
-KIND_SCRIPT, KIND_FUNCTION_CONSTRUCTOR, KIND_EVAL = 1, 5, 4
+KIND_SCRIPT, KIND_MODULE, KIND_FUNCTION, KIND_EVAL, KIND_FUNCTION_CONSTRUCTOR = 1, 2, 3, 4, 5
 QUEUED, DUPLICATE, NETWORK_FETCHED = 1, 2, 3
-PAYLOAD_VERSION = 2
+COMPILED, SYNTAX_ERROR, BLOCKED = 0, 1, 2
+ORIGIN_FETCHED, ORIGIN_INLINE, ORIGIN_SCHEDULED_STRING, ORIGIN_HANDLER_ATTRIBUTE = 1, 2, 3, 4
+PAYLOAD_VERSION = 3
 # Over version 1's 16 MiB source limit: version 2 hashes and keeps it whole.
 LARGE_EVAL_PAD = 17 * 1024 * 1024
 REPORT_ONLY = ("Content-Security-Policy-Report-Only", "script-src 'self' 'unsafe-inline'")
 UNSAFE_EVAL = ("Content-Security-Policy", "script-src 'self' 'unsafe-inline' 'unsafe-eval'")
+ENFORCED = ("Content-Security-Policy", "script-src 'self' 'unsafe-inline'")
+# The start URL carries a fragment: a record that follows the document URL by
+# string equality would call every inline source here network fetched.
+START_FRAGMENT = "#fragment"
 
 
 @dataclass(frozen=True)
@@ -41,10 +47,15 @@ class Case:
     kind: int
     fetched: bool = False
     worker: bool = False
+    outcome: int = COMPILED
+    origin: int | None = None
+    lone_surrogates: int = 0
 
     @property
     def sha256(self) -> str:
-        return hashlib.sha256(self.source.encode()).hexdigest()
+        # surrogatepass writes a lone surrogate as its own three-byte sequence,
+        # as V8 does, which is the stored text and what the digest covers.
+        return hashlib.sha256(self.source.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def function_source(params: str, body: str) -> str:
@@ -89,14 +100,33 @@ def build_fixture() -> tuple[dict[str, tuple[str, tuple[str, str] | None]], list
     report_only_body = text("report_only_new_function", "return 8;")
     unsafe_eval = text("unsafe_eval")
     large_eval = text("large_eval") + " " * LARGE_EVAL_PAD
+    syntax_error = "/*syntax_error*/ var = ;"
+    inline_module = "/*inline_module*/ globalThis.ranModule = 1; export {};"
+    # The page builds the lone surrogate at run time. The stored text keeps it
+    # as its own three-byte sequence (ED A0 80), and the digest is over those
+    # bytes (protocol/native-compiled-scripts-v3.md).
+    lone_page = "/*lone_surrogate*/ globalThis.ran = '@@';"
+    lone_stored = "/*lone_surrogate*/ globalThis.ran = '\ud800';"
+    blocked_eval = text("blocked_eval")
+    blocked_body = text("blocked_new_function", "return 9;")
 
     index = f"""<!doctype html><meta charset=utf-8><title>compiled scripts</title>
 <script>{inline}</script>
+<script>{syntax_error}</script>
+<script type="module">{inline_module}</script>
+<button id="handler_one" onclick="/*handler_attribute*/ globalThis.ran = 'handler_one';">one</button>
 <script src="/external.js"></script>
 <script>
 const seen = m => fetch('/beacon?m=' + m).catch(() => 0);
 async function run() {{
   setTimeout(() => {{ eval({json.dumps(delayed)}); seen('delayed'); }}, 3000);
+  document.getElementById('handler_one').onclick;
+  eval({json.dumps(lone_page)}.replace('@@', String.fromCharCode(0xd800)));
+  history.pushState(null, '', '/pushed.html');
+  const two = document.createElement('div');
+  two.innerHTML = '<button id="handler_two" onclick="/*handler_after_push_state*/ globalThis.ran = 2;">two</button>';
+  document.body.append(two);
+  document.getElementById('handler_two').onclick;
   eval({json.dumps(direct)});
   (0, eval)({json.dumps(indirect)});
   eval({json.dumps(outer)});
@@ -124,6 +154,11 @@ run();
 eval({json.dumps(report_only_eval)}); new Function({json.dumps(report_only_body)})();
 fetch('/beacon?m=report_only');
 </script>"""
+    blocked_page = f"""<!doctype html><script>
+try {{ eval({json.dumps(blocked_eval)}); }} catch (e) {{}}
+try {{ new Function({json.dumps(blocked_body)})(); }} catch (e) {{}}
+fetch('/beacon?m=blocked');
+</script>"""
     unsafe_eval_page = f"""<!doctype html><script>
 eval({json.dumps(unsafe_eval)});
 fetch('/beacon?m=unsafe_eval');
@@ -133,6 +168,7 @@ fetch('/beacon?m=unsafe_eval');
         "/index.html": (index, None),
         "/report-only.html": (report_only_page, REPORT_ONLY),
         "/unsafe-eval.html": (unsafe_eval_page, UNSAFE_EVAL),
+        "/blocked.html": (blocked_page, ENFORCED),
         "/external.js": (external, None),
         "/worker.js": (worker, None),
         "/worker-import.js": (worker_import, None),
@@ -146,8 +182,14 @@ fetch('/beacon?m=unsafe_eval');
         Case("nested_outer", outer, KIND_EVAL),
         Case("nested_inner", inner, KIND_EVAL),
         Case("new_function", function_source("a", body), KIND_FUNCTION_CONSTRUCTOR),
-        Case("set_timeout_string", timer, KIND_SCRIPT),
-        Case("inline_script", inline, KIND_SCRIPT),
+        Case("set_timeout_string", timer, KIND_SCRIPT, origin=ORIGIN_SCHEDULED_STRING),
+        Case("inline_script", inline, KIND_SCRIPT, origin=ORIGIN_INLINE),
+        Case("syntax_error", syntax_error, KIND_SCRIPT, outcome=SYNTAX_ERROR, origin=ORIGIN_INLINE),
+        Case("inline_module", inline_module, KIND_MODULE, origin=ORIGIN_INLINE),
+        Case("lone_surrogate", lone_stored, KIND_EVAL, lone_surrogates=1),
+        Case("blocked_eval", blocked_eval, KIND_EVAL, outcome=BLOCKED),
+        # A refused Function keeps the body it was given: the wrapper is built only to compile.
+        Case("blocked_new_function", blocked_body, KIND_FUNCTION_CONSTRUCTOR, outcome=BLOCKED),
         Case("inserted_script", inserted, KIND_SCRIPT),
         Case("blob_script", blob, KIND_SCRIPT),
         Case("blob_worker", blob_worker, KIND_SCRIPT, worker=True),
@@ -159,13 +201,13 @@ fetch('/beacon?m=unsafe_eval');
         Case("report_only_new_function", function_source("", report_only_body), KIND_FUNCTION_CONSTRUCTOR),
         Case("unsafe_eval", unsafe_eval, KIND_EVAL),
         Case("large_eval", large_eval, KIND_EVAL),
-        Case("external_script", external, KIND_SCRIPT, fetched=True),
+        Case("external_script", external, KIND_SCRIPT, fetched=True, origin=ORIGIN_FETCHED),
         Case("worker_entry", worker, KIND_SCRIPT, fetched=True, worker=True),
         Case("worker_import", worker_import, KIND_SCRIPT, fetched=True, worker=True),
         Case("service_worker_entry", service, KIND_SCRIPT, fetched=True, worker=True),
         Case("service_worker_import", service_import, KIND_SCRIPT, fetched=True, worker=True),
     ]
-    beacons = {"delayed", "worker", "blob_worker", "service_worker", "report_only", "unsafe_eval"}
+    beacons = {"delayed", "worker", "blob_worker", "service_worker", "report_only", "unsafe_eval", "blocked"}
     return pages, cases, beacons
 
 
@@ -213,10 +255,17 @@ def decode(event: dict) -> dict:
         "version": int.from_bytes(payload[0:2], "little"),
         "kind": payload[4],
         "retention": payload[5],
+        "outcome": payload[6],
+        "origin": payload[7],
         "script_id": int.from_bytes(payload[8:12], "little"),
         "creator": int.from_bytes(payload[20:24], "little"),
         "context": int.from_bytes(payload[24:32], "little"),
         "sha256": payload[40:72].hex(),
+        "world": int.from_bytes(payload[76:80], "little"),
+        "request": int.from_bytes(payload[80:88], "little"),
+        "flags": int.from_bytes(payload[88:92], "little"),
+        "lone": int.from_bytes(payload[92:96], "little"),
+        "handler": payload[100:128].rstrip(b"\0").decode("utf-8", "replace"),
         "thread": event["thread_id"],
         "frame": event["frame_id"],
     }
@@ -243,6 +292,27 @@ def verify(cases: list[Case], records: list[dict], artifacts: list[dict]) -> lis
             failures.append(f"{case.name}: source not retained")
         if case.worker != (record["frame"] == "0"):
             failures.append(f"{case.name}: frame {record['frame']}")
+        if record["outcome"] != case.outcome:
+            failures.append(f"{case.name}: outcome {record['outcome']}, wanted {case.outcome}")
+        # A script id names a script V8 holds, which a refused or failed compile never does.
+        if (record["script_id"] != 0) != (case.outcome == COMPILED):
+            failures.append(f"{case.name}: script id {record['script_id']} with outcome {record['outcome']}")
+        if case.origin is not None and record["origin"] != case.origin:
+            failures.append(f"{case.name}: origin {record['origin']}, wanted {case.origin}")
+        if (record["flags"] & 1) != bool(case.lone_surrogates) or record["lone"] != case.lone_surrogates:
+            failures.append(f"{case.name}: lone surrogates {record['lone']} flags {record['flags']:#x}")
+        if case.origin == ORIGIN_FETCHED and not case.worker and not record["request"]:
+            failures.append(f"{case.name}: fetched script has no request id")
+    # Handler text is V8's own wrapping of the attribute, so the two handlers
+    # (one before pushState, one after) are found by origin and attribute name.
+    handlers = [r for r in records if r["origin"] == ORIGIN_HANDLER_ATTRIBUTE and r["handler"] == "onclick"]
+    if len(handlers) < 2:
+        failures.append(f"handler attributes: {len(handlers)} records, wanted two")
+    for record in handlers:
+        if record["kind"] != KIND_FUNCTION or record["outcome"] != COMPILED:
+            failures.append(f"handler attribute: kind {record['kind']} outcome {record['outcome']}")
+        if record["retention"] not in (QUEUED, DUPLICATE) or record["sha256"] not in retained:
+            failures.append(f"handler attribute: retention {record['retention']}, source not retained")
     named = {case.name: by_digest.get(case.sha256, [{}])[0] for case in cases}
     inner, outer = named["nested_inner"], named["nested_outer"]
     if not outer or not inner or inner.get("creator") != outer.get("script_id"):
@@ -273,7 +343,7 @@ def main() -> int:
     origin = f"http://127.0.0.1:{server.server_address[1]}"
     with tempfile.TemporaryDirectory() as root:
         started = subprocess.run(
-            [str(args.reb_api), "session", "start", "--url", f"{origin}/index.html",
+            [str(args.reb_api), "session", "start", "--url", f"{origin}/index.html{START_FRAGMENT}",
              "--localhost-only", "--request-content",
              "--confirm-sensitive-capture", "--brave-binary", args.brave, "--sessions-root", root,
              "--duration-seconds", "300"],
@@ -285,7 +355,7 @@ def main() -> int:
         session = json.loads(started.stdout)
         endpoint, instance = session["endpoint"], session["instance_id"]
         try:
-            for page in ("report-only.html", "unsafe-eval.html"):
+            for page in ("report-only.html", "unsafe-eval.html", "blocked.html"):
                 api(endpoint, instance, "/api/session/actions",
                     {"action": "open_url", "url": f"{origin}/{page}"})
             wait_for(seen, beacons, 30)

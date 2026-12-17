@@ -328,19 +328,21 @@ try {
 } finally {await rm(sitesDirectory,{recursive:true,force:true});}
 console.log('PASS native JS dispatch sites opt-in, VM-category gate, bounded file preflight and single js-flags merge');
 
-// A complete recording turns V8's own stream writer on for every isolate; a
-// normal session never passes the flag, and it merges into the one --js-flags.
+// A complete recording turns V8's own stream writer on for every isolate and
+// asks V8 to hash the text a code cache is checked against (so a script that
+// ran from a cache ran the text its record digests); a normal session passes
+// neither flag, and both merge into the one --js-flags.
 for (const [recording, quiet, expected] of [
   [0, 0, []],
-  [1, 0, ['--js-flags=--reb-recording']],
-  [1, 1, ['--js-flags=--reb-ignore-debugger-statements --reb-recording']],
+  [1, 0, ['--js-flags=--reb-recording --code-cache-source-hash-sha256']],
+  [1, 1, ['--js-flags=--reb-ignore-debugger-statements --reb-recording --code-cache-source-hash-sha256']],
 ]) {
   const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); native_quiet_mode=${quiet}; native_wasm_dispatch=0; native_wasm_call_indirect=0; native_guest_adapter=""; complete_recording=${recording}; ${flagsCode}
 printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.equal(result.status, 0, result.stderr);
   assert.deepEqual(result.stdout.trimEnd().split('\n').filter(Boolean), expected);
 }
-console.log('PASS complete recording adds --reb-recording only when it is on, inside the single js-flags');
+console.log('PASS complete recording adds --reb-recording and the source hash flag only when it is on, inside the single js-flags');
 
 const invocationDirectory = await mkdtemp(join(tmpdir(), 'reb-native-js-invocation-'));
 try {
@@ -658,6 +660,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     '--reb-js-invocation-capture': ['REB_NATIVE_JS_INVOCATION_SITES', 'unset REB_NATIVE_JS_INVOCATION_SITES'],
     '--reb-request-stacks': ['REB_NATIVE_REQUEST_STACKS=1', 'REB_NATIVE_REQUEST_STACKS=0'],
     '--reb-recording': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
+    '--code-cache-source-hash-sha256': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
   };
   const prefix = 'REB_LIVE_SESSION_FAILURE: ';
   const optOuts = flags => flags.map(flag => settings[flag][1]).join(', ');
@@ -690,7 +693,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
       {cwd, encoding:'utf8', env:launchEnvironment(executable, requested)});
     const allScans = await lines(scans);
     return {...result, receipts: await lines(receipts), finished: await lines(finished), allScans,
-      scans: allScans.filter(line => line.includes(' -e reb_'))};
+      scans: allScans.filter(line => / -e (?:reb_|code_cache_source_hash_sha256 )/.test(line))};
   };
   const refused = (result, cause) => {
     assert.equal(result.status, 1, result.stderr);
@@ -867,10 +870,11 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
-  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict,
-  // and V8's own stream writer, which a Brave without it would leave recording nothing.
-  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks'];
-  const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording'];
+  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last
+  // strict, V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
+  // source hash, which every V8 defines and which makes a cache check the text.
+  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks', '--code-cache-source-hash-sha256'];
+  const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording', 'code_cache_source_hash_sha256'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
   accepted(releaseResult, completeFlags, releaseWith.framework);
@@ -881,6 +885,14 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   refused(releaseRefused, completeCause(releaseWithout.executable));
   assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
     'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // A Brave whose V8 does not define the code cache hash flag is refused for it, by name, though it has the recorder and
+  // every other flag: a code cache that is accepted for any text of the same length would run a script other than the
+  // text its record digests.
+  const releaseNoHash = await braveApp({framework: [...completeNames.filter(name => name !== 'code_cache_source_hash_sha256'), completeName]});
+  const releaseNoHashResult = await launchWith(releaseNoHash.executable, completeSwitches);
+  refused(releaseNoHashResult, undefinedCause(releaseNoHash.executable, releaseNoHash.framework, ['--code-cache-source-hash-sha256']));
+  assert.deepEqual([...releaseNoHashResult.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseNoHash.framework)).sort(),
+    'every V8 flag is checked, and only the missing one is named');
   // A Brave that only carries the switch to its pages has no recorder yet.
   const switchOnly = await braveApp({framework: [...completeNames, 'reb-complete-recording']});
   refused(await launchWith(switchOnly.executable, completeSwitches), completeCause(switchOnly.executable));

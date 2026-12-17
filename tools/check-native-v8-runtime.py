@@ -79,6 +79,27 @@ TEST_NAMES = [
     "test-api/RebNativeCompiledScriptCodeCacheConsumer",
     "test-api/RebNativeCompiledScriptStreaming",
     "test-api/RebNativeCompiledScriptDisabledRunsNothing",
+    "test-api/RebNativeCompiledScriptSyntaxErrors",
+    "test-api/RebNativeCompiledScriptStreamingSyntaxError",
+    "test-api/RebNativeCompiledScriptBlockedByCodeGenerationPolicy",
+    "test-api/RebNativeCompiledScriptCrossRealmSyntaxError",
+    "test-api/RebNativeCompiledScriptLoneSurrogateSource",
+    "test-api/RebNativeCompiledScriptInlineModuleAndHandlerAttribute",
+    "test-api/RebNativeCompiledScriptFailuresDisabledRunNothing",
+    "test-api/RebNativeWasmBytesJavaScriptApi",
+    "test-api/RebNativeWasmBytesInvalidBytesAreRecorded",
+    "test-api/RebNativeWasmBytesRefusedByThePolicyAreRecorded",
+    "test-api/RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded",
+    "test-api/RebNativeWasmBytesValidateIsRecorded",
+    "test-api/RebNativeWasmBytesDisabledReportsNothing",
+    "test-api/RebNativeWasmBytesEmbedderCompile",
+    "test-api/RebNativeWasmBytesNeedNoCallback",
+    "test-wasm-shared-engine/RebNativeWasmBytesImported",
+    "test-wasm-serialization/RebNativeWasmBytesDeserialized",
+    "test-streaming-compilation/RebNativeWasmBytesStreaming",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingInvalid",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingAborted",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingRepeated",
     "test-api/RebNativePromiseRegistrations",
     "test-api/RebNativePromiseRegistrationsNeedTheFlag",
     "test-api/RebNativeJsDispatchLateArmingAndLazyFunctions",
@@ -129,6 +150,8 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsEveryDecisionSeesBothArms",
     "test-reb-js-recording/RebJsMoreCorpusDecodesToTheRealExecution",
     "test-reb-js-recording/RebJsCrossesIntoWasmAndBack",
+    "test-reb-js-recording/RebJsWasmCallsJavaScriptThatCallsWasm",
+    "test-reb-js-recording/RebJsWasmCallsJavaScriptThatCallsWasmThatTraps",
     "test-reb-js-recording/RebJsUncoveredClearsOnlyTheJavaScriptBit",
     "test-reb-js-recording/RebJsExtendedRandomProgramsDecodeToTheRealExecution",
     "test-reb-js-recording/RebJsAHundredThousandFunctionsFromEval",
@@ -144,6 +167,57 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsScriptRecordMistakesAreRefused",
     "test-reb-js-recording/RebJsScriptWithoutSourceSaysSo",
     "test-reb-js-recording/RebJsScriptCostIsPrinted",
+    "test-reb-js-recording/RebJsScriptOriginMakesTheStackLines",
+    "test-reb-js-recording/RebJsSourceUrlNameFollowsFromTheStream",
+    "test-reb-js-recording/RebJsOutsideInputsDoNotDisturbTheControlFlow",
+    "test-reb-host-inputs/RebHostInputsAreOffByDefault",
+    "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
+    "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",
+    "test-reb-host-inputs/RebHostEveryKindOfCell",
+    "test-reb-host-inputs/RebHostLongStringsAreWholeAndTheLimitIsAValve",
+    "test-reb-host-inputs/RebHostResultCarriesItsContent",
+    "test-reb-host-inputs/RebHostObjectsThatCrossFromThePageHaveNoContent",
+    "test-reb-host-inputs/RebHostNestedEntriesAreTheCallTree",
+    "test-reb-host-inputs/RebHostThrowingCallbackAndThrowingEntry",
+    "test-reb-host-inputs/RebHostBufferChangedInPlaceIsWrittenWhereItChanged",
+    "test-reb-host-inputs/RebHostNewBufferCrossesWithItsBytes",
+    "test-reb-host-inputs/RebHostClockAndSeedAreTheSourcesAndAreRecorded",
+    "test-reb-host-inputs/RebHostEmbedderSettlesAPromise",
+    "test-reb-host-inputs/RebHostRejectingIsAlsoASettle",
+    "test-reb-host-inputs/RebHostFunctionTheEmbedderMadeCrossesAsAFunction",
+    "test-reb-host-inputs/RebHostWhatTheEmbedderQueuesForThePageIsRecorded",
+    "test-reb-host-inputs/RebHostWritesOfTheEmbedderThroughTheApi",
+    "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
+    "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
+    "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
+    "test-reb-host-inputs/RebHostRefusedCodeGenerationIsReportedAfterItsQuestion",
+    "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",
+    "test-reb-host-inputs/RebHostModuleResolutionAndImportMetaAreAsked",
+    "test-reb-host-inputs/RebHostReadsOfTheMachineAreRecordedAndAnswerable",
+    "test-reb-host-inputs/RebHostWasmImportThatReentersThePage",
+    "test-reb-host-inputs/RebHostCostOfACrossing",
+    "test-reb-host-inputs/RebHostArrayWithAHugeLengthCostsWhatItHolds",
+    "test-reb-host-inputs/RebHostRecordOfMoreThan255WordsIsContinued",
+    "test-reb-host-inputs/RebHostWasmMemoryArgumentDefinesItsBufferWithTheCall",
+    "test-reb-host-inputs/RebHostCrossingCostDependsOnTheBytesGiven",
+    "test-reb-host-inputs/RebHostBufferWithAnotherHolderIsWatchedWhereTheEmbedderWasGiven",
+    "test-reb-host-inputs/RebHostDetachingABufferIsARecord",
+    "test-reb-host-inputs/RebHostTerminationDuringACallEndsItsRecord",
+    "test-reb-host-inputs/RebHostSurvivesCollectionsBetweenAndDuringCrossings",
+    "test-reb-host-inputs/RebHostResizableBufferIsWatchedWhereItIs",
+    "test-reb-host-inputs/RebHostMapSetRegExpAndBoxedPrimitivesHaveContent",
+    "test-reb-host-inputs/RebHostEachOfTheSevenFlagsBreaksTheCoverageClaim",
+    "test-reb-host-inputs/RebHostInterceptedWriteAnswersTrueUnlessTheCallbackSaysNot",
+    "test-reb-host-inputs/RebHostAccessChecksAreAskedAndAnswered",
+    "test-reb-host-inputs/RebHostNearHeapLimitAnswerIsRecorded",
+    "test-reb-host-inputs/RebHostACrossingWhileTheRecorderWritesIsCounted",
+    "test-reb-host-inputs/RebHostStackOverflowIsRecordedWhenTheStackIsNearlyGone",
+    "test-reb-host-inputs/RebHostAnObserverAfterTeardownFindsNoPartner",
+    "test-reb-host-inputs/RebHostOtherApiFunctionsThatReachThePageAreRecordedByName",
+    "test-reb-host-inputs/RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder",
+    "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
+    "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
+    "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -247,6 +321,19 @@ def gn_arguments(v8_target_cpu, clang_base):
         'target_cpu="x64"', 'v8_target_cpu=' + json.dumps(v8_target_cpu), 'v8_enable_i18n_support=false',
         'v8_use_external_startup_data=false', 'v8_dcheck_always_on=true',
     ))
+
+
+# This profile builds without ICU, so the branches under V8_INTL_SUPPORT would
+# never compile. These objects have one, and are compiled again with ICU on
+# (the headers come with the V8 checkout; no ICU library is linked).
+INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o",)
+
+
+def intl_gn_arguments(gn_args):
+    """The standalone arguments with ICU switched on."""
+    if gn_args.count("v8_enable_i18n_support=false") != 1:
+        raise ValueError("The standalone profile no longer switches ICU off")
+    return gn_args.replace("v8_enable_i18n_support=false", "v8_enable_i18n_support=true")
 
 
 def run_tests(tests, run_one, record):
@@ -383,12 +470,27 @@ def check_run_tests():
     assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
 
 
+def check_every_host_input_test_runs():
+    """A cctest of the outside input records that is in no list never runs in CI."""
+    patch = (ROOT / "browser/integration/brave/patches/v8/0031-record-outside-inputs.patch").read_text()
+    start = patch.index("diff --git a/test/cctest/test-reb-host-inputs.cc")
+    end = patch.find("\ndiff --git ", start + 1)
+    section = patch[start:end if end >= 0 else len(patch)]
+    written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+    assert len(written) > 40, written
+    listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith("test-reb-host-inputs/")}
+    assert written == listed, (sorted(written - listed), sorted(listed - written))
+
+
 def check_gn_arguments():
     """Only the generated-code target differs between the two jobs."""
     x64, arm64 = (gn_arguments(cpu, Path("/clang")).split(" ") for cpu in V8_TARGET_CPUS)
     assert 'target_cpu="x64"' in x64 and 'target_cpu="x64"' in arm64
     assert [pair for pair in zip(x64, arm64) if pair[0] != pair[1]] == [
         ('v8_target_cpu="x64"', 'v8_target_cpu="arm64"')]
+    intl = intl_gn_arguments(" ".join(x64)).split(" ")
+    assert [pair for pair in zip(x64, intl) if pair[0] != pair[1]] == [
+        ("v8_enable_i18n_support=false", "v8_enable_i18n_support=true")]
     try:
         gn_arguments("arm", Path("/clang"))
     except ValueError:
@@ -398,6 +500,7 @@ def check_gn_arguments():
 
 def self_test():
     check_run_tests()
+    check_every_host_input_test_runs()
     check_gn_arguments()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches
@@ -426,6 +529,43 @@ def self_test():
     ):
         assert f"TEST({name})" in scope_patch, name
         assert name in TEST_NAMES
+    # Each hook of the compiled script and module bytes records has a test the
+    # patch adds, so a hook without one fails here instead of in a long build.
+    records = (v8_patches / "0027-record-failed-compiles-and-every-wasm-module.patch").read_text()
+    for name, declaration in (
+        ("RebNativeCompiledScriptSyntaxErrors", "TEST(RebNativeCompiledScriptSyntaxErrors)"),
+        ("RebNativeCompiledScriptStreamingSyntaxError", "TEST(RebNativeCompiledScriptStreamingSyntaxError)"),
+        ("RebNativeCompiledScriptBlockedByCodeGenerationPolicy",
+         "TEST(RebNativeCompiledScriptBlockedByCodeGenerationPolicy)"),
+        ("RebNativeCompiledScriptLoneSurrogateSource", "TEST(RebNativeCompiledScriptLoneSurrogateSource)"),
+        ("RebNativeCompiledScriptInlineModuleAndHandlerAttribute",
+         "TEST(RebNativeCompiledScriptInlineModuleAndHandlerAttribute)"),
+        ("RebNativeCompiledScriptFailuresDisabledRunNothing",
+         "TEST(RebNativeCompiledScriptFailuresDisabledRunNothing)"),
+        ("RebNativeCompiledScriptCrossRealmSyntaxError",
+         "TEST(RebNativeCompiledScriptCrossRealmSyntaxError)"),
+        ("RebNativeWasmBytesJavaScriptApi", "TEST(RebNativeWasmBytesJavaScriptApi)"),
+        ("RebNativeWasmBytesInvalidBytesAreRecorded", "TEST(RebNativeWasmBytesInvalidBytesAreRecorded)"),
+        ("RebNativeWasmBytesRefusedByThePolicyAreRecorded",
+         "TEST(RebNativeWasmBytesRefusedByThePolicyAreRecorded)"),
+        ("RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded",
+         "TEST(RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded)"),
+        ("RebNativeWasmBytesValidateIsRecorded", "TEST(RebNativeWasmBytesValidateIsRecorded)"),
+        ("RebNativeWasmBytesDisabledReportsNothing", "TEST(RebNativeWasmBytesDisabledReportsNothing)"),
+        ("RebNativeWasmBytesEmbedderCompile", "TEST(RebNativeWasmBytesEmbedderCompile)"),
+        ("RebNativeWasmBytesNeedNoCallback", "TEST(RebNativeWasmBytesNeedNoCallback)"),
+        ("RebNativeWasmBytesImported", "TEST(RebNativeWasmBytesImported)"),
+        ("RebNativeWasmBytesDeserialized", "TEST(RebNativeWasmBytesDeserialized)"),
+        ("RebNativeWasmBytesStreaming", "TEST_WITH_PLATFORM(RebNativeWasmBytesStreaming, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingInvalid",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingInvalid, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingAborted",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingAborted, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingRepeated",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingRepeated, MockPlatform)"),
+    ):
+        assert declaration in records, name
+        assert any(entry.endswith("/" + name) for entry in TEST_NAMES), name
     attribute = (v8_patches / "0012-attribute-wasm-br-table-direct-caller.patch").read_text()
     assert "TEST(RebNativeBrTableDirectCaller)" in attribute
     assert "RebNativeBrTableDirectCaller" in TEST_NAMES
@@ -484,6 +624,8 @@ def self_test():
             raise AssertionError("Invalid builtins must fail closed")
     check_claim(claim_work_directory, WORK_MARKER, ("running", "failed"), "passed")
     check_gn_cache()
+    subprocess.check_call(["python3", str(ROOT / "tools/check-native-api-classification.py"), "--self-test"])
+    subprocess.check_call(["python3", str(ROOT / "tools/check-native-host-label.py"), "--self-test"])
     print("PASS standalone adapter preserves every production C++ hunk and excludes only embedder GN wiring")
 
 
@@ -793,6 +935,14 @@ def main():
                     run(["git", "apply", "--check", str(temporary)], v8)
                     run(["git", "apply", str(temporary)], v8)
             receipt["patches"].append(entry)
+        # Before the long compile: every public method that touches the page's
+        # objects must be recorded, unobservable or a new object.
+        run(["python3", str(ROOT / "tools/check-native-api-classification.py"), "--v8", str(v8)], ROOT)
+        receipt["api_classification"] = "passed"
+        # The browser-side label header compiles against the patched public
+        # header it calls into (Chromium patch 0071 uses it).
+        run(["python3", str(ROOT / "tools/check-native-host-label.py"), "--v8", str(v8)], ROOT)
+        receipt["host_label_header"] = "passed"
         save_receipt()
         gn_args = gn_arguments(args.v8_target_cpu, clang_base)
         if args.ccache_dir is not None:
@@ -813,6 +963,14 @@ def main():
         if script_python is None:
             raise RuntimeError("Missing python3 for GN scripts")
         receipt["gn_script_executable"] = str(Path(script_python).resolve())
+        # The ICU branches first: a short build of the objects that have one,
+        # so a mistake there shows before the long compile does.
+        run([str(gn_binary), "gen", "out/native-intl", "--fail-on-unused-args",
+             "--script-executable=" + receipt["gn_script_executable"],
+             "--args=" + intl_gn_arguments(gn_args)], v8)
+        run(["ninja", "-C", "out/native-intl", "-j", str(args.jobs), *INTL_OBJECTS], v8)
+        receipt["intl_objects"] = list(INTL_OBJECTS)
+        save_receipt()
         run([str(gn_binary), "gen", "out/native-runtime", "--fail-on-unused-args",
              "--script-executable=" + receipt["gn_script_executable"], "--args=" + gn_args], v8)
         # -k 0 keeps compiling past a failed object, so one run reports every

@@ -70,6 +70,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
   void Disable() override;
   void NativeStackArtifactRefused(std::uint64_t creator_event_id) override;
   void ReleaseArtifactCredit(std::uint64_t bytes) override;
+  void NativeSourceArtifactSettled(std::uint64_t creator_event_id, bool stored) override;
   void GrantRecordingRings(std::uint64_t session_id, std::vector<base::File> rings) override;
   void NativeGuestModuleStatus(std::uint64_t wasm_capture_epoch,
                                std::uint64_t module_token,
@@ -103,7 +104,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                                std::uint64_t generation) noexcept;
   static bool EmitWasmExecution(const NativeWasmExecutionObservation& observation,
                                 std::uint64_t generation) noexcept;
-  static void EmitArtifact(NativeArtifactKind kind,
+  static bool EmitArtifact(NativeArtifactKind kind,
                            NativeArtifactCaptureOrigin capture_origin,
                            std::uint64_t creator_event_id,
                            std::uint64_t execution_context_id,
@@ -112,7 +113,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                            std::span<const std::uint8_t> content,
                            const NativeRuntimeScript& script,
                            std::uint64_t credit_bytes) noexcept;
-  void EmitGeneratedArtifact(NativeArtifactKind kind,
+  bool EmitGeneratedArtifact(NativeArtifactKind kind,
                              NativeArtifactCaptureOrigin capture_origin,
                              std::uint64_t creator_event_id,
                              std::uint64_t execution_context_id,

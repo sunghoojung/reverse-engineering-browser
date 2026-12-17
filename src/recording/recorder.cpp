@@ -33,6 +33,13 @@ using detail::Stream;
 using detail::SyncFile;
 
 constexpr std::uint64_t kReserveFileBytes = 2 * 1024 * 1024;
+// A file system gives back the blocks of a removed file when a later transaction
+// commits, not at the unlink. APFS took up to three seconds for it in a test that
+// removed a 2 MiB file from a full 48 MiB volume, and a manifest written at once
+// after the reserve was handed back was refused for room until then. It is tried
+// again, this far apart, for `room_wait_ms` (ten seconds), by a recorder that has
+// already stopped storing and has nothing else to do.
+constexpr std::chrono::milliseconds kRoomRetryWait{100};
 
 bool MakeDirectory(const std::string& path, std::string& error) {
   if (mkdir(path.c_str(), 0700) == 0) {
@@ -710,6 +717,7 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
   const std::string final_path = ManifestPath(options_.directory);
   const std::string temporary = final_path + ".tmp";
   bool released_reserve = false;
+  int room_retries_left = static_cast<int>(options_.room_wait_ms / kRoomRetryWait.count());
   for (;;) {
     const int descriptor = open(temporary.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
     int failure = descriptor < 0 ? errno : 0;
@@ -764,6 +772,11 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
       text = ManifestToJson(amended);
       unlink((options_.directory + "/reserve.bin").c_str());
       Trace("reserve-released");
+      continue;
+    }
+    if ((failure == ENOSPC || failure == EDQUOT) && released_reserve && room_retries_left > 0) {
+      --room_retries_left;
+      std::this_thread::sleep_for(kRoomRetryWait);
       continue;
     }
     error = std::string(failed_step) + std::strerror(failure);

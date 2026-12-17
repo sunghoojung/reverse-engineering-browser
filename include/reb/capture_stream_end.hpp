@@ -36,20 +36,29 @@ enum class CaptureStreamEndReason : std::uint16_t {
   // The producer gave up waiting for room and kept running. The counters
   // describe what it had at that moment, not the stream's end.
   kStalled = 5,
+  // The producer replaced or disabled this queue and may go on in another
+  // span. The span's counters are final; the stream may not be.
+  kReconfigured = 6,
 };
-inline constexpr std::uint16_t kCaptureStreamEndReasonLast = 5;
+inline constexpr std::uint16_t kCaptureStreamEndReasonLast = 6;
 
 // Version 1, 64 bytes, little-endian, every unnamed byte zero.
 //
-// first_sequence and last_sequence bound the numbers the stream issued, so the
-// reader counts issued = last - first + 1, and zero when last is first - 1.
-// The record itself takes the next number, last_sequence + 1, in the stream
-// that carries it. queue_drops are events a full queue refused, burned
-// numbers were used for something that is not an event (the v0.6.0 browser
-// burns one for each request body it reads), and refused events were turned
-// away at admission after taking a number. All three are producer counts of
-// numbers inside [first_sequence, last_sequence], so a reader can close the
-// ledger: issued = stored + queue_drops + burned + refused.
+// A record describes one span of a stream: the numbers first_sequence to
+// last_sequence. first_sequence and last_sequence bound the numbers the span
+// issued, so the reader counts issued = last - first + 1, and zero when last
+// is first - 1. The record itself takes the next number, last_sequence + 1, in
+// the stream that carries it. queue_drops are events a full queue refused,
+// burned numbers were used for something that is not an event (the v0.6.0
+// browser burns one for each request body it reads), refused events were
+// turned away at admission after taking a number, and unpublished events took
+// a number for an event the process was still writing when it died. All four
+// are producer counts of numbers inside [first_sequence, last_sequence], so a
+// reader can close the ledger exactly:
+// issued = stored + queue_drops + burned + refused + unpublished.
+// A stream may have several records (a stalled one, restated later, or one
+// span after another when a queue is reconfigured); see
+// protocol/capture-completeness-v1.md for how a reader reads them together.
 struct CaptureStreamEndPayload final {
   std::uint16_t version = kCaptureStreamEndPayloadVersion;
   std::uint16_t size = kCaptureStreamEndPayloadSize;
@@ -62,6 +71,9 @@ struct CaptureStreamEndPayload final {
   std::uint64_t queue_drops = 0;
   std::uint64_t burned_sequences = 0;
   std::uint64_t refused_events = 0;
+  // Numbers issued for events the process was still writing when it died.
+  // Anything above zero is loss.
+  std::uint64_t unpublished_events = 0;
 };
 
 namespace capture_stream_end_detail {
@@ -96,20 +108,18 @@ EncodeCaptureStreamEndPayload(const CaptureStreamEndPayload& value) noexcept {
   Put(out, 32, value.queue_drops, 8);
   Put(out, 40, value.burned_sequences, 8);
   Put(out, 48, value.refused_events, 8);
+  Put(out, 56, value.unpublished_events, 8);
   return out;
 }
 
 // Decodes the fields. False for a wrong size or a byte that must be zero and
-// is not: bytes 6 to 8, 12 to 16 and 56 to 64.
+// is not: bytes 6 to 8 and 12 to 16.
 [[nodiscard]] inline bool DecodeCaptureStreamEndPayload(std::span<const std::byte> bytes,
                                                         CaptureStreamEndPayload& value) noexcept {
   using capture_stream_end_detail::Get;
   if (bytes.size() != kCaptureStreamEndPayloadSize)
     return false;
   for (const std::size_t index : {6U, 7U, 12U, 13U, 14U, 15U})
-    if (bytes[index] != std::byte{0})
-      return false;
-  for (std::size_t index = 56; index < bytes.size(); ++index)
     if (bytes[index] != std::byte{0})
       return false;
   value.version = static_cast<std::uint16_t>(Get(bytes, 0, 2));
@@ -121,6 +131,7 @@ EncodeCaptureStreamEndPayload(const CaptureStreamEndPayload& value) noexcept {
   value.queue_drops = Get(bytes, 32, 8);
   value.burned_sequences = Get(bytes, 40, 8);
   value.refused_events = Get(bytes, 48, 8);
+  value.unpublished_events = Get(bytes, 56, 8);
   return true;
 }
 

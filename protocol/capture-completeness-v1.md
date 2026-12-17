@@ -37,25 +37,31 @@ carries the verdict, how the capture ended and the cause codes under
 
 ## The browser's end record: `capture_stream_end` (type 54)
 
-A producer writes one record per event stream when the stream ends. It is an
-ordinary event in category `runtime`, in `events.jsonl`, with a 64-byte payload
-(`include/reb/capture_stream_end.hpp`). Version 1, little-endian, every unnamed
-byte zero:
+A producer writes a record for each span of an event stream when the span ends.
+It is an ordinary event in category `runtime`, in `events.jsonl`, with a
+64-byte payload (`include/reb/capture_stream_end.hpp`). Version 1,
+little-endian, every unnamed byte zero:
 
 | Offset | Size | Field |
 | ---: | ---: | --- |
 | 0 | 2 | `version`, 1 |
 | 2 | 2 | `size`, 64 |
-| 4 | 2 | `reason`: 1 `clean_stop`, 2 `process_exit`, 3 `session_expired`, 4 `browser_shutdown`, 5 `stalled` |
+| 4 | 2 | `reason`: 1 `clean_stop`, 2 `process_exit`, 3 `session_expired`, 4 `browser_shutdown`, 5 `stalled`, 6 `reconfigured` |
 | 6 | 2 | reserved |
 | 8 | 4 | `stream_process_id`, the process whose stream this ends; not 0 and not the broker's |
 | 12 | 4 | reserved |
 | 16 | 8 | `first_sequence`, at least 1 |
-| 24 | 8 | `last_sequence`, at least `first_sequence - 1` (equal to it for an empty stream) |
-| 32 | 8 | `queue_drops`: numbers in the range whose events a full queue refused |
+| 24 | 8 | `last_sequence`, at least `first_sequence - 1` (equal to it for an empty span) |
+| 32 | 8 | `queue_drops`: numbers in the span whose events a full queue refused |
 | 40 | 8 | `burned_sequences`: numbers used for something that is not an event |
 | 48 | 8 | `refused_events`: events turned away at admission after taking a number |
-| 56 | 8 | reserved |
+| 56 | 8 | `unpublished_events`: numbers issued for events the process was still writing when it died |
+
+`protocol/capture-stream-end-v1.vectors.json` holds fixed payload bytes with
+the fields they decode to, and bytes a reader must refuse. The C++ header's
+test, the backend's decoder and the evidence store validator read that one
+file, and the browser overlay's header test reads it too, so a writer and a
+reader that disagree on an offset fail one of them.
 
 The envelope carries nothing a stream end could use: `flags`, `scheme_class`,
 `loader_kind`, `encoded_data_length`, `decoded_body_length`, `status_code`,
@@ -65,33 +71,57 @@ stream is the writer's own: the browser process writes the record for a
 renderer that died, from the renderer's shared memory, with `reason` 2 and
 `stream_process_id` naming the renderer.
 
-The ledger a reader closes for each stream is
+### How a reader reads the records of a stream
+
+A record describes one span, the numbers `first_sequence` to `last_sequence`.
+A stream has one span or several, and a reader keeps every record and checks
+each, never only the last.
+
+- A `stalled` record (reason 5) describes the span when its producer gave up
+  waiting for room, not where it finished. A later record of the same stream
+  with the same `first_sequence`, a `last_sequence` that is not lower and
+  counters that are not lower restates it and replaces it. A stalled record
+  nothing restates leaves the stream unproven (`stream_stalled`).
+- A `reconfigured` record (reason 6) ends a span whose counters are final. The
+  producer replaced or disabled the queue and may go on in another span. The
+  next span starts at `last_sequence + 2` when the stream carried the record
+  itself (the record took `last_sequence + 1`) and at `last_sequence + 1`
+  otherwise.
+- Spans of one stream must not overlap, and no number between two spans may
+  be unaccounted for. Stored events that lie outside every declared span are a
+  cause too, as is a first span that begins after a stored event.
+
+The ledger a reader closes for each span is
 
 ```text
 issued = last_sequence - first_sequence + 1
-issued = stored + queue_drops + burned_sequences + refused_events
+issued = stored + queue_drops + burned_sequences + refused_events + unpublished_events
 ```
 
-where `stored` is the events and gap markers of that stream in the store whose
-sequence lies in `[first_sequence, last_sequence]`. What is left over is
-`stream_records_missing`. Because the range comes from the browser and not
-from the stored records, loss before the first stored record and after the
-last one is visible, which the hole count `high - low - (seen - 1)` cannot do.
-Browsers through v0.6.0 read a request body and burn one sequence number for
-it; a producer reports those in `burned_sequences`, and a stream with no end
-record has its interior holes counted but not blamed.
+where `stored` is the distinct sequences of that stream in the store, events
+and gap markers, inside `[first_sequence, last_sequence]`. The sum is exact:
+numbers neither stored nor explained are `stream_records_missing`, and a sum
+beyond `issued` is a cause too (`stream_ledger_overclaims`), because counts
+that cannot all be true prove nothing. The arithmetic does not wrap: counters
+of any size are added as 128-bit numbers. `unpublished_events` above zero is
+always loss (`events_unpublished`). `burned_sequences` above zero is a number
+the store cannot show was not an event, so it is a cause of its own
+(`burned_numbers_unverified`, unproven): the verdict never reads complete on a
+producer's word alone that numbers were skipped. Browsers through v0.6.0 burn
+one number for each request body they read; the browser build that writes
+these records does not.
 
-A `stalled` end (reason 5) describes the stream at the moment its producer gave
-up waiting for room, not where it finished, so it cannot show the stream
-complete. A newer end of the same stream replaces an older one when its
-`last_sequence` is not lower.
+Because the range comes from the producer and not from the stored records,
+loss before the first stored record and after the last one is visible, which
+the hole count `high - low - (seen - 1)` cannot do. A stream with no end record
+has its interior holes counted but not blamed.
 
 The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/8`) folds it into
-`capture_ends`.
+remains refused. The event index (`reb-event-index-v1/9`) folds each record
+into `capture_end_spans`.
 
 A session whose stream has no end record says `browser_end_missing`: the
 browser did not report its final counts, so loss at the start or end of that

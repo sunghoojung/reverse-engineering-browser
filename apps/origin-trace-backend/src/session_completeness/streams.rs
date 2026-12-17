@@ -1,5 +1,6 @@
 //! The browser's own account of each event stream against what the store
-//! holds of it: the ledger `issued = stored + queue_drops + burned + refused`.
+//! holds of it: the ledger
+//! `issued = stored + queue_drops + burned + refused + unpublished`.
 use super::{
     Cause, Certainty, Inputs, LISTED,
     broker::{BrokerView, Ending},
@@ -20,7 +21,8 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
             "first_sequence": text(stream.end.first), "last_sequence": text(stream.end.last),
             "issued": text(stream.end.issued()), "stored": text(stream.stored),
             "queue_drops": text(stream.end.drops), "burned": text(stream.end.burned),
-            "refused": text(stream.end.refused), "missing": text(stream.missing()),
+            "refused": text(stream.end.refused),
+            "unpublished": text(stream.end.unpublished), "missing": text(stream.missing()),
         }));
     }
     for stream in &ends.unreported {
@@ -88,6 +90,23 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 ),
             )
             .count(refused),
+        );
+    }
+    let unpublished: u64 = ends
+        .reported
+        .iter()
+        .fold(0, |sum, stream| sum.saturating_add(stream.end.unpublished));
+    if unpublished > 0 {
+        causes.push(
+            Cause::new(
+                "events_unpublished",
+                Certainty::Loss,
+                format!(
+                    "{} took a sequence number and were still being written when their process died, so they are not in the store.",
+                    plural(unpublished, "event", "events")
+                ),
+            )
+            .count(unpublished),
         );
     }
     let stalled: Vec<_> = ends

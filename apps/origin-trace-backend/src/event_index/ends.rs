@@ -29,10 +29,12 @@ impl ReportedStream {
     /// so a producer that over-counts reads as none missing, never as a
     /// negative loss.
     pub fn missing(&self) -> u64 {
-        self.end
-            .issued()
-            .saturating_sub(self.stored)
-            .saturating_sub(self.end.explained())
+        u64::try_from(
+            u128::from(self.end.issued())
+                .saturating_sub(u128::from(self.stored))
+                .saturating_sub(self.end.explained()),
+        )
+        .unwrap_or(u64::MAX)
     }
 }
 
@@ -56,7 +58,7 @@ pub struct Ends {
 pub fn ends(connection: &Connection) -> Result<Ends> {
     let rows = connection
         .prepare_cached(
-            "SELECT session, process, first, last, drops, burned, refused, reason, records
+            "SELECT session, process, first, last, drops, burned, refused, unpublished, reason, records
              FROM capture_ends ORDER BY session, process",
         )
         .sql()?
@@ -64,16 +66,18 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
             Ok((
                 row.get::<_, i64>(0)? as u64,
                 row.get::<_, i64>(1)?,
-                [2, 3, 4, 5, 6].map(|at| row.get::<_, i64>(at).unwrap_or(0) as u64),
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)? as u64,
+                [2, 3, 4, 5, 6, 7].map(|at| row.get::<_, i64>(at).unwrap_or(0) as u64),
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)? as u64,
             ))
         })
         .sql()?
         .collect::<rusqlite::Result<Vec<_>>>()
         .sql()?;
     let mut reported = Vec::new();
-    for (session, process, [first, last, drops, burned, refused], reason, records) in rows {
+    for (session, process, [first, last, drops, burned, refused, unpublished], reason, records) in
+        rows
+    {
         let range = params![session as i64, process, first as i64, last as i64];
         let stored: i64 = connection
             .prepare_cached(
@@ -94,6 +98,7 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
                 drops,
                 burned,
                 refused,
+                unpublished,
                 reason: (reason as usize)
                     .checked_sub(1)
                     .filter(|place| *place < capture_end::REASONS.len())

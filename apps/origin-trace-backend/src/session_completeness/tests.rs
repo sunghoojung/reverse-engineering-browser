@@ -71,6 +71,7 @@ fn stream(first: u64, last: u64, stored: u64, counts: [u64; 3], reason: usize) -
             drops: counts[0],
             burned: counts[1],
             refused: counts[2],
+            unpublished: 0,
             reason,
         },
         records: 1,

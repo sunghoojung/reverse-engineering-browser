@@ -263,13 +263,14 @@ fn stream_end(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     let reason = end.reason as i64 + 1;
     transaction
         .prepare_cached(
-            "INSERT INTO capture_ends(session, process, first, last, drops, burned, refused, reason, records)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+            "INSERT INTO capture_ends(session, process, first, last, drops, burned, refused, unpublished, reason, records)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)
              ON CONFLICT(session, process) DO UPDATE SET records = records + 1,
                  first = CASE WHEN excluded.last >= last THEN excluded.first ELSE first END,
                  drops = CASE WHEN excluded.last >= last THEN excluded.drops ELSE drops END,
                  burned = CASE WHEN excluded.last >= last THEN excluded.burned ELSE burned END,
                  refused = CASE WHEN excluded.last >= last THEN excluded.refused ELSE refused END,
+                 unpublished = CASE WHEN excluded.last >= last THEN excluded.unpublished ELSE unpublished END,
                  reason = CASE WHEN excluded.last >= last THEN excluded.reason ELSE reason END,
                  last = max(last, excluded.last)",
         )
@@ -282,6 +283,7 @@ fn stream_end(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
             index_db::key(end.drops),
             index_db::key(end.burned),
             index_db::key(end.refused),
+            index_db::key(end.unpublished),
             reason
         ])
         .sql()?;

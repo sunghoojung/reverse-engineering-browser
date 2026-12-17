@@ -1,8 +1,9 @@
 """The browser's per-stream end record (protocol/capture-completeness-v1.md)."""
 
-# Reasons 1 to 5, as include/reb/capture_stream_end.hpp numbers them.
+# Reasons 1 to 6, as include/reb/capture_stream_end.hpp numbers them.
 CAPTURE_STREAM_END_REASONS = (
     "clean_stop", "process_exit", "session_expired", "browser_shutdown", "stalled",
+    "reconfigured",
 )
 
 BROKER_PROCESS_ID = 0xFFFFFFFF
@@ -22,8 +23,8 @@ def valid_capture_stream_end(event: dict, payload: bytes) -> bool:
         return False
     if at(0, 2) != 1 or at(2, 2) != 64 or not 1 <= at(4, 2) <= len(CAPTURE_STREAM_END_REASONS):
         return False
-    # Bytes 6 to 8, 12 to 16 and 56 to 64 are reserved zero.
-    if at(6, 2) or at(12, 4) or at(56, 8):
+    # Bytes 6 to 8 and 12 to 16 are reserved zero; 56 to 64 are unpublished_events.
+    if at(6, 2) or at(12, 4):
         return False
     first, last = at(16, 8), at(24, 8)
     return at(8, 4) not in (0, BROKER_PROCESS_ID) and first >= 1 and last >= first - 1

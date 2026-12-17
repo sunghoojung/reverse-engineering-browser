@@ -44,10 +44,10 @@ def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, pa
     return bytes(data)
 
 
-def stream_end(sequence, first, last, *, drops=0, burned=0, refused=0, reason=CLEAN_STOP,
-               process=PROCESS):
+def stream_end(sequence, first, last, *, drops=0, burned=0, refused=0, unpublished=0,
+               reason=CLEAN_STOP, process=PROCESS):
     payload = struct.pack("<HHHHIIQQQQQQ", 1, 64, reason, 0, process, 0, first, last, drops, burned,
-                          refused, 0)
+                          refused, unpublished)
     assert len(payload) == 64
     return record(sequence, RUNTIME, CAPTURE_STREAM_END, process=process, payload=payload)
 
@@ -371,7 +371,38 @@ def full_disk(tools, folder):
     return None
 
 
+def payload_vectors():
+    """The evidence store validator reads the same bytes as the C++ header and the backend."""
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from evidence_store_validation.capture_stream_end import valid_capture_stream_end
+
+    document = json.loads((Path(__file__).resolve().parent.parent / "protocol"
+                           / "capture-stream-end-v1.vectors.json").read_text())
+    envelope = {"protocol_version": 3, "category": "runtime", "flags": 0, "payload_truncated": False,
+                "encoded_data_length": "0", "decoded_body_length": "0", "status_code": 0,
+                "error_code": 0, "resource_type": 0, "initiator_request_id": 0,
+                "initiator_process_id": 0}
+    valid = refused = 0
+    for vector in document["vectors"]:
+        accepted = valid_capture_stream_end(envelope, bytes.fromhex(vector["hex"]))
+        assert accepted == vector["valid"], f"the validator disagrees on {vector['name']}"
+        if accepted:
+            fields = vector["fields"]
+            payload = bytes.fromhex(vector["hex"])
+            for name, offset, size in (("stream_process_id", 8, 4), ("first_sequence", 16, 8),
+                                       ("last_sequence", 24, 8), ("queue_drops", 32, 8),
+                                       ("burned_sequences", 40, 8), ("refused_events", 48, 8),
+                                       ("unpublished_events", 56, 8)):
+                assert int.from_bytes(payload[offset:offset + size], "little") == int(fields[name]), \
+                    f"{vector['name']}: {name}"
+            valid += 1
+        else:
+            refused += 1
+    assert valid >= 10 and refused >= 8, f"{valid} valid and {refused} refused vectors"
+
+
 def main() -> int:
+    payload_vectors()
     parser = argparse.ArgumentParser(description=__doc__)
     for name in ("broker", "receiver", "artifact-producer", "backend"):
         parser.add_argument(f"--{name}", required=True)

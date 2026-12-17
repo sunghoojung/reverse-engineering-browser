@@ -132,6 +132,8 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsAHundredThousandFunctionsFromEval",
     "test-reb-js-recording/RebJsHugeStringConstantIsRecordedWhole",
     "test-reb-js-recording/RebJsDebuggerBreaksDoNotChangeTheStream",
+    "test-reb-js-recording/RebJsReturnsMakeTheCallerOfEveryEntryKnown",
+    "test-reb-js-recording/RebJsRandomCallsKeepTheirOrder",
 ]
 
 

@@ -739,10 +739,13 @@ V8 patch `0029` records JavaScript control flow into that stream. With
 positions eagerly and compiles on the main thread from no code cache, and every
 function starts with a `TraceEnter` bytecode that numbers it on its first run
 and appends its entry, its bytecode and the table to read it. The conditional
-jumps, `JumpLoop` and both switch bytecodes have traced twin handlers that an
-isolate swaps into its own dispatch table only while recording: the stock
-table and the stock bytecode are untouched, and a normal isolate allocates
-nothing. The unwinder appends `js_unwind` and `js_catch`, and the funnels that
+jumps, `JumpLoop`, both switch bytecodes, `Return` and `SuspendGenerator` have
+traced twin handlers that an isolate swaps into its own dispatch table only
+while recording: the stock table and the stock bytecode are untouched, and a
+normal isolate allocates nothing. The two that leave a frame append a 0 as the
+last thing before they do, so that every frame leaves one word, which is how the
+caller of an entry is always the frame on top of a reader's stack. The unwinder
+appends `js_unwind` and `js_catch`, and the funnels that
 start work (embedder calls, microtasks, finalization cleanup, inspector
 evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
 `test-reb-js-recording` cctests decode the stream of a broad corpus and of

@@ -59,18 +59,20 @@ index e8b0d1b..2880938 100644
    CallRuntime(Runtime::kAbort, AbortReasonAsSmi(0));
    __ Trap();
 diff --git a/src/builtins/builtins-definitions.h b/src/builtins/builtins-definitions.h
-index 896a613..11abc84 100644
+index 896a613..0c0b392 100644
 --- a/src/builtins/builtins-definitions.h
 +++ b/src/builtins/builtins-definitions.h
-@@ -2034,6 +2034,54 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
+@@ -2034,6 +2034,67 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
  #define BUILTIN_LIST_DUMPLING(ASM)
  #endif
  
 +// The bytecodes whose handlers have a traced twin for --reb-recording: the
-+// conditional jumps, JumpLoop and the two switches. Each decision of theirs is
-+// appended to the recording stream. The twins are separate builtins, generated
-+// from the same handler code, and an isolate with the flag on swaps them into
-+// its dispatch table. An isolate without it dispatches exactly as before.
++// conditional jumps, JumpLoop, the two switches and the two that leave a frame:
++// SuspendGenerator here, which has operands and so Wide forms, and Return
++// below, which has none. Each decision of theirs, and the return of a frame, is
++// appended to the recording stream. The twins are separate builtins, generated from the
++// same handler code, and an isolate with the flag on swaps them into its
++// dispatch table. An isolate without it dispatches exactly as before.
 +// Call V(X, Name) for each of them.
 +#define REB_TRACED_BYTECODE_LIST(V, X)  \
 +  V(X, JumpLoop)                        \
@@ -97,7 +99,13 @@ index 896a613..11abc84 100644
 +  V(X, JumpIfJSReceiverConstant)        \
 +  V(X, JumpIfForInDoneConstant)         \
 +  V(X, SwitchOnSmiNoFeedback)           \
-+  V(X, SwitchOnGeneratorState)
++  V(X, SwitchOnGeneratorState)          \
++  V(X, SuspendGenerator)
++
++// The traced twins of bytecodes that have no operand and so exist at one
++// operand scale only: a handler for a Wide Return would be a bytecode that
++// does not exist.
++#define REB_TRACED_SINGLE_SCALE_BYTECODE_LIST(V, X) V(X, Return)
 +
 +// A twin for each operand scale. They stand before the stock bytecode handlers
 +// so that those stay the last builtins, as Builtins requires.
@@ -111,13 +119,18 @@ index 896a613..11abc84 100644
 +            interpreter::OperandScale::kQuadruple,                       \
 +            interpreter::Bytecode::k##Name)
 +
-+#define BUILTIN_LIST_REB_TRACED_HANDLERS(BCH) \
-+  REB_TRACED_BYTECODE_LIST(REB_TRACED_HANDLER_ENTRIES, BCH)
++#define REB_TRACED_SINGLE_SCALE_ENTRIES(BCH_MACRO, Name)                 \
++  BCH_MACRO(RebTraced##Name##Handler, interpreter::OperandScale::kSingle, \
++            interpreter::Bytecode::k##Name)
++
++#define BUILTIN_LIST_REB_TRACED_HANDLERS(BCH)                           \
++  REB_TRACED_BYTECODE_LIST(REB_TRACED_HANDLER_ENTRIES, BCH)             \
++  REB_TRACED_SINGLE_SCALE_BYTECODE_LIST(REB_TRACED_SINGLE_SCALE_ENTRIES, BCH)
 +
  #define BUILTIN_LIST(CPP, TFJ_TSA, TFJ, TFC_TSA, TFC, TFS, TFH, BCH_TSA, BCH, \
                       ASM)                                                     \
    BUILTIN_LIST_BASE(CPP, TFJ_TSA, TFJ, TFC_TSA, TFC, TFS, TFH, ASM)           \
-@@ -2041,6 +2089,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
+@@ -2041,6 +2102,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
    BUILTIN_LIST_INTL(CPP, TFJ, TFS)                                            \
    BUILTIN_LIST_TEMPORAL(CPP, TFJ)                                             \
    BUILTIN_LIST_DUMPLING(ASM)                                                  \
@@ -125,7 +138,7 @@ index 896a613..11abc84 100644
    BUILTIN_LIST_BYTECODE_HANDLERS(BCH_TSA, BCH)
  
  // See the comment on top of BUILTIN_LIST_BASE_TIER0 for an explanation of
-@@ -2055,6 +2104,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
+@@ -2055,6 +2117,7 @@ constexpr int kGearboxGenericBuiltinIdOffset = -2;
    BUILTIN_LIST_INTL(CPP, TFJ, TFS)                                         \
    BUILTIN_LIST_TEMPORAL(CPP, TFJ)                                          \
    BUILTIN_LIST_DUMPLING(ASM)                                               \
@@ -511,10 +524,10 @@ index 9c6cbee..36c9977 100644
    V(Abort, ImplicitRegisterUse::kNone, OperandType::kAbortReason)
  
 diff --git a/src/interpreter/interpreter-assembler.cc b/src/interpreter/interpreter-assembler.cc
-index b8fbf96..e0d4689 100644
+index b8fbf96..eba984d 100644
 --- a/src/interpreter/interpreter-assembler.cc
 +++ b/src/interpreter/interpreter-assembler.cc
-@@ -1245,13 +1245,48 @@ void InterpreterAssembler::JumpToOffset(TNode<IntPtrT> new_bytecode_offset) {
+@@ -1245,13 +1245,63 @@ void InterpreterAssembler::JumpToOffset(TNode<IntPtrT> new_bytecode_offset) {
    DispatchToBytecode(target_bytecode, new_bytecode_offset);
  }
  
@@ -523,9 +536,19 @@ index b8fbf96..e0d4689 100644
 +    reb_trace_ = RebTrace::kOff;
 +    return;
 +  }
-+  const bool is_switch = bytecode_ == Bytecode::kSwitchOnSmiNoFeedback ||
-+                         bytecode_ == Bytecode::kSwitchOnGeneratorState;
-+  reb_trace_ = is_switch ? RebTrace::kExplicit : RebTrace::kBits;
++  switch (bytecode_) {
++    case Bytecode::kSwitchOnSmiNoFeedback:
++    case Bytecode::kSwitchOnGeneratorState:
++      reb_trace_ = RebTrace::kExplicit;
++      break;
++    case Bytecode::kReturn:
++    case Bytecode::kSuspendGenerator:
++      reb_trace_ = RebTrace::kReturn;
++      break;
++    default:
++      reb_trace_ = RebTrace::kBits;
++      break;
++  }
 +}
 +
 +void InterpreterAssembler::RebCall(ExternalReference function,
@@ -536,6 +559,11 @@ index b8fbf96..e0d4689 100644
 +  CallCFunction(callee, std::nullopt,
 +                std::make_pair(MachineType::Pointer(), isolate_ptr),
 +                std::make_pair(MachineType::IntPtr(), argument));
++}
++
++void InterpreterAssembler::RebTraceReturn() {
++  if (reb_trace_ != RebTrace::kReturn) return;
++  RebCall(ExternalReference::reb_js_bit(), IntPtrConstant(0));
 +}
 +
 +void InterpreterAssembler::RebTraceSwitch(TNode<IntPtrT> index) {
@@ -563,7 +591,7 @@ index b8fbf96..e0d4689 100644
    JumpToOffset(IntPtrSub(BytecodeOffset(), jump_offset));
  }
  
-@@ -1402,6 +1437,10 @@ void InterpreterAssembler::InlineShortStar(TNode<WordT> target_bytecode) {
+@@ -1402,6 +1452,10 @@ void InterpreterAssembler::InlineShortStar(TNode<WordT> target_bytecode) {
  void InterpreterAssembler::Dispatch() {
    Comment("========= Dispatch");
    DCHECK_IMPLIES(Bytecodes::MakesCallAlongCriticalPath(bytecode_), made_call_);
@@ -575,18 +603,26 @@ index b8fbf96..e0d4689 100644
    TNode<WordT> target_bytecode = LoadBytecode(target_offset);
    DispatchToBytecodeWithOptionalStarLookahead(target_bytecode);
 diff --git a/src/interpreter/interpreter-assembler.h b/src/interpreter/interpreter-assembler.h
-index f687411..d3229e3 100644
+index f687411..cb9a845 100644
 --- a/src/interpreter/interpreter-assembler.h
 +++ b/src/interpreter/interpreter-assembler.h
-@@ -239,6 +239,17 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
+@@ -239,6 +239,25 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
    TNode<T> CallRuntimeN(TNode<Uint32T> function_id, TNode<Context> context,
                          const RegListNodePair& args, int return_count);
  
 +  // Makes this handler the traced twin of its bytecode (--reb-recording).
 +  // Conditional jumps and JumpLoop then append their decision to the
-+  // recording stream, and a switch appends its table index through
-+  // RebTraceSwitch. Must be called before the handler's body is generated.
++  // recording stream, a switch appends its table index through
++  // RebTraceSwitch, and Return and SuspendGenerator append a 0 through
++  // RebTraceReturn. Must be called before the handler's body is generated.
 +  void SetRebTraced(bool traced);
++
++  // Appends the 0 that says the frame is left now. A handler that leaves the
++  // frame calls it as its last step before returning, after everything in it
++  // that can throw, be interrupted or call out, so that the frame has returned
++  // when the bit is there and has not when it is not. Does nothing outside the
++  // traced twin of Return or SuspendGenerator.
++  void RebTraceReturn();
 +
 +  // Appends the table index |index| a switch jumped to, or a negative value
 +  // when it fell through, to the recording stream. Does nothing outside the
@@ -596,7 +632,7 @@ index f687411..d3229e3 100644
    // Jump forward relative to the current bytecode by the |jump_offset|.
    void Jump(TNode<IntPtrT> jump_offset);
  
-@@ -449,6 +460,10 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
+@@ -449,6 +468,10 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
    void JumpConditionalByConstantOperand(TNode<BoolT> condition,
                                          int operand_index);
  
@@ -607,20 +643,20 @@ index f687411..d3229e3 100644
    // Save the bytecode offset to the interpreter frame.
    void SaveBytecodeOffset();
    // Reload the bytecode offset from the interpreter frame.
-@@ -491,6 +506,11 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
+@@ -491,6 +514,11 @@ class V8_EXPORT_PRIVATE InterpreterAssembler : public CodeStubAssembler {
    bool made_call_;
    bool reloaded_frame_ptr_;
    bool bytecode_array_valid_;
 +  // How this handler records, when it is the traced twin of its bytecode: the
 +  // taken and not taken exits of a conditional jump are bits, a switch appends
 +  // its own index.
-+  enum class RebTrace : uint8_t { kOff, kBits, kExplicit };
++  enum class RebTrace : uint8_t { kOff, kBits, kExplicit, kReturn };
 +  RebTrace reb_trace_ = RebTrace::kOff;
  };
  
  }  // namespace interpreter
 diff --git a/src/interpreter/interpreter-generator.cc b/src/interpreter/interpreter-generator.cc
-index 1700942..798634d 100644
+index 1700942..866f857 100644
 --- a/src/interpreter/interpreter-generator.cc
 +++ b/src/interpreter/interpreter-generator.cc
 @@ -52,14 +52,16 @@ using Label = CodeStubAssembler::Label;
@@ -654,7 +690,16 @@ index 1700942..798634d 100644
    Dispatch();
  }
  
-@@ -3305,6 +3309,18 @@ IGNITION_HANDLER(IncBlockCounter, InterpreterAssembler) {
+@@ -3130,6 +3134,8 @@ IGNITION_HANDLER(Abort, InterpreterAssembler) {
+ // Return the value in the accumulator.
+ IGNITION_HANDLER(Return, InterpreterAssembler) {
+   TNode<Object> accumulator = GetAccumulator();
++  // Nothing after this can throw: the trampoline leaves the frame next.
++  RebTraceReturn();
+   Return(accumulator);
+ }
+ 
+@@ -3305,6 +3311,18 @@ IGNITION_HANDLER(IncBlockCounter, InterpreterAssembler) {
    Dispatch();
  }
  
@@ -673,7 +718,15 @@ index 1700942..798634d 100644
  // ForInEnumerate <receiver>
  //
  // Enumerates the enumerable keys of the |receiver| and either returns the
-@@ -3613,9 +3629,11 @@ IGNITION_HANDLER(SwitchOnGeneratorState, InterpreterAssembler) {
+@@ -3569,6 +3587,7 @@ IGNITION_HANDLER(SuspendGenerator, InterpreterAssembler) {
+   StoreObjectField(generator, offsetof(JSGeneratorObject, input_or_debug_pos_),
+                    offset);
+ 
++  RebTraceReturn();
+   Return(GetAccumulator());
+ }
+ 
+@@ -3613,9 +3632,11 @@ IGNITION_HANDLER(SwitchOnGeneratorState, InterpreterAssembler) {
    TNode<Object> constant_entry = LoadConstantPoolEntry(entry);
    CSA_SBXCHECK(this, TaggedIsSmi(constant_entry));
    TNode<IntPtrT> relative_jump = SmiUntag(CAST(constant_entry));
@@ -685,7 +738,7 @@ index 1700942..798634d 100644
    Dispatch();
  }
  
-@@ -3672,19 +3690,20 @@ void GenerateBytecodeHandlerTSA(compiler::turboshaft::PipelineData* data,
+@@ -3672,19 +3693,20 @@ void GenerateBytecodeHandlerTSA(compiler::turboshaft::PipelineData* data,
  }
  
  void GenerateBytecodeHandler(compiler::CodeAssemblerState* state,
@@ -731,7 +784,7 @@ index 9d7e4b9..960d006 100644
                                         Isolate* isolate,
                                         compiler::turboshaft::Graph& graph,
 diff --git a/src/interpreter/interpreter.cc b/src/interpreter/interpreter.cc
-index b9e514a..c4cdd64 100644
+index b9e514a..ca62920 100644
 --- a/src/interpreter/interpreter.cc
 +++ b/src/interpreter/interpreter.cc
 @@ -19,6 +19,7 @@
@@ -751,7 +804,7 @@ index b9e514a..c4cdd64 100644
  namespace {
  
  Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
-@@ -100,6 +103,28 @@ Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
+@@ -100,6 +103,32 @@ Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
                             index);
  }
  
@@ -772,6 +825,10 @@ index b9e514a..c4cdd64 100644
 +    UNREACHABLE();
 +    REB_TRACED_BYTECODE_LIST(REB_TRACED_CASE, _)
 +#undef REB_TRACED_CASE
++    case Bytecode::kReturn:
++      // The only traced bytecode without operands: it has one scale.
++      DCHECK_EQ(operand_scale, OperandScale::kSingle);
++      return Builtin::kRebTracedReturnHandler;
 +    default:
 +      return Builtin::kNoBuiltinId;
 +  }
@@ -780,7 +837,7 @@ index b9e514a..c4cdd64 100644
  }  // namespace
  
  Tagged<Code> Interpreter::GetBytecodeHandler(Bytecode bytecode,
-@@ -403,6 +428,17 @@ void Interpreter::Initialize() {
+@@ -403,6 +432,17 @@ void Interpreter::Initialize() {
  
      SetBytecodeHandler(bytecode, operand_scale, handler);
    });
@@ -2170,10 +2227,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..31523fe
+index 0000000..755125b
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,4677 @@
+@@ -0,0 +1,5059 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3052,6 +3109,14 @@ index 0000000..31523fe
 +  uint64_t instructions = 0;
 +  uint64_t entries = 0;
 +  uint64_t bits = 0;
++  // The 0 that every Return and SuspendGenerator appends as its frame leaves.
++  uint64_t return_bits = 0;
++  // Entries that two executions would have shared before returns were
++  // recorded: the top frame made the call at its offset, and could also have
++  // returned with no decision and left the call to the frame below it, which
++  // reaches the same offset the same way. The decoder never chooses between
++  // them; it counts them to show how often the old format was ambiguous.
++  uint64_t collisions = 0;
 +  uint64_t switches = 0;
 +  uint64_t switch_fall_throughs = 0;
 +  uint64_t unwinds = 0;
@@ -3081,6 +3146,8 @@ index 0000000..31523fe
 +    instructions += other.instructions;
 +    entries += other.entries;
 +    bits += other.bits;
++    return_bits += other.return_bits;
++    collisions += other.collisions;
 +    switches += other.switches;
 +    switch_fall_throughs += other.switch_fall_throughs;
 +    unwinds += other.unwinds;
@@ -3409,25 +3476,21 @@ index 0000000..31523fe
 +    return false;
 +  }
 +
-+  // Whether the frame, standing at |standing|, can be what an entry of |route|
-+  // names as its caller. The stream has no record of a return, so the frame
-+  // on top may be one that finished with nothing more to decide, and the
-+  // caller is then a frame below it that stands at the same offset. What the
-+  // instruction can do tells them apart:
-+  // - a mark(n) call runs no JavaScript, whatever stands below;
-+  // - a direct call (route 0) and a host function that called back (route 2)
-+  //   come from a call bytecode;
-+  // - any route is out of the question for a bytecode that never runs user
-+  //   code.
-+  // Where both frames stand at a call that can reach JavaScript, the stream
-+  // does not say which one made it (the contract's "Which frame called"), and
-+  // the nearer frame is taken.
++  // Whether the top frame, standing at |standing|, can have made the call an
++  // entry of |route| records. The top frame is the caller whenever the stream
++  // is right, since every return is in it; this only checks that the bytecode
++  // it stands at can start JavaScript, so that a stream, or a decoder, that
++  // is wrong says so instead of being read on:
++  // - a mark(n) call runs no JavaScript;
++  // - a direct call (0), a host function that called back (2) and a Wasm
++  //   function that called JavaScript (3) come from a call bytecode;
++  // - no route comes from a bytecode that never runs user code.
 +  bool CanHaveCalled(const Frame& frame,
 +                     const Instruction& standing,
 +                     uint8_t route) const {
 +    if (NeverRunsJavaScript(standing.info->name))
 +      return false;
-+    if ((route == 0 || route == 2) && !standing.is_call)
++    if (route != 1 && !standing.is_call)
 +      return false;
 +    auto position =
 +        frame.function->position_at.find(static_cast<int32_t>(standing.offset));
@@ -3439,6 +3502,57 @@ index 0000000..31523fe
 +        return false;
 +    }
 +    return true;
++  }
++
++  enum class StraightEnd : uint8_t { kReturns, kDecides, kLimit };
++
++  // Follows the straight run of |frame|, from the instruction it stands at on,
++  // while nothing needs a decision. Sets |*reached| when the run stands at
++  // |target| after that first instruction. Says where the run ends.
++  StraightEnd FollowStraight(const Frame& frame,
++                             uint32_t target,
++                             bool* reached) const {
++    const Instruction* at = frame.function->At(frame.offset);
++    for (int steps = 0; steps < 512; ++steps) {
++      if (at == nullptr)
++        return StraightEnd::kLimit;
++      int64_t next;
++      switch (at->flow) {
++        case Flow::kStraight:
++        case Flow::kBlockCounter:
++          next = int64_t{at->offset} + at->size;
++          break;
++        case Flow::kJump:
++          next = int64_t{at->base} + at->operands[0];
++          break;
++        case Flow::kReturn:
++          return StraightEnd::kReturns;
++        default:
++          return StraightEnd::kDecides;
++      }
++      if (next < 0)
++        return StraightEnd::kLimit;
++      at = frame.function->At(static_cast<uint32_t>(next));
++      if (at != nullptr && at->offset == target)
++        *reached = true;
++    }
++    return StraightEnd::kLimit;
++  }
++
++  // Whether the entry the top frame is about to make, at |offset|, is one that
++  // two executions would have shared when a return left no word: the top
++  // frame could have returned with no decision after its call, and the frame
++  // below it reaches |offset| with no decision after the call it made.
++  bool WouldHaveBeenAmbiguous(uint32_t offset) const {
++    if (frames_.size() < 2)
++      return false;
++    bool unused = false;
++    if (FollowStraight(frames_.back(), kNone32, &unused) !=
++        StraightEnd::kReturns)
++      return false;
++    bool below_reaches = false;
++    FollowStraight(frames_[frames_.size() - 2], offset, &below_reaches);
++    return below_reaches;
 +  }
 +
 +  // Runs the top frame forward, through instructions that need nothing from
@@ -3559,8 +3673,17 @@ index 0000000..31523fe
 +        return SetOffset(&frame, int64_t{instruction->base} + delta);
 +      }
 +      case Flow::kReturn:
++        // The frame leaves with a 0, always: a reader that finds another word
++        // here, or none, has a frame that left some other way, or one that
++        // has not left.
++        if (token == nullptr || token->kind != Tok::kBit)
++          return Fail("a return has no bit");
++        if (token->value != 0)
++          return Fail("a return with a bit of 1");
 +        Remember(frame, *instruction);
 +        ++result_.instructions;
++        ++result_.return_bits;
++        Consume();
 +        frames_.pop_back();
 +        return true;
 +      case Flow::kThrow:
@@ -3615,31 +3738,57 @@ index 0000000..31523fe
 +        // The offset a caller's frame is parked at: its first byte.
 +        const uint32_t parked = standing->offset;
 +        if (token->kind == Tok::kEntry) {
-+          // The route says what stands between the caller and the callee, and
-+          // the caller's offset where the caller is. Both must fit the
-+          // bytecode the caller stands at.
-+          if (token->offset == parked) {
-+            if (token->aux == 3) {
-+              Fail("an entry from Wasm names a JavaScript caller");
-+              return;
-+            }
-+            if (CanHaveCalled(top, *standing,
-+                              static_cast<uint8_t>(token->aux))) {
++          // The caller of an entry is the top frame, never another one: every
++          // return and every unwind is already in the stream. The route says
++          // what stands between the caller and the callee, and the caller's
++          // offset where the caller is. Both must fit the bytecode the top
++          // frame stands at, or reaches with no decision. An entry the top
++          // frame cannot have made is an error, not a reason to look further
++          // down the stack.
++          const uint8_t route = static_cast<uint8_t>(token->aux);
++          if (route == 3 && token->offset == kNone32) {
++            // JavaScript called Wasm, which called JavaScript. The entry names
++            // no offset: the top frame is parked at one of its calls, and a
++            // reader of JavaScript records alone takes the first call it
++            // reaches that can start JavaScript.
++            if (CanHaveCalled(top, *standing, route)) {
++              ++result_.entries_from_wasm;
 +              if (!Enter(*token))
 +                return;
 +              continue;
 +            }
-+            // The top frame stands where the caller does but cannot have
-+            // made the call: it finishes first, and a frame below made it.
-+          }
-+          if (token->aux == 3 && token->offset == kNone32 &&
-+              standing->is_call) {
-+            // JavaScript called Wasm, which called JavaScript: the Wasm frame
-+            // stands between, and the JavaScript frame is parked at its call.
-+            ++result_.entries_from_wasm;
++          } else if (token->offset == parked) {
++            if (route == 3) {
++              Fail("an entry from Wasm names a JavaScript caller");
++              return;
++            }
++            if (!CanHaveCalled(top, *standing, route)) {
++              Fail("the top frame stands at " + standing->info->name +
++                   ", which cannot have made an entry of route " +
++                   std::to_string(route));
++              return;
++            }
++            if (WouldHaveBeenAmbiguous(parked))
++              ++result_.collisions;
 +            if (!Enter(*token))
 +              return;
 +            continue;
++          } else if (token->offset == kNone32) {
++            Fail("an entry names no caller while a JavaScript frame is live");
++            return;
++          } else if (parked > token->offset) {
++            Fail("the top frame is past offset " +
++                 std::to_string(token->offset) +
++                 ", where the entry says it was");
++            return;
++          }
++          // The top frame has not reached the call yet. It runs on with no
++          // decision, or the entry does not belong to it.
++          if (!Deterministic(standing->flow)) {
++            Fail("the top frame stands at " + standing->info->name +
++                 " before the call an entry names, and takes no step without "
++                 "a decision");
++            return;
 +          }
 +        }
 +        if (token->kind == Tok::kUnwind) {
@@ -3904,8 +4053,8 @@ index 0000000..31523fe
 +  }
 +
 +  // Compiles every function of every script so far, gives each a debug copy
-+  // of its bytecode, and puts a DebugBreak on every jump and switch of that
-+  // copy: the instruction a breakpoint on it would replace. Returns the
++  // of its bytecode, and puts a DebugBreak on every jump, switch and return of
++  // that copy: the instruction a breakpoint on it would replace. Returns the
 +  // bytecodes it replaced, by name.
 +  std::map<std::string, unsigned> BreakOnEveryJump() {
 +    std::map<std::string, unsigned> replaced;
@@ -3925,7 +4074,8 @@ index 0000000..31523fe
 +           !iterator.done(); iterator.Advance()) {
 +        const i::interpreter::Bytecode bytecode = iterator.current_bytecode();
 +        if (!i::interpreter::Bytecodes::IsJump(bytecode) &&
-+            !i::interpreter::Bytecodes::IsSwitch(bytecode)) {
++            !i::interpreter::Bytecodes::IsSwitch(bytecode) &&
++            !i::interpreter::Bytecodes::Returns(bytecode)) {
 +          continue;
 +        }
 +        ++replaced[i::interpreter::Bytecodes::ToString(bytecode)];
@@ -5410,7 +5560,8 @@ index 0000000..31523fe
 +  CHECK_NULL(cursor.finished);
 +
 +  // The dispatch table is the stock one, and the recording isolate differs
-+  // from it in exactly the twins: conditional jumps, JumpLoop and the switches.
++  // from it in exactly the twins: conditional jumps, JumpLoop, the switches,
++  // SuspendGenerator and Return (which has no operand, so one scale).
 +  using i::interpreter::Bytecode;
 +  using i::interpreter::Bytecodes;
 +  using i::interpreter::OperandScale;
@@ -5431,9 +5582,10 @@ index 0000000..31523fe
 +      const size_t index = static_cast<size_t>(id) + scale * 256;
 +      CHECK_EQ(stock_handler, off_table[index]);
 +      const std::string name = Bytecodes::ToString(bytecode);
-+      const bool twinned = name == "JumpLoop" || StartsWith(name, "JumpIf") ||
-+                           name == "SwitchOnSmiNoFeedback" ||
-+                           name == "SwitchOnGeneratorState";
++      const bool twinned =
++          name == "JumpLoop" || StartsWith(name, "JumpIf") ||
++          name == "SwitchOnSmiNoFeedback" || name == "SwitchOnGeneratorState" ||
++          name == "SuspendGenerator" || (name == "Return" && scale == 0);
 +      if (twinned) {
 +        CHECK_NE(stock_handler, on_table[index]);
 +        ++twins;
@@ -5442,7 +5594,7 @@ index 0000000..31523fe
 +      }
 +    }
 +  }
-+  CHECK_EQ(25u * 3, twins);
++  CHECK_EQ(26u * 3 + 1, twins);
 +
 +  // Bytecode is stock while the flag is off and has only the TraceEnter in
 +  // front while it is on.
@@ -5604,12 +5756,15 @@ index 0000000..31523fe
 +
 +void PrintCorpusTotal(const char* label, const DecodeResult& total) {
 +  std::printf(
-+      "%s instructions=%llu entries=%llu decisions=%llu "
++      "%s instructions=%llu entries=%llu decisions=%llu return_bits=%llu "
++      "collisions=%llu "
 +      "switches=%llu fall_throughs=%llu unwinds=%llu unentered_unwinds=%llu "
 +      "catches=%llu entries_from_wasm=%llu max_depth=%llu\n",
 +      label, static_cast<unsigned long long>(total.instructions),
 +      static_cast<unsigned long long>(total.entries),
 +      static_cast<unsigned long long>(total.bits),
++      static_cast<unsigned long long>(total.return_bits),
++      static_cast<unsigned long long>(total.collisions),
 +      static_cast<unsigned long long>(total.switches),
 +      static_cast<unsigned long long>(total.switch_fall_throughs),
 +      static_cast<unsigned long long>(total.unwinds),
@@ -6805,7 +6960,7 @@ index 0000000..31523fe
 +    for (const char* name :
 +         {"JumpIfFalse", "JumpIfToBooleanFalse", "JumpLoop", "Jump",
 +          "SwitchOnSmiNoFeedback", "SwitchOnGeneratorState",
-+          "JumpIfUndefinedOrNull", "JumpIfForInDone"}) {
++          "JumpIfUndefinedOrNull", "JumpIfForInDone", "Return"}) {
 +      if (replaced[name] == 0)
 +        problems += std::string("  no ") + name + " was replaced\n";
 +    }
@@ -6849,5 +7004,289 @@ index 0000000..31523fe
 +  std::string failures;
 +  RunDebugged(Breaks::kEveryLocation, &failures);
 +  RunDebugged(Breaks::kEveryJump, &failures);
++  FailIfAny(failures);
++}
++
++// ---------------------------------------------------------------------------
++// Returns are in the stream: the caller of an entry is always the top frame.
++
++namespace {
++
++struct ReturnCase {
++  const char* name;
++  const char* source;
++  // What the program's own mark() calls say, in order.
++  std::vector<int32_t> order;
++  // The program is built so that the call of a builtin in one function and a
++  // call in the function below it stand at the same offset.
++  bool collides;
++};
++
++// Every call below is `name();` and every mark is `mark(n);` with a one-byte
++// number, so the call statements are as long as each other, and the functions
++// that start with the same marks have their calls at the same offsets.
++const ReturnCase kReturnCases[] = {
++    // main calls f at offset X and then g at X + 7. f calls hh at X and then a
++    // builtin, which calls back, at X + 7. The words with no return in them
++    // were `entry f, entry hh, entry callback, entry g (caller X + 7)`, which
++    // read as g called by f, whose builtin call is at X + 7, as well as by
++    // main.
++    {"builtin-call-where-the-caller-calls-next",
++     R"JS(
++function g() { mark(8); }
++function hh() { mark(3); }
++var b0 = Array.prototype.forEach.bind([0], function() { mark(5); });
++function f() { mark(2); hh(); b0(); mark(6); }
++function main() { mark(1); f(); g(); mark(9); }
++main();
++mark(10);
++)JS",
++     {1, 2, 3, 5, 6, 8, 9, 10},
++     true},
++    // f calls g, and throws with nothing in between: `entry g, js_unwind f`
++    // has g still on the stack of a reader that cannot see it return.
++    {"throw-right-after-a-call",
++     R"JS(
++function g() { mark(2); }
++function f() { mark(1); g(); throw 7; }
++function main() { try { f(); } catch (e) { mark(3); } mark(4); }
++main();
++)JS",
++     {1, 2, 3, 4},
++     false},
++    // The same, through a builtin that calls back and a call that follows it.
++    {"builtin-then-throw",
++     R"JS(
++function g() { mark(3); }
++var b0 = Array.prototype.forEach.bind([0], function() { mark(2); });
++function f() { mark(1); b0(); g(); throw 7; }
++function main() { try { f(); } catch (e) { mark(4); } try { f(); } catch (e) { mark(5); } }
++main();
++)JS",
++     {1, 2, 3, 4, 1, 2, 3, 5},
++     false},
++    // A function that calls itself and then, with nothing decided in between,
++    // another function.
++    {"recursion-then-another-call",
++     R"JS(
++function g() { mark(2); }
++function r(n) { mark(1); if (n > 0) { r(n - 1); g(); } }
++r(2);
++mark(3);
++)JS",
++     {1, 1, 1, 2, 2, 3},
++     false},
++    // Generators leave through SuspendGenerator and come back as entries.
++    {"generator-and-await",
++     R"JS(
++function* gen() { mark(2); yield 1; mark(4); yield 2; mark(6); }
++function f() { var it = gen(); mark(1); it.next(); mark(3); it.next(); mark(5); it.next(); mark(7); }
++f();
++async function a() { mark(8); await null; mark(10); }
++a(); mark(9);
++)JS",
++     {1, 2, 3, 4, 5, 6, 7, 8, 9, 10},
++     false},
++};
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebJsReturnsMakeTheCallerOfEveryEntryKnown) {
++  std::string failures;
++  for (const ReturnCase& test : kReturnCases) {
++    RebJsRun run;
++    const RunResult outcome = run.Script(test.source);
++    std::string problems;
++    if (!outcome.ok)
++      problems += "  the program failed: " + outcome.error + "\n";
++    const Capture capture = run.Finish();
++    DumpStream(test.name, run, capture);
++    const Verdict verdict = Verify(run, capture);
++    problems += verdict.problems;
++    if (run.marks != test.order) {
++      problems += "  the program's own order log is " +
++                  Join(run.marks, 0, run.marks.size()) +
++                  ", not what the test expects\n";
++    }
++    if (test.collides && verdict.decoded.collisions == 0) {
++      problems +=
++          "  the offsets did not coincide, so the program tests nothing\n";
++    }
++    if (verdict.decoded.entries !=
++        verdict.decoded.return_bits +
++            (verdict.decoded.unwinds - verdict.decoded.unentered_unwinds)) {
++      problems += "  a frame left in neither of the two ways\n";
++    }
++    if (problems.empty()) {
++      std::printf(
++          "REB_JS_RETURN_CASE %s entries=%llu return_bits=%llu "
++          "collisions=%llu\n",
++          test.name, static_cast<unsigned long long>(verdict.decoded.entries),
++          static_cast<unsigned long long>(verdict.decoded.return_bits),
++          static_cast<unsigned long long>(verdict.decoded.collisions));
++      std::fflush(stdout);
++    }
++    Report(test.name, problems, &failures);
++  }
++  FailIfAny(failures);
++}
++
++namespace {
++
++// Programs made of calls, so that calls of different functions stand at the
++// same offset often, which is what a return that leaves no word cannot
++// survive. Every callable is called as `name();`, so every call statement is
++// as long as the others:
++//   b0..b3  builtins bound to a callback that calls back into JavaScript
++//           (forEach, map, sort, replace);
++//   b4      a builtin that calls nothing;
++//   t0, t1  functions that throw, t1 after a call;
++//   h<i>    functions that call, with marks between some of the calls, with
++//           calls that follow each other with no decision between them, and
++//           with a throw right after a call.
++// A helper calls only helpers with a higher number, so every program ends.
++class CollisionProgramWriter {
++ public:
++  explicit CollisionProgramWriter(uint64_t seed)
++      : state_(((seed + 1) * 0xD1B54A32D192ED03ull) | 1) {}
++
++  std::string Write() {
++    const int functions = 4 + static_cast<int>(Next(4));
++    std::string out = "var G = 0;\n";
++    out += "var b0 = Array.prototype.forEach.bind([0], function() { " + Mark() +
++           " });\n";
++    out += "var b1 = Array.prototype.map.bind([0, 1], function(x) { " + Mark() +
++           " return x; });\n";
++    out += "var b2 = Array.prototype.sort.bind([3, 1, 2], function(x, y) { " +
++           Mark() + " return x - y; });\n";
++    out += "var b3 = String.prototype.replace.bind('ab', /a/, function() { " +
++           Mark() + " return 'x'; });\n";
++    out += "var b4 = Math.max.bind(Math, 1, 2);\n";
++    out += "function t0() { " + Mark() + " throw 7; }\n";
++    for (int index = functions - 1; index >= 0; --index)
++      out += Function(index, functions);
++    out += "function t1() { h" + std::to_string(functions - 1) +
++           "(); throw 8; }\n";
++    out += "try { h0(); } catch (e) { " + Mark() + " }\n";
++    out += Mark() + "\n";
++    return out;
++  }
++
++ private:
++  uint32_t Next(uint32_t bound) {
++    state_ ^= state_ >> 12;
++    state_ ^= state_ << 25;
++    state_ ^= state_ >> 27;
++    return static_cast<uint32_t>(((state_ * 0x2545F4914F6CDD1Dull) >> 33) %
++                                 bound);
++  }
++  std::string Mark() { return "mark(" + std::to_string(++marks_) + ");"; }
++
++  // A name that can be called with no arguments: a builtin or a later helper.
++  std::string Callee(int index, int count) {
++    if (index + 1 < count && Next(5) < 2) {
++      const int later =
++          static_cast<int>(Next(static_cast<uint32_t>(count - index - 1)));
++      return "h" + std::to_string(index + 1 + later);
++    }
++    return "b" + std::to_string(Next(5));
++  }
++
++  std::string Statement(int index, int count) {
++    // One call at a time, in order: the order of evaluation of operands is
++    // not defined, and the program must be the same everywhere.
++    const std::string first = Callee(index, count);
++    const std::string second = Callee(index, count);
++    const std::string note = Mark();
++    switch (Next(9)) {
++      case 0:
++        return "  " + first + "();\n";
++      case 1:
++        return "  " + first + "(); " + second + "();\n";
++      case 2:
++        return "  " + note + " " + first + "();\n";
++      case 3:
++        return "  try { " + first + "(); throw 1; } catch (e) { " + note +
++               " }\n";
++      case 4:
++        return "  try { t0(); } catch (e) { " + note + " }\n";
++      case 5:
++        return "  try { " + first + "(); " + second + "(); } catch (e) { " +
++               note + " }\n";
++      case 6:
++        if (index + 1 < count) {
++          return "  try { t1(); } catch (e) { " + note + " } finally { " +
++                 Mark() + " }\n";
++        }
++        return "  b4();\n";
++      case 7:
++        return "  " + first + "(); " + note + " " + second + "();\n";
++      default:
++        return "  b4(); " + first + "();\n";
++    }
++  }
++
++  std::string Function(int index, int count) {
++    std::string out = "function h" + std::to_string(index) +
++                      "() {\n  if (++G > 1500) return;\n";
++    const int statements = 2 + static_cast<int>(Next(3));
++    for (int i = 0; i < statements; ++i)
++      out += Statement(index, count);
++    out += "  " + Mark() + "\n}\n";
++    return out;
++  }
++
++  uint64_t state_;
++  int marks_ = 0;
++};
++
++}  // namespace
++
++// The order of the marks the decoder reaches must be the order the program
++// really made them in, for programs whose calls stand at the same offsets, call
++// builtins that call back, follow each other with no decision between them, and
++// throw right after a call. The decoder never looks below the top frame for a
++// caller, so any run of this test that passes had every one of its entries made
++// by the frame the decoder held on top.
++UNINITIALIZED_TEST(RebJsRandomCallsKeepTheirOrder) {
++  constexpr uint64_t kPrograms = 50;
++  std::string failures;
++  DecodeResult total;
++  for (uint64_t seed = 301; seed < 301 + kPrograms; ++seed) {
++    const std::string source = CollisionProgramWriter(seed).Write();
++    RebJsRun run;
++    const RunResult outcome = run.Script(source);
++    std::string problems;
++    if (!outcome.ok)
++      problems += "  the program failed: " + outcome.error + "\n";
++    const Capture capture = run.Finish();
++    DumpStream("calls-" + std::to_string(seed), run, capture);
++    const Verdict verdict = Verify(run, capture);
++    problems += verdict.problems;
++    if (run.marks.size() < 3)
++      problems += "  almost nothing ran\n";
++    if (problems.empty())
++      total.Add(verdict.decoded);
++    Report("calls " + std::to_string(seed), problems, &failures);
++  }
++  std::string coverage;
++  if (total.collisions < 10)
++    coverage += "  fewer than 10 entries could have been read two ways\n";
++  if (total.catches == 0)
++    coverage += "  no js_catch\n";
++  if (total.return_bits == 0)
++    coverage += "  no return bit\n";
++  Report("random calls coverage", coverage, &failures);
++  std::printf(
++      "REB_JS_RANDOM_CALLS programs=%llu entries=%llu return_bits=%llu "
++      "unwinds=%llu catches=%llu collisions=%llu instructions=%llu\n",
++      static_cast<unsigned long long>(kPrograms),
++      static_cast<unsigned long long>(total.entries),
++      static_cast<unsigned long long>(total.return_bits),
++      static_cast<unsigned long long>(total.unwinds),
++      static_cast<unsigned long long>(total.catches),
++      static_cast<unsigned long long>(total.collisions),
++      static_cast<unsigned long long>(total.instructions));
++  std::fflush(stdout);
 +  FailIfAny(failures);
 +}

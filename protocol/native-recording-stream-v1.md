@@ -169,7 +169,12 @@ it keeps back to unnumbered. What it cannot discard is named by reason 5.
 **Decisions.** One bit, 1 when the jump is taken, for every conditional jump
 bytecode, its constant forms included. `JumpLoop` appends 1 each time it runs,
 so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
-`SwitchOnGeneratorState` append `js_switch` instead.
+`SwitchOnGeneratorState` append `js_switch` instead. `Return` and
+`SuspendGenerator` append one bit that is always 0, as the last thing before the
+frame is left: after everything in the bytecode's handler that can throw, be
+interrupted or call out, so that a frame that appended it has returned and one
+that threw has not (it has a `js_unwind` instead). Nothing is appended for that
+frame after it. A reader must refuse a 1 there.
 
 **Entries.** `TraceEnter` appends an entry with its route:
 
@@ -189,32 +194,35 @@ parked in the `wasm_enter` that began them, which a stream that covers Wasm
 (coverage bit 1) holds. A reader of JavaScript records alone knows only that the
 frame is the one on top of its stack.
 
-**Which frame called.** A return is not recorded. A reader takes a frame off its
-stack when the bytecode reaches `Return` or `SuspendGenerator`, or when a
-`js_unwind` removes it. An entry that names a caller offset *X* is then made by
-one of the two frames on top of the reader's stack, *T* and the frame *B*
-below it:
+**Which frame called.** The caller of an entry is the frame on top of the
+reader's stack, always. The reader takes a frame off its stack at the 0 of a
+`Return` or `SuspendGenerator`, or when a `js_unwind` removes it, so a frame that
+has returned is gone before the next entry arrives. An entry that names a caller
+offset *X* is made by the top frame, which must reach the instruction at *X*
+from where it stands with no decision to take from the stream, and that
+instruction must be able to start JavaScript (it is no jump, switch or return,
+and a direct entry needs a call bytecode). A reader never searches for another
+frame: if the top frame cannot have made the call, the stream is wrong.
 
-- *T* made it if *T*'s bytecode, from where *T* stands, reaches the instruction
-  at *X* with no decision to take from the stream, and that instruction can
-  start JavaScript (it is no jump, switch or return).
-- *B* made it if *T* reaches its `Return` with no decision, so it has returned,
-  and *B* reaches *X* the same way.
+The bit exists because a return that leaves no word lets two executions leave the
+same words. Take `main` with `f(); g();` and `f` with `...; builtin(); return`,
+where the call of `builtin` in `f` and the call of `g` in `main` stand at the
+same bytecode offset *X*. The words `entry f, entry g (caller X)` fit both
+"`f` called `g`" and "`f` called the builtin, returned, and `main` called `g`".
+The same holds for `function f() { g(); throw 1 }` with no decision between:
+`entry g, js_unwind f` is not readable while `g` still stands on the reader's
+stack. With the 0 of `g`'s return in between, both are exact. A model of the
+old format found more than one execution for the same words in 222 of 999 small
+programs, and none with the bit.
 
-If one holds, the caller is certain. If neither holds, the stream is wrong. If
-both hold, the words fit two readings and a correct reader cannot always tell
-which is true: *T* made the call, or *T* returned (a call it made at *X*
-started no JavaScript, as a call of a built-in function does not) and *B* made
-it from the same offset. It takes a call at *X* that *T* and *B* both reach
-with no decision between, and no decision after *T*'s call: a function that
-calls itself and then, with nothing decided in between, calls another function
-is one. The words that follow may settle it, and may not. A reader that takes
-*T*, the nearer frame, must count the case and say so in its verdict.
-
-Every other caller is certain: an entry with offset 2^32 - 1 and route 1 or 2
-has no JavaScript frame below it, and a resumed generator, an `await` and a
-reaction job are entries like any other. All of this holds for a whole stream
-(see Complete): in one that is not, the reader's stack may lack frames.
+An entry from Wasm names no caller offset, so a reader of JavaScript records
+alone knows which frame called (the top one) but not at which of its calls; a
+stream that covers Wasm names it in the `wasm_enter` that began the Wasm frames.
+An entry with offset 2^32 - 1 and route 1 or 2 has no JavaScript frame below it,
+and a resumed generator, an `await` and a reaction job are entries like any
+other. All of this holds for a whole stream (see Complete): in one that is not,
+or after a `js_uncovered`, the reader's stack may lack the frames that
+`TraceEnter` never numbered, whose returns still append their 0.
 
 A caller's frame is parked at the bytecode the offset names, before that
 bytecode's own decision. Every bytecode offset in the stream is the one an
@@ -233,12 +241,16 @@ the realms are first named, so two such realms are told apart. A realm that gets
 its ID after it ran is named a second time by the ID: the stream cannot tell the
 two names are one realm.
 
-**Leaving.** A return is not recorded: the decoder reaches the `Return` or
-`SuspendGenerator` bytecode.
+**Leaving.** A frame leaves in exactly one of two ways, and each leaves one
+word. `Return` and `SuspendGenerator` append the 0 described under Decisions.
 An exception appends one `js_unwind` for each JavaScript frame it removes, the
-innermost first, then `js_catch` if a JavaScript handler takes it. A suspended
-generator leaves through `SuspendGenerator`, which returns from the frame itself;
-its resume is an entry followed by `js_switch` from `SwitchOnGeneratorState`.
+innermost first, then `js_catch` if a JavaScript handler takes it. This covers a
+termination, a stack overflow and the restart of a frame by the debugger. A
+suspended generator leaves through `SuspendGenerator`, which returns from the
+frame itself; its resume is an entry followed by `js_switch` from
+`SwitchOnGeneratorState`. An `await` is a `SuspendGenerator`, a derived
+constructor leaves through `Return`, and `generator.return()` and
+`generator.throw()` resume the frame and then leave by one of the two ways.
 
 **Under a debugger.** A breakpoint replaces a bytecode in a copy of the
 function's bytecode with `DebugBreak`, and the interpreter runs the original

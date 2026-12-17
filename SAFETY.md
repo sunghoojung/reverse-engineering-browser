@@ -182,8 +182,17 @@ it.
   confirmed by guessing. Source text that no response body carried (`eval` and
   `Function` strings, inline, inserted and `blob:` scripts) is page content and
   is sensitive capture: it is retained only with `REB_CAPTURE_REQUEST_CONTENT=1`,
-  which the packaged app's default content mode sets, whole at any length. See
-  [Native compiled scripts](protocol/native-compiled-scripts-v2.md).
+  which the packaged app's default content mode sets, whole at any length.
+  WebAssembly bytes are the exception, and are kept with Artifact capture alone,
+  without that opt-in: every set of bytes V8 is handed as a module, including a
+  call that failed, was blocked by the page's policy or only validated, is
+  stored, so a buffer the page passed to `WebAssembly.compile`,
+  `WebAssembly.validate` or `new WebAssembly.Module` is retained even when no
+  module resulted. A module is the code V8 ran; the bytes of a refused call are
+  data the page chose to hand to a decoder. V8's error text for such a call is
+  kept beside it. In a complete recording a thread of the page may wait up to 3
+  seconds for the browser to take a text, and the session says so if it gives
+  up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
 - Standalone probes remain inactive without an enabled session. Enabled artifact
   capture retains raw source URLs locally; metadata is not necessarily secret-free.
 - With Network capture on, every native request records its body's length,

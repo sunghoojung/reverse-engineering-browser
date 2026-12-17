@@ -79,6 +79,27 @@ TEST_NAMES = [
     "test-api/RebNativeCompiledScriptCodeCacheConsumer",
     "test-api/RebNativeCompiledScriptStreaming",
     "test-api/RebNativeCompiledScriptDisabledRunsNothing",
+    "test-api/RebNativeCompiledScriptSyntaxErrors",
+    "test-api/RebNativeCompiledScriptStreamingSyntaxError",
+    "test-api/RebNativeCompiledScriptBlockedByCodeGenerationPolicy",
+    "test-api/RebNativeCompiledScriptCrossRealmSyntaxError",
+    "test-api/RebNativeCompiledScriptLoneSurrogateSource",
+    "test-api/RebNativeCompiledScriptInlineModuleAndHandlerAttribute",
+    "test-api/RebNativeCompiledScriptFailuresDisabledRunNothing",
+    "test-api/RebNativeWasmBytesJavaScriptApi",
+    "test-api/RebNativeWasmBytesInvalidBytesAreRecorded",
+    "test-api/RebNativeWasmBytesRefusedByThePolicyAreRecorded",
+    "test-api/RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded",
+    "test-api/RebNativeWasmBytesValidateIsRecorded",
+    "test-api/RebNativeWasmBytesDisabledReportsNothing",
+    "test-api/RebNativeWasmBytesEmbedderCompile",
+    "test-api/RebNativeWasmBytesNeedNoCallback",
+    "test-wasm-shared-engine/RebNativeWasmBytesImported",
+    "test-wasm-serialization/RebNativeWasmBytesDeserialized",
+    "test-streaming-compilation/RebNativeWasmBytesStreaming",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingInvalid",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingAborted",
+    "test-streaming-compilation/RebNativeWasmBytesStreamingRepeated",
     "test-api/RebNativePromiseRegistrations",
     "test-api/RebNativePromiseRegistrationsNeedTheFlag",
     "test-api/RebNativeJsDispatchLateArmingAndLazyFunctions",
@@ -505,6 +526,43 @@ def self_test():
     ):
         assert f"TEST({name})" in scope_patch, name
         assert name in TEST_NAMES
+    # Each hook of the compiled script and module bytes records has a test the
+    # patch adds, so a hook without one fails here instead of in a long build.
+    records = (v8_patches / "0027-record-failed-compiles-and-every-wasm-module.patch").read_text()
+    for name, declaration in (
+        ("RebNativeCompiledScriptSyntaxErrors", "TEST(RebNativeCompiledScriptSyntaxErrors)"),
+        ("RebNativeCompiledScriptStreamingSyntaxError", "TEST(RebNativeCompiledScriptStreamingSyntaxError)"),
+        ("RebNativeCompiledScriptBlockedByCodeGenerationPolicy",
+         "TEST(RebNativeCompiledScriptBlockedByCodeGenerationPolicy)"),
+        ("RebNativeCompiledScriptLoneSurrogateSource", "TEST(RebNativeCompiledScriptLoneSurrogateSource)"),
+        ("RebNativeCompiledScriptInlineModuleAndHandlerAttribute",
+         "TEST(RebNativeCompiledScriptInlineModuleAndHandlerAttribute)"),
+        ("RebNativeCompiledScriptFailuresDisabledRunNothing",
+         "TEST(RebNativeCompiledScriptFailuresDisabledRunNothing)"),
+        ("RebNativeCompiledScriptCrossRealmSyntaxError",
+         "TEST(RebNativeCompiledScriptCrossRealmSyntaxError)"),
+        ("RebNativeWasmBytesJavaScriptApi", "TEST(RebNativeWasmBytesJavaScriptApi)"),
+        ("RebNativeWasmBytesInvalidBytesAreRecorded", "TEST(RebNativeWasmBytesInvalidBytesAreRecorded)"),
+        ("RebNativeWasmBytesRefusedByThePolicyAreRecorded",
+         "TEST(RebNativeWasmBytesRefusedByThePolicyAreRecorded)"),
+        ("RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded",
+         "TEST(RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded)"),
+        ("RebNativeWasmBytesValidateIsRecorded", "TEST(RebNativeWasmBytesValidateIsRecorded)"),
+        ("RebNativeWasmBytesDisabledReportsNothing", "TEST(RebNativeWasmBytesDisabledReportsNothing)"),
+        ("RebNativeWasmBytesEmbedderCompile", "TEST(RebNativeWasmBytesEmbedderCompile)"),
+        ("RebNativeWasmBytesNeedNoCallback", "TEST(RebNativeWasmBytesNeedNoCallback)"),
+        ("RebNativeWasmBytesImported", "TEST(RebNativeWasmBytesImported)"),
+        ("RebNativeWasmBytesDeserialized", "TEST(RebNativeWasmBytesDeserialized)"),
+        ("RebNativeWasmBytesStreaming", "TEST_WITH_PLATFORM(RebNativeWasmBytesStreaming, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingInvalid",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingInvalid, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingAborted",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingAborted, MockPlatform)"),
+        ("RebNativeWasmBytesStreamingRepeated",
+         "TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingRepeated, MockPlatform)"),
+    ):
+        assert declaration in records, name
+        assert any(entry.endswith("/" + name) for entry in TEST_NAMES), name
     attribute = (v8_patches / "0012-attribute-wasm-br-table-direct-caller.patch").read_text()
     assert "TEST(RebNativeBrTableDirectCaller)" in attribute
     assert "RebNativeBrTableDirectCaller" in TEST_NAMES

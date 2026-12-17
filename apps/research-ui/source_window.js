@@ -440,6 +440,7 @@
           searchCoverage: derived ? 'Complete retained derived text; transformation coverage is separate'
             : verifiedOriginal !== undefined ? 'Complete hash-verified original text'
               : source.contentLossy ? 'Lossy retained display only; absence in original bytes is unproven'
+                : source.contentLoneSurrogates ? 'Complete retained source text; lone surrogates shown as U+FFFD'
                 : 'Complete retained source text'
         };
       }

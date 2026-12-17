@@ -902,7 +902,7 @@ plain message:
 | `artifact_receiver_disconnected` | New scripts and Wasm modules are not stored. |
 | `no_events` | The store is empty. |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
-| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `runtime_buffer_checkpoint_limit` is a task that made more than 64 buffers, or 16 in builds through v0.6.0, and `runtime_typed_array_session_limit` a page process or session that filled its snapshot limit. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
+| `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that made more than 64 buffers, or 16 in builds through v0.6.0, and `runtime_typed_array_session_limit` a page process or session that filled its snapshot limit. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
@@ -921,6 +921,9 @@ plain message:
 | `events_unreadable` | Severity `error`: the event index cannot read a record (one longer than any record can be), so the counts cover the store before it and `events.scope` is `stopped`. |
 | `artifact_manifest_unreadable` | Severity `error`: the same for the artifact manifest; `artifacts.scope` is `stopped`. |
 | `artifact_manifest_damaged` | Severity `warning`: a malformed or duplicate manifest record, which no count includes and which makes artifact reads by ID fail until the manifest is replaced. |
+| `script_text_missing` | Severity `warning`: the text of some compiled scripts is not in the session, one check per `reason` ([native compiled scripts v3](native-compiled-scripts-v3.md#join-and-missing-text)). `not_permitted`, `transfer_backlog`, `unavailable`, `source_budget` and `too_large` count `script_compiled` records whose retention says no text was kept. `queued_text_missing` counts distinct texts a record says were sent to the artifact receiver that no stored source or response body has by SHA-256, and `network_body_missing` distinct texts a record says the network service's response body carries that no stored body or source has. |
+| `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
+| `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `response_bodies` counts every request's response body case from the request
@@ -935,6 +938,21 @@ total beside `cases`, count those rows, which Traffic opens.
 `complete` is false while the index is still reading the store. When the
 index cannot answer, `available` is false with a `reason` and the rest of the
 summary stands.
+
+`script_sources` counts every `script_compiled` record by kind (a WebAssembly
+module is `wasm_module`), outcome (`compiled`, `syntax_error`, `blocked`,
+`failed`, `validated`; a module that is not valid is `invalid`), origin
+(`fetched`, `inline`, `scheduled_string`, `handler_attribute`, `javascript_url`,
+`embedder`, and for a module `webassembly_compile`, `webassembly_module`,
+`webassembly_instantiate`, `webassembly_streaming`,
+`webassembly_embedder_compile`, `webassembly_imported`,
+`webassembly_deserialized` or `webassembly_validate`) and retention, and joins each claimed text's SHA-256 to the stored sources and
+response bodies: `join.stored_source` and `join.network_body` are the texts
+found, `join.queued_text_missing` and `join.network_body_missing` the ones that
+are not, and `causes` lists why with its meaning. Records written before
+version 3 count as `compiled` with no origin (`records_without_origin`). A
+session with no such record has `join` null. The join reads the digests the
+event index folded, so it covers the whole session without rereading records.
 
 `exclusions` lists those counts by class and unit; see
 [native network v3](native-network-v3.md#browser-internal-exclusion).
@@ -1378,7 +1396,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/12`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/13`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, every `capture_stream_end` record (one row each, so
 every span of a stream is kept) and the unreadable-line count, so a poll reads them
@@ -1465,6 +1483,18 @@ fails. The decode reads that record only. It does not build an opcode
 workspace or open the module, so a module the detector never admits still
 has rows here. It does not recover a
 guest PC or a sample the payload does not store.
+
+A valid `script_compiled` record includes `compiled_script` beside the hex
+`payload` on every read that returns events: its `kind`, `outcome`, `origin`,
+`retention`, V8 `script_id` (null for a compile that made no script), `sha256`
+and `source_length` of the text, the `creator_script_id` and
+`creator_position` that were running, the Blink `world_id`, the
+`fetch_request_id` of a fetched classic script (the ID the network records
+use), a handler's `handler_attribute`, `flags` and the
+`lone_surrogates` the text had ([native compiled scripts
+v3](native-compiled-scripts-v3.md)). A record the validators refuse has no
+`compiled_script`. Versions 1 and 2 decode with a null `outcome`, `origin` and
+`world_id`.
 
 A `broker_refusal` record includes `broker_refusal` beside the hex `payload`
 on every read that returns events. `status` `decoded` carries:
@@ -1880,7 +1910,13 @@ fits the 128 KiB MCP inline limit. `next_offset` continues and is null at the
 end; `complete` says one page held the artifact. A UTF-8 page that starts
 inside a character begins at the next one (`offset` is where it began), a
 character cut by `length` is finished from the next bytes, and invalid bytes
-become U+FFFD, counted in `replacements`. Each page re-verifies the artifact's
+become U+FFFD, counted in `replacements`. Compiled script text keeps each lone
+surrogate as its own three-byte sequence (`ED A0 80` through `ED BF BF`), as V8
+writes it, so the text is not valid UTF-8 and its digest covers exactly those
+bytes. A page shows each such sequence as one U+FFFD, counts it in
+`lone_surrogates` apart from `replacements`, and adds `lone_surrogates_note`
+saying the replacement is display only; the stored bytes do not change. Each
+page re-verifies the artifact's
 SHA-256, as `get_artifact_content` does. Header blocks and cookie lists
 (`request_headers`, `response_headers`, `cookie_list`) are refused with 400
 unless the read passes `credential_values=1`, because they hold `Cookie`,
@@ -1915,7 +1951,10 @@ and `after`, with `clipped_before` and `clipped_after` saying whether the line
 continues. `files` gives each artifact on the page its exact match count and
 the offset of its first match. `coverage` names artifacts that could not be
 read or verified (`complete` is false then) and those whose bytes are not
-valid UTF-8. The count is kept per query and artifact set (eight searches), so
+valid UTF-8. A search matches a lone surrogate as the U+FFFD it is shown as,
+which keeps every byte and UTF-16 offset, and each file in `files` gives its
+`lone_surrogates`; `coverage.with_lone_surrogates` lists those artifacts and
+`coverage.lone_surrogates_note` says the replacement is display only. The count is kept per query and artifact set (eight searches), so
 a later page reads only the files whose matches it lists. v1 skipped files over
 16 MiB, read at most 64 MiB per call, stopped after 10 seconds and took at most
 100 matches from a file; v2 has none of those limits.

@@ -61,7 +61,7 @@ interface NativeProbeClient {
             // --reb-capture-request-content: renderer request targets,
             // script cookie records (protocol/native-network-v3.md), and
             // compiled script source that no response body carries
-            // (protocol/native-compiled-scripts-v2.md).
+            // (protocol/native-compiled-scripts-v3.md).
             bool capture_request_content,
             // --reb-capture-browser-internal: record internal schemes.
             bool capture_browser_internal,
@@ -96,6 +96,12 @@ interface NativeProbeClient {
   // The browser copied out a generated artifact's content, so the renderer may
   // send that many more bytes against kNativeRendererArtifactCreditBytes.
   ReleaseArtifactCredit(uint64 bytes);
+  // The answer for the script or module text sent as the artifact of the
+  // compiled-script record whose sequence number is creator_event_id: the
+  // receiver stored it (stored), or it was refused or lost. A later record may
+  // say its text is a duplicate only after a stored answer
+  // (protocol/native-compiled-scripts-v3.md).
+  NativeSourceArtifactSettled(uint64 creator_event_id, bool stored);
   // --reb-complete-recording: ring files the recorder service created for this
   // process (protocol/native-recording-stream-v1.md, "Shared ring"). Each
   // thread that runs script claims one with a compare-and-swap in the file, so

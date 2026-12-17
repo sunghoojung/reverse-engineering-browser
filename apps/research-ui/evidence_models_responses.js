@@ -225,7 +225,10 @@
               (artifact.kind !== 'javascript' || artifact.execution_context_id === '0')) ||
             ((artifact.kind === 'stack') !== (artifact.capture_origin === 'request_stack')) ||
             (artifact.capture_origin.startsWith('webassembly_') &&
-              (artifact.kind !== 'wasm' || artifact.execution_context_id === '0')) ||
+              (!['wasm', 'wasm_error'].includes(artifact.kind) || artifact.execution_context_id === '0')) ||
+            // The error text of a refused module belongs to its compiled script record.
+            (artifact.kind === 'wasm_error' &&
+              (!artifact.capture_origin.startsWith('webassembly_') || artifact.creator_event_id === '0')) ||
             (artifact.capture_origin === 'canvas_to_data_url' &&
               (artifact.kind !== 'canvas_data_url' || artifact.execution_context_id !== '0')) ||
             (artifact.capture_origin === 'runtime_typed_array' &&

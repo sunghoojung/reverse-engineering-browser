@@ -17,7 +17,7 @@ const root = process.argv[fieldsOnly ? 3 : 2] || new URL("../..", import.meta.ur
 // Other Sources checks share the Facts identity, reader and controller.
 const sourceFactsUI = runInNewContext(
   (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
-  ';({sourceFactsFields,sourceFactsIdentity,sourceFactsUnavailable,sourceFactsReadBytes,createSourceFactsController})',
+  ';({sourceFactsFields,sourceFactsIdentity,sourceFactsUnavailable,sourceFactsReadBytes,sourceLoneSurrogates,sourceLoneSurrogateNote,createSourceFactsController})',
   {TextEncoder, TextDecoder, Uint8Array, AbortController, setTimeout, clearTimeout, fetch, crypto},
 );
 

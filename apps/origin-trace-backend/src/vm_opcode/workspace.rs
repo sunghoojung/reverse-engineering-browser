@@ -12,7 +12,7 @@ use super::{
     static_handlers::static_handlers,
     wasm,
 };
-use crate::vm;
+use crate::{lone_surrogates, vm};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -83,7 +83,8 @@ pub(crate) fn workspace(
     let (mut handlers, model, mut unknowns, mut omissions, module_dispatch, handler_tables) =
         match runtime {
             "javascript" => {
-                let source = std::str::from_utf8(bytes).ok()?;
+                // U+FFFD for a lone surrogate keeps every byte offset.
+                let source = &*lone_surrogates::text(bytes)?.0;
                 let region = result["observations"]
                     .as_array()?
                     .iter()
@@ -152,9 +153,8 @@ pub(crate) fn workspace(
         omissions.push(json!({"reason":"handler-unavailable","detail":"No static integer handler candidate was visible in the dispatch region."}));
     }
     let owned = if runtime == "javascript" {
-        std::str::from_utf8(bytes)
-            .ok()
-            .and_then(|source| crate::vm_effects::attach_owned(source, &mut handlers))
+        lone_surrogates::text(bytes)
+            .and_then(|(source, _)| crate::vm_effects::attach_owned(&source, &mut handlers))
     } else {
         None
     };

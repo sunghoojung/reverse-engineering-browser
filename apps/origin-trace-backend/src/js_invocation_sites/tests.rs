@@ -341,3 +341,19 @@ fn retained_versions_are_compared_by_bytes_then_by_script_text() {
     assert_eq!(bom_only["state"], "matches");
     assert_eq!(retained(&entry, &[], |_| None)["state"], "not_retained");
 }
+
+#[test]
+fn a_script_with_a_lone_surrogate_names_no_site_and_says_why() {
+    // The site key is the digest of strict UTF-8 text, as the shared cases
+    // pin (`encoded-surrogate`); a lone surrogate's form is not that.
+    let surrogate = b"var s = '\xED\xA0\x80'; f(1);";
+    let message = indexed_text(surrogate).unwrap_err().to_string();
+    assert!(message.contains("lone surrogate"), "{message}");
+    let target = Target::Offset(3);
+    let index = Err("unused".to_owned());
+    let message = answer(surrogate, &target, &index).unwrap_err().to_string();
+    assert!(message.contains("lone surrogate"), "{message}");
+    // Other damage keeps the plain refusal.
+    let message = indexed_text(b"f(\xFF)").unwrap_err().to_string();
+    assert_eq!(message, "Artifact is not valid UTF-8 JavaScript");
+}

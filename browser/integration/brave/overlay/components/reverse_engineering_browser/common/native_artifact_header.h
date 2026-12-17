@@ -33,6 +33,11 @@ inline constexpr std::uint32_t kNativeArtifactMaxMimeTypeBytes = 255;
 // and the bytes are not sent. One item larger than the bound goes when nothing
 // else is waiting.
 inline constexpr std::uint64_t kNativeRendererArtifactCreditBytes = 256ULL * 1024ULL * 1024ULL;
+// How long a thread of a complete recording waits for the browser to return
+// credit for a script or module text before the text is refused and the
+// session is told. The browser copies a buffer out in milliseconds; a wait
+// this long means it is not answering.
+inline constexpr std::uint64_t kNativeCompleteRecordingCreditWaitNs = 3'000'000'000ULL;
 inline constexpr std::uint16_t kNativeArtifactFlagSensitive = 1U << 0U;
 // Version 2 streams teed bodies: an open header, then stream frames.
 inline constexpr std::uint16_t kNativeArtifactStreamProtocolVersion = 2;
@@ -55,6 +60,8 @@ enum class NativeArtifactKind : std::uint16_t {
   kResponseHeaders = 11,
   kCookieList = 12,
   kStack = 13,
+  // The text of V8's error for a Wasm module it refused, beside the bytes.
+  kWasmError = 14,
 };
 
 enum class NativeArtifactCaptureOrigin : std::uint16_t {
@@ -72,6 +79,17 @@ enum class NativeArtifactCaptureOrigin : std::uint16_t {
   kRequestStack = 12,
   kStackScript = 13,
   kCompiledScript = 14,
+  // Which way the module object was made when none of the three JavaScript
+  // API calls above was it (protocol/native-wasm-dispatch-v1.md):
+  // compileStreaming and instantiateStreaming, an embedder compile such as an
+  // ES module import, a module received through structured clone or IndexedDB,
+  // and one rebuilt from V8's code cache.
+  kWebAssemblyStreaming = 15,
+  kWebAssemblyEmbedderCompile = 16,
+  kWebAssemblyImported = 17,
+  kWebAssemblyDeserialized = 18,
+  // The bytes passed to WebAssembly.validate, which makes no module.
+  kWebAssemblyValidate = 19,
 };
 
 // Transient views: emitters must copy before returning. The script identity is
@@ -85,7 +103,10 @@ struct NativeRuntimeScript final {
   std::uint64_t capture_generation = 0;
 };
 
-using NativeGeneratedArtifactEmitter = void (*)(NativeArtifactKind kind,
+// True when the content went to the browser, which now owns its credit. False
+// when the renderer dropped it (no host bound, or the capture changed) and
+// released the credit itself, so the caller must not remember it as stored.
+using NativeGeneratedArtifactEmitter = bool (*)(NativeArtifactKind kind,
                                                 NativeArtifactCaptureOrigin capture_origin,
                                                 std::uint64_t creator_event_id,
                                                 std::uint64_t execution_context_id,

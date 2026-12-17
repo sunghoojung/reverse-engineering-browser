@@ -8,7 +8,9 @@
 
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_script_source.h"
 #include "brave/components/reverse_engineering_browser/common/page_guest_dispatch.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_fetch_owner.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_service_worker_starts.h"
 
@@ -24,9 +26,11 @@
 #include <new>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <vector>
 
 #include "base/compiler_specific.h"
 #include "base/memory/raw_ref.h"
@@ -391,10 +395,58 @@ struct CompiledScriptKey final {
 // One thread's memory of one configuration. Both tables are direct-mapped: a
 // collision forgets the older entry, which costs a repeated record and never
 // a lost one. Heap-allocated so idle threads pay nothing.
+// The digest of a Wasm module's bytes, kept by the V8 script ID the isolate
+// gives the module for as long as it holds it. Direct-mapped like the rest: a
+// collision hashes the module again.
+struct WasmDigestEntry final {
+  // A script ID is unique only inside one isolate, so the isolate is part of
+  // the key. A module's bytes never change under their script ID.
+  std::uint64_t isolate_key = 0;
+  std::uint32_t script_id = 0;
+  std::uint64_t length = 0;
+  std::array<std::uint8_t, 32> digest{};
+};
+
+// A text this thread refused to compile, known by its length and a sample of
+// its units. Direct-mapped: a collision restarts the count, which reads the
+// text in full once more and loses nothing.
+struct RefusedTextSample final {
+  std::uint64_t sample = 0;
+  std::uint32_t units = 0;
+  std::uint32_t count = 0;
+};
+// A refused text shorter than this is read in full every time: it costs less
+// than the table lookup is worth.
+inline constexpr std::uint32_t kRefusedTextMinUnits = 32768;
+// Refusals of one text read in full before the rest are recorded unread.
+inline constexpr std::uint32_t kRefusedTextFullReads = 4;
+
+// Eight windows of eight units spread over the text, first to last: enough to
+// tell a repeat of one text from another of the same length, at the cost of
+// eight small reads. It never decides that two texts are equal, only that
+// reading the second again is not worth its price.
+std::uint64_t SampleLazyText(NativeLazyScriptSource& lazy) noexcept {
+  constexpr std::uint32_t kWindows = 8;
+  constexpr std::uint32_t kWindowUnits = 8;
+  const std::uint32_t units = lazy.Units();
+  std::uint64_t hash = 1469598103934665603ULL;
+  std::array<char16_t, kWindowUnits> window;
+  for (std::uint32_t w = 0; w < kWindows; ++w) {
+    const auto offset = static_cast<std::uint32_t>(
+        (static_cast<std::uint64_t>(units - kWindowUnits) * w) / (kWindows - 1));
+    lazy.Read(offset, window);
+    for (const char16_t unit : window) {
+      hash = (hash ^ unit) * 1099511628211ULL;
+    }
+  }
+  return hash;
+}
+
 struct CompiledScriptThreadState final {
   std::uint64_t generation = 0;
+  std::array<RefusedTextSample, 64> refused_texts{};
   std::array<CompiledScriptKey, kCompiledScriptTableSlots> recorded{};
-  std::array<std::array<std::uint8_t, 32>, kCompiledScriptTableSlots> queued_digests{};
+  std::array<WasmDigestEntry, 1024> wasm_digests{};
   bool backlog_reported = false;
 };
 
@@ -419,10 +471,6 @@ CompiledScriptThreadState& CompiledScriptStateFor(const std::uint64_t generation
 std::size_t CompiledScriptSlot(const CompiledScriptKey& key) noexcept {
   return static_cast<std::size_t>((key.execution_context_id ^ (key.script_id * 0x9E3779B1U)) %
                                   kCompiledScriptTableSlots);
-}
-
-std::size_t CompiledScriptDigestSlot(const std::array<std::uint8_t, 32>& digest) noexcept {
-  return ((static_cast<std::size_t>(digest[0]) << 8U) | digest[1]) % kCompiledScriptTableSlots;
 }
 
 // Negative results may rotate so ordinary allocations cannot occupy every
@@ -1514,6 +1562,48 @@ NativeFetchOwner NativeFetchOwnerScope::Current() noexcept {
   return g_fetch_owner;
 }
 
+namespace {
+// Constant-initialized and trivially destructible, like g_fetch_owner: Blink
+// compiles scripts on worker threads that can be torn down while a compile
+// is still reporting.
+constinit thread_local NativeCompiledScriptOriginInfo g_compiled_script_origin;
+}  // namespace
+
+NativeCompiledScriptScope::NativeCompiledScriptScope(const NativeCompiledScriptOrigin origin,
+                                                     const std::uint64_t fetch_request_id) noexcept
+    : active_(origin != NativeCompiledScriptOrigin::kUnknown) {
+  if (active_) {
+    previous_ = g_compiled_script_origin;
+    g_compiled_script_origin = {};
+    g_compiled_script_origin.origin = origin;
+    g_compiled_script_origin.fetch_request_id =
+        origin == NativeCompiledScriptOrigin::kFetched ? fetch_request_id : 0;
+  }
+}
+
+NativeCompiledScriptScope::NativeCompiledScriptScope(const std::string_view handler_attribute,
+                                                     const std::uint32_t handler_flags) noexcept
+    : active_(true) {
+  previous_ = g_compiled_script_origin;
+  g_compiled_script_origin = {};
+  g_compiled_script_origin.origin = NativeCompiledScriptOrigin::kHandlerAttribute;
+  const NativeCompiledScriptHandlerName name = NativeHandlerAttributeName(handler_attribute);
+  g_compiled_script_origin.handler_attribute = name.bytes;
+  g_compiled_script_origin.handler_flags =
+      (handler_flags & kNativeCompiledScriptHandlerFlags) |
+      (name.truncated ? kNativeCompiledScriptFlagHandlerNameTruncated : 0U);
+}
+
+NativeCompiledScriptScope::~NativeCompiledScriptScope() {
+  if (active_) {
+    g_compiled_script_origin = previous_;
+  }
+}
+
+NativeCompiledScriptOriginInfo NativeCompiledScriptScope::Current() noexcept {
+  return g_compiled_script_origin;
+}
+
 // Constant-initialized, so no constructor runs before a hook can reach it,
 // and trivially destructible, so hooks still running during process exit
 // find it intact.
@@ -2058,6 +2148,53 @@ std::string_view NativeProbeSink::SendWasmObservation(const bool retired,
   return {};
 }
 
+bool NativeProbeSink::ChargeSourceCredit(const std::uint64_t bytes,
+                                         const std::uint64_t generation) noexcept {
+  if (TryChargeArtifactCredit(bytes)) {
+    return true;
+  }
+  // Only a complete recording waits, and only a thread that is not the one
+  // that handles the browser's answers: those return the credit, so that
+  // thread waiting for credit would wait for itself.
+  const std::uint64_t receiver = credit_receiver_thread_.load(std::memory_order_relaxed);
+  const std::uint64_t self = static_cast<std::uint64_t>(base::PlatformThread::CurrentId().raw());
+  if (!IsCompleteRecording() || receiver == 0 || receiver == self ||
+      credit_wait_expired_generation_.load(std::memory_order_relaxed) == generation + 1) {
+    return false;
+  }
+  const std::uint64_t deadline = MonotonicTimeNs() + kNativeCompleteRecordingCreditWaitNs;
+  while (MonotonicTimeNs() < deadline) {
+    // A new configuration or the end of capture ends the wait: the credit this
+    // text would use belongs to a session that is over.
+    if (config_generation_.load(std::memory_order_acquire) != generation ||
+        !IsCompleteRecording()) {
+      return false;
+    }
+    base::PlatformThread::Sleep(base::Milliseconds(1));
+    if (TryChargeArtifactCredit(bytes)) {
+      return true;
+    }
+  }
+  credit_wait_expired_generation_.store(generation + 1, std::memory_order_relaxed);
+  static_cast<void>(RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, 0,
+                                             "complete_recording_credit_wait_expired", generation,
+                                             NativeProbeCategory::kArtifact));
+  return false;
+}
+
+void NativeProbeSink::SourceArtifactSettled(const std::uint64_t sequence,
+                                            const bool stored) noexcept {
+  const std::uint64_t generation = config_generation_.load(std::memory_order_acquire);
+  if ((generation & 1U) != 0) {
+    return;
+  }
+  if (stored) {
+    stored_sources_.Stored(generation, sequence);
+  } else {
+    stored_sources_.Forget(generation, sequence);
+  }
+}
+
 void NativeProbeSink::ReleaseArtifactCredit(const std::uint64_t bytes) noexcept {
   // Saturating, so a release this renderer never charged cannot wrap.
   std::uint64_t used = artifact_credit_used_.load(std::memory_order_relaxed);
@@ -2066,10 +2203,44 @@ void NativeProbeSink::ReleaseArtifactCredit(const std::uint64_t bytes) noexcept 
   }
 }
 
+namespace {
+// V8 reads no module of more than this, so a failed call's buffer up to it is
+// copied once and read from the copy; a larger one is not stored.
+constexpr std::size_t kWasmPrivateCopyMaxBytes = std::size_t{1} << 30;
+
+// Which capture origin carries a Wasm module's bytes: the way V8 came by them.
+NativeArtifactCaptureOrigin WasmCaptureOriginOf(const NativeCompiledScriptOrigin origin) noexcept {
+  switch (origin) {
+    case NativeCompiledScriptOrigin::kWasmCompile:
+      return NativeArtifactCaptureOrigin::kWebAssemblyCompile;
+    case NativeCompiledScriptOrigin::kWasmModule:
+      return NativeArtifactCaptureOrigin::kWebAssemblyModule;
+    case NativeCompiledScriptOrigin::kWasmInstantiate:
+      return NativeArtifactCaptureOrigin::kWebAssemblyInstantiate;
+    case NativeCompiledScriptOrigin::kWasmStreaming:
+      return NativeArtifactCaptureOrigin::kWebAssemblyStreaming;
+    case NativeCompiledScriptOrigin::kWasmImported:
+      return NativeArtifactCaptureOrigin::kWebAssemblyImported;
+    case NativeCompiledScriptOrigin::kWasmDeserialized:
+      return NativeArtifactCaptureOrigin::kWebAssemblyDeserialized;
+    case NativeCompiledScriptOrigin::kWasmValidate:
+      return NativeArtifactCaptureOrigin::kWebAssemblyValidate;
+    case NativeCompiledScriptOrigin::kWasmEmbedderCompile:
+    default:
+      return NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile;
+  }
+}
+}  // namespace
+
 void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) noexcept {
   const std::uint64_t generation = config_generation_.load(std::memory_order_acquire);
-  if ((generation & 1U) != 0 || !IsArtifactCaptureEnabled() || script.script_id == 0 ||
-      script.execution_context_id == 0) {
+  const bool wasm = script.kind == NativeCompiledScriptKind::kWasmModule;
+  const bool compiled = script.outcome == NativeCompiledScriptOutcome::kCompiled;
+  // Only WebAssembly.validate has the outcome "validated": no module is made.
+  const NativeCompiledScriptOutcome last_outcome =
+      wasm ? NativeCompiledScriptOutcome::kValidated : NativeCompiledScriptOutcome::kFailed;
+  if ((generation & 1U) != 0 || !IsArtifactCaptureEnabled() || script.execution_context_id == 0 ||
+      script.outcome > last_outcome || (compiled && script.script_id == 0)) {
     return;
   }
   // Workers record on their own threads, so capture can end during this call.
@@ -2082,39 +2253,186 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   }
   CompiledScriptThreadState& state = CompiledScriptStateFor(generation);
   const CompiledScriptKey key{script.execution_context_id, script.script_id};
-  CompiledScriptKey& recorded = state.recorded[CompiledScriptSlot(key)];
-  if (recorded == key) {
+  // A script is told apart by its ID before any text is hashed, so a compile
+  // V8 repeats (an eval cache hit) costs one lookup. A refused compile has no
+  // script, and nothing about it is remembered: every one is a record, and the
+  // repeat of a text already sent says so with its retention. A Wasm module
+  // object is a record each time V8 makes one, so a second frame or creator
+  // that loads the same module is not lost.
+  if (!wasm && compiled && state.recorded[CompiledScriptSlot(key)] == key) {
     return;
   }
-  recorded = key;
 
+  // The text is summarized without a copy when the caller still holds it in
+  // V8, and copied only if it is going to be sent.
+  NativeLazyScriptSource* const lazy = script.lazy_source;
+  std::span<const std::uint8_t> source = script.source;
+  std::uint64_t source_length = script.source_length;
+  std::uint32_t lone_surrogate_count = script.lone_surrogate_count;
+  std::uint32_t first_lone_surrogate_index = script.first_lone_surrogate_index;
+  std::array<std::uint8_t, 32> digest{};
+  std::string lazy_copy;
+  std::vector<std::uint8_t> wasm_copy;
+  bool unstorable = false;
+  bool text_not_read = false;
+  if (lazy && !compiled && !wasm && !IsCompleteRecording() &&
+      lazy->Units() >= kRefusedTextMinUnits) {
+    // The same thread refusing the same text again and again (a page that
+    // retries a blocked eval in a loop) is read in full a few times and then
+    // recorded unread, so it cannot cost a full read each. A complete
+    // recording never skips: it reads every text.
+    const std::uint64_t sample = SampleLazyText(*lazy);
+    RefusedTextSample& seen = state.refused_texts[static_cast<std::size_t>(
+        (sample ^ lazy->Units()) % state.refused_texts.size())];
+    if (seen.sample == sample && seen.units == lazy->Units()) {
+      seen.count = std::min(seen.count + 1, kRefusedTextFullReads + 1);
+    } else {
+      seen = {sample, lazy->Units(), 1};
+    }
+    text_not_read = seen.count > kRefusedTextFullReads;
+  }
+  if (text_not_read) {
+    // Nothing is read, so the length is the one thing known: UTF-16 units.
+    source_length = lazy->Units();
+  } else if (lazy) {
+    const NativeSourceSummary summary = NativeSummarizeUtf16(
+        lazy->Units(), [lazy](const std::uint32_t offset, const std::span<char16_t> out) {
+          lazy->Read(offset, out);
+        });
+    source = {};
+    source_length = summary.length;
+    lone_surrogate_count = summary.lone_surrogate_count;
+    first_lone_surrogate_index = summary.first_lone_surrogate_index;
+    if (summary.length != 0) {
+      digest = summary.digest;
+    }
+  } else if (!source.empty()) {
+    // The bytes of a call that failed are the page's own buffer, which another
+    // thread can write while this one reads it (a SharedArrayBuffer). They are
+    // read once, into a copy of the sink's, and the digest, the length and the
+    // stored bytes are all of that copy. A module V8 compiled is V8's own copy
+    // and is read in place. A buffer past V8's own module limit is neither
+    // copied nor hashed: its record has its length and says unavailable.
+    if (wasm && !compiled) {
+      if (source.size() <= kWasmPrivateCopyMaxBytes) {
+        wasm_copy.assign(source.begin(), source.end());
+        source = wasm_copy;
+      } else {
+        unstorable = true;
+      }
+    }
+    // The length is the bytes the sink holds, whatever the caller said: a
+    // record that claims a digest of no bytes is refused by every reader.
+    source_length = source.size();
+    if (wasm && compiled) {
+      // V8 gives a module the same script ID for as long as the isolate holds
+      // it, so a module it reports again is not hashed again.
+      WasmDigestEntry& known = state.wasm_digests[script.script_id % state.wasm_digests.size()];
+      if (known.isolate_key != script.isolate_key || known.script_id != script.script_id ||
+          known.length != source.size()) {
+        known = {script.isolate_key, script.script_id, source.size(), NativeGuestDigest(source)};
+      }
+      digest = known.digest;
+    } else if (!unstorable) {
+      digest = NativeGuestDigest(source);
+    }
+  }
+
+  const bool generated = script.kind == NativeCompiledScriptKind::kEval ||
+                         script.kind == NativeCompiledScriptKind::kFunctionConstructor;
   NativeCompiledScriptPayload payload;
   payload.kind = script.kind;
-  payload.script_id = script.script_id;
+  payload.outcome = script.outcome;
+  payload.script_id = compiled ? script.script_id : 0;
   payload.start_line = script.start_line;
   payload.start_column = script.start_column;
   payload.creator_script_id = script.creator_script_id;
   payload.creator_position = script.creator_script_id != 0 ? script.creator_position : 0;
   payload.execution_context_id = script.execution_context_id;
-  payload.source_length = script.source_length;
-  if (!script.source.empty()) {
-    payload.source_sha256 = NativeGuestDigest(script.source);
+  payload.source_length = source_length;
+  payload.source_sha256 = digest;
+  payload.world_id = script.world_id;
+  if (wasm) {
+    // A module's origin is how V8 came by its bytes, which the caller always
+    // names; the catch-all is the one a caller without a name would be.
+    payload.origin = NativeCompiledScriptOriginFitsKind(script.kind, script.origin)
+                         ? script.origin
+                         : NativeCompiledScriptOrigin::kWasmEmbedderCompile;
+    if (!script.error_message.empty()) {
+      payload.flags |= kNativeCompiledScriptFlagErrorText;
+    }
+  } else {
+    // Eval and Function text are V8's own; any other origin must fit the kind.
+    // A handler is named by its attribute, which it cannot be without.
+    const NativeCompiledScriptHandlerName handler_name =
+        NativeHandlerAttributeName(script.handler_attribute);
+    const bool handler = script.origin == NativeCompiledScriptOrigin::kHandlerAttribute;
+    const bool has_origin = !generated &&
+                            NativeCompiledScriptOriginFitsKind(script.kind, script.origin) &&
+                            (!handler || handler_name.bytes[0] != 0);
+    payload.origin = has_origin ? script.origin : NativeCompiledScriptOrigin::kUnknown;
+    if (payload.origin == NativeCompiledScriptOrigin::kFetched) {
+      payload.fetch_request_id = script.fetch_request_id;
+    }
+    if (handler && has_origin) {
+      payload.handler_attribute = handler_name.bytes;
+      payload.flags |=
+          (script.handler_flags & kNativeCompiledScriptHandlerFlags) |
+          (handler_name.truncated ? kNativeCompiledScriptFlagHandlerNameTruncated : 0U);
+    }
+    if (text_not_read) {
+      payload.flags |= kNativeCompiledScriptFlagTextNotRead;
+    }
+    if (lone_surrogate_count != 0) {
+      payload.flags |= kNativeCompiledScriptFlagLoneSurrogates;
+      payload.lone_surrogate_count = lone_surrogate_count;
+      payload.first_lone_surrogate_index = first_lone_surrogate_index;
+    }
   }
-  auto& queued_digest = state.queued_digests[CompiledScriptDigestSlot(payload.source_sha256)];
+
+  // In a complete recording the text of every compile is kept, whatever a
+  // network response, an earlier compile on this thread or the retention
+  // class would have claimed: those are reasons to skip a copy, and the point
+  // of the mode is that no copy depends on one. A Wasm module's bytes are
+  // kept without the content opt-in, as they always were: they are the module
+  // V8 loaded, not a page's data.
+  const bool complete = IsCompleteRecording();
   using Retention = NativeCompiledScriptRetention;
-  if (script.source.empty()) {
+  const bool no_text = text_not_read || (lazy ? source_length == 0 : source.empty() || unstorable);
+  if (no_text) {
     payload.retention = Retention::kUnavailable;
-  } else if (!NativeCompiledScriptSkipsNetwork(script)) {
+  } else if (!complete && !NativeCompiledScriptSkipsNetwork(script)) {
     payload.retention = Retention::kNetworkFetched;
-  } else if (!capture_request_content_.load(std::memory_order_relaxed)) {
+  } else if (!wasm && !capture_request_content_.load(std::memory_order_relaxed)) {
     payload.retention = Retention::kNotPermitted;
-  } else if (queued_digest == payload.source_sha256) {
+  } else if (stored_sources_.IsStored(generation, digest)) {
+    // The browser said it stored these bytes, in this session. A text sent and
+    // not yet answered is sent again: it may yet be refused, and `duplicate`
+    // must never name bytes the store does not hold.
     payload.retention = Retention::kDuplicate;
-  } else if (!TryChargeArtifactCredit(script.source.size())) {
+  } else if (!ChargeSourceCredit(lazy ? source_length : source.size(), generation)) {
     payload.retention = Retention::kTransferBacklog;
   } else {
     payload.retention = Retention::kQueued;
+    if (lazy) {
+      // The one copy of the text this record sends, made now that it is sent.
+      lazy_copy.reserve(static_cast<std::size_t>(source_length));
+      NativeAppendUtf16AsUtf8(
+          lazy->Units(),
+          [lazy](const std::uint32_t offset, const std::span<char16_t> out) {
+            lazy->Read(offset, out);
+          },
+          lazy_copy);
+      source = {reinterpret_cast<const std::uint8_t*>(lazy_copy.data()), lazy_copy.size()};
+      if (source.size() != source_length) {
+        ReleaseArtifactCredit(source_length);
+        source = {};
+        payload.retention = Retention::kUnavailable;
+        payload.source_sha256 = {};
+      }
+    }
   }
+  const std::uint64_t charged = payload.retention == Retention::kQueued ? source.size() : 0;
 
   NativeProbeEvent event;
   event.header.category = NativeProbeCategory::kArtifact;
@@ -2128,10 +2446,16 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   event.header.payload_size = 128;
   event.inline_payload = EncodeNativeCompiledScriptPayload(payload);
   if (EmitStatus(event, generation) != NativeProbeEmitStatus::kAdmitted) {
+    // Not remembered: the queue counted the drop, and the next compile of this
+    // script records it again. Remembering it would turn the drop into a
+    // script the session never learns about.
     if (payload.retention == Retention::kQueued) {
-      ReleaseArtifactCredit(script.source.size());
+      ReleaseArtifactCredit(charged);
     }
     return;
+  }
+  if (!wasm && compiled) {
+    state.recorded[CompiledScriptSlot(key)] = key;
   }
 
   // Each record names its own backlog; the gap puts the reason in the
@@ -2142,18 +2466,60 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
                                  "compiled_script_source_backlog", generation,
                                  NativeProbeCategory::kArtifact) != 0;
   }
+  // The error text of a refused module goes beside its record, whatever became
+  // of the bytes: it is V8's own, so it holds nothing of the page's.
+  const std::string_view source_url =
+      !script.script_url.empty()
+          ? script.script_url
+          : (!script.context_url.empty() ? script.context_url : "about:blank");
+  const NativeArtifactCaptureOrigin wasm_origin = WasmCaptureOriginOf(payload.origin);
+  if (wasm && !script.error_message.empty()) {
+    const std::span<const std::uint8_t> text(
+        reinterpret_cast<const std::uint8_t*>(script.error_message.data()),
+        script.error_message.size());
+    if (!TryChargeArtifactCredit(text.size())) {
+      static_cast<void>(RecordRuntimeBufferEvent(
+          NativeProbeType::kArtifactCaptureFailed, script.frame_id, "wasm_error_text_backlog",
+          generation, NativeProbeCategory::kArtifact, event.header.sequence_number));
+    } else if (!artifact_emitter(NativeArtifactKind::kWasmError, wasm_origin,
+                                 event.header.sequence_number, script.execution_context_id,
+                                 script.frame_id, source_url, text, {}, text.size())) {
+      static_cast<void>(RecordRuntimeBufferEvent(
+          NativeProbeType::kArtifactCaptureFailed, script.frame_id, "wasm_error_text_not_delivered",
+          generation, NativeProbeCategory::kArtifact, event.header.sequence_number));
+    }
+  }
+  if (unstorable) {
+    // The buffer of a failed call, past V8's own module limit: the record has
+    // its length and says unavailable, and the gap puts the reason in the
+    // session's failure counts instead of leaving it a quiet retention value.
+    static_cast<void>(RecordRuntimeBufferEvent(
+        NativeProbeType::kArtifactCaptureFailed, script.frame_id, "wasm_bytes_too_large_to_copy",
+        generation, NativeProbeCategory::kArtifact, event.header.sequence_number));
+  }
   if (payload.retention != Retention::kQueued) {
     return;
   }
-  queued_digest = payload.source_sha256;
-  const bool generated = script.kind == NativeCompiledScriptKind::kEval ||
-                         script.kind == NativeCompiledScriptKind::kFunctionConstructor;
-  artifact_emitter(NativeArtifactKind::kJavaScript,
-                   generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
-                             : NativeArtifactCaptureOrigin::kCompiledScript,
-                   event.header.sequence_number, script.execution_context_id, script.frame_id,
-                   script.script_url.empty() ? script.context_url : script.script_url,
-                   script.source, {}, script.source.size());
+  // Named before the text leaves: the browser's answer can arrive first.
+  stored_sources_.Sent(generation, event.header.sequence_number, digest);
+  const bool delivered =
+      artifact_emitter(wasm ? NativeArtifactKind::kWasm : NativeArtifactKind::kJavaScript,
+                       wasm        ? wasm_origin
+                       : generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
+                                   : NativeArtifactCaptureOrigin::kCompiledScript,
+                       event.header.sequence_number, script.execution_context_id, script.frame_id,
+                       source_url, source, {}, source.size());
+  if (delivered) {
+    return;
+  }
+  // Nothing was sent, so nothing will be answered.
+  stored_sources_.Forget(generation, event.header.sequence_number);
+  // The credit went back with the drop. The record said queued, so the session
+  // is told, with the record as the parent, that the text never left.
+  static_cast<void>(
+      RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, script.frame_id,
+                               "compiled_script_source_not_delivered", generation,
+                               NativeProbeCategory::kArtifact, event.header.sequence_number));
 }
 
 std::uint64_t NativeProbeSink::RecordRuntimeBufferEvent(
@@ -2161,10 +2527,12 @@ std::uint64_t NativeProbeSink::RecordRuntimeBufferEvent(
     const std::uint64_t frame_id,
     const std::string_view reason,
     const std::uint64_t generation,
-    const NativeProbeCategory category) noexcept {
+    const NativeProbeCategory category,
+    const std::uint64_t parent_event_id) noexcept {
   NativeProbeEvent event;
   event.header.category = category;
   event.header.type = type;
+  event.header.parent_event_id = parent_event_id;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = MonotonicTimeNs();
   event.header.session_id = session_id_.load(std::memory_order_relaxed);
@@ -2227,7 +2595,11 @@ void NativeProbeSink::SendGeneratedArtifact(const NativeArtifactKind kind,
       (kind == NativeArtifactKind::kWasm &&
        (capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyCompile ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyModule ||
-        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate)) ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyStreaming ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyImported ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyDeserialized)) ||
       (kind == NativeArtifactKind::kCanvasDataUrl &&
        capture_origin == NativeArtifactCaptureOrigin::kCanvasToDataUrl && creator_event_id != 0 &&
        execution_context_id == 0) ||

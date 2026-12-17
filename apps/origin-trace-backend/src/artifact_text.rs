@@ -12,7 +12,7 @@
 use crate::{
     artifact_query::ArtifactFilter,
     error::{Code, Error, Result, check_cancelled},
-    evidence,
+    evidence, lone_surrogates,
     request_headers::Credentials,
     result_cache::{Cache, kept},
 };
@@ -97,19 +97,26 @@ fn escaped_len(ch: char) -> usize {
 /// Decodes UTF-8 from the start of `bytes` until `max_bytes` source bytes or
 /// the escaped `budget` are used. A character that starts before `max_bytes`
 /// is finished from the bytes after it. Invalid sequences become U+FFFD and are
-/// counted. An incomplete character at the end of `bytes` is left for the next
-/// page unless `at_end` says nothing follows. Returns the text, the source
-/// bytes it covers, and the replacement count.
+/// counted. A lone surrogate's three-byte form (compiled script text keeps
+/// each as V8 wrote it) is one U+FFFD, counted apart so it is not mistaken for
+/// damage. An incomplete character at the end of `bytes`, a surrogate's form
+/// among them, is left for the next page unless `at_end` says nothing
+/// follows. A surrogate's form is a script's alone: in any other artifact (a
+/// response body, say) the same bytes are invalid UTF-8 like any other, and are
+/// counted as damage. Returns the text, the source bytes it covers, the
+/// replacement count and the lone surrogate count.
 fn decode_utf8(
     bytes: &[u8],
     max_bytes: usize,
     at_end: bool,
     budget: usize,
-) -> (String, usize, usize) {
+    script: bool,
+) -> (String, usize, usize, usize) {
     let mut text = String::new();
     let mut used = 0usize;
     let mut cost = 0usize;
     let mut replacements = 0usize;
+    let mut lone = 0usize;
     'outer: while used < bytes.len() && used < max_bytes {
         let rest = &bytes[used..];
         let (valid, invalid) = match std::str::from_utf8(rest) {
@@ -131,13 +138,28 @@ fn decode_utf8(
         match invalid {
             None => break,
             Some(Some(length)) => {
+                let tail = &bytes[used..];
+                let surrogate = script && lone_surrogates::starts_with_surrogate(tail);
+                if !surrogate
+                    && !at_end
+                    && tail.len() < 3
+                    && script
+                    && lone_surrogates::ends_in_partial_surrogate(tail)
+                {
+                    break;
+                }
                 if used >= max_bytes || cost + 3 > budget {
                     break;
                 }
                 cost += 3;
                 text.push('\u{FFFD}');
-                replacements += 1;
-                used += length;
+                if surrogate {
+                    lone += 1;
+                    used += 3;
+                } else {
+                    replacements += 1;
+                    used += length;
+                }
             }
             Some(None) => {
                 if at_end && used < max_bytes && cost + 3 <= budget {
@@ -149,7 +171,13 @@ fn decode_utf8(
             }
         }
     }
-    (text, used, replacements)
+    (text, used, replacements, lone)
+}
+
+/// Whether the artifact is script text, the one kind that stores a lone
+/// surrogate as its own three bytes (protocol/native-compiled-scripts-v3.md).
+fn is_script(artifact: &Value) -> bool {
+    artifact["kind"] == "javascript"
 }
 
 fn artifact_identity(artifact: &Value) -> Value {
@@ -188,7 +216,7 @@ pub fn page(
     // Three more bytes let a UTF-8 page finish the character it started.
     let lookahead = if encoding == Encoding::Utf8 { 3 } else { 0 };
     let window = evidence::verified_range(root, artifact, offset, length + lookahead)?;
-    let (start, text, used, replacements) = match encoding {
+    let (start, text, used, replacements, lone) = match encoding {
         Encoding::Utf8 => {
             // A page that begins inside a character starts at the next one.
             let mut start = 0usize;
@@ -196,21 +224,27 @@ pub fn page(
                 start += 1;
             }
             let at_end = offset + window.len() >= total;
-            let (text, used, replacements) =
-                decode_utf8(&window[start..], length, at_end, TEXT_BUDGET);
-            (start, text, used, replacements)
+            let (text, used, replacements, lone) = decode_utf8(
+                &window[start..],
+                length,
+                at_end,
+                TEXT_BUDGET,
+                is_script(artifact),
+            );
+            (start, text, used, replacements, lone)
         }
-        Encoding::Hex => (0, hex::encode(&window), window.len(), 0),
+        Encoding::Hex => (0, hex::encode(&window), window.len(), 0, 0),
         Encoding::Base64 => (
             0,
             base64::engine::general_purpose::STANDARD.encode(&window),
             window.len(),
             0,
+            0,
         ),
     };
     let actual = offset + start;
     let next = actual + used;
-    Ok(json!({
+    let mut page = json!({
         "format": "reb-artifact-text-v1",
         "artifact": artifact_identity(artifact),
         "encoding": encoding.name(),
@@ -219,9 +253,14 @@ pub fn page(
         "next_offset": if next < total { json!(next) } else { Value::Null },
         "complete": actual == 0 && next >= total,
         "replacements": replacements,
+        "lone_surrogates": lone,
         "page_limit_bytes": encoding.page_bytes(),
         "text": text,
-    }))
+    });
+    if lone > 0 {
+        page["lone_surrogates_note"] = json!(lone_surrogates::NOTE);
+    }
+    Ok(page)
 }
 
 /// Matches one page may return. A page is a paging unit, not a cap on what
@@ -389,6 +428,8 @@ struct Tally {
     unreadable: Vec<usize>,
     /// Indexes of artifacts whose bytes are not valid UTF-8.
     not_utf8: Vec<usize>,
+    /// Lone surrogates in each selected artifact, matched as U+FFFD.
+    lone: Vec<u64>,
     bytes: u64,
 }
 
@@ -445,8 +486,9 @@ fn tally(
     pattern: &Regex,
     cancelled: &AtomicBool,
 ) -> Result<Tally> {
-    // (matches, readable, valid UTF-8, bytes) per selected artifact.
-    let counts = Mutex::new(vec![(0u64, false, true, 0u64); selected.len()]);
+    // (matches, readable, valid UTF-8, bytes, lone surrogates) per selected
+    // artifact.
+    let counts = Mutex::new(vec![(0u64, false, true, 0u64, 0u64); selected.len()]);
     let next = AtomicUsize::new(0);
     let failed = AtomicBool::new(false);
     let budget = Budget {
@@ -459,14 +501,21 @@ fn tally(
             if index >= selected.len() || failed.load(Ordering::Relaxed) {
                 return Ok(());
             }
-            let work = || -> Result<(u64, bool, bool, u64)> {
+            let work = || -> Result<(u64, bool, bool, u64, u64)> {
                 let size = selected[index]["byte_size"].as_u64().unwrap_or(0);
                 let _held = budget.take(size, cancelled)?;
                 let Some(bytes) = verified(root, &selected[index], cancelled)? else {
-                    return Ok((0, false, true, 0));
+                    return Ok((0, false, true, 0, 0));
+                };
+                // A lone surrogate matches as the U+FFFD it is shown as; the
+                // swap keeps every offset.
+                let (shown, lone) = if is_script(&selected[index]) {
+                    lone_surrogates::display(&bytes)
+                } else {
+                    (std::borrow::Cow::Borrowed(bytes.as_slice()), 0)
                 };
                 let mut found = 0u64;
-                for item in matches(pattern, &bytes, cancelled) {
+                for item in matches(pattern, &shown, cancelled) {
                     item?;
                     found += 1;
                 }
@@ -475,6 +524,7 @@ fn tally(
                     true,
                     std::str::from_utf8(&bytes).is_ok(),
                     bytes.len() as u64,
+                    lone,
                 ))
             };
             match work() {
@@ -512,10 +562,12 @@ fn tally(
         files_with_matches: 0,
         unreadable: Vec::new(),
         not_utf8: Vec::new(),
+        lone: Vec::with_capacity(counts.len()),
         bytes: 0,
     };
-    for (index, (found, readable, utf8, bytes)) in counts.into_iter().enumerate() {
+    for (index, (found, readable, utf8, bytes, lone)) in counts.into_iter().enumerate() {
         tally.starts.push(tally.total);
+        tally.lone.push(lone);
         tally.total += found;
         tally.files_with_matches += usize::from(found > 0);
         tally.bytes += bytes;
@@ -604,15 +656,21 @@ pub fn search(root: &Path, request: &SearchRequest, cancelled: &AtomicBool) -> R
         if end == start || end <= request.offset {
             continue;
         }
-        let bytes = verified(root, artifact, cancelled)?.ok_or_else(|| {
+        let stored = verified(root, artifact, cancelled)?.ok_or_else(|| {
             Error::new(500, "Artifact changed during the search; search again")
                 .with_code(Code::ArtifactIntegrity)
         })?;
+        let (bytes, _) = if is_script(artifact) {
+            lone_surrogates::display(&stored)
+        } else {
+            (std::borrow::Cow::Borrowed(stored.as_slice()), 0)
+        };
         files.push(json!({
             "artifact_id": artifact["artifact_id"],
             "matches": end - start,
             "first_match": start,
             "valid_utf8": tally.not_utf8.binary_search(&index).is_err(),
+            "lone_surrogates": tally.lone[index],
         }));
         let mut rank = start;
         let mut at = Position::default();
@@ -642,7 +700,10 @@ pub fn search(root: &Path, request: &SearchRequest, cancelled: &AtomicBool) -> R
             })
             .collect::<Vec<_>>()
     };
-    Ok(json!({
+    let with_lone: Vec<usize> = (0..selected.len())
+        .filter(|index| tally.lone[*index] > 0)
+        .collect();
+    let mut result = json!({
         "format": "reb-artifact-search-v2",
         "query": {
             "q_bytes": request.text.len(),
@@ -665,9 +726,15 @@ pub fn search(root: &Path, request: &SearchRequest, cancelled: &AtomicBool) -> R
             "not_searched_count": tally.unreadable.len(),
             "not_valid_utf8": listed(&tally.not_utf8, None),
             "not_valid_utf8_count": tally.not_utf8.len(),
+            "with_lone_surrogates": listed(&with_lone, None),
+            "with_lone_surrogates_count": with_lone.len(),
             "complete": tally.unreadable.is_empty(),
         },
-    }))
+    });
+    if !with_lone.is_empty() {
+        result["coverage"]["lone_surrogates_note"] = json!(lone_surrogates::NOTE);
+    }
+    Ok(result)
 }
 
 #[cfg(test)]
@@ -676,19 +743,77 @@ mod tests {
 
     #[test]
     fn utf8_pages_keep_characters_whole_and_count_escapes() {
-        let (text, used, replaced) = decode_utf8("aé".as_bytes(), 100, true, 100);
-        assert_eq!((text.as_str(), used, replaced), ("aé", 3, 0));
+        let (text, used, replaced, lone) = decode_utf8("aé".as_bytes(), 100, true, 100, true);
+        assert_eq!((text.as_str(), used, replaced, lone), ("aé", 3, 0, 0));
         // A character that starts inside the page is finished from the lookahead.
-        assert_eq!(decode_utf8("aé".as_bytes(), 2, false, 100).1, 3);
+        assert_eq!(decode_utf8("aé".as_bytes(), 2, false, 100, true).1, 3);
         // An incomplete character waits for the next page unless nothing follows.
         let bytes = "aé".as_bytes();
-        assert_eq!(decode_utf8(&bytes[..2], 100, false, 100).1, 1);
-        assert_eq!(decode_utf8(&bytes[..2], 100, true, 100).2, 1);
+        assert_eq!(decode_utf8(&bytes[..2], 100, false, 100, true).1, 1);
+        assert_eq!(decode_utf8(&bytes[..2], 100, true, 100, true).2, 1);
         // Control characters cost six JSON bytes each.
-        let (_, used, _) = decode_utf8(&[1u8; 40], 100, true, 60);
+        let (_, used, _, _) = decode_utf8(&[1u8; 40], 100, true, 60, true);
         assert_eq!(used, 10);
-        let (text, _, replaced) = decode_utf8(&[b'a', 0xff, b'b'], 100, true, 100);
+        let (text, _, replaced, _) = decode_utf8(&[b'a', 0xff, b'b'], 100, true, 100, true);
         assert_eq!((text.as_str(), replaced), ("a\u{FFFD}b", 1));
+    }
+
+    #[test]
+    fn a_lone_surrogate_is_one_replacement_counted_apart_and_never_split_across_pages() {
+        // 'a', a lone lead, a valid pair, a lone trail, 'b'.
+        let bytes = b"a\xED\xA0\xBD\xF0\x9F\x98\x80\xED\xB0\x80b";
+        let (text, used, replaced, lone) = decode_utf8(bytes, 100, true, 100, true);
+        assert_eq!(text, "a\u{FFFD}\u{1F600}\u{FFFD}b");
+        assert_eq!((used, replaced, lone), (bytes.len(), 0, 2));
+        // A page that ends inside the form finishes it from the lookahead.
+        let (text, used, _, lone) = decode_utf8(&bytes[..4], 2, false, 100, true);
+        assert_eq!((text.as_str(), used, lone), ("a\u{FFFD}", 4, 1));
+        // A form cut by the end of the window waits for the next page.
+        for cut in [2usize, 3] {
+            let (text, used, replaced, lone) = decode_utf8(&bytes[..cut], 100, false, 100, true);
+            assert_eq!((text.as_str(), used, replaced, lone), ("a", 1, 0, 0));
+        }
+        // With nothing after it the cut bytes are damage, not a surrogate.
+        let (text, _, replaced, lone) = decode_utf8(&bytes[..3], 100, true, 100, true);
+        assert_eq!((text.as_str(), replaced, lone), ("a\u{FFFD}\u{FFFD}", 2, 0));
+        // Other invalid bytes still count as replacements beside a surrogate.
+        let (_, _, replaced, lone) = decode_utf8(b"\xFF\xED\xA0\x80\xFE", 100, true, 100, true);
+        assert_eq!((replaced, lone), (2, 1));
+    }
+
+    #[test]
+    fn a_surrogates_form_is_damage_in_anything_but_a_script() {
+        // The same bytes in a response body are invalid UTF-8, counted as such.
+        let bytes = b"a\xED\xA0\xBDb";
+        let (text, used, replaced, lone) = decode_utf8(bytes, 100, true, 100, false);
+        assert_eq!(text, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
+        assert_eq!((used, replaced, lone), (bytes.len(), 3, 0));
+        assert!(is_script(&json!({"kind": "javascript"})));
+        assert!(!is_script(&json!({"kind": "response_body"})));
+        assert!(!is_script(&json!({"kind": "wasm"})));
+    }
+
+    #[test]
+    fn search_reads_a_lone_surrogate_as_the_replacement_it_is_shown_as() {
+        let stored = b"var s = '\xED\xA0\x80'; // find me";
+        let (shown, lone) = lone_surrogates::display(stored);
+        assert_eq!(lone, 1);
+        assert_eq!(shown.len(), stored.len());
+        assert_eq!(starts(&request("\u{FFFD}", false, false), &shown), [9]);
+        assert_eq!(starts(&request("s = '.'", true, false), &shown), [4]);
+        assert_eq!(
+            starts(&request("find", false, false), &shown),
+            [stored.len() - 7]
+        );
+        // The stored bytes are not text, so the stored form matches nothing.
+        assert!(starts(&request("\u{FFFD}", false, false), stored).is_empty());
+        let position = {
+            let mut at = Position::default();
+            at.advance(&shown, 13);
+            (at.chars, at.units)
+        };
+        // 'var s = ' is 8, the quote 1, the surrogate 1 character and 1 UTF-16 unit.
+        assert_eq!(position, (11, 11));
     }
 
     fn request(text: &str, regex: bool, match_case: bool) -> SearchRequest {

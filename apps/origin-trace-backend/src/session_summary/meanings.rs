@@ -11,6 +11,9 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         "compiled_script_source_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_compiled record keeps its source length and digest"
         }
+        "complete_recording_credit_wait_expired" => {
+            "a complete recording's page thread waited 3 seconds for the browser to copy out earlier script sources and modules, and gave up; that script_compiled record and every later one in the capture keeps its source length and digest, with retention transfer_backlog"
+        }
         "stack_script_source_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_identity record keeps its source length and digest, and its frames report source_backlog"
         }
@@ -40,6 +43,33 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         }
         "generated_artifact_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a generated artifact was not sent"
+        }
+        "compiled_script_source_not_delivered" => {
+            "the renderer's script_compiled record said the text was queued, and the transport refused it or lost it. The record keeps the length and digest, the next compile of the same text sends it again, and this record's parent names the script_compiled record"
+        }
+        "script_source_capture_disabled" => {
+            "the session did not capture request content, which retaining script text needs. The script_compiled record keeps the length and digest"
+        }
+        "generated_metadata_or_size_limit" => {
+            "the browser could not accept the record: a kind and origin it does not admit, no execution context, no URL or one too long, or content that was empty or too short to keep"
+        }
+        "generated_url_invalid" => {
+            "the URL the content came from was empty or longer than the artifact record allows"
+        }
+        "active_memory_limit" => {
+            "the browser had no room in its in-flight pool to hold the bytes while it copied them to the receiver. A later artifact is kept again once there is room"
+        }
+        "transfer_disconnected" => {
+            "the artifact receiver's connection ended or refused the transfer before the bytes were stored"
+        }
+        "wasm_bytes_too_large_to_copy" => {
+            "a WebAssembly call that failed, was blocked or only validated was handed a buffer larger than V8's 1 GiB module limit, so the renderer neither copied, hashed nor stored it. The module's record keeps its outcome and the buffer's length, with retention unavailable and no digest"
+        }
+        "wasm_error_text_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so V8's error text for a Wasm module was not sent. The module's compile record keeps its outcome, length and digest"
+        }
+        "wasm_error_text_not_delivered" => {
+            "the renderer's Wasm record said V8's error text was queued, and the transport refused it or lost it. This record's parent names the Wasm module record, which keeps its outcome, length and digest"
         }
         "compiled_script_source_budget" | "compiled_script_source_too_large" => {
             "a source budget or size limit of the browser that recorded this session. Current capture keeps every source whole"

@@ -2,7 +2,10 @@
 //! at an armed `switch` or `t[k](...)` site. A record names its site by the
 //! script text V8 compiled, never by artifact ID or URL, so it joins the
 //! workspace artifact only when that artifact decodes to the same text.
-use crate::vm::dispatch_shape::{Role, Roles};
+use crate::{
+    lone_surrogates,
+    vm::dispatch_shape::{Role, Roles},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -14,9 +17,9 @@ const V1_SITE_LIMIT: u8 = 8;
 const V1_SITE_SAMPLES: u32 = 64;
 const V1_SAMPLES: u32 = 256;
 
-/// The text V8 compiles for an artifact: strict UTF-8 without one leading
-/// U+FEFF, which Blink's decoder strips. Offsets into it are UTF-16 code
-/// units; artifact offsets add back the mark's three bytes.
+/// The text V8 compiles for an artifact: UTF-8, each lone surrogate its own
+/// three-byte form, without one leading U+FEFF (Blink's decoder strips it).
+/// Offsets into it are UTF-16 code units; artifact offsets add back the mark.
 pub(crate) struct SourceKey {
     pub bom: usize,
     pub length: u32,
@@ -24,13 +27,17 @@ pub(crate) struct SourceKey {
 }
 
 pub(crate) fn source_key(bytes: &[u8]) -> Option<SourceKey> {
-    let text = std::str::from_utf8(bytes).ok()?;
-    let bom = if text.starts_with('\u{feff}') { 3 } else { 0 };
+    // A lone surrogate is its own unit here, not the U+FFFD readers show.
+    let mut units = lone_surrogates::utf16_units(bytes)?;
+    let bom = 3 * usize::from(bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+    if bom > 0 {
+        units.next();
+    }
     let mut hasher = Sha256::new();
     let mut length = 0u64;
     let mut buffer = [0u8; 1024];
     let mut used = 0;
-    for unit in text[bom..].encode_utf16() {
+    for unit in units {
         buffer[used..used + 2].copy_from_slice(&unit.to_le_bytes());
         used += 2;
         length += 1;
@@ -286,7 +293,7 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
     let Some(key) = source_key(bytes) else {
         return output;
     };
-    let text = std::str::from_utf8(bytes).expect("source_key checked UTF-8");
+    let text = lone_surrogates::text(bytes).expect("source_key checked").0;
     let mut decoded = Vec::new();
     for event in events
         .iter()
@@ -321,7 +328,7 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             .map_or((0, 0), |handler| (handler.1, handler.2));
         positions.extend([start, end]);
     }
-    let offsets = utf8_offsets(text, key.bom, &positions);
+    let offsets = utf8_offsets(&text, key.bom, &positions);
     for (index, (event, payload)) in decoded.into_iter().enumerate() {
         let (Some(anchor), start, end) = (
             offsets[index * 3],
@@ -448,9 +455,9 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
         return None;
     }
     let key = source_key(bytes);
-    let anchors = match (&key, std::str::from_utf8(bytes)) {
-        (Some(key), Ok(text)) => utf16_offsets(
-            text,
+    let anchors = match (&key, lone_surrogates::text(bytes)) {
+        (Some(key), Some((text, _))) => utf16_offsets(
+            &text,
             key.bom,
             &candidates
                 .iter()

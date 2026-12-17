@@ -1003,11 +1003,33 @@ void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
   const bool stack_artifact =
       kind == static_cast<std::uint16_t>(NativeArtifactKind::kStack) &&
       capture_origin == static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kRequestStack);
+  // The text of a compiled script or a Wasm module is answered once the
+  // receiver has settled it: the renderer calls a later repeat a duplicate only
+  // after the answer says the store holds the bytes.
+  const bool source_artifact =
+      (kind == static_cast<std::uint16_t>(NativeArtifactKind::kJavaScript) &&
+       (capture_origin ==
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kCompiledScript) ||
+        capture_origin ==
+            static_cast<std::uint16_t>(NativeArtifactCaptureOrigin::kDynamicJavaScript))) ||
+      kind == static_cast<std::uint16_t>(NativeArtifactKind::kWasm);
   std::function<void()> on_refused;
+  std::function<void()> on_stored;
   if (stack_artifact) {
     on_refused = [host = weak_factory_.GetWeakPtr(), creator_event_id] {
       if (host) {
         host->SendNativeStackArtifactRefused(creator_event_id);
+      }
+    };
+  } else if (source_artifact) {
+    on_refused = [host = weak_factory_.GetWeakPtr(), creator_event_id] {
+      if (host) {
+        host->SendNativeSourceArtifactSettled(creator_event_id, false);
+      }
+    };
+    on_stored = [host = weak_factory_.GetWeakPtr(), creator_event_id] {
+      if (host) {
+        host->SendNativeSourceArtifactSettled(creator_event_id, true);
       }
     };
   }
@@ -1015,7 +1037,14 @@ void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
       static_cast<NativeArtifactKind>(kind),
       static_cast<NativeArtifactCaptureOrigin>(capture_origin), creator_event_id,
       execution_context_id, frame_id, source_url, std::move(content), 0, std::move(on_refused),
-      std::move(content_released));
+      std::move(content_released), RendererOsPid(), std::move(on_stored));
+}
+
+void NativeProbeHost::SendNativeSourceArtifactSettled(const std::uint64_t creator_event_id,
+                                                      const bool stored) {
+  if (client_.is_bound()) {
+    client_->NativeSourceArtifactSettled(creator_event_id, stored);
+  }
 }
 
 void NativeProbeHost::SendNativeStackArtifactRefused(const std::uint64_t creator_event_id) {

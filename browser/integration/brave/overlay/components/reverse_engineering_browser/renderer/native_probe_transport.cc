@@ -19,6 +19,7 @@
 #include "base/location.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
@@ -89,6 +90,11 @@ void NativeProbeTransport::BindClient(
     mojo::PendingAssociatedReceiver<mojom::NativeProbeClient> receiver) {
   receiver_.reset();
   receiver_.Bind(std::move(receiver));
+  // The renderer's main thread handles the browser's answers, among them the
+  // return of artifact credit, so it is the one thread that never waits for
+  // credit (NativeProbeSink::SetCreditReceiverThread).
+  NativeProbeSink::Get().SetCreditReceiverThread(
+      static_cast<std::uint64_t>(base::PlatformThread::CurrentId().raw()));
 }
 
 void NativeProbeTransport::Configure(const std::uint64_t session_id,
@@ -231,6 +237,11 @@ void NativeProbeTransport::NativeStackArtifactRefused(const std::uint64_t creato
 
 void NativeProbeTransport::ReleaseArtifactCredit(const std::uint64_t bytes) {
   NativeProbeSink::Get().ReleaseArtifactCredit(bytes);
+}
+
+void NativeProbeTransport::NativeSourceArtifactSettled(const std::uint64_t creator_event_id,
+                                                       const bool stored) {
+  NativeProbeSink::Get().SourceArtifactSettled(creator_event_id, stored);
 }
 
 void NativeProbeTransport::GrantRecordingRings(const std::uint64_t session_id,
@@ -446,7 +457,7 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
   return true;
 }
 
-void NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
+bool NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
                                         const NativeArtifactCaptureOrigin capture_origin,
                                         const std::uint64_t creator_event_id,
                                         const std::uint64_t execution_context_id,
@@ -455,8 +466,8 @@ void NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
                                         const std::span<const std::uint8_t> content,
                                         const NativeRuntimeScript& script,
                                         const std::uint64_t credit_bytes) noexcept {
-  Get().EmitGeneratedArtifact(kind, capture_origin, creator_event_id, execution_context_id,
-                              frame_id, source_url, content, script, credit_bytes);
+  return Get().EmitGeneratedArtifact(kind, capture_origin, creator_event_id, execution_context_id,
+                                     frame_id, source_url, content, script, credit_bytes);
 }
 
 NativeProbeEmitStatus NativeProbeTransport::EmitEvent(
@@ -522,7 +533,7 @@ void NativeProbeTransport::CountExclusion(const std::uint8_t exclusion_class,
   }
 }
 
-void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
+bool NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
                                                  const NativeArtifactCaptureOrigin capture_origin,
                                                  const std::uint64_t creator_event_id,
                                                  const std::uint64_t execution_context_id,
@@ -536,7 +547,7 @@ void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
        script.capture_generation != NativeProbeSink::Get().RuntimeCaptureGeneration()) ||
       !*thread_host) {
     NativeProbeSink::Get().ReleaseArtifactCredit(credit_bytes);
-    return;
+    return false;
   }
   // The browser releases credit_bytes once it has copied the content out, on
   // every path, including a buffer it could not map.
@@ -547,6 +558,7 @@ void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
           creator_event_id, execution_context_id, frame_id, std::string(source_url),
           mojo_base::BigBuffer(content), script.script_id, script.is_eval,
           mojo_base::BigBuffer(script.source), script.session_id, credit_bytes);
+  return true;
 }
 
 NativeProbeTransport::WasmRecordBatch::WasmRecordBatch() = default;

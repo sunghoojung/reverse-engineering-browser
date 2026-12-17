@@ -9,7 +9,7 @@ use super::{
         Identity, IdentityKey, decode_identity, find_source, function_name, positions, wasm_names,
     },
 };
-use crate::{error::Result, evidence};
+use crate::{error::Result, evidence, lone_surrogates};
 use serde_json::{Value, json};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -77,7 +77,10 @@ fn load_source(
     if identity.wasm {
         source.names = wasm_names(&bytes);
     } else {
-        let text = String::from_utf8(bytes).map_err(|_| "source_not_utf8")?;
+        // U+FFFD for a lone surrogate keeps every byte offset and UTF-16 column.
+        let text = lone_surrogates::text(&bytes)
+            .map(|(text, _)| text.into_owned())
+            .ok_or("source_not_utf8")?;
         source.positions = positions(&text, offsets);
         source.text = Some(text);
     }

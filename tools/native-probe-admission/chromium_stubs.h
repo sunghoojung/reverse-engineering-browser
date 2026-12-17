@@ -10,8 +10,10 @@
 #include <unistd.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -22,6 +24,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -61,11 +64,47 @@ struct TimeTicks {
 inline int GetCurrentProcId() {
   return 1;
 }
-struct TestThreadId {
-  int raw() const { return 1; }
+struct TimeDelta {
+  std::int64_t milliseconds = 0;
+  constexpr std::int64_t InMilliseconds() const { return milliseconds; }
 };
+constexpr TimeDelta Milliseconds(const std::int64_t value) {
+  return {value};
+}
+// A thread's id is 1 unless a test says otherwise, so one test can play both
+// the thread that handles the browser's answers and the threads that compile.
+inline thread_local int test_thread_id = 1;
+struct TestThreadId {
+  int raw() const { return test_thread_id; }
+};
+// A test may make sleeping virtual, so a wait the sink measures on its own clock
+// costs no wall time and a slow runner cannot change what it proves. The clock
+// still moves on by what was slept, `test_sleep_hook` runs on the sleeping
+// thread after each sleep (a test's way to do something "while the thread
+// waits", at a clock reading instead of a wall-clock one), and a thread that
+// sleeps the clock past `test_sleep_limit_ns` stops the run: a wait that never
+// ends fails the test instead of hanging it.
+inline std::atomic<bool> test_sleep_virtual{false};
+inline std::atomic<std::int64_t> test_sleep_limit_ns{0};
+inline std::function<void()> test_sleep_hook;
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
+  // The test clock is fixed, so a sleeping thread moves it on by what it slept.
+  static void Sleep(TimeDelta delay) {
+    if (!test_sleep_virtual.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay.InMilliseconds()));
+    }
+    const std::int64_t now = test_now_ns.fetch_add(delay.InMilliseconds() * 1'000'000) +
+                             delay.InMilliseconds() * 1'000'000;
+    const std::int64_t limit = test_sleep_limit_ns.load();
+    if (limit != 0 && now > limit) {
+      std::cerr << "a thread slept past the fake clock's limit: a wait that never ends\n";
+      std::abort();
+    }
+    if (test_sleep_hook) {
+      test_sleep_hook();
+    }
+  }
 };
 class WritableSharedMemoryMapping {
  public:
@@ -303,13 +342,6 @@ inline void RunPostedTasks() {
   for (auto& task : tasks)
     task();
 }
-struct TimeDelta {
-  std::int64_t milliseconds = 0;
-  constexpr std::int64_t InMilliseconds() const { return milliseconds; }
-};
-constexpr TimeDelta Milliseconds(const std::int64_t value) {
-  return {value};
-}
 constexpr TimeDelta Seconds(const std::int64_t value) {
   return {value * 1000};
 }
@@ -476,6 +508,7 @@ struct NativeProbeClient {
   virtual void NativeGuestModuleStatus(std::uint64_t, std::uint64_t, bool) = 0;
   virtual void NativeStackArtifactRefused(std::uint64_t) = 0;
   virtual void ReleaseArtifactCredit(std::uint64_t) = 0;
+  virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
   virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
 struct NativeProbeHost {

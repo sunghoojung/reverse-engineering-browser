@@ -14,7 +14,7 @@ reb::NativeProbeEmitStatus RecordBacklogEvent(const NativeProbeEvent& event,
 // The harness plays a browser that has copied nothing out yet: content sent
 // as an artifact keeps its credit until the test releases it.
 std::uint64_t backlog_artifacts_taken = 0;
-void HoldBacklogArtifact(reb::NativeArtifactKind,
+bool HoldBacklogArtifact(reb::NativeArtifactKind,
                          reb::NativeArtifactCaptureOrigin,
                          std::uint64_t,
                          std::uint64_t,
@@ -24,6 +24,7 @@ void HoldBacklogArtifact(reb::NativeArtifactKind,
                          const reb::NativeRuntimeScript&,
                          std::uint64_t) noexcept {
   ++backlog_artifacts_taken;
+  return true;
 }
 std::uint64_t BacklogFrame() noexcept {
   return 8;

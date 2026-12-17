@@ -57,7 +57,7 @@ reb::NativeProbeEmitStatus EmitEvent(const reb::NativeProbeEvent& event,
 void EmitBrowserEvent(const reb::NativeProbeEvent& event) noexcept {
   browser_events.push_back(event);
 }
-void EmitArtifact(reb::NativeArtifactKind kind,
+bool EmitArtifact(reb::NativeArtifactKind kind,
                   reb::NativeArtifactCaptureOrigin origin,
                   std::uint64_t creator,
                   std::uint64_t context,
@@ -92,6 +92,7 @@ void EmitArtifact(reb::NativeArtifactKind kind,
     reconfigure_after_artifact = false;
     Configure();
   }
+  return true;
 }
 void Configure() {
   browser.SetEmitter(&EmitBrowserEvent, kSession, kVmMask, kForever);

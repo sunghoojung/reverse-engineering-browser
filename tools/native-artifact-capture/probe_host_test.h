@@ -43,6 +43,10 @@ struct RecordingProbeClient final : reb::mojom::NativeProbeClient {
     refused_stacks.push_back(creator);
   }
   void ReleaseArtifactCredit(std::uint64_t bytes) override { released_credit.push_back(bytes); }
+  void NativeSourceArtifactSettled(std::uint64_t creator, bool stored) override {
+    settled_sources.emplace_back(creator, stored);
+  }
+  std::vector<std::pair<std::uint64_t, bool>> settled_sources;
   void GrantRecordingRings(std::uint64_t session_id, std::vector<base::File> rings) override {
     ring_grants.push_back({session_id, rings.size()});
   }

@@ -336,6 +336,7 @@ async function checkSummary(ui) {
   assert.throws(() => ui.sourceFactsPosition(bytes, {start:snowOffset + 1, end:snowOffset + 3}));
   assert.equal(ui.sourceFactsPosition(bytes, {start:0, end:bytes.length}).multiline, true);
   assert.equal(ui.sourceFactsPosition(new Uint8Array(), {start:0, end:0}).column, 0);
+  checkLoneSurrogates(ui);
   return {bytes, artifact, server, snowOffset};
 }
 
@@ -486,10 +487,45 @@ async function checkController(ui, {bytes, artifact, server, snowOffset}) {
   console.log('PASS Sources facts identity, UTF-8/BOM ranges, owned streams without byte or chunk budgets, repeated loads, paged rows, cancellation, stale responses and hash checks');
 }
 
+// Stored compiled script text keeps each lone surrogate as its own three-byte
+// sequence. Readers show U+FFFD for it at the same byte and UTF-16 offsets and
+// say so; the verified bytes are never changed.
+function checkLoneSurrogates(ui) {
+  // 'var s = "', a lone lead, a valid pair, a lone trail, then '";\nnext'.
+  const stored = new Uint8Array([...new TextEncoder().encode('var s = "'), 0xED, 0xA0, 0xBD, 0xF0, 0x9F, 0x98, 0x80, 0xED, 0xB0, 0x80, ...new TextEncoder().encode('";\nnext')]);
+  assert.throws(() => new TextDecoder('utf-8', {fatal: true}).decode(stored), 'the stored text is not valid UTF-8');
+  const shown = ui.sourceLoneSurrogates(stored);
+  assert.equal(shown.count, 2);
+  assert.equal(shown.bytes.length, stored.length, 'the swap keeps every byte offset');
+  assert.notEqual(shown.bytes, stored, 'the swap is on a copy');
+  assert.deepEqual([...stored.subarray(9, 12)], [0xED, 0xA0, 0xBD], 'the verified bytes are unchanged');
+  const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(shown.bytes);
+  assert.equal(text, 'var s = "\uFFFD\u{1F600}\uFFFD";\nnext');
+  // The same UTF-16 offsets as the surrogates had: one unit each.
+  assert.equal(text.indexOf('\n'), 'var s = "'.length + 1 + 2 + 1 + 2);
+  const plain = new TextEncoder().encode('const a = 1;');
+  assert.equal(ui.sourceLoneSurrogates(plain).bytes, plain, 'text without one is returned as is');
+  assert.equal(ui.sourceLoneSurrogates(plain).count, 0);
+  // A form cut short by the end, and other damage, stay for the lossy fallback.
+  assert.equal(ui.sourceLoneSurrogates(new Uint8Array([0x61, 0xED, 0xA0])).count, 0);
+  assert.equal(ui.sourceLoneSurrogates(new Uint8Array([0xED, 0x9F, 0xBF])).count, 0, 'U+D7FF is a character');
+  assert.equal(ui.sourceLoneSurrogates(new Uint8Array([0xED, 0xA0, 0x41])).count, 0);
+  // Byte navigation reads the shown text, so a range after a surrogate lands where the editor shows it.
+  const at = new TextEncoder().encode('var s = "').length;
+  const position = ui.sourceFactsPosition(stored, {start: stored.length - 4, end: stored.length});
+  assert.deepEqual([position.line, position.length], [1, 4]);
+  const surrogate = ui.sourceFactsPosition(stored, {start: at, end: at + 3});
+  assert.deepEqual([surrogate.line, surrogate.column, surrogate.length], [0, 9, 1]);
+  assert.throws(() => ui.sourceFactsPosition(stored, {start: at + 1, end: at + 3}), 'inside the three bytes is not a character');
+  assert.equal(ui.sourceLoneSurrogateNote(0), '');
+  assert.equal(ui.sourceLoneSurrogateNote(1), '1 lone surrogate shown as U+FFFD (display only; the retained bytes are unchanged)');
+  assert.match(ui.sourceLoneSurrogateNote(2), /^2 lone surrogates shown as U\+FFFD/);
+}
+
 export async function checkSourceFactsUI(root) {
   const ui = runInNewContext(
     (await readFile(join(root, 'apps/research-ui/source_facts.js'), 'utf8')) +
-    ';({sourceFactsIdentity,sourceFactsUnavailable,isSourceFactsReport,isSourceFactsPage,sourceFactsRequest,sourceFactsRowsURL,sourceFactsPosition,sourceFactsReadBytes,createSourceFactsController,sourceFactsReferenceTarget,sourceFactsOperationSummary})',
+    ';({sourceFactsIdentity,sourceFactsUnavailable,isSourceFactsReport,isSourceFactsPage,sourceFactsRequest,sourceFactsRowsURL,sourceFactsPosition,sourceLoneSurrogates,sourceLoneSurrogateNote,sourceFactsReadBytes,createSourceFactsController,sourceFactsReferenceTarget,sourceFactsOperationSummary})',
     {TextEncoder, TextDecoder, Uint8Array, AbortController, setTimeout, clearTimeout, setInterval, clearInterval, fetch, crypto, Response},
   );
   const reference = factsReferenceFixture();

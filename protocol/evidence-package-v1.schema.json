@@ -795,7 +795,12 @@
             "network_request",
             "request_stack",
             "stack_script",
-            "compiled_script"
+            "compiled_script",
+            "webassembly_streaming",
+            "webassembly_embedder_compile",
+            "webassembly_imported",
+            "webassembly_deserialized",
+            "webassembly_validate"
           ]
         },
         "kind": {
@@ -813,7 +818,8 @@
             "request_headers",
             "response_headers",
             "cookie_list",
-            "stack"
+            "stack",
+            "wasm_error"
           ]
         },
         "byte_size": {

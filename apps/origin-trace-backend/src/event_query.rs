@@ -480,8 +480,8 @@ pub fn events_document(
     document
 }
 
-/// Puts the decoded Wasm observation, JavaScript invocation or broker refusal
-/// object beside each payload of an event page, as every page that returns
+/// Puts the decoded Wasm observation, JavaScript invocation, broker refusal or
+/// compiled script object beside each payload of an event page, as every page that returns
 /// events shows it.
 /// Debugger observations are decoded by the filtered and waiting reads only
 /// (`request_stack::ObservationSites`): the UI's polling window does not use
@@ -490,6 +490,7 @@ pub(crate) fn annotate_events(events: &mut [Value]) {
     crate::vm_opcode::annotate_wasm_observations(events);
     crate::js_invocation::annotate(events);
     crate::broker_refusal::annotate(events);
+    crate::compiled_script::annotate(events);
 }
 
 /// The waiting read stops at this many concurrent callers rather than queue.

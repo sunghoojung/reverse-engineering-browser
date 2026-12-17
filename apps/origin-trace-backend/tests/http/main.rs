@@ -22,6 +22,7 @@ mod float32;
 mod graph_layout;
 mod js_invocation_live;
 mod js_invocation_sites;
+mod lone_surrogates;
 mod openapi_contract;
 mod openapi_responses;
 mod origin_trace;

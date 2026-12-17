@@ -367,12 +367,27 @@ fn artifact_plan(
     let creator = if creator_id == 0 {
         None
     } else if let Some(capture) = &capture {
+        // A renderer's creator record is named by its own process, which the
+        // browser's result event carries as initiator_process_id with the
+        // record's sequence as parent_event_id. The browser's own creators
+        // (a response body, request content) share the event's process, and
+        // there initiator_process_id names the renderer that made the request.
+        let renderer_creator = !matches!(
+            record["capture_origin"].as_str(),
+            None | Some("unknown" | "network_response" | "network_request")
+        );
+        let initiator = unsigned(&capture["initiator_process_id"]);
+        let process = if renderer_creator && initiator != 0 {
+            initiator
+        } else {
+            unsigned(&capture["process_id"])
+        };
         find_events(
             reader,
             &stores.events,
             end,
             session,
-            Some(unsigned(&capture["process_id"])),
+            Some(process),
             creator_id,
         )?
         .into_iter()

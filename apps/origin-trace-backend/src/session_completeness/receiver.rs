@@ -1,4 +1,5 @@
 //! The artifact receiver's stop record and what it left in the store.
+use super::artifact_store::{Contents, Manifest, Store};
 use super::stop_schema::{self, RECEIVER_RUNNING, RECEIVER_STOPPED};
 use super::{Cause, Certainty, Inputs, files::Record, plural, text};
 use serde_json::{Value, json};
@@ -16,8 +17,44 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
         Record::Present(configuration) => configuration["artifact_receiver"] != false,
         _ => true,
     };
+    let (mut summary, stop) = stop_record(inputs, expected, causes);
+    // The receiver and the broker are one session's two writers. Only on
+    // their sockets are they bound to a session: reading standard input they
+    // are bound to none and say 0.
+    if let (Some(record), Record::Present(broker)) = (stop, &files.broker_stop)
+        && record["mode"] == "socket"
+        && broker["mode"] == "socket"
+        && let (Some(receiver), Some(session)) =
+            (record["session_id"].as_str(), broker["session_id"].as_str())
+        && receiver != session
+    {
+        causes.push(Cause::new(
+            "stop_records_disagree_on_session",
+            Certainty::Unproven,
+            format!(
+                "The artifact receiver's stop record is for session {receiver} and the broker's is for session {session}, so one of them does not describe this session."
+            ),
+        ));
+    }
+    if expected && files.receiver_active != Some(true) {
+        let store = &files.artifact_store;
+        summary["artifact_store"] = store_summary(store);
+        store_causes(store, stop, causes);
+    }
+    summary
+}
+
+/// The receiver's stop record, read for its own causes. It is returned when
+/// the receiver stopped and the record holds every field of that kind, so the
+/// store can be compared with what the receiver said it held.
+fn stop_record<'a>(
+    inputs: &'a Inputs<'_>,
+    expected: bool,
+    causes: &mut Vec<Cause>,
+) -> (Value, Option<&'a Value>) {
+    let files = inputs.files;
     if !expected {
-        return json!({"state": "not_used"});
+        return (json!({"state": "not_used"}), None);
     }
     if files.receiver_active == Some(true) {
         causes.push(Cause::new(
@@ -25,7 +62,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
             Certainty::Unproven,
             "The artifact receiver is still running, so its final counts do not exist yet.",
         ));
-        return json!({"state": "running"});
+        return (json!({"state": "running"}), None);
     }
     let record = match &files.receiver_stop {
         Record::Absent => {
@@ -34,7 +71,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
                 Certainty::Unproven,
                 "The artifact receiver left no stop record. This session was recorded before stop records existed, or its receiver was killed before it could create one, so the streams it held and its final sync are not known.",
             ));
-            return json!({"state": "unknown"});
+            return (json!({"state": "unknown"}), None);
         }
         Record::Unreadable(why) => {
             causes.push(Cause::new(
@@ -42,7 +79,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
                 Certainty::Unproven,
                 format!("The artifact receiver's stop record cannot be used: {why}."),
             ));
-            return json!({"state": "unknown"});
+            return (json!({"state": "unknown"}), None);
         }
         Record::Present(record) if record["schema"] == "reb-receiver-stop-v1" => record,
         Record::Present(_) => {
@@ -51,7 +88,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
                 Certainty::Unproven,
                 "The artifact receiver's stop record is not a reb-receiver-stop-v1 record.",
             ));
-            return json!({"state": "unknown"});
+            return (json!({"state": "unknown"}), None);
         }
     };
     // A record that lacks a group or a field, or holds one of the wrong type,
@@ -79,7 +116,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
             )
             .with("problems", json!(shape)),
         );
-        return json!({"state": record["state"], "valid": false});
+        return (json!({"state": record["state"], "valid": false}), None);
     }
     let summary = if running {
         json!({"state": "running", "recovery": record["recovery"]})
@@ -209,5 +246,173 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
             .count(killed),
         );
     }
-    summary
+    (summary, (!running).then_some(record))
+}
+
+/// What the store holds, as the answer shows it.
+fn store_summary(store: &Store) -> Value {
+    let manifest = match &store.manifest {
+        Manifest::Absent => json!({"state": "absent"}),
+        Manifest::Unreadable(why) => json!({"state": "unreadable", "reason": why}),
+        Manifest::Present { bytes } => json!({
+            "state": "present", "bytes": text(*bytes),
+            "entries": text(store.scan.entries), "damaged_lines": text(store.scan.damaged()),
+            "read_to_end": store.scan.done,
+        }),
+    };
+    let contents = match store.contents() {
+        Contents::Nothing => json!({"state": "nothing_stored"}),
+        Contents::NotChecked => json!({"state": "not_checked"}),
+        Contents::Checking { checked, of } => {
+            json!({"state": "checking", "checked": text(checked), "of": text(of)})
+        }
+        Contents::Checked => json!({"state": "checked"}),
+        Contents::Mismatch(count) => json!({"state": "mismatch", "mismatched": text(count)}),
+    };
+    json!({
+        "manifest": manifest,
+        "blobs": {"missing": text(store.scan.missing), "changed": text(store.scan.changed)},
+        "contents": contents,
+    })
+}
+
+/// Compares the stop record with the store, and reads the store for blobs the
+/// manifest names that are not there as named. `stop` is the record of a
+/// receiver that stopped; a killed one has none, and only the blobs are read.
+fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
+    let scan = &store.scan;
+    let bytes = match &store.manifest {
+        Manifest::Unreadable(why) => {
+            causes.push(Cause::new(
+                "artifact_manifest_unreadable",
+                Certainty::Unproven,
+                format!("The artifact manifest cannot be read ({why}), so what it holds cannot be compared with what the receiver accepted."),
+            ));
+            return;
+        }
+        Manifest::Absent => None,
+        Manifest::Present { bytes } => Some(*bytes),
+    };
+    if let Some(record) = stop {
+        let accepted = number(record, "artifacts", "accepted");
+        let recorded = number(record, "artifacts", "manifest_bytes");
+        let listed = scan.entries.saturating_add(scan.damaged());
+        let short_bytes = bytes.unwrap_or(0) < recorded;
+        // The count is read only when the manifest was read to its end.
+        let short_lines = scan.done && listed < accepted;
+        if short_bytes || short_lines {
+            let shortfall = recorded.saturating_sub(bytes.unwrap_or(0));
+            causes.push(
+                Cause::new(
+                    "artifact_manifest_short",
+                    Certainty::Loss,
+                    format!(
+                        "The artifact receiver stopped saying it accepted {} and held a manifest of {} bytes; the manifest on disk is {} and lists {}. Artifacts it acknowledged are not in this store.",
+                        plural(accepted, "artifact", "artifacts"),
+                        text(recorded),
+                        match bytes {
+                            Some(bytes) => format!("{bytes} bytes"),
+                            None => "absent".to_owned(),
+                        },
+                        plural(listed, "line", "lines"),
+                    ),
+                )
+                .count(accepted.saturating_sub(listed).max(u64::from(short_bytes)))
+                .with("manifest_bytes_recorded", json!(text(recorded)))
+                .with("manifest_bytes_found", json!(text(bytes.unwrap_or(0))))
+                .with("bytes_missing", json!(text(shortfall)))
+                .with("accepted", json!(text(accepted)))
+                .with("lines_found", json!(text(listed))),
+            );
+        } else if bytes.unwrap_or(0) > recorded {
+            causes.push(
+                Cause::new(
+                    "artifact_manifest_grown",
+                    Certainty::Unproven,
+                    format!(
+                        "The artifact manifest is {} bytes but the receiver stopped saying it held {}. Something wrote to it after the receiver stopped, so the stop record no longer describes it.",
+                        text(bytes.unwrap_or(0)),
+                        text(recorded)
+                    ),
+                )
+                .with("manifest_bytes_recorded", json!(text(recorded)))
+                .with("manifest_bytes_found", json!(text(bytes.unwrap_or(0)))),
+            );
+        }
+    }
+    if scan.damaged() > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_manifest_damaged",
+                Certainty::Unproven,
+                format!(
+                    "{} of the artifact manifest do not read as artifact records ({}), so what they held cannot be checked against the receiver's counts or the blobs.",
+                    plural(scan.damaged(), "line", "lines"),
+                    scan.first.as_deref().unwrap_or("no detail"),
+                ),
+            )
+            .count(scan.damaged()),
+        );
+    }
+    if !scan.done && bytes.is_some() {
+        causes.push(
+            Cause::new(
+                "artifact_store_unchecked",
+                Certainty::Unproven,
+                format!(
+                    "The artifact store was read to byte {} of {}, so what is past that is not compared with the receiver's counts yet. Ask again in a moment.",
+                    text(scan.offset()),
+                    text(bytes.unwrap_or(0))
+                ),
+            )
+            .with("read_to", json!(text(scan.offset())))
+            .with("manifest_bytes", json!(text(bytes.unwrap_or(0)))),
+        );
+    }
+    if scan.missing > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_blobs_missing",
+                Certainty::Loss,
+                format!(
+                    "{} name a stored file that is not there ({}), so those artifacts cannot be read.",
+                    plural(scan.missing, "manifest entry", "manifest entries"),
+                    scan.first.as_deref().unwrap_or("no detail"),
+                ),
+            )
+            .count(scan.missing),
+        );
+    }
+    if scan.changed > 0 {
+        causes.push(
+            Cause::new(
+                "artifact_blobs_changed",
+                Certainty::Loss,
+                format!(
+                    "{} name a stored file that is not the size or kind the entry names ({}), so those artifacts are not what was captured.",
+                    plural(scan.changed, "manifest entry", "manifest entries"),
+                    scan.first.as_deref().unwrap_or("no detail"),
+                ),
+            )
+            .count(scan.changed),
+        );
+    }
+    if let Contents::Mismatch(count) = store.contents() {
+        let why = store
+            .deep
+            .as_ref()
+            .and_then(|deep| deep.first.as_deref())
+            .unwrap_or("no detail");
+        causes.push(
+            Cause::new(
+                "artifact_blobs_corrupt",
+                Certainty::Loss,
+                format!(
+                    "{} name a stored file whose contents hash to something else than its name ({why}), so those artifacts are not what was captured.",
+                    plural(count, "manifest entry", "manifest entries"),
+                ),
+            )
+            .count(count),
+        );
+    }
 }

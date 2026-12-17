@@ -68,6 +68,9 @@ fi
 if [[ "${capture_request_content}" == 1 ]]; then
   brave_arguments+=(--reb-capture-request-content)
 fi
+if [[ "${complete_recording_state:-off}" == on ]]; then
+  brave_arguments+=(--reb-complete-recording)
+fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
   brave_arguments+=(--reb-capture-browser-internal)
 fi

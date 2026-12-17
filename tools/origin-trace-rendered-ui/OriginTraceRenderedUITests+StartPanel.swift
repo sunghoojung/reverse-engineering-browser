@@ -142,7 +142,7 @@ extension OriginTraceRenderedUITests {
     let focus = { try await ui.json("__rebUiProbe.focusState()") }
     let checked = "Object.fromEntries([...document.querySelectorAll('#session-panel input[id^=\"session-panel-option-\"]')].map(box => [box.id.replace('session-panel-option-', ''), box.checked]))"
     let advancedKeys = ["request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "native-debugger",
-                        "document-start", "canvas-images", "browser-internal", "extension-traffic"]
+                        "complete-recording", "document-start", "canvas-images", "browser-internal", "extension-traffic"]
     let startFails = { (name: String) in
       try await ui.click("#session-panel-start")
       try await ui.waitUntil("document.querySelector('#session-panel')?.dataset.state === 'failed'", "\(name): Start did not report its failure")
@@ -192,8 +192,8 @@ extension OriginTraceRenderedUITests {
         let defaults = try await ui.json(checked)
         XCTAssertEqual(defaults as? [String: Bool], ["fresh-profile": false, "request-stacks": true, "promise-stacks": false, "wasm-dispatch": true,
           "wasm-every-record": false,
-          "ignore-debugger-statements": true, "native-debugger": false, "document-start": true, "canvas-images": true, "browser-internal": false,
-          "extension-traffic": false],
+          "ignore-debugger-statements": true, "native-debugger": false, "complete-recording": false, "document-start": true, "canvas-images": true,
+          "browser-internal": false, "extension-traffic": false],
           "\(name): app sessions start with the defaults: \(defaults)")
         let text = try await panelText(ui)
         XCTAssertFalse(text.contains("REB_"), "\(name): the panel names no environment variable: \(text)")
@@ -211,11 +211,31 @@ extension OriginTraceRenderedUITests {
         try await startFails(name)
       }
 
+      // Complete recording shows what it brings as on and held, and turning it
+      // off leaves every other choice as it was.
+      try await openStartPanel(ui)
+      try await ui.click("#session-panel-advanced")
+      try await ui.click("#session-panel-option-request-stacks")
+      let before = try await ui.json(checked)
+      try await ui.click("#session-panel-option-complete-recording")
+      try await ui.click("#session-panel-option-wasm-every-record")
+      let complete = try await ui.json(checked)
+      for key in ["complete-recording", "request-stacks", "wasm-dispatch", "wasm-every-record"] {
+        XCTAssertEqual(complete[key] as? Bool, true, "complete recording keeps \(key) on: \(complete)")
+      }
+      let part = try await panelText(ui)
+      XCTAssertTrue(part.contains("Part of complete recording; turn that off to change it."), "a held option says why: \(part)")
+      _ = try await ui.reveal("#session-panel-option-complete-recording", block: "center")
+      try await assertStartPanelFits(ui, "start panel complete recording")
+      try await ui.screenshot("start-panel-complete-recording")
+      try await ui.click("#session-panel-option-complete-recording")
+      let after = try await ui.json(checked)
+      XCTAssertEqual(after as? [String: Bool], before as? [String: Bool], "turning complete recording off brings the earlier choices back: \(after)")
+      try await ui.click("#session-panel-option-request-stacks")
+
       // Choose: Promise stacks brings request stacks with it, and loses them
       // with them; Wasm off, browser-internal traffic on, Fresh profile, and
       // the pausing debugger experiment, which says what pausing does.
-      try await openStartPanel(ui)
-      try await ui.click("#session-panel-advanced")
       try await ui.click("#session-panel-option-request-stacks")
       try await ui.click("#session-panel-option-promise-stacks")
       var chosen = try await ui.json(checked)
@@ -232,6 +252,9 @@ extension OriginTraceRenderedUITests {
       XCTAssertTrue(fresh.contains("The research profile is left as it is"), "Fresh profile says what it leaves: \(fresh)")
       XCTAssertTrue(fresh.contains("Pausing debugger (experiment)") && fresh.contains("the page can detect it")
         && fresh.contains("never for passive observation"), "the experiment says what pausing does: \(fresh)")
+      XCTAssertTrue(fresh.contains("Complete recording (experiment)") && fresh.contains("a script can notice that")
+        && fresh.contains("many gigabytes of disk") && fresh.contains("never for passive observation of public pages"),
+        "complete recording says what it costs and where it may be used: \(fresh)")
       try await assertStartPanelFits(ui, "start panel chosen options")
       try await ui.screenshot("start-panel-options-chosen")
       try await ui.click("#session-panel .session-panel-mode[data-mode='metadata']")

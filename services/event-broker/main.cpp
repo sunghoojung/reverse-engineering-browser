@@ -62,14 +62,20 @@ constexpr std::uint64_t kSyncIntervalNs = 1'000'000'000ULL;
 // bounded by this alone. `--drain-seconds` shortens it for tests.
 constexpr std::uint64_t kDefaultDrainSeconds = 30;
 // A stop that leaves the browser running (SIGUSR1 from the stop-capture
-// request) or the session deadline ends capture without the browser going
-// away, so it has no final counts to send and nothing marks the end of its
-// stream. The broker reads what the browser had already sent, until the
-// connection closes, 250 ms pass with nothing to read or this bound. A browser
-// still connected afterwards is a drain that did not complete, and the verdict
-// says so.
+// request) ends capture without the browser going away, so it has no final
+// counts to send and nothing marks the end of its stream. The broker reads
+// what the browser had already sent, until the connection closes, 250 ms pass
+// with nothing to read or this bound. A browser still connected afterwards is
+// a drain that did not complete because the capture was stopped, not the
+// browser, and the verdict names it as an exclusion.
 constexpr std::uint64_t kCaptureStopBoundNs = 2'000'000'000ULL;
 constexpr std::uint64_t kCaptureStopQuietNs = 250'000'000ULL;
+// The session deadline is known to the browser too, so it can end its streams
+// at the deadline (reason session_expired) and keep the connection. The broker
+// waits for those end records for this long after the deadline, the same
+// allowance a record's own time gets (SessionPolicy::kExpiryAllowanceNs), and
+// stops waiting 250 ms after the last end record it read.
+constexpr std::uint64_t kDeadlineEndBoundNs = reb::SessionPolicy::kExpiryAllowanceNs;
 
 struct Options final {
   std::string store_path;
@@ -398,13 +404,36 @@ bool IsCleanEnding(const Ending ending) noexcept {
          ending == Ending::kSessionExpired;
 }
 
+// Why a drain ran: the session is ending and the browser goes with it
+// (SIGTERM, SIGINT), capture was stopped while the browser carries on
+// (SIGUSR1), or the session's deadline passed.
+enum class DrainKind { kSessionEnd, kCaptureStop, kDeadline };
+
+const char* DrainKindName(const DrainKind kind) noexcept {
+  switch (kind) {
+    case DrainKind::kSessionEnd:
+      return "session_end";
+    case DrainKind::kCaptureStop:
+      return "capture_stop";
+    case DrainKind::kDeadline:
+      return "deadline";
+  }
+  return "session_end";
+}
+
 struct Outcome final {
   Ending ending = Ending::kEndOfStream;
   bool connected = false;
   // Whether a stop or the deadline read the rest of what the browser had sent.
   bool drain_attempted = false;
   bool drain_completed = true;
+  DrainKind drain_kind = DrainKind::kSessionEnd;
+  // The drain ended because its wait passed with the browser still connected
+  // and nothing half read, not because a read failed.
+  bool drain_browser_open = false;
   std::uint64_t drained_records = 0;
+  // Stream end records read while draining, which the browser sent at the stop.
+  std::uint64_t drained_stream_ends = 0;
   // Records read from the browser's connection, whatever became of them, and
   // the bytes of a record that the connection ended in the middle of. A
   // browser that connected and delivered nothing reads as zero here.
@@ -601,27 +630,44 @@ BatchResult StoreBatch(Outputs& out,
 // Anything else is not: the bound passes with the browser still connected, a
 // read fails, the connection ends inside a record, or a record cannot be
 // stored. A partial record left in the buffer is reported in bytes.
+//
+// How long it waits depends on why it runs. A session end waits for the
+// browser to close, up to the drain bound. A capture stop reads what is
+// already there and stops after a quiet moment. A deadline waits for the
+// stream end records the browser writes at its own deadline: the first can
+// take until the bound, and the drain ends 250 ms after the last one.
 void Drain(const int descriptor,
            const Options& options,
-           const bool until_closed,
+           const DrainKind kind,
            SocketEventReader& reader,
            Outputs& out,
            Outcome& outcome) {
   outcome.drain_attempted = true;
+  outcome.drain_kind = kind;
+  const bool until_closed = kind == DrainKind::kSessionEnd;
   const std::uint64_t bound =
-      MonotonicTimeNs() + (until_closed ? DrainBoundNs(options) : kCaptureStopBoundNs);
+      MonotonicTimeNs() + (until_closed                   ? DrainBoundNs(options)
+                           : kind == DrainKind::kDeadline ? kDeadlineEndBoundNs
+                                                          : kCaptureStopBoundNs);
   std::array<reb::EventRecord, kSocketEventBatchCapacity> events{};
   std::string error;
   for (;;) {
     if (MonotonicTimeNs() >= bound) {
       outcome.drain_completed = false;
-      outcome.detail = "the browser did not close the connection before the drain bound";
+      outcome.drain_browser_open = true;
+      outcome.detail = until_closed
+                           ? "the browser did not close the connection before the drain bound"
+                           : "the browser was still connected when capture stopped";
       break;
     }
     std::size_t count = 0;
     const std::uint64_t now = MonotonicTimeNs();
+    // A deadline drain that has read no end record yet waits as long as it may.
+    const bool waiting_for_first_end =
+        kind == DrainKind::kDeadline && outcome.drained_stream_ends == 0;
     const TimedReadStatus status = reader.ReadBatch(
-        descriptor, events, until_closed ? bound : std::min(bound, now + kCaptureStopQuietNs),
+        descriptor, events,
+        until_closed || waiting_for_first_end ? bound : std::min(bound, now + kCaptureStopQuietNs),
         count, error, false);
     if (status == TimedReadStatus::kEndOfFile) {
       break;
@@ -629,6 +675,7 @@ void Drain(const int descriptor,
     if (status == TimedReadStatus::kExpired) {
       // The browser is still connected: whatever it sends next is not read.
       outcome.drain_completed = false;
+      outcome.drain_browser_open = true;
       outcome.detail = until_closed
                            ? "the browser did not close the connection before the drain bound"
                            : "the browser was still connected when capture stopped";
@@ -645,6 +692,11 @@ void Drain(const int descriptor,
     }
     outcome.drained_records += count;
     outcome.records_received += count;
+    for (std::size_t index = 0; index < count; ++index) {
+      if (events[index].header.type == reb::EventType::kCaptureStreamEnd) {
+        ++outcome.drained_stream_ends;
+      }
+    }
     const BatchResult stored =
         StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), count));
     if (stored == BatchResult::kSessionMismatch) {
@@ -661,6 +713,7 @@ void Drain(const int descriptor,
   outcome.partial_bytes = reader.BufferedBytes();
   if (outcome.partial_bytes != 0) {
     outcome.drain_completed = false;
+    outcome.drain_browser_open = false;
   }
 }
 
@@ -745,7 +798,7 @@ Outcome IngestSocket(const int descriptor,
       }
       std::cerr << "Capture session expired\n";
       outcome.ending = Ending::kSessionExpired;
-      Drain(descriptor, options, false, reader, out, outcome);
+      Drain(descriptor, options, DrainKind::kDeadline, reader, out, outcome);
       return outcome;
     }
     if (event_status == TimedReadStatus::kStopped) {
@@ -755,7 +808,10 @@ Outcome IngestSocket(const int descriptor,
       // broker reads until it closes the connection. SIGUSR1 stops capture
       // while the browser carries on.
       const int signal = reb::services::StopSignal::Signal();
-      Drain(descriptor, options, signal == SIGTERM || signal == SIGINT, reader, out, outcome);
+      Drain(
+          descriptor, options,
+          signal == SIGTERM || signal == SIGINT ? DrainKind::kSessionEnd : DrainKind::kCaptureStop,
+          reader, out, outcome);
       return outcome;
     }
     if (event_status == TimedReadStatus::kError) {
@@ -874,7 +930,10 @@ std::string StopRecord(const Options& options,
   record.Raw("drain", JsonObject()
                           .Bool("attempted", outcome.drain_attempted)
                           .Bool("completed", outcome.drain_completed)
+                          .String("kind", DrainKindName(outcome.drain_kind))
+                          .Bool("browser_open", outcome.drain_browser_open)
                           .Number("records", outcome.drained_records)
+                          .Number("stream_ends", outcome.drained_stream_ends)
                           .Number("partial_bytes", outcome.partial_bytes)
                           .Finish());
   record.Raw("stores", JsonObject()

@@ -165,17 +165,23 @@ full disk cannot stop the final write and a killed broker leaves the
 `running` record it began with. It holds the final counters (received, stored,
 expired, category-rejected, queue drops, sequence gaps, evictions, saturation),
 how the broker ended, whether the data reached the medium, and the drain
-outcome and the connection (whether a browser authenticated and how many
-records it sent). On SIGTERM or SIGINT, which end the session and the browser
+outcome (what ended the session, `drain.kind`, whether the browser was still
+open, and how many stream end records the drain itself read) and the
+connection (whether a browser authenticated and how many records it sent,
+which a reader holds to the counters). On SIGTERM or SIGINT, which end the session and the browser
 with it, the broker keeps reading until the browser closes the connection, up
 to 30 seconds, so the browser's final `capture_stream_end` records are not
 lost to the stop; a quiet moment does not end that drain. `drain.completed` is
 false when the browser is still connected at the bound or the connection ended
 inside a record, and `drain.partial_bytes` says how many bytes of that record
-were read. On SIGUSR1 (stop capturing; the browser keeps running) or the
-session deadline the broker reads until end of stream, 250 ms of silence or a
-2 second bound, and reports the drain incomplete if the browser is still
-connected. `--drain-seconds N` shortens or lengthens the 30 second bound for
+were read. On SIGUSR1 (stop capturing; the browser keeps running) the broker
+reads until end of stream, 250 ms of silence or a 2 second bound. At the
+session deadline it waits for the stream end records the browser writes at its
+own deadline, up to the 5 second allowance for the first and then 250 ms of
+silence. Both leave the browser connected, so `drain.completed` is false and
+`drain.browser_open` true, which a reader names as an exclusion (the capture
+was stopped under a running browser) and not as a loss.
+`--drain-seconds N` shortens or lengthens the 30 second bound for
 tests. The launcher stops the browser first, so the connection is normally
 closed before the broker is signalled. A record is judged against the session
 deadline by the time it carries, with a 5 second allowance, not by when it

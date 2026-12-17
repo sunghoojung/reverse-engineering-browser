@@ -8,7 +8,7 @@ use crate::{
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The stored counts the answer lists, read at one position of the index.
 pub(super) struct Stored {
@@ -22,6 +22,8 @@ pub(super) struct Stored {
     frames: Vec<Value>,
     frames_total: u64,
     pub(super) exclusions: BTreeMap<u8, u64>,
+    /// The (session, process) pairs that wrote an exclusion record.
+    pub(super) exclusion_processes: BTreeSet<(u64, u64)>,
     /// artifact_capture_failed reasons, most frequent first.
     pub(super) failures: Vec<(String, u64)>,
     pub(super) content: Vec<(String, String, u64)>,
@@ -54,6 +56,7 @@ impl Stored {
             frames: Vec::new(),
             frames_total: 0,
             exclusions: BTreeMap::new(),
+            exclusion_processes: BTreeSet::new(),
             failures: Vec::new(),
             content: Vec::new(),
             unattributed_blocks: 0,
@@ -155,21 +158,26 @@ impl Stored {
             }));
         }
         let mut exclusions = BTreeMap::new();
+        let mut exclusion_processes = BTreeSet::new();
         let (mut unattributed_blocks, mut unattributed_lists) = (0u64, 0u64);
         let newest = connection
-            .prepare_cached("SELECT kind, class, count FROM summary_newest")
+            .prepare_cached("SELECT kind, class, count, session, process FROM summary_newest")
             .sql()?
             .query_map([], |row| {
                 Ok((
                     row.get::<_, i64>(0)?,
                     row.get::<_, u8>(1)?,
                     row.get::<_, i64>(2)? as u64,
+                    (row.get::<_, i64>(3)? as u64, row.get::<_, i64>(4)? as u64),
                 ))
             })
             .sql()?
             .map(|row| row.sql())
             .collect::<Result<Vec<_>>>()?;
-        for (kind, class, count) in newest {
+        for (kind, class, count, producer) in newest {
+            if kind == 0 {
+                exclusion_processes.insert(producer);
+            }
             let total = match kind {
                 0 => exclusions.entry(class).or_default(),
                 1 => &mut unattributed_blocks,
@@ -199,6 +207,7 @@ impl Stored {
             frames,
             frames_total: number("SELECT count(*) FROM summary_frames")?,
             exclusions,
+            exclusion_processes,
             failures,
             content: refusals
                 .into_iter()

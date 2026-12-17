@@ -610,8 +610,10 @@ reached the broker. The record is `capture_stream_end` (type 54, category
 clean stop, or by the browser process for a renderer that exited, from the
 renderer's shared memory, with `stream_process_id` naming that renderer. The
 layout, the exact ledger
-`issued = stored + queue_drops + burned + refused + unpublished` and the six
-reasons (including `stalled`, which a later record restates, and `reconfigured`,
+`issued = stored + queue_drops + burned + refused + unpublished + excluded`,
+where `excluded_events` (bytes 12 to 16) counts the numbers the browser left out
+on purpose by a session rule, which only the browser counts and never the page,
+and the six reasons (including `stalled`, which a later record restates, and `reconfigured`,
 which ends a span of a stream that may go on) are in
 [capture completeness v1](../../../protocol/capture-completeness-v1.md). A
 writer and this tree's tests decode the same fixed bytes,
@@ -647,6 +649,18 @@ same path with `--native-debugger-socket`. Without it the renderer creates no
 agent and no inspector session. This experiment adds no probe to a hot path:
 V8's own breakpoint machinery does the pausing, so the only cost when the
 switch is absent is one command-line check per frame.
+
+`--reb-complete-recording` is the browser half of complete recording (see
+[the component README](overlay/components/reverse_engineering_browser/README.md)).
+`scripts/run-live-session.sh` passes it only for a session started with the
+"Complete recording (experiment)" option (`REB_COMPLETE_RECORDING=1`), and only
+after it finds the name `reb-recorder-socket` in the browser code it is about
+to start: the framework in a release build, `libchrome_dll.dylib` in a
+component build. That is the recorder's own switch. A Brave built before the
+recorder can already know `--reb-complete-recording`, and Chromium ignores a
+switch it does not know, so either would start a session that claims a
+recording it cannot make; the launcher refuses instead and says a newer build
+is needed.
 
 `browser/native_debugger_pause_host.cc` serves the socket and routes each
 command to the one authorized document, and holds two deadlines the renderer

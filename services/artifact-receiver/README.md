@@ -140,8 +140,11 @@ an earlier record that still said `running` as a killed run
 (`recovery.earlier_runs_killed`), so restarting never erases what an earlier
 run lost. A killed receiver leaves the `running` record it began with and its
 half-written `artifact-<id>.part` streams in the store folder, which a reader
-counts as lost until the next receiver removes and counts them. See
-[capture completeness v1](../../protocol/capture-completeness-v1.md).
+counts as lost until the next receiver removes and counts them. The record
+also names the manifest's size at the stop (`artifacts.manifest_bytes`), and a
+reader holds the store to it: a manifest that is gone or shorter, or a blob
+that is missing, another size or (when asked to read it back) not its digest,
+is a loss. See [capture completeness v1](../../protocol/capture-completeness-v1.md).
 
 ## Store ownership
 

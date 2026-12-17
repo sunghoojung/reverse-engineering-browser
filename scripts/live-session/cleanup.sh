@@ -62,7 +62,8 @@ stop_processes() {
     if [[ "${pending}" == 0 ]]; then
       break
     fi
-    sleep 0.05
+    # A signal to the whole process group can end this sleep early.
+    sleep 0.05 || true
   done
   for child_pid in "$@"; do
     if [[ -n "${child_pid}" ]] && kill -0 "${child_pid}" 2>/dev/null; then
@@ -86,6 +87,14 @@ stop_artifact_receiver() {
 }
 
 cleanup() {
+  # Cleanup finishes whatever signals arrive. The harness that stops a session
+  # can send a second TERM, and a terminal sends INT to the group, while the
+  # browser is still quitting; the default handlers exit the shell here and
+  # leave the broker, the receiver and the backend running, holding the
+  # evidence lock. A handler that does nothing (not an ignore, so the children
+  # started from here keep the default) lets the wait carry on. Every wait
+  # below ends at a wall-clock deadline, so this cannot hang.
+  trap ':' INT TERM HUP
   local job_pid
   local unrecorded=()
   echo "Live session cleanup started: browser=${brave_pid:-none} analyzer=${analyzer_pid:-none} broker=${broker_pid:-none} artifacts=${artifact_receiver_pid:-none} backend=${ui_pid:-none}" >&2

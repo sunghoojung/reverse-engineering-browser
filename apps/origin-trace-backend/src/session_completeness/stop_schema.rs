@@ -34,6 +34,11 @@ pub(super) const BROKER_REASONS: &[&str] = &[
     "truncated_input",
 ];
 
+/// Why the broker read on after a stop: the session is ending and the browser
+/// with it, capture was stopped while the browser carries on, or the session's
+/// deadline passed.
+pub(super) const DRAIN_KINDS: &[&str] = &["session_end", "capture_stop", "deadline"];
+
 /// The receiver's reasons for stopping.
 pub(super) const RECEIVER_REASONS: &[&str] = &[
     "end_of_input",
@@ -65,7 +70,10 @@ pub(super) const BROKER_STOPPED: &[Field] = &[
         Kind::Group(&[
             Field("attempted", Kind::Bool),
             Field("completed", Kind::Bool),
+            Field("kind", Kind::OneOf(DRAIN_KINDS)),
+            Field("browser_open", Kind::Bool),
             Field("records", Kind::Count),
+            Field("stream_ends", Kind::Count),
             Field("partial_bytes", Kind::Count),
         ]),
     ),
@@ -118,7 +126,15 @@ pub(super) const RECEIVER_STOPPED: &[Field] = &[
             Field("dropped_after_refusal", Kind::Count),
         ]),
     ),
-    Field("artifacts", Kind::Group(&[Field("accepted", Kind::Count)])),
+    Field(
+        "artifacts",
+        Kind::Group(&[
+            Field("accepted", Kind::Count),
+            // The whole manifest, earlier runs included, so the store can be
+            // checked for the artifacts an earlier run acknowledged too.
+            Field("manifest_bytes", Kind::Count),
+        ]),
+    ),
     Field(
         "refusals",
         Kind::Group(&[
@@ -206,7 +222,8 @@ mod tests {
             "clean": true, "reason": "stop_signal", "detail": "", "mode": "socket",
             "session_id": "7", "browser_connected": false,
             "connection": {"authenticated": true, "records_received": 5},
-            "drain": {"attempted": true, "completed": true, "records": 0, "partial_bytes": 0},
+            "drain": {"attempted": true, "completed": true, "kind": "session_end",
+                "browser_open": false, "records": 0, "stream_ends": 0, "partial_bytes": 0},
             "stores": {"events_bytes": 1000, "events_lines": 5, "origin_trace_lines": 0,
                 "request_signal_lines": 0},
             "durability": {"synced": true, "full_sync": true},

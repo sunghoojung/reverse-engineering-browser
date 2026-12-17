@@ -462,12 +462,17 @@ every live session (agent, app or `make live`): `request_content`,
 this Brave honors it is `document_start_supported` in `get_native_console`),
 `native_debugger` (the session turned on the pausing debugger experiment and
 its backend was given the debugger socket; whether the browser answers is
-`availability` in `get_native_debugger`), and `js_invocation` with `state`
+`availability` in `get_native_debugger`), `complete_recording` (the session
+started with the complete recording experiment, which keeps request content,
+request stacks, Wasm dispatch and every Wasm record; it is a label, not a
+proof, and gaps and drops are still reported by `get_session_summary`), and
+`js_invocation` with `state`
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
 `digests`. `run-live-session.sh` passes the backend
 `--session-request-content`, `--session-canvas-images`,
-`--session-request-stacks` and `--session-document-start`; they grant and
-enable nothing. Idle and demo
+`--session-request-stacks`, `--session-document-start` and, only after it
+found the browser able to record completely, `--session-complete-recording`;
+they grant and enable nothing. Idle and demo
 backends report `source: not_live` with everything off. Site labels and
 source URLs stay in `get_js_invocation_sites`.
 
@@ -584,7 +589,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
+`js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -601,8 +607,9 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile` and `native_debugger` are off. A switch whose bits the mask
-lacks stays off. `duration_seconds` left unset runs the session until it is
+`extension_traffic`, `fresh_profile`, `native_debugger` and `complete_recording` are off. A switch
+whose bits the mask lacks stays off, except that `complete_recording` is refused with a mask that
+lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
 carries over; `fresh_profile` gives one session a new, empty profile in its
@@ -625,6 +632,7 @@ agent session.
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
+| `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks, Wasm dispatch sampling and every Wasm record, and lets a page wait for room instead of dropping a record. It sets those four, so asking for it beside one of them `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
@@ -823,10 +831,18 @@ script at a time; see [Native Console v3](native-console-v3.md).
 
 `GET /api/session/completeness` (`get_session_completeness`) says whether the
 stored session holds everything its capture produced, from the files on disk
-([capture completeness v1](capture-completeness-v1.md)). It takes no query
-parameter and is tagged by its bytes, so `If-None-Match` answers 304 when
-nothing changed. `verdict` is `complete`, `complete_with_named_exclusions` or
-`incomplete`. `capture` is `live`, `ended_clean`, `ended_unclean` or `unknown`.
+([capture completeness v1](capture-completeness-v1.md)). It takes one query
+parameter, `verify=contents` (no other value or parameter is accepted), which
+reads every stored artifact blob back and compares its SHA-256 with its name,
+as much as 8 seconds allows and carrying on where it stopped in the next
+answer; without it the stored files are checked for presence and size only. It
+is tagged by its bytes, so `If-None-Match` answers 304 when nothing changed.
+`verdict` is `complete`, `complete_with_named_exclusions`, `unproven` (nothing
+is proven missing, and something cannot be proven present) or `incomplete`
+(something is proven missing). `qualifier` is `stored files present, contents
+not checked` when a `complete` answer rests on stored artifact files whose
+contents were not read back, and null otherwise. `capture` is `live`,
+`ended_clean`, `ended_unclean` or `unknown`.
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
 exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
@@ -837,23 +853,25 @@ reports `reported` (streams whose browser end record is stored), `unreported`
 holds, which the broker's own count must equal) and `listed` with, for each
 reported stream (`CompletenessStream`), one `spans` entry per end record: its
 reason, first and last sequence, `issued`, `stored`, `queue_drops`, `burned`,
-`refused` and `unpublished` counts, how many numbers are `missing` (neither
+`refused`, `unpublished` and `excluded` counts, how many numbers are `missing` (neither
 stored nor explained) and how many are `overclaimed` (explained beyond what the
 span issued), and whether a later record `restated` it. The ledger of each span
 must close exactly. `broker` and `receiver` carry the stop records as the
 verdict read them, and `sources` says for each record (`broker_stop`,
 `receiver_stop`, `configuration`, `clear_journal`) whether it was `present`,
-`absent` or `unreadable`.
+`absent` or `unreadable`. `receiver.artifact_store` says what the manifest and
+blobs the receiver left held when they were compared with its record.
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
-`capture`, the cause codes by certainty (`losses`, `unproven`, `exclusions`)
-and `read`, which names this operation. The summary does not repeat the
-causes.
+`capture`, the `qualifier`, the cause codes by certainty (`losses`, `unproven`,
+`exclusions`) and `read`, which names this operation. The summary does not
+repeat the causes and does not read the stored contents.
 
-A session recorded before these records existed answers 200 with `incomplete`
+A session recorded before these records existed answers 200 with `unproven`
 and a cause for each missing record, never an error. A session with no event
-store answers `incomplete` with `no_event_store`. A capture still running
-answers `incomplete` with `capture_running`, plus any loss already proven. The
+store answers `unproven` with `no_event_store`. A capture still running
+answers `unproven` with `capture_running`, or `incomplete` when a loss is
+already proven. The
 answer holds counts, identifiers and reasons only, never payloads, source or
 bodies.
 
@@ -1354,10 +1372,10 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/8`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/11`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
-every broker refusal pair, the newest `capture_stream_end` record of each
-stream and the unreadable-line count, so a poll reads them
+every broker refusal pair, every `capture_stream_end` record (one row each, so
+every span of a stream is kept) and the unreadable-line count, so a poll reads them
 without scanning the store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
 `"0"` and `scan_end` is where the index ends, which can be far past
 `scan_limit`; both windows then end at that same record boundary, so a record

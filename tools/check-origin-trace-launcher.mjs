@@ -315,6 +315,11 @@ setInterval(() => {}, 1000);
     // final counts while it shuts down.
     {name: "coordinator-cancellation", stubborn: [], signal: "coordinator", code: 143,
       slowBrowser: 700, browserFirst: "exit"},
+    // The harness stops the session twice (and a terminal adds INT) while the
+    // browser is still quitting. Cleanup must carry on to the end: every
+    // helper stopped, none left holding the evidence lock.
+    {name: "second-signal-while-the-browser-quits", stubborn: [], signal: "coordinator", code: 143,
+      slowBrowser: 3000, browserFirst: "exit", again: [[1500, "SIGTERM"], [2000, "SIGINT"], [2500, "SIGTERM"]]},
     // A browser that ignores SIGTERM is killed after its own grace, still
     // before anything else is signalled.
     {name: "stubborn-browser-is-killed-first", stubborn: [], signal: "coordinator", code: 143,
@@ -384,6 +389,15 @@ ${monitor}`);
       }
       const started = Date.now();
       if (scenario.signal) process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      // More signals at the coordinator, at times counted from the first.
+      const repeats = (async () => {
+        let waited = 0;
+        for (const [at, name] of scenario.again ?? []) {
+          await pause(at - waited);
+          waited = at;
+          try { process.kill(child.pid, name); } catch (error) { if (error.code !== "ESRCH") throw error; }
+        }
+      })();
       // The launcher waits on the wall clock: its owner poll notices a stopped
       // browser within a second and the shared grace ends within 6 seconds;
       // without a connection, the broker drain ends within 11 more. The slack
@@ -394,6 +408,7 @@ ${monitor}`);
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${scenario.name} survived ${bound / 1000}-second shutdown bound\n${output}`)), bound); }),
       ]);
       const elapsed = Date.now() - started;
+      await repeats;
       assert.equal(result.code, scenario.code, output);
       assert.equal(result.signal, null, output);
       assert.match(output, /Live session cleanup started:/);

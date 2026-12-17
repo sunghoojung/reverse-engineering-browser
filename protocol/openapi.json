@@ -462,12 +462,24 @@
       "get": {
         "operationId": "get_session_completeness",
         "summary": "Say whether the stored session holds everything its capture produced",
-        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), or incomplete. Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Overlapping or missing spans and stored events outside every span are causes. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete. A session recorded before these records existed is incomplete with causes that say so, not an error. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is incomplete with causes that say so, not an error. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "tags": [
           "health"
         ],
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "verify",
+            "in": "query",
+            "required": false,
+            "description": "contents reads every stored blob back and checks its SHA-256 against its name and the manifest, within about eight seconds. A store too large for that reports how far it got (receiver.artifact_store.contents) and the next request carries on; a blob already proven is not read twice while its size, modification time and inode are unchanged. Omitted, only the manifest and the blobs' sizes are checked.",
+            "schema": {
+              "type": "string",
+              "enum": [
+                "contents"
+              ]
+            }
+          },
           {
             "name": "If-None-Match",
             "in": "header",
@@ -38017,6 +38029,7 @@
               "request_stacks",
               "document_start",
               "native_debugger",
+              "complete_recording",
               "js_invocation"
             ],
             "description": "What this session's launcher passed to Brave, for every live session: agent, app or make live. Labels only; they grant nothing. Idle and demo backends report not_live with everything off.",
@@ -38050,6 +38063,10 @@
               "native_debugger": {
                 "type": "boolean",
                 "description": "The launcher turned on the pausing debugger experiment for this session (--reb-native-debugger), so native_debugger_action can reach the browser. Off by default. Whether this Brave serves it is availability in get_native_debugger. A session started for passive observation never turns it on."
+              },
+              "complete_recording": {
+                "type": "boolean",
+                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary. A session started for passive observation never turns it on."
               },
               "js_invocation": {
                 "type": "object",
@@ -46346,6 +46363,7 @@
           "protocol_version",
           "schema",
           "verdict",
+          "qualifier",
           "capture",
           "summary",
           "causes",
@@ -46365,9 +46383,17 @@
             "enum": [
               "complete",
               "complete_with_named_exclusions",
+              "unproven",
               "incomplete"
             ],
-            "description": "complete only when there is no cause at all. complete_with_named_exclusions when every cause is a named exclusion. incomplete when any cause is a loss or unproven."
+            "description": "complete only when there is no cause at all. complete_with_named_exclusions when every cause is a named exclusion. unproven when no cause is a loss but one is unproven: a record needed to show completeness is missing or disagrees, so nothing can be claimed and nothing is shown lost. incomplete when any cause is a loss."
+          },
+          "qualifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Set when the verdict is complete or complete_with_named_exclusions and the stored artifact files were looked at but not read back: \"stored files present, contents not checked\". verify=contents reads them back; null once it has, and when nothing is stored."
           },
           "capture": {
             "type": "string",
@@ -46444,7 +46470,7 @@
           },
           "receiver": {
             "type": "object",
-            "description": "The artifact receiver's stop record as far as the verdict reads it, or its state when there is none."
+            "description": "The artifact receiver's stop record as far as the verdict reads it, or its state when there is none, with artifact_store: the manifest as read (state, bytes, entries, damaged_lines, read_to_end), the blobs missing or changed, and contents (nothing_stored, not_checked, checking with how many of how many, checked or mismatch)."
           },
           "sources": {
             "type": "object",
@@ -46465,12 +46491,13 @@
           "burned",
           "refused",
           "unpublished",
+          "excluded",
           "missing",
           "overclaimed",
           "restated",
           "end_record"
         ],
-        "description": "One capture_stream_end record of a stream: the numbers it says the stream issued, its own account of those that are not stored events, and what the store holds. issued = stored + queue_drops + burned + refused + unpublished must hold exactly: missing is what is neither stored nor explained and overclaimed what is explained beyond what was issued.",
+        "description": "One capture_stream_end record of a stream: the numbers it says the stream issued, its own account of those that are not stored events, and what the store holds. issued = stored + queue_drops + burned + refused + unpublished + excluded must hold exactly: missing is what is neither stored nor explained and overclaimed what is explained beyond what was issued.",
         "properties": {
           "reason": {
             "type": "string",
@@ -46509,6 +46536,10 @@
           "unpublished": {
             "$ref": "#/components/schemas/Uint64String",
             "description": "Numbers issued for events the process was still writing when it died."
+          },
+          "excluded": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "Numbers whose records the browser left out on purpose, by a session rule, after a page process had numbered them. A named exclusion (events_excluded) when the session holds an exclusion record (capture_exclusion) for the process, unproven (events_excluded_unbacked) when it does not."
           },
           "missing": {
             "$ref": "#/components/schemas/CompletenessCount"
@@ -47075,6 +47106,7 @@
               "description": "The short form of get_session_completeness at the same index position: the verdict, how the capture ended and the cause codes that decide it. Read get_session_completeness for the counts, streams and evidence behind each cause.",
               "required": [
                 "verdict",
+                "qualifier",
                 "capture",
                 "losses",
                 "unproven",
@@ -47087,7 +47119,14 @@
                   "enum": [
                     "complete",
                     "complete_with_named_exclusions",
+                    "unproven",
                     "incomplete"
+                  ]
+                },
+                "qualifier": {
+                  "type": [
+                    "string",
+                    "null"
                   ]
                 },
                 "capture": {
@@ -49736,6 +49775,11 @@
             "type": "boolean",
             "default": false,
             "description": "Turn on the pausing debugger experiment for this session: Brave opens one private command socket and native_debugger_action can then select a document, set line, conditional and logpoint breakpoints, pause on exceptions, read scopes and the call stack, and step. Off by default, and never for passive observation of public pages. It arms nothing by itself: a pause still needs select_document with confirm_pause, every pausing action needs --allow-effects, and a paused page can detect the debugger. quiet still decides whether the page's own debugger statements pause."
+          },
+          "complete_recording": {
+            "type": "boolean",
+            "default": false,
+            "description": "Complete recording, an experiment: keep request content, request stacks, Wasm dispatch and every Wasm record, and let the page wait for room instead of losing a record. It turns those four on, so naming request_content, request_stacks, wasm_dispatch, wasm_call_indirect or wasm_every_record false, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave with the recorder (it defines --reb-recorder-socket): an older Brave refuses the start and says a newer build is needed. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
           },
           "document_start": {
             "type": "boolean",

@@ -31,7 +31,7 @@ mod stored;
 #[cfg(test)]
 mod tests;
 
-pub use completeness::completeness;
+pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
@@ -603,8 +603,7 @@ pub fn build(
             &ends,
             &position,
             stopped.as_ref().map(|error| error.message.as_str()),
-            state.store,
-            artifacts,
+            &completeness::read_files(state.store, artifacts, false),
             state.broker_connected,
         )
     } else {

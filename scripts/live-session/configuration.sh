@@ -87,7 +87,14 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
   printf '    "browser_internal": %s,\n' "$(configuration_flag "${capture_browser_internal}")"
   printf '    "extension_traffic": %s\n' "$(configuration_flag "${capture_extension_traffic}")"
   printf '  },\n'
+  # What the browser reported for each capture that needs its support: the V8
+  # flags of the Wasm modes were required before this session started, the
+  # others are the switch names found in the browser's code (preflight.sh).
   printf '  "support": {\n'
+  printf '    "request_content": %s,\n' "$(configuration_state "${request_content_state}")"
+  printf '    "canvas_images": %s,\n' "$(configuration_state "${canvas_images_state}")"
+  printf '    "wasm_dispatch": %s,\n' "$(configuration_state "$([[ "${native_wasm_dispatch}" == 1 ]] && echo on || echo off)")"
+  printf '    "wasm_call_indirect": %s,\n' "$(configuration_state "$([[ "${native_wasm_call_indirect}" == 1 ]] && echo on || echo off)")"
   printf '    "request_stacks": %s,\n' "$(configuration_state "${request_stacks_state}")"
   printf '    "promise_stacks": %s,\n' "$(configuration_state "${promise_stacks_state}")"
   printf '    "js_invocation": %s\n' "$(configuration_state "${js_invocation_session_state}")"

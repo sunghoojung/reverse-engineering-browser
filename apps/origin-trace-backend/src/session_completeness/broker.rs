@@ -26,6 +26,9 @@ pub(super) struct BrokerView {
     /// accepted and the bytes it wrote. None when its record cannot be used.
     pub(super) stream_ends: Option<u64>,
     pub(super) events_bytes: Option<u64>,
+    /// Capture was stopped (or its deadline passed) with the browser still
+    /// connected, by design, so the streams it had open could not report.
+    pub(super) left_running: bool,
     stop: Value,
 }
 
@@ -58,6 +61,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         browser_connected_at_stop: false,
         stream_ends: None,
         events_bytes: None,
+        left_running: false,
         stop: json!({"state": "unknown"}),
     };
     if inputs.broker_connected || files.broker_active == Some(true) {
@@ -198,7 +202,42 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         ));
     }
     let partial = counter(record, "drain", "partial_bytes");
-    if record["drain"]["attempted"] == true && record["drain"]["completed"] != true {
+    let drain = &record["drain"];
+    // A stop that leaves the browser running, or a deadline the browser does
+    // not close its streams at, ends capture with the browser still connected
+    // on purpose. That is the stop doing what it was asked, so it is named
+    // and never read as a drain that failed. A session end waits for the
+    // browser to close, and one that does not is unproven.
+    let browser_left_running = drain["attempted"] == true
+        && drain["completed"] != true
+        && drain["browser_open"] == true
+        && partial == 0
+        && matches!(drain["kind"].as_str(), Some("capture_stop" | "deadline"));
+    view.left_running = browser_left_running;
+    if browser_left_running {
+        let deadline = drain["kind"] == "deadline";
+        causes.push(
+            Cause::new(
+                "browser_running_at_stop",
+                Certainty::Exclusion,
+                format!(
+                    "{} while the browser kept running, so nothing it sent afterwards is in this session, and a process that stored nothing is not listed anywhere in this answer{}. This is a named exclusion, not a loss.",
+                    if deadline {
+                        "The session's deadline passed and the broker stopped"
+                    } else {
+                        "Capture was stopped"
+                    },
+                    if deadline {
+                        "; the streams it left open did not report their final counts"
+                    } else {
+                        ""
+                    }
+                ),
+            )
+            .with("kind", drain["kind"].clone())
+            .with("stream_ends_read", drain["stream_ends"].clone()),
+        );
+    } else if drain["attempted"] == true && drain["completed"] != true {
         causes.push(
             Cause::new(
                 "broker_drain_incomplete",
@@ -237,8 +276,111 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         ));
     }
     counters(record, causes);
+    connection_accounting(record, causes);
+    session(record, inputs, causes);
     size(record, inputs, causes);
     view
+}
+
+/// What the connection delivered against what the broker did with it. Each
+/// record read from a browser is accepted, refused at validation, rejected for
+/// its category or expired, so the four counters add up to the records read;
+/// the one way to fall short is an ending that stopped in the middle of a
+/// batch, which names itself.
+fn connection_accounting(record: &Value, causes: &mut Vec<Cause>) {
+    if record["mode"] != "socket" {
+        return;
+    }
+    let read = counter(record, "connection", "records_received");
+    let handled = ["accepted", "invalid", "category_rejected", "expired"]
+        .iter()
+        .fold(0u64, |sum, name| {
+            sum.saturating_add(counter(record, "counters", name))
+        });
+    let cut_short = matches!(
+        record["reason"].as_str(),
+        Some("session_mismatch" | "store_write_error")
+    );
+    if read > handled && !cut_short {
+        causes.push(
+            Cause::new(
+                "broker_records_unaccounted",
+                Certainty::Loss,
+                format!(
+                    "The broker read {} from the browser and its counters account for {}, so {} were neither stored nor counted as refused.",
+                    plural(read, "record", "records"),
+                    text(handled),
+                    plural(read - handled, "record", "records")
+                ),
+            )
+            .count(read - handled)
+            .with("records_received", json!(text(read)))
+            .with("records_counted", json!(text(handled))),
+        );
+    } else if handled > read {
+        causes.push(
+            Cause::new(
+                "broker_counters_exceed_records",
+                Certainty::Unproven,
+                format!(
+                    "The broker's counters account for {} and it says it read {}, so the two cannot both be true and neither can be relied on.",
+                    plural(handled, "record", "records"),
+                    text(read)
+                ),
+            )
+            .count(handled - read)
+            .with("records_received", json!(text(read)))
+            .with("records_counted", json!(text(handled))),
+        );
+    }
+}
+
+/// The stop record must describe this store: every stream the store holds
+/// belongs to the session the broker says it recorded. Only a broker on its
+/// socket is bound to a session (it refuses another session's records); one
+/// reading standard input, which is how the tests and the demo run it, is
+/// bound to none and says 0.
+fn session(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    if record["mode"] != "socket" {
+        return;
+    }
+    let named = record["session_id"].as_str().unwrap_or("");
+    let mut stored: Vec<u64> = inputs
+        .ends
+        .reported
+        .iter()
+        .map(|stream| stream.session)
+        .chain(inputs.ends.unreported.iter().map(|stream| stream.session))
+        .collect();
+    stored.sort_unstable();
+    stored.dedup();
+    let foreign: Vec<_> = stored
+        .iter()
+        .filter(|session| session.to_string() != named)
+        .collect();
+    if !foreign.is_empty() {
+        causes.push(
+            Cause::new(
+                "stop_record_other_session",
+                Certainty::Unproven,
+                format!(
+                    "The broker's stop record is for session {named}, but the store holds streams of {}. The record does not describe those, so its counts prove nothing about them.",
+                    foreign
+                        .iter()
+                        .take(4)
+                        .map(|session| format!("session {session}"))
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            )
+            .count(foreign.len() as u64)
+            .with("session_id", json!(named))
+            .with(
+                "store_sessions",
+                json!(stored.iter().take(16).map(u64::to_string).collect::<Vec<_>>()),
+            ),
+        );
+    }
 }
 
 fn counters(record: &Value, causes: &mut Vec<Cause>) {
@@ -426,6 +568,18 @@ pub(super) fn configuration(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     }
 }
 
+/// The captures that need the browser's own support, by the name `captures`
+/// gives them and the name `support` reports them under.
+const NEEDS_SUPPORT: &[(&str, &str)] = &[
+    ("request_content", "request_content"),
+    ("canvas_images", "canvas_images"),
+    ("wasm_dispatch", "wasm_dispatch"),
+    ("wasm_call_indirect", "wasm_call_indirect"),
+    ("request_stacks", "request_stacks"),
+    ("promise_stacks", "promise_stacks"),
+    ("js_invocation_sites", "js_invocation"),
+];
+
 /// Captures the launcher switched off and the limits it set, which the
 /// configuration names. A configuration that does not say is not read as "no
 /// limits": an unnamed limit would let a narrowed capture read as complete.
@@ -443,16 +597,63 @@ fn disabled(configuration: &Value, causes: &mut Vec<Cause>) {
         ));
         return;
     }
+    // A capture the browser has to implement is only recorded if it does.
+    // What the browser reported decides: a capture it lacks was asked for and
+    // never recorded (a named exclusion), and one whose support the launcher
+    // could not confirm is not read as recorded.
+    let support = |capture: &str| {
+        NEEDS_SUPPORT
+            .iter()
+            .find(|(name, _)| *name == capture)
+            .and_then(|(_, reported)| configuration["support"][*reported].as_str())
+    };
     let mut off = Vec::new();
+    let mut unsupported = Vec::new();
+    let mut unconfirmed = Vec::new();
     if let Some(captures) = configuration["captures"].as_object() {
         for (name, state) in captures {
-            if *state == false {
+            let known = NEEDS_SUPPORT.iter().any(|(capture, _)| capture == name);
+            if known && support(name) == Some("browser_unsupported") {
+                unsupported.push(json!(name));
+            } else if *state == false {
                 off.push(json!(name));
+            } else if known && *state == true && !matches!(support(name), Some("on" | "armed")) {
+                unconfirmed.push(json!(name));
             }
         }
     }
     if configuration["category_mask_complete"] == false {
         off.push(json!("category_mask"));
+    }
+    if !unsupported.is_empty() {
+        let count = unsupported.len() as u64;
+        causes.push(
+            Cause::new(
+                "captures_unsupported",
+                Certainty::Exclusion,
+                format!(
+                    "{} were asked for but this browser does not implement them, so their evidence was never recorded. This is a named exclusion, not a loss.",
+                    plural(count, "capture", "captures")
+                ),
+            )
+            .count(count)
+            .with("captures", Value::Array(unsupported)),
+        );
+    }
+    if !unconfirmed.is_empty() {
+        let count = unconfirmed.len() as u64;
+        causes.push(
+            Cause::new(
+                "capture_support_unconfirmed",
+                Certainty::Unproven,
+                format!(
+                    "{} were asked for, but the capture configuration does not say the browser implements them, so a browser that lacks them would read the same. Their evidence cannot be shown recorded.",
+                    plural(count, "capture", "captures")
+                ),
+            )
+            .count(count)
+            .with("captures", Value::Array(unconfirmed)),
+        );
     }
     if !off.is_empty() {
         let count = off.len() as u64;

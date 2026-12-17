@@ -23,8 +23,9 @@ def valid_capture_stream_end(event: dict, payload: bytes) -> bool:
         return False
     if at(0, 2) != 1 or at(2, 2) != 64 or not 1 <= at(4, 2) <= len(CAPTURE_STREAM_END_REASONS):
         return False
-    # Bytes 6 to 8 and 12 to 16 are reserved zero; 56 to 64 are unpublished_events.
-    if at(6, 2) or at(12, 4):
+    # Bytes 6 and 7 are reserved zero. Bytes 12 to 16 are excluded_events and 56 to 64 are
+    # unpublished_events, which any value fills.
+    if at(6, 2):
         return False
     first, last = at(16, 8), at(24, 8)
     return at(8, 4) not in (0, BROKER_PROCESS_ID) and first >= 1 and last >= first - 1

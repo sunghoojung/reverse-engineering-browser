@@ -137,21 +137,26 @@ impl App {
         q: Query,
         headers: &HeaderMap,
     ) -> Result<Response> {
-        if !q.0.is_empty() {
-            return Err(Error::bad("Session completeness takes no query parameters"));
-        }
+        q.only(&["verify"], &[])?;
+        // Reading every stored blob back costs disk and time, so it is asked
+        // for by name, and one answer reads as much as its time allows.
+        let verify = match q.one("verify")? {
+            None => false,
+            Some("contents") => true,
+            Some(_) => return Err(Error::bad("verify must be contents")),
+        };
         let broker_connected = self.capture_view().state.broker_running();
         let indexes = self.indexes.clone();
         let (store, artifacts) = (self.options.store.clone(), self.options.artifacts.clone());
         let verdict = self
             .blocking(move || {
+                let files = session_summary::completeness_files(&store, &artifacts, verify);
                 let mut indexes = indexes
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
                 session_summary::completeness(
                     &mut indexes,
-                    &store,
-                    &artifacts,
+                    &files,
                     broker_connected,
                     std::time::Instant::now() + session_summary::FOLD,
                 )

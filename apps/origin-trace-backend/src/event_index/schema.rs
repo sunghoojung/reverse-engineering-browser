@@ -6,8 +6,8 @@
 /// sixth the broker refusals, the seventh the flow graph's record kind, the
 /// eighth the browser's per-stream end records, the ninth their unpublished
 /// count, the tenth one row for every end record so that every span of a
-/// stream is kept.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/10";
+/// stream is kept, the eleventh their excluded count.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/11";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -42,7 +42,7 @@ pub(crate) const EVENT_SCHEMA: &str = "
         session INTEGER NOT NULL, process INTEGER NOT NULL, carrier INTEGER NOT NULL,
         sequence INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
         drops INTEGER NOT NULL, burned INTEGER NOT NULL, refused INTEGER NOT NULL,
-        unpublished INTEGER NOT NULL, reason INTEGER NOT NULL);
+        unpublished INTEGER NOT NULL, excluded INTEGER NOT NULL, reason INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS capture_end_spans_stream ON capture_end_spans(session, process, first);
     CREATE INDEX IF NOT EXISTS capture_end_spans_carrier ON capture_end_spans(session, carrier, sequence);
     CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK (id = 0),

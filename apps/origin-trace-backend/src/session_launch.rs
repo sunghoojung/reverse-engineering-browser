@@ -238,6 +238,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // A page can be paused only in a session that named the experiment,
         // never because the caller's environment had it on.
         .env("REB_NATIVE_DEBUGGER", switch(options.native_debugger))
+        // Complete recording slows the page and keeps content, so it is on
+        // only when the start names it, never from an inherited switch.
+        .env("REB_COMPLETE_RECORDING", switch(options.complete_recording))
         // Settled-value digests are sensitive capture and need named sites.
         .env(
             "REB_NATIVE_JS_INVOCATION_DIGESTS",

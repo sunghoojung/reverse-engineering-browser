@@ -316,7 +316,7 @@ later in the group, for a cycle.
 
 | Kind | Entity |
 | --- | --- |
-| 1 | host object: made from an embedder template, or with embedder fields |
+| 1 | host object: made from an embedder template, with embedder fields, or with an access check (reading it would run the embedder's check, so the recording does not read it) |
 | 2 | function: any callable, including functions made by the embedder |
 | 3 | ordinary object whose prototype is `Object.prototype` or null |
 | 4 | array with the realm's `Array.prototype` |
@@ -338,7 +338,10 @@ later in the group, for a cycle.
 | `0x30` | `host_entity` | payload: the entity number. descriptor; name cell; extra |
 | `0x31` | `host_slots` | payload: the entity number. index of its first item; the items |
 
-The descriptor is bits 63..56 kind, 55..48 flags, 47..0 size. Flags: bit 0
+The descriptor is bits 63..56 kind, 55..48 flags, 47..0 size. It is a raw word,
+not a cell: the kind of a `Map` is 13, which is also the tag of a `not kept`
+cell, so a reader finds `not kept` cells only in the positions of cells and
+never scans the words of a record for a tag. Flags: bit 0
 shared, bit 1 the object has embedder fields, bit 2 detached, bit 3 content not
 recorded, bit 4 resizable, bit 5 the object has own properties besides what the
 entity records of it (an array's elements, a `Map`'s entries, a `Set`'s items,
@@ -658,6 +661,11 @@ callback, the promise hook, the exception propagation callback, the array
 buffer detach callback, microtask callbacks, the callbacks run when microtasks
 complete and when a call completes. An interrupt callback may not re-enter the
 isolate (`Isolate::RequestInterrupt`), so it cannot reach a page object.
+The functions V8 builds with its own API calls, such as the `WebAssembly`
+constructors and methods, are V8's: V8 knows them by their address, or for the
+ones the snapshot makes before any flag is read, by a private symbol it gives
+them as their data. They are not crossings, and the stream has no `host_call`
+for them.
 
 **When a stream holds every input.** A stream whose coverage has the value 4
 and that has none of the following marks holds every input of the page it ran.

@@ -2447,10 +2447,10 @@ index 0000000..bdaedd0
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..28485bf
+index 0000000..bcf5b23
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,2430 @@
+@@ -0,0 +1,2454 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2818,8 +2818,11 @@ index 0000000..28485bf
 +  if (!IsJSReceiver(*object)) return EntityKind::kOther;
 +  if (IsJSObject(*object)) {
 +    Tagged<JSObject> js_object = Cast<JSObject>(*object);
++    // An access check is the embedder's: reading such an object runs its
++    // callback, which the recording must not do for itself.
 +    if (IsJSApiWrapperObject(js_object->map()) ||
-+        js_object->GetEmbedderFieldCount() > 0) {
++        js_object->GetEmbedderFieldCount() > 0 ||
++        js_object->map()->is_access_check_needed()) {
 +      return EntityKind::kHostObject;
 +    }
 +  }
@@ -3113,7 +3116,11 @@ index 0000000..28485bf
 +    case EntityKind::kBoxed:
 +    case EntityKind::kOther: {
 +      Handle<JSReceiver> receiver = Cast<JSReceiver>(object);
-+      if (item.kind != EntityKind::kArray) {
++      if (item.kind == EntityKind::kHostObject &&
++          receiver->map()->is_access_check_needed()) {
++        // Asking its constructor's name would run the embedder's access check.
++        name.push_back(UndefinedCell());
++      } else if (item.kind != EntityKind::kArray) {
 +        AddString(indirect_handle(JSReceiver::GetConstructorName(isolate_, receiver),
 +                                  isolate_),
 +                  &name);
@@ -3541,10 +3548,13 @@ index 0000000..28485bf
 +// static
 +void RebHostInputs::BufferCollected(
 +    const v8::WeakCallbackInfo<BufferState>& data) {
-+  // Only marks: the callback runs inside a collection, while the buffers may
-+  // be walked. The state outlives its global, which never calls back after it
-+  // is reset.
-+  data.GetParameter()->dead = true;
++  // A first-pass callback must reset its handle (V8 checks it). Nothing else
++  // runs here: the callback is inside a collection, while the buffers may be
++  // walked. The state outlives its global, which never calls back after it is
++  // reset.
++  BufferState* state = data.GetParameter();
++  state->dead = true;
++  state->global->Reset();
 +}
 +
 +// The stream compares [offset, offset + length) of |buffer| at every crossing
@@ -4459,6 +4469,17 @@ index 0000000..28485bf
 +void RebHostCall::Begin(Isolate* isolate, v8::ExceptionContext context,
 +                        Address callback, const void* info) {
 +  if (info == nullptr || RebHostInputs::IsV8Callback(callback)) return;
++  if (IsFunctionContext(context)) {
++    // A function V8 made for the Wasm API carries a private symbol as its data
++    // (wasm-js.cc), which the snapshot keeps; it is V8's own, not a crossing.
++    const auto& function_info =
++        *static_cast<const FunctionCallbackInfo<v8::Value>*>(info);
++    Handle<Object> data = Utils::OpenHandle(*function_info.Data());
++    if ((*data).ptr() ==
++        ReadOnlyRoots(isolate).array_buffer_wasm_memory_symbol().ptr()) {
++      return;
++    }
++  }
 +  RebHostInputs* inputs = RebHostInputs::Get(isolate);
 +  if (inputs == nullptr) return;
 +  if (inputs->busy()) {
@@ -4606,6 +4627,9 @@ index 0000000..28485bf
 +}
 +
 +void RebHostEntry::End(DirectHandle<Object> result) {
++  // No state when the entry began while the recorder was writing, or with no
++  // partner: nothing was recorded, so nothing ends.
++  if (state_ == nullptr) return;
 +  std::unique_ptr<State> state(state_);
 +  state_ = nullptr;
 +  state->inputs->SetSide(state->previous_side);
@@ -5740,7 +5764,7 @@ index 500a7a7..a0a221c 100644
    native_module_->SetWasmSourceMapIfUnset(
        std::make_unique<WasmModuleSourceMap>(v8_isolate, source_map_str));
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index e930200..08a3cc1 100644
+index e930200..66671e1 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
 @@ -13,6 +13,7 @@
@@ -5885,15 +5909,23 @@ index e930200..08a3cc1 100644
  
    i::DirectHandle<i::JSObject> instance_obj;
    {
-@@ -3031,6 +3099,8 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
+@@ -3031,8 +3099,15 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
    Isolate* isolate = reinterpret_cast<Isolate*>(i_isolate);
    ConstructorBehavior behavior =
        has_prototype ? ConstructorBehavior::kAllow : ConstructorBehavior::kThrow;
-+  // Not the embedder's: its calls are not crossings (--reb-recording).
++  // Not the embedder's: its calls are not crossings (--reb-recording). The
++  // snapshot makes most of these templates before any flag is read, so the
++  // address is no way to know them again; the data a function is made with is
++  // kept in the snapshot, and no embedder can name this private symbol.
 +  i::RebHostInputs::NoteV8Callback(reinterpret_cast<i::Address>(func));
++  Local<Value> own_data =
++      Utils::ToLocal(i_isolate->factory()->array_buffer_wasm_memory_symbol());
    Local<FunctionTemplate> templ = FunctionTemplate::New(
-       isolate, func, {}, {}, 0, behavior, side_effect_type);
+-      isolate, func, {}, {}, 0, behavior, side_effect_type);
++      isolate, func, own_data, {}, 0, behavior, side_effect_type);
    if (has_prototype) templ->ReadOnlyPrototype();
+   return v8::Utils::OpenDirectHandle(*templ);
+ }
 diff --git a/src/wasm/wasm-module.cc b/src/wasm/wasm-module.cc
 index 4affa84..13c4513 100644
 --- a/src/wasm/wasm-module.cc
@@ -5955,10 +5987,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..41d6841
+index 0000000..74a13ab
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,4133 @@
+@@ -0,0 +1,4191 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6120,6 +6152,15 @@ index 0000000..41d6841
 +}
 +
 +std::string Show(const HostRecord& record);
++void ShowStream(const Stream& stream, const char* why);
++
++// A check on what a stream holds that lists the stream first when it fails, so
++// that a job log says what was there and not only that something was not.
++#define CHECK_SHOWING(stream, condition)         \
++  do {                                           \
++    if (!(condition)) ShowStream(stream, #condition); \
++    CHECK(condition);                            \
++  } while (false)
 +
 +std::string Hex(uint64_t value, int digits) {
 +  char text[24];
@@ -6421,6 +6462,9 @@ index 0000000..41d6841
 +bool HasLimitCell(const Stream& stream) {
 +  for (const HostRecord& record : stream.records) {
 +    for (size_t i = 0; i < record.words.size(); ++i) {
++      // The descriptor of an entity is no cell: the kind of a Map is 13, and
++      // that is also the tag of a `not kept` cell.
++      if (record.kind == reb::kRecordEntity && i == 0) continue;
 +      const uint64_t word = record.words[i];
 +      if (reb::CellTag(word) != static_cast<uint8_t>(reb::Tag::kNotKept)) {
 +        continue;
@@ -8217,7 +8261,7 @@ index 0000000..41d6841
 +  CHECK_EQ(131072, buffer.size);
 +  CHECK_NE(0, buffer.flags & reb::kEntityNoContent);
 +  const std::vector<CallRecord> echoes = CallsWithArguments(stream, 1);
-+  CHECK_EQ(2, echoes.size());
++  CHECK_SHOWING(stream, 2 == echoes.size());
 +  CHECK_EQ(echoes[0].args[0], echoes[1].args[0]);
 +  CHECK(FindEntity(stream, NumberOf(echoes[0].args[0])) != nullptr);
 +  // The buffer is defined before the first call that gave the embedder its
@@ -8230,6 +8274,15 @@ index 0000000..41d6841
 +  RebHost host(true, nullptr, 1 << 16);
 +  CurrentHost current(&host);
 +  host.Open(CommonFunctions());
++  const auto start = std::chrono::steady_clock::now();
++  // The job log says where the time went when a step is slow.
++  auto lap = [&](const char* what) {
++    std::fprintf(stderr, "reb host inputs, cost test, %s: %.3f s\n", what,
++                 std::chrono::duration<double>(std::chrono::steady_clock::now() -
++                                               start)
++                     .count());
++    std::fflush(stderr);
++  };
 +  CHECK_EQ(std::string("1"), host.Run("hostEcho(1)"));
 +  i::RebHostInputs* inputs = host.internal()->reb_host_inputs();
 +  CHECK_NOT_NULL(inputs);
@@ -8237,30 +8290,33 @@ index 0000000..41d6841
 +           host.Run("var mem = new WebAssembly.Memory({initial: 16384});\n"
 +                    "var heap = new Uint8Array(mem.buffer);\n"
 +                    "heap.length"));
-+  // A thousand calls, each with 16 bytes of a Wasm memory of 1 GiB.
++  lap("the memory of 1 GiB");
++  // A hundred calls, each with 16 bytes of a Wasm memory of 1 GiB: a call that
++  // copied or compared the memory would need 100 GiB of reads.
 +  const uint64_t before = inputs->buffer_bytes_read();
 +  const auto begin = std::chrono::steady_clock::now();
-+  host.Run("for (var k = 0; k < 1000; k++) {\n"
++  host.Run("for (var k = 0; k < 100; k++) {\n"
 +           "  hostFill(heap.subarray(4096 * k, 4096 * k + 16), 1);\n"
 +           "}");
 +  const double microseconds =
 +      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() -
 +                                                begin)
 +          .count();
++  lap("the calls");
 +  const uint64_t read = inputs->buffer_bytes_read() - before;
-+  std::printf("reb host inputs, 1000 calls with a 16-byte view of a 1 GiB Wasm "
++  std::printf("reb host inputs, 100 calls with a 16-byte view of a 1 GiB Wasm "
 +              "memory: %.1f microseconds per call, %llu bytes read, %zu ranges "
 +              "held\n",
-+              microseconds / 1000, static_cast<unsigned long long>(read),
++              microseconds / 100, static_cast<unsigned long long>(read),
 +              inputs->held_range_count());
 +  // 16 bytes copied before the call and 16 compared after it, for each call;
 +  // never a byte of the memory around them.
-+  CHECK_LE(read, uint64_t{1000} * 2 * 16);
++  CHECK_LE(read, uint64_t{100} * 2 * 16);
 +  CHECK_EQ(0, inputs->held_range_count());
 +  CHECK_EQ(0, inputs->held_range_bytes());
 +  Stream stream = host.Decode();
-+  CHECK_EQ(1000, BufferChanges(stream).size());
-+  CHECK(BufferMarks(stream).empty());
++  CHECK_SHOWING(stream, 100 == BufferChanges(stream).size());
++  CHECK_SHOWING(stream, BufferMarks(stream).empty());
 +  // A view over the limit is not copied, and the stream says so.
 +  {
 +    i::FlagScope<size_t> limit(&i::v8_flags.reb_recording_max_value_bytes,
@@ -8269,9 +8325,10 @@ index 0000000..41d6841
 +    host.Run("hostFill(heap.subarray(0, 4 << 20), 1);");
 +    CHECK_EQ(before_large, inputs->buffer_bytes_read());
 +  }
++  lap("the view over the limit");
 +  stream = host.Decode();
 +  const std::vector<const HostRecord*> marks = BufferMarks(stream);
-+  CHECK_EQ(1, marks.size());
++  CHECK_SHOWING(stream, 1 == marks.size());
 +  CHECK_EQ(0, marks[0]->words[0]);
 +  CHECK_EQ(uint64_t{4} << 20, marks[0]->words[1]);
 +  CHECK_EQ(1, marks[0]->words[2]);  // too large
@@ -8410,18 +8467,24 @@ index 0000000..41d6841
 +  std::vector<NamedCallback> functions = CommonFunctions();
 +  functions.push_back({"hostTerminate", HostTerminate});
 +  host.Open(functions);
-+  CHECK_EQ(std::string("exception "), host.Run("hostTerminate(); 1"));
++  // The request is served at the next check of the interpreter, which a loop
++  // reaches and a script that ends does not.
++  CHECK_EQ(std::string("exception "),
++           host.Run("hostTerminate(); while (true) {}"));
 +  host.isolate()->CancelTerminateExecution();
 +  CHECK_EQ(std::string("5"), host.Run("hostEcho(5)"));
 +  const Stream stream = host.Decode();
-+  CHECK_EQ(std::string("enter3 call return exit enter3 call return exit"),
-+           Shape(stream));
++  CHECK_SHOWING(
++      stream,
++      std::string("enter3 call return exit enter3 call return exit") ==
++          Shape(stream));
 +  const std::vector<const HostRecord*> returns =
 +      OfKind(stream, reb::kRecordReturn);
-+  const ReturnRecord ended = ParseReturn(stream, *returns[0]);
-+  CHECK_NE(0, ended.flags & 2);  // terminated: no result
-+  CHECK(ended.result.empty());
-+  CHECK_NE(0, OfKind(stream, reb::kRecordExit)[0]->payload & 2);
++  // The call returned: it only asked for the termination, which the page's
++  // loop served. The entry is what ended without a result, and says so.
++  CHECK_SHOWING(stream, 0 == (ParseReturn(stream, *returns[0]).flags & 2));
++  CHECK_SHOWING(stream, 0 != (OfKind(stream, reb::kRecordExit)[0]->payload & 2));
++  CHECK_SHOWING(stream, 0 == (OfKind(stream, reb::kRecordExit)[1]->payload & 2));
 +  CHECK_EQ(std::string("5"), ParseReturn(stream, *returns[1]).result);
 +}
 +
@@ -8553,8 +8616,8 @@ index 0000000..41d6841
 +  // deleted one is not there.
 +  const HostRecord* map = only(reb::EntityKind::kMap);
 +  const EntityRecord map_entity = ParseEntity(stream, *map);
-+  CHECK_EQ(2, map_entity.size);
-+  CHECK_EQ(0, map_entity.flags);
++  CHECK_SHOWING(stream, 2 == map_entity.size);
++  CHECK_SHOWING(stream, 0 == map_entity.flags);
 +  CHECK_EQ(std::string("\"Map\""), map_entity.name);
 +  const std::vector<std::string> map_cells = {"\"a\"", "1", "\"b\"", "d2.5"};
 +  CHECK(SlotCells(stream, map->payload) == map_cells);
@@ -8748,7 +8811,7 @@ index 0000000..41d6841
 +    if ((record->payload & 0xffff) == 16) asked.push_back(record);
 +  }
 +  CHECK_LE(4, asked.size());
-+  CHECK_EQ(static_cast<size_t>(g_host->counter), asked.size());
++  CHECK_SHOWING(stream, static_cast<size_t>(g_host->counter) == asked.size());
 +  for (size_t i = 0; i < asked.size(); ++i) {
 +    const std::vector<std::string> cells = Cells(stream, *asked[i]);
 +    CHECK_EQ(2, cells.size());
@@ -8845,6 +8908,9 @@ index 0000000..41d6841
 +  host.Open(CommonFunctions());
 +  CHECK_EQ(std::string("1"), host.Run("hostEcho(1)"));
 +  i::Isolate* isolate = host.internal();
++  // Making a partner allocates on the heap, so the isolate is entered.
++  v8::Isolate::Scope isolate_scope(host.isolate());
++  v8::HandleScope handle_scope(host.isolate());
 +  CHECK_NOT_NULL(isolate->reb_host_inputs());
 +  delete isolate->reb_host_inputs();
 +  isolate->set_reb_host_inputs(nullptr);
@@ -8971,11 +9037,18 @@ index 0000000..41d6841
 +  std::vector<NamedCallback> functions = CommonFunctions();
 +  functions.push_back({"hostShare", HostShare});
 +  host.Open(functions);
-+  host.isolate()->SetPromiseHook(PromiseWrites);
++  {
++    // Setting the hook changes a protector, which allocates.
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetPromiseHook(PromiseWrites);
++  }
 +  CHECK_EQ(std::string("7"),
 +           host.Run("var o = {}; hostShare(o); Promise.resolve(1); String(o.hooked)"));
-+  host.isolate()->SetPromiseHook(nullptr);
-+  g_shared->Reset();
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetPromiseHook(nullptr);
++    g_shared->Reset();
++  }
 +  delete g_shared;
 +  g_shared = nullptr;
 +  const Stream stream = host.Decode();
@@ -9838,6 +9911,23 @@ index 0000000..41d6841
 +                     Hex(record.payload, 12) + " words";
 +  for (uint64_t word : record.words) text += " " + Hex(word, 16);
 +  return text;
++}
++
++void ShowStream(const Stream& stream, const char* why) {
++  std::fprintf(stderr, "stream at the failed check (%s): %zu records, %zu blobs\n",
++               why, stream.records.size(), stream.blobs.size());
++  static const char* const kNames[] = {"entity", "slots",  "call",  "return",
++                                       "enter",  "exit",   "buffer", "settle",
++                                       "callback", "read", "label",  "write",
++                                       "get",    "more"};
++  for (size_t i = 0; i < stream.records.size() && i < 600; ++i) {
++    const HostRecord& record = stream.records[i];
++    const size_t name = record.kind - 0x30u;
++    std::fprintf(stderr, "  [%zu] %s %s\n", i,
++                 name < sizeof(kNames) / sizeof(kNames[0]) ? kNames[name] : "?",
++                 Show(record).substr(8).c_str());
++  }
++  std::fflush(stderr);
 +}
 +
 +// Fails with the first record where the streams differ.

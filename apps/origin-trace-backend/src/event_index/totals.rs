@@ -21,6 +21,12 @@ pub struct Totals {
     /// In first-seen order.
     pub broker_refusals: Vec<RefusalCount>,
     pub malformed_lines: u64,
+    /// Every non-blank line the index folded, valid or not.
+    pub lines: u64,
+    /// Valid or not, records whose session, process and sequence an earlier
+    /// record already held. The store keeps the first and refuses traces over
+    /// the rest.
+    pub duplicate_identities: u64,
 }
 
 /// The gap totals of the indexed prefix `position` names.
@@ -86,19 +92,22 @@ pub fn totals(connection: &Connection, position: &Position) -> Result<Totals> {
             })
         })
         .collect();
-    let (queue_drops, queue_drops_saturated, malformed_lines) = connection
-        .query_row(
-            "SELECT drops, drops_saturated, malformed FROM totals WHERE id = 0",
-            [],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)? as u64,
-                    row.get::<_, bool>(1)?,
-                    row.get::<_, i64>(2)? as u64,
-                ))
-            },
-        )
-        .sql()?;
+    let (queue_drops, queue_drops_saturated, malformed_lines, lines, duplicate_identities) =
+        connection
+            .query_row(
+                "SELECT drops, drops_saturated, malformed, lines, duplicates FROM totals WHERE id = 0",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)? as u64,
+                        row.get::<_, bool>(1)?,
+                        row.get::<_, i64>(2)? as u64,
+                        row.get::<_, i64>(3)? as u64,
+                        row.get::<_, i64>(4)? as u64,
+                    ))
+                },
+            )
+            .sql()?;
     Ok(Totals {
         indexed_to: position.indexed_to,
         sequence_gaps,
@@ -108,5 +117,7 @@ pub fn totals(connection: &Connection, position: &Position) -> Result<Totals> {
         named_gaps,
         broker_refusals,
         malformed_lines,
+        lines,
+        duplicate_identities,
     })
 }

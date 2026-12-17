@@ -15,6 +15,15 @@
 //! A manifest of any length is read in steps: both reads stop at a deadline,
 //! keep where they got to, and carry on from there at the next answer. A
 //! store not read to its end says so and is never read as complete.
+//!
+//! A read is kept for as long as the manifest and the blobs folder are the
+//! ones it read, however long that is, so a poller that comes back every few
+//! seconds finishes a store no single answer can read, and a finished read is
+//! not made again for every answer. Removing or adding a blob changes the
+//! folder, and appending to the manifest changes the manifest, so either
+//! starts a new read. A blob changed in place leaves both as they were: the
+//! stat of every blob is made again every `RECHECK`, and the deep read finds
+//! what a change of contents does.
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::{
@@ -22,7 +31,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex},
     time::{Duration, Instant},
 };
 
@@ -34,9 +43,11 @@ const LINE_BYTES: usize = crate::artifact_query::MANIFEST_RECORD_BYTES;
 const READ_BYTES: usize = 256 * 1024;
 /// Entries between looks at the clock when no blob is being read.
 const CLOCK_EVERY: u64 = 128;
-/// How long a finished cheap read is trusted before the blobs are looked at
-/// again, so a blob removed after the answer is noticed.
-const FRESH: Duration = Duration::from_secs(30);
+/// How long a finished read of the blobs is trusted while the manifest and the
+/// blobs folder stay as they were, before every blob is looked at again, so a
+/// blob changed in place (which moves neither) is noticed. The earlier read
+/// stays the answer while the new one is under way.
+const RECHECK: Duration = Duration::from_secs(600);
 /// Manifests whose progress is kept between answers, and blobs proven.
 const REMEMBERED: usize = 4;
 const PROVEN: usize = 200_000;
@@ -48,6 +59,33 @@ struct Entry {
     byte_size: u64,
     sha256: String,
     content_path: String,
+}
+
+/// The artifact ids a read listed, in manifest order. Shared, so an answer
+/// takes a copy of a read of any size without copying its ids.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct Ids(Arc<Vec<u64>>);
+
+impl std::fmt::Debug for Ids {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "Ids({})", self.0.len())
+    }
+}
+
+impl Ids {
+    pub fn as_slice(&self) -> &[u64] {
+        &self.0
+    }
+
+    fn push(&mut self, id: u64) {
+        Arc::make_mut(&mut self.0).push(id);
+    }
+}
+
+impl From<Vec<u64>> for Ids {
+    fn from(ids: Vec<u64>) -> Self {
+        Self(Arc::new(ids))
+    }
 }
 
 /// How far one read of the manifest got, and what it found.
@@ -73,6 +111,9 @@ pub struct Pass {
     pub done: bool,
     /// The first thing found wrong, in words.
     pub first: Option<String>,
+    /// The id of every entry counted, so the events that name artifacts can be
+    /// compared with what the receiver stored. Only the cheap read lists them.
+    pub ids: Ids,
 }
 
 impl Pass {
@@ -234,16 +275,19 @@ struct Remembered {
     path: PathBuf,
     identity: (u64, u64),
     stamp: Stamp,
-    /// When the passes were last carried on.
-    seen: Instant,
+    /// The blobs folder as the passes saw it, or none when it was absent.
+    blobs: Option<Stamp>,
     scan: Pass,
     deep: Pass,
+    /// When each kind of pass last reached the end of the manifest.
+    scan_done_at: Option<Instant>,
+    deep_done_at: Option<Instant>,
     /// The last pass of each kind that reached the end of the manifest and
-    /// was then started again. It stays the answer only while the new pass
-    /// has not finished inside its time, so a store too large for one answer
-    /// does not read complete on one answer and unfinished on the next.
-    finished_scan: Option<(Instant, Pass)>,
-    finished_deep: Option<(Instant, Pass)>,
+    /// was then started again after `RECHECK`. It stays the answer until the
+    /// new pass has finished, so a store too large for one answer does not
+    /// read complete on one answer and unfinished on the next.
+    finished_scan: Option<Pass>,
+    finished_deep: Option<Pass>,
 }
 
 static REMEMBERED_PASSES: Mutex<Vec<Remembered>> = Mutex::new(Vec::new());
@@ -425,8 +469,8 @@ fn advance(
                     pass.damaged += 1;
                     pass.note(|| format!("a manifest line is not an artifact record ({why})"));
                 }
-                Ok(entry) => {
-                    if !check_blob(pass, &entry, artifacts, deadline, hashing) {
+                Ok((entry, id)) => {
+                    if !check_blob(pass, &entry, id, artifacts, deadline, hashing) {
                         return;
                     }
                 }
@@ -436,7 +480,7 @@ fn advance(
     }
 }
 
-fn entry(line: &[u8]) -> Result<Entry, &'static str> {
+fn entry(line: &[u8]) -> Result<(Entry, u64), &'static str> {
     let entry: Entry = serde_json::from_slice(line).map_err(|_| "it does not read")?;
     if !hex_digest(&entry.sha256) {
         return Err("its digest is not a SHA-256");
@@ -444,7 +488,14 @@ fn entry(line: &[u8]) -> Result<Entry, &'static str> {
     if entry.content_path != format!("{BLOB_DIRECTORY}/{}.bin", entry.sha256) {
         return Err("it names a file other than its digest");
     }
-    Ok(entry)
+    // The receiver writes every id as a nonzero decimal string.
+    let id = entry
+        .artifact_id
+        .parse::<u64>()
+        .ok()
+        .filter(|id| *id != 0)
+        .ok_or("its artifact id is not a number")?;
+    Ok((entry, id))
 }
 
 /// Looks at the blob `entry` names and counts what it finds. False when the
@@ -452,6 +503,7 @@ fn entry(line: &[u8]) -> Result<Entry, &'static str> {
 fn check_blob(
     pass: &mut Pass,
     entry: &Entry,
+    id: u64,
     artifacts: &Path,
     deadline: Instant,
     hashing: bool,
@@ -468,6 +520,9 @@ fn check_blob(
     };
     let metadata = std::fs::symlink_metadata(&blob);
     pass.entries += 1;
+    if !hashing {
+        pass.ids.push(id);
+    }
     let metadata = match metadata {
         Ok(metadata) if metadata.is_file() && metadata.len() == entry.byte_size => metadata,
         Ok(metadata) => {
@@ -562,6 +617,9 @@ pub fn read(artifacts: &Path, verify: bool, deadline: Instant) -> Store {
             (0, 0)
         }
     };
+    let blobs = std::fs::metadata(artifacts.join(BLOB_DIRECTORY))
+        .ok()
+        .map(|metadata| stamp(&metadata));
     // Taken out while it is read, so a second answer never waits for the
     // first; it reads from the start instead.
     let remembered = {
@@ -570,62 +628,101 @@ pub fn read(artifacts: &Path, verify: bool, deadline: Instant) -> Store {
             .position(|known| known.path == path)
             .map(|at| all.remove(at))
     };
-    let fresh = |at: &Instant| at.elapsed() <= FRESH;
-    let (mut scan, mut deep, mut finished_scan, mut finished_deep) = match remembered {
-        // Only a read of the same version of the file carries on, and only
-        // while it is recent: one left for longer starts again, so a blob
-        // removed meanwhile is seen.
-        Some(known) if known.identity == identity && known.stamp == version => {
-            let recent = fresh(&known.seen);
-            (
-                if recent { known.scan } else { Pass::default() },
-                if recent { known.deep } else { Pass::default() },
-                known.finished_scan.filter(|(at, _)| fresh(at)),
-                known.finished_deep.filter(|(at, _)| fresh(at)),
-            )
+    // Only a read of the same version of the manifest and of the blobs folder
+    // carries on, and it does so however long ago it was made.
+    let mut known = match remembered {
+        Some(known)
+            if known.identity == identity && known.stamp == version && known.blobs == blobs =>
+        {
+            known
         }
-        _ => (Pass::default(), Pass::default(), None, None),
+        _ => Remembered {
+            path,
+            identity,
+            stamp: version,
+            blobs,
+            scan: Pass::default(),
+            deep: Pass::default(),
+            scan_done_at: None,
+            deep_done_at: None,
+            finished_scan: None,
+            finished_deep: None,
+        },
     };
-    // A pass that reached the end last time is started again: a blob removed
-    // since is seen by this one. The blobs proven by size, time and inode are
+    // A finished read is trusted for `RECHECK`, then started again, so a blob
+    // changed in place is seen. The blobs proven by size, time and inode are
     // not read twice, so a deep read costs a stat each.
-    if scan.done {
-        finished_scan = Some((Instant::now(), std::mem::take(&mut scan)));
+    let stale = |at: Option<Instant>| at.is_some_and(|at| at.elapsed() >= RECHECK);
+    if known.scan.done && stale(known.scan_done_at) {
+        known.finished_scan = Some(std::mem::take(&mut known.scan));
+        known.scan_done_at = None;
     }
-    if verify && deep.done {
-        finished_deep = Some((Instant::now(), std::mem::take(&mut deep)));
+    // The deep read is asked for, so it is made again each time it is: the
+    // blobs proven by size, time and inode cost a stat, and any other is read.
+    if verify && known.deep.done {
+        known.finished_deep = Some(std::mem::take(&mut known.deep));
+        known.deep_done_at = None;
     }
-    advance(&mut scan, &mut file, artifacts, length, deadline, false);
+    let deep_was_done = known.deep.done;
+    advance(
+        &mut known.scan,
+        &mut file,
+        artifacts,
+        length,
+        deadline,
+        false,
+    );
     if verify {
-        advance(&mut deep, &mut file, artifacts, length, deadline, true);
-        if deep.done {
+        advance(
+            &mut known.deep,
+            &mut file,
+            artifacts,
+            length,
+            deadline,
+            true,
+        );
+        if known.deep.done && !deep_was_done {
             // The blobs just read are proven now, so the look at their sizes
             // is made again to count them, and later answers that do not ask
             // for the deep read still say what it found.
-            scan = Pass::default();
-            advance(&mut scan, &mut file, artifacts, length, deadline, false);
+            known.scan = Pass::default();
+            advance(
+                &mut known.scan,
+                &mut file,
+                artifacts,
+                length,
+                deadline,
+                false,
+            );
         }
     }
-    let answer = |pass: &Pass, finished: &Option<(Instant, Pass)>| match finished {
-        Some((_, last)) if !pass.done => last.clone(),
+    let now = Instant::now();
+    if known.scan.done {
+        known.scan_done_at.get_or_insert(now);
+        known.finished_scan = None;
+    } else {
+        known.scan_done_at = None;
+    }
+    if known.deep.done {
+        known.deep_done_at.get_or_insert(now);
+        known.finished_deep = None;
+    } else {
+        known.deep_done_at = None;
+    }
+    let answer = |pass: &Pass, finished: &Option<Pass>| match finished {
+        Some(last) if !pass.done => last.clone(),
         _ => pass.clone(),
     };
-    let (scan_answer, deep_answer) = (answer(&scan, &finished_scan), answer(&deep, &finished_deep));
+    let (scan_answer, deep_answer) = (
+        answer(&known.scan, &known.finished_scan),
+        answer(&known.deep, &known.finished_deep),
+    );
     {
         let mut all = locked(&REMEMBERED_PASSES);
         if all.len() >= REMEMBERED {
             all.remove(0);
         }
-        all.push(Remembered {
-            path,
-            identity,
-            stamp: version,
-            seen: Instant::now(),
-            scan,
-            deep,
-            finished_scan,
-            finished_deep,
-        });
+        all.push(known);
     }
     Store {
         manifest: Manifest::Present { bytes: length },

@@ -12,11 +12,22 @@ fn number(record: &Value, group: &str, name: &str) -> u64 {
 
 pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
     let files = inputs.files;
-    // A session that never started a receiver has nothing to account for.
-    let expected = match &files.configuration {
-        Record::Present(configuration) => configuration["artifact_receiver"] != false,
-        _ => true,
-    };
+    // A session that never started a receiver has nothing to account for. A
+    // configuration that says so while the folder holds a receiver's stop
+    // record or manifest is contradicted by what is on disk, and what is on
+    // disk is read.
+    let declared_off = matches!(&files.configuration,
+        Record::Present(configuration) if configuration["artifact_receiver"] == false);
+    let evidence = !matches!(files.receiver_stop, Record::Absent)
+        || !matches!(files.artifact_store.manifest, Manifest::Absent);
+    if declared_off && evidence {
+        causes.push(Cause::new(
+            "configuration_contradicts_store",
+            Certainty::Unproven,
+            "The capture configuration says no artifact receiver ran, but the session folder holds a receiver's stop record or artifact manifest. One of them does not describe this session, so neither is taken as the account of its artifacts.",
+        ));
+    }
+    let expected = !declared_off || evidence;
     let (mut summary, stop) = stop_record(inputs, expected, causes);
     // The receiver and the broker are one session's two writers. Only on
     // their sockets are they bound to a session: reading standard input they
@@ -41,7 +52,95 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
         summary["artifact_store"] = store_summary(store);
         store_causes(store, stop, causes);
     }
+    names(inputs, stop, &mut summary, causes);
     summary
+}
+
+/// The artifacts the events name against the manifest. An event that names an
+/// artifact in its header says the browser meant to store it, so an id that no
+/// manifest entry holds is an artifact that is not stored, and one thing
+/// explains it besides a loss: a failure event of the browser's own that names
+/// the id (the browser's account, counted as `artifact_capture_failed`), or
+/// the receiver's own counts of what it refused, aborted or never finished, or
+/// a lost channel (`artifact_channel_lost`), each of which is a cause of its
+/// own. Whatever is left was dropped by something that counted nothing: an
+/// artifact connection a receiver did not read before it stopped, a manifest
+/// line lost, an acknowledgment the browser never waited for. While the
+/// capture runs, transfers are in flight and nothing is compared.
+fn names(inputs: &Inputs<'_>, stop: Option<&Value>, summary: &mut Value, causes: &mut Vec<Cause>) {
+    let files = inputs.files;
+    let Some(names) = inputs.names else {
+        return;
+    };
+    let live = inputs.broker_connected
+        || files.broker_active == Some(true)
+        || files.receiver_active == Some(true);
+    summary["artifact_ids"] = json!({
+        "named": text(names.named), "stored": text(names.stored),
+        "failed": text(names.failed), "unaccounted": text(names.unaccounted),
+        "compared": !live,
+    });
+    if live || names.unaccounted == 0 {
+        return;
+    }
+    let channel_lost = inputs
+        .totals
+        .named_gaps
+        .iter()
+        .any(|gap| gap.reason == "artifact_channel_lost");
+    if channel_lost {
+        summary["artifact_ids"]["explained_by"] = json!("artifact_channel_lost");
+        return;
+    }
+    let refused = |name| stop.map_or(0, |record| number(record, "refusals", name));
+    let streams = |name| stop.map_or(0, |record| number(record, "streams", name));
+    let accounted = [
+        refused("invalid"),
+        refused("conflicts"),
+        refused("io_errors"),
+        refused("disk_reserve"),
+        refused("sensitive_rejected"),
+        streams("abandoned"),
+        streams("open_at_stop"),
+        streams("dropped_after_refusal"),
+        streams("aborted"),
+        stop.map_or(0, |record| {
+            number(record, "recovery", "removed_stream_files")
+        }),
+    ]
+    .iter()
+    .fold(0u64, |sum, count| sum.saturating_add(*count));
+    let remaining = names.unaccounted.saturating_sub(accounted);
+    if remaining == 0 {
+        return;
+    }
+    causes.push(
+        Cause::new(
+            "artifact_ids_unaccounted",
+            Certainty::Loss,
+            format!(
+                "{} the events name are in no manifest entry, and no failure event or receiver count explains them (the receiver's own refusals and unfinished streams account for {}), so those artifacts are not stored. The lowest ids: {}.",
+                plural(remaining, "artifact", "artifacts"),
+                text(accounted),
+                names
+                    .examples
+                    .iter()
+                    .map(u64::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        )
+        .count(remaining)
+        .with("named", json!(text(names.named)))
+        .with("stored", json!(text(names.stored)))
+        .with("failed", json!(text(names.failed)))
+        .with("unaccounted", json!(text(names.unaccounted)))
+        .with("receiver_accounted", json!(text(accounted)))
+        .with(
+            "examples",
+            json!(names.examples.iter().map(u64::to_string).collect::<Vec<_>>()),
+        ),
+    );
 }
 
 /// The receiver's stop record, read for its own causes. It is returned when
@@ -396,6 +495,29 @@ fn store_causes(store: &Store, stop: Option<&Value>, causes: &mut Vec<Cause>) {
             )
             .count(scan.changed),
         );
+    }
+    // A blob that looked right to the cheap read and could not be read back
+    // when it was asked for: the file is there, so it is not a missing or
+    // changed one, and nothing proves its contents either.
+    if let Some(deep) = &store.deep {
+        let unread = deep
+            .changed
+            .saturating_add(deep.missing)
+            .saturating_sub(scan.changed.saturating_add(scan.missing));
+        if unread > 0 {
+            causes.push(
+                Cause::new(
+                    "artifact_blobs_unreadable",
+                    Certainty::Unproven,
+                    format!(
+                        "{} could not be read back to check their contents ({}), so what they hold is not shown to be what was captured. Check the files' permissions and that the volume is mounted.",
+                        plural(unread, "stored file", "stored files"),
+                        deep.first.as_deref().unwrap_or("no detail"),
+                    ),
+                )
+                .count(unread),
+            );
+        }
     }
     if let Contents::Mismatch(count) = store.contents() {
         let why = store

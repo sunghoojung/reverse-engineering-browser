@@ -1,19 +1,19 @@
 //! The verdict over built inputs: the one clean session reads complete, and
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
-    Files, IndexState, Inputs,
+    ArtifactNames, ExclusionCount, ExclusionRecords, Files, IndexState, Inputs,
     artifact_store::{Manifest, Pass, Store},
     assess,
     files::{Clears, Record},
     stop_schema::{BROKER_STOPPED, Field, Kind, RECEIVER_RUNNING, RECEIVER_STOPPED},
 };
 use crate::{
+    broker_refusal::RefusalCount,
     capture_end::StreamEnd,
     event_index::{Ends, Problem, ReportedStream, Span, Totals, UnreportedStream},
     event_window::NamedGap,
 };
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 
 fn broker(state: &str, clean: bool, reason: &str) -> Value {
     json!({"schema": "reb-broker-stop-v1", "state": state, "clean": clean, "reason": reason,
@@ -56,10 +56,13 @@ fn configuration() -> Value {
     json!({"schema": "reb-capture-configuration-v1", "complete_recording": false,
         "artifact_receiver": true, "category_mask": 4095, "category_mask_complete": true,
         "duration_limited": false, "duration_seconds": null,
-        "captures": {"request_content": true, "wasm_dispatch": true},
-        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
-            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
-            "js_invocation": "unknown"},
+        "captures": {"request_content": true, "canvas_images": true, "wasm_dispatch": true,
+            "wasm_call_indirect": true, "wasm_every_record": true, "request_stacks": true,
+            "promise_stacks": true, "js_invocation_sites": true, "browser_internal": true,
+            "extension_traffic": true},
+        "support": {"request_content": "on", "canvas_images": "on", "wasm_dispatch": "on",
+            "wasm_call_indirect": "on", "request_stacks": "on", "promise_stacks": "on",
+            "js_invocation": "armed"},
         "limits": {"wasm_samples_per_function": null, "wasm_samples_per_indirect_site": null,
             "wasm_function_allow": null, "wasm_function_deny": null,
             "wasm_module_allowlist_sha256": null, "js_invocation_sites_sha256": null,
@@ -105,6 +108,8 @@ fn totals() -> Totals {
         named_gaps: Vec::new(),
         broker_refusals: Vec::new(),
         malformed_lines: 0,
+        lines: 101,
+        duplicate_identities: 0,
     }
 }
 
@@ -166,8 +171,9 @@ struct Case {
     totals: Totals,
     ends: Ends,
     exclusions: Vec<(&'static str, u64)>,
-    /// The (session, process) pairs that wrote an exclusion record.
-    exclusion_processes: BTreeSet<(u64, u64)>,
+    /// The exclusion records, by (session, carrier, process).
+    exclusion_records: ExclusionRecords,
+    names: Option<ArtifactNames>,
     index: IndexState,
     connected: bool,
 }
@@ -185,7 +191,8 @@ impl Case {
                 end_records: 1,
             },
             exclusions: Vec::new(),
-            exclusion_processes: BTreeSet::new(),
+            exclusion_records: ExclusionRecords::new(),
+            names: None,
             index: index(),
             connected: false,
         }
@@ -197,13 +204,27 @@ impl Case {
             totals: &self.totals,
             ends: &self.ends,
             exclusions: &self.exclusions,
-            exclusion_processes: &self.exclusion_processes,
+            exclusion_records: &self.exclusion_records,
+            names: self.names.as_ref(),
             left_out: &[],
             failures: &[],
             content: &[],
             index: &self.index,
             broker_connected: self.connected,
         })
+    }
+
+    /// The browser wrote an exclusion record, in the stream `carrier`, for the
+    /// requests of `process`.
+    fn exclusion_record(&mut self, carrier: u64, process: u64) {
+        self.exclusion_records.insert(
+            (7, carrier, process),
+            vec![ExclusionCount {
+                class: "extension_worker",
+                unit: "requests",
+                count: 12,
+            }],
+        );
     }
 
     /// The broker's record says it accepted `count` end records.
@@ -266,7 +287,7 @@ fn a_named_exclusion_is_not_a_loss() {
     let mut case = Case::complete();
     case.files.configuration = Record::Present({
         let mut configuration = configuration();
-        configuration["captures"] = json!({"request_stacks": false, "wasm_dispatch": true});
+        configuration["captures"]["request_stacks"] = json!(false);
         configuration
     });
     let verdict = case.verdict();
@@ -988,6 +1009,7 @@ fn the_broker_and_the_store_agree_on_how_many_end_records_there_are() {
 fn a_session_with_no_receiver_is_not_faulted_for_it() {
     let mut case = Case::complete();
     case.files.receiver_stop = Record::Absent;
+    case.files.artifact_store = Store::default();
     case.files.configuration = Record::Present({
         let mut configuration = configuration();
         configuration["artifact_receiver"] = json!(false);
@@ -1043,3 +1065,4 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
 
 mod excluded_events;
 mod second_review;
+mod third_review;

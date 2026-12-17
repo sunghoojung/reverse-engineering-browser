@@ -70,6 +70,14 @@ fn broker_record(bytes: u64, stream_ends: u64) -> Value {
     })
 }
 
+/// The broker's record for a store of `lines` lines: it accepted that many.
+fn lines_written(mut record: Value, lines: u64) -> Value {
+    record["stores"]["events_lines"] = json!(lines);
+    record["counters"]["accepted"] = json!(lines);
+    record["connection"]["records_received"] = json!(lines);
+    record
+}
+
 fn receiver_record() -> Value {
     json!({
         "schema": "reb-receiver-stop-v1", "state": "stopped", "clean": true,
@@ -88,10 +96,13 @@ fn configuration() -> Value {
     json!({"schema": "reb-capture-configuration-v1", "complete_recording": false,
         "artifact_receiver": true, "category_mask": 4095, "category_mask_complete": true,
         "duration_limited": false, "duration_seconds": null,
-        "captures": {"request_content": true, "wasm_dispatch": true},
-        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
-            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
-            "js_invocation": "unknown"},
+        "captures": {"request_content": true, "canvas_images": true, "wasm_dispatch": true,
+            "wasm_call_indirect": true, "wasm_every_record": true, "request_stacks": true,
+            "promise_stacks": true, "js_invocation_sites": true, "browser_internal": true,
+            "extension_traffic": true},
+        "support": {"request_content": "on", "canvas_images": "on", "wasm_dispatch": "on",
+            "wasm_call_indirect": "on", "request_stacks": "on", "promise_stacks": "on",
+            "js_invocation": "armed"},
         "limits": {"wasm_samples_per_function": null, "wasm_samples_per_indirect_site": null,
             "wasm_function_allow": null, "wasm_function_deny": null,
             "wasm_module_allowlist_sha256": null, "js_invocation_sites_sha256": null,
@@ -135,10 +146,12 @@ impl Session {
     fn write(&self, server: &Server) {
         let bytes = jsonl(&self.events);
         server.file("events.jsonl", &bytes);
-        let broker = self
-            .broker
-            .clone()
-            .unwrap_or_else(|| broker_record(bytes.len() as u64, self.end_records()));
+        let broker = self.broker.clone().unwrap_or_else(|| {
+            lines_written(
+                broker_record(bytes.len() as u64, self.end_records()),
+                self.events.len() as u64,
+            )
+        });
         server.file("events.jsonl.broker-stop-v1.json", &padded(&broker));
         server.file(
             "artifacts/receiver-stop-v1.json",
@@ -153,7 +166,10 @@ impl Session {
     /// The same session with the broker's record changed by `change`.
     fn with_broker(mut self, change: impl FnOnce(&mut Value)) -> Self {
         let bytes = jsonl(&self.events).len() as u64;
-        let mut broker = broker_record(bytes, self.end_records());
+        let mut broker = lines_written(
+            broker_record(bytes, self.end_records()),
+            self.events.len() as u64,
+        );
         change(&mut broker);
         self.broker = Some(broker);
         self
@@ -580,17 +596,12 @@ async fn the_index_must_reach_the_bytes_the_broker_wrote() {
 #[tokio::test]
 async fn capture_limits_are_named_exclusions() {
     let mut session = Session::honest();
-    session.configuration = json!({"schema": "reb-capture-configuration-v1",
-        "complete_recording": false, "artifact_receiver": true, "category_mask": 4095,
-        "category_mask_complete": true, "duration_limited": true, "duration_seconds": 30,
-        "captures": {"request_content": true, "wasm_dispatch": true},
-        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
-            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
-            "js_invocation": "unknown"},
-        "limits": {"wasm_samples_per_function": 1, "wasm_samples_per_indirect_site": null,
-            "wasm_function_allow": "7", "wasm_function_deny": "3,4",
-            "wasm_module_allowlist_sha256": "ab", "js_invocation_sites_sha256": null,
-            "artifact_disk_reserve_mib": 4096}});
+    session.configuration["duration_limited"] = json!(true);
+    session.configuration["duration_seconds"] = json!(30);
+    session.configuration["limits"] = json!({"wasm_samples_per_function": 1,
+        "wasm_samples_per_indirect_site": null, "wasm_function_allow": "7",
+        "wasm_function_deny": "3,4", "wasm_module_allowlist_sha256": "ab",
+        "js_invocation_sites_sha256": null, "artifact_disk_reserve_mib": 4096});
     let verdict = verdict_of(&session).await;
     assert_eq!(
         verdict["verdict"], "complete_with_named_exclusions",
@@ -761,7 +772,7 @@ fn stored_artifacts(server: &Server, blobs: &[&[u8]]) -> Vec<Vec<u8>> {
         let digest = sha256_hex(bytes);
         server.file(&format!("artifacts/blobs/{digest}.bin"), bytes);
         let mut line = serde_json::to_vec(&json!({
-            "artifact_id": format!("artifact-{}", index + 1), "byte_size": bytes.len(),
+            "artifact_id": format!("{}", index + 1), "byte_size": bytes.len(),
             "sha256": digest, "content_path": format!("blobs/{digest}.bin")}))
         .unwrap();
         line.push(b'\n');
@@ -903,7 +914,7 @@ async fn a_verdict_has_three_words_and_a_loss_wins_over_unproven_causes() {
 #[tokio::test]
 async fn a_capture_the_browser_does_not_support_is_named_and_one_unconfirmed_is_unproven() {
     let mut session = Session::honest();
-    session.configuration["captures"] = json!({"canvas_images": true, "request_content": true});
+    session.configuration["captures"]["canvas_images"] = json!(true);
     session.configuration["support"]["canvas_images"] = json!("browser_unsupported");
     let verdict = verdict_of(&session).await;
     assert_eq!(

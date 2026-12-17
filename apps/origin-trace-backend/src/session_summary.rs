@@ -190,11 +190,19 @@ pub fn build(
     deadline: Instant,
 ) -> Result<Value> {
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
-    let (position, stopped, stored, ends, indexed) = match indexes.summary_index(deadline)? {
+    // Read before the event index is, as the verdict's own read does.
+    let files = completeness::read_files(state.store, artifacts, false);
+    let (position, stopped, stored, ends, names, indexed) = match indexes.summary_index(deadline)? {
         Some(index) => {
             let stored = Stored::read(index.connection, &index.position)?;
             let ends = event_index::ends(index.connection)?;
-            (index.position, index.stopped, stored, ends, true)
+            let names = completeness::names(
+                index.connection,
+                &index.position,
+                index.stopped.as_ref().map(|error| error.message.as_str()),
+                &files,
+            )?;
+            (index.position, index.stopped, stored, ends, names, true)
         }
         None => (
             Position {
@@ -207,6 +215,7 @@ pub fn build(
             None,
             Stored::empty(),
             event_index::Ends::default(),
+            None,
             false,
         ),
     };
@@ -603,7 +612,8 @@ pub fn build(
             &ends,
             &position,
             stopped.as_ref().map(|error| error.message.as_str()),
-            &completeness::read_files(state.store, artifacts, false),
+            names.as_ref(),
+            &files,
             state.broker_connected,
         )
     } else {

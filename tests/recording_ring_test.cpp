@@ -287,6 +287,67 @@ void TestGivesUpWhenRecorderStopped() {
   }
 }
 
+// A page thread waits only while the embedder allows it: the renderer passes
+// the complete recording check, and a stream that finds it off gives up at the
+// next slice instead of waiting for the recorder. An abandoned stream says so.
+std::atomic<bool> g_waiting_allowed{true};
+bool WaitingAllowed() noexcept {
+  return g_waiting_allowed.load();
+}
+
+void TestWaitsOnlyWhileAllowed() {
+  AnonymousRing ring(1024);
+  Check(RingProducer::TryClaim(ring.view, 1, 1, kThreadMain), "claim for the allowed test");
+  RingProducer producer;
+  WaitPolicy policy;
+  policy.keep_waiting = &WaitingAllowed;
+  policy.slice_ns = 5'000'000;
+  producer.Start(ring.view, policy);
+  ModelRecorder<RingProducer> recorder(producer);
+  recorder.Begin();
+  std::atomic<bool> beating{true};
+  std::thread beat([&] {
+    RingConsumer consumer(ring.view);
+    while (beating.load()) {
+      consumer.Beat(RingClockNs());
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  });
+  std::thread switch_off([&] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    g_waiting_allowed.store(false);
+  });
+  Rng rng(6);
+  const std::uint64_t started = RingClockNs();
+  std::uint64_t index = 0;
+  while (!recorder.ended() && index < 100000) {
+    ApplyItem(recorder, rng, index++);
+  }
+  const std::uint64_t waited = RingClockNs() - started;
+  switch_off.join();
+  beating = false;
+  beat.join();
+  g_waiting_allowed.store(true);
+  Check(producer.gave_up() == GaveUpReason::kNotRecording,
+        "a waiting producer gives up when waiting is no longer allowed");
+  Check(Milliseconds(waited) >= 150 && Milliseconds(waited) < 1500,
+        "within a slice of that, not after the stall budget: " +
+            std::to_string(Milliseconds(waited)) + " ms");
+  Check(ring.view.header().producer_state.load() == kProducerGaveUp,
+        "and the stream is marked as gave up");
+
+  AnonymousRing refused(1024);
+  Check(RingProducer::TryClaim(refused.view, 1, 2, kThreadDedicatedWorker),
+        "claim for the abandoned stream");
+  RingProducer abandoned;
+  abandoned.Start(refused.view, WaitPolicy{});
+  abandoned.Abandon();
+  abandoned.MarkEnded();
+  Check(refused.view.header().producer_state.load() == kProducerGaveUp &&
+            refused.view.header().finished.load() == 0,
+        "a stream V8 refused is a stream that gave up with no word, and ending it changes nothing");
+}
+
 // The heartbeat bound is 10 seconds: 9.7 seconds old is stale within 0.3
 // seconds, 5 seconds old is not stale at all.
 void TestHeartbeatBound() {
@@ -438,6 +499,7 @@ int main() {
   TestGivesUpWithNoProgress();
   TestGivesUpWhenRecorderIsSilent();
   TestGivesUpWhenRecorderStopped();
+  TestWaitsOnlyWhileAllowed();
   TestHeartbeatBound();
   TestRestartedRecorderContinues();
   if (failures != 0) {

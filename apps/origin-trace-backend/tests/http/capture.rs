@@ -191,7 +191,12 @@ async fn stale_broker_socket_is_lost_and_its_pid_is_never_signaled() {
     let entry: Value = serde_json::from_str(journal.lines().next().unwrap()).unwrap();
     assert_eq!(entry["schema"], "reb-clear-journal-v1");
     assert!(entry["events_bytes"].as_u64().unwrap() > 0, "{entry}");
-    let verdict: Value = server.get("/api/session/completeness").await.json().await.unwrap();
+    let verdict: Value = server
+        .get("/api/session/completeness")
+        .await
+        .json()
+        .await
+        .unwrap();
     assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
     let cleared = verdict["causes"]
         .as_array()

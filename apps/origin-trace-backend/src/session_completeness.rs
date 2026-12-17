@@ -130,7 +130,10 @@ fn text(count: u64) -> String {
 /// A bounded list of `{session_id, process_id, ...}` objects.
 fn listed(items: Vec<Value>) -> (Value, u64) {
     let omitted = items.len().saturating_sub(LISTED) as u64;
-    (Value::Array(items.into_iter().take(LISTED).collect()), omitted)
+    (
+        Value::Array(items.into_iter().take(LISTED).collect()),
+        omitted,
+    )
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
@@ -370,7 +373,12 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     } else {
         "complete_with_named_exclusions"
     };
-    let count = |certainty| causes.iter().filter(|cause| cause.certainty == certainty).count();
+    let count = |certainty| {
+        causes
+            .iter()
+            .filter(|cause| cause.certainty == certainty)
+            .count()
+    };
     json!({
         "protocol_version": 1,
         "schema": SCHEMA,

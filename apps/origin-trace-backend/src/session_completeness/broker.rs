@@ -1,8 +1,6 @@
 //! What the event broker's stop record, the launcher's configuration and the
 //! store's own size say about how the capture ended.
-use super::{
-    Cause, Certainty, Inputs, files::Record, plural, text,
-};
+use super::{Cause, Certainty, Inputs, files::Record, plural, text};
 use serde_json::{Value, json};
 
 /// How the capture ended, as the folder shows it.
@@ -322,7 +320,10 @@ pub(super) fn configuration(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     }
     let index = inputs.index;
     let broker_gone = files.broker_active != Some(true) && !inputs.broker_connected;
-    if index.present && broker_gone && index.stopped.is_none() && index.scanned_to >= index.file_end
+    if index.present
+        && broker_gone
+        && index.stopped.is_none()
+        && index.scanned_to >= index.file_end
         && index.file_end > index.indexed_to
     {
         causes.push(

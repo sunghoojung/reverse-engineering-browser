@@ -188,10 +188,7 @@ pub fn read(store: &Path, artifacts: &Path) -> Files {
     broker_lock.push(LOCK_SUFFIX);
     let directory = store.parent().unwrap_or(Path::new("."));
     Files {
-        broker_stop: json_record(
-            &sidecar_path(store, BROKER_STOP_SUFFIX),
-            STOP_RECORD_BYTES,
-        ),
+        broker_stop: json_record(&sidecar_path(store, BROKER_STOP_SUFFIX), STOP_RECORD_BYTES),
         receiver_stop: json_record(&artifacts.join(RECEIVER_STOP_FILE), STOP_RECORD_BYTES),
         configuration: json_record(&directory.join(CONFIGURATION_FILE), CONFIGURATION_BYTES),
         clears: clears(&sidecar_path(store, CLEAR_JOURNAL_SUFFIX)),

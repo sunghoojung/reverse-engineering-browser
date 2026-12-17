@@ -69,7 +69,9 @@ fn le(payload: &[u8], at: usize, size: usize) -> u64 {
 
 fn zero(event: &Value, key: &str) -> bool {
     // An envelope field the encoder left out is zero.
-    event.get(key).is_none_or(|value| unsigned(value) == Some(0))
+    event
+        .get(key)
+        .is_none_or(|value| unsigned(value) == Some(0))
 }
 
 /// The end record `event` holds, or None when it is another type or a record
@@ -133,7 +135,13 @@ mod tests {
     use super::*;
     use serde_json::json;
 
-    pub(crate) fn payload(reason: u16, process: u32, first: u64, last: u64, counts: [u64; 3]) -> String {
+    pub(crate) fn payload(
+        reason: u16,
+        process: u32,
+        first: u64,
+        last: u64,
+        counts: [u64; 3],
+    ) -> String {
         let mut bytes = [0u8; PAYLOAD_BYTES];
         bytes[0..2].copy_from_slice(&1u16.to_le_bytes());
         bytes[2..4].copy_from_slice(&(PAYLOAD_BYTES as u16).to_le_bytes());
@@ -172,7 +180,11 @@ mod tests {
         assert!(end.is_final());
         let empty = decode(&record(payload(2, 10, 1, 0, [0, 0, 0]))).expect("an empty stream");
         assert_eq!(empty.issued(), 0);
-        assert!(!decode(&record(payload(5, 10, 1, 9, [0, 0, 0]))).unwrap().is_final());
+        assert!(
+            !decode(&record(payload(5, 10, 1, 9, [0, 0, 0])))
+                .unwrap()
+                .is_final()
+        );
     }
 
     #[test]
@@ -191,7 +203,10 @@ mod tests {
         }
         let mut bytes = hex::decode(&good).unwrap();
         bytes[63] = 1;
-        assert!(decode(&record(hex::encode(&bytes))).is_none(), "reserved byte");
+        assert!(
+            decode(&record(hex::encode(&bytes))).is_none(),
+            "reserved byte"
+        );
         let mut other = record(good.clone());
         other["category"] = json!("network");
         assert!(decode(&other).is_none());

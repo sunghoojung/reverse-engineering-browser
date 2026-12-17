@@ -109,7 +109,11 @@ async fn a_session_whose_records_agree_reads_complete_and_the_summary_says_so() 
     // Nine events are stored of ten numbers issued; the tenth was burned.
     let stream = &verdict["streams"]["listed"][0];
     assert_eq!(
-        (stream["issued"].as_str(), stream["stored"].as_str(), stream["missing"].as_str()),
+        (
+            stream["issued"].as_str(),
+            stream["stored"].as_str(),
+            stream["missing"].as_str()
+        ),
         (Some("10"), Some("9"), Some("0"))
     );
     let summary = server.get("/api/session/summary").await;

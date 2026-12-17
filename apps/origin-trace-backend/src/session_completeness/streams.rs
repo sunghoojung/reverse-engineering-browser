@@ -1,7 +1,9 @@
 //! The browser's own account of each event stream against what the store
 //! holds of it: the ledger `issued = stored + queue_drops + burned + refused`.
 use super::{
-    Cause, Certainty, Inputs, LISTED, broker::{BrokerView, Ending}, listed, plural, text,
+    Cause, Certainty, Inputs, LISTED,
+    broker::{BrokerView, Ending},
+    listed, plural, text,
 };
 use serde_json::{Value, json};
 
@@ -115,8 +117,10 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
         let (processes, omitted) = listed(
             ends.unreported
                 .iter()
-                .map(|stream| json!({"session_id": text(stream.session), "process_id": stream.process,
-                    "sequence_holes": text(stream.holes)}))
+                .map(|stream| {
+                    json!({"session_id": text(stream.session), "process_id": stream.process,
+                    "sequence_holes": text(stream.holes)})
+                })
                 .collect(),
         );
         let why = if broker.browser_connected_at_stop {

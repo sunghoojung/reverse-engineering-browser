@@ -36,12 +36,12 @@ mod schema;
 mod stored;
 mod totals;
 
-use fold::{EventFold, fold_edge, fold_profile, malformed_profile};
-pub(crate) use schema::EVENT_SCHEMA;
-use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};
 pub use ends::{Ends, ends};
 #[cfg(test)]
 pub use ends::{ReportedStream, UnreportedStream};
+use fold::{EventFold, fold_edge, fold_profile, malformed_profile};
+pub(crate) use schema::EVENT_SCHEMA;
+use schema::{EDGE_SCHEMA, EDGES_FORMAT, EVENTS_FORMAT, PROFILE_SCHEMA, PROFILES_FORMAT};
 pub use totals::{Totals, totals};
 
 pub const EVENTS_SUFFIX: &str = ".events-v1";

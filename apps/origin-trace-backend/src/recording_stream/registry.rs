@@ -12,8 +12,10 @@ use super::{
     error::{Reason, Result, StreamError},
     source::WordSource,
     words::{self, MAX_BLOB_BYTES_PER_RECORD, Pos, blob, kind},
+    wtf8::Utf16Count,
 };
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 /// Definitions of one kind a registry holds at most: a stream that defines
 /// more is a stream this reader refuses, not one it runs out of memory on.
@@ -40,6 +42,9 @@ pub struct BlobInfo {
     pub begin: u64,
     /// SHA-256 of the bytes, computed by this reader.
     pub sha256: [u8; 32],
+    /// For a `source_text` blob, its length in UTF-16 units, counted by this
+    /// reader from the bytes.
+    pub units: Option<u64>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -77,6 +82,22 @@ pub struct JsFunction {
     pub flags: u64,
 }
 
+/// What a `js_script` record says: where the text of one script is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct JsScript {
+    pub id: u32,
+    /// The blob number of the whole source, 0 when V8 had no text.
+    pub blob: u64,
+    /// Its length in UTF-16 units, as the record says; checked against the
+    /// blob when there is one.
+    pub units: u64,
+    /// The blob number of the name or URL, 0 for none.
+    pub name_blob: u64,
+    pub flags: u64,
+    /// Index of the `js_script` record.
+    pub word: u64,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Begin {
     pub time: u64,
@@ -94,6 +115,8 @@ struct OpenBlob {
     begin: u64,
     seen: u64,
     hasher: Sha256,
+    /// A `source_text` blob is counted in UTF-16 units as it streams past.
+    text: Option<Utf16Count>,
 }
 
 #[derive(Default)]
@@ -104,6 +127,10 @@ pub struct Registry {
     pub instances: Vec<InstanceInfo>,
     /// Indexed by function number; a number never defined is `None`.
     pub functions: Vec<Option<JsFunction>>,
+    /// The `js_script` records, in stream order.
+    pub scripts: Vec<JsScript>,
+    /// Where each script ID stands in `scripts`.
+    script_at: HashMap<u32, u32>,
     /// The blob number of `js_bytecode_table`.
     pub bytecode_table: Option<u64>,
     /// The word after the last record applied. A record before it was applied
@@ -130,6 +157,8 @@ impl Clone for Registry {
             modules: self.modules.clone(),
             instances: self.instances.clone(),
             functions: self.functions.clone(),
+            scripts: self.scripts.clone(),
+            script_at: self.script_at.clone(),
             bytecode_table: self.bytecode_table,
             applied_to: self.applied_to,
             imports: self.imports,
@@ -163,7 +192,9 @@ impl Registry {
         (self.blobs.len() * size_of::<BlobInfo>()
             + self.modules.len() * size_of::<ModuleInfo>()
             + self.instances.len() * size_of::<InstanceInfo>()
-            + self.functions.len() * size_of::<Option<JsFunction>>()) as u64
+            + self.functions.len() * size_of::<Option<JsFunction>>()
+            + self.scripts.len() * (size_of::<JsScript>() + 2 * size_of::<(u32, u32)>()))
+            as u64
             + self.imports * size_of::<Import>() as u64
     }
 
@@ -203,6 +234,20 @@ impl Registry {
     }
     pub fn function(&self, number: u32) -> Option<&JsFunction> {
         self.functions.get(number as usize).and_then(Option::as_ref)
+    }
+    pub fn script(&self, id: u32) -> Option<&JsScript> {
+        self.script_at
+            .get(&id)
+            .map(|at| &self.scripts[*at as usize])
+    }
+    /// The first script V8 had no text for.
+    pub fn first_script_without_text(&self) -> Option<&JsScript> {
+        self.scripts.iter().find(|s| s.blob == 0)
+    }
+    /// Takes a script the index stored back in, in stream order.
+    pub fn push_script(&mut self, script: JsScript) {
+        self.script_at.insert(script.id, self.scripts.len() as u32);
+        self.scripts.push(script);
     }
 
     /// Takes one record. Definitions change the registry; every other record
@@ -268,6 +313,7 @@ impl Registry {
                     begin: record.index,
                     seen: 0,
                     hasher: Sha256::new(),
+                    text: (h.payload as u8 == blob::SOURCE_TEXT).then(Utf16Count::default),
                 })));
             }
             kind::BLOB_DATA => {
@@ -302,6 +348,15 @@ impl Registry {
                         "a blob holds more bytes than it names",
                     ));
                 }
+                if let Some(text) = open.text.as_mut() {
+                    text.feed(&buffer[..bytes]).map_err(|why| {
+                        bad(
+                            Reason::BadBlob,
+                            record,
+                            format!("source text blob {} holds {why}", open.number),
+                        )
+                    })?;
+                }
                 open.hasher.update(&buffer[..bytes]);
             }
             kind::BLOB_END => {
@@ -319,6 +374,16 @@ impl Registry {
                     ));
                 }
                 let open = *open;
+                let units = match open.text {
+                    Some(text) => Some(text.finish().map_err(|why| {
+                        bad(
+                            Reason::BadBlob,
+                            record,
+                            format!("source text blob {} holds {why}", open.number),
+                        )
+                    })?),
+                    None => None,
+                };
                 if open.kind == blob::JS_BYTECODE_TABLE && self.bytecode_table.is_none() {
                     self.bytecode_table = Some(open.number);
                 }
@@ -328,6 +393,7 @@ impl Registry {
                     len: open.len,
                     begin: open.begin,
                     sha256: open.hasher.finalize().into(),
+                    units,
                 });
             }
             kind::WASM_MODULE => {
@@ -501,6 +567,16 @@ impl Registry {
                         ),
                     ));
                 }
+                let script = w[0] as u32;
+                if !self.script_at.contains_key(&script) {
+                    return Err(bad(
+                        Reason::Undefined,
+                        record,
+                        format!(
+                            "function {number} names script {script}, which has no js_script before it"
+                        ),
+                    ));
+                }
                 if self.functions.len() <= number {
                     self.functions.resize(number + 1, None);
                 }
@@ -521,14 +597,103 @@ impl Registry {
                     flags: w[3],
                 });
             }
+            kind::JS_SCRIPT => self.apply_script(record)?,
             _ => {}
         }
         if matches!(
             h.kind,
-            kind::BLOB_END | kind::WASM_MODULE | kind::WASM_INSTANCE | kind::JS_FUNCTION
+            kind::BLOB_END
+                | kind::WASM_MODULE
+                | kind::WASM_INSTANCE
+                | kind::JS_FUNCTION
+                | kind::JS_SCRIPT
         ) {
             self.check_budget(record)?;
         }
+        Ok(())
+    }
+}
+
+impl Registry {
+    /// `js_script`: where the whole source of one script is, once per script
+    /// and stream, before the first function that names it.
+    fn apply_script(&mut self, record: &Record) -> Result<()> {
+        let w = record.words();
+        if w.len() != 4 {
+            return Err(bad(Reason::BadWord, record, "js_script names 4 words"));
+        }
+        let id = u32::try_from(record.header.payload).map_err(|_| {
+            bad(
+                Reason::BadWord,
+                record,
+                "a js_script names a script ID that is not 32 bits",
+            )
+        })?;
+        let (blob_number, units, name_blob, flags) = (w[0], w[1], w[2], w[3]);
+        if self.script_at.contains_key(&id) {
+            return Err(bad(
+                Reason::Inconsistent,
+                record,
+                format!("script {id} is stored twice"),
+            ));
+        }
+        if self.scripts.len() >= MAX_DEFINITIONS {
+            return Err(bad(Reason::Limit, record, "too many scripts"));
+        }
+        if blob_number == 0 {
+            // V8 had no text for it: the flags say why, and a script with
+            // neither text nor reason says nothing at all.
+            if flags == 0 {
+                return Err(bad(
+                    Reason::BadWord,
+                    record,
+                    format!("script {id} has no source text and no flag that says why"),
+                ));
+            }
+        } else {
+            let Some(blob) = self.blob(blob_number) else {
+                return Err(bad(
+                    Reason::Undefined,
+                    record,
+                    format!("script {id} names blob {blob_number}, which was not stored"),
+                ));
+            };
+            let Some(held) = blob.units.filter(|_| blob.kind == words::blob::SOURCE_TEXT) else {
+                return Err(bad(
+                    Reason::Undefined,
+                    record,
+                    format!("script {id} names blob {blob_number}, which is not source text"),
+                ));
+            };
+            if held != units {
+                return Err(bad(
+                    Reason::Inconsistent,
+                    record,
+                    format!(
+                        "script {id} says {units} UTF-16 units and blob {blob_number} holds {held}"
+                    ),
+                ));
+            }
+        }
+        if name_blob != 0
+            && self
+                .blob(name_blob)
+                .is_none_or(|b| b.kind != words::blob::SOURCE_TEXT)
+        {
+            return Err(bad(
+                Reason::Undefined,
+                record,
+                format!("script {id} names blob {name_blob} for its name, which is not text"),
+            ));
+        }
+        self.push_script(JsScript {
+            id,
+            blob: blob_number,
+            units,
+            name_blob,
+            flags,
+            word: record.index,
+        });
         Ok(())
     }
 }

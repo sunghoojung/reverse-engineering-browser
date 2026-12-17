@@ -35,6 +35,7 @@ mod walk_js;
 mod walk_wasm;
 pub mod wasm_map;
 pub mod words;
+pub mod wtf8;
 
 #[cfg(test)]
 pub(crate) mod tests;

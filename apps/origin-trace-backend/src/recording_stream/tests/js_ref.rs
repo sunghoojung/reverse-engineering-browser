@@ -355,6 +355,12 @@ impl World {
                 let enc = encode(&f);
                 let blob = self.w.blob(2, &enc.code);
                 let number = self.js.fns.len() as u32;
+                self.w.script(
+                    number as u64,
+                    &format!("function f{number}(a) {{ return a + {number}; }}"),
+                    Some(&format!("https://example.test/f{number}.js")),
+                    0,
+                );
                 self.w.record(
                     0x10,
                     number as u64,

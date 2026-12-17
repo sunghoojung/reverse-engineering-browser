@@ -63,6 +63,50 @@ pub struct FnDesc {
     /// Source range of a JavaScript function.
     pub source_start: Option<u32>,
     pub source_end: Option<u32>,
+    /// Where the text of the function's script is stored. Only the function
+    /// reads of `get_recording_functions` say it; a step does not repeat it
+    /// on every item. Named so that no MCP client mistakes it for content.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text_location: Option<TextLocation>,
+}
+
+/// Where the source text of a script is in the stream: the blob that holds it
+/// and its SHA-256, never the text. A script V8 had no text for says so.
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct TextLocation {
+    pub script_id: u32,
+    /// The blob number of the whole source, or `None` when V8 had no text.
+    pub blob: Option<u64>,
+    pub sha256: Option<String>,
+    /// The length the stream says, in UTF-16 units, which this reader checked
+    /// against the bytes of the blob.
+    pub utf16_units: u64,
+    /// The blob of the name or URL, if the script has one.
+    pub name_blob: Option<u64>,
+    pub name_sha256: Option<String>,
+    pub flags: u64,
+    /// V8 had no text for the script, so the stream is not whole in its
+    /// JavaScript.
+    pub missing: bool,
+}
+
+/// `describe` for a function read, which adds where its script's text is.
+pub fn describe_with_text(reg: &Registry, key: FuncKey) -> FnDesc {
+    let mut desc = describe(reg, key);
+    if let Some(script) = desc.script_id.and_then(|id| reg.script(id)) {
+        let sha = |number: u64| reg.blob(number).map(|b| hex(&b.sha256));
+        desc.text_location = Some(TextLocation {
+            script_id: script.id,
+            blob: (script.blob != 0).then_some(script.blob),
+            sha256: sha(script.blob),
+            utf16_units: script.units,
+            name_blob: (script.name_blob != 0).then_some(script.name_blob),
+            name_sha256: sha(script.name_blob),
+            flags: script.flags,
+            missing: script.blob == 0,
+        });
+    }
+    desc
 }
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -80,6 +124,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
             literal_id: None,
             source_start: None,
             source_end: None,
+            text_location: None,
         }
     } else {
         let f = reg.function(key.id);
@@ -92,6 +137,7 @@ pub fn describe(reg: &Registry, key: FuncKey) -> FnDesc {
             literal_id: f.map(|f| f.literal_id),
             source_start: f.map(|f| f.start),
             source_end: f.map(|f| f.end),
+            text_location: None,
         }
     }
 }
@@ -845,7 +891,7 @@ impl StreamReader {
             .with_index(|i| i.last_checkpoint())?
             .map_or(0, |c| c.word());
         Ok(Some(FunctionSummary {
-            function: describe(&reg, key),
+            function: describe_with_text(&reg, key),
             entered: stat.entered,
             steps: stat.steps,
             branches,
@@ -867,7 +913,7 @@ impl StreamReader {
         Ok(self
             .with_index(|i| i.functions(wasm, id, after, limit_of(limit)))?
             .into_iter()
-            .map(|(key, stat)| (describe(&reg, key), stat.entered, stat.steps))
+            .map(|(key, stat)| (describe_with_text(&reg, key), stat.entered, stat.steps))
             .collect())
     }
 

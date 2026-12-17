@@ -6,7 +6,7 @@
 use super::*;
 use crate::recording_stream::tests::{
     files::{Disk, StreamSpec},
-    reader::looped,
+    reader::{looped, scripted},
 };
 use crate::validation;
 use clap::Parser;
@@ -121,6 +121,49 @@ async fn a_session_without_a_recording_says_so_and_names_no_stream() {
         let answer = app_route(&app, route, query).await;
         assert_eq!(status(answer), 404, "{route}");
     }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn a_javascript_function_says_where_the_text_of_its_script_is() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, scripted(), "ended")], true);
+    let app = app_in(disk.session()).await;
+    let reader = app.recordings.reader(disk.session(), 1).unwrap();
+    reader.set_checkpoint_interval(8);
+    reader.build(None).unwrap();
+    let listed = ask(&app, "functions", "stream=1&kind=js").await.unwrap();
+    let functions = listed["functions"].as_array().unwrap();
+    assert_eq!(functions.len(), 2, "{listed:#}");
+    for (n, row) in functions.iter().enumerate() {
+        let location = &row["function"]["text_location"];
+        assert_eq!(location["script_id"], n, "{row:#}");
+        assert_eq!(location["missing"], false);
+        assert!(location["blob"].as_u64().unwrap() > 0, "{row:#}");
+        assert_eq!(location["sha256"].as_str().unwrap().len(), 64);
+        assert!(location["utf16_units"].as_u64().unwrap() > 0);
+        assert_eq!(location["name_sha256"].as_str().unwrap().len(), 64);
+        // One function's summary says the same.
+        let one = ask(&app, "functions", &format!("stream=1&kind=js&id={n}"))
+            .await
+            .unwrap();
+        assert_eq!(
+            one["summary"]["function"]["text_location"], *location,
+            "{one:#}"
+        );
+    }
+    // The text itself is in no answer: it is a script of this form.
+    assert!(!listed.to_string().contains("function f0"), "{listed:#}");
+    // A step names the function and no location.
+    let steps = ask(&app, "steps", "stream=1&detail=call").await.unwrap();
+    assert!(
+        steps["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|item| item["function"].get("text_location").is_none()),
+        "{steps:#}"
+    );
     app.stop().await;
 }
 

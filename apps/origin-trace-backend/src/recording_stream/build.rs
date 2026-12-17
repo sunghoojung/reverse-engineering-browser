@@ -46,6 +46,9 @@ pub struct BuildReport {
     pub first_skipped: Option<(u64, u8, Option<u32>)>,
     /// The first `js_uncovered`: its word and reason.
     pub uncovered: Option<(u64, u64)>,
+    /// The first `js_script` that has no source text: its word, the script
+    /// and its flags.
+    pub no_text: Option<(u64, u32, u64)>,
     /// Outside input records: counts, and the first value left out.
     pub inputs: InputSummary,
     /// Words the walk consumed, with the stream's length when it stopped.
@@ -280,6 +283,10 @@ pub fn build_every(
         skipped_records: walker.skipped.records,
         first_skipped: walker.skipped.first,
         uncovered: walker.skipped.uncovered,
+        no_text: walker
+            .reg
+            .first_script_without_text()
+            .map(|s| (s.word, s.id, s.flags)),
         inputs: walker.inputs.summary(),
         words_read: walker.pos().word,
         len_at_end: 0,
@@ -323,6 +330,12 @@ pub fn build_every(
     match report.uncovered {
         Some((word, reason)) => index.set_meta_text("uncovered", &format!("{word},{reason}"))?,
         None => index.clear_meta("uncovered")?,
+    }
+    match report.no_text {
+        Some((word, script, flags)) => {
+            index.set_meta_text("no_text", &format!("{word},{script},{flags}"))?
+        }
+        None => index.clear_meta("no_text")?,
     }
     index.set_meta_text("inputs", &report.inputs.to_text())?;
     match report.ended {
@@ -397,6 +410,14 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
         let (word, reason) = t.split_once(',')?;
         Some((word.parse().ok()?, reason.parse().ok()?))
     });
+    let no_text = index.meta_text("no_text")?.and_then(|t| {
+        let mut parts = t.split(',');
+        Some((
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+            parts.next()?.parse().ok()?,
+        ))
+    });
     let inputs = index
         .meta_text("inputs")?
         .and_then(|t| InputSummary::from_text(&t))
@@ -412,6 +433,7 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
         skipped_records: get("skipped_records")? as u64,
         first_skipped: skipped,
         uncovered,
+        no_text,
         inputs,
         words_read: get("words_read")? as u64,
         len_at_end: get("len_at_end")? as u64,

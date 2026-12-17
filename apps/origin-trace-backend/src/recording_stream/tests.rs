@@ -18,6 +18,7 @@ pub(crate) mod reader;
 mod recording_verdict;
 mod reference;
 mod refusals;
+mod scripts;
 mod service;
 mod stale;
 mod verdicts;

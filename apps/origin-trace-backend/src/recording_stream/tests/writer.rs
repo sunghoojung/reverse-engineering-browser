@@ -102,6 +102,24 @@ impl Writer {
         number
     }
 
+    /// A script: its source as a blob (and its name as another), then its
+    /// `js_script` record. The length is counted from the UTF-16 form of the
+    /// text, by a count that shares nothing with the reader. Returns the
+    /// blob number of the text.
+    pub fn script(&mut self, id: u64, text: &str, name: Option<&str>, flags: u64) -> u64 {
+        let units = text.encode_utf16().count() as u64;
+        let blob = self.blob(4, text.as_bytes());
+        let name_blob = name.map_or(0, |n| self.blob(4, n.as_bytes()));
+        self.record(0x17, id, &[blob, units, name_blob, flags]);
+        blob
+    }
+
+    /// A `js_script` record with every word given, for the streams that get
+    /// it wrong.
+    pub fn script_record(&mut self, id: u64, words: [u64; 4]) {
+        self.record(0x17, id, &words);
+    }
+
     /// A module: its bytes as a blob, then its record. Returns its number.
     pub fn module(&mut self, bytes: &[u8]) -> u32 {
         let blob = self.blob(3, bytes);

@@ -679,7 +679,8 @@ impl<'a> Walker<'a> {
             | kind::BLOB_END
             | kind::WASM_MODULE
             | kind::WASM_INSTANCE
-            | kind::JS_FUNCTION => {}
+            | kind::JS_FUNCTION
+            | kind::JS_SCRIPT => {}
             _ => {
                 // A kind this reader does not decode: its words are stepped over
                 // and the stream is reported as not fully understood.

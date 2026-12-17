@@ -421,6 +421,16 @@ pub fn check_walk(
                     Some((word, 0)),
                 )
             }
+            Some(_) if report.no_text.is_some() => {
+                let (word, script, flags) = report.no_text.expect("checked");
+                Condition::fail(
+                    3,
+                    format!(
+                        "js_script for script {script} at word {word} has no source text (flags {flags:#x}): V8 had none, so the stream cannot show the JavaScript of that script"
+                    ),
+                    Some((word, 0)),
+                )
+            }
             Some(c) if !c.javascript || !c.wasm => Condition::fail(
                 3,
                 format!(

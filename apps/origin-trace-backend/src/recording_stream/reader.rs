@@ -437,7 +437,12 @@ impl StreamReader {
         let mut coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
         // From the first `js_uncovered` the stream does not describe all the
         // JavaScript that ran, whatever `stream_begin` claimed.
-        if let (Some(c), Some(_)) = (coverage.as_mut(), report.uncovered) {
+        // A script V8 had no text for is the same: its code ran, and the
+        // recording cannot say what it was.
+        if let (Some(c), true) = (
+            coverage.as_mut(),
+            report.uncovered.is_some() || report.no_text.is_some(),
+        ) {
             c.javascript = false;
             c.bits &= !1;
         }

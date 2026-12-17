@@ -14,7 +14,7 @@
 use super::{
     error::{Reason, Result, StreamError},
     inputs::{Group, Inputs, Open},
-    registry::{Begin, BlobInfo, Import, InstanceInfo, JsFunction, ModuleInfo, Registry},
+    registry::{Begin, BlobInfo, Import, InstanceInfo, JsFunction, JsScript, ModuleInfo, Registry},
     stats::{Bloom, EventRow, FnStat, Stats},
     walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
     words::Pos,
@@ -33,7 +33,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 3;
+const VERSION: i64 = 4;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -45,7 +45,11 @@ CREATE TABLE checkpoint(word INTEGER PRIMARY KEY, bits INTEGER NOT NULL,
   step INTEGER NOT NULL, snap BLOB NOT NULL);
 CREATE INDEX checkpoint_step ON checkpoint(step);
 CREATE TABLE blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
-  len INTEGER NOT NULL, begin INTEGER NOT NULL, sha BLOB NOT NULL);
+  len INTEGER NOT NULL, begin INTEGER NOT NULL, sha BLOB NOT NULL,
+  units INTEGER);
+CREATE TABLE jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
+  blob INTEGER NOT NULL, units INTEGER NOT NULL, name_blob INTEGER NOT NULL,
+  flags INTEGER NOT NULL, word INTEGER NOT NULL);
 CREATE TABLE module(number INTEGER PRIMARY KEY, sha BLOB NOT NULL,
   len INTEGER NOT NULL, blob INTEGER NOT NULL);
 CREATE TABLE instance(number INTEGER PRIMARY KEY, module INTEGER NOT NULL,
@@ -107,6 +111,7 @@ pub struct Index {
 
 #[derive(Default, Clone, Copy)]
 struct Stored {
+    scripts: usize,
     blobs: usize,
     modules: usize,
     instances: usize,
@@ -174,6 +179,7 @@ impl Index {
                 ));
             }
             index.stored = Stored {
+                scripts: index.count("jsscript")?,
                 blobs: index.count("blob")?,
                 modules: index.count("module")?,
                 instances: index.count("instance")?,
@@ -195,7 +201,7 @@ impl Index {
         self.conn
             .execute_batch(
                 "DELETE FROM meta; DELETE FROM checkpoint; DELETE FROM blob;
-                 DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn;
+                 DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn; DELETE FROM jsscript;
                  DELETE FROM fn_stat; DELETE FROM site; DELETE FROM edge;
                  DELETE FROM segment; DELETE FROM event;",
             )
@@ -325,7 +331,7 @@ impl Index {
         };
         let mut stmt = self
             .conn
-            .prepare("SELECT number, kind, len, begin, sha FROM blob ORDER BY number")
+            .prepare("SELECT number, kind, len, begin, sha, units FROM blob ORDER BY number")
             .map_err(sql)?;
         let rows = stmt
             .query_map([], |r| {
@@ -335,6 +341,7 @@ impl Index {
                     len: r.get::<_, i64>(2)? as u64,
                     begin: r.get::<_, i64>(3)? as u64,
                     sha256: digest(r.get(4)?),
+                    units: r.get::<_, Option<i64>>(5)?.map(|u| u as u64),
                 })
             })
             .map_err(sql)?;
@@ -418,6 +425,25 @@ impl Index {
             }
             reg.functions[at] = Some(f);
         }
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, blob, units, name_blob, flags, word FROM jsscript ORDER BY ord")
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(JsScript {
+                    id: r.get::<_, i64>(0)? as u32,
+                    blob: r.get::<_, i64>(1)? as u64,
+                    units: r.get::<_, i64>(2)? as u64,
+                    name_blob: r.get::<_, i64>(3)? as u64,
+                    flags: r.get::<_, i64>(4)? as u64,
+                    word: r.get::<_, i64>(5)? as u64,
+                })
+            })
+            .map_err(sql)?;
+        for row in rows {
+            reg.push_script(row.map_err(sql)?);
+        }
         Ok(reg)
     }
 
@@ -438,13 +464,30 @@ impl Index {
         .map_err(sql)?;
         for blob in &reg.blobs[self.stored.blobs.min(reg.blobs.len())..] {
             tx.execute(
-                "INSERT OR REPLACE INTO blob VALUES (?1, ?2, ?3, ?4, ?5)",
+                "INSERT OR REPLACE INTO blob VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
                 params![
                     blob.number as i64,
                     blob.kind as i64,
                     blob.len as i64,
                     blob.begin as i64,
-                    &blob.sha256[..]
+                    &blob.sha256[..],
+                    blob.units.map(|u| u as i64)
+                ],
+            )
+            .map_err(sql)?;
+        }
+        let from = self.stored.scripts.min(reg.scripts.len());
+        for (at, script) in reg.scripts.iter().enumerate().skip(from) {
+            tx.execute(
+                "INSERT OR REPLACE INTO jsscript VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    at as i64,
+                    script.id as i64,
+                    script.blob as i64,
+                    script.units as i64,
+                    script.name_blob as i64,
+                    script.flags as i64,
+                    script.word as i64
                 ],
             )
             .map_err(sql)?;
@@ -619,6 +662,7 @@ impl Index {
         }
         tx.commit().map_err(sql)?;
         self.stored = Stored {
+            scripts: reg.scripts.len(),
             blobs: reg.blobs.len(),
             modules: reg.modules.len(),
             instances: reg.instances.len(),

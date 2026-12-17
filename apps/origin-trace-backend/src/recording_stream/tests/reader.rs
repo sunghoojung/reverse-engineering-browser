@@ -55,6 +55,24 @@ pub fn looped(n: i32, calls: u32) -> (Vec<u64>, Vec<(u32, u32, u32)>) {
     looped_world(n, calls).finish()
 }
 
+/// Two JavaScript functions, each of its own script with its text stored, and
+/// each run once from the host.
+pub fn scripted() -> Vec<u64> {
+    use super::{
+        js_ref::{JI::*, func, i},
+        reference::NO_CALLER,
+    };
+    let mut w = World::new();
+    let fns = w.define_js(vec![
+        func(vec![i(Ldar(0)), i(Return)]),
+        func(vec![i(Ldar(0)), i(Return)]),
+    ]);
+    for f in fns {
+        let _ = w.js_call(f, 2, NO_CALLER, 5);
+    }
+    w.finish().0
+}
+
 pub fn open(disk: &Disk, stream: u64) -> StreamReader {
     let recording = Recording::open(disk.session()).unwrap().unwrap();
     let reader = StreamReader::open(

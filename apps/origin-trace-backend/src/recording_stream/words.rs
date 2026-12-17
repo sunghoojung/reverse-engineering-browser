@@ -40,6 +40,7 @@ pub mod kind {
     pub const JS_CATCH: u8 = 0x14;
     pub const JS_REALM: u8 = 0x15;
     pub const JS_UNCOVERED: u8 = 0x16;
+    pub const JS_SCRIPT: u8 = 0x17;
     pub const WASM_MODULE: u8 = 0x20;
     pub const WASM_INSTANCE: u8 = 0x21;
     pub const WASM_ENTER: u8 = 0x22;
@@ -100,6 +101,7 @@ pub fn kind_name(kind: u8) -> &'static str {
         JS_CATCH => "js_catch",
         JS_REALM => "js_realm",
         JS_UNCOVERED => "js_uncovered",
+        JS_SCRIPT => "js_script",
         WASM_MODULE => "wasm_module",
         WASM_INSTANCE => "wasm_instance",
         WASM_ENTER => "wasm_enter",

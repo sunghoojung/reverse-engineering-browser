@@ -3481,7 +3481,7 @@
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script V8 had no text for says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
         "tags": [
           "recording"
         ],
@@ -28520,6 +28520,85 @@
                 "type": "null"
               }
             ]
+          },
+          "text_location": {
+            "$ref": "#/components/schemas/RecordingTextLocation"
+          }
+        }
+      },
+      "RecordingTextLocation": {
+        "type": "object",
+        "description": "Where the source text of a JavaScript function's script is stored in the stream, from its js_script record: the blob that holds it and the SHA-256 of that blob, never the text. get_recording_functions reads say it; steps do not. The length was checked by the reader against the bytes of the blob. A script V8 had no text for has missing true and no blob; the stream is then not whole in its JavaScript.",
+        "additionalProperties": false,
+        "required": [
+          "script_id",
+          "blob",
+          "sha256",
+          "utf16_units",
+          "name_blob",
+          "name_sha256",
+          "flags",
+          "missing"
+        ],
+        "properties": {
+          "script_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "blob": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "utf16_units": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "name_blob": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 1
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "name_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "flags": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "missing": {
+            "type": "boolean"
           }
         }
       },

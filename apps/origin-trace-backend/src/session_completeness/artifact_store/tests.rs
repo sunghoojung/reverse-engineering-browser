@@ -213,3 +213,124 @@ fn entries_appended_after_a_read_are_read_from_where_it_ended() {
     let store = read(directory.path(), false, soon());
     assert_eq!((store.scan.entries, store.scan.done), (2, true));
 }
+
+#[test]
+fn the_ids_of_the_entries_are_kept_in_manifest_order_and_an_id_that_is_no_number_is_damage() {
+    let directory = store_of(&[b"id one", b"id two", b"id three"]);
+    let store = read(directory.path(), false, soon());
+    assert_eq!(store.scan.ids.as_slice(), [1, 2, 3]);
+    assert_eq!(store.scan.ids.as_slice().len() as u64, store.scan.entries);
+    // A deep read lists none: the cheap read of the same manifest has them.
+    let deep = read(directory.path(), true, soon()).deep.unwrap();
+    assert!(deep.ids.as_slice().is_empty());
+    let manifest = directory.path().join(MANIFEST_FILE);
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    for id in ["artifact-4", "0", "-1", ""] {
+        text.push_str(&line(9, b"id one").replace(
+            "\"artifact_id\":\"9\"",
+            &format!("\"artifact_id\":\"{id}\""),
+        ));
+    }
+    std::fs::write(&manifest, text).unwrap();
+    let store = read(directory.path(), false, soon());
+    assert_eq!((store.scan.entries, store.scan.damaged), (3, 4));
+    assert_eq!(store.scan.ids.as_slice(), [1, 2, 3]);
+}
+
+#[test]
+fn a_blob_that_looks_right_and_cannot_be_read_is_not_counted_as_missing_or_changed() {
+    use std::os::unix::fs::PermissionsExt;
+    // Root reads whatever the mode says.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let directory = store_of(&[b"readable blob", b"unreadable blob"]);
+    let path = blob(&directory, b"unreadable blob");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let cheap = read(directory.path(), false, soon());
+    assert_eq!((cheap.scan.missing, cheap.scan.changed), (0, 0));
+    let deep = read(directory.path(), true, soon());
+    let found = deep.deep.as_ref().unwrap();
+    // The deep read could not read it: it is not proven, and not Checked.
+    assert_eq!((found.changed, found.mismatched, found.proven), (1, 0, 1));
+    assert_ne!(deep.contents(), Contents::Checked);
+    assert!(
+        found
+            .first
+            .as_deref()
+            .unwrap()
+            .contains("cannot be read back")
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// The remembered read of `directory`'s manifest, for a test to age.
+fn remembered(directory: &tempfile::TempDir, change: impl FnOnce(&mut Remembered)) {
+    let mut all = locked(&REMEMBERED_PASSES);
+    let path = directory.path().join(MANIFEST_FILE);
+    change(all.iter_mut().find(|known| known.path == path).unwrap());
+}
+
+#[test]
+fn a_finished_read_is_kept_until_the_store_changes_and_made_again_only_after_a_while() {
+    // More lines than the clock is looked at for, so a read can stop short.
+    let contents: Vec<Vec<u8>> = (0..300)
+        .map(|index| format!("kept blob number {index}").into_bytes())
+        .collect();
+    let refs: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+    let directory = store_of(&refs);
+    let first = read(directory.path(), false, soon());
+    assert!(first.scan.done && first.scan.entries == 300);
+    // A blob changed in place leaves the manifest and the blobs folder as they
+    // were, and a finished read is not made again for every answer.
+    std::fs::write(blob(&directory, &contents[299]), b"short").unwrap();
+    let again = read(directory.path(), false, soon());
+    assert_eq!((again.scan.changed, again.scan.entries), (0, 300));
+    // It is made again once it is older than RECHECK, and the older answer
+    // stays until the new read has finished.
+    remembered(&directory, |known| {
+        known.scan_done_at = Some(Instant::now() - RECHECK - Duration::from_secs(1));
+    });
+    let held = read(directory.path(), false, Instant::now());
+    assert_eq!((held.scan.changed, held.scan.done), (0, true));
+    let rechecked = read(directory.path(), false, soon());
+    assert_eq!((rechecked.scan.changed, rechecked.scan.done), (1, true));
+    // And that finish is the new read's own time: not stale at once.
+    let next = read(directory.path(), false, Instant::now());
+    assert_eq!((next.scan.changed, next.scan.done), (1, true));
+    // A blob removed changes the blobs folder, so it is seen at once.
+    std::thread::sleep(Duration::from_millis(30));
+    std::fs::remove_file(blob(&directory, &contents[10])).unwrap();
+    let removed = read(directory.path(), false, soon());
+    assert_eq!((removed.scan.missing, removed.scan.changed), (1, 1));
+    // The manifest growing starts a new read of it.
+    std::thread::sleep(Duration::from_millis(30));
+    let manifest = directory.path().join(MANIFEST_FILE);
+    let mut text = std::fs::read_to_string(&manifest).unwrap();
+    text.push_str(&line(301, b"one more blob"));
+    std::fs::write(&manifest, text).unwrap();
+    assert_eq!(read(directory.path(), false, soon()).scan.entries, 301);
+}
+
+#[test]
+fn a_read_that_is_not_finished_carries_on_however_long_ago_it_was_made() {
+    let contents: Vec<Vec<u8>> = (0..300)
+        .map(|index| format!("slow poller blob number {index}").into_bytes())
+        .collect();
+    let refs: Vec<&[u8]> = contents.iter().map(Vec::as_slice).collect();
+    let directory = store_of(&refs);
+    let first = read(directory.path(), false, Instant::now());
+    assert!(!first.scan.done && first.scan.entries > 0);
+    // The poller comes back much later than the old thirty seconds.
+    remembered(&directory, |known| {
+        known.scan_done_at = None;
+        known.deep_done_at = None;
+    });
+    let second = read(directory.path(), false, Instant::now());
+    assert!(
+        second.scan.entries > first.scan.entries,
+        "{first:?} {second:?}"
+    );
+    let last = read(directory.path(), false, soon());
+    assert!(last.scan.done && last.scan.entries == 300);
+}

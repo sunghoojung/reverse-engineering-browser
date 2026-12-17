@@ -29,6 +29,9 @@ pub(super) struct BrokerView {
     /// Capture was stopped (or its deadline passed) with the browser still
     /// connected, by design, so the streams it had open could not report.
     pub(super) left_running: bool,
+    /// Records the broker's category mask turned away, which took a sequence
+    /// number in the browser's stream and so show there as numbers not stored.
+    pub(super) category_rejected: u64,
     stop: Value,
 }
 
@@ -62,6 +65,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         stream_ends: None,
         events_bytes: None,
         left_running: false,
+        category_rejected: 0,
         stop: json!({"state": "unknown"}),
     };
     if inputs.broker_connected || files.broker_active == Some(true) {
@@ -153,6 +157,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         "drain": record["drain"],
     });
     view.stream_ends = record["counters"]["stream_ends"].as_u64();
+    view.category_rejected = counter(record, "counters", "category_rejected");
     view.events_bytes = record["stores"]["events_bytes"].as_u64();
     view.browser_connected_at_stop = record["browser_connected"] == true
         && matches!(
@@ -341,7 +346,7 @@ fn connection_accounting(record: &Value, causes: &mut Vec<Cause>) {
 /// reading standard input, which is how the tests and the demo run it, is
 /// bound to none and says 0.
 fn session(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
-    if record["mode"] != "socket" {
+    if record["mode"] != "socket" || inputs.index.behind() {
         return;
     }
     let named = record["session_id"].as_str().unwrap_or("");
@@ -412,8 +417,28 @@ fn counters(record: &Value, causes: &mut Vec<Cause>) {
             .count(rejected),
         );
     }
-    let invalid = counter(record, "counters", "invalid");
+    // One line for each record it accepts and one for each refusal it stores.
+    let accepted = counter(record, "counters", "accepted");
+    let written = counter(record, "stores", "events_lines");
     let recorded = counter(record, "counters", "refusals_recorded");
+    if accepted.saturating_add(recorded) != written {
+        causes.push(
+            Cause::new(
+                "broker_line_counts_disagree",
+                Certainty::Unproven,
+                format!(
+                    "The broker says it accepted {} and stored {} for refusals, and that it wrote {}, so its own counts cannot all be true and none of them can be relied on.",
+                    plural(accepted, "record", "records"),
+                    plural(recorded, "refusal record", "refusal records"),
+                    plural(written, "line", "lines")
+                ),
+            )
+            .with("accepted", json!(text(accepted)))
+            .with("refusals_recorded", json!(text(recorded)))
+            .with("events_lines", json!(text(written))),
+        );
+    }
+    let invalid = counter(record, "counters", "invalid");
     if invalid > recorded {
         causes.push(
             Cause::new(
@@ -487,6 +512,9 @@ fn size(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .count(recorded - index.indexed_to),
         );
     }
+    if actual == recorded && inputs.files.clears.is_none() {
+        lines(record, inputs, causes);
+    }
     // A clear removed bytes on purpose and says so; its own cause names them.
     if actual < recorded && inputs.files.clears.is_none() {
         causes.push(
@@ -510,6 +538,79 @@ fn size(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 ),
             )
             .count(actual - recorded),
+        );
+    }
+}
+
+/// The store's lines against the broker's own count of the lines it wrote.
+/// The byte count matching does not settle it: a line replaced by another of
+/// the same length, or two lines joined and one added, keeps the bytes. Only
+/// read once the index has folded the whole store, and only when the bytes
+/// agree, because a store of another length is already named for that.
+fn lines(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    let index = inputs.index;
+    if !(index.present
+        && index.stopped.is_none()
+        && index.caught_up
+        && index.file_end <= index.indexed_to)
+    {
+        return;
+    }
+    let written = counter(record, "stores", "events_lines");
+    let found = inputs.totals.lines;
+    if found < written {
+        causes.push(
+            Cause::new(
+                "store_lines_missing",
+                Certainty::Loss,
+                format!(
+                    "The broker says it wrote {} to the event store and the store holds {}, so {} it wrote are not there.",
+                    plural(written, "line", "lines"),
+                    text(found),
+                    plural(written - found, "line", "lines")
+                ),
+            )
+            .count(written - found)
+            .with("lines_written", json!(text(written)))
+            .with("lines_found", json!(text(found))),
+        );
+    } else if found > written {
+        causes.push(
+            Cause::new(
+                "store_lines_extra",
+                Certainty::Unproven,
+                format!(
+                    "The broker says it wrote {} to the event store and the store holds {}, so {} are not ones it wrote and its counts do not describe them.",
+                    plural(written, "line", "lines"),
+                    text(found),
+                    plural(found - written, "line", "lines")
+                ),
+            )
+            .count(found - written)
+            .with("lines_written", json!(text(written)))
+            .with("lines_found", json!(text(found))),
+        );
+    }
+    let recorded = counter(record, "counters", "refusals_recorded");
+    let refusals = inputs
+        .totals
+        .broker_refusals
+        .iter()
+        .fold(0u64, |sum, refusal| sum.saturating_add(refusal.count));
+    if refusals != recorded {
+        causes.push(
+            Cause::new(
+                "refusal_records_differ",
+                Certainty::Unproven,
+                format!(
+                    "The broker says it stored {} for records it refused and the store holds {}, so the store's own account of what was refused does not match the broker's.",
+                    plural(recorded, "refusal record", "refusal records"),
+                    text(refusals)
+                ),
+            )
+            .count(refusals.abs_diff(recorded))
+            .with("recorded", json!(text(recorded)))
+            .with("found", json!(text(refusals))),
         );
     }
 }
@@ -580,21 +681,131 @@ const NEEDS_SUPPORT: &[(&str, &str)] = &[
     ("js_invocation_sites", "js_invocation"),
 ];
 
+/// Every name the launcher writes under `captures`, `support` and `limits`.
+/// A configuration that lacks one does not say whether that capture was on or
+/// that limit set, and an empty map would otherwise read as nothing narrowed.
+const CAPTURES: &[&str] = &[
+    "request_content",
+    "canvas_images",
+    "wasm_dispatch",
+    "wasm_call_indirect",
+    "wasm_every_record",
+    "request_stacks",
+    "promise_stacks",
+    "js_invocation_sites",
+    "browser_internal",
+    "extension_traffic",
+];
+const SUPPORT: &[&str] = &[
+    "request_content",
+    "canvas_images",
+    "wasm_dispatch",
+    "wasm_call_indirect",
+    "request_stacks",
+    "promise_stacks",
+    "js_invocation",
+];
+const LIMITS: &[&str] = &[
+    "wasm_samples_per_function",
+    "wasm_samples_per_indirect_site",
+    "wasm_function_allow",
+    "wasm_function_deny",
+    "wasm_module_allowlist_sha256",
+    "js_invocation_sites_sha256",
+    "artifact_disk_reserve_mib",
+];
+const SUPPORT_STATES: &[&str] = &["on", "off", "armed", "browser_unsupported", "unknown"];
+
+/// What a configuration lacks or holds in the wrong type, in words. The
+/// launcher writes every field with the type below, so each one is required.
+fn configuration_problems(configuration: &Value) -> Vec<String> {
+    let mut problems = Vec::new();
+    if configuration["schema"] != "reb-capture-configuration-v1" {
+        problems.push("its schema is not reb-capture-configuration-v1".to_owned());
+    }
+    for name in [
+        "complete_recording",
+        "artifact_receiver",
+        "category_mask_complete",
+        "duration_limited",
+    ] {
+        if !configuration[name].is_boolean() {
+            problems.push(format!("{name} is not true or false"));
+        }
+    }
+    if !configuration["category_mask"].is_u64() {
+        problems.push("category_mask is not a whole number".to_owned());
+    } else if let Some(complete) = configuration["category_mask_complete"].as_bool()
+        && complete != (configuration["category_mask"] == 4095)
+    {
+        problems.push("category_mask_complete disagrees with category_mask".to_owned());
+    }
+    if !(configuration["duration_seconds"].is_null() || configuration["duration_seconds"].is_u64())
+    {
+        problems.push("duration_seconds is neither a whole number nor null".to_owned());
+    }
+    let mut group = |name: &str, names: &[&str], valid: &dyn Fn(&Value) -> bool, expects: &str| {
+        let Some(map) = configuration[name].as_object() else {
+            problems.push(format!("{name} is not an object"));
+            return;
+        };
+        for field in names {
+            match map.get(*field) {
+                None => problems.push(format!("{name} has no {field}")),
+                Some(value) if !valid(value) => {
+                    problems.push(format!("{name}.{field} is not {expects}"));
+                }
+                Some(_) => {}
+            }
+        }
+        for (field, value) in map {
+            if !names.contains(&field.as_str()) && !valid(value) {
+                problems.push(format!("{name}.{field} is not {expects}"));
+            }
+        }
+    };
+    group(
+        "captures",
+        CAPTURES,
+        &|value| value.is_boolean(),
+        "true or false",
+    );
+    group(
+        "support",
+        SUPPORT,
+        &|value| {
+            value
+                .as_str()
+                .is_some_and(|state| SUPPORT_STATES.contains(&state))
+        },
+        "a support state",
+    );
+    group(
+        "limits",
+        LIMITS,
+        &|value| value.is_null() || value.is_u64() || value.is_string(),
+        "a number, a digest, a list or null",
+    );
+    problems
+}
+
 /// Captures the launcher switched off and the limits it set, which the
 /// configuration names. A configuration that does not say is not read as "no
 /// limits": an unnamed limit would let a narrowed capture read as complete.
 fn disabled(configuration: &Value, causes: &mut Vec<Cause>) {
-    let shaped = configuration["schema"] == "reb-capture-configuration-v1"
-        && configuration["captures"].is_object()
-        && configuration["limits"].is_object()
-        && configuration["category_mask_complete"].is_boolean()
-        && configuration["duration_limited"].is_boolean();
-    if !shaped {
-        causes.push(Cause::new(
-            "configuration_unreadable",
-            Certainty::Unproven,
-            "The capture configuration does not say which captures were switched off or limited (it lacks its schema, captures, limits, mask or duration fields), so a narrowed capture cannot be told from a whole one.",
-        ));
+    let problems = configuration_problems(configuration);
+    if !problems.is_empty() {
+        causes.push(
+            Cause::new(
+                "configuration_unreadable",
+                Certainty::Unproven,
+                format!(
+                    "The capture configuration is not one the launcher writes ({}), so it does not say which captures were switched off or limited, and a narrowed capture cannot be told from a whole one.",
+                    problems.join("; ")
+                ),
+            )
+            .with("problems", json!(problems)),
+        );
         return;
     }
     // A capture the browser has to implement is only recorded if it does.

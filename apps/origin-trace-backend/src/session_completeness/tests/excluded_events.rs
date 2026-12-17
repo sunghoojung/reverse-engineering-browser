@@ -20,7 +20,7 @@ fn word(verdict: &Value) -> &str {
 fn excluded_events_with_an_exclusion_record_are_a_named_exclusion() {
     let mut case = Case::complete();
     excluding(&mut case, 90, 10);
-    case.exclusion_processes.insert((7, 10));
+    case.exclusion_record(10, 10);
     let verdict = case.verdict();
     assert_eq!(
         word(&verdict),
@@ -54,11 +54,19 @@ fn excluded_events_without_an_exclusion_record_are_unproven_not_an_exclusion() {
     assert!(!has(&verdict, "events_excluded"));
     // The numbers are still accounted for, so nothing is called missing.
     assert!(!has(&verdict, "stream_records_missing"));
-    // A record of another process, or of another session, backs nothing.
-    for held in [(7, 11), (8, 10)] {
+    // A record of another process, of another session, or one carried by
+    // another stream than the one that carries the end record, backs nothing.
+    for held in [(7, 10, 11), (8, 10, 10), (7, 11, 10)] {
         let mut case = Case::complete();
         excluding(&mut case, 90, 10);
-        case.exclusion_processes.insert(held);
+        case.exclusion_records.insert(
+            held,
+            vec![ExclusionCount {
+                class: "extension_worker",
+                unit: "requests",
+                count: 12,
+            }],
+        );
         let verdict = case.verdict();
         assert_eq!(word(&verdict), "unproven", "{held:?}: {verdict:#}");
         assert!(has(&verdict, "events_excluded_unbacked"), "{held:?}");
@@ -70,7 +78,7 @@ fn excluded_events_never_hide_a_loss_or_read_as_plain_complete() {
     // Ten numbers excluded and ten more missing from the store.
     let mut case = Case::complete();
     excluding(&mut case, 80, 10);
-    case.exclusion_processes.insert((7, 10));
+    case.exclusion_record(10, 10);
     let verdict = case.verdict();
     assert_eq!(word(&verdict), "incomplete", "{verdict:#}");
     assert_eq!(cause(&verdict, "stream_records_missing")["count"], "10");
@@ -78,7 +86,7 @@ fn excluded_events_never_hide_a_loss_or_read_as_plain_complete() {
     // More excluded than were issued cannot all be true.
     let mut case = Case::complete();
     excluding(&mut case, 100, 5);
-    case.exclusion_processes.insert((7, 10));
+    case.exclusion_record(10, 10);
     let verdict = case.verdict();
     assert_eq!(cause(&verdict, "stream_ledger_overclaims")["count"], "5");
     assert_ne!(word(&verdict), "complete");
@@ -86,7 +94,7 @@ fn excluded_events_never_hide_a_loss_or_read_as_plain_complete() {
     // No excluded events and no record: nothing to say.
     let mut case = Case::complete();
     excluding(&mut case, 100, 0);
-    case.exclusion_processes.insert((7, 10));
+    case.exclusion_record(10, 10);
     let verdict = case.verdict();
     assert_eq!(word(&verdict), "complete", "{verdict:#}");
     assert!(!has(&verdict, "events_excluded"));
@@ -104,7 +112,7 @@ fn excluded_events_are_summed_over_every_span_of_a_process() {
     case.ends.reported = vec![stream_of(vec![first, second], vec![], 0)];
     case.ends.end_records = 2;
     case.broker_counts_ends(2);
-    case.exclusion_processes.insert((7, 10));
+    case.exclusion_record(10, 10);
     let verdict = case.verdict();
     assert_eq!(
         cause(&verdict, "events_excluded")["count"],

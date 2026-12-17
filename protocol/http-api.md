@@ -1372,7 +1372,7 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/11`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/12`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
 every broker refusal pair, every `capture_stream_end` record (one row each, so
 every span of a stream is kept) and the unreadable-line count, so a poll reads them

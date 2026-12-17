@@ -6,8 +6,10 @@
 /// sixth the broker refusals, the seventh the flow graph's record kind, the
 /// eighth the browser's per-stream end records, the ninth their unpublished
 /// count, the tenth one row for every end record so that every span of a
-/// stream is kept, the eleventh their excluded count.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/11";
+/// stream is kept, the eleventh their excluded count, the twelfth the lines
+/// folded, the duplicate identities, the artifacts the events name and the
+/// capture exclusions by the stream that carries them.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/12";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -45,9 +47,23 @@ pub(crate) const EVENT_SCHEMA: &str = "
         unpublished INTEGER NOT NULL, excluded INTEGER NOT NULL, reason INTEGER NOT NULL);
     CREATE INDEX IF NOT EXISTS capture_end_spans_stream ON capture_end_spans(session, process, first);
     CREATE INDEX IF NOT EXISTS capture_end_spans_carrier ON capture_end_spans(session, carrier, sequence);
+    -- `lines` is every non-blank line folded, valid or not, and `duplicates`
+    -- the records whose session, process and sequence an earlier record held.
     CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK (id = 0),
         drops INTEGER NOT NULL, drops_saturated INTEGER NOT NULL, malformed INTEGER NOT NULL,
-        events INTEGER NOT NULL DEFAULT 0, first_ns INTEGER, last_ns INTEGER);
+        events INTEGER NOT NULL DEFAULT 0, first_ns INTEGER, last_ns INTEGER,
+        lines INTEGER NOT NULL DEFAULT 0, duplicates INTEGER NOT NULL DEFAULT 0);
+    -- Every artifact id a valid event names in its header, with whether an
+    -- artifact_capture_failed event names it: the other side of the manifest
+    -- (protocol/capture-completeness-v1.md). Ids keep their bits (`index_db::key`).
+    CREATE TABLE IF NOT EXISTS artifact_refs(artifact INTEGER PRIMARY KEY,
+        failed INTEGER NOT NULL) WITHOUT ROWID;
+    -- The capture_exclusion records, by the stream that carries each (`carrier`)
+    -- and the process whose requests it counts (`process`): only the browser's
+    -- own stream may back an end record's excluded count.
+    CREATE TABLE IF NOT EXISTS exclusion_records(session INTEGER NOT NULL, carrier INTEGER NOT NULL,
+        process INTEGER NOT NULL, class INTEGER NOT NULL, count INTEGER NOT NULL,
+        PRIMARY KEY(session, carrier, process, class)) WITHOUT ROWID;
     INSERT OR IGNORE INTO totals(id, drops, drops_saturated, malformed) VALUES (0, 0, 0, 0);
     -- The session summary's counts (session_summary::Fold). Identifiers keep
     -- their bits (`index_db::key`); times are below 2^63.

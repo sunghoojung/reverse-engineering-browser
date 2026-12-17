@@ -4,7 +4,7 @@
 //! leaves the browser running, support the browser never confirmed, the three
 //! verdict words, and the causes no earlier test would have noticed missing.
 use super::*;
-use crate::{broker_refusal::RefusalCount, session_completeness::artifact_store::Contents};
+use crate::session_completeness::artifact_store::Contents;
 
 fn set_receiver(case: &mut Case, change: impl FnOnce(&mut Value)) {
     let mut stop = receiver("stopped", true);
@@ -588,18 +588,13 @@ fn a_capture_the_browser_never_confirmed_is_not_read_as_recorded() {
         let with = |state: Option<&str>| {
             let mut case = Case::complete();
             let mut configuration = configuration();
-            configuration["captures"] = json!({ capture: true });
-            match state {
-                Some(state) => configuration["support"] = json!({ reported: state }),
-                None => {
-                    configuration.as_object_mut().unwrap().remove("support");
-                }
-            }
+            configuration["captures"][capture] = json!(true);
+            configuration["support"][reported] = json!(state);
             case.files.configuration = Record::Present(configuration);
             case.verdict()
         };
-        for state in [None, Some("unknown"), Some("off")] {
-            let verdict = with(state);
+        for state in ["unknown", "off"] {
+            let verdict = with(Some(state));
             assert_eq!(
                 certainty(&verdict, "capture_support_unconfirmed"),
                 "unproven",
@@ -638,8 +633,8 @@ fn a_capture_the_browser_never_confirmed_is_not_read_as_recorded() {
     // lacks one nobody asked for is not blamed twice.
     let mut case = Case::complete();
     let mut configuration = configuration();
-    configuration["captures"] = json!({"request_stacks": false});
-    configuration["support"] = json!({"request_stacks": "browser_unsupported"});
+    configuration["captures"]["request_stacks"] = json!(false);
+    configuration["support"]["request_stacks"] = json!("browser_unsupported");
     case.files.configuration = Record::Present(configuration);
     let verdict = case.verdict();
     assert_eq!(

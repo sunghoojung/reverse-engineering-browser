@@ -2,7 +2,7 @@
 //! holds of it: for every span of every stream, the exact ledger
 //! `issued = stored + queue_drops + burned + refused + unpublished + excluded`.
 use super::{
-    Cause, Certainty, Inputs,
+    Cause, Certainty, ExclusionCount, Inputs,
     broker::{BrokerView, Ending},
     listed, plural, plural_wide, text, wide,
 };
@@ -69,27 +69,48 @@ fn per_stream(
 /// service workers no page used). The browser counts them and the page never
 /// does. They close the ledger either way; what they are is another matter:
 /// an exclusion only where the session also holds an exclusion record
-/// (`capture_exclusion`) for that process, because a stream end alone could
-/// call any loss an exclusion. The records count requests and this field
-/// counts numbers, so the two counts are not compared, only that the process
-/// wrote one.
+/// (`capture_exclusion`) written by the stream that carries the end record,
+/// which is the browser's, for that process. A stream end alone could call any
+/// loss an exclusion, and a record in the page's own stream is the page's word
+/// about itself, so neither backs it. The count comes from the browser process
+/// and is as trusted as its other counts: it is not bounded by a guess of how
+/// many records one request leaves, because a WebSocket or a stream of
+/// requests has no such bound. The records count requests and the field counts
+/// numbers, so the two are not compared, only that the carrier wrote one; the
+/// classes it names are the cause's, so a count can be read against them.
 fn excluded(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     let (mut backed, mut unbacked) = (Vec::new(), Vec::new());
     for stream in &inputs.ends.reported {
-        let total: u128 = stream
-            .effective()
-            .map(|span| u128::from(span.end.excluded))
-            .sum();
-        if total == 0 {
-            continue;
+        let (mut held, mut unheld) = (0u128, 0u128);
+        let mut classes: Vec<ExclusionCount> = Vec::new();
+        for span in stream.effective() {
+            let count = u128::from(span.end.excluded);
+            if count == 0 {
+                continue;
+            }
+            let key = (
+                stream.session,
+                u64::from(span.carrier),
+                u64::from(stream.process),
+            );
+            match inputs.exclusion_records.get(&key) {
+                Some(records) => {
+                    held += count;
+                    for record in records {
+                        match classes.iter_mut().find(|known| known.class == record.class) {
+                            Some(known) => known.count = known.count.max(record.count),
+                            None => classes.push(*record),
+                        }
+                    }
+                }
+                None => unheld += count,
+            }
         }
-        let held = inputs
-            .exclusion_processes
-            .contains(&(stream.session, u64::from(stream.process)));
-        if held {
-            backed.push((stream, total));
-        } else {
-            unbacked.push((stream, total));
+        if held > 0 {
+            backed.push((stream, held, classes));
+        }
+        if unheld > 0 {
+            unbacked.push((stream, unheld, Vec::new()));
         }
     }
     for (code, certainty, group) in [
@@ -99,20 +120,38 @@ fn excluded(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         if group.is_empty() {
             continue;
         }
-        let total: u128 = group.iter().map(|(_, count)| count).sum();
-        let (streams, omitted) = naming(
+        let total: u128 = group.iter().map(|(_, count, _)| count).sum();
+        let (streams, omitted) = listed(
             group
-                .into_iter()
-                .map(|(stream, count)| (stream, wide(count))),
+                .iter()
+                .map(|(stream, count, classes)| {
+                    json!({"session_id": text(stream.session), "process_id": stream.process,
+                        "count": wide(*count),
+                        "classes": classes.iter().map(|class| json!({
+                            "class": class.class, "unit": class.unit,
+                            "browser_count": text(class.count),
+                        })).collect::<Vec<_>>()})
+                })
+                .collect(),
         );
+        let named: Vec<&str> = {
+            let mut names: Vec<&str> = group
+                .iter()
+                .flat_map(|(_, _, classes)| classes.iter().map(|class| class.class))
+                .collect();
+            names.sort_unstable();
+            names.dedup();
+            names
+        };
         let message = if certainty == Certainty::Exclusion {
             format!(
-                "{} were left out of the store on purpose, by a session rule, after taking a sequence number. The browser counted them and the session holds an exclusion record for each of these processes. This is a named exclusion, not a loss.",
-                plural_wide(total, "event", "events")
+                "{} were left out of the store on purpose, by a session rule ({}), after taking a sequence number. The browser counted them and wrote an exclusion record for each of these processes in its own stream. This is a named exclusion, not a loss.",
+                plural_wide(total, "event", "events"),
+                named.join(", ")
             )
         } else {
             format!(
-                "The browser says {} were left out by a session rule, but the session holds no exclusion record (capture_exclusion) for these processes, so they cannot be told from a loss.",
+                "The browser says {} were left out by a session rule, but the stream that carries its end record holds no exclusion record (capture_exclusion) for these processes, so they cannot be told from a loss.",
                 plural_wide(total, "event", "events")
             )
         };
@@ -120,12 +159,17 @@ fn excluded(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             Cause::new(code, certainty, message)
                 .count_wide(total)
                 .with("streams", streams)
-                .with("streams_omitted", json!(text(omitted))),
+                .with("streams_omitted", json!(text(omitted)))
+                .with("classes", json!(named)),
         );
     }
 }
 
 pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<Cause>) -> Value {
+    // The end records are in the events, and the events are not all indexed.
+    if inputs.index.behind() {
+        return json!({"state": "index_behind", "listed": [], "omitted": "0"});
+    }
     let ends = inputs.ends;
     let live = broker.ending == Ending::Live;
     let reported = ends.reported.len() as u64;
@@ -196,7 +240,14 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
         }
     }
 
-    let missing = sum(Span::missing);
+    // The broker's category mask turned records away after the browser had
+    // numbered them, so they show here as numbers not stored. They are the
+    // named category_mask exclusion, and counting them again as a loss would
+    // read a session that left them out on purpose as one that lost them.
+    // They are not tied to a stream, so the allowance is taken off the total.
+    let missing_total = sum(Span::missing);
+    let masked = u128::from(broker.category_rejected).min(missing_total);
+    let missing = missing_total - masked;
     if missing > 0 {
         let (streams, omitted) = naming(per_stream(&ends.reported, Span::missing));
         causes.push(
@@ -204,13 +255,19 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
                 "stream_records_missing",
                 Certainty::Loss,
                 format!(
-                    "{} the browser issued are not in the store, beyond what it counted as dropped, burned, refused, unpublished or excluded. Each stream's own numbers are listed.",
-                    plural_wide(missing, "event", "events")
+                    "{} the browser issued are not in the store, beyond what it counted as dropped, burned, refused, unpublished or excluded{}. Each stream's own numbers are listed.",
+                    plural_wide(missing, "event", "events"),
+                    if masked > 0 {
+                        format!(" and what the category mask turned away ({masked})")
+                    } else {
+                        String::new()
+                    }
                 ),
             )
             .count_wide(missing)
             .with("streams", streams)
-            .with("streams_omitted", json!(text(omitted))),
+            .with("streams_omitted", json!(text(omitted)))
+            .with("explained_by_category_mask", json!(wide(masked))),
         );
     }
 
@@ -386,6 +443,41 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
             .count(count)
             .with("records", records)
             .with("records_omitted", json!(text(omitted))),
+        );
+    }
+
+    // Every stream numbers its records from 1, so the first span of a stream
+    // that starts higher leaves the numbers before it in no span at all: the
+    // first records of the stream were issued and nothing accounts for them.
+    let late: Vec<_> = ends
+        .reported
+        .iter()
+        .filter_map(|stream| {
+            stream
+                .effective()
+                .next()
+                .filter(|span| span.end.first > 1)
+                .map(|span| {
+                    json!({"session_id": text(stream.session), "process_id": stream.process,
+                        "first_sequence": text(span.end.first)})
+                })
+        })
+        .collect();
+    if !late.is_empty() {
+        let count = late.len() as u64;
+        let (streams, omitted) = listed(late);
+        causes.push(
+            Cause::new(
+                "stream_starts_late",
+                Certainty::Unproven,
+                format!(
+                    "{} reported a first span that starts above number 1, so the numbers before it are in no span and the store cannot show that nothing was issued there.",
+                    plural(count, "stream", "streams")
+                ),
+            )
+            .count(count)
+            .with("streams", streams)
+            .with("streams_omitted", json!(text(omitted))),
         );
     }
 

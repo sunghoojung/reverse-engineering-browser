@@ -12,11 +12,11 @@
 //! A cause is a `loss` when evidence is proven absent, `unproven` when a
 //! record needed to show completeness is missing (so nothing can be claimed),
 //! and an `exclusion` when the omission was a setting. `unproven` can never
-//! read as complete: a session that predates these records is `incomplete`
+//! read as complete: a session that predates these records is `unproven`
 //! for that reason alone.
 use crate::event_index::{Ends, ReportedStream, Totals};
 use serde_json::{Map, Value, json};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 
 pub mod artifact_store;
 mod broker;
@@ -114,6 +114,47 @@ pub struct IndexState {
     pub stopped: Option<String>,
 }
 
+impl IndexState {
+    /// The index exists and has not reached the end of the store yet, so every
+    /// number taken from it describes a part of the session. A verdict over it
+    /// reports only that, and nothing computed from the part not indexed: the
+    /// part missing is exactly where an end record or a record a count needs
+    /// may sit.
+    pub fn behind(&self) -> bool {
+        self.present && !self.caught_up && self.stopped.is_none()
+    }
+}
+
+/// What one `capture_exclusion` record counts: the class and the unit the
+/// browser counts it in (requests, renderer processes or reuses), and its
+/// newest cumulative count.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ExclusionCount {
+    pub class: &'static str,
+    pub unit: &'static str,
+    pub count: u64,
+}
+
+/// The exclusion records by (session, carrier, process).
+pub type ExclusionRecords = BTreeMap<(u64, u64, u64), Vec<ExclusionCount>>;
+
+/// The artifacts the event records name, compared with the artifact manifest
+/// (protocol/capture-completeness-v1.md, "Artifacts the events name").
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ArtifactNames {
+    /// Distinct artifact ids the events name in their headers.
+    pub named: u64,
+    /// Of those, ids a manifest entry holds.
+    pub stored: u64,
+    /// Ids no manifest entry holds that an `artifact_capture_failed` event
+    /// names: the browser's own account that they are not stored.
+    pub failed: u64,
+    /// Ids no manifest entry holds and no failure event names.
+    pub unaccounted: u64,
+    /// The first few of them, lowest first.
+    pub examples: Vec<u64>,
+}
+
 /// Everything the verdict reads. The index parts come from the event index at
 /// one position, the files from the session folder.
 pub struct Inputs<'a> {
@@ -122,10 +163,16 @@ pub struct Inputs<'a> {
     pub ends: &'a Ends,
     /// Capture exclusions by what they left out, summed over classes.
     pub exclusions: &'a [(&'static str, u64)],
-    /// The (session, process) pairs that wrote at least one exclusion record
-    /// (`capture_exclusion`), which is what backs a stream end's
-    /// `excluded_events` for that process.
-    pub exclusion_processes: &'a BTreeSet<(u64, u64)>,
+    /// The exclusion records (`capture_exclusion`) by (session, carrier,
+    /// process): the stream that carries them and the process whose requests
+    /// they count, each with its classes and the browser's newest count. A
+    /// stream end's `excluded_events` is backed only by one carried by the
+    /// stream that carries the end record, the browser's own.
+    pub exclusion_records: &'a ExclusionRecords,
+    /// The artifacts the events name against the manifest, or none when they
+    /// could not be compared (the index is behind, or the manifest was not read
+    /// to its end or is damaged).
+    pub names: Option<&'a ArtifactNames>,
     /// `artifact_capture_failed` reasons the capture leaves out on purpose,
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
@@ -164,6 +211,10 @@ fn plural_wide(count: u128, one: &str, many: &str) -> String {
 }
 
 fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    // Counted from the events, so only once the index has read them all.
+    if inputs.index.behind() {
+        return;
+    }
     for (label, count) in inputs.exclusions {
         causes.push(
             Cause::new(
@@ -258,13 +309,13 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             )
             .with("indexed_to", json!(text(inputs.index.indexed_to))),
         );
-    } else if inputs.index.present && !inputs.index.caught_up {
+    } else if inputs.index.behind() {
         causes.push(
             Cause::new(
                 "index_behind",
                 Certainty::Unproven,
                 format!(
-                    "The event index covers {} of {} bytes of the store, so the counts below describe a part of it. Ask again in a moment.",
+                    "The event index covers {} of {} bytes of the store, so nothing computed from the events is reported until it has read the rest: the end records and the records their counts need may be in the part not read. Only what the session's files say is below. Ask again in a moment.",
                     text(inputs.index.indexed_to),
                     text(inputs.index.file_end)
                 ),
@@ -272,6 +323,7 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .with("indexed_to", json!(text(inputs.index.indexed_to)))
             .with("file_end", json!(text(inputs.index.file_end))),
         );
+        return;
     }
     if totals.malformed_lines > 0 {
         causes.push(
@@ -284,6 +336,19 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 ),
             )
             .count(totals.malformed_lines),
+        );
+    }
+    if totals.duplicate_identities > 0 {
+        causes.push(
+            Cause::new(
+                "duplicate_event_identity",
+                Certainty::Unproven,
+                format!(
+                    "{} carry a session, process and sequence number an earlier record already held. Either a line was written twice, or a second process took the process id of one that ended and numbered its records from 1 again; nothing in a record tells the two apart, so neither stream's counts can be trusted.",
+                    plural(totals.duplicate_identities, "record", "records")
+                ),
+            )
+            .count(totals.duplicate_identities),
         );
     }
     if totals.queue_drops_saturated || totals.sequence_gaps_saturated {

@@ -5067,10 +5067,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..d5be9b8
+index 0000000..6a50439
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,3071 @@
+@@ -0,0 +1,3081 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6991,10 +6991,9 @@ index 0000000..d5be9b8
 +  // The import is a call of the embedder, which enters the page's function and
 +  // leaves it before it returns.
 +  const std::string shape = Shape(stream);
-+  if (shape.find("call enter1 exit return") == std::string::npos) {
-+    std::fprintf(stderr, "shape: %s\n", shape.c_str());
-+  }
-+  CHECK_NE(std::string::npos, shape.find("call enter1 exit return"));
++  // The embedder looks the page's function up on the global first: an object
++  // that had not crossed, so the read is a record.
++  CHECK_NE(std::string::npos, shape.find("call get1 enter1 exit return"));
 +  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
 +  const CallRecord call = ParseCall(stream, *calls.back());
 +  CHECK_EQ(2, call.kind);
@@ -7414,6 +7413,15 @@ index 0000000..d5be9b8
 +        Bind(number, resolver->GetPromise());
 +        return resolver->GetPromise();
 +      }
++      case reb::EntityKind::kOther: {
++        // The page's global, the receiver of its scripts. The stream defined
++        // it when a script entered, so reading it from the context is not a
++        // crossing the stream lacks.
++        CHECK_EQ(0x40, (record.words[0] >> 48) & 0x40);
++        v8::Local<v8::Object> global = context->Global();
++        Bind(number, global);
++        return global;
++      }
 +      case reb::EntityKind::kFunction: {
 +        // Only a function the embedder made can be made again.
 +        CHECK_EQ(0, record.words.back());
@@ -7609,8 +7617,10 @@ index 0000000..d5be9b8
 +    size_t i = 0;
 +    if (kind == 3) {
 +      // The top-level function of a script cannot be had, and need not be.
++      // The receiver, the page's global, is bound when it is first needed:
++      // asking the V8 API for it here would be a read the recording had not
++      // made, and the stream written again would differ.
 +      SkipCell(record.words, &i);
-+      BindCell(record.words[i], context->Global());
 +      SkipCell(record.words, &i);
 +      ++i;
 +      RunScript();

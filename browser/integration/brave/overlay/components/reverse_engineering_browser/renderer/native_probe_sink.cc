@@ -1580,6 +1580,9 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
                                  std::memory_order_relaxed);
   capture_browser_internal_.store(active && network_scope.capture_browser_internal,
                                   std::memory_order_relaxed);
+  complete_recording_.store(
+      active && network_scope.complete_recording && network_scope.capture_request_content,
+      std::memory_order_relaxed);
   exclusion_counter_.store(active ? network_scope.exclusion_counter : nullptr,
                            std::memory_order_relaxed);
   target_emitter_.store(active ? network_scope.target_emitter : nullptr, std::memory_order_relaxed);

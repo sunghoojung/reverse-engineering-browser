@@ -84,6 +84,8 @@ struct NativeNetworkScope final {
   bool capture_browser_internal = false;
   NativeProbeExclusionCounter exclusion_counter = nullptr;
   NativeRendererTargetEmitter target_emitter = nullptr;
+  // --reb-complete-recording, only beside request content.
+  bool complete_recording = false;
 };
 
 // The configuration that admitted one memory-cache reuse, from
@@ -207,6 +209,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Whether this session opted in to retaining request and script content.
   [[nodiscard]] bool IsContentCaptureEnabled() const noexcept {
     return capture_request_content_.load(std::memory_order_relaxed);
+  }
+  // Whether this session keeps everything and lets the page wait for room. Off
+  // by default: every other session counts what it cannot keep and never waits.
+  [[nodiscard]] bool IsCompleteRecording() const noexcept {
+    return complete_recording_.load(std::memory_order_relaxed);
   }
   [[nodiscard]] bool IsVmCaptureEnabled() const noexcept {
     return artifact_emitter_.load(std::memory_order_acquire) != nullptr && IsVmCaptureEnabledSlow();
@@ -1093,6 +1100,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // whether compiled script source no response body carries is retained.
   std::atomic<bool> capture_request_content_{false};
   std::atomic<bool> capture_browser_internal_{false};
+  std::atomic<bool> complete_recording_{false};
   std::atomic<NativeProbeExclusionCounter> exclusion_counter_{nullptr};
   std::atomic<NativeRendererTargetEmitter> target_emitter_{nullptr};
   // Bytes sent to the browser and not yet released, across every thread and

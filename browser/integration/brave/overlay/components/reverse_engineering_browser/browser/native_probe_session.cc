@@ -253,6 +253,9 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
       std::memory_order_relaxed);
   capture_browser_internal_.store(command_line->HasSwitch(kNativeCaptureBrowserInternalSwitch),
                                   std::memory_order_relaxed);
+  complete_recording_.store(
+      capture_request_content_.load() && command_line->HasSwitch(kNativeCompleteRecordingSwitch),
+      std::memory_order_relaxed);
   capture_extension_traffic_.store(command_line->HasSwitch(kNativeCaptureExtensionTrafficSwitch),
                                    std::memory_order_relaxed);
   webui_renderers_excluded_ = 0;
@@ -353,6 +356,7 @@ void NativeProbeSession::StopSession() noexcept {
   capture_canvas_images_.store(false, std::memory_order_release);
   capture_request_content_.store(false, std::memory_order_release);
   capture_browser_internal_.store(false, std::memory_order_release);
+  complete_recording_.store(false, std::memory_order_release);
   capture_extension_traffic_.store(false, std::memory_order_release);
   downstream_.store(nullptr, std::memory_order_release);
 }
@@ -383,6 +387,10 @@ bool NativeProbeSession::capture_request_content() const noexcept {
 
 bool NativeProbeSession::capture_browser_internal() const noexcept {
   return capture_browser_internal_.load(std::memory_order_acquire);
+}
+
+bool NativeProbeSession::complete_recording() const noexcept {
+  return complete_recording_.load(std::memory_order_acquire);
 }
 
 bool NativeProbeSession::capture_extension_traffic() const noexcept {

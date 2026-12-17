@@ -167,6 +167,12 @@ Every network body streams to the receiver through
 in-flight pool bounds bytes in flight rather than bodies
 ([artifact channel v2](../../../../../../docs/architecture/artifact-transfer-channel.md#streamed-artifacts-version-2)).
 
+`--reb-complete-recording` is the opt-in mode for a recording that must not
+lose a record. It takes effect only beside `--reb-capture-request-content`,
+reaches each renderer in `NativeProbeClient.Configure`, and is read through
+`NativeProbeSink::IsCompleteRecording()`. Only code behind that check may make
+a page wait for room. Every other session keeps counting what it drops.
+
 Request records carry a scheme class (`common/native_network_scope.h`).
 Renderers count `chrome:`, `devtools:` and other internal-scheme requests in
 the shared queue instead of recording them, and the session does not admit

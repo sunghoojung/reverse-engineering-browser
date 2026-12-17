@@ -132,8 +132,8 @@ authority: an index that is missing, damaged, from another version or built from
 other words (its source's name, first words, words before the last checkpoint,
 every closed chunk's digest, length) is rebuilt, and a stream is never changed.
 The definition tables of the registry are bounded in bytes (`registry.rs`), and
-the index of a definition-heavy stream weighs about 2.8 times the stream
-(`tests/definitions.rs` measures both). Tests carry their own stream writer and
+the index of a definition-heavy stream weighs about as much as the stream, 1.03
+times at the default checkpoint cadence (`tests/definitions.rs` measures both). Tests carry their own stream writer and
 executors for Wasm and JavaScript (`src/recording_stream/tests/`) and share no
 code with the reader. `tests/vectors/` holds the golden streams of the Wasm flow
 lane and of an independent review generator with the steps each ran;

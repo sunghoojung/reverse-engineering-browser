@@ -423,7 +423,7 @@ impl<'a> Walker<'a> {
                     "an unreachable instruction ran and no trap followed",
                 )),
             },
-            WKind::Plain | WKind::TryTable | WKind::Try => {
+            WKind::Plain | WKind::TryTable | WKind::Try | WKind::TryToCaller => {
                 unreachable!("a plain instruction is never a stopper")
             }
         }
@@ -523,6 +523,7 @@ fn can_trap(kind: WKind) -> bool {
         WKind::Plain
             | WKind::TryTable
             | WKind::Try
+            | WKind::TryToCaller
             | WKind::Unreachable
             | WKind::CallIndirect
             | WKind::CallRef

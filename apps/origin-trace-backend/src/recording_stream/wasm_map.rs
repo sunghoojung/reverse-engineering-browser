@@ -26,8 +26,15 @@ pub enum WKind {
     Plain,
     /// `try_table`: plain, and its clauses are what a landing selects from.
     TryTable,
-    /// Legacy `try`: plain, with the catch clauses of its body.
+    /// Legacy `try`: plain, with the catch clauses of its body. A `try` that
+    /// a `delegate` closes has the catch clauses of the `try` the delegate
+    /// names, which an exception it forwards is judged by, and none when the
+    /// delegate names the caller.
     Try,
+    /// A legacy `try` that a `delegate` to the caller closes: plain, and a
+    /// landing here has no symbol, because no clause is there to choose
+    /// from; the exception goes on from the frame.
+    TryToCaller,
     /// `if`: takes a decision. `a` is the false target.
     If,
     /// `else` reached from the then-arm, or a legacy `catch`/`catch_all`
@@ -61,7 +68,10 @@ impl WKind {
     /// decision, calls, leaves, throws or traps. Everything else is a plain
     /// run the decoder crosses without looking.
     pub fn stops(self) -> bool {
-        !matches!(self, WKind::Plain | WKind::TryTable | WKind::Try)
+        !matches!(
+            self,
+            WKind::Plain | WKind::TryTable | WKind::Try | WKind::TryToCaller
+        )
     }
 }
 
@@ -237,6 +247,10 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
     let mut stack = vec![0usize];
     let mut patches: Vec<Patch> = Vec::new();
     let mut try_clauses: Vec<(usize, usize)> = Vec::new(); // (op ordinal, arena)
+    // A `try` closed by `delegate`, and the arena entry of the `try` it names
+    // (`None` for the caller): its clauses are the target's.
+    let mut delegates: std::collections::HashMap<usize, Option<usize>> =
+        std::collections::HashMap::new();
     let mut table_ops: Vec<(usize, Vec<usize>)> = Vec::new();
     let mut tt_ops: Vec<TableTargets> = Vec::new();
     let err = |error: wasmparser::BinaryReaderError| bad(format!("function {index}: {error}"));
@@ -339,7 +353,31 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
                 wop.kind = WKind::Jump;
                 patches.push(Patch::After(ord, top));
             }
-            Operator::Delegate { .. } | Operator::End => {
+            Operator::Delegate { relative_depth } => {
+                let top = stack
+                    .pop()
+                    .ok_or_else(|| bad(format!("function {index}: a delegate closes nothing")))?;
+                if arena[top].kind != CtlKind::Try || !arena[top].catches.is_empty() {
+                    return Err(bad(format!(
+                        "function {index}: a delegate closes something that is not a try without handlers"
+                    )));
+                }
+                arena[top].end = ord as u32;
+                // The label counts the blocks outside the `try` the delegate
+                // closes; the function itself is the caller.
+                let target = label(&stack, relative_depth)?;
+                let named = match arena[target].kind {
+                    CtlKind::Try => Some(target),
+                    CtlKind::Func => None,
+                    _ => {
+                        return Err(bad(format!(
+                            "function {index}: a delegate names a label that is not a try"
+                        )));
+                    }
+                };
+                delegates.insert(arena[top].start as usize, named);
+            }
+            Operator::End => {
                 let top = stack
                     .pop()
                     .ok_or_else(|| bad(format!("function {index}: an end closes nothing")))?;
@@ -438,9 +476,20 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
         }
     }
     for (ord, at) in try_clauses {
+        // The landing of a `delegate` names its own `try`; the exception is
+        // then judged by the handlers of the `try` the delegate names.
+        let at = match delegates.get(&ord) {
+            Some(&Some(target)) => target,
+            Some(&None) => {
+                f.ops[ord].kind = WKind::TryToCaller;
+                usize::MAX
+            }
+            None => at,
+        };
+        let catches: &[(u32, Option<u32>)] = arena.get(at).map_or(&[], |c| &c.catches);
         f.ops[ord].a = f.clauses.len() as u32;
-        f.ops[ord].b = arena[at].catches.len() as u32;
-        for &(catch, tag) in &arena[at].catches {
+        f.ops[ord].b = catches.len() as u32;
+        for &(catch, tag) in catches {
             f.clauses.push(Clause {
                 kind: if tag.is_some() { 4 } else { 5 },
                 tag: tag.unwrap_or(0),

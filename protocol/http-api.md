@@ -1763,8 +1763,9 @@ message names the reason, word and bit); 500 when the recording or the index
 cannot be read (500 also answers a request that needs a checkpoint the index
 has not written yet, see above). A definition table is bounded at 256 MiB of
 heap (limit 422 `resource_limit`), because a stream can name up to 2^24
-definitions of a kind and the index stores about 2.8 times the size of a
-definition-heavy stream (measured, 4 imports per instance); the answer names the
+definitions of a kind and the index stores about the size of a
+definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
+default checkpoint cadence of 65,536 words); the answer names the
 table and the limit. `capture clear` removes `recording/` and `recording-index/`
 with the events; an evidence package never contains either.
 

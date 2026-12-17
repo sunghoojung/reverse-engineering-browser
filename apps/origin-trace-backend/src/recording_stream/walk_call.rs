@@ -562,7 +562,12 @@ impl<'a> Walker<'a> {
         let code = self.wasm_code(&handler)?;
         let ord = code
             .ordinal(offset as u32)
-            .filter(|o| matches!(code.ops[*o as usize].kind, WKind::TryTable | WKind::Try))
+            .filter(|o| {
+                matches!(
+                    code.ops[*o as usize].kind,
+                    WKind::TryTable | WKind::Try | WKind::TryToCaller
+                )
+            })
             .ok_or_else(|| {
                 desync(
                     self,
@@ -570,16 +575,23 @@ impl<'a> Walker<'a> {
                 )
             })?;
         let clauses = code.clauses_of(&code.ops[ord as usize]);
+        // A delegate to the caller names no clause: the landing is followed
+        // by no symbol, and the frame goes with the next `wasm_unwind`.
+        let to_caller = code.ops[ord as usize].kind == WKind::TryToCaller;
         let width = symbol_width(clauses.len() as u32);
         // The symbol follows the record; if it is not stored yet nothing
         // changes.
         let mark = self.cursor.mark();
         self.cursor.take_record(&mut self.rec)?;
-        let taken = match self.cursor.take_symbol(width)? {
-            Some(v) => v as usize,
-            None => {
-                self.cursor.reset(mark);
-                return Ok(Prog::End);
+        let taken = if to_caller {
+            0
+        } else {
+            match self.cursor.take_symbol(width)? {
+                Some(v) => v as usize,
+                None => {
+                    self.cursor.reset(mark);
+                    return Ok(Prog::End);
+                }
             }
         };
         if taken > clauses.len() {

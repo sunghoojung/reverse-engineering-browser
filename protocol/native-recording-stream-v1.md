@@ -383,6 +383,12 @@ step number it returns means this:
 - A `br` is one step. It goes to what follows the `end` of a block (that `end`
   does not run), or to the first instruction after the `loop` opcode and takes
   the loop tick.
+- A legacy `try` is a step when control reaches it. A `catch` or `catch_all` is
+  a step only when control falls into it from the end of the body before it, and
+  it goes past the `end`, which does not run. A landing continues after the
+  `catch` or `catch_all` of the clause it takes, so that instruction does not
+  run. A `delegate` runs as an `end` does when its body finishes without an
+  exception; an exception it forwards never reaches it.
 - A tail call is one step. Its callee takes the caller's place, and the stand-in
   frame that stays for a tail-called host function counts as no Wasm frame.
 - A trap is a step when the instruction ran and failed; a stop is not, because

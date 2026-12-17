@@ -114,6 +114,10 @@ fn the_index_of_a_stream_of_definitions_weighs_a_few_times_the_stream() {
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, words, "ended")], true);
     let reader = open(&disk, 1);
+    // The tests open readers with a checkpoint every 8 words, to put a
+    // checkpoint inside every construct; the cadence of a real index is what
+    // the index weighs.
+    reader.set_checkpoint_interval(crate::recording_stream::index::CHECKPOINT_WORDS);
     reader.build(None).unwrap();
     let verdict = reader.verdict(None).unwrap();
     assert!(verdict.whole, "{verdict:#?}");
@@ -127,9 +131,10 @@ fn the_index_of_a_stream_of_definitions_weighs_a_few_times_the_stream() {
     }
     let ratio = size as f64 / stream_bytes as f64;
     println!("index {size} bytes for a stream of {stream_bytes} bytes: {ratio:.2}x");
-    // Measured: about 2.4x. A change that makes it far worse is a change to
-    // look at, not a number to move.
-    assert!(ratio < 4.0, "the index weighs {ratio:.2} times the stream");
+    // Measured: about 1.03x at the default cadence (4.9x with a checkpoint
+    // every 8 words, which is the cadence of the other tests). A change that
+    // makes it far worse is a change to look at, not a number to move.
+    assert!(ratio < 2.0, "the index weighs {ratio:.2} times the stream");
 }
 
 /// Peak resident memory of this process, in bytes.

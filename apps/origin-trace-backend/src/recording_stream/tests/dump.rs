@@ -88,7 +88,21 @@ fn check(name: &str, dump: &Dump) -> u64 {
         report.error
     );
     let verdict = reader.verdict(None).unwrap();
-    assert!(verdict.whole, "{name}: {verdict:#?}");
+    let bits = verdict.coverage.as_ref().map(|c| c.bits);
+    if bits == Some(3) {
+        assert!(verdict.whole, "{name}: {verdict:#?}");
+    } else {
+        // The Wasm lane alone covers Wasm only (`stream_begin` coverage 2):
+        // JavaScript could run unrecorded, which is condition 3 and nothing
+        // else. Every other condition holds.
+        let failing: Vec<u8> = verdict
+            .conditions
+            .iter()
+            .filter(|c| c.state != "pass")
+            .map(|c| c.number)
+            .collect();
+        assert_eq!(failing, [3], "{name}: {verdict:#?}");
+    }
     report.step
 }
 

@@ -5,6 +5,7 @@
 #include <cstdio>
 #include <limits>
 #include <memory>
+#include <set>
 #include <string>
 #include <utility>
 
@@ -445,6 +446,7 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
     error = "the key \"streams\" is missing or not a list";
     return false;
   }
+  std::set<std::uint64_t> listed;
   for (const Json& entry : streams->items) {
     if (entry.type != Json::Type::kObject) {
       error = "an entry of \"streams\" is not an object";
@@ -458,6 +460,12 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
         !ReadNumber(entry, "words", stream.words, error) ||
         !ReadNumber(entry, "discarded_words", stream.discarded_words, error)) {
       error = "stream entry: " + error;
+      return false;
+    }
+    // A stream is listed once: a second entry would count its words twice, or
+    // name chunks a stream folder cannot hold.
+    if (!listed.insert(stream.stream).second) {
+      error = "stream " + std::to_string(stream.stream) + " is listed more than once";
       return false;
     }
     const Json* state = entry.Find("state");

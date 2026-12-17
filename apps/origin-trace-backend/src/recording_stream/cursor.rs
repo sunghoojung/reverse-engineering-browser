@@ -298,7 +298,7 @@ impl<'a> Cursor<'a> {
             ));
         };
         let count = header.count as usize;
-        for i in 0..count {
+        for (i, slot) in out.words.iter_mut().enumerate().take(count) {
             let at = index + 1 + i as u64;
             // The word in progress when a producer died is no evidence inside
             // a record: the record was cut.
@@ -308,7 +308,7 @@ impl<'a> Cursor<'a> {
                 self.word(at)?
             };
             match word {
-                Some(word) => out.words[i] = word,
+                Some(word) => *slot = word,
                 None => {
                     return Err(StreamError::at_word(
                         Reason::CutRecord,

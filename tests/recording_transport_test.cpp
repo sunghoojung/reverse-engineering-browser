@@ -3,6 +3,8 @@
 // many streams at once, a stalled and a killed recorder, a recorder that
 // restarts over what it left, and a disk that fills. Every stream is read back
 // from its files and compared with the stream the producer was making.
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -729,6 +731,46 @@ void TestRestartDoesNotReadSealedChunks() {
   Check(listed, "and the manifest lists the first chunk, still with a digest");
 }
 
+// One recorder at a time runs over a recording, and the lock it holds says so to
+// anyone who reads the folder: capture clear refuses while it is held, and the
+// kernel releases it however the recorder ends.
+void TestOneRecorderAtATime() {
+  const TempDirectory directory("lock");
+  const std::string recording = directory.path() + "/recording";
+  const std::string lock_path = recording + "/" + kRecorderLockName;
+  auto held_by_other = [&] {
+    const int descriptor = open(lock_path.c_str(), O_RDONLY | O_CLOEXEC);
+    if (descriptor < 0) {
+      return false;
+    }
+    const bool held = flock(descriptor, LOCK_EX | LOCK_NB) != 0 && errno == EWOULDBLOCK;
+    close(descriptor);
+    return held;
+  };
+  {
+    Recorder first(Options(recording));
+    std::string error;
+    Check(first.Start(error), "the first recorder starts: " + error);
+    Check(held_by_other(), "a reader finds the lock held while it runs");
+    Recorder second(Options(recording));
+    Check(!second.Start(error) && error.find("another recorder") != std::string::npos,
+          "a second recorder over the same folder does not start: " + error);
+    Check(held_by_other(), "the first still holds it");
+    static_cast<void>(first.Finish());
+  }
+  Check(std::filesystem::exists(lock_path), "the lock file stays in the folder");
+  Check(!held_by_other(), "and is free once the recorder is gone");
+  // A recorder killed from outside leaves the lock free, as one that ended.
+  auto killed = std::make_unique<RecorderProcess>(recording, directory.path());
+  Check(WaitFor(5000, [&] { return held_by_other(); }), "a recorder process holds it");
+  killed->Kill();
+  killed.reset();
+  Check(!held_by_other(), "a killed recorder leaves it free");
+  auto again = std::make_unique<RecorderProcess>(recording, directory.path());
+  Check(WaitFor(5000, [&] { return held_by_other(); }), "and a new one takes it");
+  Check(again->Stop() == 0, "and ends cleanly");
+}
+
 // The recorder and the producer die together. Recovery keeps what the producer
 // stored, to the word.
 void TestKilledRecorderAndProducer() {
@@ -953,6 +995,7 @@ int main(const int argc, char* argv[]) {
       {"killed recorder, never replaced", TestKilledRecorderAndRestart},
       {"killed recorder, started again", TestRestartedRecorderKeepsProducer},
       {"restart reads no sealed chunk", TestRestartDoesNotReadSealedChunks},
+      {"one recorder at a time", TestOneRecorderAtATime},
       {"killed recorder and producer", TestKilledRecorderAndProducer},
       {"full disk by reserve", TestFullDiskByReserve},
       {"full disk on a small image", TestFullDiskOnSmallImage},

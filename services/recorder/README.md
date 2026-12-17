@@ -83,9 +83,14 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   the digest it was given when it was written, and is not read, because a
   recording can hold tens of GB and a producer gives up when nothing is drained
   for 30 seconds. A chunk damaged while no recorder ran still fails the
-  verifier, which is also why the restart must not hash it again. The launcher starts it again after a crash, up to
-  three times. After a crash that nobody answered, `--recover-only` seals the
-  streams from the rings and chunk files.
+  verifier, which is also why the restart must not hash it again. The launcher
+  starts it again after a crash, up to three times. After a crash that nobody
+  answered, `--recover-only` seals the streams from the rings and chunk files.
+- **One recorder per folder.** It holds an exclusive `flock` on `recorder.lock`
+  in the folder for as long as it lives. A second recorder over the same folder
+  refuses to start, and the backend's `capture clear` refuses to remove a
+  recording while the lock is held. The kernel frees the lock however the
+  recorder ends, so a crashed recorder never leaves a stale one.
 - **Stops cleanly on a full disk.** Before it would leave less than the reserve
   free, or when the volume refuses a write, it stops storing, says
   `recorder state: stopped` in every ring so that waiting producers give up at
@@ -116,6 +121,10 @@ or leaves a stream folder out. Condition 5, that a decoder consumes every word,
 is not its job and is always reported as not checked. The launcher runs it when
 the session ends, writes `recording-verification.txt` and `.json` beside the
 recording and puts its verdict into the line that says why the session ended.
+A recording that holds no stream reads `EMPTY` there, never `COMPLETE`. The
+commands for a first live check with a Brave build, and what the verdict must
+say, are in
+[the live check](../../docs/development/complete-recording-live-check.md).
 
 ## Tests
 

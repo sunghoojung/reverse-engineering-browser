@@ -145,6 +145,11 @@ class Recorder final {
   RecorderOptions options_;
   std::string rings_directory_;
   mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
+  // `recorder.lock` in the recording folder, locked for as long as this recorder
+  // lives: the kernel drops the lock however the recorder ends, so a reader that
+  // can take it knows no recorder runs over the folder (capture clear refuses
+  // otherwise), and a second recorder over the same folder cannot start.
+  int lock_descriptor_ = -1;
   std::vector<std::shared_ptr<detail::Stream>> streams_;
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
   // The chunks, with their digests, that an earlier recorder's last manifest

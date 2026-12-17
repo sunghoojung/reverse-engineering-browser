@@ -347,13 +347,17 @@ The recorder writes `recording/` in the session folder:
 | --- | --- |
 | `streams/<stream>/<n>.rebr` | chunk `n` of a stream, from 0 |
 | `manifest.json` | `reb-recording-manifest-v1`, replaced whole |
+| `recorder.lock` | empty; a running recorder holds an exclusive `flock` on it, so a second recorder is refused and `capture clear` refuses while it runs; a closed recording keeps the empty file |
 
 The folder and its files, the ring files included, are readable by the user only
 (0700 and 0600). They hold page source, module bytes, event copies and, later,
 values from the network, so they are sensitive capture like retained request
-content: `capture clear` removes them, evidence packages never contain them, and
-the recorder stops with `disk_full` before it would leave less free disk than
-the artifact receiver's reserve. Over MCP, blobs and input values follow the
+content: `capture clear` removes them once no recorder holds `recorder.lock`
+and refuses, without removing anything, while one does, or when the folder or a
+file in it is a link, another user's or readable by others; the answer says how
+many files and bytes went. Evidence packages never contain them, and the
+recorder stops with `disk_full` before it would leave less free disk than the
+artifact receiver's reserve. Over MCP, blobs and input values follow the
 content permission; counts, offsets and function numbers do not need it.
 
 While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of

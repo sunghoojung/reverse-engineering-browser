@@ -390,7 +390,7 @@ fn damaged_records_are_refused_at_the_word() {
         ),
         (
             "an entity with a reserved flag",
-            Box::new(|s| s.rec(0x30, 3, &[&[descriptor(3, 0x40, 0), UNDEF]])),
+            Box::new(|s| s.rec(0x30, 3, &[&[descriptor(3, 0x80, 0), UNDEF]])),
             Reason::BadWord,
         ),
         (
@@ -465,8 +465,8 @@ fn damaged_records_are_refused_at_the_word() {
             Reason::BadWord,
         ),
         (
-            "an argument count that is not the cells held",
-            Box::new(|s| s.call(2, 1, &[&[UNDEF, UNDEF, 3, int(1)]])),
+            "more cells than the argument count",
+            Box::new(|s| s.call(2, 1, &[&[UNDEF, UNDEF, 0, int(1)]])),
             Reason::BadWord,
         ),
         (
@@ -760,6 +760,39 @@ fn values_the_recording_lost_make_the_stream_incomplete() {
         let (v, _) = read(s.words());
         assert_eq!(v.whole, !matches!(reason, 1 | 2 | 3 | 8), "reason {reason}");
     }
+}
+
+/// A record that holds fewer cells than it counts is a defect of the recording
+/// (a cut record names the words left out in its last cell), not damage: the
+/// stream decodes, says so, and is not whole.
+#[test]
+fn a_record_cut_before_its_count_is_incomplete_and_not_damaged() {
+    for (name, cells) in [
+        // The words ran out with no marker.
+        ("no marker", vec![UNDEF, UNDEF, 3, int(1)]),
+        // The record ends with the cell that says how many words it left out.
+        (
+            "a reason 3 cell",
+            vec![UNDEF, UNDEF, 3, int(1), not_kept(3, 2)],
+        ),
+    ] {
+        let mut s = S::new();
+        let at = s.w.next_index();
+        s.call(2, 1, &[&cells]);
+        s.ret(0, 1, &[&[UNDEF]]);
+        let (v, report) = read(s.words());
+        assert!(report.error.is_none(), "{name}: {:?}", report.error);
+        assert!(!v.whole, "{name}: {v:#?}");
+        let failure = v.first_failure.as_ref().unwrap();
+        assert_eq!(failure.condition, 5, "{name}");
+        assert!(failure.word.unwrap() >= at, "{name}: {failure:?}");
+        assert_eq!(v.outside_inputs.values_lost, 1, "{name}");
+    }
+    // Holding exactly the cells it counts, with no cut, is whole.
+    let mut s = S::new();
+    s.call(2, 1, &[&[UNDEF, UNDEF, 1, int(1)]]);
+    s.ret(0, 1, &[&[UNDEF]]);
+    whole_verdict(s.words());
 }
 
 /// The crossings stand between the instructions of the frames that make

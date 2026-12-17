@@ -27,7 +27,7 @@ use super::{
     wasm_map::WasmFn,
     words::{Pos, kind},
 };
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 pub const EMITTED: u16 = 1;
 /// A Wasm frame whose entry tick is not read yet.
@@ -42,6 +42,17 @@ pub const RET_BIT: u16 = 16;
 pub const TAIL: u16 = 32;
 /// An exception is leaving the frame: only unwinding records can follow.
 pub const FLIGHT: u16 = 64;
+/// A JavaScript frame parked at a bytecode that does not run yet and that
+/// something called out of first: its own decision (a jump, a return) comes
+/// after the callee, as for any frame that waits at its call.
+pub const PARKED: u16 = 128;
+
+/// Whether a frame is one of V8's Wasm frames. The stand-in a tail call to a
+/// host function leaves is not: it only holds the place of the host function
+/// whose calls out follow, and it owns nothing else.
+pub fn counts_as_wasm(f: &Frame) -> bool {
+    f.kind == FrameKind::Wasm && f.flags & TAIL == 0
+}
 
 /// How a frame came to be: the contract's routes for JavaScript, and the
 /// Wasm ways after them.
@@ -183,10 +194,11 @@ pub struct Snapshot {
     pub step: u64,
     pub last_realm: u64,
     pub realm_named: bool,
-    /// Calls whose caller frame the stream does not settle (see `call_out`).
-    pub ambiguous_callers: u64,
     pub ended: Option<u64>,
     pub frames: Vec<Frame>,
+    /// Wasm stacks a `wasm_suspend` set aside, by stack number: the frames of
+    /// each, bottom first.
+    pub suspended: Vec<(u64, Vec<Frame>)>,
     pub skipped: Skipped,
     pub inputs: Inputs,
 }
@@ -199,9 +211,9 @@ impl Snapshot {
             step: 0,
             last_realm: 0,
             realm_named: false,
-            ambiguous_callers: 0,
             ended: None,
             frames: Vec::new(),
+            suspended: Vec::new(),
             skipped: Skipped::default(),
             inputs: Inputs::default(),
         }
@@ -215,6 +227,10 @@ pub struct Skipped {
     /// The first record this reader does not decode: its word, its kind, and
     /// for a kind it knows the sub-kind it does not.
     pub first: Option<(u64, u8, Option<u32>)>,
+    /// The first `js_uncovered`: its word and its reason. From it on the
+    /// stream does not describe all the JavaScript that ran, whatever
+    /// `stream_begin` claimed.
+    pub uncovered: Option<(u64, u64)>,
 }
 
 pub struct Walker<'a> {
@@ -228,10 +244,12 @@ pub struct Walker<'a> {
     pub last_realm: u64,
     /// Whether a `js_realm` has been read: one stands before the first entry.
     pub realm_named: bool,
-    /// Calls whose caller frame the stream does not settle (see `call_out`).
-    pub ambiguous_callers: u64,
-    /// Wasm frames on the stack.
+    /// Wasm frames on the stack. A stand-in for a tail-called host function
+    /// is not one: V8 has no frame for it.
     pub wasm_frames: u32,
+    /// Wasm stacks a `wasm_suspend` set aside until the `wasm_resume` of
+    /// their number puts them back on top.
+    pub suspended: BTreeMap<u64, Vec<Frame>>,
     /// Index of `stream_end`, once read.
     pub ended: Option<u64>,
     pub skipped: Skipped,
@@ -280,8 +298,8 @@ impl<'a> Walker<'a> {
             step: 0,
             last_realm: 0,
             realm_named: false,
-            ambiguous_callers: 0,
             wasm_frames: 0,
+            suspended: BTreeMap::new(),
             ended: None,
             skipped: Skipped::default(),
             inputs: Inputs::default(),
@@ -307,16 +325,12 @@ impl<'a> Walker<'a> {
         walker.step = snapshot.step;
         walker.last_realm = snapshot.last_realm;
         walker.realm_named = snapshot.realm_named;
-        walker.ambiguous_callers = snapshot.ambiguous_callers;
         walker.ended = snapshot.ended;
         walker.skipped = snapshot.skipped.clone();
         walker.inputs = snapshot.inputs.clone();
         walker.frames = snapshot.frames.clone();
-        walker.wasm_frames = walker
-            .frames
-            .iter()
-            .filter(|f| f.kind == FrameKind::Wasm)
-            .count() as u32;
+        walker.suspended = snapshot.suspended.iter().cloned().collect();
+        walker.wasm_frames = walker.frames.iter().filter(|f| counts_as_wasm(f)).count() as u32;
         Ok(walker)
     }
 
@@ -326,9 +340,13 @@ impl<'a> Walker<'a> {
             step: self.step,
             last_realm: self.last_realm,
             realm_named: self.realm_named,
-            ambiguous_callers: self.ambiguous_callers,
             ended: self.ended,
             frames: self.frames.clone(),
+            suspended: self
+                .suspended
+                .iter()
+                .map(|(number, frames)| (*number, frames.clone()))
+                .collect(),
             skipped: self.skipped.clone(),
             inputs: self.inputs.clone(),
         }
@@ -448,14 +466,6 @@ impl<'a> Walker<'a> {
                 format!("words follow the stream_end at {end}"),
             ));
         }
-        if let Item::Record(h, _) = item
-            && matches!(
-                h.kind,
-                kind::WASM_UNWIND | kind::WASM_LAND | kind::JS_UNWIND | kind::JS_CATCH
-            )
-        {
-            return self.exception(s);
-        }
         if let Some(top) = self.frames.last().copied()
             && top.flags & TAIL != 0
             && !self.stand_in_owns(item)?
@@ -464,6 +474,15 @@ impl<'a> Walker<'a> {
             // the frame below's.
             self.pop(s, Leave::Return)?;
             return Ok(Prog::Go);
+        }
+        if let Item::Record(h, _) = item {
+            match h.kind {
+                kind::WASM_UNWIND | kind::WASM_LAND | kind::JS_UNWIND | kind::JS_CATCH => {
+                    return self.exception(s);
+                }
+                kind::WASM_SUSPEND | kind::WASM_RESUME => return self.switch_stack(s, h.kind),
+                _ => {}
+            }
         }
         if let Some(c) = self.peek_callout(item)? {
             return self.call_out(s, c);
@@ -488,6 +507,15 @@ impl<'a> Walker<'a> {
     fn skip_annotations<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         loop {
             let item = self.cursor.peek()?;
+            if let Some(end) = self.ended
+                && item != Item::End
+            {
+                return Err(StreamError::at(
+                    Reason::BadWord,
+                    self.cursor.pos(),
+                    format!("words follow the stream_end at {end}"),
+                ));
+            }
             if self.reg.blob_open() {
                 match item {
                     Item::Record(h, _) if h.kind == kind::BLOB_DATA || h.kind == kind::BLOB_END => {
@@ -554,9 +582,34 @@ impl<'a> Walker<'a> {
         if index >= self.reg.applied_to {
             Arc::make_mut(&mut self.reg).apply(&self.rec)?;
         }
+        // Reserved fields are 0 and refused when they are not.
+        let payload_zero = |what: &str| -> Result<()> {
+            if payload == 0 {
+                Ok(())
+            } else {
+                Err(StreamError::at_word(
+                    Reason::BadWord,
+                    index,
+                    format!("{what} names a payload and has none"),
+                ))
+            }
+        };
         match k {
-            kind::TIME | kind::TASK_BEGIN => fixed(1)?,
-            kind::TASK_END => fixed(0)?,
+            kind::TIME => {
+                fixed(1)?;
+                payload_zero("time")?;
+            }
+            kind::TASK_BEGIN | kind::TASK_END => {
+                fixed(if k == kind::TASK_BEGIN { 1 } else { 0 })?;
+                if !(1..=10).contains(&payload) {
+                    // A task kind later than this reader: stepped over and
+                    // shown by its number.
+                    self.skipped.records += 1;
+                    self.skipped
+                        .first
+                        .get_or_insert((index, k, Some(payload as u32)));
+                }
+            }
             kind::EVENT => {
                 fixed(super::words::EVENT_WORDS)?;
                 if payload != 0 {
@@ -569,6 +622,7 @@ impl<'a> Walker<'a> {
             }
             kind::CHECKPOINT => {
                 fixed(2)?;
+                payload_zero("a checkpoint")?;
                 if self.rec.words[0] != index {
                     return Err(StreamError::at_word(
                         Reason::BadSelfIndex,
@@ -604,8 +658,12 @@ impl<'a> Walker<'a> {
                 self.last_realm = payload;
                 self.realm_named = true;
             }
+            kind::JS_UNCOVERED => {
+                fixed(0)?;
+                // A reason this reader does not know still says the same.
+                self.skipped.uncovered.get_or_insert((index, payload));
+            }
             kind::WASM_GROW => fixed(2)?,
-            kind::WASM_SUSPEND | kind::WASM_RESUME => fixed(0)?,
             kind::STREAM_BEGIN
             | kind::BLOB_BEGIN
             | kind::BLOB_DATA
@@ -639,5 +697,7 @@ pub fn is_annotation(k: u8) -> bool {
             | kind::WASM_LAND
             | kind::WASM_UNWIND
             | kind::WASM_STOP
+            | kind::WASM_SUSPEND
+            | kind::WASM_RESUME
     )
 }

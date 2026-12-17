@@ -137,6 +137,7 @@ const ENTITY_SYMBOL: u8 = 11;
 const ENTITY_FUNCTION: u8 = 2;
 const ENTITY_ARRAY: u8 = 4;
 const ENTITY_CALLBACK: u8 = 12;
+const ENTITY_OTHER: u8 = 10;
 
 /// The reasons a `not kept` cell can name, and which of them mean the
 /// recording lost a value it could have kept.
@@ -184,6 +185,8 @@ struct Reader<'a> {
     reach: u64,
     lost: u64,
     first_lost: Option<(u64, u8)>,
+    /// The last cell read.
+    last: Option<Cell>,
 }
 
 impl<'a> Reader<'a> {
@@ -195,6 +198,7 @@ impl<'a> Reader<'a> {
             reach: 0,
             lost: 0,
             first_lost: None,
+            last: None,
         }
     }
 
@@ -253,6 +257,12 @@ impl<'a> Reader<'a> {
     }
 
     fn cell(&mut self) -> Result<Cell> {
+        let cell = self.cell_inner()?;
+        self.last = Some(cell);
+        Ok(cell)
+    }
+
+    fn cell_inner(&mut self) -> Result<Cell> {
         let word = self.raw()?;
         let (tag, data) = ((word >> 56) as u8, word & ((1 << 56) - 1));
         let unused = |this: &Self, cell: Cell| -> Result<Cell> {
@@ -357,19 +367,32 @@ impl<'a> Reader<'a> {
         self.expect("a key", Cell::is_key)
     }
 
-    /// A count word and that many cells, to the end of the record. A record
-    /// that could not hold them all ends with one `not kept` cell of reason 3.
+    /// A count word and that many cells, to the end of the record. The count
+    /// is the number of cells the record would hold if it had room and is
+    /// never changed by a cut: a record that could not hold them all keeps its
+    /// first words and ends with one `not kept` cell of reason 3, so it holds
+    /// fewer cells than it counts. A record that ends before its count
+    /// without that cell lost its words in some other way. Either one is a
+    /// defect of the recording, and is counted as a value left out.
     fn counted(&mut self) -> Result<()> {
         let count = self.raw()?;
-        let (mut n, mut last) = (0u64, None);
+        let mut n = 0u64;
         while self.rest() > 0 {
-            last = Some(self.value()?);
+            if n == count {
+                return Err(self.bad(format!("a record counts {count} cells and holds more")));
+            }
+            self.value()?;
             n += 1;
         }
-        if n == count || (n == count + 1 && last == Some(Cell::NotKept(3))) {
-            Ok(())
-        } else {
-            Err(self.bad(format!("a record counts {count} cells and holds {n}",)))
+        self.short(n, count);
+        Ok(())
+    }
+
+    /// Notes a record that holds fewer cells than it counts, unless its last
+    /// cell is the marker that says why (and was noted when it was read).
+    fn short(&mut self, held: u64, count: u64) {
+        if held < count && self.last != Some(Cell::NotKept(3)) {
+            self.note_lost(3);
         }
     }
 }
@@ -473,7 +496,7 @@ impl Inputs {
         }
         let descriptor = r.raw()?;
         let (entity_kind, flags) = ((descriptor >> 56) as u8, (descriptor >> 48) as u8);
-        if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x3f != 0 {
+        if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x7f != 0 {
             return Err(r.bad("an entity descriptor names an unknown kind or flag"));
         }
         r.string_or_undefined()?;
@@ -488,6 +511,11 @@ impl Inputs {
             }
             ENTITY_CALLBACK => {
                 r.int()?;
+            }
+            // A `Date` has its time value as a double cell; the other
+            // objects of kind 10 have nothing after the name.
+            ENTITY_OTHER if r.rest() > 0 => {
+                r.expect("a double", |c| c == Cell::Double)?;
             }
             _ => {}
         }
@@ -568,6 +596,9 @@ impl Inputs {
                 }
             }
             1 => {
+                if length > 64 {
+                    return Err(r.bad("host_buffer holds more than 64 bytes inline"));
+                }
                 let words = length.div_ceil(8) as usize;
                 if r.rest() != words {
                     return Err(r.bad("host_buffer's inline bytes do not fill its words"));
@@ -604,7 +635,7 @@ impl Inputs {
         }
         self.crossings += 1;
         self.open.push(Open::Call(callback));
-        if !(1..=17).contains(&call_kind) {
+        if !(1..=19).contains(&call_kind) {
             return Ok(Some(call_kind));
         }
         r.value()?;
@@ -768,6 +799,33 @@ fn callback(r: &mut Reader) -> Result<Option<u32>> {
             r.string_or_undefined()?;
             r.string_or_undefined()?;
         }
+        14 => {
+            // The module that asks, the request in it, the phase, the
+            // specifier, the attributes (counted), and the answer.
+            r.int()?;
+            r.int()?;
+            r.int()?;
+            r.string()?;
+            let count = r.raw()?;
+            let mut n = 0u64;
+            while n < count && r.rest() > 0 {
+                r.value()?;
+                n += 1;
+            }
+            if n < count && r.rest() == 0 {
+                r.short(n, count);
+                return Ok(None);
+            }
+            r.expect("a script ID or an object", |c| {
+                c == Cell::Int || matches!(c, Cell::Object(_))
+            })?;
+        }
+        15 => {
+            r.string_or_undefined()?;
+            r.expect("an object or undefined", |c| {
+                c == Cell::Undefined || matches!(c, Cell::Object(_))
+            })?;
+        }
         other => return Ok(Some(other)),
     }
     Ok(None)
@@ -777,6 +835,13 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
     reserved(r.rec, 0xffff)?;
     let payload = r.rec.header.payload;
     let (which, flags) = ((payload & 0xff) as u32, ((payload >> 8) & 0xff) as u32);
+    // Flags a kind does not name are reserved.
+    let no_flags = |r: &Reader| -> Result<()> {
+        if flags != 0 {
+            return Err(r.bad("a read sets a flag its kind does not have"));
+        }
+        Ok(())
+    };
     match which {
         1 => {
             if flags & !1 != 0 {
@@ -787,6 +852,7 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             }
         }
         2 | 8 => {
+            no_flags(r)?;
             r.raw()?;
         }
         3 => {
@@ -795,10 +861,12 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             }
         }
         4 => {
+            no_flags(r)?;
             r.raw()?;
             r.raw()?;
         }
         5 => {
+            no_flags(r)?;
             let what = r.raw()?;
             if !(1..=5).contains(&what) {
                 return Err(r.bad("a memory limit read names an unknown limit"));
@@ -815,6 +883,7 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
             r.int()?;
         }
         7 => {
+            no_flags(r)?;
             r.object()?;
             r.int()?;
         }
@@ -823,6 +892,20 @@ fn read(r: &mut Reader) -> Result<Option<u32>> {
                 return Err(r.bad("an Atomics.waitAsync read names an unknown outcome"));
             }
             r.object()?;
+        }
+        10 => {
+            // The operating system was asked about local time: bits 1..0 say
+            // which question, bit 2 whether the time is on the UTC clock.
+            let question = flags & 3;
+            if question > 2 || flags & !7 != 0 {
+                return Err(r.bad("a local time read names an unknown question or flag"));
+            }
+            r.raw()?;
+            if question == 2 {
+                r.string()?;
+            } else {
+                r.raw()?;
+            }
         }
         other => return Ok(Some(other)),
     }
@@ -857,6 +940,27 @@ fn write(r: &mut Reader) -> Result<Option<u32>> {
             r.int()?;
         }
         10 | 13 => target_key_values(r, false, 0)?,
+        14 => {
+            // Any other function of the V8 API that changes the page: its
+            // name (`Class::Method`), the target (`undefined` for the two
+            // inputs no object of the page receives), then cells that depend
+            // on the function.
+            r.string()?;
+            r.value()?;
+            while r.rest() > 0 {
+                r.value()?;
+            }
+        }
+        15 => {
+            target_key_values(r, true, 2)?;
+            r.int()?;
+        }
+        16 | 17 => {
+            target_key_values(r, true, 0)?;
+            r.int()?;
+            r.int()?;
+            r.int()?;
+        }
         other => return Ok(Some(other)),
     }
     Ok(None)
@@ -865,8 +969,15 @@ fn write(r: &mut Reader) -> Result<Option<u32>> {
 fn get(r: &mut Reader) -> Result<Option<u32>> {
     reserved(r.rec, 0xff)?;
     let which = r.rec.header.payload as u32;
-    if !(1..=4).contains(&which) {
+    if !(1..=5).contains(&which) {
         return Ok(Some(which));
+    }
+    if which == 5 {
+        // Any other function of the V8 API that returns an object: its name.
+        r.string()?;
+        r.object()?;
+        r.value()?;
+        return Ok(None);
     }
     r.object()?;
     // A key is a string, an integer, a symbol, or undefined for the prototype.

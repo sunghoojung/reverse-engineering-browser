@@ -10,11 +10,12 @@ use super::{
     error::{Reason, Result, StreamError},
     index::{Checkpoint, Index},
     registry::Registry,
-    source::{ManifestStream, Recording, StreamFiles, WordSource},
-    verify::{self, CoverageBits, Verdict},
+    source::{Manifest, ManifestStream, Recording, StreamFiles, WordSource},
+    verify::{self, CoverageBits, RecordingFacts, Verdict},
     walk::{Snapshot, Walker},
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
@@ -41,15 +42,37 @@ pub struct Progress {
     pub complete: bool,
 }
 
+/// What a stream's reader last learned of its recording folder: the recorder
+/// replaces the manifest whole while the stream is written.
+#[derive(Clone, Default)]
+struct Facts {
+    manifest: Option<Manifest>,
+    manifest_error: Option<String>,
+    unlisted: Vec<u64>,
+}
+
+impl Facts {
+    fn of(recording: &Recording) -> Self {
+        Self {
+            manifest: recording.manifest.clone(),
+            manifest_error: recording.manifest_error.clone(),
+            unlisted: recording.unlisted(),
+        }
+    }
+}
+
+/// Words at the start of a stream whose hash tells which stream an index was
+/// built from, and words before the last checkpoint that tell where it stood.
+const HEAD_WORDS: u64 = 4096;
+const TAIL_WORDS: u64 = 64;
+
 pub struct StreamReader {
     pub number: u64,
     pub files: StreamFiles,
     pub codes: Arc<CodeCache>,
     index: Mutex<Index>,
     session: PathBuf,
-    /// The manifest as it was last read: the recorder replaces it whole while
-    /// the stream is written.
-    manifest: Mutex<Option<super::source::Manifest>>,
+    facts: Mutex<Facts>,
     registry: Mutex<Option<(u64, Arc<Registry>)>>,
     /// Words between checkpoints; tests make it small.
     interval: std::sync::atomic::AtomicU64,
@@ -72,7 +95,7 @@ impl StreamReader {
         codes: Arc<CodeCache>,
     ) -> Result<Self> {
         let files = recording.files(number)?;
-        Ok(Self {
+        let reader = Self {
             number,
             files,
             codes,
@@ -81,10 +104,180 @@ impl StreamReader {
                 .dir
                 .parent()
                 .map_or_else(PathBuf::new, Path::to_path_buf),
-            manifest: Mutex::new(recording.manifest.clone()),
+            facts: Mutex::new(Facts::of(recording)),
             registry: Mutex::new(None),
             interval: std::sync::atomic::AtomicU64::new(super::index::CHECKPOINT_WORDS),
-        })
+        };
+        reader.check_identity()?;
+        Ok(reader)
+    }
+
+    /// The hash of `count` words from `first`, or `None` when the stream
+    /// holds fewer.
+    fn hash_words(&self, first: u64, count: u64) -> Result<Option<String>> {
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u64; 4096.min(count.max(1) as usize)];
+        let (mut at, end) = (first, first + count);
+        while at < end {
+            let want = ((end - at) as usize).min(buffer.len());
+            let got = self.files.read(at, &mut buffer[..want])?;
+            if got == 0 {
+                return Ok(None);
+            }
+            for word in &buffer[..got] {
+                hasher.update(word.to_le_bytes());
+            }
+            at += got as u64;
+        }
+        Ok(Some(
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        ))
+    }
+
+    /// Who the manifest says the stream is, so that an index of one
+    /// recording is never taken for another's.
+    fn who(&self) -> String {
+        let facts = self.facts.lock().unwrap();
+        facts
+            .manifest
+            .as_ref()
+            .and_then(|m| m.stream(self.number).map(|e| (m, e)))
+            .map_or_else(String::new, |(m, e)| {
+                format!(
+                    "{}/{}/{}/{}",
+                    m.session_id, e.stream, e.process_id, e.thread_id
+                )
+            })
+    }
+
+    /// A hash of the chunk digests the manifest lists for the first chunks:
+    /// with `exactly` that many (none when the manifest lists fewer or one
+    /// lacks a digest), otherwise those that end within `upto` words and have
+    /// a digest. The digest of a closed chunk is the recorder's own word for
+    /// its contents, so two streams that share it hold the same words there.
+    fn chunk_identity(&self, upto: u64, exactly: Option<usize>) -> Option<(usize, String)> {
+        let entry = self.entry()?;
+        let mut hasher = Sha256::new();
+        let (mut end, mut taken) = (0u64, 0usize);
+        for chunk in &entry.chunks {
+            if exactly.is_some_and(|n| taken == n) {
+                break;
+            }
+            end += chunk.words;
+            let digest = chunk.sha256.as_deref();
+            if exactly.is_none() && (end > upto || digest.is_none()) {
+                break;
+            }
+            hasher.update(format!(
+                "{}:{}\n",
+                chunk.words,
+                digest?.to_ascii_lowercase()
+            ));
+            taken += 1;
+        }
+        if exactly.is_some_and(|n| taken < n) {
+            return None;
+        }
+        Some((
+            taken,
+            hasher
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect(),
+        ))
+    }
+
+    /// Whether the index was built from this stream: the manifest's name for
+    /// it, the words at its start, the words before its last checkpoint, and
+    /// that the stream has not got shorter. An index that fails any of them
+    /// is thrown away and built again, never trusted.
+    fn check_identity(&self) -> Result<()> {
+        let mut index = self.index.lock().unwrap();
+        let held = index.last_checkpoint()?.is_some();
+        if !held {
+            return Ok(());
+        }
+        let now = self.who();
+        let who = index.meta_text("ident_who")?.unwrap_or_default();
+        let mut stale = !now.is_empty() && !who.is_empty() && now != who;
+        let len = self.files.len();
+        if !stale && let Some(head) = index.meta_text("ident_head")? {
+            let mut parts = head.splitn(2, ':');
+            let n: u64 = parts
+                .next()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(u64::MAX);
+            let hash = parts.next().unwrap_or("");
+            stale = n > len || self.hash_words(0, n)?.as_deref() != Some(hash);
+        } else if !stale {
+            stale = true;
+        }
+        if !stale && let Some(tail) = index.meta_text("ident_tail")? {
+            let mut parts = tail.splitn(3, ':');
+            let word: u64 = parts
+                .next()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(u64::MAX);
+            let n: u64 = parts
+                .next()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(u64::MAX);
+            let hash = parts.next().unwrap_or("");
+            stale =
+                word > len || n > word || self.hash_words(word - n, n)?.as_deref() != Some(hash);
+        } else if !stale {
+            stale = true;
+        }
+        if !stale && let Some(chunks) = index.meta_text("ident_chunks")? {
+            let mut parts = chunks.splitn(2, ':');
+            let n: usize = parts
+                .next()
+                .and_then(|p| p.parse().ok())
+                .unwrap_or(usize::MAX);
+            let hash = parts.next().unwrap_or("");
+            if n > 0 {
+                stale = self
+                    .chunk_identity(0, Some(n))
+                    .is_none_or(|(_, h)| h != hash);
+            }
+        } else if !stale {
+            stale = true;
+        }
+        if !stale
+            && index
+                .meta_int("len_at_end")?
+                .is_some_and(|l| l as u64 > len)
+        {
+            stale = true;
+        }
+        if stale {
+            index.wipe()?;
+            *self.registry.lock().unwrap() = None;
+        }
+        Ok(())
+    }
+
+    /// Remembers what the index was built from, as `check_identity` asks.
+    fn store_identity(&self, index: &Index, indexed: u64) -> Result<()> {
+        let len = self.files.len();
+        let head = len.min(HEAD_WORDS);
+        if let Some(hash) = self.hash_words(0, head)? {
+            index.set_meta_text("ident_head", &format!("{head}:{hash}"))?;
+        }
+        let tail = indexed.min(TAIL_WORDS);
+        if indexed <= len
+            && let Some(hash) = self.hash_words(indexed - tail, tail)?
+        {
+            index.set_meta_text("ident_tail", &format!("{indexed}:{tail}:{hash}"))?;
+        }
+        let (n, hash) = self.chunk_identity(indexed, None).unwrap_or_default();
+        index.set_meta_text("ident_chunks", &format!("{n}:{hash}"))?;
+        index.set_meta_text("ident_who", &self.who())
     }
 
     /// Sets the words between checkpoints for later builds.
@@ -93,22 +286,28 @@ impl StreamReader {
             .store(words.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
-    /// Reads the manifest again, as the recorder may have replaced it.
+    /// Reads the manifest and the folder again, as the recorder may have
+    /// replaced the manifest.
     pub fn refresh_manifest(&self) -> Result<()> {
-        let fresh = super::source::Manifest::read(&self.session.join("recording"))?;
-        let gone = fresh
+        let recording = Recording::open(&self.session)?.ok_or_else(|| {
+            StreamError::new(Reason::Container, "the session has no recording folder now")
+        })?;
+        let facts = Facts::of(&recording);
+        let gone = facts
+            .manifest
             .as_ref()
             .and_then(|m| m.stream(self.number))
             .is_some_and(|entry| entry.state == "producer_gone");
         self.files.set_producer_gone(gone);
-        *self.manifest.lock().unwrap() = fresh;
+        *self.facts.lock().unwrap() = facts;
         Ok(())
     }
 
     pub fn entry(&self) -> Option<ManifestStream> {
-        self.manifest
+        self.facts
             .lock()
             .unwrap()
+            .manifest
             .as_ref()
             .and_then(|m| m.stream(self.number))
             .cloned()
@@ -122,8 +321,8 @@ impl StreamReader {
 
     /// Whether the stream's files can still grow.
     pub fn is_final(&self) -> bool {
-        let manifest = self.manifest.lock().unwrap();
-        manifest.as_ref().is_some_and(|m| {
+        let facts = self.facts.lock().unwrap();
+        facts.manifest.as_ref().is_some_and(|m| {
             m.closed && m.stream(self.number).is_some_and(|e| e.state != "writing")
         })
     }
@@ -137,9 +336,11 @@ impl StreamReader {
     pub fn build(&self, budget: Option<Duration>) -> Result<BuildReport> {
         self.refresh_manifest()?;
         self.files.refresh()?;
+        self.check_identity()?;
         let mut index = self.index.lock().unwrap();
         let interval = self.interval.load(std::sync::atomic::Ordering::Relaxed);
         let report = build::build_every(&self.files, &self.codes, &mut index, budget, interval)?;
+        self.store_identity(&index, report.indexed.word)?;
         *self.registry.lock().unwrap() = None;
         Ok(report)
     }
@@ -217,8 +418,9 @@ impl StreamReader {
         };
         let chunks = self.files.chunks();
         let words = self.files.contiguous_words();
-        let manifest = self.manifest.lock().unwrap().clone();
-        let entry = manifest
+        let facts = self.facts.lock().unwrap().clone();
+        let entry = facts
+            .manifest
             .as_ref()
             .and_then(|m| m.stream(self.number))
             .cloned();
@@ -226,14 +428,27 @@ impl StreamReader {
             .as_ref()
             .map_or_else(|| "unlisted".to_string(), |e| e.state.clone());
         let index = self.index.lock().unwrap();
-        let (one, two) =
-            verify::check_container(manifest.as_ref(), entry.as_ref(), &chunks, Some(&index));
-        let coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
-        let [three, four, five] = verify::check_walk(&report, coverage, &state, words);
+        let recording = RecordingFacts {
+            manifest: facts.manifest.as_ref(),
+            manifest_error: facts.manifest_error.as_deref(),
+            unlisted: &facts.unlisted,
+        };
+        let (one, two) = verify::check_container(&recording, entry.as_ref(), &chunks, Some(&index));
+        let mut coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
+        // From the first `js_uncovered` the stream does not describe all the
+        // JavaScript that ran, whatever `stream_begin` claimed.
+        if let (Some(c), Some(_)) = (coverage.as_mut(), report.uncovered) {
+            c.javascript = false;
+            c.bits &= !1;
+        }
+        // An index that has not seen every word the stream holds now says
+        // nothing about the words after it.
+        let fresh = report.len_at_end >= words;
+        let [three, four, five] = verify::check_walk(&report, coverage, &state, words, fresh);
         Ok(verify::assemble(
             self.number,
             state,
-            manifest.as_ref().is_some_and(|m| m.closed),
+            facts.manifest.as_ref().is_some_and(|m| m.closed),
             words,
             vec![one, two, three, four, five],
             coverage,

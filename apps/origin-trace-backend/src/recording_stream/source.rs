@@ -7,7 +7,6 @@
 //! sizes. A stream still being written is read the same way: its last chunk
 //! is measured again whenever a reader reaches the end of what it knew.
 use super::error::{Reason, Result, StreamError};
-use serde::Deserialize;
 use serde_json::Value;
 use std::{
     fs::File,
@@ -67,47 +66,160 @@ impl WordSource for MemorySource {
     }
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Clone)]
 pub struct ManifestChunk {
     pub words: u64,
-    #[serde(default)]
-    pub sha256: String,
+    /// `None` for a chunk the recorder still writes: its digest exists once
+    /// the chunk is closed.
+    pub sha256: Option<String>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+/// The states a stream has in the manifest.
+pub const STATES: [&str; 6] = [
+    "writing",
+    "ended",
+    "producer_gone",
+    "gave_up",
+    "disk_full",
+    "lost",
+];
+
+#[derive(Debug, Clone)]
 pub struct ManifestStream {
     pub stream: u64,
-    #[serde(default)]
     pub process_id: u64,
-    #[serde(default)]
     pub thread_id: u64,
-    #[serde(default)]
     pub thread_kind: u32,
-    #[serde(default)]
     pub state: String,
-    #[serde(default)]
     pub words: u64,
-    #[serde(default)]
     pub discarded_words: u64,
-    #[serde(default)]
     pub chunks: Vec<ManifestChunk>,
 }
 
-#[derive(Debug, Deserialize, Clone)]
+#[derive(Debug, Clone)]
 pub struct Manifest {
-    pub schema: String,
-    #[serde(default)]
     pub session_id: String,
-    #[serde(default)]
     pub closed: bool,
-    #[serde(default)]
-    pub incomplete: Vec<Value>,
-    #[serde(default)]
+    /// Reasons that concern the whole session.
+    pub incomplete: Vec<String>,
     pub streams: Vec<ManifestStream>,
 }
 
+/// Whether a name is made of decimal digits and nothing else: what the
+/// recorder names a stream's folder, and the stem of a chunk file. Anything
+/// else in those places (a file browser's `.DS_Store`) is not part of the
+/// recording.
+pub fn digits(name: &str) -> Option<u64> {
+    (!name.is_empty() && name.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| name.parse().ok())
+        .flatten()
+}
+
+fn number(
+    object: &serde_json::Map<String, Value>,
+    key: &str,
+    max: u64,
+) -> std::result::Result<u64, String> {
+    object
+        .get(key)
+        .and_then(Value::as_u64)
+        .filter(|n| *n <= max)
+        .ok_or_else(|| format!("the key \"{key}\" is missing or not a number that fits"))
+}
+
 impl Manifest {
-    /// `None` when the recorder has not written a manifest yet.
+    /// Reads the manifest as the recorder's own parser does: every key it
+    /// needs, no stream listed twice, a state it knows.
+    pub fn parse(bytes: &[u8]) -> std::result::Result<Manifest, String> {
+        let root: Value = serde_json::from_slice(bytes)
+            .map_err(|error| format!("manifest.json is not JSON: {error}"))?;
+        let root = root
+            .as_object()
+            .ok_or("the manifest is not a JSON object")?;
+        if root.get("schema").and_then(Value::as_str) != Some(MANIFEST_SCHEMA) {
+            return Err(format!("the schema is not {MANIFEST_SCHEMA}"));
+        }
+        let session_id = root
+            .get("session_id")
+            .and_then(Value::as_str)
+            .filter(|s| digits(s).is_some())
+            .ok_or("the key \"session_id\" is missing or not a decimal string")?
+            .to_string();
+        let closed = root
+            .get("closed")
+            .and_then(Value::as_bool)
+            .ok_or("the key \"closed\" is missing or not true or false")?;
+        let incomplete = root
+            .get("incomplete")
+            .and_then(Value::as_array)
+            .ok_or("the key \"incomplete\" is missing or not a list")?
+            .iter()
+            .map(|reason| {
+                reason
+                    .as_str()
+                    .map(str::to_string)
+                    .ok_or("an entry of \"incomplete\" is not text")
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        let mut streams: Vec<ManifestStream> = Vec::new();
+        for entry in root
+            .get("streams")
+            .and_then(Value::as_array)
+            .ok_or("the key \"streams\" is missing or not a list")?
+        {
+            let entry = entry
+                .as_object()
+                .ok_or("an entry of \"streams\" is not an object")?;
+            let stream =
+                number(entry, "stream", u64::MAX).map_err(|e| format!("stream entry: {e}"))?;
+            let fail = |e: String| format!("stream {stream}: {e}");
+            if streams.iter().any(|s| s.stream == stream) {
+                return Err(format!("stream {stream} is listed more than once"));
+            }
+            let state = entry
+                .get("state")
+                .and_then(Value::as_str)
+                .filter(|s| STATES.contains(s))
+                .ok_or_else(|| fail("\"state\" is missing or unknown".into()))?
+                .to_string();
+            let mut chunks = Vec::new();
+            for chunk in entry
+                .get("chunks")
+                .and_then(Value::as_array)
+                .ok_or_else(|| fail("\"chunks\" is missing or not a list".into()))?
+            {
+                let chunk = chunk
+                    .as_object()
+                    .ok_or_else(|| fail("a chunk entry is malformed".into()))?;
+                let words = number(chunk, "words", u64::MAX)
+                    .map_err(|_| fail("a chunk entry is malformed".into()))?;
+                let sha256 = match chunk.get("sha256") {
+                    Some(Value::String(text)) => Some(text.clone()),
+                    Some(Value::Null) => None,
+                    _ => return Err(fail("a chunk has no \"sha256\"".into())),
+                };
+                chunks.push(ManifestChunk { words, sha256 });
+            }
+            streams.push(ManifestStream {
+                stream,
+                process_id: number(entry, "process_id", u32::MAX as u64).map_err(&fail)?,
+                thread_id: number(entry, "thread_id", u32::MAX as u64).map_err(&fail)?,
+                thread_kind: number(entry, "thread_kind", u32::MAX as u64).map_err(&fail)? as u32,
+                state,
+                words: number(entry, "words", u64::MAX).map_err(&fail)?,
+                discarded_words: number(entry, "discarded_words", u64::MAX).map_err(&fail)?,
+                chunks,
+            });
+        }
+        Ok(Manifest {
+            session_id,
+            closed,
+            incomplete,
+            streams,
+        })
+    }
+
+    /// `Ok(None)` when the recorder has not written a manifest yet.
     pub fn read(recording: &Path) -> Result<Option<Manifest>> {
         let path = recording.join("manifest.json");
         let bytes = match std::fs::read(&path) {
@@ -117,23 +229,11 @@ impl Manifest {
         };
         // The recorder replaces the file whole; a half-visible file is a
         // reader that raced it, and the next read sees the whole one.
-        let manifest: Manifest = serde_json::from_slice(&bytes).map_err(|error| {
-            StreamError::new(
-                Reason::Container,
-                format!("manifest.json is not a recording manifest: {error}"),
-            )
-        })?;
-        if manifest.schema != MANIFEST_SCHEMA {
-            return Err(StreamError::new(
-                Reason::Container,
-                format!(
-                    "manifest schema {:?} is not {MANIFEST_SCHEMA}",
-                    manifest.schema
-                ),
-            ));
-        }
-        Ok(Some(manifest))
+        Manifest::parse(&bytes)
+            .map(Some)
+            .map_err(|message| StreamError::new(Reason::Container, message))
     }
+
     pub fn stream(&self, number: u64) -> Option<&ManifestStream> {
         self.streams.iter().find(|stream| stream.stream == number)
     }
@@ -269,7 +369,7 @@ impl StreamFiles {
                     let name = entry?.file_name();
                     let Some(name) = name.to_str() else { continue };
                     if let Some(stem) = name.strip_suffix(".rebr")
-                        && let Ok(number) = stem.parse::<u64>()
+                        && let Some(number) = digits(stem)
                     {
                         numbers.push(number);
                     }
@@ -399,6 +499,8 @@ impl WordSource for StreamFiles {
 pub struct Recording {
     pub dir: PathBuf,
     pub manifest: Option<Manifest>,
+    /// Why `manifest.json` cannot be read, when it is there and cannot.
+    pub manifest_error: Option<String>,
     /// Stream numbers found as folders, ascending.
     pub folders: Vec<u64>,
 }
@@ -410,15 +512,18 @@ impl Recording {
         if !dir.is_dir() {
             return Ok(None);
         }
-        let manifest = Manifest::read(&dir)?;
+        let (manifest, manifest_error) = match Manifest::read(&dir) {
+            Ok(manifest) => (manifest, None),
+            Err(error) if error.reason == Reason::Container => (None, Some(error.message)),
+            Err(error) => return Err(error),
+        };
         let mut folders = Vec::new();
         match std::fs::read_dir(dir.join("streams")) {
             Ok(entries) => {
                 for entry in entries {
                     let entry = entry?;
                     if entry.file_type()?.is_dir()
-                        && let Some(number) =
-                            entry.file_name().to_str().and_then(|n| n.parse().ok())
+                        && let Some(number) = entry.file_name().to_str().and_then(digits)
                     {
                         folders.push(number);
                     }
@@ -431,6 +536,7 @@ impl Recording {
         Ok(Some(Recording {
             dir,
             manifest,
+            manifest_error,
             folders,
         }))
     }
@@ -444,6 +550,19 @@ impl Recording {
         numbers.sort_unstable();
         numbers.dedup();
         numbers
+    }
+
+    /// Stream folders the manifest does not list: the recorder knows no more
+    /// of them than a name.
+    pub fn unlisted(&self) -> Vec<u64> {
+        let Some(manifest) = &self.manifest else {
+            return Vec::new();
+        };
+        self.folders
+            .iter()
+            .copied()
+            .filter(|n| manifest.stream(*n).is_none())
+            .collect()
     }
 
     pub fn files(&self, stream: u64) -> Result<StreamFiles> {

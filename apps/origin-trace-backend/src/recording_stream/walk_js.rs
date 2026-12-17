@@ -5,11 +5,16 @@
 //! one piece. A caller's frame is brought forward to the bytecode a call-out
 //! names before the callee is pushed, and an exception's records name the
 //! bytecode the frame had reached, so the same forward move serves them.
+//!
+//! A frame leaves by `Return` or `SuspendGenerator`, and each appends one
+//! decision bit, always 0, as the last thing before the frame goes. So no
+//! frame stays on the stack after it returned, and the caller of an entry is
+//! the top frame or the stream is wrong.
 use super::{
     cursor::Item,
     error::{Reason, Result, StreamError},
     js_code::JClass,
-    walk::{Bit, EMITTED, FLIGHT, Flow, Leave, Micro, Prog, Sink, Walker, desync},
+    walk::{Bit, EMITTED, FLIGHT, Flow, Leave, Micro, PARKED, Prog, Sink, Walker, desync},
     words::{SWITCH_NONE, kind},
 };
 
@@ -18,7 +23,9 @@ use super::{
 pub(super) enum Goal {
     /// Go on as the stream says.
     Free,
-    /// Stop at a bytecode that calls out; it has run.
+    /// Stop at a bytecode that calls out. A bytecode that goes on to the next
+    /// one has run; one that jumps, switches or returns stands parked, before
+    /// its decision, for what it called to finish.
     Call(u32),
     /// Stop at the bytecode an exception reached; it has run, and threw.
     Throw(u32),
@@ -67,19 +74,30 @@ impl<'a> Walker<'a> {
     pub(super) fn js_micro<S: Sink>(&mut self, s: &mut S, goal: Goal) -> Result<Micro> {
         let mut f = *self.frames.last().expect("a frame is on the stack");
         let code = self.js_code(&f)?;
-        // A frame that is already past the bytecode named is not the frame
-        // the stream means: it returns first, and the one below gets there.
+        // The frame the stream names is the frame on top, and it cannot be
+        // past the bytecode named: a return is a decision of its own, so a
+        // frame that returned is not here any more.
         let target = goal.ordinal();
-        let (target, goal) = match goal {
-            Goal::Call(t) if t < f.pc => (None, Goal::Free),
-            Goal::Throw(t) if t < f.pc => {
-                return Err(desync(
-                    self,
-                    "an exception names a bytecode the frame is already past",
-                ));
+        if target.is_some_and(|t| t < f.pc) {
+            return Err(desync(
+                self,
+                match goal {
+                    Goal::Call(_) => "an entry names a bytecode the frame is already past",
+                    _ => "an exception names a bytecode the frame is already past",
+                },
+            ));
+        }
+        if f.flags & PARKED != 0 {
+            if target == Some(f.pc) && matches!(goal, Goal::Call(_)) {
+                // Another call out of the same bytecode.
+                return Ok(Micro::Done);
             }
-            _ => (target, goal),
-        };
+            if target != Some(f.pc) {
+                // Whatever it called is back, and its own work goes on.
+                f.flags &= !PARKED;
+                self.set_top(f);
+            }
+        }
         if f.flags & EMITTED != 0 {
             if target == Some(f.pc) {
                 return Ok(Micro::Done);
@@ -118,10 +136,15 @@ impl<'a> Walker<'a> {
         }
         let insn = code.insns[pc as usize];
         if target == Some(pc) {
-            // The bytecode itself threw, before it took any decision.
             if matches!(goal, Goal::Call(_)) {
-                return Err(desync(self, "a call names a bytecode that jumps"));
+                // A bytecode that jumps, switches or returns called out
+                // before its own decision: it stands parked there.
+                f.flags |= PARKED;
+                self.set_top(f);
+                return Ok(Micro::Done);
             }
+            // The bytecode itself threw, before it took any decision.
+            f.flags &= !PARKED;
             if s.insn(self, &f) == Flow::Stop {
                 return Ok(Micro::Halt);
             }
@@ -201,12 +224,28 @@ impl<'a> Walker<'a> {
                 f.pc = to;
             }
             JClass::Return => {
-                emit!();
+                // The one bit a return appends, always 0.
+                match self.bit()? {
+                    Bit::Got(false) => {}
+                    Bit::Got(true) => return Err(desync(self, "a return's decision is 1")),
+                    Bit::End => return Ok(Micro::End),
+                    Bit::Other => return Err(desync(self, "a return finds no decision")),
+                }
+                emit!(0);
                 self.step += 1;
                 return Ok(match self.pop(s, Leave::Return)? {
                     Prog::Halt => Micro::Halt,
                     _ => Micro::Progress,
                 });
+            }
+            JClass::Bad => {
+                return Err(desync(
+                    self,
+                    format!(
+                        "the walk reaches bytecode {:#04x} at offset {}, which the table marks as one this reader cannot follow",
+                        insn.opcode, insn.offset
+                    ),
+                ));
             }
             JClass::Throw => {
                 emit!();

@@ -80,9 +80,10 @@ impl App {
             .await?;
         Ok(match listed {
             None => json!({"schema": "recording-streams-v1", "recorded": false, "streams": []}),
-            Some(streams) => {
-                json!({"schema": "recording-streams-v1", "recorded": true, "streams": streams})
-            }
+            Some(listing) => json!({
+                "schema": "recording-streams-v1", "recorded": true,
+                "recording": listing.recording, "streams": listing.streams,
+            }),
         })
     }
 

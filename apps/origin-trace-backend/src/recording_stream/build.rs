@@ -44,11 +44,15 @@ pub struct BuildReport {
     pub cut: Option<u64>,
     pub skipped_records: u64,
     pub first_skipped: Option<(u64, u8, Option<u32>)>,
-    pub ambiguous_callers: u64,
+    /// The first `js_uncovered`: its word and reason.
+    pub uncovered: Option<(u64, u64)>,
     /// Outside input records: counts, and the first value left out.
     pub inputs: InputSummary,
     /// Words the walk consumed, with the stream's length when it stopped.
     pub words_read: u64,
+    /// How many words the stream held when the walk ended: a verdict from an
+    /// index that has not seen as many is not about this stream yet.
+    pub len_at_end: u64,
     /// The walk stood at the end of the stream with no word and no decision
     /// left over.
     pub drained: bool,
@@ -275,9 +279,10 @@ pub fn build_every(
         cut: walker.cut,
         skipped_records: walker.skipped.records,
         first_skipped: walker.skipped.first,
-        ambiguous_callers: walker.ambiguous_callers,
+        uncovered: walker.skipped.uncovered,
         inputs: walker.inputs.summary(),
         words_read: walker.pos().word,
+        len_at_end: 0,
         drained: false,
     };
     match result {
@@ -307,7 +312,6 @@ pub fn build_every(
     let index = sink.index;
     index.set_meta_int("walk_end", report.reached_end as i64)?;
     index.set_meta_int("frames_left", report.frames_left as i64)?;
-    index.set_meta_int("ambiguous_callers", report.ambiguous_callers as i64)?;
     index.set_meta_int("skipped_records", report.skipped_records as i64)?;
     match report.first_skipped {
         Some((word, k, sub)) => index.set_meta_text(
@@ -315,6 +319,10 @@ pub fn build_every(
             &format!("{word},{k},{}", sub.map_or(-1, i64::from)),
         )?,
         None => index.clear_meta("first_skipped")?,
+    }
+    match report.uncovered {
+        Some((word, reason)) => index.set_meta_text("uncovered", &format!("{word},{reason}"))?,
+        None => index.clear_meta("uncovered")?,
     }
     index.set_meta_text("inputs", &report.inputs.to_text())?;
     match report.ended {
@@ -326,6 +334,8 @@ pub fn build_every(
         None => index.clear_meta("cut")?,
     }
     index.set_meta_int("words_read", report.words_read as i64)?;
+    report.len_at_end = src.len();
+    index.set_meta_int("len_at_end", report.len_at_end as i64)?;
     // Every word and every decision consumed: the walk stands exactly at the
     // end of what the stream held.
     let drained = report.reached_end && walker.pos() == Pos::new(src.len(), 0);
@@ -383,6 +393,10 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
         let sub: i64 = parts.next()?.parse().ok()?;
         Some((word, kind, u32::try_from(sub).ok()))
     });
+    let uncovered = index.meta_text("uncovered")?.and_then(|t| {
+        let (word, reason) = t.split_once(',')?;
+        Some((word.parse().ok()?, reason.parse().ok()?))
+    });
     let inputs = index
         .meta_text("inputs")?
         .and_then(|t| InputSummary::from_text(&t))
@@ -397,9 +411,10 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
         cut: index.meta_int("cut")?.map(|e| e as u64),
         skipped_records: get("skipped_records")? as u64,
         first_skipped: skipped,
-        ambiguous_callers: get("ambiguous_callers")? as u64,
+        uncovered,
         inputs,
         words_read: get("words_read")? as u64,
+        len_at_end: get("len_at_end")? as u64,
         drained: get("drained")? != 0,
     })
 }

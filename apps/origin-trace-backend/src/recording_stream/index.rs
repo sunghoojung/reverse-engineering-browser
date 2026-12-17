@@ -33,7 +33,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 2;
+const VERSION: i64 = 3;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -187,6 +187,21 @@ impl Index {
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Empties the index: what a reader does when it was built from some
+    /// other stream.
+    pub fn wipe(&mut self) -> Result<()> {
+        self.conn
+            .execute_batch(
+                "DELETE FROM meta; DELETE FROM checkpoint; DELETE FROM blob;
+                 DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn;
+                 DELETE FROM fn_stat; DELETE FROM site; DELETE FROM edge;
+                 DELETE FROM segment; DELETE FROM event;",
+            )
+            .map_err(sql)?;
+        self.stored = Stored::default();
+        self.set_meta_int("version", VERSION)
     }
 
     fn count(&self, table: &str) -> Result<usize> {
@@ -800,25 +815,36 @@ fn remove_files(path: &Path) {
     }
 }
 
+fn put_frame(out: &mut Vec<u8>, f: &Frame) {
+    out.push((f.kind == FrameKind::Js) as u8);
+    out.extend_from_slice(&f.flags.to_le_bytes());
+    out.push(f.route);
+    out.extend_from_slice(&f.id.to_le_bytes());
+    out.extend_from_slice(&f.func.to_le_bytes());
+    out.extend_from_slice(&f.pc.to_le_bytes());
+    out.extend_from_slice(&f.realm.to_le_bytes());
+}
+
 fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + s.frames.len() * 24);
-    out.push(2);
+    out.push(3);
     out.extend_from_slice(&s.pos.word.to_le_bytes());
     out.extend_from_slice(&s.pos.bits.to_le_bytes());
     out.extend_from_slice(&s.step.to_le_bytes());
     out.extend_from_slice(&s.last_realm.to_le_bytes());
     out.push(s.realm_named as u8);
-    out.extend_from_slice(&s.ambiguous_callers.to_le_bytes());
     out.extend_from_slice(&s.ended.unwrap_or(u64::MAX).to_le_bytes());
     out.extend_from_slice(&(s.frames.len() as u32).to_le_bytes());
     for f in &s.frames {
-        out.push((f.kind == FrameKind::Js) as u8);
-        out.extend_from_slice(&f.flags.to_le_bytes());
-        out.push(f.route);
-        out.extend_from_slice(&f.id.to_le_bytes());
-        out.extend_from_slice(&f.func.to_le_bytes());
-        out.extend_from_slice(&f.pc.to_le_bytes());
-        out.extend_from_slice(&f.realm.to_le_bytes());
+        put_frame(&mut out, f);
+    }
+    out.extend_from_slice(&(s.suspended.len() as u32).to_le_bytes());
+    for (number, frames) in &s.suspended {
+        out.extend_from_slice(&number.to_le_bytes());
+        out.extend_from_slice(&(frames.len() as u32).to_le_bytes());
+        for f in frames {
+            put_frame(&mut out, f);
+        }
     }
     let put = |out: &mut Vec<u8>, v: u64| out.extend_from_slice(&v.to_le_bytes());
     put(&mut out, s.skipped.records);
@@ -829,6 +855,14 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
             out.push(kind);
             out.push(sub.is_some() as u8);
             out.extend_from_slice(&sub.unwrap_or(0).to_le_bytes());
+        }
+        None => out.push(0),
+    }
+    match s.skipped.uncovered {
+        Some((word, reason)) => {
+            out.push(1);
+            put(&mut out, word);
+            put(&mut out, reason);
         }
         None => out.push(0),
     }
@@ -866,15 +900,50 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     out
 }
 
+struct Take<'a> {
+    bytes: &'a [u8],
+    at: usize,
+}
+
+impl<'a> Take<'a> {
+    fn take(&mut self, n: usize) -> Result<&'a [u8]> {
+        let slice = self
+            .bytes
+            .get(self.at..self.at + n)
+            .ok_or_else(|| StreamError::new(Reason::Index, "a checkpoint is not a snapshot"))?;
+        self.at += n;
+        Ok(slice)
+    }
+}
+
+fn read_frame<'a>(take: &mut impl FnMut(usize) -> Result<&'a [u8]>) -> Result<Frame> {
+    let kind = if take(1)?[0] != 0 {
+        FrameKind::Js
+    } else {
+        FrameKind::Wasm
+    };
+    let flags = u16::from_le_bytes(take(2)?.try_into().unwrap());
+    let route = take(1)?[0];
+    let id = u32::from_le_bytes(take(4)?.try_into().unwrap());
+    let func = u32::from_le_bytes(take(4)?.try_into().unwrap());
+    let pc = u32::from_le_bytes(take(4)?.try_into().unwrap());
+    let realm = u64::from_le_bytes(take(8)?.try_into().unwrap());
+    Ok(Frame {
+        kind,
+        flags,
+        route,
+        id,
+        func,
+        pc,
+        realm,
+    })
+}
+
 fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     let bad = || StreamError::new(Reason::Index, "a checkpoint is not a snapshot");
-    let mut at = 0usize;
-    let mut take = |n: usize| -> Result<&[u8]> {
-        let slice = bytes.get(at..at + n).ok_or_else(bad)?;
-        at += n;
-        Ok(slice)
-    };
-    if take(1)?[0] != 2 {
+    let mut reader = Take { bytes, at: 0 };
+    let mut take = |n: usize| reader.take(n);
+    if take(1)?[0] != 3 {
         return Err(bad());
     }
     let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -884,7 +953,6 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     let step = u64_(take(8)?);
     let last_realm = u64_(take(8)?);
     let realm_named = take(1)?[0] != 0;
-    let ambiguous_callers = u64_(take(8)?);
     let ended = match u64_(take(8)?) {
         u64::MAX => None,
         e => Some(e),
@@ -895,30 +963,29 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
     }
     let mut frames = Vec::with_capacity(n);
     for _ in 0..n {
-        let kind = if take(1)?[0] != 0 {
-            FrameKind::Js
-        } else {
-            FrameKind::Wasm
-        };
-        let flags = u16::from_le_bytes(take(2)?.try_into().unwrap());
-        let route = take(1)?[0];
-        let id = u32_(take(4)?);
-        let func = u32_(take(4)?);
-        let pc = u32_(take(4)?);
-        let realm = u64_(take(8)?);
-        frames.push(Frame {
-            kind,
-            flags,
-            route,
-            id,
-            func,
-            pc,
-            realm,
-        });
+        frames.push(read_frame(&mut take)?);
+    }
+    let stacks = u32_(take(4)?) as usize;
+    if stacks > 1 << 22 {
+        return Err(bad());
+    }
+    let mut suspended = Vec::with_capacity(stacks);
+    for _ in 0..stacks {
+        let number = u64_(take(8)?);
+        let count = u32_(take(4)?) as usize;
+        if count > 1 << 20 {
+            return Err(bad());
+        }
+        let mut aside = Vec::with_capacity(count);
+        for _ in 0..count {
+            aside.push(read_frame(&mut take)?);
+        }
+        suspended.push((number, aside));
     }
     let mut skipped = Skipped {
         records: u64_(take(8)?),
         first: None,
+        uncovered: None,
     };
     if take(1)?[0] != 0 {
         let word = u64_(take(8)?);
@@ -926,6 +993,10 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         let has_sub = take(1)?[0] != 0;
         let sub = u32_(take(4)?);
         skipped.first = Some((word, kind, has_sub.then_some(sub)));
+    }
+    if take(1)?[0] != 0 {
+        let word = u64_(take(8)?);
+        skipped.uncovered = Some((word, u64_(take(8)?)));
     }
     let mut inputs = Inputs {
         records: u64_(take(8)?),
@@ -963,9 +1034,9 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         step,
         last_realm,
         realm_named,
-        ambiguous_callers,
         ended,
         frames,
+        suspended,
         skipped,
         inputs,
     })

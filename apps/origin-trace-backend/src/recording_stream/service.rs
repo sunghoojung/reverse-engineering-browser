@@ -43,6 +43,128 @@ pub struct StreamSummary {
     pub error: Option<String>,
 }
 
+/// What the recording as a whole is, as `reb-recording-verify` of the recorder
+/// says it and one more thing: its streams are whole in the decoder's sense
+/// too, which is condition 5 of "Complete". A recording is complete when its
+/// manifest is closed and lists no reason, no stream folder is unlisted, it
+/// holds a stream, and every stream is whole.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingSummary {
+    /// `complete`, `not_complete`, or `pending` while nothing failed yet and
+    /// something is not decided: a recorder still writing, an index still
+    /// being built.
+    pub verdict: &'static str,
+    pub complete: bool,
+    pub manifest_readable: bool,
+    pub manifest_error: Option<String>,
+    pub closed: bool,
+    /// The manifest's own reasons the recording is incomplete.
+    pub incomplete: Vec<String>,
+    /// Stream folders the manifest does not list.
+    pub unlisted_streams: Vec<u64>,
+    /// Streams the manifest lists, and how many of them are whole.
+    pub streams: u64,
+    pub whole_streams: u64,
+    pub reasons: Vec<String>,
+}
+
+/// The streams of a session and what the recording they make is.
+#[derive(Clone, Debug, Serialize)]
+pub struct Listing {
+    pub recording: RecordingSummary,
+    pub streams: Vec<StreamSummary>,
+}
+
+fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSummary {
+    let manifest = recording.manifest.as_ref();
+    let closed = manifest.is_some_and(|m| m.closed);
+    let incomplete = manifest.map_or_else(Vec::new, |m| m.incomplete.clone());
+    let unlisted = recording.unlisted();
+    let listed: Vec<&StreamSummary> = streams.iter().filter(|s| s.state != "unlisted").collect();
+    let whole = listed
+        .iter()
+        .filter(|s| s.verdict.as_ref().is_some_and(|v| v.whole))
+        .count() as u64;
+    let mut reasons = Vec::new();
+    let (mut failed, mut undecided) = (false, false);
+    match (manifest, &recording.manifest_error) {
+        (_, Some(error)) => {
+            failed = true;
+            reasons.push(format!("the manifest cannot be read: {error}"));
+        }
+        (None, None) => {
+            undecided = true;
+            reasons.push("the recorder has not written a manifest yet".to_string());
+        }
+        _ => {}
+    }
+    if manifest.is_some() && !closed {
+        undecided = true;
+        reasons.push("the manifest is not closed: the recorder has not stored every stream".into());
+    }
+    for reason in &incomplete {
+        failed = true;
+        reasons.push(format!("the recording says it is incomplete: {reason}"));
+    }
+    if !unlisted.is_empty() {
+        if closed {
+            failed = true;
+        } else {
+            undecided = true;
+        }
+        reasons.push(format!(
+            "stream folder {} is not in the manifest",
+            unlisted
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if manifest.is_some_and(|m| m.streams.is_empty()) {
+        if closed {
+            failed = true;
+        }
+        reasons.push("it holds no stream, so nothing was recorded".into());
+    }
+    for stream in &listed {
+        match &stream.verdict {
+            Some(v) if v.whole => {}
+            Some(v) if v.verdict == "not_whole" => {
+                failed = true;
+                let why = v
+                    .first_failure
+                    .as_ref()
+                    .map_or_else(String::new, |f| format!(": {}", f.message));
+                reasons.push(format!("stream {} is not whole{why}", stream.stream));
+            }
+            _ => {
+                undecided = true;
+                reasons.push(format!("stream {} is not decided yet", stream.stream));
+            }
+        }
+    }
+    let complete = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
+    RecordingSummary {
+        verdict: if complete {
+            "complete"
+        } else if failed {
+            "not_complete"
+        } else {
+            "pending"
+        },
+        complete,
+        manifest_readable: manifest.is_some(),
+        manifest_error: recording.manifest_error.clone(),
+        closed,
+        incomplete,
+        unlisted_streams: unlisted,
+        streams: manifest.map_or(0, |m| m.streams.len() as u64),
+        whole_streams: whole,
+        reasons,
+    }
+}
+
 struct Inner {
     readers: Mutex<HashMap<(PathBuf, u64), Arc<StreamReader>>>,
     codes: Arc<CodeCache>,
@@ -106,7 +228,7 @@ impl Service {
 
     /// Every stream of a session with its verdict so far and how much of it
     /// the index covers. `None` when the session has no recording.
-    pub fn list(&self, session: &Path) -> Result<Option<Vec<StreamSummary>>> {
+    pub fn list(&self, session: &Path) -> Result<Option<Listing>> {
         let Some(recording) = Recording::open(session)? else {
             return Ok(None);
         };
@@ -136,7 +258,10 @@ impl Service {
             }
             out.push(summary);
         }
-        Ok(Some(out))
+        Ok(Some(Listing {
+            recording: summarize(&recording, &out),
+            streams: out,
+        }))
     }
 
     fn start_worker(&self) {

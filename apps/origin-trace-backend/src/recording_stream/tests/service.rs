@@ -32,29 +32,29 @@ fn a_session_lists_its_streams_and_the_worker_indexes_them() {
     );
     let service = Service::new();
     // Nothing is indexed yet: the listing says so and does not wait.
-    let first = service.list(disk.session()).unwrap().unwrap();
+    let first = service.list(disk.session()).unwrap().unwrap().streams;
     assert_eq!(first.len(), 2);
     assert_eq!(first[0].stream, 1);
     assert_eq!(first[1].stream, 2);
     wait_until(|| {
-        service.list(disk.session()).unwrap().unwrap()[0]
+        service.list(disk.session()).unwrap().unwrap().streams[0]
             .verdict
             .as_ref()
             .is_some_and(|v| v.verdict != "pending")
     });
-    let listed = service.list(disk.session()).unwrap().unwrap();
+    let listed = service.list(disk.session()).unwrap().unwrap().streams;
     let whole = listed[0].verdict.as_ref().unwrap();
     assert!(whole.whole, "{whole:#?}");
     assert!(listed[0].progress.as_ref().unwrap().complete);
     assert_eq!(listed[0].state, "ended");
     assert_eq!(listed[0].process_id, Some(501));
     wait_until(|| {
-        service.list(disk.session()).unwrap().unwrap()[1]
+        service.list(disk.session()).unwrap().unwrap().streams[1]
             .verdict
             .as_ref()
             .is_some_and(|v| v.verdict != "pending")
     });
-    let listed = service.list(disk.session()).unwrap().unwrap();
+    let listed = service.list(disk.session()).unwrap().unwrap().streams;
     let broken = listed[1].verdict.as_ref().unwrap();
     assert!(
         !broken.whole && broken.verdict == "not_whole",

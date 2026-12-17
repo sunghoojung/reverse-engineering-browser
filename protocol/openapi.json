@@ -3383,7 +3383,7 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. ambiguous_callers counts JavaScript calls whose caller frame the stream does not settle. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
         "tags": [
           "recording"
         ],
@@ -28568,7 +28568,6 @@
           "conditions",
           "first_failure",
           "coverage",
-          "ambiguous_callers",
           "frames_left",
           "cut_at",
           "ended_at",
@@ -28743,10 +28742,6 @@
               }
             ]
           },
-          "ambiguous_callers": {
-            "type": "integer",
-            "minimum": 0
-          },
           "frames_left": {
             "type": "integer",
             "minimum": 0
@@ -28835,6 +28830,77 @@
           }
         }
       },
+      "RecordingSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "verdict",
+          "complete",
+          "manifest_readable",
+          "manifest_error",
+          "closed",
+          "incomplete",
+          "unlisted_streams",
+          "streams",
+          "whole_streams",
+          "reasons"
+        ],
+        "properties": {
+          "verdict": {
+            "enum": [
+              "complete",
+              "not_complete",
+              "pending"
+            ]
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "manifest_readable": {
+            "type": "boolean"
+          },
+          "manifest_error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "closed": {
+            "type": "boolean"
+          },
+          "incomplete": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "unlisted_streams": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          "streams": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "whole_streams": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "RecordingStreams": {
         "type": "object",
         "additionalProperties": false,
@@ -28849,6 +28915,9 @@
           },
           "recorded": {
             "type": "boolean"
+          },
+          "recording": {
+            "$ref": "#/components/schemas/RecordingSummary"
           },
           "streams": {
             "type": "array",

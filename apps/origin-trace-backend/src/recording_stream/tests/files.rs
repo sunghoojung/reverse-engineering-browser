@@ -80,6 +80,12 @@ impl Disk {
             }
             let digest = hex(&Sha256::digest(&bytes[body_from..]));
             fs::write(dir.join(format!("{n}.rebr")), &bytes).unwrap();
+            // The recorder writes no digest for the chunk it still holds open.
+            let digest = if open {
+                serde_json::Value::Null
+            } else {
+                serde_json::Value::String(digest)
+            };
             chunks.push(serde_json::json!({"words": part.len(), "sha256": digest}));
         }
         serde_json::json!({
@@ -142,9 +148,20 @@ impl Disk {
     }
 
     pub fn write_manifest(&self, streams: serde_json::Value, closed: bool) {
+        self.write_manifest_incomplete(streams, closed, &[]);
+    }
+
+    /// The manifest with the reasons the recorder lists for an incomplete
+    /// recording.
+    pub fn write_manifest_incomplete(
+        &self,
+        streams: serde_json::Value,
+        closed: bool,
+        incomplete: &[&str],
+    ) {
         let manifest = serde_json::json!({
             "schema": "reb-recording-manifest-v1", "session_id": "42",
-            "closed": closed, "incomplete": [], "streams": streams,
+            "closed": closed, "incomplete": incomplete, "streams": streams,
         });
         fs::create_dir_all(self.session().join("recording")).unwrap();
         fs::write(

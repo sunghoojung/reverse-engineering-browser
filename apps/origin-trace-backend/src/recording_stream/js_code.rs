@@ -34,6 +34,11 @@ pub enum JClass {
     TraceEnter,
     WidePrefix,
     ExtraWidePrefix,
+    /// A bytecode the table says is a jump or a switch of a kind this reader
+    /// does not know, or one that must not run in recorded code (`Illegal`,
+    /// `Abort`, `DebugBreak*`). The code may hold it; the walk stops if it
+    /// gets there, rather than step past it.
+    Bad,
 }
 
 impl JClass {
@@ -60,6 +65,9 @@ struct OpInfo {
     class: JClass,
     /// The constant form of a jump takes its distance from the pool.
     through_pool: bool,
+    /// A call bytecode: `Call*` that is not `CallRuntime`, `CallJSRuntime` or
+    /// `CallIntrinsic`. The one kind a direct entry (route 0) can come from.
+    call: bool,
 }
 
 #[derive(Deserialize)]
@@ -74,6 +82,10 @@ struct RawTable {
 struct RawOp {
     id: u32,
     name: String,
+    /// V8's own answers (`jump`, `conditional_jump`, `constant_jump`,
+    /// `forward_jump`, `switch`, `returns`, `throws`). A table without them
+    /// is refused: guessing them from names is how a new jump goes unseen.
+    flags: Option<Vec<String>>,
     operands: Vec<String>,
     sizes: Vec<Vec<u8>>,
 }
@@ -84,20 +96,41 @@ pub struct BytecodeTable {
     ops: Vec<Option<OpInfo>>,
 }
 
-fn classify(name: &str) -> (JClass, bool) {
-    let pool = name.ends_with("Constant");
-    match name {
-        "Wide" => (JClass::WidePrefix, false),
-        "ExtraWide" => (JClass::ExtraWidePrefix, false),
-        "TraceEnter" => (JClass::TraceEnter, false),
-        "Jump" | "JumpConstant" => (JClass::Jump, pool),
-        "JumpLoop" => (JClass::JumpLoop, false),
-        "SwitchOnSmiNoFeedback" | "SwitchOnGeneratorState" => (JClass::Switch, false),
-        "Return" => (JClass::Return, false),
-        "Throw" | "ReThrow" => (JClass::Throw, false),
-        _ if name.starts_with("JumpIf") => (JClass::JumpIf, pool),
-        _ => (JClass::Plain, false),
-    }
+/// How the walker follows a bytecode, from what the table's flags say V8
+/// answers and not from its name, except where the stream's own records are
+/// named after it: the two switches, `JumpLoop` and the scaling prefixes.
+fn classify(name: &str, flags: &[String]) -> (JClass, bool, bool) {
+    let has = |flag: &str| flags.iter().any(|f| f == flag);
+    let pool = has("constant_jump");
+    let call = name.starts_with("Call") && !name.contains("Runtime") && name != "CallIntrinsic";
+    let class = match name {
+        "Wide" => JClass::WidePrefix,
+        "ExtraWide" => JClass::ExtraWidePrefix,
+        "TraceEnter" => JClass::TraceEnter,
+        "Illegal" | "Abort" => JClass::Bad,
+        _ if name.starts_with("DebugBreak") => JClass::Bad,
+        _ if has("jump") => {
+            if has("conditional_jump") {
+                JClass::JumpIf
+            } else if has("forward_jump") {
+                JClass::Jump
+            } else if name == "JumpLoop" {
+                JClass::JumpLoop
+            } else {
+                JClass::Bad
+            }
+        }
+        _ if has("switch") => match name {
+            "SwitchOnSmiNoFeedback" | "SwitchOnGeneratorState" => JClass::Switch,
+            _ => JClass::Bad,
+        },
+        // `Return` and `SuspendGenerator`: each leaves the frame and appends
+        // one decision bit, always 0.
+        _ if has("returns") => JClass::Return,
+        _ if has("throws") => JClass::Throw,
+        _ => JClass::Plain,
+    };
+    (class, pool && has("jump"), call)
 }
 
 impl BytecodeTable {
@@ -118,7 +151,13 @@ impl BytecodeTable {
             {
                 return Err(bad(format!("bytecode {} has a malformed entry", op.name)));
             }
-            let (class, through_pool) = classify(&op.name);
+            let flags = op.flags.as_deref().ok_or_else(|| {
+                bad(format!(
+                    "bytecode {} has no flags in the table: this reader does not guess what a bytecode does from its name",
+                    op.name
+                ))
+            })?;
+            let (class, through_pool, call) = classify(&op.name, flags);
             let operands = op
                 .operands
                 .iter()
@@ -136,6 +175,7 @@ impl BytecodeTable {
                 sizes: [a, b, c],
                 class,
                 through_pool,
+                call,
             });
         }
         Ok(Self { v8: raw.v8, ops })
@@ -157,6 +197,8 @@ pub struct Insn {
     pub op_offset: u32,
     pub opcode: u8,
     pub class: JClass,
+    /// A call bytecode, as `OpInfo::call` says.
+    pub call: bool,
     /// Jump target ordinal; table start (constant index) of a switch.
     pub a: u32,
     /// Table length of a switch.
@@ -348,6 +390,7 @@ impl JsCode {
                 op_offset: op_off as u32,
                 opcode: code[op_off],
                 class: info.class,
+                call: info.call,
                 a,
                 b,
             });
@@ -413,20 +456,14 @@ impl JsCode {
         })
     }
 
-    /// The ordinal of the bytecode that starts at `offset`, or whose opcode
-    /// byte is at `offset` (a frame reports a scaled bytecode that way).
+    /// The ordinal of the bytecode whose first byte is at `offset`. A frame
+    /// holds the offset of the first byte, a scaling prefix included, and the
+    /// stream names no other: an offset inside a bytecode is refused.
     pub fn ordinal(&self, offset: u32) -> Option<u32> {
-        match self.ord_of.get(offset as usize).copied()? {
-            u32::MAX => {
-                let before = self
-                    .ord_of
-                    .get((offset as usize).checked_sub(1)?)
-                    .copied()?;
-                (before != u32::MAX && self.insns[before as usize].op_offset == offset)
-                    .then_some(before)
-            }
-            ordinal => Some(ordinal),
-        }
+        self.ord_of
+            .get(offset as usize)
+            .copied()
+            .filter(|o| *o != u32::MAX)
     }
 
     /// The target of table entry `index` of the switch at `ordinal`.

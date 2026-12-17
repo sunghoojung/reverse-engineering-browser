@@ -185,9 +185,7 @@ impl<'a> Walker<'a> {
         // its end, or an outer activation of the same function, is not it.
         let (instance, function) = fn_ref(h.payload);
         let frames = self.rec.words[1];
-        if (instance, function) != (f.id, f.func)
-            || (frames != self.wasm_frames as u64 && frames != self.run_of_wasm() as u64)
-        {
+        if (instance, function) != (f.id, f.func) || frames != self.wasm_frames as u64 {
             return Ok(None);
         }
         let word = self.rec.words[0];
@@ -490,6 +488,8 @@ impl<'a> Walker<'a> {
                 let mut g = f;
                 g.flags |= CALLING | HOST | TAIL;
                 self.set_top(g);
+                // V8 has no frame for it: it counts in no frame count.
+                self.wasm_frames -= 1;
                 Ok(Prog::Go)
             }
             (Callee::Wasm { instance, function }, false) => {

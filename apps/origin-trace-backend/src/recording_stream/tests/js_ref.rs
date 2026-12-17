@@ -36,7 +36,26 @@ const TABLE: &[(u8, &str, &[&str])] = &[
     (20, "CallHost", &["UImm"]),
     (21, "CallWasm", &["UImm", "UImm"]),
     (22, "Inc", &[]),
+    (23, "SuspendGenerator", &[]),
 ];
+
+/// V8's own answers for a bytecode of the table, as the stream's table says
+/// them: what is a jump, a switch, a return, a throw.
+fn flags_of(name: &str) -> &'static [&'static str] {
+    match name {
+        "Jump" => &["jump", "forward_jump"],
+        "JumpConstant" => &["jump", "forward_jump", "constant_jump"],
+        "JumpIfTrue" | "JumpIfFalse" => &["jump", "conditional_jump", "forward_jump"],
+        "JumpIfTrueConstant" | "JumpIfFalseConstant" => {
+            &["jump", "conditional_jump", "constant_jump", "forward_jump"]
+        }
+        "JumpLoop" => &["jump"],
+        "SwitchOnSmiNoFeedback" => &["switch"],
+        "Return" | "SuspendGenerator" => &["returns"],
+        "Throw" => &["throws"],
+        _ => &[],
+    }
+}
 
 pub fn table_json() -> String {
     let rows: Vec<String> = TABLE
@@ -47,8 +66,10 @@ pub fn table_json() -> String {
                 let sizes: Vec<String> = operands.iter().map(|_| bytes.to_string()).collect();
                 format!("[{}]", sizes.join(","))
             };
+            let flags: Vec<String> = flags_of(name).iter().map(|f| format!("\"{f}\"")).collect();
             format!(
-                "{{\"id\":{id},\"name\":\"{name}\",\"operands\":[{}],\"sizes\":[{},{},{}]}}",
+                "{{\"id\":{id},\"name\":\"{name}\",\"flags\":[{}],\"operands\":[{}],\"sizes\":[{},{},{}]}}",
+                flags.join(","),
                 ops.join(","),
                 size(1),
                 size(2),
@@ -82,6 +103,8 @@ pub enum JI {
     /// Targets by value, then the value of the first.
     Switch(Vec<usize>, i32),
     Return,
+    /// `SuspendGenerator`: returns from the frame like `Return`.
+    Suspend,
     Throw,
     CallFn(u32),
     CallVia(u32),
@@ -160,6 +183,7 @@ fn id_of(op: &JI) -> u8 {
         JI::CallHost(_) => 20,
         JI::CallWasm(..) => 21,
         JI::Inc => 22,
+        JI::Suspend => 23,
         JI::Label(_) => unreachable!(),
     }
 }
@@ -370,8 +394,10 @@ impl World {
                 self.js_op(f, enc, pc, op, &mut acc, &mut regs)
             };
             match after {
-                After::Next(next) if matches!(op.op, JI::Return) => {
+                After::Next(next) if matches!(op.op, JI::Return | JI::Suspend) => {
                     let _ = next;
+                    // A return leaves one decision bit, always 0.
+                    self.w.bit(false);
                     return Ok(acc);
                 }
                 After::Next(next) => pc = next,
@@ -392,14 +418,14 @@ impl World {
                 self.w.record(
                     0x14,
                     enc.starts[*h] as u64,
-                    &[f as u64 | (enc.op_offs[pc] as u64) << 32],
+                    &[f as u64 | (enc.starts[pc] as u64) << 32],
                 );
                 return Ok(*h);
             }
         }
         let flags: u64 = 1 | if e == Exc::Stop { 4 } else { 0 };
         self.w
-            .record(0x13, enc.op_offs[pc] as u64, &[f as u64 | flags << 32]);
+            .record(0x13, enc.starts[pc] as u64, &[f as u64 | flags << 32]);
         if e == Exc::Stop {
             self.stopped = true;
         }
@@ -439,7 +465,7 @@ impl World {
                 }
                 self.w.record(0x12, NONE, &[]);
             }
-            JI::Return => return After::Next(pc),
+            JI::Return | JI::Suspend => return After::Next(pc),
             JI::Throw => return After::Fail(Exc::Js),
             JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => {
                 let route = match op.op {
@@ -447,13 +473,13 @@ impl World {
                     JI::CallVia(_) => 1,
                     _ => 2,
                 };
-                match self.js_call(*g, route, enc.op_offs[pc], *acc) {
+                match self.js_call(*g, route, enc.starts[pc], *acc) {
                     Ok(v) => *acc = v,
                     Err(e) => return After::Fail(e),
                 }
             }
             JI::CallWasm(inst, func) => {
-                if let Err(e) = self.enter(*inst, *func, enc.op_offs[pc]) {
+                if let Err(e) = self.enter(*inst, *func, enc.starts[pc]) {
                     return After::Fail(e);
                 }
             }

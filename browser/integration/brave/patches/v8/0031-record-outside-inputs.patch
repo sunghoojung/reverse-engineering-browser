@@ -6049,10 +6049,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..efad2e1
+index 0000000..d03433d
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,4194 @@
+@@ -0,0 +1,4203 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -8685,18 +8685,27 @@ index 0000000..efad2e1
 +  CHECK_SHOWING(stream, 0 == map_entity.flags);
 +  CHECK_EQ(std::string("\"Map\""), map_entity.name);
 +  const std::vector<std::string> map_cells = {"\"a\"", "1", "\"b\"", "d2.5"};
-+  CHECK(SlotCells(stream, map->payload) == map_cells);
++  auto show = [&](const char* what, const std::vector<std::string>& cells) {
++    std::string text;
++    for (const std::string& cell : cells) text += " " + cell;
++    std::fprintf(stderr, "reb host inputs, collections, %s:%s\n", what,
++                 text.c_str());
++  };
++  show("map cells", SlotCells(stream, map->payload));
++  CHECK_SHOWING(stream, SlotCells(stream, map->payload) == map_cells);
 +  // A Set: one cell for each item, once.
 +  const HostRecord* set = only(reb::EntityKind::kSet);
 +  CHECK_EQ(2, ParseEntity(stream, *set).size);
 +  const std::vector<std::string> set_cells = {"1", "\"two\""};
-+  CHECK(SlotCells(stream, set->payload) == set_cells);
++  show("set cells", SlotCells(stream, set->payload));
++  CHECK_SHOWING(stream, SlotCells(stream, set->payload) == set_cells);
 +  // A RegExp: its source, its flags as the page reads them, lastIndex.
 +  const EntityRecord regexp =
 +      ParseEntity(stream, *only(reb::EntityKind::kRegExp));
 +  CHECK_EQ(std::string("\"RegExp\""), regexp.name);
 +  const std::vector<std::string> regexp_extra = {"\"ab+c\"", "\"gi\"", "0"};
-+  CHECK(regexp.extra == regexp_extra);
++  show("regexp extra", regexp.extra);
++  CHECK_SHOWING(stream, regexp.extra == regexp_extra);
 +  CHECK_EQ(0, regexp.flags);
 +  // Boxed primitives: the value they hold.
 +  const std::vector<const HostRecord*> boxed =

@@ -833,12 +833,17 @@ exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
 counts something, a decimal-string `count`, with the streams, categories or
 reasons it touches (at most 16 listed, then `streams_omitted`). `streams`
 reports `reported` (streams whose browser end record is stored), `unreported`
-(streams in the store with none), and `listed` with, for each reported stream,
-its first and last sequence, its own `queue_drops`, `burned` and `refused`
-counts and how many events are `missing` beyond them. `broker` and `receiver`
-carry the stop records as the verdict read them, and `sources` says for each
-record (`broker_stop`, `receiver_stop`, `configuration`, `clear_journal`)
-whether it was `present`, `absent` or `unreadable`.
+(streams in the store with none), `end_records` (the end records the store
+holds, which the broker's own count must equal) and `listed` with, for each
+reported stream (`CompletenessStream`), one `spans` entry per end record: its
+reason, first and last sequence, `issued`, `stored`, `queue_drops`, `burned`,
+`refused` and `unpublished` counts, how many numbers are `missing` (neither
+stored nor explained) and how many are `overclaimed` (explained beyond what the
+span issued), and whether a later record `restated` it. The ledger of each span
+must close exactly. `broker` and `receiver` carry the stop records as the
+verdict read them, and `sources` says for each record (`broker_stop`,
+`receiver_stop`, `configuration`, `clear_journal`) whether it was `present`,
+`absent` or `unreadable`.
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
 `capture`, the cause codes by certainty (`losses`, `unproven`, `exclusions`)

@@ -134,8 +134,13 @@ act, after a final `F_FULLFSYNC` of the manifest and the store directories. It
 counts the streams the receiver opened, finished, aborted and abandoned (and
 those dropped after a refused frame or still open at the stop), the artifacts
 accepted and refused by reason, and what it recovered from an earlier killed
-receiver. A killed receiver leaves the `running` record it began with and its
-half-written `artifact-<id>.part` streams, which a reader counts as lost. See
+receiver. A receiver that starts in a store whose record an earlier receiver of
+the same session wrote carries that record's recovery counts forward and counts
+an earlier record that still said `running` as a killed run
+(`recovery.earlier_runs_killed`), so restarting never erases what an earlier
+run lost. A killed receiver leaves the `running` record it began with and its
+half-written `artifact-<id>.part` streams in the store folder, which a reader
+counts as lost until the next receiver removes and counts them. See
 [capture completeness v1](../../protocol/capture-completeness-v1.md).
 
 ## Store ownership

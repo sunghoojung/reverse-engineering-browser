@@ -165,11 +165,22 @@ full disk cannot stop the final write and a killed broker leaves the
 `running` record it began with. It holds the final counters (received, stored,
 expired, category-rejected, queue drops, sequence gaps, evictions, saturation),
 how the broker ended, whether the data reached the medium, and the drain
-outcome. On SIGUSR1, SIGTERM, SIGINT or the session deadline the broker keeps
-reading its socket until end of stream, 250 ms of silence or a 2 second bound,
-so the browser's final `capture_stream_end` records are not lost to the stop.
-It syncs the event store at least once a second and uses `F_FULLFSYNC` once at
-the end on macOS. A store write error ends the broker with reason
+outcome and the connection (whether a browser authenticated and how many
+records it sent). On SIGTERM or SIGINT, which end the session and the browser
+with it, the broker keeps reading until the browser closes the connection, up
+to 30 seconds, so the browser's final `capture_stream_end` records are not
+lost to the stop; a quiet moment does not end that drain. `drain.completed` is
+false when the browser is still connected at the bound or the connection ended
+inside a record, and `drain.partial_bytes` says how many bytes of that record
+were read. On SIGUSR1 (stop capturing; the browser keeps running) or the
+session deadline the broker reads until end of stream, 250 ms of silence or a
+2 second bound, and reports the drain incomplete if the browser is still
+connected. `--drain-seconds N` shortens or lengthens the 30 second bound for
+tests. The launcher stops the browser first, so the connection is normally
+closed before the broker is signalled. A record is judged against the session
+deadline by the time it carries, with a 5 second allowance, not by when it
+arrived. It syncs the event store at least once a second and uses
+`F_FULLFSYNC` once at the end on macOS. A store write error ends the broker with reason
 `store_write_error` in that record, not only on stderr. The format and how a
 reader uses it are in [capture completeness
 v1](../../protocol/capture-completeness-v1.md).

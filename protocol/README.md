@@ -59,8 +59,9 @@ record's sequence hole.
 [Capture completeness v1](capture-completeness-v1.md) defines how a stored
 session says whether it holds everything its capture produced: the browser's
 `capture_stream_end` record (type 54) with each stream's first and last
-sequence number and its drop, burned and refused counts, the stop records the
-broker and the receiver write as their last act, the launcher's capture
+sequence number and its drop, burned, refused and unpublished counts, the stop
+records the broker and the receiver write as their last act and how the broker
+drains a connected browser before it writes its own, the launcher's capture
 configuration, the clear journal, and the verdict and cause codes computed
 from them.
 

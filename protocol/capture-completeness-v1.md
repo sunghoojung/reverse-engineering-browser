@@ -108,8 +108,10 @@ always loss (`events_unpublished`). `burned_sequences` above zero is a number
 the store cannot show was not an event, so it is a cause of its own
 (`burned_numbers_unverified`, unproven): the verdict never reads complete on a
 producer's word alone that numbers were skipped. Browsers through v0.6.0 burn
-one number for each request body they read; the browser build that writes
-these records does not.
+one number for each request body they read, and a count cannot tell a burned
+number from an event that was lost and reported as burned, so a session whose
+end records name any burned number reads incomplete. A browser that numbers
+only events reads complete.
 
 Because the range comes from the producer and not from the stored records,
 loss before the first stored record and after the last one is visible, which
@@ -120,8 +122,9 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/9`) folds each record
-into `capture_end_spans`.
+remains refused. The event index (`reb-event-index-v1/10`) folds each record
+into `capture_end_spans`, one row per record, and the verdict reads the rows,
+so a second record of a process never hides the first.
 
 A session whose stream has no end record says `browser_end_missing`: the
 browser did not report its final counts, so loss at the start or end of that
@@ -129,6 +132,16 @@ stream cannot be ruled out. When the broker stopped while the browser was
 still connected, the cause says the browser could not have sent them. The
 Brave overlay that writes these records is a later change; until then every
 browser session reads `incomplete` for this reason, which is true.
+
+The broker counts the end records it accepted (`counters.stream_ends`) and the
+store holds them: a store with fewer than the broker accepted is
+`end_records_lost` (loss), one with more is `end_records_unexplained`
+(unproven). A browser that connected and authenticated but delivered no record
+(`connection.records_received` 0) is `connection_delivered_nothing`, because a
+stream that has neither an event nor an end record is invisible to the store.
+The index must also reach the byte count the broker's stop record names
+(`index_short_of_stop_record`), so a lagging index is never read as a short
+store.
 
 ## The broker's stop record
 
@@ -145,7 +158,8 @@ reader takes as an unclean end.
 {"schema":"reb-broker-stop-v1","state":"stopped","clean":true,
  "reason":"stop_signal","detail":"","mode":"socket","session_id":"7",
  "browser_connected":true,
- "drain":{"attempted":true,"completed":true,"records":12},
+ "connection":{"authenticated":true,"records_received":14},
+ "drain":{"attempted":true,"completed":true,"records":12,"partial_bytes":0},
  "stores":{"events_bytes":10093,"events_lines":14,"origin_trace_lines":12,"request_signal_lines":2},
  "durability":{"synced":true,"full_sync":true},
  "counters":{"accepted":14,"invalid":0,"refusals_recorded":0,"category_rejected":0,
@@ -161,13 +175,63 @@ reader takes as an unclean end.
 `truncated_input`. `clean` is true only for an ending the broker reached by
 itself with its final sync confirmed.
 
-On a stop signal (SIGUSR1, SIGTERM or SIGINT) or the session deadline the
-broker keeps reading its socket until end of stream, 250 ms with nothing
-arriving, or a 2 second bound, and says which in `drain`. It syncs the event
-store at least once a second while unsynced data waits, and uses `F_FULLFSYNC`
-once at the end where the platform has it (`durability.full_sync`). A write
-error to a store ends the broker with `store_write_error` and the errno in
-`detail`.
+### How the broker ends a connected session
+
+What the broker does after it is told to stop depends on whether the browser
+goes with it:
+
+- **SIGTERM or SIGINT** end the session, and the launcher stops the browser
+  first (see below). The broker keeps reading until the browser closes the
+  connection, up to 30 seconds (`--drain-seconds`, a test option), because a
+  browser that is shutting down writes its stream end records last and a quiet
+  moment is not the end. `drain.completed` is true only if the connection
+  reached end of stream with no partial record left in the buffer. A browser
+  that stays silent and connected past the bound, or a connection that ends
+  inside a record (`drain.partial_bytes` above 0), leaves
+  `broker_drain_incomplete` (unproven); a partial record that is not part of a
+  drain is `broker_partial_record` (loss).
+- **SIGUSR1** asks the broker to stop capturing while the browser keeps
+  running, and **the session deadline** closes the broker while the browser may
+  still be sending. Both read until end of stream, 250 ms with nothing
+  arriving, or 2 seconds, and report `drain.completed` false when the browser
+  is still connected, because it can still send what the broker no longer
+  reads.
+
+The broker judges a record by the time the record carries, not by when it
+arrived: a record made before the deadline that arrives after it is evidence of
+the session and is stored, within a 5 second allowance after the deadline
+(`SessionPolicy::kExpiryAllowanceNs`). A record whose own time is at least
+5 seconds past the deadline is expired and counted (`records_expired`). A
+record that is itself invalid is judged by its arrival, and a stream end record
+is exempt from the mask and the deadline. The record's time and the broker's
+deadline are read from the machine's monotonic clock; on a machine where the
+browser's clock stops during sleep and the broker's does not (macOS), the
+difference is every second the machine slept, and a record then looks earlier
+than it was. The broker keeps it, so the browser's own deadline remains the
+limit that stops capture, and the broker's is a second check.
+
+The broker syncs the event store at least once a second while unsynced data
+waits, and uses `F_FULLFSYNC` once at the end where the platform has it
+(`durability.full_sync`). A write error to a store ends the broker with
+`store_write_error` and the errno in `detail`.
+
+The launcher stops the browser before it signals the broker on every path:
+`scripts/live-session/cleanup.sh` signals the browser, waits for it to exit
+for up to 20 seconds (`REB_BROWSER_STOP_GRACE_SECONDS` can only shorten it),
+kills it if it is still running, and only then stops the analyzer, the broker
+and the receiver. The broker's 30 second bound is longer
+than that grace, so a browser the launcher is still waiting for is still being
+read.
+
+### A stop record must have the whole shape
+
+The verdict reads a number from a stop record only if the record has the shape
+its writer gives it: every group, every field, the right type, a known `state`
+and a known `reason`. A record that lacks a group or field, holds a text where
+a count belongs or names an unknown state is `broker_stop_invalid` (or
+`receiver_stop_invalid`), with the first problems named, and is never read as
+zero counts. A running record's required shape is only what a killed process
+would have written.
 
 ## The receiver's stop record
 
@@ -179,9 +243,18 @@ in-place record, schema `reb-receiver-stop-v1`. It carries `state`, `clean`,
 `sensitive_rejected`, `conflicts`, `io_errors`, `disk_reserve`), `recovery`
 (streams and manifest bytes an earlier killed receiver left, found at start)
 and `durability`. The running record keeps `recovery`, so a receiver killed
-after a recovery does not erase that an earlier one was killed. A killed
-receiver also leaves its half-written `artifact-<id>.part` streams in
-`blobs/`, which the reader counts.
+after a recovery does not erase that an earlier one was killed.
+
+A receiver that starts in a store whose record was written by an earlier
+receiver of the same session carries that record's `recovery` forward: the
+streams removed and manifest bytes recovered are summed, and
+`recovery.earlier_runs_killed` counts earlier receivers whose record still said
+`running`. A restarted receiver therefore never erases what an earlier run
+lost, and `earlier_receiver_killed` (unproven) and
+`earlier_receiver_streams_lost` (loss) stay in the verdict. A killed receiver
+leaves its half-written streams as `artifact-<id>.part` files in the store
+folder itself (not in `blobs/`), and the next receiver removes and counts them;
+until then the reader counts them on disk.
 
 ## The capture configuration
 
@@ -207,8 +280,16 @@ socket, token or secret:
 ```
 
 Every entry of `captures` that is `false`, and a category mask that is not
-the full 4095, is a named exclusion (`captures_disabled`). `complete_recording`
-is recorded as set; the recording mode's own guarantees are not judged here.
+the full 4095, is a named exclusion (`captures_disabled`). Every other limit that
+narrows what is recorded is a named exclusion too (`capture_limits`): a sample
+count, the function deny or allow list, the module allowlist hash, the site file
+hash, and `duration_seconds` when `duration_limited`. A session recorded under
+them reads `complete_with_named_exclusions`, never `complete`, and the cause
+lists which limits applied. `artifact_disk_reserve_mib` is a safety margin for
+the receiver and not a limit on what is recorded. A configuration whose schema,
+`captures`, `limits`, `category_mask_complete` or `duration_limited` is missing
+or of the wrong type is `configuration_unreadable`. `complete_recording` is
+recorded as set; the recording mode's own guarantees are not judged here.
 `artifact_receiver: false` tells the reader not to expect a receiver record.
 
 ## The clear journal
@@ -233,7 +314,13 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `broker_stop_missing`, `broker_stop_unreadable` | unproven | No usable broker stop record: an old session, or a broker killed before it created one. |
 | `broker_not_stopped` | unproven | The record still says `running` and no writer holds the lock: the broker was killed. |
 | `broker_stopped_unclean` | unproven | The broker stopped abnormally. |
-| `broker_sync_failed`, `broker_drain_incomplete` | unproven | The final sync was not confirmed, or the 2 second drain ended with records possibly waiting. |
+| `broker_stop_invalid`, `receiver_stop_invalid` | unproven | The stop record lacks a group or field, holds the wrong type or names an unknown state. |
+| `broker_sync_failed`, `broker_drain_incomplete` | unproven | The final sync was not confirmed, or the drain ended with the browser still connected or a record cut short. |
+| `broker_partial_record` | loss | The broker's buffer held part of a record when it stopped. |
+| `connection_delivered_nothing` | unproven | A browser authenticated and the broker read no record from it. |
+| `end_records_lost` | loss | The broker accepted more end records than the store holds. |
+| `end_records_unexplained` | unproven | The store holds more end records than the broker accepted. |
+| `index_short_of_stop_record` | unproven | The event index stops short of the bytes the broker's stop record names. |
 | `store_write_failed` | loss | A write to the event store failed (full disk, lost volume). |
 | `store_truncated` | loss | The store is shorter than the broker wrote and no clear explains it. |
 | `store_missing` | loss | The store is gone. |
@@ -252,16 +339,24 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |
 | `stream_records_missing` | loss | The ledger leaves events the browser issued that the store lacks. |
+| `stream_ledger_overclaims` | unproven | The counts of a span add up to more than it issued. |
+| `burned_numbers_unverified` | unproven | An end record names burned numbers, which cannot be told from lost events. |
+| `events_unpublished` | loss | A process died with events it had numbered but not published. |
+| `span_overlap`, `span_counters_regress` | unproven | Two spans of a process overlap, or a restating record's counters are lower. |
+| `span_gap` | loss | Numbers between two spans are neither stored nor in a span. |
+| `records_outside_spans` | unproven | Stored events lie outside every declared span. |
 | `events_refused_at_admission` | loss | The browser turned away events after they took a number. |
 | `stream_stalled` | unproven | A `stalled` end describes a moment, not the end. |
 | `receiver_stop_missing`, `receiver_stop_unreadable` | unproven | No usable receiver stop record, and the configuration does not say there was no receiver. |
 | `receiver_running`, `receiver_not_stopped`, `receiver_stopped_unclean`, `receiver_sync_failed` | unproven | The receiver is running, was killed, stopped abnormally or could not confirm its sync. |
+| `earlier_receiver_killed` | unproven | A receiver of this session was killed before the one that stopped. |
 | `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort, or left by an earlier killed receiver. |
 | `artifacts_refused` | loss | The receiver refused artifacts (invalid, conflict, write error or disk reserve). |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, so exclusions cannot be told from loss. |
 | `no_event_store` | unproven | There is no event store. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
+| `capture_limits` | exclusion | A sample count, list, hash or time limit that narrowed what was recorded. |
 | `capture_exclusion` | exclusion | Browser-internal evidence the capture counted instead of recorded (`capture_exclusion` records). |
 | `buffers_left_out` | exclusion | Buffers the capture leaves out on purpose. |
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
@@ -270,9 +365,20 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 ## What it cannot see
 
 The verdict rests on the records above and states what is missing, not what is
-true of the page. It cannot see a record the browser never numbered, loss
-inside the browser before its own counters, or a process that died without a
-browser to write its end record (that stream is `browser_end_missing`). A power
-loss can still cost the last second of events that the broker had not synced; a
-broker that stops cleanly syncs them, and one that is killed is reported as
-killed.
+true of the page. It reads a stream's loss from the browser's own end records,
+so it can show only what those records and the store agree on:
+
+- A record the browser never numbered, or loss inside the browser before its
+  own counters, is invisible.
+- A process that died without a browser to write its end record is
+  `browser_end_missing`.
+- A connection the broker never accepted because the stop signal arrived
+  first is not seen; the launcher stops the browser before the broker so the
+  connection is normally made and drained long before.
+- A browser that stays connected and silent past the broker's drain bound has
+  its last records unread, named by `broker_drain_incomplete`.
+- A power loss can still cost the last second of events that the broker had not
+  synced; a broker that stops cleanly syncs them, and one that is killed is
+  reported as killed.
+- A burned number cannot be shown to be a burned number, so the verdict is
+  `incomplete` whenever an end record names one.

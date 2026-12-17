@@ -24,6 +24,11 @@ fi
 
 readonly socket_path="/tmp/origin-trace-${UID}-${session_id}.sock"
 readonly artifact_socket_path="/tmp/origin-trace-${UID}-${session_id}-artifacts.sock"
+readonly recorder_socket_path="/tmp/origin-trace-${UID}-${session_id}-recorder.sock"
+readonly recording_directory="${session_directory}/recording"
+readonly recorder_log="${session_directory}/recorder.log"
+readonly recording_verification_text="${session_directory}/recording-verification.txt"
+readonly recording_verification_json="${session_directory}/recording-verification.json"
 readonly broker_log="${session_directory}/broker.log"
 readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
 readonly ui_log="${session_directory}/research-ui.log"
@@ -54,6 +59,12 @@ if [[ ! -x "${broker_binary}" ]]; then
 fi
 if [[ ! -x "${artifact_receiver_binary}" ]]; then
   fail_live_session 1 "Artifact receiver is missing. Run: make artifact-receiver"
+fi
+if [[ "${complete_recording}" == 1 && ! -x "${recorder_binary}" ]]; then
+  fail_live_session 1 "Recorder is missing. Run: make recorder"
+fi
+if [[ "${complete_recording}" == 1 && ! -x "${recording_verify_binary}" ]]; then
+  fail_live_session 1 "Recording verifier is missing. Run: make recording-verify"
 fi
 if [[ ! -x "${heap_snapshot_binary}" ]]; then
   fail_live_session 1 "Heap snapshot helper is missing. Run: make heap-snapshot"

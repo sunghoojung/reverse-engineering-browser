@@ -11,14 +11,44 @@
 # status after it exits, so `wait` still returns it, but only in this shell:
 # these run outside command substitution, which could not wait for it.
 child_ending=""
+child_status=""
+describe_child_status() {
+  child_status="$1"
+  if (( child_status > 128 )); then
+    child_ending="was stopped by signal $(kill -l $((child_status - 128)) 2>/dev/null || echo $((child_status - 128)))"
+  else
+    child_ending="exited with status ${child_status}"
+  fi
+}
 reap_child() {
   local status=0
   wait "$1" 2>/dev/null || status=$?
-  if (( status > 128 )); then
-    child_ending="was stopped by signal $(kill -l $((status - 128)) 2>/dev/null || echo $((status - 128)))"
-  else
-    child_ending="exited with status ${status}"
+  describe_child_status "${status}"
+}
+
+# The recorder died while Brave runs. A recorder started again with the same
+# arguments maps the rings it left and goes on without losing a word, and the
+# page threads wait for it up to 10 seconds, so this answers at once. It is not
+# started again when it ended by itself (status 0), because the disk is full
+# (status 3), or after 3 restarts, which is a recorder that cannot stay up.
+# Returns 0 when a recorder runs; otherwise the recorder is reaped, its status
+# is in recorder_exit_status and helper_stopped reports it.
+restart_dead_recorder() {
+  local status=0
+  wait "${recorder_pid}" 2>/dev/null || status=$?
+  recorder_exit_status="${status}"
+  recorder_pid=""
+  if [[ "${status}" == 0 || "${status}" == 3 ]] || ((recorder_restarts >= 3)); then
+    return 1
   fi
+  describe_child_status "${status}"
+  recorder_restarts=$((recorder_restarts + 1))
+  echo "Live session: the recorder ${child_ending}; starting it again (restart ${recorder_restarts} of 3)." >&2
+  if ! start_recorder; then
+    echo "Live session: ${recorder_start_error}" >&2
+    return 1
+  fi
+  return 0
 }
 
 # The last line a helper logged, without the counters it prints as it stops.
@@ -46,6 +76,10 @@ brave_stopped() {
   else
     stop_cause="Brave ${child_ending}, so the live session ended. See: ${brave_log}"
   fi
+  # No page thread is left to store, so the recording can be ended and checked
+  # now, and its verdict is part of why and how the session ended.
+  finish_recording
+  stop_cause+="${recording_summary:+ ${recording_summary}}"
 }
 helper_stopped() {
   local name="$1" pid="$2" log="$3" deadline
@@ -57,13 +91,32 @@ helper_stopped() {
     brave_stopped
     return
   fi
-  reap_child "${pid}"
-  if [[ "${name}" == "event broker" && "${duration_limited}" == 1 ]] &&
+  if [[ "${name}" == "recorder" && -n "${recorder_exit_status}" ]]; then
+    # The wait for the session to end reaped it while it decided to restart it.
+    describe_child_status "${recorder_exit_status}"
+  else
+    reap_child "${pid}"
+  fi
+  if [[ "${name}" == "recorder" ]]; then
+    recorder_exit_status="${child_status}"
+    recorder_pid=""
+  fi
+  if [[ "${name}" == "recorder" && "${child_status}" == 3 ]]; then
+    stop_cause="The recorder stopped because storing more would leave less free disk than the reserve, so the live session closed. The recording ends where the recorder stopped. See: ${log}"
+  elif [[ "${name}" == "event broker" && "${duration_limited}" == 1 ]] &&
      grep -q -F -x 'Capture session expired' "${log}" 2>/dev/null; then
     stop_cause="This session reached its capture time limit of ${duration_seconds} seconds (REB_CAPTURE_DURATION_SECONDS), so capture stopped and the session closed. Its evidence stays in ${session_directory}."
     stop_status=0
   else
     stop_cause="The ${name} ${child_ending}, so the live session closed. Its last log line: $(last_log_line "${log}") See: ${log}"
+  fi
+  # The browser goes first, so no page thread is left waiting for a recorder
+  # that is being ended.
+  if [[ "${complete_recording}" == 1 ]]; then
+    stop_processes 5 "${brave_pid}"
+    brave_pid=""
+    finish_recording
+    stop_cause+="${recording_summary:+ ${recording_summary}}"
   fi
 }
 
@@ -82,6 +135,12 @@ if [[ "${embedded_session}" == 1 ]]; then
       broker_pid=""
       fail_live_session "${stop_status}" "${stop_cause}"
     fi
+    if [[ -n "${recorder_pid}" ]] && ! kill -0 "${recorder_pid}" 2>/dev/null &&
+       ! restart_dead_recorder; then
+      helper_stopped "recorder" "${recorder_pid}" "${recorder_log}"
+      recorder_pid=""
+      fail_live_session "${stop_status}" "${stop_cause}"
+    fi
     if [[ -n "${artifact_receiver_pid}" ]] && ! kill -0 "${artifact_receiver_pid}" 2>/dev/null; then
       helper_stopped "artifact receiver" "${artifact_receiver_pid}" "${artifact_receiver_log}"
       artifact_receiver_pid=""
@@ -95,8 +154,25 @@ if [[ "${embedded_session}" == 1 ]]; then
     sleep 1
   done
 else
+  if [[ "${complete_recording}" == 1 ]]; then
+    # Brave is waited for below. While it runs, a recorder that dies is started
+    # again, which a plain wait could not do.
+    while kill -0 "${brave_pid}" 2>/dev/null; do
+      if [[ -n "${recorder_pid}" ]] && ! kill -0 "${recorder_pid}" 2>/dev/null &&
+         ! restart_dead_recorder; then
+        helper_stopped "recorder" "${recorder_pid}" "${recorder_log}"
+        recorder_pid=""
+        fail_live_session "${stop_status}" "${stop_cause}"
+      fi
+      sleep 1
+    done
+  fi
   wait "${brave_pid}"
   brave_pid=""
+  finish_recording
+  if [[ -n "${recording_summary}" ]]; then
+    echo "${recording_summary}"
+  fi
   stop_artifact_receiver
   # The broker accepts one browser connection and finishes when it closes. A
   # Brave that exits without connecting, for example after handing this launch

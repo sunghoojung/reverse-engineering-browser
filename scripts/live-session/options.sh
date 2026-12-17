@@ -10,6 +10,8 @@
 
 readonly broker_binary="${REB_BROKER_BINARY:-${repository_root}/build/reb-event-broker}"
 readonly artifact_receiver_binary="${REB_ARTIFACT_RECEIVER_BINARY:-${repository_root}/build/reb-artifact-receiver}"
+readonly recorder_binary="${REB_RECORDER_BINARY:-${repository_root}/build/reb-recorder}"
+readonly recording_verify_binary="${REB_RECORDING_VERIFY_BINARY:-${repository_root}/build/reb-recording-verify}"
 readonly heap_snapshot_binary="${REB_HEAP_SNAPSHOT_BINARY:-${repository_root}/build/reb-heap-snapshot}"
 readonly decoder_binary="${REB_DECODER_BINARY:-${repository_root}/build/reb-decoder}"
 readonly research_ui_server="${REB_ORIGIN_TRACE_BACKEND:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-backend}"
@@ -94,6 +96,14 @@ readonly capture_extension_traffic="${REB_CAPTURE_EXTENSION_TRAFFIC:-0}"
 # the store is free disk: the receiver refuses what would leave less than this
 # free, 4 GiB unless set (services/artifact-receiver/README.md#disk-reserve).
 readonly artifact_disk_reserve_mib="${REB_ARTIFACT_DISK_RESERVE_MIB:-}"
+# The complete recording mode (protocol/native-recording-stream-v1.md), off
+# unless a session names it. A recorder service then stores every page thread's
+# stream, the page may wait for it, and the pages run much slower. It is for
+# owned or authorized targets only (SAFETY.md). Like the artifact store, what
+# bounds it is free disk: the recorder stops cleanly, and says so, before
+# storing more would leave less free than the artifact receiver's reserve
+# (artifact_disk_reserve_mib above), so one reserve covers both.
+readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
 # Chromium's mock Keychain by default, as the app uses, so the browser neither
 # prompts for nor writes the macOS Keychain.
 readonly use_system_keychain="${REB_USE_SYSTEM_KEYCHAIN:-0}"
@@ -347,6 +357,9 @@ fi
 if [[ -n "${artifact_disk_reserve_mib}" ]] && ! [[ "${artifact_disk_reserve_mib}" =~ ^(0|[1-9][0-9]{0,9})$ ]]; then
   fail_live_session 2 "REB_ARTIFACT_DISK_RESERVE_MIB must be a whole number of MiB."
 fi
+if [[ "${complete_recording}" != 0 && "${complete_recording}" != 1 ]]; then
+  fail_live_session 2 "REB_COMPLETE_RECORDING must be 0 or 1."
+fi
 if [[ "${use_system_keychain}" != 0 && "${use_system_keychain}" != 1 ]]; then
   fail_live_session 2 "REB_USE_SYSTEM_KEYCHAIN must be 0 or 1."
 fi
@@ -386,4 +399,10 @@ fi
 if [[ "${capture_request_content}" == 1 ]] &&
    (( (category_mask & 256) == 0 || (category_mask & 1024) == 0 )); then
   fail_live_session 2 "REB_CAPTURE_REQUEST_CONTENT requires Network and Artifact category bits (mask 1280)."
+fi
+# The browser enables the mode only beside request content, whose bodies the
+# recording's events refer to, so a session that asks for one without the other
+# is refused here instead of recording nothing.
+if [[ "${complete_recording}" == 1 && "${capture_request_content}" != 1 ]]; then
+  fail_live_session 2 "REB_COMPLETE_RECORDING requires request content capture: set REB_CAPTURE_REQUEST_CONTENT=1 with Network and Artifact category bits (mask 1280)."
 fi

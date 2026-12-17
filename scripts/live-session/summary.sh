@@ -50,6 +50,11 @@ elif [[ "${embedded_session}" == 1 ]]; then
 else
   echo "Request content capture: disabled; hosts and body length, type and digest only. Set REB_CAPTURE_REQUEST_CONTENT=1 to retain paths, request bodies and response bodies"
 fi
+if [[ "${complete_recording}" == 1 ]]; then
+  echo "Complete recording: enabled for this session; every page thread's execution is stored in ${recording_directory}, pages run much slower, and the recording is verified when the session ends"
+else
+  echo "Complete recording: off; $(switch_hint 'Complete recording (experiment)' REB_COMPLETE_RECORDING=1) to turn it on for one session"
+fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
   echo "Browser-internal capture: enabled; chrome:, devtools: and WebUI renderer evidence is recorded"
 else

@@ -71,6 +71,12 @@ fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
   brave_arguments+=(--reb-capture-browser-internal)
 fi
+# The complete recording: the page may wait for room in its stream, and the
+# browser process asks the recorder over this socket, with the session's token,
+# for the rings its page processes write to.
+if [[ "${complete_recording}" == 1 ]]; then
+  brave_arguments+=(--reb-complete-recording "--reb-recorder-socket=${recorder_socket_path}")
+fi
 if [[ "${capture_extension_traffic}" == 1 ]]; then
   brave_arguments+=(--reb-capture-extension-traffic)
 fi

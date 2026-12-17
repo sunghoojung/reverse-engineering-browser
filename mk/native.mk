@@ -6,6 +6,8 @@ PRODUCER_BINARY := $(BUILD_DIR)/reb-event-producer
 BROKER_BINARY := $(BUILD_DIR)/reb-event-broker
 ARTIFACT_PRODUCER_BINARY := $(BUILD_DIR)/reb-artifact-producer
 ARTIFACT_RECEIVER_BINARY := $(BUILD_DIR)/reb-artifact-receiver
+RECORDER_BINARY := $(BUILD_DIR)/reb-recorder
+RECORDING_VERIFY_BINARY := $(BUILD_DIR)/reb-recording-verify
 HEAP_SNAPSHOT_BINARY := $(BUILD_DIR)/reb-heap-snapshot
 DECODER_BINARY := $(BUILD_DIR)/reb-decoder
 NATIVE_VM_FIXTURE_BINARY := $(BUILD_DIR)/reb-native-vm-fixture
@@ -37,7 +39,10 @@ REQUEST_STACK_TEST := $(BUILD_DIR)/tests/request-stack-test
 DEBUGGER_OBSERVATION_TEST := $(BUILD_DIR)/tests/debugger-observation-test
 DEBUGGER_PAUSE_WIRE_TEST := $(BUILD_DIR)/tests/debugger-pause-wire-test
 ARTIFACT_TEST_BINARY := $(BUILD_DIR)/tests/artifact-test
-NATIVE_TEST_BINARIES := $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
+RECORDING_RING_TEST := $(BUILD_DIR)/tests/recording-ring-test
+RECORDING_TRANSPORT_TEST := $(BUILD_DIR)/tests/recording-transport-test
+RECORDING_VERIFY_TEST := $(BUILD_DIR)/tests/recording-verify-test
+NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
 ORIGIN_TRACE_BACKEND := apps/origin-trace-backend/target/debug/origin-trace-backend
 VM_ANALYZER := apps/origin-trace-backend/target/debug/origin-trace-vm
 
@@ -48,6 +53,8 @@ APP_BINARIES := \
 	$(BROKER_BINARY) \
 	$(ARTIFACT_PRODUCER_BINARY) \
 	$(ARTIFACT_RECEIVER_BINARY) \
+	$(RECORDER_BINARY) \
+	$(RECORDING_VERIFY_BINARY) \
 	$(HEAP_SNAPSHOT_BINARY) \
 	$(DECODER_BINARY) \
 	$(NATIVE_CONSOLE_BINARY)
@@ -99,6 +106,35 @@ $(ARTIFACT_PRODUCER_BINARY): $(BUILD_DIR)/apps/reb-artifact-producer/main.o \
 $(ARTIFACT_RECEIVER_BINARY): $(BUILD_DIR)/services/artifact-receiver/main.o \
 	$(ARTIFACT_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o
+# The recorder carries recording streams from page threads to disk. The ring
+# header it shares with the renderer is the overlay's own header, so these
+# objects see the overlay include root.
+RECORDING_OBJECTS := $(BUILD_DIR)/src/recording/recording_format.o \
+	$(BUILD_DIR)/src/recording/recorder.o \
+	$(BUILD_DIR)/src/recording/recorder_drain.o \
+	$(BUILD_DIR)/src/recording/recorder_files.o \
+	$(BUILD_DIR)/src/recording/recorder_ipc.o \
+	$(BUILD_DIR)/src/recording/recording_verify.o
+$(RECORDING_OBJECTS) $(BUILD_DIR)/services/recorder/main.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(BUILD_DIR)/tests/recording_ring_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(RECORDING_RING_TEST): $(BUILD_DIR)/tests/recording_ring_test.o
+# The transport test runs the recorder and verifier programs, so it needs them built.
+$(BUILD_DIR)/tests/recording_transport_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(BUILD_DIR)/tests/recording_verify_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(RECORDING_VERIFY_TEST): $(BUILD_DIR)/tests/recording_verify_test.o $(RECORDING_OBJECTS) \
+	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDING_VERIFY_BINARY)
+$(RECORDING_TRANSPORT_TEST): $(BUILD_DIR)/tests/recording_transport_test.o $(RECORDING_OBJECTS) \
+	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDER_BINARY) $(RECORDING_VERIFY_BINARY)
+# make e2e runs the recorder as a process with real producers and the verifier,
+# and prints what it carried; it is not part of make check.
+RECORDING_THROUGHPUT := $(BUILD_DIR)/tests/recording-throughput
+$(BUILD_DIR)/tests/recording_throughput.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(RECORDING_THROUGHPUT): $(BUILD_DIR)/tests/recording_throughput.o $(RECORDING_OBJECTS) \
+	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDER_BINARY) $(RECORDING_VERIFY_BINARY)
+$(RECORDER_BINARY): $(BUILD_DIR)/services/recorder/main.o $(RECORDING_OBJECTS) \
+	$(BUILD_DIR)/src/transport/local_ipc.o
+$(RECORDING_VERIFY_BINARY): $(BUILD_DIR)/apps/reb-recording-verify/main.o $(BUILD_DIR)/src/recording/recording_verify.o \
+	$(BUILD_DIR)/src/recording/recording_format.o
 $(HEAP_SNAPSHOT_BINARY): $(BUILD_DIR)/apps/reb-heap-snapshot/main.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot.o \
 	$(BUILD_DIR)/src/analysis/heap_snapshot_diff.o \
@@ -133,7 +169,7 @@ $(NATIVE_CONSOLE_DOCUMENT_START_TEST): $(BUILD_DIR)/tools/check-native-console-d
 
 $(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
 
-$(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES):
+$(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES) $(RECORDING_THROUGHPUT):
 	@mkdir -p $(@D)
 	$(CXX) $(filter %.o,$^) $(LDFLAGS) $(LDLIBS) -o $@
 
@@ -156,7 +192,7 @@ NATIVE_OBJECTS := $(patsubst %.cpp,$(BUILD_DIR)/%.o,$(NATIVE_CPP_SOURCES)) \
 	$(NATIVE_PROXY_POLICY_OBJECT) $(BUILD_DIR)/tools/check-native-proxy-policy.o $(BUILD_DIR)/tools/check-native-console-document-start.o $(BUILD_DIR)/tools/decoder-test-driver.o $(BUILD_DIR)/tools/check-owned-vm-fixture.o
 
 $(NATIVE_OBJECTS) $(BUILD_DIR)/tools/check-decoder-scale.o: mk/config.mk mk/native.mk $(MACOS_INFO_PLIST)
-$(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES): mk/native.mk
+$(APP_BINARIES) $(NATIVE_PROXY_POLICY_TEST) $(OWNED_VM_FIXTURE_TEST) $(NATIVE_TEST_BINARIES) $(RECORDING_THROUGHPUT): mk/native.mk
 
 -include $(NATIVE_OBJECTS:.o=.d)
 

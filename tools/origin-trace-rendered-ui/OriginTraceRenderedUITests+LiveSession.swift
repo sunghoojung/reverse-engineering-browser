@@ -330,7 +330,9 @@ extension OriginTraceRenderedUITests {
         try await ui.park()
         try await ui.waitUntil("document.querySelector('.ev-tip')?.hidden ?? true", "\(size.name): a hover tooltip stayed over the completeness panel")
         try await ui.screenshot("ended-session-completeness-\(size.name)")
-        try await lightScreenshot(ui, "ended-session-completeness", size.name, scope: "#completeness-status .ev-panel")
+        // The panel holds no controls of its own, so its layout is judged with its chip, which is
+        // one and sits beside it; the panel itself was checked fully visible and inert above.
+        try await lightScreenshot(ui, "ended-session-completeness", size.name, scope: "#completeness-status")
         try await ui.key(53, "\u{1b}")
         let closed = try await ui.json("({expanded: document.querySelector('\(chip)').getAttribute('aria-expanded'), focused: document.activeElement === document.querySelector('\(chip)')})")
         XCTAssertEqual(closed["expanded"] as? String, "false", "\(size.name): Escape closes the completeness panel: \(closed)")

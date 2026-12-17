@@ -50,6 +50,11 @@ struct RecorderOptions final {
   std::uint32_t idle_sleep_max_us = 4000;
   // How long `Finish` waits for producers that are still alive to end.
   std::uint32_t end_grace_ms = 3000;
+  // How long the last manifest keeps trying when the volume refuses it for room
+  // after the reserve was handed back: a file system gives the blocks of a
+  // removed file back when a later transaction commits (APFS took up to three
+  // seconds for it), not at the unlink.
+  std::uint32_t room_wait_ms = 10000;
   // F_FULLFSYNC on macOS, which reaches the drive; fsync elsewhere. Off only for
   // tests that measure what the commit costs.
   bool full_sync = true;

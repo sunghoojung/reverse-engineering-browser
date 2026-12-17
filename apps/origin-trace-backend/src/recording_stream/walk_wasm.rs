@@ -181,12 +181,19 @@ impl<'a> Walker<'a> {
         let ordinal = if offset == PROLOGUE {
             None
         } else {
-            Some(code.ordinal(offset).ok_or_else(|| {
+            let at = code.ordinal(offset).ok_or_else(|| {
                 desync(
                     self,
                     format!("a trap names offset {offset}, which starts no instruction"),
                 )
-            })?)
+            })?;
+            // A stop at a loop header names the `loop` opcode: the stack check
+            // stands after it, in front of the first instruction of the body.
+            Some(if stop && code.ops[at as usize].is_loop_header() {
+                at + 1
+            } else {
+                at
+            })
         };
         Ok(Some(Halting { stop, ordinal }))
     }
@@ -351,29 +358,35 @@ impl<'a> Walker<'a> {
             }
             WKind::Call => {
                 let callee = self.wasm_callee_of(&f, &op)?;
-                let imported = self
-                    .reg
-                    .instance(f.id)
-                    .map_or(0, |i| i.imports.len() as u32);
-                self.wasm_call(s, f, callee, false, op.a < imported)
+                self.wasm_call(s, f, callee, false)
             }
             WKind::CallIndirect | WKind::CallRef => {
                 let Some(callee) = self.peek_callee()? else {
                     return Ok(Prog::End);
                 };
                 self.cursor.take_record(&mut self.rec)?;
-                self.wasm_call(s, f, callee, false, true)
+                self.wasm_call(s, f, callee, false)
             }
             WKind::ReturnCall => {
                 let callee = self.wasm_callee_of(&f, &op)?;
-                self.wasm_call(s, f, callee, true, false)
+                let mark = self.cursor.mark();
+                if !self.tail_reenters(&f, &callee)? {
+                    self.cursor.reset(mark);
+                    return Ok(Prog::End);
+                }
+                self.wasm_call(s, f, callee, true)
             }
             WKind::ReturnCallIndirect | WKind::ReturnCallRef => {
                 let Some(callee) = self.peek_callee()? else {
                     return Ok(Prog::End);
                 };
+                let mark = self.cursor.mark();
                 self.cursor.take_record(&mut self.rec)?;
-                self.wasm_call(s, f, callee, true, false)
+                if !self.tail_reenters(&f, &callee)? {
+                    self.cursor.reset(mark);
+                    return Ok(Prog::End);
+                }
+                self.wasm_call(s, f, callee, true)
             }
             WKind::Throw | WKind::Rethrow | WKind::ThrowRef => {
                 halt_on!(s.insn(self, &f));
@@ -396,13 +409,49 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// A tail call out of a frame the host entered appends `wasm_enter` again
+    /// for the callee, because that frame's caller is still not a Wasm frame.
+    /// Takes the record; `false` when the stream does not hold it yet.
+    fn tail_reenters(&mut self, f: &Frame, callee: &Callee) -> Result<bool> {
+        let &Callee::Wasm { instance, function } = callee else {
+            return Ok(true);
+        };
+        if f.route != route::WASM_ENTER {
+            return Ok(true);
+        }
+        match self.cursor.peek()? {
+            Item::End => Ok(false),
+            Item::Record(h, index) if h.kind == kind::WASM_ENTER => {
+                self.cursor.peek_record(&mut self.rec)?;
+                if self.rec.count != 1 || self.rec.words[0] > u32::MAX as u64 {
+                    return Err(StreamError::at_word(
+                        Reason::BadWord,
+                        index,
+                        "wasm_enter names one word, a caller offset",
+                    ));
+                }
+                if fn_ref(h.payload) != (instance, function) {
+                    return Err(desync(
+                        self,
+                        "a tail call out of a host-entered frame appends wasm_enter for another function",
+                    ));
+                }
+                self.cursor.take_record(&mut self.rec)?;
+                Ok(true)
+            }
+            _ => Err(desync(
+                self,
+                "a tail call out of a host-entered frame is not followed by wasm_enter",
+            )),
+        }
+    }
+
     fn wasm_call<S: Sink>(
         &mut self,
         s: &mut S,
         f: Frame,
         callee: Callee,
         tail: bool,
-        ret_bit: bool,
     ) -> Result<Prog> {
         halt_on!(s.insn(self, &f));
         self.step += 1;
@@ -424,11 +473,9 @@ impl<'a> Walker<'a> {
             (Callee::Wasm { instance, function }, false) => {
                 let mut g = f;
                 g.flags |= CALLING;
-                // A call through a table, a reference or an import is
-                // followed by a return bit; a direct call is not.
-                if ret_bit {
-                    g.flags |= RET_BIT;
-                }
+                // Every call that is not a tail call is followed by a return
+                // bit when it comes back.
+                g.flags |= RET_BIT;
                 self.set_top(g);
                 self.push_wasm(s, instance, function, route::WASM_CALL)
             }
@@ -436,7 +483,13 @@ impl<'a> Walker<'a> {
                 if self.pop(s, Leave::Replaced)? == Prog::Halt {
                     return Ok(Prog::Halt);
                 }
-                self.push_wasm(s, instance, function, route::WASM_TAIL)
+                // The callee of a host-entered frame is host-entered too.
+                let route = if f.route == route::WASM_ENTER {
+                    route::WASM_ENTER
+                } else {
+                    route::WASM_TAIL
+                };
+                self.push_wasm(s, instance, function, route)
             }
         }
     }

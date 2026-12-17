@@ -264,7 +264,8 @@ pub fn encode(f: &JsFn) -> Encoded {
         1u32,
         total,
         handlers.len() as u32,
-        flat.len() as u32,
+        // The positions of the bytecodes and the function's own, first.
+        flat.len() as u32 + 1,
         constants.len() as u32,
         1,
         4,
@@ -281,6 +282,9 @@ pub fn encode(f: &JsFn) -> Encoded {
         }
     }
     pad8(&mut blob);
+    for v in [u32::MAX, 5, 1] {
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
     for (n, start) in starts.iter().enumerate() {
         for v in [*start, 10 + 2 * n as u32, 1] {
             blob.extend_from_slice(&v.to_le_bytes());
@@ -390,7 +394,7 @@ impl World {
                 self.w.record(
                     0x14,
                     enc.starts[*h] as u64,
-                    &[f as u64, enc.op_offs[pc] as u64],
+                    &[f as u64 | (enc.op_offs[pc] as u64) << 32],
                 );
                 return Ok(*h);
             }

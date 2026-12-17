@@ -9,6 +9,7 @@ use super::{
     cursor::Record,
     error::{Reason, Result, StreamError},
     index::{Batch, CHECKPOINT_WORDS, Checkpoint, Index},
+    inputs::InputSummary,
     registry::Registry,
     source::WordSource,
     stats::{Bloom, EventRow, FnStat, Stats},
@@ -23,6 +24,8 @@ use std::{
 /// Counters held before a checkpoint is forced: a program with a very large
 /// code base must not grow the table without bound between two checkpoints.
 const MAX_COUNTERS: usize = 400_000;
+/// Event rows held before a checkpoint is forced.
+const MAX_EVENTS: usize = 100_000;
 
 /// What a build call found.
 #[derive(Clone, Debug)]
@@ -40,8 +43,10 @@ pub struct BuildReport {
     /// Index of a record the stream ends inside.
     pub cut: Option<u64>,
     pub skipped_records: u64,
-    pub first_skipped: Option<(u64, u8)>,
+    pub first_skipped: Option<(u64, u8, Option<u32>)>,
     pub ambiguous_callers: u64,
+    /// Outside input records: counts, and the first value left out.
+    pub inputs: InputSummary,
     /// Words the walk consumed, with the stream's length when it stopped.
     pub words_read: u64,
     /// The walk stood at the end of the stream with no word and no decision
@@ -139,7 +144,8 @@ impl Sink for BuildSink<'_> {
         }
         let now = w.pos();
         let due = now.word.saturating_sub(self.committed.word) >= self.interval
-            || self.stats.len() > MAX_COUNTERS;
+            || self.stats.len() > MAX_COUNTERS
+            || self.events.len() > MAX_EVENTS;
         let late =
             self.deadline.is_some_and(|d| Instant::now() >= d) && (now, w.step) != self.began;
         if (due || late) && (now != self.committed || w.step != self.committed_step) {
@@ -235,18 +241,7 @@ pub fn build_every(
     let registry = Arc::new(index.load_registry()?);
     let (snapshot, fresh) = match index.last_checkpoint()? {
         Some(c) => (c.snapshot, false),
-        None => (
-            Snapshot {
-                pos: Pos::new(0, 0),
-                step: 0,
-                last_realm: 0,
-                realm_named: false,
-                ambiguous_callers: 0,
-                ended: None,
-                frames: Vec::new(),
-            },
-            true,
-        ),
+        None => (Snapshot::start(), true),
     };
     let mut walker = Walker::resume(src, codes, registry, &snapshot)?;
     let mut sink = BuildSink {
@@ -283,6 +278,7 @@ pub fn build_every(
         skipped_records: walker.skipped.records,
         first_skipped: walker.skipped.first,
         ambiguous_callers: walker.ambiguous_callers,
+        inputs: walker.inputs.summary(),
         words_read: walker.pos().word,
         drained: false,
     };
@@ -316,9 +312,13 @@ pub fn build_every(
     index.set_meta_int("ambiguous_callers", report.ambiguous_callers as i64)?;
     index.set_meta_int("skipped_records", report.skipped_records as i64)?;
     match report.first_skipped {
-        Some((word, k)) => index.set_meta_text("first_skipped", &format!("{word},{k}"))?,
+        Some((word, k, sub)) => index.set_meta_text(
+            "first_skipped",
+            &format!("{word},{k},{}", sub.map_or(-1, i64::from)),
+        )?,
         None => index.clear_meta("first_skipped")?,
     }
+    index.set_meta_text("inputs", &report.inputs.to_text())?;
     match report.ended {
         Some(word) => index.set_meta_int("ended", word as i64)?,
         None => index.clear_meta("ended")?,
@@ -379,9 +379,16 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
     let last = index.last_checkpoint()?;
     let get = |k: &str| index.meta_int(k).map(|v| v.unwrap_or(0));
     let skipped = index.meta_text("first_skipped")?.and_then(|t| {
-        let (a, b) = t.split_once(',')?;
-        Some((a.parse().ok()?, b.parse().ok()?))
+        let mut parts = t.split(',');
+        let word = parts.next()?.parse().ok()?;
+        let kind = parts.next()?.parse().ok()?;
+        let sub: i64 = parts.next()?.parse().ok()?;
+        Some((word, kind, u32::try_from(sub).ok()))
     });
+    let inputs = index
+        .meta_text("inputs")?
+        .and_then(|t| InputSummary::from_text(&t))
+        .unwrap_or_default();
     Ok(BuildReport {
         indexed: last.as_ref().map_or(Pos::new(0, 0), |c| c.snapshot.pos),
         step: last.as_ref().map_or(0, |c| c.snapshot.step),
@@ -393,6 +400,7 @@ fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildR
         skipped_records: get("skipped_records")? as u64,
         first_skipped: skipped,
         ambiguous_callers: get("ambiguous_callers")? as u64,
+        inputs,
         words_read: get("words_read")? as u64,
         drained: get("drained")? != 0,
     })

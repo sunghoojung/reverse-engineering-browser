@@ -392,10 +392,14 @@ fn c9(ablate: Ablate, v: char) -> World {
 fn c9_pass_then_trap_at_one_site() {
     agrees("C9 A", c9(Ablate::default(), 'A'));
     agrees("C9 B", c9(Ablate::default(), 'B'));
+    // Every call that returns now leaves a bit, so the pass-then-trap run
+    // is told from the immediate trap by it as well as by the prologue bit:
+    // both have to go for the two to leave the same words.
     needed(
         "C9",
         Ablate {
             prologue_bit: true,
+            return_bit: true,
             ..Ablate::default()
         },
         c9,

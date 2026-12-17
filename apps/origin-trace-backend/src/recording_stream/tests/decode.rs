@@ -16,6 +16,9 @@ pub struct Decoded {
     /// Outcomes by step number: the decision taken at that step.
     pub outcomes: Vec<(u64, u32)>,
     pub frames_left: usize,
+    /// Of those, the stand-ins of host functions a tail call ended up in: no
+    /// record says such a function returned to the embedder.
+    pub stand_ins: usize,
     pub step: u64,
     /// Index of the record the stream ends inside.
     pub cut: Option<u64>,
@@ -87,6 +90,11 @@ pub fn decode_source(src: &dyn WordSource) -> Decoded {
         status,
         outcomes: sink.outcomes,
         frames_left: walker.frames.len(),
+        stand_ins: walker
+            .frames
+            .iter()
+            .filter(|f| f.flags & crate::recording_stream::walk::TAIL != 0)
+            .count(),
         step: walker.step,
         cut: walker.cut,
     }

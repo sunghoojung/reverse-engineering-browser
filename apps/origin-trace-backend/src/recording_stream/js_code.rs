@@ -185,7 +185,11 @@ pub struct JsCode {
     ord_of: Vec<u32>,
     pub run_end: Vec<u32>,
     pub handlers: Vec<Handler>,
+    /// The positions that stand at a bytecode, in offset order.
     pub positions: Vec<SourcePosition>,
+    /// The function's own position, which the table holds under the offset
+    /// 2^32 - 1.
+    pub entry_position: Option<SourcePosition>,
     smis: Vec<Option<i64>>,
     pub parameters: u32,
     pub registers: u32,
@@ -233,13 +237,19 @@ impl JsCode {
         }
         at += pad8(n_handlers * 16);
         let mut positions = Vec::with_capacity(n_positions.min(1 << 16));
+        let mut entry_position = None;
         for i in 0..n_positions {
             let base = at + i * 12;
-            positions.push(SourcePosition {
+            let position = SourcePosition {
                 offset: le32(blob, base)?,
                 position: le32(blob, base + 4)?,
                 flags: le32(blob, base + 8)?,
-            });
+            };
+            if position.offset == u32::MAX {
+                entry_position = Some(position);
+            } else {
+                positions.push(position);
+            }
         }
         at += pad8(n_positions * 12);
         // Constants are packed one after another; the part is padded as a whole.
@@ -398,6 +408,7 @@ impl JsCode {
             run_end,
             handlers,
             positions,
+            entry_position,
             smis,
             parameters,
             registers,
@@ -461,9 +472,11 @@ impl JsCode {
     }
 
     /// The source position of the entry at or before `offset`, and whether it
-    /// is a statement.
+    /// is a statement; the function's own position before the first.
     pub fn position_at(&self, offset: u32) -> Option<SourcePosition> {
         let at = self.positions.partition_point(|p| p.offset <= offset);
-        at.checked_sub(1).map(|i| self.positions[i])
+        at.checked_sub(1)
+            .map(|i| self.positions[i])
+            .or(self.entry_position)
     }
 }

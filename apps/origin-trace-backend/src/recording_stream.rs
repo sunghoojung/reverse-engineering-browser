@@ -15,6 +15,7 @@ pub mod code_cache;
 pub mod cursor;
 pub mod error;
 pub mod index;
+pub mod inputs;
 pub mod js_code;
 pub mod query;
 pub mod reader;

@@ -152,20 +152,11 @@ impl<'a> Walker<'a> {
         Ok(Prog::Go)
     }
 
-    /// Removes the top frame. A Wasm caller whose callee had no return bit to
-    /// wait for continues at once.
+    /// Removes the top frame. A Wasm caller reads its return bit next.
     pub(super) fn pop<S: Sink>(&mut self, s: &mut S, how: Leave) -> Result<Prog> {
         let frame = self.frames.pop().expect("a frame is on the stack");
         if frame.kind == FrameKind::Wasm {
             self.wasm_frames -= 1;
-            if how == Leave::Return
-                && let Some(parent) = self.frames.last_mut()
-                && parent.kind == FrameKind::Wasm
-                && parent.flags & (CALLING | HOST | TAIL | RET_BIT) == CALLING
-            {
-                parent.flags &= !CALLING;
-                parent.pc += 1;
-            }
         }
         halt_on!(s.leave(self, &frame, how));
         Ok(Prog::Go)
@@ -333,7 +324,7 @@ impl<'a> Walker<'a> {
                 self.js_unwind(s)
             }
             _ => {
-                want(2)?;
+                want(1)?;
                 self.js_catch(s)
             }
         }
@@ -499,17 +490,30 @@ impl<'a> Walker<'a> {
         self.pop(s, Leave::Unwind)
     }
 
-    /// `js_catch` names the handler and, in its second word, the bytecode
-    /// offset the exception reached in the catching frame.
+    /// `js_catch` names the handler and, in its one word, the catching frame's
+    /// function (low half) and the bytecode offset the exception reached in it
+    /// (high half).
     fn js_catch<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         let handler = self.rec.header.payload;
-        let (function, at) = (self.rec.words[0], self.rec.words[1]);
-        if function > u32::MAX as u64 || at > u32::MAX as u64 || handler > u32::MAX as u64 {
+        let (function, at) = (self.rec.words[0] & 0xffff_ffff, self.rec.words[0] >> 32);
+        if handler > u32::MAX as u64 {
             return Err(StreamError::at_word(
                 Reason::BadWord,
                 self.rec.index,
-                "js_catch holds a number that does not fit",
+                "js_catch holds a handler offset that does not fit",
             ));
+        }
+        if function == u32::MAX as u64 {
+            // A frame whose bytecode has no `TraceEnter` is named by 2^32 - 1:
+            // the stream never entered it, so this reader has no frame to
+            // continue in. It says so rather than guess.
+            self.cursor.take_record(&mut self.rec)?;
+            halt_on!(s.record(self, &self.rec));
+            self.skipped.records += 1;
+            self.skipped
+                .first
+                .get_or_insert((self.rec.index, kind::JS_CATCH, None));
+            return Ok(Prog::Go);
         }
         let Some(top) = self
             .frames

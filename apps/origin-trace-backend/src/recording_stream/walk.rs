@@ -20,6 +20,7 @@ use super::{
     code_cache::CodeCache,
     cursor::{Cursor, Item, Record},
     error::{Reason, Result, StreamError},
+    inputs::Inputs,
     js_code::JsCode,
     registry::Registry,
     source::WordSource,
@@ -126,7 +127,8 @@ pub enum Leave {
 /// continue later.
 #[allow(unused_variables)]
 pub trait Sink {
-    /// Between two units of work, where a checkpoint is consistent.
+    /// Between two units of work, and between two annotation records, where a
+    /// checkpoint is consistent.
     fn boundary(&mut self, w: &Walker) -> Flow {
         Flow::Go
     }
@@ -185,14 +187,34 @@ pub struct Snapshot {
     pub ambiguous_callers: u64,
     pub ended: Option<u64>,
     pub frames: Vec<Frame>,
+    pub skipped: Skipped,
+    pub inputs: Inputs,
+}
+
+impl Snapshot {
+    /// The state before the first word.
+    pub fn start() -> Self {
+        Self {
+            pos: Pos::new(0, 0),
+            step: 0,
+            last_realm: 0,
+            realm_named: false,
+            ambiguous_callers: 0,
+            ended: None,
+            frames: Vec::new(),
+            skipped: Skipped::default(),
+            inputs: Inputs::default(),
+        }
+    }
 }
 
 /// Counts of what the walker passed over without decoding it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Skipped {
     pub records: u64,
-    /// The first record of a kind this reader does not decode.
-    pub first: Option<(u64, u8)>,
+    /// The first record this reader does not decode: its word, its kind, and
+    /// for a kind it knows the sub-kind it does not.
+    pub first: Option<(u64, u8, Option<u32>)>,
 }
 
 pub struct Walker<'a> {
@@ -213,6 +235,8 @@ pub struct Walker<'a> {
     /// Index of `stream_end`, once read.
     pub ended: Option<u64>,
     pub skipped: Skipped,
+    /// Outside input records: entities, open crossings, values left out.
+    pub inputs: Inputs,
     /// The step count when the walker last took a word from the stream. Steps
     /// after it ran on the code's word alone: straight code after the last
     /// stored decision, which a killed producer may never have executed.
@@ -260,6 +284,7 @@ impl<'a> Walker<'a> {
             wasm_frames: 0,
             ended: None,
             skipped: Skipped::default(),
+            inputs: Inputs::default(),
             fed_step: 0,
             cut: None,
             rec: Box::new(Record::empty()),
@@ -284,6 +309,8 @@ impl<'a> Walker<'a> {
         walker.realm_named = snapshot.realm_named;
         walker.ambiguous_callers = snapshot.ambiguous_callers;
         walker.ended = snapshot.ended;
+        walker.skipped = snapshot.skipped.clone();
+        walker.inputs = snapshot.inputs.clone();
         walker.frames = snapshot.frames.clone();
         walker.wasm_frames = walker
             .frames
@@ -302,6 +329,8 @@ impl<'a> Walker<'a> {
             ambiguous_callers: self.ambiguous_callers,
             ended: self.ended,
             frames: self.frames.clone(),
+            skipped: self.skipped.clone(),
+            inputs: self.inputs.clone(),
         }
     }
 
@@ -495,6 +524,10 @@ impl<'a> Walker<'a> {
             self.cursor.take_record(&mut self.rec)?;
             self.note()?;
             halt_on!(s.record(self, &self.rec));
+            // A stream may hold nothing but annotations for a long stretch
+            // (events, outside inputs): the sink must be able to stop or
+            // checkpoint inside it, and the state here is consistent.
+            halt_on!(s.boundary(self));
         }
     }
 
@@ -544,8 +577,12 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
+            kind::HOST_ENTITY..=kind::HOST_GET => {
+                self.inputs.apply(&self.rec, &self.reg, &mut self.skipped)?;
+            }
             kind::STREAM_END => {
                 fixed(1)?;
+                self.inputs.close_group(index)?;
                 if self.rec.words[0] != index {
                     return Err(StreamError::at_word(
                         Reason::BadSelfIndex,
@@ -577,9 +614,10 @@ impl<'a> Walker<'a> {
             | kind::WASM_INSTANCE
             | kind::JS_FUNCTION => {}
             _ => {
-                // A kind this reader does not decode: its words are stepped over.
+                // A kind this reader does not decode: its words are stepped over
+                // and the stream is reported as not fully understood.
                 self.skipped.records += 1;
-                self.skipped.first.get_or_insert((index, k));
+                self.skipped.first.get_or_insert((index, k, None));
             }
         }
         Ok(())

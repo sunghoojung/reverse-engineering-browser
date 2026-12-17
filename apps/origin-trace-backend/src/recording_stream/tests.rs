@@ -5,6 +5,8 @@ mod damage;
 mod decode;
 mod files;
 mod fuzz;
+mod golden;
+mod inputs;
 mod js_cases;
 mod js_ref;
 mod reader;

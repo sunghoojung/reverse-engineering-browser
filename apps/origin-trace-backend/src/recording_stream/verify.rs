@@ -10,6 +10,7 @@ use super::{
     build::BuildReport,
     error::{Reason, StreamError},
     index::Index,
+    inputs::InputSummary,
     source::{CHUNK_HEADER_BYTES, CHUNK_WORDS, ChunkMeta, Manifest, ManifestStream},
 };
 use serde::Serialize;
@@ -126,6 +127,8 @@ pub struct Verdict {
     pub cut_at: Option<u64>,
     pub ended_at: Option<u64>,
     pub unknown_records: u64,
+    /// Outside input records, by count: no value is in here.
+    pub outside_inputs: InputSummary,
 }
 
 /// Conditions 1 and 2 from the manifest and the chunk files.
@@ -368,15 +371,37 @@ pub fn check_walk(
         });
     }
     if five.is_none() {
-        five = Some(if let Some((word, k)) = report.first_skipped {
-            Condition::fail(
-                5,
+        let skipped = report.first_skipped.map(|(word, k, sub)| {
+            let what = match sub {
+                Some(sub) => format!(
+                    "{} sub-kind {sub}",
+                    super::words::kind_name(k)
+                ),
+                None => format!("record kind {k:#04x}"),
+            };
+            (
+                word,
                 format!(
-                    "record kind {k:#04x} is not understood by this reader ({} such records): the stream is not fully understood",
+                    "{what} is not understood by this reader ({} such records): this reader is older than the recording and the stream is not fully understood",
                     report.skipped_records
                 ),
-                Some((word, 0)),
             )
+        });
+        let lost = report.inputs.first_lost.map(|(word, reason)| {
+            (
+                word,
+                format!(
+                    "a value was not kept (reason {reason}) and no limit of the design explains it ({} such values): the recording is incomplete",
+                    report.inputs.values_lost
+                ),
+            )
+        });
+        let first = match (skipped, lost) {
+            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
+            (a, b) => a.or(b),
+        };
+        five = Some(if let Some((word, message)) = first {
+            Condition::fail(5, message, Some((word, 0)))
         } else if walked && report.drained {
             Condition::pass(5)
         } else if walked && report.cut.is_some() && producer_gone {
@@ -441,5 +466,6 @@ pub fn assemble(
         cut_at: report.and_then(|r| r.cut),
         ended_at: report.and_then(|r| r.ended),
         unknown_records: report.map_or(0, |r| r.skipped_records),
+        outside_inputs: report.map_or_else(InputSummary::default, |r| r.inputs),
     }
 }

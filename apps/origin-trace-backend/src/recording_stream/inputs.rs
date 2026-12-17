@@ -1,0 +1,876 @@
+//! Outside input records, kinds `0x30` to `0x3c`
+//! ([contract](../../../../protocol/native-recording-stream-v1.md), "Outside
+//! inputs").
+//!
+//! A crossing is a place where page code meets what is not page code: the
+//! embedder or the machine. This decoder reads one record at a time and holds
+//! only a few numbers between them, so a crossing of any size costs no more
+//! memory than its largest record (255 words), and the walk can stop and
+//! start again at any checkpoint.
+//!
+//! What it checks:
+//!
+//! - each record against its layout: the words it names, the cells in them,
+//!   the fields that must be 0;
+//! - every number a cell names against what the stream defined before it: the
+//!   blob of a string, the entity of an object (inside a group of entity
+//!   records a cell may name an entity the group defines later);
+//! - the nesting: a `host_return` closes the `host_call` that is open, a
+//!   `host_exit` the `host_enter`;
+//! - that no value was left out: a `not kept` cell for the reasons 1, 2, 3 and
+//!   8 is a defect of the recording, and the stream is then not complete.
+//!
+//! A sub-kind this reader does not know (a write kind, a read kind, a
+//! callback kind added after it was written) is counted and shown by its
+//! number, and decoding goes on: the stream is then "not fully understood",
+//! never silently complete.
+//!
+//! Values never leave this module. The counts and numbers it keeps are not
+//! content; what a string or a buffer holds stays in the stream and in the
+//! blobs behind the content permission.
+use serde::Serialize;
+
+use super::{
+    cursor::Record,
+    error::{Reason, Result, StreamError},
+    registry::Registry,
+    walk::Skipped,
+    words::{blob, kind},
+};
+
+/// A crossing the walker is inside.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Open {
+    /// A `host_call` of this callback entity.
+    Call(u64),
+    /// A `host_enter`.
+    Enter,
+}
+
+/// The last entity record of a run of entity records: the contract's *group*.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Group {
+    /// The entity defined last, and its kind.
+    pub entity: u64,
+    pub kind: u8,
+    /// The highest entity number any cell of the group names.
+    pub reach: u64,
+}
+
+/// What the decoder keeps between two outside input records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Inputs {
+    /// Outside input records read.
+    pub records: u64,
+    /// Entities defined so far; the next is `entities + 1`.
+    pub entities: u64,
+    /// `host_call` and `host_enter` records read.
+    pub crossings: u64,
+    /// `not kept` cells that no limit explains (reasons 1, 2, 3 and 8).
+    pub lost: u64,
+    /// The first of them: the word it stands in and its reason.
+    pub first_lost: Option<(u64, u8)>,
+    pub group: Option<Group>,
+    /// Crossings opened and not closed yet, the innermost last.
+    pub open: Vec<Open>,
+}
+
+/// What the verdict says of the outside inputs, without any value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct InputSummary {
+    pub records: u64,
+    pub entities: u64,
+    /// `host_call` and `host_enter` records.
+    pub crossings: u64,
+    /// Crossings still open at the end of the words read.
+    pub open_crossings: u64,
+    /// Values the recording could have kept and did not.
+    pub values_lost: u64,
+    /// The word of the first of them and its reason.
+    pub first_lost: Option<(u64, u8)>,
+}
+
+impl InputSummary {
+    pub fn to_text(&self) -> String {
+        let (word, reason) = self.first_lost.map_or((-1, 0), |(w, r)| (w as i64, r));
+        format!(
+            "{},{},{},{},{},{word},{reason}",
+            self.records, self.entities, self.crossings, self.open_crossings, self.values_lost
+        )
+    }
+
+    pub fn from_text(text: &str) -> Option<Self> {
+        let n: Vec<i64> = text
+            .split(',')
+            .map(|p| p.parse().ok())
+            .collect::<Option<_>>()?;
+        let [records, entities, crossings, open, lost, word, reason] = n[..] else {
+            return None;
+        };
+        Some(Self {
+            records: records as u64,
+            entities: entities as u64,
+            crossings: crossings as u64,
+            open_crossings: open as u64,
+            values_lost: lost as u64,
+            first_lost: (word >= 0).then_some((word as u64, reason as u8)),
+        })
+    }
+}
+
+impl Inputs {
+    pub fn summary(&self) -> InputSummary {
+        InputSummary {
+            records: self.records,
+            entities: self.entities,
+            crossings: self.crossings,
+            open_crossings: self.open.len() as u64,
+            values_lost: self.lost,
+            first_lost: self.first_lost,
+        }
+    }
+}
+
+const ENTITY_KINDS: std::ops::RangeInclusive<u8> = 1..=12;
+const ENTITY_VIEW: u8 = 7;
+const ENTITY_SYMBOL: u8 = 11;
+const ENTITY_FUNCTION: u8 = 2;
+const ENTITY_ARRAY: u8 = 4;
+const ENTITY_CALLBACK: u8 = 12;
+
+/// The reasons a `not kept` cell can name, and which of them mean the
+/// recording lost a value it could have kept.
+const NOT_KEPT_REASONS: std::ops::RangeInclusive<u8> = 1..=9;
+
+pub fn lost_reason(reason: u8) -> bool {
+    matches!(reason, 1 | 2 | 3 | 8)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Cell {
+    Undefined,
+    Null,
+    Bool,
+    Int,
+    Double,
+    Hole,
+    Attributes,
+    /// A short string, `string1` or `string2`.
+    Str,
+    Big,
+    Object(u8),
+    NotKept(u8),
+}
+
+impl Cell {
+    fn is_string(self) -> bool {
+        self == Cell::Str
+    }
+    fn is_key(self) -> bool {
+        matches!(self, Cell::Str | Cell::Int | Cell::Object(ENTITY_SYMBOL))
+    }
+    /// A cell that is a value: not a marker of the layout.
+    fn is_value(self) -> bool {
+        !matches!(self, Cell::Hole | Cell::Attributes)
+    }
+}
+
+/// One record's words, read as raw words and cells.
+struct Reader<'a> {
+    rec: &'a Record,
+    reg: &'a Registry,
+    at: usize,
+    /// The highest entity number a cell named.
+    reach: u64,
+    lost: u64,
+    first_lost: Option<(u64, u8)>,
+}
+
+impl<'a> Reader<'a> {
+    fn new(rec: &'a Record, reg: &'a Registry) -> Self {
+        Self {
+            rec,
+            reg,
+            at: 0,
+            reach: 0,
+            lost: 0,
+            first_lost: None,
+        }
+    }
+
+    fn bad(&self, message: impl Into<String>) -> StreamError {
+        let word = self.rec.index + self.at as u64;
+        StreamError::at_word(Reason::BadWord, word, message)
+    }
+
+    fn rest(&self) -> usize {
+        self.rec.count - self.at
+    }
+
+    fn raw(&mut self) -> Result<u64> {
+        if self.at >= self.rec.count {
+            return Err(self.bad("an outside input record ends before its layout does"));
+        }
+        let word = self.rec.words[self.at];
+        self.at += 1;
+        Ok(word)
+    }
+
+    fn done(&self) -> Result<()> {
+        if self.at == self.rec.count {
+            Ok(())
+        } else {
+            Err(self.bad("an outside input record names words past its layout"))
+        }
+    }
+
+    /// A blob a cell names: defined before this record, an input value, and
+    /// of a length its tag can hold.
+    fn blob(&self, number: u64, even: bool, nonempty: bool) -> Result<()> {
+        let word = self.rec.index + self.at as u64;
+        let Some(info) = self.reg.blob(number).filter(|b| b.begin < self.rec.index) else {
+            return Err(StreamError::at_word(
+                Reason::Undefined,
+                word,
+                format!("a cell names blob {number}, which the stream has not defined"),
+            ));
+        };
+        if info.kind != blob::INPUT_VALUE {
+            return Err(StreamError::at_word(
+                Reason::BadBlob,
+                word,
+                format!("a cell names blob {number}, which is not an input value"),
+            ));
+        }
+        if (even && info.len % 2 != 0) || (nonempty && info.len == 0) {
+            return Err(StreamError::at_word(
+                Reason::BadBlob,
+                word,
+                format!("blob {number} has a length its cell cannot hold"),
+            ));
+        }
+        Ok(())
+    }
+
+    fn cell(&mut self) -> Result<Cell> {
+        let word = self.raw()?;
+        let (tag, data) = ((word >> 56) as u8, word & ((1 << 56) - 1));
+        let unused = |this: &Self, cell: Cell| -> Result<Cell> {
+            if data == 0 {
+                Ok(cell)
+            } else {
+                Err(this.bad("a cell has data its tag does not use"))
+            }
+        };
+        match tag {
+            0x00 => unused(self, Cell::Undefined),
+            0x01 => unused(self, Cell::Null),
+            0x02 | 0x03 => unused(self, Cell::Bool),
+            0x04 => Ok(Cell::Int),
+            0x05 => {
+                unused(self, Cell::Double)?;
+                // The IEEE 754 bits, whatever they are.
+                self.raw()?;
+                Ok(Cell::Double)
+            }
+            0x06 => unused(self, Cell::Hole),
+            0x07 if data & !7 == 0 => Ok(Cell::Attributes),
+            0x08..=0x0a if data >= 1 => {
+                self.blob(data, tag == 0x09, tag == 0x0a)?;
+                Ok(if tag == 0x0a { Cell::Big } else { Cell::Str })
+            }
+            0x0c => {
+                let (entity_kind, number) = ((data >> 48) as u8, data & ((1 << 48) - 1));
+                if !ENTITY_KINDS.contains(&entity_kind) || number == 0 {
+                    return Err(self.bad("an object cell names no entity kind or number"));
+                }
+                self.reach = self.reach.max(number);
+                Ok(Cell::Object(entity_kind))
+            }
+            0x0d => {
+                let reason = (data >> 48) as u8;
+                if !NOT_KEPT_REASONS.contains(&reason) {
+                    return Err(self.bad("a not kept cell names an unknown reason"));
+                }
+                self.note_lost(reason);
+                Ok(Cell::NotKept(reason))
+            }
+            0x10..=0x17 => {
+                let length = (tag - 0x10) as u32;
+                if length < 7 && data >> (8 * length) != 0 {
+                    return Err(self.bad("a short string has bytes past its length"));
+                }
+                Ok(Cell::Str)
+            }
+            _ => Err(self.bad(format!("a cell has the reserved tag {tag:#04x}"))),
+        }
+    }
+
+    /// Counts a value the recording could have kept and did not.
+    fn note_lost(&mut self, reason: u8) {
+        if lost_reason(reason) {
+            self.lost += 1;
+            self.first_lost
+                .get_or_insert((self.rec.index + self.at as u64, reason));
+        }
+    }
+
+    fn value(&mut self) -> Result<Cell> {
+        let cell = self.cell()?;
+        if !cell.is_value() {
+            return Err(self.bad("a hole or attributes cell stands where a value does"));
+        }
+        Ok(cell)
+    }
+
+    fn expect(&mut self, what: &str, ok: impl Fn(Cell) -> bool) -> Result<Cell> {
+        let cell = self.cell()?;
+        if !ok(cell) {
+            return Err(self.bad(format!("a cell is not {what}")));
+        }
+        Ok(cell)
+    }
+
+    fn string_or_undefined(&mut self) -> Result<Cell> {
+        self.expect("a string or undefined", |c| {
+            c == Cell::Str || c == Cell::Undefined
+        })
+    }
+
+    fn string(&mut self) -> Result<Cell> {
+        self.expect("a string", Cell::is_string)
+    }
+
+    fn object(&mut self) -> Result<Cell> {
+        self.expect("an object", |c| matches!(c, Cell::Object(_)))
+    }
+
+    fn int(&mut self) -> Result<Cell> {
+        self.expect("an integer", |c| c == Cell::Int)
+    }
+
+    fn flag(&mut self) -> Result<Cell> {
+        self.expect("a flag", |c| matches!(c, Cell::Int | Cell::Bool))
+    }
+
+    fn key(&mut self) -> Result<Cell> {
+        self.expect("a key", Cell::is_key)
+    }
+
+    /// A count word and that many cells, to the end of the record. A record
+    /// that could not hold them all ends with one `not kept` cell of reason 3.
+    fn counted(&mut self) -> Result<()> {
+        let count = self.raw()?;
+        let (mut n, mut last) = (0u64, None);
+        while self.rest() > 0 {
+            last = Some(self.value()?);
+            n += 1;
+        }
+        if n == count || (n == count + 1 && last == Some(Cell::NotKept(3))) {
+            Ok(())
+        } else {
+            Err(self.bad(format!("a record counts {count} cells and holds {n}",)))
+        }
+    }
+}
+
+fn reserved(rec: &Record, mask: u64) -> Result<()> {
+    if rec.header.payload & !mask != 0 {
+        return Err(StreamError::at_word(
+            Reason::BadWord,
+            rec.index,
+            format!(
+                "{} sets bits its layout reserves",
+                super::words::kind_name(rec.header.kind)
+            ),
+        ));
+    }
+    Ok(())
+}
+
+impl Inputs {
+    /// Checks that no cell of the last group names an entity the stream never
+    /// defined. Called when something other than a group record arrives.
+    pub fn close_group(&mut self, at: u64) -> Result<()> {
+        if let Some(group) = self.group.take()
+            && group.reach > self.entities
+        {
+            return Err(StreamError::at_word(
+                Reason::Undefined,
+                at,
+                format!(
+                    "a cell names entity {}, and the stream defines {} entities",
+                    group.reach, self.entities
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Reads one record of kind `0x30` to `0x3c`.
+    pub fn apply(&mut self, rec: &Record, reg: &Registry, skipped: &mut Skipped) -> Result<()> {
+        let k = rec.header.kind;
+        if !matches!(k, kind::HOST_ENTITY | kind::HOST_SLOTS | kind::HOST_BUFFER) {
+            self.close_group(rec.index)?;
+        }
+        self.records += 1;
+        let mut r = Reader::new(rec, reg);
+        let unknown = match k {
+            kind::HOST_ENTITY => self.entity(&mut r)?,
+            kind::HOST_SLOTS => self.slots(&mut r)?,
+            kind::HOST_CALL => self.call(&mut r)?,
+            kind::HOST_RETURN => self.ret(&mut r)?,
+            kind::HOST_ENTER => self.enter(&mut r)?,
+            kind::HOST_EXIT => self.exit(&mut r)?,
+            kind::HOST_BUFFER => self.buffer(&mut r)?,
+            kind::HOST_SETTLE => settle(&mut r)?,
+            kind::HOST_CALLBACK => callback(&mut r)?,
+            kind::HOST_READ => read(&mut r)?,
+            kind::HOST_LABEL => label(&mut r)?,
+            kind::HOST_WRITE => write(&mut r)?,
+            kind::HOST_GET => get(&mut r)?,
+            _ => unreachable!("only kinds 0x30 to 0x3c are read here"),
+        };
+        if let Some(sub) = unknown {
+            skipped.records += 1;
+            skipped.first.get_or_insert((rec.index, k, Some(sub)));
+        } else {
+            r.done()?;
+        }
+        self.lost += r.lost;
+        if let Some(first) = r.first_lost {
+            self.first_lost.get_or_insert(first);
+        }
+        match &mut self.group {
+            Some(group) => group.reach = group.reach.max(r.reach),
+            None if r.reach > self.entities => {
+                return Err(StreamError::at_word(
+                    Reason::Undefined,
+                    rec.index,
+                    format!(
+                        "a cell names entity {}, and the stream defines {} entities",
+                        r.reach, self.entities
+                    ),
+                ));
+            }
+            None => {}
+        }
+        Ok(())
+    }
+
+    fn entity(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let rec = r.rec;
+        let number = rec.header.payload;
+        if number != self.entities + 1 {
+            return Err(StreamError::at_word(
+                Reason::BadWord,
+                rec.index,
+                format!(
+                    "entity {number} follows {} entities: numbers count up from 1",
+                    self.entities
+                ),
+            ));
+        }
+        let descriptor = r.raw()?;
+        let (entity_kind, flags) = ((descriptor >> 56) as u8, (descriptor >> 48) as u8);
+        if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x3f != 0 {
+            return Err(r.bad("an entity descriptor names an unknown kind or flag"));
+        }
+        r.string_or_undefined()?;
+        match entity_kind {
+            ENTITY_FUNCTION => {
+                r.raw()?;
+            }
+            ENTITY_VIEW => {
+                r.object()?;
+                r.int()?;
+                r.int()?;
+            }
+            ENTITY_CALLBACK => {
+                r.int()?;
+            }
+            _ => {}
+        }
+        self.entities = number;
+        let group = self.group.get_or_insert(Group {
+            entity: number,
+            kind: entity_kind,
+            reach: 0,
+        });
+        group.entity = number;
+        group.kind = entity_kind;
+        Ok(None)
+    }
+
+    fn slots(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let rec = r.rec;
+        let number = rec.header.payload;
+        if number == 0 || number > self.entities {
+            return Err(StreamError::at_word(
+                Reason::Undefined,
+                rec.index,
+                format!("host_slots names entity {number}, which the stream has not defined"),
+            ));
+        }
+        r.raw()?;
+        // The kind says how to group the items. A piece of an entity that is
+        // not the one just defined is checked cell by cell only.
+        let kind = self.group.filter(|g| g.entity == number).map(|g| g.kind);
+        match kind {
+            Some(ENTITY_ARRAY) => {
+                while r.rest() > 0 {
+                    r.expect("an element", |c| c != Cell::Attributes)?;
+                }
+            }
+            Some(_) => {
+                while r.rest() > 0 {
+                    if r.expect("a key or attributes", |c| {
+                        c == Cell::Attributes || c.is_key()
+                    })? == Cell::Attributes
+                    {
+                        r.key()?;
+                    }
+                    r.value()?;
+                }
+            }
+            None => {
+                while r.rest() > 0 {
+                    r.cell()?;
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn buffer(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let rec = r.rec;
+        let (flags, entity) = (
+            rec.header.payload >> 42,
+            rec.header.payload & ((1 << 42) - 1),
+        );
+        if entity == 0 || entity > self.entities || flags > 2 {
+            return Err(StreamError::at_word(
+                Reason::BadWord,
+                rec.index,
+                "host_buffer names an entity the stream has not defined, or an unknown flag",
+            ));
+        }
+        let _offset = r.raw()?;
+        let length = r.raw()?;
+        match flags {
+            0 => {
+                let number = r.raw()?;
+                let held = reg_blob(r, number)?;
+                if held != length {
+                    return Err(r.bad(format!(
+                        "host_buffer says {length} bytes and blob {number} holds {held}"
+                    )));
+                }
+            }
+            1 => {
+                let words = length.div_ceil(8) as usize;
+                if r.rest() != words {
+                    return Err(r.bad("host_buffer's inline bytes do not fill its words"));
+                }
+                let mut last = 0;
+                for _ in 0..words {
+                    last = r.raw()?;
+                }
+                let pad = (8 - length % 8) % 8;
+                if pad > 0 && last >> (8 * (8 - pad)) != 0 {
+                    return Err(r.bad("host_buffer's padding is not 0"));
+                }
+            }
+            _ => {
+                let reason = r.raw()?;
+                if !(1..=9).contains(&reason) {
+                    return Err(r.bad("host_buffer names an unknown reason"));
+                }
+                r.note_lost(reason as u8);
+            }
+        }
+        Ok(None)
+    }
+
+    fn call(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let payload = r.rec.header.payload;
+        let (call_kind, callback) = ((payload >> 42) as u32, payload & ((1 << 42) - 1));
+        if callback == 0 || callback > self.entities {
+            return Err(StreamError::at_word(
+                Reason::Undefined,
+                r.rec.index,
+                "host_call names a callback the stream has not defined",
+            ));
+        }
+        self.crossings += 1;
+        self.open.push(Open::Call(callback));
+        if !(1..=17).contains(&call_kind) {
+            return Ok(Some(call_kind));
+        }
+        r.value()?;
+        r.expect("a key, the new target or undefined", |c| {
+            c == Cell::Undefined || matches!(c, Cell::Object(_)) || c.is_key()
+        })?;
+        r.counted()?;
+        Ok(None)
+    }
+
+    fn ret(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let payload = r.rec.header.payload;
+        let (flags, callback) = ((payload >> 42) as u32, payload & ((1 << 42) - 1));
+        if flags > 0xf {
+            return Err(StreamError::at_word(
+                Reason::BadWord,
+                r.rec.index,
+                "host_return sets a flag its layout reserves",
+            ));
+        }
+        match self.open.pop() {
+            Some(Open::Call(open)) if open == callback => {}
+            other => {
+                return Err(StreamError::at_word(
+                    Reason::Inconsistent,
+                    r.rec.index,
+                    format!(
+                        "host_return closes callback {callback} and the open crossing is {other:?}"
+                    ),
+                ));
+            }
+        }
+        if flags & 6 == 0 {
+            r.value()?;
+        }
+        Ok(None)
+    }
+
+    fn enter(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        let payload = r.rec.header.payload;
+        let (entry, flags) = ((payload & 0xff) as u32, ((payload >> 8) & 0xff) as u32);
+        reserved(r.rec, 0xffff)?;
+        self.crossings += 1;
+        self.open.push(Open::Enter);
+        if !(1..=4).contains(&entry) {
+            return Ok(Some(entry));
+        }
+        if flags & !u32::from(entry == 4) != 0 {
+            return Err(r.bad("host_enter sets a flag its entry kind does not have"));
+        }
+        r.value()?;
+        r.value()?;
+        r.counted()?;
+        Ok(None)
+    }
+
+    fn exit(&mut self, r: &mut Reader) -> Result<Option<u32>> {
+        reserved(r.rec, 0xff)?;
+        let flags = r.rec.header.payload;
+        if flags > 3 {
+            return Err(StreamError::at_word(
+                Reason::BadWord,
+                r.rec.index,
+                "host_exit sets a flag its layout reserves",
+            ));
+        }
+        if self.open.pop() != Some(Open::Enter) {
+            return Err(StreamError::at_word(
+                Reason::Inconsistent,
+                r.rec.index,
+                "host_exit closes no host_enter",
+            ));
+        }
+        if flags & 2 == 0 {
+            r.value()?;
+        }
+        Ok(None)
+    }
+}
+
+/// The length of blob `number`, which a `host_buffer` names.
+fn reg_blob(r: &Reader, number: u64) -> Result<u64> {
+    r.reg
+        .blob(number)
+        .filter(|b| b.begin < r.rec.index && b.kind == blob::INPUT_VALUE)
+        .map(|b| b.len)
+        .ok_or_else(|| {
+            StreamError::at_word(
+                Reason::Undefined,
+                r.rec.index,
+                format!("host_buffer names blob {number}, which is not a defined input value"),
+            )
+        })
+}
+
+fn settle(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 1)?;
+    r.object()?;
+    r.value()?;
+    Ok(None)
+}
+
+fn label(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 0xff)?;
+    let label = r.rec.header.payload as u32;
+    if !(1..=5).contains(&label) {
+        return Ok(Some(label));
+    }
+    r.string()?;
+    Ok(None)
+}
+
+fn callback(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 0xffff)?;
+    let which = r.rec.header.payload as u32;
+    match which {
+        1 => {
+            r.value()?;
+            r.flag()?;
+            r.value()?;
+        }
+        2 => {
+            r.value()?;
+            r.flag()?;
+        }
+        3 => {
+            r.string_or_undefined()?;
+            r.value()?;
+            r.int()?;
+            let count = r.raw()?;
+            if count > 127 {
+                return Err(r.bad("a dynamic import names more attributes than a record holds"));
+            }
+            for _ in 0..2 * count {
+                r.string()?;
+            }
+            r.expect("an object or undefined", |c| {
+                c == Cell::Undefined || matches!(c, Cell::Object(_))
+            })?;
+        }
+        4 | 12 => {
+            r.object()?;
+        }
+        5 | 10 => {
+            r.flag()?;
+        }
+        6 | 7 | 9 | 13 => {
+            if which == 6 || which == 7 {
+                r.flag()?;
+            } else {
+                r.object()?;
+            }
+            r.value()?;
+        }
+        8 => {
+            r.object()?;
+            r.int()?;
+            r.value()?;
+        }
+        11 => {
+            r.string_or_undefined()?;
+            r.string_or_undefined()?;
+        }
+        other => return Ok(Some(other)),
+    }
+    Ok(None)
+}
+
+fn read(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 0xffff)?;
+    let payload = r.rec.header.payload;
+    let (which, flags) = ((payload & 0xff) as u32, ((payload >> 8) & 0xff) as u32);
+    match which {
+        1 => {
+            if flags & !1 != 0 {
+                return Err(r.bad("a clock read sets a flag its layout reserves"));
+            }
+            if flags == 0 {
+                r.raw()?;
+            }
+        }
+        2 | 8 => {
+            r.raw()?;
+        }
+        3 => {
+            if flags > 2 {
+                return Err(r.bad("an Atomics.wait read names an unknown outcome"));
+            }
+        }
+        4 => {
+            r.raw()?;
+            r.raw()?;
+        }
+        5 => {
+            let what = r.raw()?;
+            if !(1..=5).contains(&what) {
+                return Err(r.bad("a memory limit read names an unknown limit"));
+            }
+            r.raw()?;
+        }
+        6 => {
+            if flags & !1 != 0 {
+                return Err(r.bad("a configuration read sets a flag its layout reserves"));
+            }
+            for _ in 0..4 {
+                r.string_or_undefined()?;
+            }
+            r.int()?;
+        }
+        7 => {
+            r.object()?;
+            r.int()?;
+        }
+        9 => {
+            if !matches!(flags, 0 | 2) {
+                return Err(r.bad("an Atomics.waitAsync read names an unknown outcome"));
+            }
+            r.object()?;
+        }
+        other => return Ok(Some(other)),
+    }
+    Ok(None)
+}
+
+fn target_key_values(r: &mut Reader, keyed: bool, values: usize) -> Result<()> {
+    r.object()?;
+    if keyed {
+        r.key()?;
+    }
+    for _ in 0..values {
+        r.value()?;
+    }
+    Ok(())
+}
+
+fn write(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 0xff)?;
+    let which = r.rec.header.payload as u32;
+    // Every cell after the target is a first crossing towards the page.
+    match which {
+        1 | 2 | 7 | 8 => target_key_values(r, true, 1)?,
+        3 => {
+            target_key_values(r, true, 3)?;
+            r.int()?;
+        }
+        4 | 9 => target_key_values(r, true, 0)?,
+        5 | 11 | 12 => target_key_values(r, false, 1)?,
+        6 => {
+            r.object()?;
+            r.int()?;
+        }
+        10 | 13 => target_key_values(r, false, 0)?,
+        other => return Ok(Some(other)),
+    }
+    Ok(None)
+}
+
+fn get(r: &mut Reader) -> Result<Option<u32>> {
+    reserved(r.rec, 0xff)?;
+    let which = r.rec.header.payload as u32;
+    if !(1..=4).contains(&which) {
+        return Ok(Some(which));
+    }
+    r.object()?;
+    // A key is a string, an integer, a symbol, or undefined for the prototype.
+    r.expect("a key or undefined", |c| c == Cell::Undefined || c.is_key())?;
+    r.value()?;
+    Ok(None)
+}

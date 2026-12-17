@@ -262,8 +262,16 @@ impl World {
         self.truth.push((inst, func, off));
     }
 
-    /// Called before an instruction runs: the termination check.
-    fn tick(&mut self, inst: u32, func: u32, off: u32) -> Result<(), Exc> {
+    /// Called before an instruction runs: time passes. Termination is only
+    /// noticed at the stack checks, in a function's prologue and at a loop
+    /// header, which is where V8 looks for it.
+    fn tick(&mut self, _inst: u32, _func: u32, _off: u32) -> Result<(), Exc> {
+        self.fuel = self.fuel.saturating_sub(1);
+        Ok(())
+    }
+
+    /// The stack check of a loop header, `off` the offset of its `loop`.
+    fn check_loop(&mut self, inst: u32, func: u32, off: u32) -> Result<(), Exc> {
         if self.fuel == 0 {
             self.w.record(
                 0x28,
@@ -273,7 +281,6 @@ impl World {
             self.stopped = true;
             return Err(Exc::Stop);
         }
-        self.fuel -= 1;
         Ok(())
     }
 
@@ -303,7 +310,7 @@ impl World {
             self.exec_from = Some(self.w.words.len());
         }
         self.w.record(0x22, fn_ref(inst, func), &[caller as u64]);
-        let r = self.call(inst, func);
+        let r = self.call(inst, func, Some(caller));
         r.map_err(|e| {
             self.flush_unwound();
             e
@@ -315,17 +322,21 @@ impl World {
         self.enter(inst, func, NO_CALLER)
     }
 
-    fn call(&mut self, mut inst: u32, mut func: u32) -> Result<(), Exc> {
+    /// `entered` is the caller word of the `wasm_enter` that started this
+    /// activation, when the host started it: a tail call then appends the
+    /// record again for the callee.
+    fn call(&mut self, mut inst: u32, mut func: u32, entered: Option<u32>) -> Result<(), Exc> {
         loop {
             self.frames += 1;
             if !self.ablate.prologue_bit {
                 self.bit(true);
             }
-            if self.frames > self.max_depth {
+            if self.frames > self.max_depth || self.fuel == 0 {
+                let reason: u64 = if self.frames > self.max_depth { 2 } else { 1 };
                 self.w.record(
                     0x28,
                     fn_ref(inst, func),
-                    &[PROLOGUE as u64 | 2 << 32, self.counted(self.frames)],
+                    &[PROLOGUE as u64 | reason << 32, self.counted(self.frames)],
                 );
                 self.frames -= 1;
                 self.unwound += 1;
@@ -350,6 +361,9 @@ impl World {
                 Ok(Flow::Tail(i, f, host)) => {
                     if host {
                         return self.host(i, f);
+                    }
+                    if let Some(caller) = entered {
+                        self.w.record(0x22, fn_ref(i, f), &[caller as u64]);
                     }
                     inst = i;
                     func = f;
@@ -401,9 +415,9 @@ impl World {
         if host {
             self.host(inst, func)?;
         } else {
-            self.call(inst, func)?;
+            self.call(inst, func, None)?;
         }
-        if !self.ablate.return_bit && (host || record || target < imports) {
+        if !self.ablate.return_bit {
             self.bit(false);
         }
         Ok(Flow::Next)
@@ -466,7 +480,9 @@ impl World {
             }
             Node::Loop(start, body, end) => {
                 self.at(fr, *start)?;
+                let header = self.func(fr.inst, fr.func).off[*start];
                 loop {
+                    self.check_loop(fr.inst, fr.func, header)?;
                     fr.labels.push(true);
                     let flow = self.nodes(fr, body);
                     fr.labels.pop();

@@ -13,7 +13,6 @@ use super::{
     source::{ManifestStream, Recording, StreamFiles, WordSource},
     verify::{self, CoverageBits, Verdict},
     walk::{Snapshot, Walker},
-    words::Pos,
 };
 use serde::Serialize;
 use std::{
@@ -183,15 +182,7 @@ impl StreamReader {
 
     /// A walker at the start of the stream.
     pub fn walker_start<'a>(&'a self) -> Result<Walker<'a>> {
-        let snapshot = Snapshot {
-            pos: Pos::new(0, 0),
-            step: 0,
-            last_realm: 0,
-            realm_named: false,
-            ambiguous_callers: 0,
-            ended: None,
-            frames: Vec::new(),
-        };
+        let snapshot = Snapshot::start();
         let reg = self.registry()?;
         // The registry of the index may be ahead of word 0: its applied
         // records are not applied twice.

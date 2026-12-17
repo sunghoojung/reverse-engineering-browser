@@ -194,7 +194,8 @@ fn a_cut_record_fails_unless_the_producer_died() {
 #[test]
 fn a_record_kind_the_reader_does_not_decode_makes_the_stream_not_understood() {
     let mut w = looped_world(3, 1);
-    w.w.record(0x30, 0, &[1]);
+    // 0x3d is reserved: no reader decodes it yet.
+    w.w.record(0x3d, 0, &[1]);
     let at = w.w.words.len() as u64 - 2;
     let v = verdict(w.finish().0, "ended", true);
     assert_eq!(failure(&v), (5, Some(at)), "{v:#?}");

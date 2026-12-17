@@ -51,6 +51,20 @@ pub mod kind {
     pub const WASM_GROW: u8 = 0x29;
     pub const WASM_SUSPEND: u8 = 0x2a;
     pub const WASM_RESUME: u8 = 0x2b;
+    pub const HOST_ENTITY: u8 = 0x30;
+    pub const HOST_SLOTS: u8 = 0x31;
+    pub const HOST_CALL: u8 = 0x32;
+    pub const HOST_RETURN: u8 = 0x33;
+    pub const HOST_ENTER: u8 = 0x34;
+    pub const HOST_EXIT: u8 = 0x35;
+    pub const HOST_BUFFER: u8 = 0x36;
+    pub const HOST_SETTLE: u8 = 0x37;
+    pub const HOST_CALLBACK: u8 = 0x38;
+    pub const HOST_READ: u8 = 0x39;
+    pub const HOST_LABEL: u8 = 0x3a;
+    pub const HOST_WRITE: u8 = 0x3b;
+    pub const HOST_GET: u8 = 0x3c;
+    /// The first and last kind of the outside inputs. `0x3d` is reserved.
     pub const HOST_FIRST: u8 = 0x30;
     pub const HOST_LAST: u8 = 0x3d;
 }
@@ -96,7 +110,20 @@ pub fn kind_name(kind: u8) -> &'static str {
         WASM_GROW => "wasm_grow",
         WASM_SUSPEND => "wasm_suspend",
         WASM_RESUME => "wasm_resume",
-        HOST_FIRST..=HOST_LAST => "outside_input",
+        HOST_ENTITY => "host_entity",
+        HOST_SLOTS => "host_slots",
+        HOST_CALL => "host_call",
+        HOST_RETURN => "host_return",
+        HOST_ENTER => "host_enter",
+        HOST_EXIT => "host_exit",
+        HOST_BUFFER => "host_buffer",
+        HOST_SETTLE => "host_settle",
+        HOST_CALLBACK => "host_callback",
+        HOST_READ => "host_read",
+        HOST_LABEL => "host_label",
+        HOST_WRITE => "host_write",
+        HOST_GET => "host_get",
+        HOST_LAST => "reserved",
         _ => "unknown",
     }
 }
@@ -104,7 +131,7 @@ pub fn kind_name(kind: u8) -> &'static str {
 /// Whether this reader decodes the kind. A stream with a kind it only steps
 /// over is reported as not fully understood.
 pub fn kind_known(kind: u8) -> bool {
-    kind_name(kind) != "unknown" && !(kind::HOST_FIRST..=kind::HOST_LAST).contains(&kind)
+    !matches!(kind_name(kind), "unknown" | "reserved")
 }
 
 /// What one word is.

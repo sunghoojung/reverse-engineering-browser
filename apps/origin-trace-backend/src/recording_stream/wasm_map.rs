@@ -72,6 +72,13 @@ pub struct WOp {
     pub b: u32,
 }
 
+impl WOp {
+    /// The `loop` instruction itself: plain, and `b` is 1.
+    pub fn is_loop_header(&self) -> bool {
+        self.kind == WKind::Plain && self.b == 1
+    }
+}
+
 /// One catch clause of a `try_table` or a legacy `try`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Clause {
@@ -270,6 +277,10 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
                 stack.push(arena.len() - 1);
                 if kind == CtlKind::If {
                     wop.kind = WKind::If;
+                }
+                if kind == CtlKind::Loop {
+                    // The mark of a loop header, which a stop names.
+                    wop.b = 1;
                 }
             }
             Operator::Try { .. } => {

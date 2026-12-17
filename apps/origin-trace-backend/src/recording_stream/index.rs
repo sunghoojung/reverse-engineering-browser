@@ -13,9 +13,10 @@
 //! that is complete up to its last checkpoint and nothing beyond.
 use super::{
     error::{Reason, Result, StreamError},
+    inputs::{Group, Inputs, Open},
     registry::{Begin, BlobInfo, Import, InstanceInfo, JsFunction, ModuleInfo, Registry},
     stats::{Bloom, EventRow, FnStat, Stats},
-    walk::{Frame, FrameKind, FuncKey, Snapshot},
+    walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
     words::Pos,
 };
 use rusqlite::{Connection, OptionalExtension, params};
@@ -28,7 +29,7 @@ use std::{
 /// Words between two checkpoints: a jump to any place walks at most this many
 /// words (512 KiB) before it is there.
 pub const CHECKPOINT_WORDS: u64 = 65_536;
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -795,7 +796,7 @@ fn remove_files(path: &Path) {
 
 fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     let mut out = Vec::with_capacity(64 + s.frames.len() * 24);
-    out.push(1);
+    out.push(2);
     out.extend_from_slice(&s.pos.word.to_le_bytes());
     out.extend_from_slice(&s.pos.bits.to_le_bytes());
     out.extend_from_slice(&s.step.to_le_bytes());
@@ -813,6 +814,49 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
         out.extend_from_slice(&f.pc.to_le_bytes());
         out.extend_from_slice(&f.realm.to_le_bytes());
     }
+    let put = |out: &mut Vec<u8>, v: u64| out.extend_from_slice(&v.to_le_bytes());
+    put(&mut out, s.skipped.records);
+    match s.skipped.first {
+        Some((word, kind, sub)) => {
+            out.push(1);
+            put(&mut out, word);
+            out.push(kind);
+            out.push(sub.is_some() as u8);
+            out.extend_from_slice(&sub.unwrap_or(0).to_le_bytes());
+        }
+        None => out.push(0),
+    }
+    let i = &s.inputs;
+    for v in [i.records, i.entities, i.crossings, i.lost] {
+        put(&mut out, v);
+    }
+    match i.first_lost {
+        Some((word, reason)) => {
+            out.push(1);
+            put(&mut out, word);
+            out.push(reason);
+        }
+        None => out.push(0),
+    }
+    match i.group {
+        Some(g) => {
+            out.push(1);
+            put(&mut out, g.entity);
+            out.push(g.kind);
+            put(&mut out, g.reach);
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(&(i.open.len() as u32).to_le_bytes());
+    for open in &i.open {
+        put(
+            &mut out,
+            match open {
+                Open::Call(callback) => *callback,
+                Open::Enter => u64::MAX,
+            },
+        );
+    }
     out
 }
 
@@ -824,7 +868,7 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         at += n;
         Ok(slice)
     };
-    if take(1)?[0] != 1 {
+    if take(1)?[0] != 2 {
         return Err(bad());
     }
     let u64_ = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
@@ -866,6 +910,48 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
             realm,
         });
     }
+    let mut skipped = Skipped {
+        records: u64_(take(8)?),
+        first: None,
+    };
+    if take(1)?[0] != 0 {
+        let word = u64_(take(8)?);
+        let kind = take(1)?[0];
+        let has_sub = take(1)?[0] != 0;
+        let sub = u32_(take(4)?);
+        skipped.first = Some((word, kind, has_sub.then_some(sub)));
+    }
+    let mut inputs = Inputs {
+        records: u64_(take(8)?),
+        entities: u64_(take(8)?),
+        crossings: u64_(take(8)?),
+        lost: u64_(take(8)?),
+        ..Inputs::default()
+    };
+    if take(1)?[0] != 0 {
+        let word = u64_(take(8)?);
+        inputs.first_lost = Some((word, take(1)?[0]));
+    }
+    if take(1)?[0] != 0 {
+        let entity = u64_(take(8)?);
+        let kind = take(1)?[0];
+        let reach = u64_(take(8)?);
+        inputs.group = Some(Group {
+            entity,
+            kind,
+            reach,
+        });
+    }
+    let open = u32_(take(4)?) as usize;
+    if open > 1 << 26 {
+        return Err(bad());
+    }
+    for _ in 0..open {
+        inputs.open.push(match u64_(take(8)?) {
+            u64::MAX => Open::Enter,
+            callback => Open::Call(callback),
+        });
+    }
     Ok(Snapshot {
         pos: Pos::new(word, bits),
         step,
@@ -874,5 +960,7 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         ambiguous_callers,
         ended,
         frames,
+        skipped,
+        inputs,
     })
 }

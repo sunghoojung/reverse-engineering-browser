@@ -4,12 +4,12 @@
 /// The second layout adds the gap totals, the third the summary's counts,
 /// the fourth the debugger threads, the fifth their counts per kind, the
 /// sixth the broker refusals, the seventh the flow graph's record kind, the
-/// eighth and ninth the browser's stream end records, the tenth and eleventh
+/// eighth and ninth the browser's stream end records, the tenth to twelfth
 /// the end rows of the completeness record (a separate change that merges
-/// independently of this one), the twelfth the digests compiled script records
-/// claim a text for. The number does not depend on merge order, so a store
-/// folded by either change is refolded by the other.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/12";
+/// independently of this one), the thirteenth the digests compiled script
+/// records claim a text for. The number does not depend on merge order, so a
+/// store folded by either change is refolded by the other.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/13";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 

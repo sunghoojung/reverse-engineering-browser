@@ -606,6 +606,18 @@ agent and no inspector session. This experiment adds no probe to a hot path:
 V8's own breakpoint machinery does the pausing, so the only cost when the
 switch is absent is one command-line check per frame.
 
+`--reb-complete-recording` is the browser half of complete recording (see
+[the component README](overlay/components/reverse_engineering_browser/README.md)).
+`scripts/run-live-session.sh` passes it only for a session started with the
+"Complete recording (experiment)" option (`REB_COMPLETE_RECORDING=1`), and only
+after it finds the name `reb-recorder-socket` in the browser code it is about
+to start: the framework in a release build, `libchrome_dll.dylib` in a
+component build. That is the recorder's own switch. A Brave built before the
+recorder can already know `--reb-complete-recording`, and Chromium ignores a
+switch it does not know, so either would start a session that claims a
+recording it cannot make; the launcher refuses instead and says a newer build
+is needed.
+
 `browser/native_debugger_pause_host.cc` serves the socket and routes each
 command to the one authorized document, and holds two deadlines the renderer
 cannot time for itself: the 60 second lease over a pause, started from the

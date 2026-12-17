@@ -203,6 +203,8 @@ fn an_agent_starts_drives_and_ends_its_own_live_session() {
         ("fresh_profile", json!(false)),
         ("promise_stacks", json!(false)),
         ("native_debugger", json!(false)),
+        ("complete_recording", json!(false)),
+        ("wasm_every_record", json!(false)),
         ("confirm_sensitive_capture", json!(true)),
     ] {
         assert_eq!(session["options"][option], value, "{option}");

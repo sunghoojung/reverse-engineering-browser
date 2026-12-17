@@ -346,6 +346,7 @@ recorder_start_error=""
 start_recorder() {
   ${launch("recorder")} &
   recorder_pid=$!
+  recording_started=1
 }
 session_handshake=${quote(handshake)}
 embedded_session=${embedded}
@@ -358,7 +359,7 @@ ${launch("broker")} & broker_pid=$!
 ${launch("receiver")} & artifact_receiver_pid=$!
 ${analyzer}
 ${launch("ui")} & ui_pid=$!
-${scenario.recording ? `${launch("recorder")} & recorder_pid=$!` : ""}
+${scenario.recording ? `${launch("recorder")} & recorder_pid=$!; recording_started=1` : ""}
 ${launch("browser")} & brave_pid=$!
 printf '%s\\n' "\${analyzer_pid}" > ${quote(join(directory, "analyzer-shell.pid"))}
 touch "\${session_handshake}"

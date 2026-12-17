@@ -23,8 +23,10 @@
 namespace reb {
 
 inline constexpr std::uint32_t kNativeProbeQueueMagic = 0x52454251;
-// Version 4 adds the memory-cache counter after the scheme counters.
-inline constexpr std::uint16_t kNativeProbeQueueVersion = 4;
+// Version 4 adds the memory-cache counter after the scheme counters. Version 5
+// gives the enqueue position a closed bit: the browser ends a stream by setting
+// it, and no producer claims a slot afterwards. The layout is unchanged.
+inline constexpr std::uint16_t kNativeProbeQueueVersion = 5;
 // More headroom for bursts that overflowed 1,024 slots; not a no-loss guarantee.
 // A producer that stays ahead of the consumer can still drop.
 inline constexpr std::size_t kNativeProbeQueueCapacity = 8192;
@@ -103,31 +105,17 @@ class alignas(64) NativeProbeQueue final {
   }
 
   // Like TryPush, but a full queue counts no drop: the caller keeps the record
-  // elsewhere and owns accounting for it.
+  // elsewhere and owns accounting for it. A closed queue refuses like a full
+  // one.
   [[nodiscard]] bool TryPushUncounted(const NativeProbeEvent& event) noexcept {
-    std::uint64_t position = enqueue_position_.load(std::memory_order_relaxed);
-
-    for (;;) {
-      Slot& slot = slots_[static_cast<std::size_t>(position) & kIndexMask];
-      const std::uint64_t sequence = slot.sequence.load(std::memory_order_acquire);
-      const std::int64_t difference = static_cast<std::int64_t>(sequence - position);
-
-      if (difference == 0) {
-        if (enqueue_position_.compare_exchange_weak(
-                position, position + 1, std::memory_order_relaxed, std::memory_order_relaxed)) {
-          slot.event = event;
-          slot.sequence.store(position + 1, std::memory_order_release);
-          return true;
-        }
-        continue;
-      }
-
-      if (difference < 0) {
-        return false;
-      }
-
-      position = enqueue_position_.load(std::memory_order_relaxed);
+    std::uint64_t position = 0;
+    Slot* const slot = TryClaim(position);
+    if (!slot) {
+      return false;
     }
+    slot->event = event;
+    slot->sequence.store(position + 1, std::memory_order_release);
+    return true;
   }
 
   [[nodiscard]] bool TryPop(NativeProbeEvent& event) noexcept {
@@ -144,6 +132,71 @@ class alignas(64) NativeProbeQueue final {
     slot.sequence.store(position + kNativeProbeQueueCapacity, std::memory_order_release);
     dequeue_position_.store(position + 1, std::memory_order_relaxed);
     return true;
+  }
+
+  // Ends the stream, from the consumer. No producer claims a slot afterwards:
+  // each later push is refused, and counted as a drop, so what was claimed
+  // before Close() is exactly what DrainClosed() can reach. A producer that
+  // claimed a slot before it publishes it as usual. Idempotent.
+  void Close() noexcept {
+    static_cast<void>(enqueue_position_.fetch_or(kClosedBit, std::memory_order_acq_rel));
+  }
+
+  [[nodiscard]] bool IsClosed() const noexcept {
+    return (enqueue_position_.load(std::memory_order_acquire) & kClosedBit) != 0;
+  }
+
+  // What TryPopClosed found at the head of a closed queue.
+  enum class ClosedPop : std::uint8_t {
+    // One published record was popped.
+    kPopped,
+    // The head slot was claimed by a producer that has not published it. It is
+    // either about to (the producer was preempted between its claim and its
+    // release store) or never will (the producer's process ended). The caller
+    // decides how long to wait, then calls SkipUnpublished(); nothing here
+    // waits, so no thread of this queue is held up.
+    kUnpublished,
+    // Every slot claimed before Close() was popped or skipped.
+    kDone,
+  };
+
+  // Like TryPop on a closed queue, but it can tell a head slot that is not
+  // published yet from the end of the stream, so records behind a slot whose
+  // producer died are reachable. The live consumer keeps using TryPop, which
+  // stops at an unpublished slot because on an open queue the slot may be
+  // published a moment later.
+  [[nodiscard]] ClosedPop TryPopClosed(NativeProbeEvent& event) noexcept {
+    const std::uint64_t fence = enqueue_position_.load(std::memory_order_acquire);
+    if ((fence & kClosedBit) == 0) {
+      return ClosedPop::kDone;
+    }
+    const std::uint64_t position = dequeue_position_.load(std::memory_order_relaxed);
+    if (position >= (fence & ~kClosedBit)) {
+      return ClosedPop::kDone;
+    }
+    Slot& slot = slots_[static_cast<std::size_t>(position) & kIndexMask];
+    if (slot.sequence.load(std::memory_order_acquire) != position + 1) {
+      return ClosedPop::kUnpublished;
+    }
+    event = slot.event;
+    slot.sequence.store(position + kNativeProbeQueueCapacity, std::memory_order_release);
+    dequeue_position_.store(position + 1, std::memory_order_relaxed);
+    return ClosedPop::kPopped;
+  }
+
+  // Gives up on the head slot TryPopClosed reported unpublished and moves past
+  // it. The slot's sequence is left alone: a producer that later publishes it
+  // writes a slot nobody reads, and the queue is not reused after it closes.
+  void SkipUnpublished() noexcept {
+    dequeue_position_.store(dequeue_position_.load(std::memory_order_relaxed) + 1,
+                            std::memory_order_relaxed);
+  }
+
+  // Claims the next slot and never publishes it: what a producer that died
+  // between its claim and its publish leaves behind. For tests.
+  [[nodiscard]] bool ClaimWithoutPublishingForTesting() noexcept {
+    std::uint64_t position = 0;
+    return TryClaim(position) != nullptr;
   }
 
   // Returns true only for the producer that changes the queue from an
@@ -179,7 +232,7 @@ class alignas(64) NativeProbeQueue final {
   // published, before DequeuePosition() passes it. Only the consumer may read
   // DequeuePosition().
   [[nodiscard]] std::uint64_t EnqueuePosition() const noexcept {
-    return enqueue_position_.load(std::memory_order_relaxed);
+    return enqueue_position_.load(std::memory_order_relaxed) & ~kClosedBit;
   }
 
   [[nodiscard]] std::uint64_t DequeuePosition() const noexcept {
@@ -213,6 +266,37 @@ class alignas(64) NativeProbeQueue final {
     NativeProbeEvent event{};
   };
 
+  // Claims the slot at the enqueue position for the caller, who must fill it
+  // and publish it with a release store of claimed + 1, or null when the queue
+  // is full or closed. The one place a slot changes from free to claimed.
+  [[nodiscard]] Slot* TryClaim(std::uint64_t& claimed) noexcept {
+    std::uint64_t position = enqueue_position_.load(std::memory_order_relaxed);
+
+    for (;;) {
+      if ((position & kClosedBit) != 0) {
+        return nullptr;
+      }
+      Slot& slot = slots_[static_cast<std::size_t>(position) & kIndexMask];
+      const std::uint64_t sequence = slot.sequence.load(std::memory_order_acquire);
+      const std::int64_t difference = static_cast<std::int64_t>(sequence - position);
+
+      if (difference == 0) {
+        if (enqueue_position_.compare_exchange_weak(
+                position, position + 1, std::memory_order_relaxed, std::memory_order_relaxed)) {
+          claimed = position;
+          return &slot;
+        }
+        continue;
+      }
+
+      if (difference < 0) {
+        return nullptr;
+      }
+
+      position = enqueue_position_.load(std::memory_order_relaxed);
+    }
+  }
+
   void IncrementDroppedCount(const std::uint64_t weight) noexcept {
     std::uint64_t dropped = dropped_.load(std::memory_order_relaxed);
     while (dropped != std::numeric_limits<std::uint64_t>::max()) {
@@ -227,6 +311,8 @@ class alignas(64) NativeProbeQueue final {
     }
   }
 
+  // The top bit of enqueue_position_. Positions never reach it.
+  static constexpr std::uint64_t kClosedBit = std::uint64_t{1} << 63;
   static constexpr std::size_t kIndexMask = kNativeProbeQueueCapacity - 1;
   static_assert((kNativeProbeQueueCapacity & kIndexMask) == 0,
                 "Queue capacity must be a power of two");

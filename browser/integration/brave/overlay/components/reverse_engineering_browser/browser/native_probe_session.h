@@ -32,6 +32,11 @@ class RenderProcessHost;
 
 namespace reb {
 
+// How long after the deadline the browser still admits a record that happened
+// before it. A queue holds 8192 records and the browser drains it in
+// milliseconds, so this is far more than a backlog needs.
+inline constexpr std::uint64_t kNativeExpiryBacklogGraceNs = 5'000'000'000;
+
 class NativeProbeHost;
 
 // Owns browser-process probe activation and fans one immutable session policy
@@ -105,6 +110,12 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   [[nodiscard]] std::uint64_t session_id() const noexcept;
   [[nodiscard]] std::uint64_t category_mask() const noexcept;
   [[nodiscard]] std::uint64_t expires_at_monotonic_ns() const noexcept;
+  // Whether a record that happened at `record_time_ns` is past the deadline,
+  // judged at `now_ns`. A record is judged by when it happened, so a backlog
+  // drained after the deadline keeps what was recorded before it. The time is
+  // the renderer's claim, so arrival still ends admission once the backlog
+  // grace has passed.
+  [[nodiscard]] bool IsExpiredAt(std::uint64_t record_time_ns, std::uint64_t now_ns) const noexcept;
   [[nodiscard]] bool capture_canvas_images() const noexcept;
   [[nodiscard]] bool capture_request_content() const noexcept;
   // --reb-capture-browser-internal: admit WebUI renderers and record internal

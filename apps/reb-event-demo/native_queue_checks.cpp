@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <string>
 #include <string_view>
 #include <thread>
@@ -145,6 +146,122 @@ bool CheckNativeQueueLimits() {
   }
   std::cout << "Native queue limits: capacity=" << reb::kNativeProbeQueueCapacity
             << " bytes=" << sizeof(queue) << " weighted_drops=24 saturation=passed\n";
+  return true;
+}
+
+// Closing a queue ends its stream: the consumer reaches every record
+// published behind a slot whose producer died, counts that slot, and no
+// producer claims a slot afterwards.
+bool CheckNativeQueueClose() {
+  using Pop = reb::NativeProbeQueue::ClosedPop;
+  reb::NativeProbeEvent event;
+  const auto record = [](std::uint64_t sequence) {
+    reb::NativeProbeEvent value;
+    value.header.sequence_number = sequence;
+    return value;
+  };
+  // An open queue keeps its behaviour: the head slot may be published a
+  // moment later, so the live consumer stops at it, and the closed read refuses
+  // to treat an open queue as ended.
+  // Each queue is 3 MiB: on the heap, so three of them do not overrun a stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
+  if (!queue.IsValid() || queue.IsClosed() || !queue.TryPush(record(1)) ||
+      !queue.ClaimWithoutPublishingForTesting() || !queue.TryPush(record(3)) ||
+      !queue.TryPush(record(4)) || queue.EnqueuePosition() != 4) {
+    return false;
+  }
+  if (!queue.TryPop(event) || event.header.sequence_number != 1 || queue.TryPop(event) ||
+      !queue.Empty() || queue.TryPopClosed(event) != Pop::kDone) {
+    return false;
+  }
+
+  // After the close, no producer claims a slot: a push is refused and counted,
+  // an uncounted push is refused, and the claimed range stays exact.
+  queue.Close();
+  queue.Close();
+  if (!queue.IsClosed() || queue.EnqueuePosition() != 4 || queue.TryPush(record(5)) ||
+      queue.TryPushUncounted(record(5)) || queue.ClaimWithoutPublishingForTesting() ||
+      queue.DroppedCount() != 1 || queue.EnqueuePosition() != 4) {
+    return false;
+  }
+  // The slot nobody published is reported, not skipped silently, and nothing
+  // moves until the caller decides to give up on it.
+  if (queue.TryPopClosed(event) != Pop::kUnpublished ||
+      queue.TryPopClosed(event) != Pop::kUnpublished || queue.DequeuePosition() != 1) {
+    return false;
+  }
+  queue.SkipUnpublished();
+  if (queue.TryPopClosed(event) != Pop::kPopped || event.header.sequence_number != 3 ||
+      queue.TryPopClosed(event) != Pop::kPopped || event.header.sequence_number != 4 ||
+      queue.TryPopClosed(event) != Pop::kDone || queue.DequeuePosition() != 4) {
+    return false;
+  }
+
+  // Several dead producers, and a ring that wrapped, drain the same way.
+  const auto wrapped_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& wrapped = *wrapped_owner;
+  std::uint64_t pushed = 0;
+  for (std::uint64_t round = 0; round < 3; ++round) {
+    for (std::uint64_t index = 0; index < reb::kNativeProbeQueueCapacity - 4; ++index) {
+      if (!wrapped.TryPush(record(++pushed)) || !wrapped.TryPop(event)) {
+        return false;
+      }
+    }
+  }
+  const std::uint64_t first = pushed + 1;
+  std::uint64_t unpublished = 0;
+  for (std::uint64_t index = 0; index < 3; ++index) {
+    if (!wrapped.TryPush(record(++pushed))) {
+      return false;
+    }
+    if (!wrapped.ClaimWithoutPublishingForTesting()) {
+      return false;
+    }
+    ++unpublished;
+  }
+  wrapped.Close();
+  std::uint64_t popped = 0;
+  std::uint64_t skipped = 0;
+  for (;;) {
+    const Pop result = wrapped.TryPopClosed(event);
+    if (result == Pop::kDone) {
+      break;
+    }
+    if (result == Pop::kUnpublished) {
+      wrapped.SkipUnpublished();
+      ++skipped;
+      continue;
+    }
+    if (event.header.sequence_number != first + popped) {
+      return false;
+    }
+    ++popped;
+  }
+  if (popped != 3 || skipped != unpublished ||
+      wrapped.DequeuePosition() != wrapped.EnqueuePosition()) {
+    return false;
+  }
+
+  // A full queue closes with every slot reachable.
+  const auto full_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& full = *full_owner;
+  for (std::uint64_t sequence = 1; sequence <= reb::kNativeProbeQueueCapacity; ++sequence) {
+    if (!full.TryPush(record(sequence))) {
+      return false;
+    }
+  }
+  full.Close();
+  for (std::uint64_t sequence = 1; sequence <= reb::kNativeProbeQueueCapacity; ++sequence) {
+    if (full.TryPopClosed(event) != Pop::kPopped || event.header.sequence_number != sequence) {
+      return false;
+    }
+  }
+  if (full.TryPopClosed(event) != Pop::kDone || full.DroppedCount() != 0) {
+    return false;
+  }
+  std::cout << "Native queue close: live_consumer_unchanged=passed claimed_range_exact=passed "
+               "unpublished_counted=passed wrapped=passed full=passed\n";
   return true;
 }
 

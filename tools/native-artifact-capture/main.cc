@@ -27,6 +27,7 @@
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/event.hpp"
 #include "reb/network_headers.hpp"
 #include "reb/network_request.hpp"
@@ -79,6 +80,25 @@ void Emit(const NativeProbeEvent& event) noexcept {
 }
 std::string Payload(const NativeProbeEvent& event) {
   return {reinterpret_cast<const char*>(event.inline_payload.data()), event.header.payload_size};
+}
+// A capture_stream_end record the core accepts, with these counts, closing the
+// stream of `stream_pid` (a renderer's pid, 0 when it never reported one).
+bool IsStreamEnd(const NativeProbeEvent& event,
+                 reb::NativeStreamEndReason reason,
+                 std::uint64_t last_sequence,
+                 std::uint64_t drained,
+                 std::uint64_t dropped,
+                 std::uint64_t unpublished,
+                 std::uint32_t stream_pid) {
+  static_assert(sizeof(NativeProbeEvent) == sizeof(reb::EventRecord));
+  const auto record = std::bit_cast<reb::EventRecord>(event);
+  reb::CaptureStreamEndPayload payload;
+  return reb::IsValidEvent(record) && reb::IsValidCaptureStreamEndEvent(record) &&
+         reb::DecodeCaptureStreamEndPayload(record.inline_payload, payload) &&
+         payload.reason == static_cast<std::uint8_t>(reason) &&
+         payload.last_sequence == last_sequence && payload.records_drained == drained &&
+         payload.records_dropped == dropped && payload.slots_unpublished == unpublished &&
+         event.header.initiator_process_id == stream_pid;
 }
 void Configure(std::uint64_t session = kSession, std::uint64_t mask = kMask) {
   base::test_now_ns = 100;
@@ -582,6 +602,7 @@ int main(int argc, char** argv) {
     NativeProbeHostBrowserInternalScope();
     NativeProbeHostWorkerTabLinks();
     NativeProbeHostStackRefusal();
+    NativeProbeHostStreamEnd();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
     RequestBodyPolicy(output);

@@ -346,7 +346,7 @@ void NativeProbeSession::StopSession() noexcept {
   // Hosts drain records their renderers already queued, and the artifact sink
   // turns unresolved work into gaps, while the session can still record them.
   for (NativeProbeHost* const host : hosts_) {
-    host->Disable();
+    host->Disable(NativeStreamEndReason::kStopped);
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
@@ -375,6 +375,19 @@ std::uint64_t NativeProbeSession::category_mask() const noexcept {
 
 std::uint64_t NativeProbeSession::expires_at_monotonic_ns() const noexcept {
   return expires_at_monotonic_ns_.load(std::memory_order_acquire);
+}
+
+bool NativeProbeSession::IsExpiredAt(const std::uint64_t record_time_ns,
+                                     const std::uint64_t now_ns) const noexcept {
+  const std::uint64_t expires = expires_at_monotonic_ns_.load(std::memory_order_acquire);
+  // Whatever time a record claims, nothing is admitted once the grace for a
+  // backlog has run out.
+  if (now_ns >= expires && now_ns - expires >= kNativeExpiryBacklogGraceNs) {
+    return true;
+  }
+  // A record without a time, or one that claims the future, is judged now.
+  const std::uint64_t judged = record_time_ns == 0 ? now_ns : std::min(record_time_ns, now_ns);
+  return judged >= expires;
 }
 
 bool NativeProbeSession::capture_canvas_images() const noexcept {
@@ -461,7 +474,7 @@ void NativeProbeSession::Emit(const NativeProbeEvent& event) const noexcept {
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
   if (event.header.session_id == session_id_.load(std::memory_order_acquire) && category_bit != 0 &&
       (category_mask_.load(std::memory_order_relaxed) & category_bit) != 0 &&
-      now < expires_at_monotonic_ns_.load(std::memory_order_relaxed)) {
+      !IsExpiredAt(event.header.monotonic_time_ns, now)) {
     downstream(event);
   }
 }

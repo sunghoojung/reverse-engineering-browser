@@ -18,6 +18,7 @@
 namespace {
 
 using event_demo::CheckNativeConsoleMessages;
+using event_demo::CheckNativeQueueClose;
 using event_demo::CheckNativeQueueLimits;
 using event_demo::CheckNativeQueueNotifications;
 using event_demo::CheckNativeQueueProducers;
@@ -189,15 +190,15 @@ int main(const int argc, char* argv[]) {
     return 2;
   }
   if (!RunEventDemo() || !CheckEventJson() || !CheckNativeConsoleMessages() ||
-      !CheckNativeQueueLimits() || !CheckNativeWorkerTransferLifetime() ||
-      !CheckNativeWorkerAuthority() || !CheckNativeWorkerTransfer() ||
-      !CheckNativeWorkerTransferPressure() || !CheckNativeWorkerTransferRejection() ||
-      !CheckNativeWorkerTransferRetirement() || !CheckNativeWorkerTransferControls() ||
-      !CheckNativeWorkerObservations() || !CheckNativeWorkerMessageTags() ||
-      !CheckNativeWorkerObservationConcurrency() || !CheckNativeWorkerSources() ||
-      !CheckNativeWorkerSourceUrls() || !CheckNativeWorkerSourceConcurrency() ||
-      !CheckNativeQueueProducers() || !MeasureNativeQueueReuse(iterations) ||
-      !CheckNativeQueueNotifications(iterations)) {
+      !CheckNativeQueueLimits() || !CheckNativeQueueClose() ||
+      !CheckNativeWorkerTransferLifetime() || !CheckNativeWorkerAuthority() ||
+      !CheckNativeWorkerTransfer() || !CheckNativeWorkerTransferPressure() ||
+      !CheckNativeWorkerTransferRejection() || !CheckNativeWorkerTransferRetirement() ||
+      !CheckNativeWorkerTransferControls() || !CheckNativeWorkerObservations() ||
+      !CheckNativeWorkerMessageTags() || !CheckNativeWorkerObservationConcurrency() ||
+      !CheckNativeWorkerSources() || !CheckNativeWorkerSourceUrls() ||
+      !CheckNativeWorkerSourceConcurrency() || !CheckNativeQueueProducers() ||
+      !MeasureNativeQueueReuse(iterations) || !CheckNativeQueueNotifications(iterations)) {
     std::cerr << "Native event/console/worker queue validation failed\n";
     return 1;
   }

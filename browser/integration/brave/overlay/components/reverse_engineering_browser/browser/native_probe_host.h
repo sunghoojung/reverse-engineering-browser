@@ -6,6 +6,7 @@
 #ifndef BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_BROWSER_NATIVE_PROBE_HOST_H_
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_BROWSER_NATIVE_PROBE_HOST_H_
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <functional>
@@ -16,6 +17,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
+#include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_sample_budget.h"
 
 #include "base/containers/span.h"
@@ -169,7 +172,12 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
                  std::uint64_t expires_at_monotonic_ns,
                  bool capture_canvas_images,
                  bool capture_request_content);
-  void Disable();
+  // Ends this renderer's record stream: closes its queue so no later push
+  // claims a slot, publishes everything claimed before that, accounts for what
+  // was lost, and writes one capture_stream_end record (protocol/README.md,
+  // "Capture stream end") naming `reason`, unless the renderer already exited.
+  // Does nothing for a host that has no queue.
+  void Disable(NativeStreamEndReason reason = NativeStreamEndReason::kDisabled);
   // Zeros this renderer's window counts and asks the renderer to start a new
   // sample window. The queue, capture epoch and module bindings stay.
   void ResetWasmSampleBudgets();
@@ -181,6 +189,21 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
 
  private:
   void Drain();
+  // The next published record, or false once the queue is empty. While the
+  // stream is closing it also steps over a slot whose producer never
+  // published it, once the producer has had a bounded number of yields to do
+  // so, and counts the slot.
+  [[nodiscard]] bool PopNext(NativeProbeEvent& event);
+  // Reports the queue's drops, and its unpublished slots, that no gap has
+  // carried yet. Runs after every pass, including one that popped nothing:
+  // drops are counted by producers that wake no one.
+  void ReportQueueDrops();
+  // Closes the queue and publishes what it held. Idempotent.
+  void CloseStream();
+  void EmitStreamEnd(NativeStreamEndReason reason);
+  void NoteSequence(std::uint64_t sequence_number) {
+    last_sequence_seen_ = std::max(last_sequence_seen_, sequence_number);
+  }
   // This host's one process, by the pid it had: a process that ended has none
   // to compare with the records it sent.
   [[nodiscard]] std::uint32_t RendererOsPid();
@@ -246,6 +269,29 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   base::WritableSharedMemoryMapping queue_mapping_;
   raw_ptr<NativeProbeQueue> queue_ = nullptr;
   std::uint64_t reported_dropped_events_ = 0;
+  // The last record this queue's stream delivered, kept across drain passes.
+  // A drop gap names it, so it sits in the same stream as the records it
+  // follows and never takes a sequence number a record could hold
+  // (protocol/README.md, "Capture queue drops").
+  struct StreamAnchor final {
+    bool valid = false;
+    NativeProbeCategory category = NativeProbeCategory::kUnknown;
+    std::uint64_t sequence_number = 0;
+    std::uint64_t monotonic_time_ns = 0;
+    std::uint32_t process_id = 0;
+    std::uint32_t thread_id = 0;
+  };
+  StreamAnchor anchor_;
+  // Highest sequence number this stream showed the browser: a record popped
+  // from the queue, a Wasm record delivered over Mojo, or a drop gap's anchor.
+  // The renderer assigns numbers from one counter, so this is a lower bound of
+  // the last number assigned.
+  std::uint64_t last_sequence_seen_ = 0;
+  std::uint64_t drained_total_ = 0;
+  // Slots a producer claimed and never published, skipped after the close.
+  std::uint64_t unpublished_total_ = 0;
+  // Set by CloseStream until Disable unmaps the queue.
+  bool closing_ = false;
   std::array<std::uint64_t, kNativeRendererExclusionSlots> reported_exclusions_{};
   std::uint32_t renderer_os_pid_ = 0;
   // Set by FinishAfterExit and shared with records that outlive the host.

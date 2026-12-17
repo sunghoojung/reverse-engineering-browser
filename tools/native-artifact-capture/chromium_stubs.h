@@ -77,6 +77,7 @@ std::span<const std::uint8_t> as_byte_span(const Container& container) {
 }
 inline std::int64_t test_now_ns = 100;
 inline unsigned test_clock_reads = 0;
+inline unsigned test_yields = 0;
 struct TestDelta {
   std::int64_t InNanoseconds() const { return test_now_ns; }
 };
@@ -95,6 +96,7 @@ struct TestThreadId {
 };
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
+  static void YieldCurrentThread() { ++test_yields; }
 };
 class FilePath {
  public:
@@ -628,6 +630,8 @@ struct NativeWatchScopePtr {
 };
 }  // namespace mojom
 // Session boundary seen by NativeProbeHost; the policy is set by each test.
+inline constexpr std::uint64_t kNativeExpiryBacklogGraceNs = 5'000'000'000;
+
 class NativeProbeSession {
  public:
   static NativeProbeSession& Get() {
@@ -640,6 +644,11 @@ class NativeProbeSession {
   std::uint64_t session_id() const { return id; }
   std::uint64_t category_mask() const { return mask; }
   std::uint64_t expires_at_monotonic_ns() const { return expires; }
+  bool IsExpiredAt(std::uint64_t record_time_ns, std::uint64_t now_ns) const {
+    if (now_ns >= expires && now_ns - expires >= kNativeExpiryBacklogGraceNs)
+      return true;
+    return (record_time_ns == 0 ? now_ns : std::min(record_time_ns, now_ns)) >= expires;
+  }
   bool capture_canvas_images() const { return canvas_images; }
   const std::string& guest_adapter_json() const { return adapter_json; }
   const std::vector<std::uint8_t>& js_dispatch_sites() const { return js_sites; }

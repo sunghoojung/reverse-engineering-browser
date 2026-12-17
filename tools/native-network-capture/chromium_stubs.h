@@ -425,6 +425,8 @@ class NativeProbeSession {
     return session;
   }
   std::uint64_t NextBrowserSequence() { return ++sequence_; }
+  // How many numbers the browser took so far.
+  std::uint64_t Taken() const { return sequence_; }
 
  private:
   std::uint64_t sequence_ = 0;

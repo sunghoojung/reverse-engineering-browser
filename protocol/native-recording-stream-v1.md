@@ -101,7 +101,7 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 
 | Task kind | Started by |
 | --- | --- |
-| 1 | embedder call: a script, event, timer or any other call from Blink |
+| 1 | embedder call: a script, event, timer or any other call from Blink that reaches JavaScript with no JavaScript or builtin frame between. An embedder callback that JavaScript itself called, and a call made inside a task of kind 8, 9 or 10, belong to the task that holds them |
 | 2 | microtask: callable |
 | 3 | microtask: native callback |
 | 4 | microtask: fulfil reaction |
@@ -124,13 +124,18 @@ its first entry.
 | `0x10` | `js_function` | function number | script ID (low 32 bits), function literal ID (high 32); start position (low 32), end position (high 32); blob number of its code; flags |
 | `0x11` | `js_entry_wide` | route | function number, caller's bytecode offset. Only for a function number of 2^28 or more |
 | `0x12` | `js_switch` | the table index taken, or 2^48 - 1 for none | none |
-| `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered, 2 frame restart, 4 not catchable |
-| `0x14` | `js_catch` | handler offset | function number |
+| `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered (its offset is not 0), 2 frame restart, 4 not catchable |
+| `0x14` | `js_catch` | handler offset | function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32) |
 | `0x15` | `js_realm` | debug context ID | none |
 
-Function numbers count from 0 in each stream, in the order functions got their
-bytecode. `js_function` flags: bits 7..0 V8's `FunctionKind`, bit 8 top-level
-code, bit 9 class member or static initializer.
+Function numbers count from 0 in each stream, in the order functions first ran.
+A function's `TraceEnter` operand holds 2^32 - 1 until then, so every
+function's bytecode starts with the same six bytes (`ExtraWide`, `TraceEnter`,
+a 32-bit operand), and the first entry writes the number over them. A function
+that unwinds before its `TraceEnter` ran, such as one whose frame overflowed the
+stack in the entry trampoline, is numbered by that unwind. `js_function`
+flags: bits 7..0 V8's `FunctionKind`, bit 8 top-level code, bit 9 class member
+or static initializer. Its positions are the `SharedFunctionInfo`'s.
 
 **Decisions.** One bit, 1 when the jump is taken, for every conditional jump
 bytecode, its constant forms included. `JumpLoop` appends 1 each time it runs,
@@ -142,12 +147,16 @@ so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
 | Route | Caller |
 | --- | --- |
 | 0 | a JavaScript frame, directly |
-| 1 | a JavaScript frame through a builtin, such as `map`, a getter or a proxy trap |
+| 1 | a JavaScript frame through a builtin, such as `map`, a getter, a proxy trap or a construct stub |
 | 2 | the host. The caller's offset is that of the nearest JavaScript frame below, or 2^32 - 1 when there is none |
 | 3 | Wasm. The caller's offset is 2^32 - 1; the Wasm frame stands at its import call |
 
 A caller's frame is parked at the bytecode the offset names, before that
-bytecode's own decision. `js_realm` stands just before the first entry of a
+bytecode's own decision. Every bytecode offset in the stream is the one an
+interpreter frame holds: for a bytecode with a `Wide` or `ExtraWide` prefix it
+is the offset of the bytecode proper, after the prefix, and jump distances count
+from it. A frame whose bytecode has no `TraceEnter` is named by function number
+2^32 - 1 in `js_unwind` and `js_catch`. `js_realm` stands just before the first entry of a
 stream, and before every entry whose native context differs from the one the
 last `js_realm` named. Returning from another realm records nothing, so the next
 entry in the caller's realm names it again.
@@ -173,11 +182,11 @@ single, double and quadruple scale, so a reader needs no V8 of its own.
 
 | Part | Content |
 | --- | --- |
-| header | eight 32-bit integers: version 1, bytecode bytes, handlers, positions, constants, parameters, registers, incoming new.target or generator register (2^32 - 1 for none) |
+| header | eight 32-bit integers: version 1, bytecode bytes, handlers, positions, constants, parameters (V8's count, the receiver included), registers, incoming new.target or generator register (2^32 - 1 for none) |
 | bytecode | the bytes, with the `TraceEnter` operand set to 0 |
 | handlers | four 32-bit integers each: start, end, handler offset, data |
-| positions | three 32-bit integers each: bytecode offset, source position, flags (1 statement, 2 breakable) |
-| constants | a 32-bit type and a 32-bit byte length, then the bytes: 0 other (none), 1 small integer (signed 64-bit), 2 number (64-bit float), 3 string (UTF-8), 4 function literal ID (32-bit) |
+| positions | three 32-bit integers each: bytecode offset, source position, flags (1 statement, 2 breakable). The function's own entry position has offset 2^32 - 1 |
+| constants | a 32-bit type and a 32-bit byte length, then the bytes: 0 other (none), 1 small integer (signed 64-bit), 2 number (64-bit float), 3 string (UTF-8), 4 function literal ID (32-bit). Constants follow each other with no padding between them |
 
 Identical code may be stored once: a later `js_function` names the same blob.
 

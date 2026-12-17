@@ -2636,6 +2636,7 @@ void NativeWasmExecutionOutcomes() {
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "sequence_publish_tests.h"
+#include "source_recording_tests.h"
 #include "source_storage_tests.h"
 #include "wasm_backlog_tests.h"
 #include "wasm_module_record_tests.h"
@@ -2849,6 +2850,7 @@ int main() {
   Run<&recording_tests::RecordingWaitEndsWithTheRecording>();
   Run<&recording_tests::RecordingCopiesEventsBeforeTheQueue>();
   Run<&recording_tests::RecordingRefusalsAreVisible>();
+  Run<&SourceRecordsAreCopiedIntoTheRecordingStream>();
   Run<&recording_tests::RecordingRelayAnnouncesAndSaysWhenItCannot>();
   Run<&recording_tests::RecordingRelayRefusesAReplyThatDisagreesWithItself>();
   Run<&recording_tests::RecordingRelayNeedsItsSwitches>();

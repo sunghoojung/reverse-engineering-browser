@@ -215,6 +215,35 @@ void NativeGuestDependencies(reb::ArtifactReceiver& receiver) {
             verdicts.size() == reb::kNativeGuestModuleAttemptLimit + 1u,
         "Module attempts are bounded");
 
+  // A guest module larger than one frame streams. Its channel can fail on the
+  // first frame or after a wait for the pool; either way the binding is
+  // rejected and the sample waiting on it fills its own slot at once.
+  for (const bool waits : {false, true}) {
+    configure();
+    transfers.clear();
+    verdicts.clear();
+    auto streamed = module;
+    streamed.resize(256 * 1024);
+    capture.module_bytes = streamed;
+    const std::uint64_t sequence = waits ? 141 : 140;
+    d.header.sequence_number = sequence;
+    auto held = reb::NativeArtifactReservation::Acquire(
+        sink.memory_pool(), sink.memory_pool().stream_mark(), reb::NativeArtifactPoolUse::kStream);
+    if (!waits)
+      held.Reset();
+    NativeArtifactSocketClient::Get().reject_data = true;
+    sink.CaptureNativeGuest(capture, 1, [] { return true; }, status);
+    Check(!waits || (verdicts.empty() && !gap_for(sequence, "native_guest_dependency_lost")),
+          "A guest module the full pool holds back is still pending");
+    held.Reset();
+    base::SequencedTaskRunner::RunPosted();
+    NativeArtifactSocketClient::Get().reject_data = false;
+    receive_all();
+    Check(verdicts == std::vector<bool>{false} && gap_for(sequence, "native_guest_dependency_lost"),
+          "A guest module stream that fails rejects its binding and names the lost sample");
+    capture.module_bytes = module;
+  }
+
   // An invocation names its exact parent dispatch and its adapter site; a
   // malformed parent or site is refused explicitly and never published.
   configure();

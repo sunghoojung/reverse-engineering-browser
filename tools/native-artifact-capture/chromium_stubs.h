@@ -367,6 +367,9 @@ class NativeArtifactSocketClient {
       reject_next = false;
       return false;
     }
+    if (reject_data && transfer->op == NativeArtifactTransferOp::kStream && !control) {
+      return false;
+    }
     if (transfer->op == NativeArtifactTransferOp::kWhole) {
       const auto id = transfer->header.artifact_id;
       transfers.emplace(id, std::move(transfer));
@@ -426,6 +429,8 @@ class NativeArtifactSocketClient {
   }
   bool connected = true;
   bool reject_next = false;
+  // Refuses every data frame while open headers and whole items still queue.
+  bool reject_data = false;
   std::map<std::uint64_t, std::unique_ptr<NativeArtifactTransfer>> transfers;
 };
 enum class NativeArtifactBodyEnd : std::uint8_t { kSourceClosed, kSourceFailed, kTargetClosed };
@@ -658,8 +663,9 @@ class NativeProbeSession {
     if (emitted)
       emitted(event);
   }
-  void AddHost(NativeProbeHost&) {}
-  void RemoveHost(NativeProbeHost&) {}
+  void AddHost(NativeProbeHost&) { ++hosts; }
+  void RemoveHost(NativeProbeHost&) { --hosts; }
+  int hosts = 0;
   bool active = false, canvas_images = false;
   std::uint64_t id = 0, mask = 0, expires = 0;
   std::string adapter_json;
@@ -777,19 +783,42 @@ class AssociatedRemote {
  public:
   bool is_bound() const { return target_ != nullptr; }
   void Bind(PendingAssociatedRemote<T> pending) { target_ = pending.target; }
+  void reset() { target_ = nullptr; }
   T* operator->() const { return target_; }
 
  private:
   T* target_ = nullptr;
 };
+// One message pipe. A test closes it with Disconnect(), as Mojo does once every
+// message the remote sent was handled; a reset receiver hears nothing more.
+struct TestPipe {
+  void Disconnect() {
+    if (base::OnceClosure handler = std::move(disconnected))
+      std::move(handler).Run();
+  }
+  base::OnceClosure disconnected;
+};
 template <class T>
-struct PendingReceiver {};
+struct PendingReceiver {
+  std::shared_ptr<TestPipe> pipe = std::make_shared<TestPipe>();
+};
 template <class T>
 class Receiver {
  public:
   explicit Receiver(T*) {}
-  void reset() {}
-  void Bind(PendingReceiver<T>) {}
+  ~Receiver() { reset(); }
+  bool is_bound() const { return pipe_ != nullptr; }
+  void reset() {
+    if (const auto pipe = std::exchange(pipe_, nullptr))
+      pipe->disconnected = {};
+  }
+  void Bind(PendingReceiver<T> pending) { pipe_ = std::move(pending.pipe); }
+  void set_disconnect_handler(base::OnceClosure handler) {
+    pipe_->disconnected = std::move(handler);
+  }
+
+ private:
+  std::shared_ptr<TestPipe> pipe_;
 };
 }  // namespace mojo
 #include "native_wasm_records_stub.h"
@@ -863,13 +892,17 @@ struct TestToken {
   const base::UnguessableToken& value() const { return token; }
 };
 class RenderFrameHost;
+// Null once its frame is gone, as after a page closes.
 class WeakDocumentPtr {
  public:
-  explicit WeakDocumentPtr(RenderFrameHost* frame = nullptr) : frame_(frame) {}
-  RenderFrameHost* AsRenderFrameHostIfValid() const { return frame_; }
+  WeakDocumentPtr() = default;
+  WeakDocumentPtr(RenderFrameHost* frame, std::weak_ptr<int> alive)
+      : frame_(frame), alive_(std::move(alive)) {}
+  RenderFrameHost* AsRenderFrameHostIfValid() const { return alive_.expired() ? nullptr : frame_; }
 
  private:
-  RenderFrameHost* frame_;
+  RenderFrameHost* frame_ = nullptr;
+  std::weak_ptr<int> alive_;
 };
 class RenderFrameHost {
  public:
@@ -883,7 +916,7 @@ class RenderFrameHost {
     document_token_ = {document};
     return document_token_;
   }
-  WeakDocumentPtr GetWeakDocumentPtr() { return WeakDocumentPtr(this); }
+  WeakDocumentPtr GetWeakDocumentPtr() { return WeakDocumentPtr(this, alive_); }
   FrameTreeNodeId GetFrameTreeNodeId() const { return {tree_node}; }
   bool active = true;
   base::UnguessableToken frame, document;
@@ -891,6 +924,7 @@ class RenderFrameHost {
 
  private:
   mutable TestToken frame_token_, document_token_;
+  std::shared_ptr<int> alive_ = std::make_shared<int>(0);
 };
 class WebContents {
  public:

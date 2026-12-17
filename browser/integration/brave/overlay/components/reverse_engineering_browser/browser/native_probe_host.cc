@@ -142,6 +142,27 @@ void NativeProbeHost::BindClient(mojo::PendingAssociatedRemote<mojom::NativeProb
 void NativeProbeHost::BindReceiver(mojo::PendingReceiver<mojom::NativeProbeHost> receiver) {
   receiver_.reset();
   receiver_.Bind(std::move(receiver));
+  // An unbound receiver means nothing more can arrive.
+  receiver_.set_disconnect_handler(
+      base::BindOnce(&mojo::Receiver<mojom::NativeProbeHost>::reset, base::Unretained(&receiver_)));
+  // The process runs now, so its pid is known for the rest of the host's life.
+  static_cast<void>(RendererOsPid());
+}
+
+// static
+void NativeProbeHost::FinishAfterExit(std::unique_ptr<NativeProbeHost> host) {
+  *host->renderer_exited_ = true;
+  // No one is left to answer.
+  host->client_.reset();
+  host->Drain();
+  if (!host->receiver_.is_bound()) {
+    return;
+  }
+  // Mojo runs this after every message the renderer sent was handled. The
+  // handler owns the host until then.
+  auto& receiver = host->receiver_;
+  receiver.set_disconnect_handler(
+      base::BindOnce([](std::unique_ptr<NativeProbeHost>) {}, std::move(host)));
 }
 
 void NativeProbeHost::EventsAvailable() {
@@ -192,15 +213,53 @@ void NativeProbeHost::BindWasmModule(const std::uint64_t token,
                                      const std::uint64_t frame_id,
                                      const std::uint64_t execution_context_id,
                                      const std::uint64_t document_token_high,
-                                     const std::uint64_t document_token_low) {
+                                     const std::uint64_t document_token_low,
+                                     const std::uint32_t tab_id) {
   if (!token || module.bytes.empty())
     return;
   // Tokens are this renderer's sequence numbers, so the smallest is the
   // oldest binding. Its thread sends the module again in its next window.
-  wasm_modules_[token] = {frame_id,           execution_context_id, document_token_high,
-                          document_token_low, module.size,          module.digest};
+  wasm_modules_[token] = {frame_id, execution_context_id, document_token_high, document_token_low,
+                          tab_id,   module.size,          module.digest};
   while (wasm_modules_.size() > kWasmModuleBindingLimit)
     wasm_modules_.erase(wasm_modules_.begin());
+}
+
+std::optional<NativeProbeHost::WasmRecordDocument> NativeProbeHost::FindWasmRecordDocument(
+    const std::uint64_t frame_id,
+    const std::uint64_t document_token_high,
+    const std::uint64_t document_token_low) const {
+  WasmRecordDocument found;
+  auto* const process = content::RenderProcessHost::FromID(renderer_process_id_);
+  content::RenderFrameHost* const owner =
+      process ? ActiveDocumentOwner(*process, frame_id, document_token_high, document_token_low)
+              : nullptr;
+  if (owner) {
+    auto* contents = content::WebContents::FromRenderFrameHost(owner);
+    auto* main_frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
+    if (main_frame)
+      found.tab_id = static_cast<std::uint32_t>(main_frame->GetFrameTreeNodeId().value());
+    const auto document = owner->GetWeakDocumentPtr();
+    const std::weak_ptr<const std::uint64_t> lifetime = wasm_epoch_lifetime_;
+    // An exit ends the document and then this host, not the capture. The sink
+    // itself drops what a capture that ended left behind.
+    found.is_current = [document, lifetime, exited = renderer_exited_]() {
+      return *exited || (!lifetime.expired() && document.AsRenderFrameHostIfValid() != nullptr);
+    };
+    return found;
+  }
+  if (!*renderer_exited_)
+    return std::nullopt;
+  const auto known = std::ranges::find_if(wasm_modules_, [&](const auto& entry) {
+    const WasmModuleBinding& binding = entry.second;
+    return binding.frame_id == frame_id && binding.document_token_high == document_token_high &&
+           binding.document_token_low == document_token_low;
+  });
+  if (known == wasm_modules_.end())
+    return std::nullopt;
+  found.tab_id = known->second.tab_id;
+  found.is_current = [] { return true; };
+  return found;
 }
 
 void NativeProbeHost::CaptureWasmRecords(const std::uint64_t capture_epoch,
@@ -279,9 +338,8 @@ void NativeProbeHost::CaptureWasmDispatch(const std::uint64_t capture_epoch,
       !session_->IsActive() || session_id != session_->session_id() ||
       (session_->category_mask() & mask) != mask || now >= session_->expires_at_monotonic_ns())
     return;
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process || process_id != static_cast<std::uint32_t>(process->GetProcess().Pid()) ||
-      !sequence_number)
+  // Another identity's slot is not this renderer's to fill.
+  if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
   NativeWasmDispatchObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
@@ -340,9 +398,8 @@ void NativeProbeHost::CaptureWasmDispatch(const std::uint64_t capture_epoch,
     return;
   }
   observation.module_bytes = {};
-  content::RenderFrameHost* owner =
-      ActiveDocumentOwner(*process, frame_id, document_token_high, document_token_low);
-  if (!owner) {
+  auto document = FindWasmRecordDocument(frame_id, document_token_high, document_token_low);
+  if (!document) {
     refuse("native_wasm_dispatch_document_unavailable");
     return;
   }
@@ -360,18 +417,10 @@ void NativeProbeHost::CaptureWasmDispatch(const std::uint64_t capture_epoch,
   }
   ++wasm_capture_count_;
   BindWasmModule(sequence_number, *module, frame_id, execution_context_id, document_token_high,
-                 document_token_low);
-  auto* contents = content::WebContents::FromRenderFrameHost(owner);
-  auto* main_frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
-  if (main_frame)
-    observation.header.tab_id =
-        static_cast<std::uint32_t>(main_frame->GetFrameTreeNodeId().value());
-  const auto document = owner->GetWeakDocumentPtr();
-  const std::weak_ptr<const std::uint64_t> lifetime = wasm_epoch_lifetime_;
-  NativeArtifactCaptureSink::Get().CaptureWasmDispatch(
-      observation, std::move(*module), [document, lifetime]() {
-        return !lifetime.expired() && document.AsRenderFrameHostIfValid() != nullptr;
-      });
+                 document_token_low, document->tab_id);
+  observation.header.tab_id = document->tab_id;
+  NativeArtifactCaptureSink::Get().CaptureWasmDispatch(observation, std::move(*module),
+                                                       std::move(document->is_current));
 }
 
 void NativeProbeHost::CaptureWasmIndirect(const std::uint64_t capture_epoch,
@@ -409,9 +458,8 @@ void NativeProbeHost::CaptureWasmIndirect(const std::uint64_t capture_epoch,
       !session_->IsActive() || session_id != session_->session_id() ||
       (session_->category_mask() & mask) != mask || now >= session_->expires_at_monotonic_ns())
     return;
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process || process_id != static_cast<std::uint32_t>(process->GetProcess().Pid()) ||
-      !sequence_number)
+  // Another identity's slot is not this renderer's to fill.
+  if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
   NativeWasmIndirectObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
@@ -464,9 +512,8 @@ void NativeProbeHost::CaptureWasmIndirect(const std::uint64_t capture_epoch,
     return;
   }
   observation.module_bytes = {};
-  content::RenderFrameHost* owner =
-      ActiveDocumentOwner(*process, frame_id, document_token_high, document_token_low);
-  if (!owner) {
+  auto document = FindWasmRecordDocument(frame_id, document_token_high, document_token_low);
+  if (!document) {
     refuse("native_wasm_indirect_document_unavailable");
     return;
   }
@@ -483,18 +530,10 @@ void NativeProbeHost::CaptureWasmIndirect(const std::uint64_t capture_epoch,
   }
   ++wasm_indirect_capture_count_;
   BindWasmModule(sequence_number, *module, frame_id, execution_context_id, document_token_high,
-                 document_token_low);
-  auto* contents = content::WebContents::FromRenderFrameHost(owner);
-  auto* main_frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
-  if (main_frame)
-    observation.header.tab_id =
-        static_cast<std::uint32_t>(main_frame->GetFrameTreeNodeId().value());
-  const auto document = owner->GetWeakDocumentPtr();
-  const std::weak_ptr<const std::uint64_t> lifetime = wasm_epoch_lifetime_;
-  NativeArtifactCaptureSink::Get().CaptureWasmIndirect(
-      observation, std::move(*module), [document, lifetime]() {
-        return !lifetime.expired() && document.AsRenderFrameHostIfValid() != nullptr;
-      });
+                 document_token_low, document->tab_id);
+  observation.header.tab_id = document->tab_id;
+  NativeArtifactCaptureSink::Get().CaptureWasmIndirect(observation, std::move(*module),
+                                                       std::move(document->is_current));
 }
 
 void NativeProbeHost::CaptureWasmExecution(const std::uint64_t capture_epoch,
@@ -533,9 +572,8 @@ void NativeProbeHost::CaptureWasmExecution(const std::uint64_t capture_epoch,
       !session_->IsActive() || session_id != session_->session_id() ||
       (session_->category_mask() & mask) != mask || now >= session_->expires_at_monotonic_ns())
     return;
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process || process_id != static_cast<std::uint32_t>(process->GetProcess().Pid()) ||
-      !sequence_number)
+  // Another identity's slot is not this renderer's to fill.
+  if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
   NativeWasmExecutionObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
@@ -569,17 +607,12 @@ void NativeProbeHost::CaptureWasmExecution(const std::uint64_t capture_epoch,
     return;
   }
   ++wasm_execution_capture_count_;
-  content::RenderFrameHost* owner =
-      ActiveDocumentOwner(*process, frame_id, document_token_high, document_token_low);
-  if (!owner) {
+  auto document = FindWasmRecordDocument(frame_id, document_token_high, document_token_low);
+  if (!document) {
     refuse("native_wasm_execution_document_unavailable");
     return;
   }
-  auto* contents = content::WebContents::FromRenderFrameHost(owner);
-  auto* main_frame = contents ? contents->GetPrimaryMainFrame() : nullptr;
-  if (main_frame)
-    observation.header.tab_id =
-        static_cast<std::uint32_t>(main_frame->GetFrameTreeNodeId().value());
+  observation.header.tab_id = document->tab_id;
   observation.execution_context_id = execution_context_id;
   observation.document_token_high = document_token_high;
   observation.document_token_low = document_token_low;
@@ -598,13 +631,9 @@ void NativeProbeHost::CaptureWasmExecution(const std::uint64_t capture_epoch,
   observation.module_token = module_token;
   // The sink checks the record against these bytes, or this bound size.
   BindWasmModule(sequence_number, *module, frame_id, execution_context_id, document_token_high,
-                 document_token_low);
-  const auto document = owner->GetWeakDocumentPtr();
-  const std::weak_ptr<const std::uint64_t> lifetime = wasm_epoch_lifetime_;
-  NativeArtifactCaptureSink::Get().CaptureWasmExecution(
-      observation, std::move(*module), [document, lifetime]() {
-        return !lifetime.expired() && document.AsRenderFrameHostIfValid() != nullptr;
-      });
+                 document_token_low, document->tab_id);
+  NativeArtifactCaptureSink::Get().CaptureWasmExecution(observation, std::move(*module),
+                                                        std::move(document->is_current));
 }
 
 void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
@@ -629,15 +658,12 @@ void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
       invocation_record.size() != sizeof(NativeProbeEvent) ||
       dispatch_record.size() != sizeof(NativeProbeEvent))
     return;
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process)
-    return;
   NativeGuestCapture capture;
   capture.invocation = EventFromRecord(invocation_record);
   capture.dispatch = EventFromRecord(dispatch_record);
   const auto& h = capture.dispatch.header;
   const bool own_identity = h.session_id == session_->session_id() && h.sequence_number &&
-                            h.process_id == static_cast<std::uint32_t>(process->GetProcess().Pid());
+                            h.process_id && h.process_id == RendererOsPid();
   const bool carries_module = wasm_module.size() != 0;
   // Every refusal is explicit: the dispatch slot becomes a gap and a refused
   // module transfer is reported so the renderer can resend those bytes.
@@ -663,18 +689,10 @@ void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
     refuse("native_guest_adapter_mismatch");
     return;
   }
-  content::RenderFrameHost* owner = nullptr;
-  process->ForEachRenderFrameHost([&](content::RenderFrameHost* frame) {
-    if (!frame->IsActive())
-      return;
-    const auto& token = frame->GetFrameToken().value();
-    const auto& document = frame->GetDocumentToken().value();
-    if ((std::rotl(token.GetHighForSerialization(), 17) ^ token.GetLowForSerialization()) ==
-            h.frame_id &&
-        document.GetHighForSerialization() == document_token_high &&
-        document.GetLowForSerialization() == document_token_low)
-      owner = frame;
-  });
+  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
+  content::RenderFrameHost* owner =
+      process ? ActiveDocumentOwner(*process, h.frame_id, document_token_high, document_token_low)
+              : nullptr;
   if (!owner) {
     refuse("native_guest_document_unavailable");
     return;
@@ -779,14 +797,11 @@ void NativeProbeHost::CaptureNativeGuestHost(const std::uint64_t capture_epoch,
       event_record.size() != sizeof(NativeProbeEvent))
     return;
   NativeProbeEvent event = EventFromRecord(event_record);
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process)
-    return;
   const auto now =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
-  const bool own_identity =
-      event.header.session_id == session_->session_id() && event.header.sequence_number &&
-      event.header.process_id == static_cast<std::uint32_t>(process->GetProcess().Pid());
+  const bool own_identity = event.header.session_id == session_->session_id() &&
+                            event.header.sequence_number && event.header.process_id &&
+                            event.header.process_id == RendererOsPid();
   if (own_identity && (!event.header.monotonic_time_ns || event.header.monotonic_time_ns > now)) {
     session_->Emit(RendererGap(event, "native_guest_host_malformed"));
     return;
@@ -867,10 +882,8 @@ void NativeProbeHost::CaptureRendererTarget(const std::vector<std::uint8_t>& eve
     return;
   }
   NativeProbeEvent event = EventFromRecord(event_record);
-  auto* process = content::RenderProcessHost::FromID(renderer_process_id_);
-  if (!process || event.header.session_id != session_->session_id() ||
-      !event.header.sequence_number ||
-      event.header.process_id != static_cast<std::uint32_t>(process->GetProcess().Pid())) {
+  if (event.header.session_id != session_->session_id() || !event.header.sequence_number ||
+      !event.header.process_id || event.header.process_id != RendererOsPid()) {
     // Another identity's slot is not this renderer's to fill.
     return;
   }

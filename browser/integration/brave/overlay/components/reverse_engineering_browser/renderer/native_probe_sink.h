@@ -25,6 +25,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
+#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_dispatch_emit.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_finding.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_dispatch.h"
@@ -41,7 +42,6 @@ class NativeScriptCookieSink;
 // Maximum allocating-script source prefix scanned to admit a runtime buffer.
 // The same bound is the renderer classifier's window.
 inline constexpr std::size_t kRuntimeScriptNoteBytes = 256U * 1024U;
-inline constexpr std::size_t kRuntimeTypedArrayMaxSnapshots = 16;
 
 // kAdmitted is in the renderer ring, not delivered to the browser or store.
 // kQueueFull already contributes its drop weight to the ring's DroppedCount;

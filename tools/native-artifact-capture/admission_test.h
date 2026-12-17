@@ -173,6 +173,39 @@ void InFlightPool(NativeArtifactCaptureSink& sink,
                "20 MiB generated script kept whole through backpressure, stale abort\n";
 }
 
+// One page process sends at most kRuntimeTypedArrayMaxSnapshots; the session
+// holds that many of sixteen of them, and names what comes after.
+void RuntimeSnapshotSessionLimit(NativeArtifactCaptureSink& sink,
+                                 NativeArtifactSocketClient& client) {
+  Configure(kSession + 1);
+  client.transfers.clear();
+  const std::vector<std::uint8_t> buffer(32, 1);
+  const auto capture = [&](const std::size_t index) {
+    const int process = static_cast<int>(index / reb::kRuntimeTypedArrayMaxSnapshots) + 1;
+    sink.CaptureRuntimeTypedArray(process, kSession + 1, index + 1, false, 0, 71, kFrame,
+                                  "https://fixture.test/stack.js", mojo_base::BigBuffer(source), {},
+                                  mojo_base::BigBuffer(buffer), {});
+  };
+  const auto refused = [&] {
+    return std::ranges::count_if(events, [](const NativeProbeEvent& event) {
+      return event.header.session_id == kSession + 1 &&
+             event.header.type == NativeProbeType::kArtifactCaptureFailed;
+    });
+  };
+  for (std::size_t index = 0; index < reb::kRuntimeTypedArraySessionSnapshots; ++index) {
+    capture(index);
+  }
+  // Each snapshot goes with the source of the script that made it.
+  Check(client.transfers.size() == 2 * reb::kRuntimeTypedArraySessionSnapshots && refused() == 0,
+        "Sixteen page processes send every snapshot they may");
+  // A script the session knows, with one snapshot more.
+  capture(0);
+  Check(refused() == 1 && Payload(events.back()) == "runtime_typed_array_session_limit",
+        "A snapshot past the session limit is named");
+  client.transfers.clear();
+  Configure();
+}
+
 void Admission(const std::filesystem::path& output) {
   Configure();
   const Request request{301, 0, 9};
@@ -247,6 +280,7 @@ void Admission(const std::filesystem::path& output) {
                                       kFrame, "fixture://source", mojo_base::BigBuffer(too_short),
                                       1) == 0,
         "Runtime snapshot minimum enforced");
+  RuntimeSnapshotSessionLimit(sink, client);
 
   // A real receiver refuses this otherwise admitted body to keep its disk
   // reserve free.

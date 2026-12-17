@@ -11,15 +11,21 @@
 #include <utility>
 
 namespace reb {
-// Owns at most sixteen payloads until the next native task checkpoint, whatever
-// their size: each holds its buffer and source for one task, and the renderer's
+// Runtime buffer snapshots one renderer process keeps in one configuration,
+// and the browser keeps in one session across every renderer. A script's
+// repeats of one content share the first, so these bound distinct contents.
+inline constexpr std::size_t kRuntimeTypedArrayMaxSnapshots = 64;
+inline constexpr std::size_t kRuntimeTypedArraySessionSnapshots = 1024;
+
+// Owns at most kMaxEntries payloads until the next native task checkpoint,
+// whatever their size: each holds its buffer and source for one task, and the renderer's
 // artifact credit bounds what is copied out. Payloads own the original
 // allocator identity and safe handles, never borrowed pointers. This bound is
 // independent from the renderer's admitted-snapshot session cap.
 template <typename Payload>
 class NativeRuntimeSnapshotQueue final {
  public:
-  static constexpr std::size_t kMaxEntries = 16;
+  static constexpr std::size_t kMaxEntries = 64;
   bool CanRetain() const noexcept { return count_ < kMaxEntries; }
   bool Push(Payload payload) {
     if (!CanRetain())

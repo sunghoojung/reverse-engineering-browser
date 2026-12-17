@@ -139,13 +139,18 @@ void NativeProbeSession::BindHost(const int renderer_process_id,
 
 void NativeProbeSession::RenderProcessExited(content::RenderProcessHost* const process,
                                              const content::ChildProcessTerminationInfo&) {
-  // The host publishes what the renderer queued before it exited as it goes.
-  launched_hosts_.erase(process->GetID().GetUnsafeValue());
+  FinishHost(process->GetID().GetUnsafeValue());
 }
 
 void NativeProbeSession::RenderProcessHostDestroyed(content::RenderProcessHost* const process) {
-  launched_hosts_.erase(process->GetID().GetUnsafeValue());
+  FinishHost(process->GetID().GetUnsafeValue());
   observed_processes_.RemoveObservation(process);
+}
+
+void NativeProbeSession::FinishHost(const int renderer_process_id) {
+  if (auto launched = launched_hosts_.extract(renderer_process_id)) {
+    NativeProbeHost::FinishAfterExit(std::move(launched.mapped()));
+  }
 }
 
 bool NativeProbeSession::StartSession(const std::uint64_t session_id,

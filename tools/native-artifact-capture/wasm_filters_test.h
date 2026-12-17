@@ -110,6 +110,42 @@ void NativeWasmDispatch(reb::ArtifactReceiver& receiver) {
             Payload(events.back()) == "native_wasm_dispatch_artifact_unavailable" &&
             events.back().header.sequence_number == 2100,
         "A lost artifact channel fills the observation's own slot");
+  // A module larger than one frame streams as the pool drains. When its
+  // channel fails partway, every record waiting on it fills its own slot, and
+  // a later record can send the module again.
+  Configure();
+  std::vector<std::uint8_t> streamed(256 * 1024);
+  std::ranges::copy(module, streamed.begin());
+  const auto slot = [](std::uint64_t sequence) {
+    return std::find_if(events.begin(), events.end(), [&](const auto& e) {
+      return e.header.sequence_number == sequence && e.header.process_id == 123;
+    });
+  };
+  {
+    auto held = reb::NativeArtifactReservation::Acquire(
+        sink.memory_pool(), sink.memory_pool().stream_mark(), reb::NativeArtifactPoolUse::kStream);
+    for (const std::uint64_t sequence : {2410ULL, 2411ULL}) {
+      observation.header.sequence_number = sequence;
+      sink.CaptureWasmDispatch(observation, mojo_base::BigBuffer(streamed), [] { return true; });
+    }
+    Check(transfers.size() == 1 && slot(2410) == events.end() && slot(2411) == events.end(),
+          "Records wait on a module the full pool holds back");
+    NativeArtifactSocketClient::Get().reject_next = true;
+    held.Reset();
+    base::SequencedTaskRunner::RunPosted();
+  }
+  for (const std::uint64_t sequence : {2410ULL, 2411ULL}) {
+    Check(slot(sequence) != events.end() &&
+              Payload(*slot(sequence)) == "native_wasm_dispatch_artifact_or_document_lost",
+          "A module stream that fails partway fills the slot of every record waiting on it");
+  }
+  observation.header.sequence_number = 2412;
+  sink.CaptureWasmDispatch(observation, mojo_base::BigBuffer(streamed), [] { return true; });
+  Check(transfers.size() == 1, "A later record sends the failed module again");
+  Receive(receiver, transfers.begin()->first);
+  Check(slot(2412) != events.end() &&
+            slot(2412)->header.type == NativeProbeType::kWasmDispatchObservation,
+        "A record is published under the module that was sent again");
   Configure(kSession, reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kArtifact));
   sink.CaptureWasmDispatch(observation, mojo_base::BigBuffer(module), [] { return true; });
   Check(transfers.empty(), "Artifact permission alone cannot admit runtime observation");

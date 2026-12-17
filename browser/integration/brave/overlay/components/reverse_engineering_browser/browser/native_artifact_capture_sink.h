@@ -238,8 +238,6 @@ class NativeArtifactCaptureSink final {
     // Declared after content: the renderer's credit returns once it is gone.
     base::ScopedClosureRunner content_released;
     std::size_t offset = 0;
-    std::uint64_t frame_id = 0;
-    NativeProbeCategory result_category = NativeProbeCategory::kArtifact;
     NativeArtifactStream stream;
   };
   // A script or Wasm response streaming through the tee.
@@ -379,6 +377,13 @@ class NativeArtifactCaptureSink final {
                          NativeRequestBodyRecorder record,
                          NativeRequestBodyReadResult result);
   void OnTransferCompleted(std::uint64_t artifact_id, NativeArtifactReceiveStatus status) noexcept;
+  // Ends one artifact, whether the receiver answered for it or its stream
+  // failed first: settles or names everything that waited on it, then records
+  // the result. The caller already took the context out of pending_.
+  void SettleTransfer(std::uint64_t artifact_id,
+                      const PendingContext& context,
+                      bool accepted,
+                      const std::string& detail) noexcept;
   void EmitResult(NativeProbeType type,
                   std::uint64_t artifact_id,
                   std::uint64_t request_id,

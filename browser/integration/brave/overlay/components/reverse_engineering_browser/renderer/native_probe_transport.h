@@ -9,6 +9,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -18,7 +19,10 @@
 #include "base/memory/shared_memory_mapping.h"
 #include "base/memory/unsafe_shared_memory_region.h"
 #include "base/no_destructor.h"
+#include "base/synchronization/lock.h"
+#include "base/thread_annotations.h"
 #include "base/threading/thread_local.h"
+#include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h"
@@ -118,22 +122,44 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
   // message each: a hot loop that keeps every record would otherwise pay a
   // message, a hop to the IO thread and a browser task per record.
   static constexpr std::size_t kWasmRecordsPerMessage = 512;
+  // How long a batch waits for the task that recorded it to end. A page can
+  // compute in one task for minutes, and a process that is closed or killed
+  // inside it would take the held records with it, without a gap.
+  static constexpr base::TimeDelta kWasmRecordHold = base::Milliseconds(20);
   // One thread's Wasm records not yet sent, in sequence order. It goes when it
-  // is full, when the task that recorded it ends, before any other message of
-  // that thread, so the browser still sees each thread's messages in the
-  // order they were made, and when the thread exits.
+  // is full, when the task that recorded it ends, when the IO thread finds it
+  // past its hold, before any other message of that thread, so the browser
+  // still sees each thread's messages in the order they were made, and when
+  // the thread exits. The thread and its IO deadline share it.
   struct WasmRecordBatch final {
     WasmRecordBatch();
     WasmRecordBatch(const WasmRecordBatch&) = delete;
     WasmRecordBatch& operator=(const WasmRecordBatch&) = delete;
     ~WasmRecordBatch();
     void Send();
+    // The remote posts a message to its own sequence before it returns, so
+    // sends under one lock reach the browser in the order they took it.
+    void SendLocked() EXCLUSIVE_LOCKS_REQUIRED(lock);
 
-    mojo::SharedRemote<mojom::NativeProbeHost> host;
-    std::uint64_t epoch = 0;
-    std::vector<mojom::NativeWasmRecordPtr> records;
+    base::Lock lock;
+    mojo::SharedRemote<mojom::NativeProbeHost> host GUARDED_BY(lock);
+    std::uint64_t epoch GUARDED_BY(lock) = 0;
+    std::vector<mojom::NativeWasmRecordPtr> records GUARDED_BY(lock);
+    // The IO thread has a deadline for this batch.
+    bool deadline_posted GUARDED_BY(lock) = false;
+    // This thread's task has a flush behind it. Only the thread reads it.
     bool flush_posted = false;
   };
+  // A thread's share of its batch, which sends what is held as it exits.
+  struct WasmRecordBatchOwner final {
+    WasmRecordBatchOwner();
+    WasmRecordBatchOwner(const WasmRecordBatchOwner&) = delete;
+    WasmRecordBatchOwner& operator=(const WasmRecordBatchOwner&) = delete;
+    ~WasmRecordBatchOwner();
+
+    const std::shared_ptr<WasmRecordBatch> batch;
+  };
+  static void SendOverdueWasmRecords(const std::shared_ptr<WasmRecordBatch>& batch);
   void AppendWasmRecord(const mojo::SharedRemote<mojom::NativeProbeHost>& host,
                         std::uint64_t epoch,
                         mojom::NativeWasmRecordPtr record);
@@ -141,7 +167,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
 
   mojo::SharedRemote<mojom::NativeProbeHost> host_;
   base::ThreadLocalOwnedPointer<mojo::SharedRemote<mojom::NativeProbeHost>> thread_hosts_;
-  base::ThreadLocalOwnedPointer<WasmRecordBatch> wasm_batches_;
+  base::ThreadLocalOwnedPointer<WasmRecordBatchOwner> wasm_batches_;
   mojo::AssociatedReceiver<mojom::NativeProbeClient> receiver_{this};
   // Mappings are retained for process lifetime so Disable cannot unmap a queue
   // after a worker has loaded its pointer but before that worker finishes its

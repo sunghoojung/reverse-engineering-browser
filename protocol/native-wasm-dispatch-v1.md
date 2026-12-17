@@ -182,10 +182,18 @@ Full records reach the browser in batches. Each renderer thread holds its
 `br_table`, `call_indirect` and execution records in the order they took their
 sequence numbers and sends them as one `CaptureWasmRecords` message of up to
 512, when the task that recorded them ends, before any other message of that
-thread, and when the thread exits. A hot loop therefore costs one message and
-one browser task per 512 records instead of one each, and the browser handles
-each record of a batch exactly as it handled its own message. A batch is
-under one capture epoch, so a reconfiguration sends the held records first.
+thread, when the thread exits, and at most 20 ms after the first of them was
+held. Another thread keeps that deadline, so a task that never ends, such as an
+interpreter's main loop, does not keep its last records: builds through v0.6.0
+have no deadline, and lose up to 511 records of each such thread when its process
+ends. A hot loop therefore costs one message and one browser task per 512 records
+instead of one each, and the browser handles each record of a batch exactly as it
+handled its own message. A batch is under one capture epoch, so a
+reconfiguration sends the held records first.
+
+When a renderer process ends, the browser still reads every message it had sent:
+its records keep the document and tab they came from. What a process had not sent
+when it was killed or crashed, up to 20 ms of records, is lost with it.
 The socket writer's spill file (see
 [Brave integration](../browser/integration/brave/README.md)) then carries a
 burst the broker has not yet read, so it is delayed, not dropped.

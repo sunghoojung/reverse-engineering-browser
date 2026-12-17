@@ -755,16 +755,26 @@ launcher.
 - `browser/native_recording_relay.cc` holds the browser's connection to the
   recorder (the same token as the broker, over `ConnectNativeLocalIpc`) and asks
   it for rings. It runs on the UI thread with every wait bounded: 5 seconds for
-  an answer, then no new attempt for 10 seconds. A browser without the relay
-  never starts a complete recording. The launcher decides whether a Brave has
+  an answer, then no new attempt for 10 seconds; a release waits for nothing. The
+  connection is made non-blocking, because macOS ignores `MSG_DONTWAIT` on a send
+  to a full stream socket and would hold the thread until the recorder reads.
+  It counts the renderers it could not announce and the requests the recorder did
+  not answer in full, and writes the counts to `<recorder socket>.browser-status`
+  from a task that may block, which `reb-recording-verify --browser-status` reads.
+  A browser without the relay never starts a complete recording. The launcher decides whether a Brave has
   the recorder by searching its browser code for the switch name
   `reb-recorder-socket`, which only this file defines.
 - `browser/native_probe_host.cc` sends each renderer one large ring for its main
   thread and fifteen small ones in `NativeProbeClient.GrantRecordingRings`, right
   after the renderer's configuration and before any page script can run, and
   answers `NativeProbeHost.RequestRecordingRings`. A renderer that gets fewer
-  rings than asked leaves one `recording_rings_unavailable` gap event, and the
-  recorder records the missing rings in its manifest.
+  rings than asked, or that the recorder did not list, leaves one
+  `recording_rings_unavailable` gap event, and the recorder records the missing
+  rings in its manifest. It announces each renderer to the recorder first, spaces
+  a renderer's later requests 50 ms apart (joined, never dropped), and says once
+  with `recording_ring_limit_reached` that a renderer holds the 256 it may.
+  `native_probe_session.cc` announces a renderer that has no probe channel and
+  says so with `recording_process_without_probe`.
 - `renderer/native_recording_sink.cc` maps the rings, lets each thread claim one
   with a compare-and-swap in the file, installs V8's sink over it and copies
   every native event the thread emits into its stream. A thread waits for the

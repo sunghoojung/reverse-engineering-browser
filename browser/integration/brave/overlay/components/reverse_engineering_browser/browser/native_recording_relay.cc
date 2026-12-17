@@ -8,6 +8,7 @@
 #include "build/build_config.h"
 
 #if BUILDFLAG(IS_POSIX)
+#include <fcntl.h>
 #include <poll.h>
 #include <sys/socket.h>
 #include <unistd.h>
@@ -220,7 +221,19 @@ bool NativeRecordingRelay::EnsureConnectedLocked() {
     return true;
   }
   descriptor_ = ConnectNativeLocalIpc(socket_path_, token_path_, session_id_, false);
-  return descriptor_ >= 0;
+  if (descriptor_ < 0) {
+    return false;
+  }
+  // Every wait on this connection is a poll with a bound, and a send that has no
+  // room says so. macOS ignores MSG_DONTWAIT on a send to a stream socket that is
+  // full and blocks the thread until the recorder reads, which a recorder that
+  // is stalled never does; only the descriptor's own flag is honoured.
+  const int flags = fcntl(descriptor_, F_GETFL);
+  if (flags < 0 || fcntl(descriptor_, F_SETFL, flags | O_NONBLOCK) != 0) {
+    CloseLocked();
+    return false;
+  }
+  return true;
 }
 
 void NativeRecordingRelay::CloseLocked() {
@@ -233,7 +246,7 @@ void NativeRecordingRelay::CloseLocked() {
 NativeRecordingRelay::SendResult NativeRecordingRelay::SendRequestLocked(
     const recording::RecorderRequest& request,
     const bool wait) {
-  int flags = wait ? 0 : MSG_DONTWAIT;
+  int flags = 0;
 #if defined(MSG_NOSIGNAL)
   flags |= MSG_NOSIGNAL;
 #endif
@@ -244,8 +257,23 @@ NativeRecordingRelay::SendResult NativeRecordingRelay::SendRequestLocked(
     if (count < 0 && errno == EINTR) {
       continue;
     }
-    if (count < 0 && !wait && (errno == EAGAIN || errno == EWOULDBLOCK) && bytes.size() == whole) {
-      return SendResult::kWouldBlock;
+    if (count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
+      if (!wait) {
+        // Nothing of the request went out: the connection is as it was.
+        return bytes.size() == whole ? SendResult::kWouldBlock : SendResult::kBroken;
+      }
+      // The recorder reads requests on its own thread and waits for nothing of the
+      // browser's, so room comes back unless it is stalled: wait as long as for a
+      // reply, no longer.
+      pollfd room{descriptor_, POLLOUT, 0};
+      int ready = 0;
+      do {
+        ready = poll(&room, 1, kReplyTimeoutMs);
+      } while (ready < 0 && errno == EINTR);
+      if (ready <= 0) {
+        return SendResult::kBroken;
+      }
+      continue;
     }
     if (count <= 0) {
       // Part of a request went out, or the other end is gone: either way the

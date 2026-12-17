@@ -429,7 +429,10 @@ void RecordingSecondIsolateOnAThreadIsCounted() {
     assert(ring.header().process_id.load() != 0 && v8::IsNativeRecording(first));
     v8::Isolate* const second = reb_test::NewIsolate(true);
     NativeRecording::Get().AttachIsolate(second, NativeRecordingThreadKind::kDedicatedWorker);
-    assert(!v8::IsNativeRecording(second));
+    // V8 started the second isolate's writer, which holds its words for a sink
+    // and never gets one: whatever it appends goes nowhere, and V8 counts it.
+    const std::uint64_t second_entry[] = {9};
+    v8::AppendNativeRecord(second, v8::NativeRecordKind::kJsFunction, 99, second_entry, 1);
     assert(NativeRecording::Get().stats().unserved == stats.unserved + 1);
     assert(first_claimed_ring->header().unserved_threads.load() == unserved_before + 1);
     // The same isolate again is nothing, and the second one going away does not
@@ -447,6 +450,7 @@ void RecordingSecondIsolateOnAThreadIsCounted() {
   bool recorded = false;
   for (const StreamRecord& record : Records(ring.Finished())) {
     recorded = recorded || (record.kind == kJsFunctionRecord && record.payload == 3);
+    assert(!(record.kind == kJsFunctionRecord && record.payload == 99));
   }
   assert(recorded);
   transport.Disable();

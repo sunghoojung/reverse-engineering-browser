@@ -2752,6 +2752,7 @@ int main() {
   Run<&recording_tests::RecordingRelayRefusesAReplyThatDisagreesWithItself>();
   Run<&recording_tests::RecordingRelayNeedsItsSwitches>();
   Run<&recording_tests::RecordingRelayDoesNotWaitForeverForAStalledRecorder>();
+  Run<&recording_tests::RecordingRelayReleaseNeverWaits>();
   Run<&recording_tests::RecordingChainReachesTheDisk>();
   std::cout << "Renderer ring admission only; no full Chromium/Mojo/runtime validation.\n";
 }

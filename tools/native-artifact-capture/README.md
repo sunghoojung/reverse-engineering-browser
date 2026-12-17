@@ -54,9 +54,11 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   `Disable` publishes records the renderer already queued.
 - The same host's part in a complete recording runs against a fake of the
   browser's recorder relay (`probe_host_recording_test.h`): no rings outside the
-  mode, sixteen with `Configure`, renderer requests cut to fifteen and 256 in
-  all, one visible gap for a short or refused grant, and one give-back whether
-  the renderer exits or the host is destroyed. The real relay and recorder are
+  mode, the renderer announced before its first ask, sixteen with `Configure`,
+  renderer requests spaced and joined and cut to fifteen and 256 in all with the
+  limit named once, one visible gap for a short, refused or unlisted renderer,
+  and one give-back whether the renderer exits or the host is destroyed, also
+  for a renderer that got no ring. The real relay and recorder are
   in the native probe admission check.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the

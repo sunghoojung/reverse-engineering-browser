@@ -124,11 +124,13 @@ void SendReply(const int connection,
   message.msg_iovlen = 1;
   if (!files.empty()) {
     message.msg_control = control;
-    message.msg_controllen = CMSG_SPACE(sizeof(int) * files.size());
+    message.msg_controllen =
+        static_cast<decltype(message.msg_controllen)>(CMSG_SPACE(sizeof(int) * files.size()));
     ::cmsghdr* const header = CMSG_FIRSTHDR(&message);
     header->cmsg_level = SOL_SOCKET;
     header->cmsg_type = SCM_RIGHTS;
-    header->cmsg_len = CMSG_LEN(sizeof(int) * files.size());
+    header->cmsg_len =
+        static_cast<decltype(header->cmsg_len)>(CMSG_LEN(sizeof(int) * files.size()));
     std::memcpy(CMSG_DATA(header), files.data(), sizeof(int) * files.size());
   }
   assert(::sendmsg(connection, &message, 0) == static_cast<::ssize_t>(sizeof(reply)));
@@ -200,6 +202,14 @@ void RecordingRelayRefusesAReplyThatDisagreesWithItself() {
     assert(grant.rings.empty());
     assert(relay.counters().grants == 0 && relay.counters().grants_failed == 1);
     assert(relay.counters().rings_granted == 0);
+    // The browser says so in the status file, from the task that may block.
+    base::RunPostedTasks();
+    reb::recording::BrowserStatus status;
+    std::string error;
+    assert(reb::recording::ParseBrowserStatus(
+        ReadTextFile(recorder.socket_path() + reb::recording::kBrowserStatusFileSuffix), status,
+        error));
+    assert(status.grants_failed == 1 && status.announces_failed == 0);
     relay.StopSession();
   }
 
@@ -218,6 +228,13 @@ void RecordingRelayRefusesAReplyThatDisagreesWithItself() {
     assert(relay.StartSession(rt::kSessionId));
     assert(!relay.AnnounceProcess(9, 4300));
     assert(relay.counters().announces == 0 && relay.counters().announces_failed == 1);
+    base::RunPostedTasks();
+    reb::recording::BrowserStatus status;
+    std::string error;
+    assert(reb::recording::ParseBrowserStatus(
+        ReadTextFile(recorder.socket_path() + reb::recording::kBrowserStatusFileSuffix), status,
+        error));
+    assert(status.announces_failed == 1 && status.grants_failed == 0);
     relay.StopSession();
   }
 
@@ -315,6 +332,50 @@ void RecordingRelayDoesNotWaitForeverForAStalledRecorder() {
   ::close(listener);
   relay.StopSession();
   std::cout << "PASS recording relay: a recorder that never answers costs one bounded wait\n";
+}
+
+// A release is sent and never answered, and a connection that cannot take it
+// now does not make the browser thread wait: the request is counted as not sent
+// and the connection is kept for the requests that follow. A recorder that
+// never reads again fills the connection's buffer; a release that waited for
+// room would then hang until the alarm below ends the test.
+void RecordingRelayReleaseNeverWaits() {
+  using reb::recording::RecorderReply;
+  using reb::recording::RecorderRequestKind;
+  const rt::TempDirectory directory("release-stall");
+  std::atomic<bool> finished{false};
+  FakeRecorder recorder(directory.path(), [&](const int connection) {
+    const auto request = ReadRequest(connection);
+    assert(request.kind == RecorderRequestKind::kAnnounce);
+    SendReply(connection, RecorderReply{}, 0);
+    while (!finished.load()) {
+      ::usleep(10'000);
+    }
+  });
+  NativeRecordingRelay& relay = NativeRecordingRelay::Get();
+  SetSwitches(recorder.socket_path(), recorder.token_path());
+  assert(relay.StartSession(rt::kSessionId));
+  ::alarm(30);
+  assert(relay.AnnounceProcess(3, 4200));
+  std::chrono::steady_clock::duration slowest{};
+  std::uint32_t sent = 0;
+  while (relay.counters().releases_failed == 0 && sent < 1'000'000) {
+    const auto start = std::chrono::steady_clock::now();
+    relay.ReleaseRings(3);
+    slowest = std::max(slowest, std::chrono::steady_clock::now() - start);
+    ++sent;
+  }
+  ::alarm(0);
+  // The buffer filled, and no release waited for room.
+  assert(relay.counters().releases_failed > 0 && sent > 1);
+  assert(slowest < std::chrono::milliseconds(200));
+  // The connection was kept: a full buffer is not a broken connection.
+  assert(relay.counters().announces == 1 && relay.counters().announces_failed == 0);
+  finished = true;
+  relay.StopSession();
+  base::test_posted_tasks.clear();
+  std::cout << "PASS recording relay release: sent without an answer, and never waits for a "
+               "connection that is full\n";
 }
 
 // Two threads of one renderer record through rings the relay brought from the

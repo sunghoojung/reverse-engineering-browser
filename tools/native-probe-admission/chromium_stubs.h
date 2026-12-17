@@ -35,6 +35,11 @@
 #define REB_STUB_LIFETIME_BOUND
 #endif
 
+// Chromium's scoped_refptr is in no namespace. A task runner here is one object
+// that lives as long as the process, so a plain pointer stands for it.
+template <class T>
+using scoped_refptr = T*;
+
 namespace base {
 inline std::atomic<std::int64_t> test_now_ns{100};
 inline std::atomic<unsigned> test_clock_reads{0};
@@ -365,8 +370,6 @@ class AutoLock {
 // The thread pool the relay writes its status file on: the task waits in the
 // posting thread's queue until the test runs it with RunPostedTasks, which is
 // when a pool thread would have run it.
-template <class T>
-using scoped_refptr = T*;
 struct MayBlockTrait {};
 inline MayBlockTrait MayBlock() {
   return {};

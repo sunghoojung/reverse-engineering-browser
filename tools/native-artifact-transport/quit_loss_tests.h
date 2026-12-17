@@ -129,15 +129,17 @@ void CheckLostBroker(const std::string& root, const bool bounded) {
   Require(!line.empty(), "a lost broker writes a REB_TRANSPORT_LOSS line to stderr");
   Require(line.at("reason") == "broker_disconnected" && Number(line, "session") == kSessionId,
           "the loss line names the reason and the session");
-  const std::uint64_t offered = kThreads * kPerThread + kFinalDrain;
+  // The stopping session also writes the browser stream's end record, which
+  // has nowhere to go either (a stop that is not a quit writes it at once).
+  const std::uint64_t offered = kThreads * kPerThread + kFinalDrain + 1;
   const std::uint64_t lost = Number(line, "lost");
   const std::uint64_t sent = Number(line, "sent");
   const std::uint64_t held = Number(line, "ring") + Number(line, "spill") +
                              Number(line, "in_flight") + Number(line, "after_close") +
                              Number(line, "unreported_drops");
   Require(lost == held && lost > 0, "the loss is the sum of where it was held");
-  Require(Number(line, "after_close") == kFinalDrain,
-          "the closing drains of the stopping session are counted, not discarded");
+  Require(Number(line, "after_close") == kFinalDrain + 1,
+          "the closing drains and end record of the stopping session are counted, not discarded");
   Require(sent + lost == offered, "every record offered was sent or counted as lost");
   Require(scenario.broker.Count() <= sent, "the broker read no more than the writer sent");
   Require(read_before_death <= scenario.broker.Count(), "the broker's count only grows");
@@ -227,10 +229,14 @@ void CheckQuitFlush(const std::string& root) {
               end.header.session_id == kSessionId &&
               end.header.sequence_number >= reb::NativeProbeSession::kFirstBrowserSequence,
           "it is the browser's own, closing the browser's stream");
+  // The quit leaves the browser stream's one end record for the writer: it
+  // is the only record the browser itself issued.
   Require(payload.reason == reb::CaptureStreamEndReason::kBrowserShutdown &&
-              payload.first_sequence == 1 &&
-              payload.last_sequence == end.header.sequence_number - 1 && payload.queue_drops == 0 &&
-              payload.burned_sequences == 0 && payload.refused_events == 0,
+              payload.first_sequence == reb::NativeProbeSession::kFirstBrowserSequence &&
+              payload.last_sequence == end.header.sequence_number - 1 &&
+              payload.last_sequence + 1 == payload.first_sequence && payload.queue_drops == 0 &&
+              payload.burned_sequences == 0 && payload.refused_events == 0 &&
+              payload.unpublished_events == 0,
           "it names a browser shutdown, the numbers the browser issued, and no loss");
   const auto flush = FieldsOf(capture.Finish(), "REB_TRANSPORT_FLUSH ");
   Require(!flush.empty() && Number(flush, "sent") == offered + 1 &&
@@ -260,7 +266,9 @@ void CheckQuitBoundedSpill(const std::string& root) {
   constexpr std::uint64_t kBrowserOffered = 300;
   constexpr std::uint64_t kRendererExtra = 200;
   for (std::uint64_t sequence = 1; sequence <= kBrowserOffered; ++sequence) {
-    scenario.emit(RendererRecord(kBrowser, sequence));
+    // As the browser's own records do: through the session, which counts them.
+    reb::NativeProbeSession::Get().Emit(
+        RendererRecord(kBrowser, reb::NativeProbeSession::Get().NextBrowserSequence()));
     if (sequence <= kRendererExtra) {
       scenario.emit(RendererRecord(61, 10'000 + sequence));
     }
@@ -293,6 +301,7 @@ void CheckQuitBoundedSpill(const std::string& root) {
           "the spill refused some of the browser's own records");
   Require(payload.queue_drops == kBrowserOffered - browser_received,
           "the end record counts the browser's own refused records, not the pages'");
+  Require(payload.burned_sequences == 0, "every number the browser took was a record it sent");
   const auto flush = FieldsOf(capture.Finish(), "REB_TRANSPORT_FLUSH ");
   Require(
       !flush.empty() && Number(flush, "spill_dropped") > payload.queue_drops,

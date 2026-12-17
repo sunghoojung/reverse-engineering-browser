@@ -433,18 +433,24 @@ class NativeProbeSession {
     }
     session_id_ = session_id;
     category_mask_ = category_mask;
+    browser_end_written_.store(false);
     downstream_.store(emitter);
     return true;
   }
   void ResetWasmSampleBudgets() noexcept {}
   // Each site file revision the writer read, on the browser sequence.
   void UpdateJsInvocationSites(const std::string& json) { site_revisions.push_back(json); }
-  void StopSession(
-      const NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop) noexcept {
+  void StopSession(const NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop,
+                   const bool write_browser_end = true) noexcept {
     stop_reason = reason;
     // The final drains of the session's hosts, which still reach the emitter.
     if (on_stop) {
       on_stop();
+    }
+    // The browser stream's end record, after every other record, unless the
+    // quit flush leaves it for the writer to send last.
+    if (write_browser_end && downstream_.load() != nullptr) {
+      Emit(MakeBrowserStreamEnd(session_id_, reason));
     }
     downstream_.store(nullptr);
     session_id_ = 0;
@@ -457,11 +463,33 @@ class NativeProbeSession {
   std::uint64_t NextBrowserSequence() noexcept { return next_browser_sequence_.fetch_add(1); }
   void Emit(const NativeProbeEvent& event) const noexcept {
     const NativeProbeEmitter emitter = downstream_.load();
+    // A stream end is accounting, not an observation: the mask does not apply.
     if (emitter && event.header.session_id == session_id_ &&
-        (category_mask_ & NativeProbeCategoryMask(event.header.category)) != 0) {
+        (event.header.type == NativeProbeType::kCaptureStreamEnd ||
+         (category_mask_ & NativeProbeCategoryMask(event.header.category)) != 0)) {
+      if (event.header.process_id == static_cast<std::uint32_t>(base::GetCurrentProcId())) {
+        browser_sent_.fetch_add(1);
+      }
       emitter(event);
     }
   }
+  // The browser stream's counts, as the production session keeps them.
+  void NoteBrowserRecordSent() noexcept { browser_sent_.fetch_add(1); }
+  void NoteBrowserRecordDropped() noexcept { browser_dropped_.fetch_add(1); }
+  NativeProbeEvent MakeBrowserStreamEnd(std::uint64_t session_id,
+                                        NativeStreamEndReason reason) noexcept {
+    const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+    browser_end_written_.store(true);
+    const std::uint64_t sequence = NextBrowserSequence();
+    return MakeNativeCaptureStreamEndEvent(
+        session_id, sequence, 1, process_id, 1, process_id, reason,
+        BrowserStreamEndCounts(kFirstBrowserSequence, sequence, browser_sent_.load(),
+                               browser_dropped_.load(), 0));
+  }
+  bool BrowserEndWritten() const noexcept { return browser_end_written_.load(); }
+  std::atomic<bool> browser_end_written_{false};
+  mutable std::atomic<std::uint64_t> browser_sent_{0};
+  std::atomic<std::uint64_t> browser_dropped_{0};
   NativeProbeEmitter downstream() const noexcept { return downstream_.load(); }
 
   bool start_result = true;

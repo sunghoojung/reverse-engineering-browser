@@ -108,11 +108,11 @@ void NativeProbeHostJsDispatchForwarding() {
   start_record.header.sequence_number = 603;
   Check(queue->TryPush(start_record), "Renderer ring admits a record before disable");
   queue->BeginSequences(601);
-  queue->NoteSequenceIssued(603);
+  Check(queue->TakeSequences(3) == 601, "The renderer issued the numbers 601 to 603");
   host.Disable(reb::NativeStreamEndReason::kCleanStop);
   Check(events.size() == 4 && events[2].header.sequence_number == 603,
         "Disable publishes what the renderer already queued");
-  Check(IsStreamEnd(events[3], reb::NativeStreamEndReason::kCleanStop, 601, 603, 0, 0, 123),
+  Check(IsStreamEnd(events[3], reb::NativeStreamEndReason::kCleanStop, 601, 603, 0, 0, 0, 123),
         "Disable closes the stream with one end record naming the numbers the renderer issued");
   session.active = false;
   session.js_sites.clear();

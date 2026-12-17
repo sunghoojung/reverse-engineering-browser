@@ -34,6 +34,9 @@ enum class NativeStreamEndReason : std::uint16_t {
   // The browser quit.
   kBrowserShutdown = 4,
   kStalled = 5,
+  // The queue was replaced or disabled; the span's counts are final and the
+  // stream may go on in another span.
+  kReconfigured = 6,
 };
 
 struct NativeStreamEndCounts final {
@@ -41,14 +44,43 @@ struct NativeStreamEndCounts final {
   // last is first - 1 for a stream that issued none.
   std::uint64_t first_sequence = 1;
   std::uint64_t last_sequence = 0;
-  // Numbers of events a queue did not deliver: a full or closed queue refused
-  // them, or a slot was claimed and its writer died before publishing it.
+  // Numbers of events a full or closed queue refused.
   std::uint64_t queue_drops = 0;
-  // Numbers used for something that is not an event.
+  // Numbers used for something that is not an event. The browser takes a
+  // number only for a record it then emits, so this is 0 unless a path does
+  // not; anything above 0 makes a session read unproven.
   std::uint64_t burned_sequences = 0;
   // Events turned away at admission after taking a number.
   std::uint64_t refused_events = 0;
+  // Numbers issued for events the process never handed over: it died with a
+  // slot claimed and unwritten, or between taking a number and offering the
+  // record.
+  std::uint64_t unpublished_events = 0;
 };
+
+// The browser's own stream as its end record counts it. The browser takes the
+// numbers `first` to `next - 1` and every one is a record it sent (`sent`, of
+// which the transport then `dropped` some), turned away at admission
+// (`refused`), or not a record at all: that remainder is what a path took and
+// did not use, the only numbers it may call burned. A count above what the
+// stream held is shrunk to fit.
+[[nodiscard]] inline NativeStreamEndCounts BrowserStreamEndCounts(
+    const std::uint64_t first,
+    const std::uint64_t next,
+    const std::uint64_t sent,
+    const std::uint64_t dropped,
+    const std::uint64_t refused) noexcept {
+  const std::uint64_t issued = next > first ? next - first : 0;
+  const std::uint64_t explained = sent > issued ? issued : sent;
+  const std::uint64_t unexplained = issued - explained > refused ? issued - explained - refused : 0;
+  NativeStreamEndCounts counts;
+  counts.first_sequence = first;
+  counts.last_sequence = first + issued - 1;
+  counts.queue_drops = dropped > explained ? explained : dropped;
+  counts.burned_sequences = unexplained;
+  counts.refused_events = refused;
+  return counts;
+}
 
 // `stream_process_id` is the process whose stream the record ends: a page
 // process's operating system id, or the browser's own for the browser stream.
@@ -87,6 +119,7 @@ struct NativeStreamEndCounts final {
   put(32, counts.queue_drops, 8);
   put(40, counts.burned_sequences, 8);
   put(48, counts.refused_events, 8);
+  put(56, counts.unpublished_events, 8);
   return event;
 }
 

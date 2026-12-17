@@ -30,6 +30,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_stream_ledger.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest_adapter.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_process_host.h"
@@ -288,6 +289,7 @@ std::optional<NativeProbeHost::WasmRecordDocument> NativeProbeHost::FindWasmReco
 
 void NativeProbeHost::CaptureWasmRecords(const std::uint64_t capture_epoch,
                                          std::vector<mojom::NativeWasmRecordPtr> records) {
+  NoteMojoNumbersReceived(capture_epoch, records.size());
   for (auto& record : records) {
     switch (record->which()) {
       case mojom::NativeWasmRecord::Tag::kDispatch: {
@@ -674,6 +676,10 @@ void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
   // The renderer gets its credit back once the browser no longer holds the
   // module: it is copied out below or dropped.
   base::ScopedClosureRunner module_released(ArtifactCreditRelease(credit_bytes));
+  // The dispatch record is a new number each time; the invocation marker repeats
+  // its number in each sample of an activation, which only overcounts, and the
+  // renderer's own count caps what is believed.
+  NoteMojoNumbersReceived(capture_epoch, 2);
   const auto mask = NativeProbeCategoryMask(NativeProbeCategory::kVm) |
                     NativeProbeCategoryMask(NativeProbeCategory::kArtifact);
   // A retired configuration's records are discarded like its queue records.
@@ -819,6 +825,7 @@ void NativeProbeHost::CaptureNativeGuestHost(const std::uint64_t capture_epoch,
   // The renderer bounds parent-routed hosts per configuration and the sink
   // bounds what it holds; every admitted host is published, with or without
   // its parent link.
+  NoteMojoNumbersReceived(capture_epoch, 1);
   if (!queue_ || !capture_epoch || capture_epoch != wasm_capture_epoch_ || !session_->IsActive() ||
       event_record.size() != sizeof(NativeProbeEvent))
     return;
@@ -905,6 +912,8 @@ void NativeProbeHost::CaptureRendererTarget(const std::vector<std::uint8_t>& eve
   // The renderer pushed the parent before sending this, so draining first
   // emits it, and its exclusion decision, ahead of its child.
   Drain();
+  if (queue_)
+    ++mojo_received_;
   if (!queue_ || browser_internal_ || IsBrowserInternal() || !session_->IsActive() ||
       event_record.size() != sizeof(NativeProbeEvent)) {
     return;
@@ -1019,7 +1028,9 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
                                 const std::uint64_t expires_at_monotonic_ns,
                                 const bool capture_canvas_images,
                                 const bool capture_request_content) {
-  Disable(NativeStreamEndReason::kCleanStop);
+  // The queue this configuration replaces ends a span; the stream goes on in
+  // the next one (protocol/capture-completeness-v1.md).
+  Disable(NativeStreamEndReason::kReconfigured);
   if (!client_.is_bound() || session_id == 0 ||
       wasm_capture_epoch_ == std::numeric_limits<std::uint64_t>::max() || IsBrowserInternal()) {
     return;
@@ -1042,6 +1053,11 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
   reported_dropped_events_ = 0;
   anchor_ = {};
   unpublished_total_ = 0;
+  popped_records_ = 0;
+  excluded_records_ = 0;
+  mojo_received_ = 0;
+  lowest_number_seen_ = 0;
+  highest_number_seen_ = 0;
   closing_ = false;
   base::UnsafeSharedMemoryRegion renderer_region = queue_region_.Duplicate();
   if (!renderer_region.IsValid()) {
@@ -1108,6 +1124,11 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   reported_dropped_events_ = 0;
   anchor_ = {};
   unpublished_total_ = 0;
+  popped_records_ = 0;
+  excluded_records_ = 0;
+  mojo_received_ = 0;
+  lowest_number_seen_ = 0;
+  highest_number_seen_ = 0;
   closing_ = false;
   queue_mapping_ = base::WritableSharedMemoryMapping();
   queue_region_ = base::UnsafeSharedMemoryRegion();
@@ -1212,12 +1233,14 @@ void NativeProbeHost::EmitWorkerRequest(NativeProbeEvent& event) {
     excluded_requests_[excluded_next_++ % excluded_requests_.size()] = event.header.request_id;
     session_->EmitExclusion(RendererOsPid(), kNativeExtensionWorkerExclusion,
                             ++extension_requests_excluded_);
+    CountExcluded(event);
     return;
   }
   if (resolution.status == NativeTabResolution::Status::kNoPage) {
     excluded_requests_[excluded_next_++ % excluded_requests_.size()] = event.header.request_id;
     session_->EmitExclusion(RendererOsPid(), kNativeServiceWorkerNoPageExclusion,
                             ++no_page_requests_excluded_);
+    CountExcluded(event);
     return;
   }
   if (!extension && resolution.status != NativeTabResolution::Status::kLinked) {
@@ -1291,6 +1314,7 @@ void NativeProbeHost::Drain() {
         continue;
       }
       if (IsExcludedRequestRecord(event)) {
+        CountExcluded(event);
         continue;
       }
       if (const std::uint32_t tab = FrameTab(frame_tabs, event.header.frame_id)) {
@@ -1311,6 +1335,42 @@ void NativeProbeHost::Drain() {
 }
 
 bool NativeProbeHost::PopNext(NativeProbeEvent& event) {
+  if (PopFromQueue(event)) {
+    NoteNumberReceived(event);
+    return true;
+  }
+  return false;
+}
+
+void NativeProbeHost::NoteNumberReceived(const NativeProbeEvent& event) {
+  ++popped_records_;
+  const std::uint64_t number = event.header.sequence_number;
+  if (number == 0) {
+    return;
+  }
+  lowest_number_seen_ = lowest_number_seen_ ? std::min(lowest_number_seen_, number) : number;
+  highest_number_seen_ = std::max(highest_number_seen_, number);
+}
+
+// Numbered records that arrived over Mojo for this configuration. The renderer
+// counts what it sent before sending, so the browser believes the smaller of
+// the two: a number the renderer claimed and the browser never received is
+// missing, not handed over.
+void NativeProbeHost::NoteMojoNumbersReceived(const std::uint64_t capture_epoch,
+                                              const std::uint64_t count) {
+  if (queue_ && capture_epoch && capture_epoch == wasm_capture_epoch_) {
+    mojo_received_ += count;
+  }
+}
+
+void NativeProbeHost::CountExcluded(const NativeProbeEvent& event) {
+  // A marker repeats the number of a record, which has its own count.
+  if (event.header.type != NativeProbeType::kGap) {
+    ++excluded_records_;
+  }
+}
+
+bool NativeProbeHost::PopFromQueue(NativeProbeEvent& event) {
   if (!closing_) {
     return queue_->TryPop(event);
   }
@@ -1374,6 +1434,9 @@ void NativeProbeHost::ReportQueueDrops() {
   reported_dropped_events_ = lost;
 }
 
+// What a stream end record says (protocol/native-stream-end-v1.md): the
+// renderer's shared words, each a claim, against what this host saw popped.
+// RendererStreamEndCounts holds the arithmetic.
 void NativeProbeHost::EmitStreamEnd(const NativeStreamEndReason reason) {
   if (!queue_ || browser_internal_ || !session_->IsActive()) {
     return;
@@ -1381,23 +1444,19 @@ void NativeProbeHost::EmitStreamEnd(const NativeStreamEndReason reason) {
   // The stream this record ends is named by the pid its records carry. A host
   // that never saw one cannot name its stream.
   const std::uint32_t stream_process_id = RendererOsPid() ? RendererOsPid() : anchor_.process_id;
-  const std::uint64_t first = queue_->FirstSequence();
-  if (!stream_process_id || !first) {
+  // After the closing drain, and after Close() retired the number word.
+  NativeStreamObserved observed;
+  observed.popped_records = popped_records_;
+  observed.mojo_received = mojo_received_;
+  observed.excluded_records = excluded_records_;
+  observed.session_refused = session_->TakeRefusedEvents(stream_process_id);
+  observed.lowest_number = lowest_number_seen_;
+  observed.highest_number = highest_number_seen_;
+  const NativeStreamEndCounts counts = RendererStreamEndCounts(*queue_, observed);
+  if (!stream_process_id || counts.first_sequence == 0) {
     // The renderer never bound this queue, so it issued no number against it.
     return;
   }
-  // After the closing drain: the renderer's own count of the numbers it
-  // issued, including those whose record never reached the queue.
-  const std::uint64_t next = std::max(queue_->NextSequence(), first);
-  const std::uint64_t dropped = queue_->DroppedCount();
-  const NativeStreamEndCounts counts{
-      .first_sequence = first,
-      .last_sequence = next - 1,
-      .queue_drops = dropped > std::numeric_limits<std::uint64_t>::max() - unpublished_total_
-                         ? std::numeric_limits<std::uint64_t>::max()
-                         : dropped + unpublished_total_,
-      .burned_sequences = 0,
-      .refused_events = session_->TakeRefusedEvents(stream_process_id)};
   session_->Emit(MakeNativeCaptureStreamEndEvent(
       session_->session_id(), session_->NextBrowserSequence(), NowNs(),
       static_cast<std::uint32_t>(base::GetCurrentProcId()),

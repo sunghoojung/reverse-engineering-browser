@@ -54,13 +54,18 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   `Disable` publishes records the renderer already queued.
 - The same host closes a renderer's queue when its stream ends: the records
   published behind a slot whose writer died are recovered, each slot claimed and
-  never published is a counted drop, drops are reported when the last pass
-  popped nothing, and one `capture_stream_end` record carries the numbers the
-  renderer published on its queue, accepted by the core's
-  `IsValidCaptureStreamEnd` (`probe_host_stream_end_test.h`,
-  `protocol/native-stream-end-v1.md`). A stream whose renderer never began
-  writes none. `emit_admission_test.h` compiles the session's admission
-  decision and refusal ledger.
+  never published is counted, drops are reported when the last pass popped
+  nothing, and one `capture_stream_end` record carries the numbers the renderer
+  took from its queue's shared sequence word and what became of each one: the
+  figures close `issued = stored + drops + refused + unpublished` exactly after
+  a producer is killed at each step of taking a number, writing and publishing,
+  and a lying word can only make a stream read incomplete. The record is checked
+  against the core's `IsValidCaptureStreamEnd` and reproduces every valid byte
+  vector of `protocol/capture-stream-end-v1.vectors.json`, and the ten refused
+  ones are refused in the overlay's envelope (`probe_host_stream_end_test.h`,
+  `stream_end_vectors_test.h`, `protocol/native-stream-end-v1.md`). A stream
+  whose renderer never began writes none. `emit_admission_test.h` compiles the
+  session's admission decision and refusal ledger.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the
   capture ends; a module accepted after its observations were flushed is

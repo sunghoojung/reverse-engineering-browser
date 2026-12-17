@@ -194,6 +194,12 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // published it, once the producer has had a bounded number of yields to do
   // so, and counts the slot.
   [[nodiscard]] bool PopNext(NativeProbeEvent& event);
+  [[nodiscard]] bool PopFromQueue(NativeProbeEvent& event);
+  void NoteNumberReceived(const NativeProbeEvent& event);
+  void NoteMojoNumbersReceived(std::uint64_t capture_epoch, std::uint64_t count);
+  // A record this host popped and left out on purpose; it is the stream's
+  // refusal, not a loss the renderer caused.
+  void CountExcluded(const NativeProbeEvent& event);
   // Reports the queue's drops, and its unpublished slots, that no gap has
   // carried yet. Runs after every pass, including one that popped nothing:
   // drops are counted by producers that wake no one.
@@ -281,6 +287,15 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   StreamAnchor anchor_;
   // Slots a producer claimed and never published, skipped after the close.
   std::uint64_t unpublished_total_ = 0;
+  // What this stream's end record is computed from (EmitStreamEnd): records
+  // popped from the queue, records popped and then left out by this host's own
+  // policy, and the lowest and highest number a record carried. All the
+  // browser's own counts, so a page process cannot change them.
+  std::uint64_t popped_records_ = 0;
+  std::uint64_t mojo_received_ = 0;
+  std::uint64_t excluded_records_ = 0;
+  std::uint64_t lowest_number_seen_ = 0;
+  std::uint64_t highest_number_seen_ = 0;
   // Set by CloseStream until Disable unmaps the queue.
   bool closing_ = false;
   std::array<std::uint64_t, kNativeRendererExclusionSlots> reported_exclusions_{};

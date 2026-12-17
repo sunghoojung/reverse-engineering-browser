@@ -360,10 +360,9 @@ void NativeProbeSocketClient::SpillRecord(const NativeProbeEvent& event) noexcep
                              ? std::numeric_limits<std::uint64_t>::max()
                              : spill_dropped_ + weight;
         if (event.header.process_id == static_cast<std::uint32_t>(base::GetCurrentProcId())) {
-          spill_dropped_browser_ =
-              weight > std::numeric_limits<std::uint64_t>::max() - spill_dropped_browser_
-                  ? std::numeric_limits<std::uint64_t>::max()
-                  : spill_dropped_browser_ + weight;
+          // One number the browser stream's end record counts, whatever
+          // weight the record stands for.
+          NativeProbeSession::Get().NoteBrowserRecordDropped();
         }
         last_dropped_category_.store(event.header.category, std::memory_order_relaxed);
         return;
@@ -473,6 +472,8 @@ bool NativeProbeSocketClient::ReportSpillDrops() {
     return true;
   }
   const NativeProbeEvent gap = MakeTransportGap(dropped - reported);
+  // It took a browser number and bypasses Emit.
+  NativeProbeSession::Get().NoteBrowserRecordSent();
   if (!SendAll(socket_descriptor_, base::byte_span_from_ref(gap), true)) {
     return false;
   }
@@ -746,32 +747,15 @@ void NativeProbeSocketClient::FinishFlush() {
   writer_finished_.store(true, std::memory_order_release);
 }
 
-// The browser stream's own end record (protocol/native-stream-end-v1.md): the
-// one stream whose last sequence number the browser knows exactly, because it
-// assigns them. Its drops are the browser's own records the bounded spill
-// refused, which the transport reported as gaps, and its refusals the events Emit turned away
-// after they took a number.
+// The browser stream's own end record (protocol/native-stream-end-v1.md), sent
+// last, after the spill's final drop is known. A session that was stopped
+// before the quit already wrote it, and a stream ends once.
 bool NativeProbeSocketClient::SendStreamEnd() {
-  const std::uint64_t sequence = NativeProbeSession::Get().NextBrowserSequence();
-  std::uint64_t dropped = 0;
-  {
-    base::AutoLock lock(spill_lock_);
-    dropped = spill_dropped_browser_;
+  if (NativeProbeSession::Get().BrowserEndWritten()) {
+    return true;
   }
-  const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
-  // The browser's sequence starts at 1 with each session. The record takes
-  // the next number, so the stream it ends issued 1 to sequence - 1.
-  const NativeProbeEvent end = MakeNativeCaptureStreamEndEvent(
-      session_id_, sequence,
-      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds()), process_id,
-      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), process_id,
-      NativeStreamEndReason::kBrowserShutdown,
-      NativeStreamEndCounts{
-          .first_sequence = 1,
-          .last_sequence = sequence - 1,
-          .queue_drops = dropped,
-          .burned_sequences = 0,
-          .refused_events = NativeProbeSession::Get().TakeRefusedEvents(process_id)});
+  const NativeProbeEvent end = NativeProbeSession::Get().MakeBrowserStreamEnd(
+      session_id_, NativeStreamEndReason::kBrowserShutdown);
   if (!SendAll(socket_descriptor_, base::byte_span_from_ref(end), true)) {
     return false;
   }
@@ -789,7 +773,8 @@ void NativeProbeSocketClient::FlushAtQuit(const base::TimeDelta timeout) {
   // ends with its record, and in-flight artifact work is failed with a
   // reason, all before the writer is asked to finish. Their records reach the
   // ring through Emit.
-  NativeProbeSession::Get().StopSession(NativeStreamEndReason::kBrowserShutdown);
+  NativeProbeSession::Get().StopSession(NativeStreamEndReason::kBrowserShutdown,
+                                        /*write_browser_end=*/false);
   flush_requested_.store(true, std::memory_order_release);
   wakeup_.Signal();
   // The wait polls. The browser's main thread may not block on a

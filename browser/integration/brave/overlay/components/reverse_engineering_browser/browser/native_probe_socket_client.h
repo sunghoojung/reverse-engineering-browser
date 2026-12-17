@@ -163,10 +163,6 @@ class NativeProbeSocketClient final {
   // Tests lower it to reach the refusal path.
   std::size_t spill_chunk_limit_ GUARDED_BY(spill_lock_) = kSpillChunkLimit;
   std::uint64_t spill_dropped_ GUARDED_BY(spill_lock_) = 0;
-  // The part of spill_dropped_ that was the browser's own records: the drops
-  // the browser stream's end record can claim, since the spill mixes every
-  // process's records and the others' streams show their own holes.
-  std::uint64_t spill_dropped_browser_ GUARDED_BY(spill_lock_) = 0;
   // Set when the transport has ended and CollectUnsent took the spill: a
   // record that arrives after it is counted in lost_after_close_ instead of
   // waiting for a writer that is gone.

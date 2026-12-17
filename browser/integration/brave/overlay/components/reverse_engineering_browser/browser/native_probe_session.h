@@ -68,8 +68,17 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_request_content = false) noexcept;
   // Ends the session. `reason` goes into the end record of every page
   // process's stream the hosts close (protocol/native-stream-end-v1.md): a
-  // browser that quits says so.
-  void StopSession(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop) noexcept;
+  // browser that quits says so. The browser's own stream has one end record:
+  // this writes it after every other record unless `write_browser_end` is
+  // false, which the quit flush uses so the writer can write it last, when the
+  // final drops are known.
+  void StopSession(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop,
+                   bool write_browser_end = true) noexcept;
+  // The browser stream's end record was written, or taken for the writer to
+  // send: a stream ends once.
+  [[nodiscard]] bool BrowserEndWritten() const noexcept {
+    return browser_end_written_.load(std::memory_order_acquire);
+  }
 
   [[nodiscard]] const std::string& guest_adapter_json() const noexcept {
     return guest_adapter_json_;
@@ -150,6 +159,21 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   // them as refused; they are not drops of a queue.
   [[nodiscard]] std::uint64_t TakeRefusedEvents(std::uint32_t process_id) noexcept;
 
+  // The browser's own stream: the numbers NextBrowserSequence issued, 1 to the
+  // number before its end record's. A record that reaches the transport
+  // without passing through Emit, and a record the transport's spill refused,
+  // tell the session here, so the end record can say how many numbers were
+  // not records that went out.
+  void NoteBrowserRecordSent() noexcept;
+  void NoteBrowserRecordDropped() noexcept;
+  // The browser stream's end record, taking the next number (it ends the
+  // numbers before it). A stream ends once, so this is made once per session:
+  // by StopSession, or by the quit's writer when StopSession left it to it.
+  // burned_sequences is every number taken that no record and no refusal
+  // explains, so it is 0 unless a path took a number it did not use.
+  [[nodiscard]] NativeProbeEvent MakeBrowserStreamEnd(std::uint64_t session_id,
+                                                      NativeStreamEndReason reason) noexcept;
+
   void AddHost(NativeProbeHost& host);
   void RemoveHost(NativeProbeHost& host);
 
@@ -202,6 +226,12 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::uint64_t webui_renderers_excluded_ = 0;
   std::map<std::uint8_t, std::uint64_t> browser_requests_excluded_;
   std::atomic<std::uint64_t> next_browser_sequence_{1};
+  // The browser stream's end record was made; see MakeBrowserStreamEnd.
+  std::atomic<bool> browser_end_written_{false};
+  // The browser's records that went to the transport, and those the transport
+  // then dropped; see MakeBrowserStreamEnd.
+  std::atomic<std::uint64_t> browser_sent_{0};
+  std::atomic<std::uint64_t> browser_dropped_{0};
   // What Emit turned away, by stream, until that stream's end record reports it.
   mutable NativeRefusalLedger refused_;
   // Each admitted renderer's host, from its process launch until that process

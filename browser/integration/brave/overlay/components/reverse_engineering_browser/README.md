@@ -125,13 +125,21 @@ writes the stream's `capture_stream_end` record
 ([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).
 The live consumer is unchanged while the queue is open, because a slot can be
 unpublished for a moment. `common/native_sequence_counter.h` is the page
-process's one sequence counter: it tells the queue each number it issues, with
-no waiting, so the browser knows the last number of a stream whose process
-died. `common/native_emit_admission.h` is what the session does with a record
-it is asked to emit, and counts the records it turns away for their own stream.
-`tools/check-native-transport-loss.sh` kills writers between a claim and a
-publish against the real queue; the numbers it prints are in
-`tools/native-transport-loss/README.md`.
+process's one sequence counter: every number comes from a word in the queue's
+shared memory, taken with a compare-and-swap and never waiting, so the browser
+knows the last number of a stream whose process died and what became of each
+number (stored, refused by a full ring, turned away at admission, sent over
+Mojo, or never published). `common/native_stream_ledger.h` turns those words and
+what the browser itself counted into the end record's figures, treating every
+page-written word as a claim. `common/native_emit_admission.h` is what the
+session does with a record it is asked to emit, and counts the records it turns
+away for their own stream. At a clean quit
+`NativeProbeSocketClient::FlushAtQuit` (Brave patch `0025-flush-native-capture-at-quit`)
+stops the session, drains every ring, sends the queue and the spill, writes the
+browser stream's own end record last and closes the connection, polling for at
+most three seconds. `tools/check-native-transport-loss.sh` kills writers at every
+step of taking a number, writing and publishing against the real queue; the
+numbers it prints are in `tools/native-transport-loss/README.md`.
 Both event queues reuse 8,192 slots (3,146,048 bytes per queue); that capacity is
 an in-flight bound, not a lifetime limit on captured events. A full queue drops
 without blocking and preserves visible, saturating drop accounting. The larger

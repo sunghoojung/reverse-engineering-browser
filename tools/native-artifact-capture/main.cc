@@ -27,6 +27,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
@@ -94,6 +95,7 @@ bool IsStreamEnd(const NativeProbeEvent& event,
                  std::uint64_t last_sequence,
                  std::uint64_t queue_drops,
                  std::uint64_t refused_events,
+                 std::uint64_t unpublished_events,
                  std::uint32_t stream_pid) {
   static_assert(sizeof(NativeProbeEvent) == sizeof(reb::EventRecord));
   const auto record = std::bit_cast<reb::EventRecord>(event);
@@ -106,6 +108,7 @@ bool IsStreamEnd(const NativeProbeEvent& event,
          payload.stream_process_id == stream_pid && payload.first_sequence == first_sequence &&
          payload.last_sequence == last_sequence && payload.queue_drops == queue_drops &&
          payload.burned_sequences == 0 && payload.refused_events == refused_events &&
+         payload.unpublished_events == unpublished_events &&
          event.header.category == reb::NativeProbeCategory::kRuntime &&
          event.header.initiator_process_id == 0;
 }
@@ -313,6 +316,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
+#include "stream_end_vectors_test.h"
 
 void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output) {
   Configure();
@@ -602,6 +606,8 @@ int main(int argc, char** argv) {
     Lifecycle(receiver);
     ArtifactsInFlightAtCaptureEnd();
     EmitAdmissionAndRefusals();
+    StreamEndMatchesContractVectors();
+    BrowserStreamCounts();
     Admission(output);
     NativeWasmDispatch(receiver);
     NativeWasmIndirect(receiver);

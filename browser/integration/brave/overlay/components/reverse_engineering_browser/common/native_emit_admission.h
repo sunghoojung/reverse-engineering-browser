@@ -84,13 +84,20 @@ class NativeRefusalLedger final {
     return count;
   }
 
+  // The count without forgetting it, for a stream that ends more than once.
+  [[nodiscard]] std::uint64_t Peek(const std::uint32_t process_id) const noexcept {
+    base::AutoLock lock(lock_);
+    const auto found = counts_.find(process_id);
+    return found == counts_.end() ? 0 : found->second;
+  }
+
   void Clear() noexcept {
     base::AutoLock lock(lock_);
     counts_.clear();
   }
 
  private:
-  base::Lock lock_;
+  mutable base::Lock lock_;
   std::map<std::uint32_t, std::uint64_t> counts_ GUARDED_BY(lock_);
 };
 

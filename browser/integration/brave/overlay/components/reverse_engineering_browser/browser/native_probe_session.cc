@@ -264,6 +264,9 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
   refused_.Clear();
   NativeTabResolver::Get().ResetSharedDecisions();
   next_browser_sequence_.store(1, std::memory_order_relaxed);
+  browser_end_written_.store(false, std::memory_order_release);
+  browser_sent_.store(0, std::memory_order_relaxed);
+  browser_dropped_.store(0, std::memory_order_relaxed);
   downstream_.store(downstream, std::memory_order_release);
   session_id_.store(session_id, std::memory_order_release);
   NativeNetworkCaptureSink::Get().SetEmitter(&NativeProbeSession::EmitBrowserEvent, session_id,
@@ -339,7 +342,8 @@ void NativeProbeSession::ResetWasmSampleBudgets() noexcept {
     host->ResetWasmSampleBudgets();
 }
 
-void NativeProbeSession::StopSession(const NativeStreamEndReason reason) noexcept {
+void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
+                                     const bool write_browser_end) noexcept {
   guest_adapter_json_.clear();
   js_dispatch_sites_.clear();
   js_invocation_sites_.reset();
@@ -352,6 +356,11 @@ void NativeProbeSession::StopSession(const NativeStreamEndReason reason) noexcep
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
+  // Last: the browser's own stream ends after every record this session wrote,
+  // including the page processes' end records, which the hosts wrote above.
+  if (write_browser_end && IsActive()) {
+    Emit(MakeBrowserStreamEnd(session_id(), reason));
+  }
   session_id_.store(0, std::memory_order_release);
   category_mask_.store(0, std::memory_order_release);
   expires_at_monotonic_ns_.store(0, std::memory_order_release);
@@ -478,6 +487,9 @@ void NativeProbeSession::Emit(const NativeProbeEvent& event) const noexcept {
                            category_mask_.load(std::memory_order_relaxed),
                            IsExpiredAt(event.header.monotonic_time_ns, now))) {
     case NativeEmitAdmission::kForward:
+      if (event.header.process_id == static_cast<std::uint32_t>(base::GetCurrentProcId())) {
+        NoteBrowserRecordSent();
+      }
       downstream(event);
       return;
     case NativeEmitAdmission::kRefused:
@@ -490,6 +502,32 @@ void NativeProbeSession::Emit(const NativeProbeEvent& event) const noexcept {
 
 std::uint64_t NativeProbeSession::TakeRefusedEvents(const std::uint32_t process_id) noexcept {
   return refused_.Take(process_id);
+}
+
+void NativeProbeSession::NoteBrowserRecordSent() noexcept {
+  static_cast<void>(browser_sent_.fetch_add(1, std::memory_order_relaxed));
+}
+
+void NativeProbeSession::NoteBrowserRecordDropped() noexcept {
+  static_cast<void>(browser_dropped_.fetch_add(1, std::memory_order_relaxed));
+}
+
+NativeProbeEvent NativeProbeSession::MakeBrowserStreamEnd(
+    const std::uint64_t session_id,
+    const NativeStreamEndReason reason) noexcept {
+  const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  // A stream ends once; this record's number is the one after the last the
+  // stream issued.
+  browser_end_written_.store(true, std::memory_order_release);
+  const std::uint64_t sequence = NextBrowserSequence();
+  const NativeStreamEndCounts counts = BrowserStreamEndCounts(
+      1, sequence, browser_sent_.load(std::memory_order_relaxed),
+      browser_dropped_.load(std::memory_order_relaxed), refused_.Peek(process_id));
+  return MakeNativeCaptureStreamEndEvent(
+      session_id, sequence,
+      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds()), process_id,
+      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), process_id, reason,
+      counts);
 }
 
 void NativeProbeSession::SetDebuggerWatchScope(mojom::NativeWatchScopePtr scope) {

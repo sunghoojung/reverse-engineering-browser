@@ -271,7 +271,12 @@ then what was left out on purpose, each row labeled with that class (**Lost**,
 cause's exact count and the backend's own sentence as text. **Left out** rows
 carry no warning tone. The first twelve causes are
 listed and the rest are counted. When the answer did not read the stored files
-back, its qualifier is the panel's note. A read that fails draws **Completeness
+back, its qualifier is the panel's note. In the packaged app the stored window (`reb://`) sends this read, and the
+session summary the page also reads, to the bundled backend
+(`StoredEvidenceBackend.getRoutes`), which finds the session folder's stop
+records and capture configuration from the stores the app starts it with
+(`tools/check-stored-evidence-backend.swift` proves a folder that holds them
+reads complete and one that does not reads unproven). A read that fails draws **Completeness
 not read** in the neutral tone, never a verdict, and is tried again after 30
 seconds; a session that is not ended, or is stored evidence with no live
 session, shows no chip and reads nothing, and leaving an ended session clears

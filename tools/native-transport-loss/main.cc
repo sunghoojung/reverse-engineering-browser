@@ -108,10 +108,17 @@ NativeProbeQueue* MapQueue() {
         }
         event.header.sequence_number = number;
         event.header.monotonic_time_ns = Stamp(thread, number);
-        // A full queue refuses the record and counts the number as dropped, so
-        // the ring stays full and producers sit between their claim and their
-        // publish as often as they can.
-        static_cast<void>(queue->TryPush(event));
+        if (iteration % 16 == 0) {
+          // Offered once: a full queue refuses the record and counts its
+          // number as dropped.
+          static_cast<void>(queue->TryPush(event));
+        } else {
+          // Waits for room, which keeps the ring full so producers sit between
+          // their claim and their publish as often as they can. A kill while
+          // it waits leaves the number it took unpublished.
+          while (!queue->TryPushUncounted(event)) {
+          }
+        }
       }
     });
   }
@@ -567,8 +574,16 @@ int main(int argc, char** argv) {
       const Summary summary = RunWriters(producers, trials, std::max(cap, trials));
       Report(producers, summary);
       Require(summary.silent_after == 0, "no record is silently lost after the closed drain");
-      Require(summary.stuck > 0,
-              "a kill landed between a claim and a publish, so the check exercised the stuck slot");
+      // Whether a random kill lands between a claim and a publish depends on
+      // scheduling and on the machine, so it is reported and never required:
+      // the every-step half kills a writer with a slot claimed and unpublished
+      // on purpose, every run.
+      if (summary.stuck == 0) {
+        std::printf(
+            "note: no random kill landed in the claim to publish window in %d kills; "
+            "the every-step half covers the stuck slot\n",
+            summary.trials);
+      }
     }
   } catch (const Failure&) {
     return 1;

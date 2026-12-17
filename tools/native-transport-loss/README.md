@@ -22,9 +22,11 @@ were published behind the slot by then, depends on scheduling, so the printed
 counts differ from run to run. The assertions do not: popped plus unpublished
 equals everything claimed, each writer's records arrive in order and intact, at
 most one slot per writer thread is unpublished, and a closed queue refuses and
-counts a later push. The run fails if no kill landed in the window within its
-trial budget (`--trials`, `--cap`), because then it would not have exercised
-the stuck slot.
+counts a later push. The random kills keep going (`--trials`, `--cap`) until
+some of them land in the claim to publish window; if none does the run says so
+and carries on, because the every-step half below kills a writer with a slot
+claimed and unpublished on purpose, every run, and whether a random kill lands
+there depends on the scheduler and the machine.
 
 The writers take their numbers the way a page process does, from the queue's
 own sequence word (`NativeSequenceCounter`), and count each record a full ring
@@ -61,13 +63,13 @@ One run on the development machine while about fifty other builds were running
 
 | writer threads | kills | left a stuck slot | before: stranded, none counted | after: recovered, slots counted |
 | --- | --- | --- | --- | --- |
-| 2 | 80 | 9 | 24 (2.7 per such kill, worst 5) | all of them, 9 slots counted as unpublished, 0 silent |
-| 4 | 80 | 16 | 61 (3.8 per such kill, worst 9) | all of them, 20 slots counted as unpublished, 0 silent |
+| 2 | 80 | 13 | 25 (1.9 per such kill, worst 6) | all of them, 14 slots counted as unpublished, 0 silent |
+| 4 | 80 | 22 | 63 (2.9 per such kill, worst 8) | all of them, 28 slots counted as unpublished, 0 silent |
 
-Over those runs 30.9 and 23.6 million numbers were issued; every one that was
-not stored was a counted drop (19.1 and 14.6 million), a counted refusal (2.4
-and 1.8 million) or an unpublished number (71 and 144, at most one per writer
-thread in a kill), and none was unaccounted for.
+Over those runs 9.6 and 6.6 million numbers were issued; every one that was not
+stored was a counted drop (5,508 and 2,872), a counted refusal (744,424 and
+490,831) or an unpublished number (98 and 221, at most one per writer thread in
+a kill), and none was unaccounted for.
 
 `tools/native-probe-admission` and `apps/reb-event-demo` check the other half of
 the contract on the same queue: the numbers a page process issues come from the

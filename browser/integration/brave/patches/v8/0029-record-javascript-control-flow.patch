@@ -830,10 +830,10 @@ index 94908f6..9ba66e8 100644
           isolate->reb_js_invocation().HoldsArmed(isolate, script);
 diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
 new file mode 100644
-index 0000000..fdc7b55
+index 0000000..4b93387
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.cc
-@@ -0,0 +1,663 @@
+@@ -0,0 +1,666 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1305,21 +1305,24 @@ index 0000000..fdc7b55
 +  if (!recorder.active())
 +    return;
 +  const int offset = frame->GetBytecodeOffset();
-+  // A frame still at offset 0 never ran its TraceEnter: a bytecode that can
++  // A frame before its first bytecode never ran its TraceEnter: it stands at
++  // offset 0, or at -1 (V8's function entry mark) while the entry trampoline's
++  // stack check handles an interrupt such as a termination. A bytecode that can
 +  // throw saves its own offset first, and TraceEnter itself cannot throw. Such
 +  // a frame, a stack overflow in the entry trampoline for one, has no entry in
 +  // the stream, but its function must still be named.
++  const bool entered = offset > 0;
 +  const uint32_t number = FunctionNumber(frame);
 +  uint64_t flags = 0;
-+  if (offset != 0)
++  if (entered)
 +    flags |= kRebUnwindEntered;
 +  if (restart)
 +    flags |= kRebUnwindRestart;
 +  if (!catchable)
 +    flags |= kRebUnwindNotCatchable;
 +  const uint64_t word = static_cast<uint64_t>(number) | (flags << 32);
-+  recorder.AppendRecord(RecordKind::kJsUnwind, static_cast<uint32_t>(offset),
-+                        &word, 1);
++  recorder.AppendRecord(RecordKind::kJsUnwind,
++                        entered ? static_cast<uint32_t>(offset) : 0, &word, 1);
 +}
 +
 +void RebJsRecording::RecordCatch(InterpretedFrame* frame, int handler_offset) {
@@ -1796,10 +1799,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..32e1906
+index 0000000..7b57e54
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,3032 @@
+@@ -0,0 +1,3049 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2491,7 +2494,8 @@ index 0000000..32e1906
 +    return Flow::kSwitchSmi;
 +  if (name == "SwitchOnGeneratorState")
 +    return Flow::kSwitchGenerator;
-+  if (name == "Return")
++  // SuspendGenerator returns from the frame itself; a Return does not follow.
++  if (name == "Return" || name == "SuspendGenerator")
 +    return Flow::kReturn;
 +  if (name == "Throw" || name == "ReThrow")
 +    return Flow::kThrow;
@@ -2747,6 +2751,13 @@ index 0000000..32e1906
 +              ") offset " + std::to_string(frame.offset) + " " +
 +              (at != nullptr ? at->info->name : std::string("?"));
 +    }
++    text += "\n  the tokens around it:";
++    const size_t first = next_ > 10 ? next_ - 10 : 0;
++    const size_t last = std::min(stream_.tokens.size(), next_ + 4);
++    for (size_t at = first; at < last; ++at) {
++      text += std::string("\n    ") + (at == next_ ? "> " : "  ") +
++              std::to_string(at) + " " + Describe(&stream_.tokens[at]);
++    }
 +    text += "\n  the last steps, oldest first:";
 +    const size_t shown = std::min<size_t>(steps_, history_.size());
 +    for (size_t i = 0; i < shown; ++i) {
@@ -2907,11 +2918,12 @@ index 0000000..32e1906
 +      const Instruction* instruction = frame.function->At(frame.offset);
 +      if (instruction == nullptr)
 +        return Fail("the frame stands between instructions");
-+      // A frame is parked at the bytecode proper, after any Wide or ExtraWide
-+      // prefix, which is the offset the interpreter keeps for it.
-+      if (instruction->base == target)
++      // The interpreter keeps the offset of an instruction's first byte for a
++      // frame, a Wide or ExtraWide prefix included: its SaveBytecodeOffset
++      // takes one off for a prefixed bytecode.
++      if (instruction->offset == target)
 +        return true;
-+      if (instruction->base > target || !Deterministic(instruction->flow)) {
++      if (instruction->offset > target || !Deterministic(instruction->flow)) {
 +        return Fail("a straight run from offset " +
 +                    std::to_string(frame.offset) + " cannot reach offset " +
 +                    std::to_string(target));
@@ -3057,8 +3069,8 @@ index 0000000..32e1906
 +          Fail("the top frame stands between instructions");
 +          return;
 +        }
-+        // The offset a caller's frame is parked at: the bytecode proper.
-+        const uint32_t parked = standing->base;
++        // The offset a caller's frame is parked at: its first byte.
++        const uint32_t parked = standing->offset;
 +        if (token->kind == Tok::kEntry && token->offset == parked) {
 +          if (!Enter(*token))
 +            return;
@@ -3271,6 +3283,8 @@ index 0000000..32e1906
 +    v8::Isolate::Scope isolate_scope(isolate_);
 +    v8::HandleScope handles(isolate_);
 +    v8::Local<v8::Context> context = contexts_[0].Get(isolate_);
++    // Enqueueing names the current native context.
++    v8::Context::Scope context_scope(context);
 +    v8::Local<v8::Value> function = context->Global()
 +                                        ->Get(context, v8_str(isolate_, name))
 +                                        .ToLocalChecked();
@@ -4651,9 +4665,15 @@ index 0000000..32e1906
 +}
 +
 +UNINITIALIZED_TEST(RebJsRandomProgramsDecodeToTheRealExecution) {
++  // Seed 22 stays in the range: its function is large enough for calls with a
++  // Wide prefix, which found the first mismatch between the offsets of the
++  // decoder and of the frames.
++  constexpr uint64_t kFirstSeed = 1;
++  constexpr uint64_t kLastSeed = 40;
++  static_assert(kFirstSeed <= 22 && 22 <= kLastSeed);
 +  std::string failures;
 +  uint64_t instructions = 0;
-+  for (uint64_t seed = 1; seed <= 40; ++seed) {
++  for (uint64_t seed = kFirstSeed; seed <= kLastSeed; ++seed) {
 +    const std::string source = ProgramWriter(seed).Write();
 +    RebJsRun run;
 +    const RunResult outcome = run.Script(source);

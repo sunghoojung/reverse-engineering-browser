@@ -124,7 +124,7 @@ its first entry.
 | `0x10` | `js_function` | function number | script ID (low 32 bits), function literal ID (high 32); start position (low 32), end position (high 32); blob number of its code; flags |
 | `0x11` | `js_entry_wide` | route | function number, caller's bytecode offset. Only for a function number of 2^28 or more |
 | `0x12` | `js_switch` | the table index taken, or 2^48 - 1 for none | none |
-| `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered (its offset is not 0), 2 frame restart, 4 not catchable |
+| `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered (its offset is above 0), 2 frame restart, 4 not catchable |
 | `0x14` | `js_catch` | handler offset | function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32) |
 | `0x15` | `js_realm` | debug context ID | none |
 
@@ -133,7 +133,9 @@ A function's `TraceEnter` operand holds 2^32 - 1 until then, so every
 function's bytecode starts with the same six bytes (`ExtraWide`, `TraceEnter`,
 a 32-bit operand), and the first entry writes the number over them. A function
 that unwinds before its `TraceEnter` ran, such as one whose frame overflowed the
-stack in the entry trampoline, is numbered by that unwind. `js_function`
+stack in the entry trampoline, or one an interrupt such as a termination reached
+in that trampoline's stack check, is numbered by that unwind. Its `js_unwind`
+has flag 1 clear and offset 0 (V8 marks a frame there with -1). `js_function`
 flags: bits 7..0 V8's `FunctionKind`, bit 8 top-level code, bit 9 class member
 or static initializer. Its positions are the `SharedFunctionInfo`'s.
 
@@ -153,19 +155,21 @@ so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
 
 A caller's frame is parked at the bytecode the offset names, before that
 bytecode's own decision. Every bytecode offset in the stream is the one an
-interpreter frame holds: for a bytecode with a `Wide` or `ExtraWide` prefix it
-is the offset of the bytecode proper, after the prefix, and jump distances count
-from it. A frame whose bytecode has no `TraceEnter` is named by function number
+interpreter frame holds: the offset of the first byte of the instruction, so of
+its `Wide` or `ExtraWide` prefix when it has one. V8 takes the prefix into
+account when it saves the offset of a frame. Jump distances count from the
+bytecode proper, one byte after such a prefix. A frame whose bytecode has no `TraceEnter` is named by function number
 2^32 - 1 in `js_unwind` and `js_catch`. `js_realm` stands just before the first entry of a
 stream, and before every entry whose native context differs from the one the
 last `js_realm` named. Returning from another realm records nothing, so the next
 entry in the caller's realm names it again.
 
-**Leaving.** A return is not recorded: the decoder reaches the `Return` bytecode.
+**Leaving.** A return is not recorded: the decoder reaches the `Return` or
+`SuspendGenerator` bytecode.
 An exception appends one `js_unwind` for each JavaScript frame it removes, the
 innermost first, then `js_catch` if a JavaScript handler takes it. A suspended
-generator leaves through `SuspendGenerator` and `Return`; its resume is an entry
-followed by `js_switch` from `SwitchOnGeneratorState`.
+generator leaves through `SuspendGenerator`, which returns from the frame itself;
+its resume is an entry followed by `js_switch` from `SwitchOnGeneratorState`.
 
 **`js_bytecode_table`** is JSON, once per stream before the first `js_function`:
 

@@ -1,5 +1,5 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index c1f4c00..da4626c 100644
+index 4bf3e97..a7f47c2 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
 @@ -4431,6 +4431,9 @@ v8_header_set("v8_internal_headers") {
@@ -12,7 +12,7 @@ index c1f4c00..da4626c 100644
      "src/execution/reb-recorder.h",
      "src/execution/simulator-base.h",
      "src/execution/simulator.h",
-@@ -6418,6 +6421,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+@@ -6419,6 +6422,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
      "src/execution/messages.cc",
      "src/execution/microtask-queue.cc",
      "src/execution/protectors.cc",
@@ -21,10 +21,10 @@ index c1f4c00..da4626c 100644
      "src/execution/simulator-base.cc",
      "src/execution/stack-guard.cc",
 diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
-index 0cd1ae6..99d67c9 100644
+index 55b9cd6..8bd9de2 100644
 --- a/include/v8-native-recording.h
 +++ b/include/v8-native-recording.h
-@@ -127,6 +127,45 @@ V8_EXPORT NativeRecordingPosition GetNativeRecordingPosition(Isolate* isolate);
+@@ -136,6 +136,45 @@ V8_EXPORT NativeRecordingPosition GetNativeRecordingPosition(Isolate* isolate);
  // that never reached a sink included. 0 while it is recording.
  V8_EXPORT uint64_t GetNativeRecordingLostWords(Isolate* isolate);
  
@@ -1483,7 +1483,7 @@ index d10e4c5..fd21225 100644
  }
  
 diff --git a/src/execution/execution.cc b/src/execution/execution.cc
-index e031b5d..e8bd356 100644
+index 13ec05e..68da422 100644
 --- a/src/execution/execution.cc
 +++ b/src/execution/execution.cc
 @@ -7,6 +7,11 @@
@@ -1498,7 +1498,7 @@ index e031b5d..e8bd356 100644
  #include "src/execution/frames.h"
  #include "src/execution/isolate-inl.h"
  #include "src/execution/vm-state-inl.h"
-@@ -302,8 +307,8 @@ MaybeDirectHandle<Context> NewScriptContext(
+@@ -303,8 +308,8 @@ MaybeDirectHandle<Context> NewScriptContext(
    return result;
  }
  
@@ -1509,7 +1509,7 @@ index e031b5d..e8bd356 100644
    RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
    DCHECK(!IsJSGlobalObject(*params.receiver));
    DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
-@@ -532,6 +537,80 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+@@ -540,6 +545,80 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
    return Handle<Object>(value, isolate);
  }
  
@@ -1590,7 +1590,7 @@ index e031b5d..e8bd356 100644
  MaybeDirectHandle<Object> InvokeWithTryCatch(Isolate* isolate,
                                               const InvokeParams& params) {
    DCHECK_IMPLIES(v8_flags.strict_termination_checks,
-@@ -601,6 +680,7 @@ MaybeHandle<Object> Execution::CallBuiltin(
+@@ -609,6 +688,7 @@ MaybeHandle<Object> Execution::CallBuiltin(
      base::Vector<const DirectHandle<Object>> args) {
    DCHECK(builtin->code(isolate)->is_builtin());
    DisableBreak no_break(isolate->debug());
@@ -1650,7 +1650,7 @@ index e30542e..bd7f74e 100644
          JSPromise::Resolve(promise, result_string);
      DCHECK(!resolve_result.is_null());
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..bd6f897 100644
+index 87dd4a0..56a8b97 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -3,6 +3,8 @@
@@ -1662,7 +1662,7 @@ index dec3a45..bd6f897 100644
  
  #include <stdlib.h>
  
-@@ -2671,8 +2673,16 @@ MaybeDirectHandle<Object> Isolate::ReportFailedAccessCheck(
+@@ -2672,8 +2674,16 @@ MaybeDirectHandle<Object> Isolate::ReportFailedAccessCheck(
    {
      // Leaving JavaScript.
      VMState<EXTERNAL> state(this);
@@ -1679,7 +1679,7 @@ index dec3a45..bd6f897 100644
    }
    RETURN_VALUE_IF_EXCEPTION(this, {});
    // Throw exception even the callback forgot to do so.
-@@ -2719,8 +2729,16 @@ bool Isolate::MayAccess(DirectHandle<NativeContext> accessing_context,
+@@ -2720,8 +2730,16 @@ bool Isolate::MayAccess(DirectHandle<NativeContext> accessing_context,
    {
      // Leaving JavaScript.
      VMState<EXTERNAL> state(this);
@@ -1698,7 +1698,7 @@ index dec3a45..bd6f897 100644
    }
  }
  
-@@ -2753,6 +2771,16 @@ Tagged<Object> Isolate::StackOverflow() {
+@@ -2754,6 +2772,16 @@ Tagged<Object> Isolate::StackOverflow() {
      FATAL("Aborting on stack overflow");
    }
  
@@ -1715,7 +1715,7 @@ index dec3a45..bd6f897 100644
  #if USE_SIMULATOR
    // Adjust the stack limit back to the real limit in case it was temporarily
    // modified to reflect an overflow in the C stack (see
-@@ -4611,7 +4639,11 @@ bool Isolate::IsSharedArrayBufferConstructorEnabled(
+@@ -4620,7 +4648,11 @@ bool Isolate::IsSharedArrayBufferConstructorEnabled(
  
    if (sharedarraybuffer_constructor_enabled_callback()) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(context);
@@ -1728,7 +1728,7 @@ index dec3a45..bd6f897 100644
    }
    return false;
  }
-@@ -4626,7 +4658,10 @@ bool Isolate::IsWasmCustomDescriptorsEnabled(
+@@ -4635,7 +4667,10 @@ bool Isolate::IsWasmCustomDescriptorsEnabled(
        wasm_custom_descriptors_enabled_callback();
    if (callback) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(context);
@@ -1740,7 +1740,7 @@ index dec3a45..bd6f897 100644
    }
    return v8_flags.wasm_custom_descriptors;
  #else
-@@ -5322,9 +5357,22 @@ void Isolate::RegisterMicrotaskQueue(MicrotaskQueue* queue) {
+@@ -5331,9 +5366,22 @@ void Isolate::RegisterMicrotaskQueue(MicrotaskQueue* queue) {
    microtask_queues_.push_back(queue);
  }
  
@@ -1763,7 +1763,7 @@ index dec3a45..bd6f897 100644
  #ifdef V8_ENABLE_REGEXP_DIAGNOSTICS
    PrintAndClearRegExpSubjectStrings();
  #endif  // V8_ENABLE_REGEXP_DIAGNOSTICS
-@@ -5965,6 +6013,8 @@ void Isolate::ReportExceptionFunctionCallback(
+@@ -5974,6 +6022,8 @@ void Isolate::ReportExceptionFunctionCallback(
      // Ignore any exceptions thrown inside the callback and rethrow the
      // original exception/message.
      TryCatch try_catch(v8_isolate);
@@ -1772,7 +1772,7 @@ index dec3a45..bd6f897 100644
  
      exception_propagation_callback_(v8::ExceptionPropagationMessage(
          v8_isolate, v8::Utils::ToLocal(exception),
-@@ -5996,6 +6046,8 @@ void Isolate::ReportExceptionPropertyCallback(
+@@ -6005,6 +6055,8 @@ void Isolate::ReportExceptionPropertyCallback(
      // Ignore any exceptions thrown inside the callback and rethrow the
      // original exception/message.
      TryCatch try_catch(v8_isolate);
@@ -1781,7 +1781,7 @@ index dec3a45..bd6f897 100644
  
      exception_propagation_callback_(v8::ExceptionPropagationMessage(
          v8_isolate, v8::Utils::ToLocal(exception),
-@@ -6430,6 +6482,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6439,6 +6491,7 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
                     SnapshotData* read_only_snapshot_data,
                     SnapshotData* shared_heap_snapshot_data, bool can_rehash) {
    TRACE_ISOLATE(init);
@@ -1789,7 +1789,7 @@ index dec3a45..bd6f897 100644
  
  #ifdef V8_COMPRESS_POINTERS_IN_SHARED_CAGE
    CHECK_EQ(V8HeapCompressionScheme::base(), cage_base());
-@@ -6455,7 +6508,15 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6464,7 +6517,15 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
              base::TimeTicks::Now().since_origin().InNanoseconds()),
          (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
              (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
@@ -1806,7 +1806,7 @@ index dec3a45..bd6f897 100644
    }
  
    task_runner_ = V8::GetCurrentPlatform()->GetForegroundTaskRunner(
-@@ -6925,6 +6986,11 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6937,6 +6998,11 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
    PerfettoLogger::RegisterIsolate(this);
  #endif  // defined(V8_USE_PERFETTO)
  
@@ -1818,7 +1818,7 @@ index dec3a45..bd6f897 100644
    initialized_ = true;
  
    return true;
-@@ -7491,12 +7557,16 @@ void Isolate::FireCallCompletedCallbackInternal(
+@@ -7503,12 +7569,16 @@ void Isolate::FireCallCompletedCallbackInternal(
        !is_execution_terminating();
  
    v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(this);
@@ -1836,7 +1836,7 @@ index dec3a45..bd6f897 100644
    for (auto& callback : callbacks) {
      callback(reinterpret_cast<v8::Isolate*>(this));
    }
-@@ -7620,6 +7690,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+@@ -7632,6 +7702,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
      resource_name = direct_handle(referrer->name(), this);
    }
  
@@ -1858,7 +1858,7 @@ index dec3a45..bd6f897 100644
    switch (phase) {
      case ModuleImportPhase::kEvaluation:
        // TODO(42204365): Deprecate HostImportModuleDynamicallyCallback once
-@@ -7661,6 +7746,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+@@ -7673,6 +7758,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
        UNREACHABLE();
    }
  
@@ -1868,7 +1868,7 @@ index dec3a45..bd6f897 100644
    return v8::Utils::OpenDirectHandle(*promise);
  }
  
-@@ -7780,9 +7868,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
+@@ -7792,9 +7880,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
    Handle<JSObject> import_meta = factory()->NewJSObjectWithNullProto();
    if (host_initialize_import_meta_object_callback_ != nullptr) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
@@ -1880,7 +1880,7 @@ index dec3a45..bd6f897 100644
      if (has_exception()) return {};
    }
    return import_meta;
-@@ -7809,12 +7899,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
+@@ -7821,12 +7911,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
  
    v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
    v8::Local<v8::Context> shadow_realm_context;
@@ -1899,7 +1899,7 @@ index dec3a45..bd6f897 100644
    DCHECK(IsNativeContext(*shadow_realm_context_handle));
    shadow_realm_context_handle->set_scope_info(
        ReadOnlyRoots(this).shadow_realm_scope_info());
-@@ -7827,18 +7923,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
+@@ -7839,18 +7935,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
    v8::Local<v8::Context> api_context = Utils::ToLocal(context);
  
    v8::Local<v8::Value> stack;
@@ -1929,7 +1929,7 @@ index dec3a45..bd6f897 100644
  }
  
  int Isolate::LookupOrAddExternallyCompiledFilename(const char* filename) {
-@@ -8006,6 +8110,7 @@ void Isolate::RunPromiseHook(PromiseHookType type,
+@@ -8018,6 +8122,7 @@ void Isolate::RunPromiseHook(PromiseHookType type,
                               DirectHandle<Object> parent) {
    if (!HasIsolatePromiseHooks()) return;
    DCHECK(promise_hook_ != nullptr);
@@ -1937,7 +1937,7 @@ index dec3a45..bd6f897 100644
    promise_hook_(type, v8::Utils::ToLocal(promise), v8::Utils::ToLocal(parent));
  }
  
-@@ -8187,6 +8292,7 @@ void Isolate::ReportPromiseReject(DirectHandle<JSPromise> promise,
+@@ -8199,6 +8304,7 @@ void Isolate::ReportPromiseReject(DirectHandle<JSPromise> promise,
                                    DirectHandle<Object> value,
                                    v8::PromiseRejectEvent event) {
    if (promise_reject_callback_ == nullptr) return;
@@ -1945,7 +1945,7 @@ index dec3a45..bd6f897 100644
    promise_reject_callback_(v8::PromiseRejectMessage(
        v8::Utils::ToLocal(promise), event, v8::Utils::ToLocal(value)));
  }
-@@ -9034,6 +9140,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
+@@ -9046,6 +9152,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
  
  bool IsNativeRecordingEnabled() { return i::v8_flags.reb_recording; }
  
@@ -5411,7 +5411,7 @@ index 0783699..0f73b85 100644
    Address js_stack_comparable_address_;
  #endif
 diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
-index 37a4484..1dac0da 100644
+index 51e2697..82bada3 100644
 --- a/src/flags/flag-definitions.h
 +++ b/src/flags/flag-definitions.h
 @@ -1698,6 +1698,22 @@ DEFINE_BOOL(
@@ -6040,7 +6040,7 @@ index fd10209..a8b1321 100644
    }
  
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index cb53138..62cbf4c 100644
+index f3658c2..2a4c13e 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
 @@ -145,6 +145,7 @@ v8_cluster_source_set("cctest_sources") {

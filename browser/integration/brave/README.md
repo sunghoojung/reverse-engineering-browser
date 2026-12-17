@@ -755,9 +755,48 @@ V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
 of 64-bit words from its creation on. Until an embedder installs a sink the
 words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
-register. Nothing appends branches and no embedder installs a sink yet. See the
+register. No embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
+
+V8 patch `0029` records JavaScript control flow into that stream. With
+`--reb-recording`, V8 runs only Ignition, flushes no bytecode, collects source
+positions eagerly and compiles on the main thread from no code cache, and every
+function starts with a `TraceEnter` bytecode that numbers it on its first run
+and appends its entry, its bytecode and the table to read it. The conditional
+jumps, `JumpLoop`, both switch bytecodes, `Return` and `SuspendGenerator` have
+traced twin handlers that an isolate swaps into its own dispatch table only
+while recording: the stock table and the stock bytecode are untouched, and a
+normal isolate allocates nothing. The two that leave a frame append a 0 as the
+last thing before they do, so that every frame leaves one word, which is how the
+caller of an entry is always the frame on top of a reader's stack. The unwinder
+appends `js_unwind` and `js_catch`, and the funnels that
+start work (embedder calls, microtasks, finalization cleanup, inspector
+evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
+`test-reb-js-recording` cctests decode the stream of a broad corpus and of
+generated programs and compare it with the calls the programs really made and
+with V8's own block coverage counters; they also print the recording overhead
+and bytes per executed bytecode. They count the arms of each jump and switch
+bytecode at each operand scale and fail unless every one that JavaScript can
+reach sees both, run the decoder over programs that put a mark in every arm,
+over JavaScript entered from Wasm and from a host function above a Wasm frame,
+over a debugger that stops at every location and with a `DebugBreak` on every
+jump, and over a hundred thousand functions from one eval. Code that a
+snapshot made without the flag holds has no `TraceEnter`: it is dropped when
+the snapshot loads and compiles again with one, and a function met without it
+anyway puts a `js_uncovered` record in the stream, which clears the JavaScript
+coverage bit, instead of stopping the page. The patch has no per-architecture
+code, and CI runs these tests on x64 and on the arm64 simulator.
+
+With `REB_JS_STREAM_DIR` set, each decoded run also writes what another reader
+needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
+chunk files, as the contract's stored layout), `<name>/marks.txt` (what
+`mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
+The stream carries its own bytecode table and function code, so nothing else
+registers them, and the text and name of every script as well (`js_script`, so a
+browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
+are V8's own copies, there to compare with the stream's. Without the variable
+nothing is written.
 
 V8 patch `0031` records the outside inputs of that stream: with
 `--reb-recording` every call of page code into the browser, every call of the

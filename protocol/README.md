@@ -448,10 +448,12 @@ by script text key and UTF-16 anchor, with activation and parent activation.
 
 The [native recording stream](native-recording-stream-v1.md) is the one ordered,
 lossless record of what a page thread executed in a complete recording session:
-every branch, call, script, module and event. Its V8 writer exists; nothing
-records into it yet. Kinds `0x30` to `0x3d` of that stream hold the *outside
-inputs*: every value and call that crosses between the page's code and the
-browser or the machine, so a recording can be replayed from the stream alone.
+every branch, call, script, module and event. Its V8 writer exists, and
+JavaScript control flow records into it (V8 patch `0029`). Kinds `0x30` to
+`0x3d` of that stream hold the *outside inputs*: every value and call that
+crosses between the page's code and the browser or the machine, so a recording
+can be replayed from the stream alone (V8 patch `0031`). Nothing else records
+into it yet.
 
 ### Native VM event types
 

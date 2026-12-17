@@ -498,10 +498,14 @@ impl JsCode {
             })
     }
 
-    /// The innermost handler range that covers `offset`.
+    /// The innermost handler range that covers `offset`. V8's table lists an
+    /// enclosing range before the ranges nested in it, and V8 takes the last
+    /// range that covers the offset (`HandlerTable::LookupHandlerIndexForRange`),
+    /// so the first would be the outermost.
     pub fn handler_at(&self, offset: u32) -> Option<&Handler> {
         self.handlers
             .iter()
+            .rev()
             .find(|h| h.start <= offset && offset < h.end)
     }
 

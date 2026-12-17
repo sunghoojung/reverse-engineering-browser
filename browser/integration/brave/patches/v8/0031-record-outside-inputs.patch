@@ -10614,7 +10614,7 @@ index 0000000..0dd8316
 +  CHECK(!(recorded.stream.records == replayed.stream.records));
 +}
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index 232b41b..a0ff77f 100644
+index 232b41b..c57a46d 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -98,6 +98,19 @@ constexpr uint8_t kWasmEnterRecord = 0x22;
@@ -10909,7 +10909,52 @@ index 232b41b..a0ff77f 100644
    uint64_t chunk = 0;
    for (uint64_t first = 0; first < words.size() || chunk == 0;
         first += kDumpChunkWords, ++chunk) {
-@@ -3750,7 +3916,7 @@ std::string CompareScripts(const Capture& capture, const StreamData& stream) {
+@@ -3521,9 +3687,41 @@ void DumpStream(const std::string& name,
+   for (int32_t mark : run.marks)
+     marks += std::to_string(mark) + "\n";
+   WriteWholeFile(base + "/marks.txt", marks.data(), marks.size());
+-  for (const auto& source : capture.sources) {
+-    WriteWholeFile(base + "/scripts/" + std::to_string(source.first) + ".js",
+-                   source.second.data(), source.second.size());
++  // V8's own text of each script, as UTF-8 from the UTF-16 units the test read
++  // one at a time. A lone surrogate is U+FFFD, as V8's own conversion writes it
++  // (the reader knows that is lossy); a NUL stays a NUL, which |sources|, made
++  // with ToStdString, does not keep.
++  for (const auto& entry : capture.units) {
++    const std::u16string& text = entry.second;
++    std::string utf8;
++    utf8.reserve(text.size());
++    for (size_t at = 0; at < text.size(); ++at) {
++      uint32_t code = text[at];
++      if (code >= 0xD800 && code <= 0xDBFF && at + 1 < text.size() &&
++          text[at + 1] >= 0xDC00 && text[at + 1] <= 0xDFFF) {
++        code = 0x10000 + ((code - 0xD800) << 10) + (text[at + 1] - 0xDC00);
++        ++at;
++      } else if (code >= 0xD800 && code <= 0xDFFF) {
++        code = 0xFFFD;
++      }
++      if (code < 0x80) {
++        utf8.push_back(static_cast<char>(code));
++      } else if (code < 0x800) {
++        utf8.push_back(static_cast<char>(0xC0 | (code >> 6)));
++        utf8.push_back(static_cast<char>(0x80 | (code & 0x3F)));
++      } else if (code < 0x10000) {
++        utf8.push_back(static_cast<char>(0xE0 | (code >> 12)));
++        utf8.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
++        utf8.push_back(static_cast<char>(0x80 | (code & 0x3F)));
++      } else {
++        utf8.push_back(static_cast<char>(0xF0 | (code >> 18)));
++        utf8.push_back(static_cast<char>(0x80 | ((code >> 12) & 0x3F)));
++        utf8.push_back(static_cast<char>(0x80 | ((code >> 6) & 0x3F)));
++        utf8.push_back(static_cast<char>(0x80 | (code & 0x3F)));
++      }
++    }
++    WriteWholeFile(base + "/scripts/" + std::to_string(entry.first) + ".js",
++                   utf8.data(), utf8.size());
+   }
+ }
+ 
+@@ -3750,7 +3948,7 @@ std::string CompareScripts(const Capture& capture, const StreamData& stream) {
    std::string problems;
    for (const auto& [id, def] : stream.scripts) {
      ++g_script_stats.scripts;
@@ -10918,7 +10963,7 @@ index 232b41b..a0ff77f 100644
      if ((def.flags & kScriptEval) != 0)
        ++g_script_stats.eval;
      if ((def.flags & kScriptNoSource) != 0)
-@@ -5023,6 +5189,42 @@ a(); b(); new Function('return 3')();
+@@ -5023,6 +5221,42 @@ a(); b(); new Function('return 3')();
    run.Finish();
  }
  
@@ -10961,7 +11006,7 @@ index 232b41b..a0ff77f 100644
  UNINITIALIZED_TEST(RebJsEntriesCarryTheirRoute) {
    const std::string source = R"JS(
  function inner() { return 1; }
-@@ -6234,6 +6436,149 @@ UNINITIALIZED_TEST(RebJsCrossesIntoWasmAndBack) {
+@@ -6234,6 +6468,149 @@ UNINITIALIZED_TEST(RebJsCrossesIntoWasmAndBack) {
    FailIfAny(failures);
  }
  
@@ -11111,7 +11156,7 @@ index 232b41b..a0ff77f 100644
  namespace {
  
  // The rule of the contract (Uncovered): a reader clears the JavaScript
-@@ -7406,10 +7751,24 @@ UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
+@@ -7406,10 +7783,24 @@ UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
      }
      {
        std::vector<uint64_t> words = good;
@@ -11138,7 +11183,7 @@ index 232b41b..a0ff77f 100644
      {
        std::vector<uint64_t> words = good;
        words[script_at + 2] += 1;
-@@ -7532,3 +7891,617 @@ UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
+@@ -7532,3 +7923,617 @@ UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
    Report("script cost", problems, &failures);
    FailIfAny(failures);
  }

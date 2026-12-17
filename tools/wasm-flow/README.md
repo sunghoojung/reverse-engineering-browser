@@ -51,7 +51,7 @@ can decode real streams. For a scenario named `<name>`:
 | File | Content |
 | --- | --- |
 | `<name>.words` | the finished words of the isolate's stream, from `stream_begin` to `stream_end`, each as 8 bytes, least significant first. The isolate has ended its stream by then, so there is no word in progress to add |
-| `<name>.module<i>.wasm` | the wire bytes of the scenario's i-th module (from 0); the stream names each module by SHA-256 and also carries its bytes as a blob |
+| `<name>.module<i>.wasm` | the wire bytes of the scenario's i-th module (from 0); the stream names each module by SHA-256 and also carries its bytes as a blob. The stream names its modules in the order they first ran and the files stand in the order the scenario made them, so a reader pairs them by digest, never by index |
 
 The module files are written before the scenario runs and the stream when the
 session is torn down, after the test body, so a test that stops on a mismatch

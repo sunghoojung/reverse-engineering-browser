@@ -300,6 +300,11 @@ const ENTITY_MAP: u8 = 13;
 const ENTITY_SET: u8 = 14;
 const ENTITY_REGEXP: u8 = 15;
 const ENTITY_BOXED: u8 = 16;
+/// Descriptor flag bit 3: the content of the entity is not recorded.
+const NO_CONTENT: u8 = 0x08;
+/// Descriptor flag bit 6: the content is of a kind the contract does not
+/// describe.
+const UNDESCRIBED: u8 = 0x40;
 
 /// The reasons a `not kept` cell can name, and which of them mean the
 /// recording lost a value it could have kept. Reason 10 stands only in a
@@ -710,7 +715,7 @@ impl Inputs {
         }
         // Content the contract does not describe is what a reader cannot
         // hold: the verdict of the inputs counts it.
-        if flags & 0x40 != 0 {
+        if flags & UNDESCRIBED != 0 {
             self.undescribed += 1;
         }
         r.string_or_undefined()?;
@@ -726,19 +731,23 @@ impl Inputs {
             ENTITY_CALLBACK => {
                 r.int()?;
             }
-            // A `Date` has its time value as a double cell; the other
-            // objects of kind 10 have nothing after the name.
-            ENTITY_OTHER if r.rest() > 0 => {
+            // What an entity holds is content, and an entity whose content
+            // the stream does not record (flag bit 3: the page made it and the
+            // page replays it) has none of it after the name. A `Date` has its
+            // time value as a double cell; the other objects of kind 10 have
+            // nothing, and those whose content the contract does not describe
+            // (flag bit 6) say so in their size.
+            ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
             }
             // A regular expression: its source, its flags and `lastIndex`.
-            ENTITY_REGEXP => {
+            ENTITY_REGEXP if flags & NO_CONTENT == 0 => {
                 r.string()?;
                 r.string()?;
                 r.value()?;
             }
             // A boxed primitive: the primitive it holds.
-            ENTITY_BOXED => {
+            ENTITY_BOXED if flags & NO_CONTENT == 0 => {
                 r.value()?;
             }
             _ => {}
@@ -1207,9 +1216,14 @@ fn get(r: &mut Reader) -> Result<Option<u32>> {
         return Ok(Some(which));
     }
     if which == 5 {
-        // Any other function of the V8 API that returns an object: its name.
+        // Any other function of the V8 API that returns an object: its name,
+        // the holder, the result. The holder is `undefined` where the function
+        // belongs to no object of the page: a context's global and a module's
+        // namespace (the contract names them).
         r.string()?;
-        r.object()?;
+        r.expect("an object or undefined", |c| {
+            c == Cell::Undefined || matches!(c, Cell::Object(_))
+        })?;
         r.value()?;
         return Ok(None);
     }

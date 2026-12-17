@@ -382,6 +382,12 @@ that meets a jump or a switch it does not know must stop, not walk past it.
 | positions | three 32-bit integers each: bytecode offset, source position, flags (1 statement, 2 breakable). The function's own entry position has offset 2^32 - 1 |
 | constants | a 32-bit type and a 32-bit byte length, then the bytes: 0 other (none), 1 small integer (signed 64-bit), 2 number (64-bit float), 3 string (UTF-8), 4 function literal ID (32-bit). Constants follow each other with no padding between them |
 
+The handlers are V8's own table, in V8's order: a range that encloses others
+stands before the ranges nested in it, and V8 takes, for the offset an exception
+left a frame at, the last range that covers it (`start <= offset < end`), the
+innermost. A reader does the same: the handler a `js_catch` names is the one of
+that range, and the first covering range would be the outermost.
+
 Identical code may be stored once: a later `js_function` names the same blob.
 
 ## Wasm
@@ -701,10 +707,21 @@ cell, its byte offset and its type as `int` cells (1 `Int8Array`, 2
 `Int32Array`, 7 `Uint32Array`, 8 `Float32Array`, 9 `Float64Array`, 10
 `BigInt64Array`, 11 `BigUint64Array`, 12 `DataView`, 13 `Float16Array`); for a
 callback, one `int` cell, the kind of call it serves (the table of `host_call`);
-for a `Date` (kind 10), the time value as a `double` cell; for a regular
-expression (kind 15), three cells: its source as `source` gives it, its flags as
-`flags` gives them (a string cell) and `lastIndex`; for a boxed primitive (kind
-16), one cell, the primitive it holds; none for anything else.
+for a `Date` (kind 10, flag bit 6 clear), the time value as a `double` cell; for
+a regular expression (kind 15), three cells: its source as `source` gives it,
+its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
+primitive (kind 16), one cell, the primitive it holds; none for anything else.
+**Which extra words stand depends on flag bit 3, content not recorded.** The
+extra words of a function, a view and a callback are not content, they say what
+the entity is, and stand whatever the flags are (bit 3 is always set for them).
+The time value of a `Date`, the three cells of a regular expression and the cell
+of a boxed primitive are content: they stand when bit 3 is clear, and when bit 3
+is set (the entity first crossed from the page, which made it and replays it)
+the record ends after the name cell and has none of them. A reader demands the
+cells when bit 3 is clear and refuses a record that has them when it is set. An
+object of kind 10 that is not a `Date` carries nothing after the name, and has
+bit 6 set when its content would have been recorded: a reader reads a `double`
+cell for a kind 10 entity only when bits 3 and 6 are both clear.
 
 The size is the array's length (not the number of its items: a run of holes is
 one item), the buffer's or view's byte length, the number of properties of kind
@@ -960,9 +977,16 @@ elements of `Array::Iterate` (kind 2 with the index), of `Map::AsArray` and of
 `Set::AsArray`, `Map::Get`, `Object::FindInstanceInPrototypeChain`,
 `GetRealNamedProperty`, `GetRealNamedPropertyInPrototypeChain`,
 `Context::Global`, `Context::GetSecurityToken`, `Function::GetBoundFunction`,
-`Promise::Result`, `Proxy::GetTarget`, `Proxy::GetHandler` and
-`ArrayBufferView::Buffer`. A symbol the page made has an entity too, so the
-embedder can give it back as itself.
+`Promise::Result`, `Proxy::GetTarget`, `Proxy::GetHandler`,
+`ArrayBufferView::Buffer`, `WasmMemoryObject::Buffer` and
+`Module::GetModuleNamespace`. The holder is an `object` cell, except for the two
+functions that belong to no object of the page: `Context::Global` (a context is
+no object the page can hold) and `Module::GetModuleNamespace` (a module record
+is none either). Those two have `undefined` as the holder, as `host_write`
+kind 14 has for the inputs that no object of the page receives. A reader accepts
+`undefined` as the holder of kind 5 and nowhere else: kinds 1 to 4 have an
+object. A symbol the page made has an entity too, so the embedder can give it
+back as itself.
 
 **`host_label`.** Names what the embedder says it is doing, for the reader of the
 stream. A label stands directly before the `host_enter` or `host_settle` it

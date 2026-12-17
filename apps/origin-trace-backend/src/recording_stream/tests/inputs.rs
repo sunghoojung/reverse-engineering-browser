@@ -199,7 +199,7 @@ fn every_record_and_sub_kind_in_its_layout_is_whole() {
     s.entity(7, 0, UNDEF, &[obj(6, buffer), int(16), int(2)]);
     let promise = s.entity(8, 0, UNDEF, &[]);
     s.entity(9, 0, UNDEF, &[]);
-    s.entity(10, 0, short(b"Map"), &[]);
+    s.entity(10, 0x08, short(b"Map"), &[]);
     let symbol = s.entity(11, 0, short(b"tag"), &[]);
     let callback = s.entity(12, 0, short(b"cb"), &[int(2)]);
     // Slots: array elements with a hole, an element that is a double; an

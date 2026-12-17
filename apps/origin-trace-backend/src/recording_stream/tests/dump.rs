@@ -63,34 +63,55 @@ fn module_digests(words: &[u64]) -> Vec<[u8; 32]> {
     out
 }
 
-/// Opens one dumped stream as a recording and checks what the reader says.
-fn check(name: &str, dump: &Dump) -> u64 {
-    let digests = module_digests(&dump.words);
-    assert_eq!(
-        digests.len(),
-        dump.modules.len(),
-        "{name}: a file per module"
-    );
-    for (i, (bytes, digest)) in dump.modules.iter().zip(&digests).enumerate() {
-        let actual: [u8; 32] = Sha256::digest(bytes).into();
-        assert_eq!(
-            &actual, digest,
-            "{name}: module {i} is the module the stream names"
-        );
+/// The SHA-256 of each module file, in the order of the files.
+fn file_digests(modules: &[Vec<u8>]) -> Vec<[u8; 32]> {
+    modules.iter().map(|m| Sha256::digest(m).into()).collect()
+}
+
+/// Whether the module files are the modules the stream names. The files stand
+/// in the order of the scenario and the records in the order of the first use,
+/// so each is found by digest, not by place: every module the stream names has
+/// a file, and a file the stream does not name is a module that never ran (a
+/// module is recorded when its first instance is made, so one that was never
+/// instantiated has no record). Returns how many files the stream does not
+/// name.
+fn match_modules(name: &str, dump: &Dump) -> Result<usize, String> {
+    let named = module_digests(&dump.words);
+    let files = file_digests(&dump.modules);
+    for (i, digest) in named.iter().enumerate() {
+        if !files.contains(digest) {
+            return Err(format!(
+                "{name}: the stream names a module (its record number {i}) that no module file is"
+            ));
+        }
     }
+    Ok(files.iter().filter(|f| !named.contains(f)).count())
+}
+
+/// Opens one dumped stream as a recording and checks what the reader says.
+/// Returns the steps the reader took, or what is wrong.
+fn check(name: &str, dump: &Dump) -> Result<u64, String> {
+    match_modules(name, dump)?;
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, dump.words.clone(), "ended")], true);
     let reader = open(&disk, 1);
-    let report = reader.build(None).unwrap();
-    assert!(
-        report.error.is_none() && report.drained,
-        "{name}: {:?}",
-        report.error
-    );
-    let verdict = reader.verdict(None).unwrap();
+    let report = reader
+        .build(None)
+        .map_err(|error| format!("{name}: the reader cannot build: {error}"))?;
+    if report.error.is_some() || !report.drained {
+        return Err(format!(
+            "{name}: the reader stops: {:?} (drained {})",
+            report.error, report.drained
+        ));
+    }
+    let verdict = reader
+        .verdict(None)
+        .map_err(|error| format!("{name}: no verdict: {error}"))?;
     let bits = verdict.coverage.as_ref().map(|c| c.bits);
     if bits == Some(3) {
-        assert!(verdict.whole, "{name}: {verdict:#?}");
+        if !verdict.whole {
+            return Err(format!("{name}: {verdict:#?}"));
+        }
     } else {
         // The Wasm lane alone covers Wasm only (`stream_begin` coverage 2):
         // JavaScript could run unrecorded, which is condition 3 and nothing
@@ -101,9 +122,11 @@ fn check(name: &str, dump: &Dump) -> u64 {
             .filter(|c| c.state != "pass")
             .map(|c| c.number)
             .collect();
-        assert_eq!(failing, [3], "{name}: {verdict:#?}");
+        if failing != [3] {
+            return Err(format!("{name}: {verdict:#?}"));
+        }
     }
-    report.step
+    Ok(report.step)
 }
 
 #[test]
@@ -124,13 +147,39 @@ fn a_bare_words_file_and_its_module_files_open_through_the_reader() {
     fs::write(dir.path().join("scenario.module0.wasm"), &bytes).unwrap();
     let dump = read_dump(dir.path(), "scenario");
     assert_eq!(dump.words, words);
-    assert_eq!(check("scenario", &dump), steps);
-    // A module file that is not the module the stream names is noticed.
-    fs::write(dir.path().join("scenario.module0.wasm"), b"\0asm\x01\0\0\0").unwrap();
-    let dump = read_dump(dir.path(), "scenario");
-    let digests = module_digests(&dump.words);
-    let actual: [u8; 32] = Sha256::digest(&dump.modules[0]).into();
-    assert_ne!(actual, digests[0]);
+    assert_eq!(check("scenario", &dump), Ok(steps));
+    assert_eq!(match_modules("scenario", &dump), Ok(0));
+    // The files stand in the scenario's order and the stream names modules in
+    // the order of their first use, so a module is found by its digest: here
+    // it is the second file, after one that never ran.
+    let never_ran = b"\0asm\x01\0\0\0".to_vec();
+    let swapped = Dump {
+        words: words.clone(),
+        modules: vec![never_ran.clone(), bytes.clone()],
+    };
+    assert_eq!(match_modules("scenario", &swapped), Ok(1));
+    assert_eq!(check("scenario", &swapped), Ok(steps));
+    // A module the stream names with no file that is it is refused: a file that
+    // is another module, and no file at all.
+    for modules in [vec![never_ran.clone()], Vec::new()] {
+        let dump = Dump {
+            words: words.clone(),
+            modules,
+        };
+        let problem = check("scenario", &dump).unwrap_err();
+        assert!(
+            problem.contains("names a module") && problem.contains("no module file is"),
+            "{problem}"
+        );
+    }
+    // A file with one byte changed is not the module either.
+    let mut changed = bytes.clone();
+    *changed.last_mut().unwrap() ^= 1;
+    let dump = Dump {
+        words: words.clone(),
+        modules: vec![changed],
+    };
+    assert!(check("scenario", &dump).is_err());
     let _ = Writer::bare;
 }
 
@@ -150,8 +199,26 @@ fn the_streams_v8_dumped_are_whole() {
         .collect();
     names.sort();
     assert!(!names.is_empty(), "no .words file in {}", dir.display());
+    // Every file is read, and every failure is told, not only the first.
+    let mut failures = Vec::new();
     for name in &names {
-        let steps = check(name, &read_dump(dir, name));
-        eprintln!("{name}: {steps} steps");
+        let dump = read_dump(dir, name);
+        match check(name, &dump) {
+            Ok(steps) => {
+                let unnamed = match_modules(name, &dump).unwrap_or(0);
+                eprintln!(
+                    "{name}: {steps} steps, {} module files, {unnamed} the stream does not name",
+                    dump.modules.len()
+                );
+            }
+            Err(problem) => failures.push(problem),
+        }
     }
+    assert!(
+        failures.is_empty(),
+        "{} of {} dumped streams are not whole:\n{}",
+        failures.len(),
+        names.len(),
+        failures.join("\n")
+    );
 }

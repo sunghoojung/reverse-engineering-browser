@@ -271,7 +271,7 @@ pub fn encode(f: &JsFn) -> Encoded {
         }
     }
     assert_eq!(code.len() as u32, total);
-    let handlers: Vec<(usize, usize, usize)> = f
+    let mut handlers: Vec<(usize, usize, usize)> = f
         .handlers
         .iter()
         .map(|(a, b, c)| {
@@ -282,6 +282,9 @@ pub fn encode(f: &JsFn) -> Encoded {
             )
         })
         .collect();
+    // V8's table lists an enclosing range before the ranges nested in it, and
+    // an exception takes the last range that covers its offset.
+    handlers.sort_by_key(|(start, end, _)| (*start, std::cmp::Reverse(*end)));
     // The blob: header, bytecode, handlers, positions, constants.
     let mut blob = Vec::new();
     for v in [
@@ -422,7 +425,7 @@ impl World {
         self.flush_unwound();
         let at = enc.starts[pc];
         if e != Exc::Stop {
-            let found = enc.handlers.iter().find(|(a, b, _)| {
+            let found = enc.handlers.iter().rev().find(|(a, b, _)| {
                 let end = enc.starts.get(*b).copied().unwrap_or(u32::MAX);
                 enc.starts[*a] <= at && at < end
             });

@@ -155,7 +155,12 @@ code with the reader. `tests/vectors/` holds the golden streams of the Wasm flow
 lane and of an independent review generator with the steps each ran;
 `tests/dump.rs` opens a bare `<name>.words` file with its `<name>.module<i>.wasm`
 files (what `REB_WASM_FLOW_DUMP_DIR` receives) through the same reader, and with
-that variable set to a folder the V8 cctests wrote, checks every stream in it.
+that variable set to a folder the V8 cctests wrote, checks every stream in it
+and reports every stream that is not whole, not only the first. It pairs the
+files with the stream's modules by SHA-256, because the stream names modules in
+the order they first ran and the files stand in the order the scenario made them:
+every named module must have its file, and a file the stream does not name must
+be a module that never ran.
 `tests/js_folder.rs` does the same for what `REB_JS_STREAM_DIR` receives
 (`<case>/streams/1/<n>.rebr`, `marks.txt`, `scripts/<id>.js`, no manifest): it
 reads each stream to its `stream_end`, compares the text of every script with

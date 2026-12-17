@@ -831,7 +831,9 @@ registers them, and the text, the name and the origin offsets of every script as
 well (`js_script`, so a browser process that dies keeps the sources it ran, and a
 reader can work out the line and column V8 shows in `Error.stack`): the
 `scripts/<id>.js` files are V8's own copies, there to compare with the
-stream's. V8 appends no `stream_end` of its own accord (the embedder does, when
+stream's. The test writes them from the UTF-16 units it read one at a time,
+so a NUL stays a NUL and a lone surrogate is U+FFFD (a conversion to a C++
+string would have turned the NUL into a space). V8 appends no `stream_end` of its own accord (the embedder does, when
 it lets go of an isolate), so a dump ends with the one the test appends as the
 embedder, reason 1, before the file is written. Without the variable nothing is
 written.

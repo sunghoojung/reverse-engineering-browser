@@ -80,9 +80,27 @@ browser also writes `capture_exclusion` records, one cumulative count per
 process and class, so a reader accepts `excluded_events` above zero as a named
 exclusion (`events_excluded`) only where the session holds such a record for
 that process. Without one the numbers are `events_excluded_unbacked`
-(unproven), because a stream end alone could call any loss an exclusion. The
-exclusion records count requests and this field counts numbers of the stream,
-so the two are never compared for equality; only that the process wrote one.
+(unproven), because a stream end alone could call any loss an exclusion.
+
+Two choices here are made on purpose, and the reasons are the contract:
+
+- **The count is the browser's, and no bound is guessed for it.** One request
+  can write one record or hundreds (a WebSocket writes one per frame), so a
+  reader that capped `excluded_events` by "records per request" would either
+  refuse a true count or hide a false one. The exclusion records count requests
+  and this field counts numbers of the stream, so the two are never compared
+  for equality; the reader asks only that the process the count describes
+  wrote an exclusion record, and the cause names the count and the classes.
+- **The backing record must travel in the stream that carries the end
+  record.** The `capture_exclusion` record names the process it describes in
+  `initiator_process_id` and is written by the browser process, which is also
+  the process that writes the end record for a renderer (see below). A record
+  found in a page's own stream proves nothing, because a page is the one party
+  that is not trusted to say what was left out of its own stream. The reader
+  therefore looks for the record under the carrier of the span (the process
+  whose stream holds the end record) and the process the count describes
+  together, and a record in any other stream leaves the count
+  `events_excluded_unbacked`.
 
 `protocol/capture-stream-end-v1.vectors.json` holds fixed payload bytes with
 the fields they decode to, and bytes a reader must refuse. The C++ header's
@@ -122,6 +140,11 @@ each, never only the last.
 - Spans of one stream must not overlap, and no number between two spans may
   be unaccounted for. Stored events that lie outside every declared span are a
   cause too, as is a first span that begins after a stored event.
+- Every stream numbers its records from 1, so the first span of a stream
+  that reports `first_sequence` above 1 leaves the numbers before it in no
+  span: they were issued and nothing accounts for them. That is
+  `stream_starts_late` (unproven), listing the stream and its first number.
+  It is not a loss, because nothing shows the numbers were events.
 
 The ledger a reader closes for each span is
 
@@ -158,7 +181,7 @@ The broker stores the record like any other valid one and applies neither the
 category mask nor the session deadline to it: it accounts for what the session
 recorded and is not an observation. A malformed one is refused with reason
 `typed_payload` like any other record, and a producer's `broker_refusal`
-remains refused. The event index (`reb-event-index-v1/11`) folds each record
+remains refused. The event index (`reb-event-index-v1/12`) folds each record
 into `capture_end_spans`, one row per record, and the verdict reads the rows,
 so a second record of a process never hides the first.
 
@@ -278,6 +301,64 @@ streams of (`stop_record_other_session`, unproven), and the receiver's must
 agree with the broker's (`stop_records_disagree_on_session`, unproven); both
 are checked only for the socket modes, where a service is bound to a session.
 
+`category_rejected` records were read, counted and not stored, and they
+took sequence numbers in the browser's stream, so they appear in a stream's
+ledger as numbers the store lacks. They are the named `category_mask`
+exclusion and are not a loss: `stream_records_missing` takes the broker's
+`category_rejected` count off the total the ledgers leave missing, and says how
+much it took (`explained_by_category_mask`). The allowance is taken off the
+total and not per stream because a rejected record is not tied to a stream in
+the stop record; it can only hide as many lost numbers as the broker says it
+turned away, and never more than the ledgers lack.
+
+### The store's lines against the broker's count
+
+The broker counts the lines it handed to the event store
+(`stores.events_lines`): one for each accepted record and one for each refusal
+it recorded, so `counters.accepted + counters.refusals_recorded` must equal it
+(`broker_line_counts_disagree`, unproven, otherwise). Equal bytes do not show
+equal lines: a line replaced by another of the same length, or two lines
+joined and one added, keeps the byte count. Once the index has folded the
+whole store and the store's length is the one the broker wrote, the lines the
+index counted are held to the broker's count:
+
+| Cause | Certainty | Raised when |
+| --- | --- | --- |
+| `store_lines_missing` | loss | The store holds fewer non-blank lines than the broker says it wrote. |
+| `store_lines_extra` | unproven | It holds more: something other than the broker wrote them. |
+| `refusal_records_differ` | unproven | The `broker_refusal` records the index found are not the number the broker says it recorded. |
+
+Lines are counted, not records, so a line written twice or a duplicate
+identity (below) still adds to the count the broker is held to. A store whose
+index is still behind is not compared.
+
+### Lines, accepted records and the index agree
+
+Three counts of the same store must agree: the lines the index folded, the
+accepted count of the stop record (plus the refusals it recorded) and the
+distinct `(session, process, sequence)` identities the index kept. The first
+two are the checks above. The third closes the class that equal counts cannot
+see: two records with one identity (a line written twice, or a second process
+that took the process id of one that ended and numbered its records from 1
+again) leave the line count right and every ledger wrong, because the second
+record overwrites the first in a stream's sequence set. The index counts every
+line that carries an identity it already held (`duplicate_event_identity`,
+unproven, with the count), and a store that has any is never read `complete`.
+
+**Telling two instances of one process id apart is not possible from the
+stored records.** Nothing in an event or in the stream end payload names the
+process instance, so a reused id reads as `duplicate_event_identity` and
+`span_overlap` (both unproven), never as a clean second stream. The field that
+would fix it, an instance id in the end record, would change the payload that
+the browser overlay and the vectors fix; it is left to the browser lane, and
+the verdict stays `unproven` until then, which is the honest reading.
+
+While the event index has not caught up with the store, the verdict says so
+(`index_behind`, unproven) and reports nothing computed from the events: not
+the ledgers, the streams, the line counts or the artifact ids, because the
+part not yet read may hold the end records and the records their counts need.
+It never reports a loss from the unindexed part either. Ask again in a moment.
+
 The broker judges a record by the time the record carries, not by when it
 arrived: a record made before the deadline that arrives after it is evidence of
 the session and is stored, within a 5 second allowance after the deadline
@@ -302,7 +383,19 @@ for up to 20 seconds (`REB_BROWSER_STOP_GRACE_SECONDS` can only shorten it),
 kills it if it is still running, and only then stops the analyzer, the broker
 and the receiver. The broker's 30 second bound is longer
 than that grace, so a browser the launcher is still waiting for is still being
-read.
+read. The receiver is signalled last and the launcher waits 5 seconds for it,
+which is shorter than the broker's bound on purpose: the browser is already gone
+by then, so what is left to read is what its connections already sent. On
+SIGTERM the receiver accepts every connection the system still holds for it
+(a browser that connected and sent before the signal, whose connection the
+receiver had not yet accepted), reads each to its end or to 250 ms with nothing
+arriving, and stops after at most 3 seconds, inside the launcher's 5. A
+connection that closed before it was accepted is still read; an acknowledgment
+that cannot be sent to a browser that has gone is not a reason to drop the
+stream, which is stored and counted as unsynchronized. A receiver that
+reaches the 3 second bound counts the streams it had not finished in its
+stop record (`abandoned` or `open_at_stop`), which `artifact_streams_lost`
+names, so what the bound cuts is a loss in the verdict and never a silent one.
 
 ### A stop record must have the whole shape
 
@@ -371,10 +464,54 @@ running:
   `qualifier` `stored files present, contents not checked`, and one that was
   cut short by its time says how far it got (`artifact_store_unchecked` is
   unproven when the manifest could not be read to its end in the time given).
-  A pass that reached the end of the manifest is started again by the next
-  answer, so a file removed since is seen; what the last finished pass found
-  stays the answer for up to 30 seconds while the new one has not finished, so
-  a store too large for one answer does not read differently on alternate reads.
+  A blob that looked right to the plain read and cannot be read when the
+  contents are asked for (permissions, a lost volume) is
+  `artifact_blobs_unreadable` (unproven): it is there, so it is neither missing
+  nor changed, and nothing proves what it holds.
+- **How long a finished read is kept.** A read that has not reached the end
+  of the manifest carries on from where it stopped however long ago it was
+  made, as long as the manifest and the blobs folder are the ones it read
+  (their size, modification time and inode). A finished read is kept until the
+  manifest or the blobs folder changes, so a removed or added file is seen at
+  once, and is made again after ten minutes (`RECHECK`) so that a blob changed
+  in place, which changes neither, is seen too; the older answer stays until the
+  new read has finished, so a store too large for one answer does not read
+  differently on alternate reads. A read that asks for the contents is made
+  again every time it is asked, and the blobs it already proved cost a stat.
+  A blob rewritten in place with the same size is seen by `verify=contents`
+  or by the ten-minute read, not by a plain answer in between.
+
+### Artifact ids the events name
+
+The comparison above starts from the receiver's own record, so it cannot see an
+artifact the receiver never counted: a connection it did not read before it
+stopped, a manifest line that was never written. The events can. An event
+that carries an artifact id in its header says the browser meant to store that
+artifact: the request and response body records, the header-block and cookie-list
+records, the Wasm and JavaScript dispatch records (`interpreter_artifact_id`,
+`dispatch_loss_artifact_id`), `artifact_captured`, and `artifact_capture_failed`
+(whose `EmitResult` carries the id it allocated, or none). The event index
+keeps one row per id named (`artifact_refs`, with whether a failure named it)
+and the verdict holds the set to the manifest's ids once the index has caught
+up, the manifest was read to its end with no damaged line, and the capture is
+no longer running:
+
+> every artifact id an event names must be in the manifest, or be explained.
+
+An id that is neither is `artifact_ids_unaccounted` (loss), counting the ids
+and naming the lowest eight. What explains an id: an `artifact_capture_failed`
+event that names it (the browser's own account, which is the cause
+`artifact_capture_failed`); the receiver's counts of what it refused or did not
+finish (`invalid`, `conflicts`, `io_errors`, `disk_reserve`,
+`sensitive_rejected`, `streams.abandoned`, `open_at_stop`,
+`dropped_after_refusal` and `aborted`, and the stream files an earlier killed
+receiver left), each of which is a cause of its own and is taken off the count;
+and a named `artifact_channel_lost` gap, which says the browser lost the
+channel and stopped reporting each capture (the answer's
+`receiver.artifact_ids.explained_by`). The class is closed by the rule, not by a
+list of causes: whatever the receiver's counters do not account for is a loss.
+The reverse (a manifest entry no event names) is not a cause: an artifact the
+analyzers wrote, or one whose event was refused, is still stored.
 
 The response's `receiver.artifact_store` summarizes what was found: the
 manifest's state, bytes, entries and damaged lines, the blobs missing and
@@ -431,7 +568,30 @@ the receiver and not a limit on what is recorded. A configuration whose schema,
 `captures`, `limits`, `category_mask_complete` or `duration_limited` is missing
 or of the wrong type is `configuration_unreadable`. `complete_recording` is
 recorded as set; the recording mode's own guarantees are not judged here.
-`artifact_receiver: false` tells the reader not to expect a receiver record.
+`artifact_receiver: false` tells the reader not to expect a receiver record,
+unless the session folder holds a receiver's stop record or manifest, which
+contradicts it (`configuration_contradicts_store`, unproven) and keeps the
+receiver expected.
+
+**The configuration is read whole, never by what it happens to contain.** The
+launcher writes every field below with the type shown, so every one is
+required: an empty `captures: {}` or `limits: {}`, a missing key, a boolean
+that is a string, a `support` value that is not one of the five states, a
+`category_mask_complete` that disagrees with `category_mask` (4095 is the full
+mask), or a `duration_seconds` that is neither a whole number nor null makes the
+configuration `configuration_unreadable` (unproven), and the cause lists each
+problem in words. The required keys are, for `captures`,
+`request_content`, `canvas_images`, `wasm_dispatch`, `wasm_call_indirect`,
+`wasm_every_record`, `request_stacks`, `promise_stacks`, `js_invocation_sites`,
+`browser_internal` and `extension_traffic`; for `support`, `request_content`,
+`canvas_images`, `wasm_dispatch`, `wasm_call_indirect`, `request_stacks`,
+`promise_stacks` and `js_invocation`; and for `limits`, `wasm_samples_per_function`,
+`wasm_samples_per_indirect_site`, `wasm_function_allow`, `wasm_function_deny`,
+`wasm_module_allowlist_sha256`, `js_invocation_sites_sha256` and
+`artifact_disk_reserve_mib`. A reader that treated an empty group as "nothing
+switched off" would read a session whose configuration was cut short as
+`complete`, which is why an unreadable configuration is unproven and never a
+clean one.
 
 ## The clear journal
 
@@ -473,7 +633,11 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `store_extended` | unproven | The store is longer than the broker wrote: something wrote after the stop. |
 | `torn_last_record` | loss | The store ends with a record that was never completed, and no writer is active. |
 | `store_unreadable` | loss | The index cannot read past a record; later records are not counted. |
-| `index_behind` | unproven | The event index has not caught up; the counts describe part of the store. |
+| `index_behind` | unproven | The event index has not caught up. Nothing computed from the events is reported until it has: only what the session's files say. |
+| `duplicate_event_identity` | unproven | Records carry a session, process and sequence number an earlier record held: a line written twice, or a process id reused. |
+| `broker_line_counts_disagree` | unproven | The stop record's `accepted` plus `refusals_recorded` is not its `events_lines`. |
+| `store_lines_missing` | loss | The store holds fewer lines than the broker says it wrote. |
+| `store_lines_extra`, `refusal_records_differ` | unproven | The store holds more lines than the broker wrote, or other `broker_refusal` records than it recorded. |
 | `malformed_records` | loss | Stored lines that are not valid events. |
 | `evidence_cleared` | loss | The clear journal exists. |
 | `records_expired` | loss | Records arrived after the session deadline and were not stored. |
@@ -484,12 +648,13 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |
-| `stream_records_missing` | loss | The ledger leaves events the browser issued that the store lacks. |
+| `stream_records_missing` | loss | The ledger leaves events the browser issued that the store lacks, beyond what the broker's `category_rejected` count explains. |
+| `stream_starts_late` | unproven | A stream's first span begins above number 1, so the numbers before it are in no span. |
 | `stream_ledger_overclaims` | unproven | The counts of a span add up to more than it issued. |
 | `burned_numbers_unverified` | unproven | An end record names burned numbers, which cannot be told from lost events. |
 | `events_unpublished` | loss | A process died with events it had numbered but not published. |
-| `events_excluded` | exclusion | The browser left numbers out by a session rule, and the session holds an exclusion record for each of those processes. |
-| `events_excluded_unbacked` | unproven | An end record names excluded events and the session holds no exclusion record for that process. |
+| `events_excluded` | exclusion | The browser left numbers out by a session rule, and the stream that carries the end record holds an exclusion record for each of those processes. The cause names the count and the classes. |
+| `events_excluded_unbacked` | unproven | An end record names excluded events and the stream that carries it holds no exclusion record for that process. |
 | `span_overlap`, `span_counters_regress` | unproven | Two spans of a process overlap, or a restating record's counters are lower. |
 | `stream_not_closed` | unproven | The last span of a stream was `reconfigured` and no later record closes it. |
 | `end_record_number_off` | unproven | An end record did not take the number after its span's last. |
@@ -503,9 +668,12 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_streams_lost`, `earlier_receiver_streams_lost`, `artifact_streams_aborted` | loss | Streams the receiver held open, dropped, or was told to abort, or left by an earlier killed receiver. |
 | `artifacts_refused` | loss | The receiver refused artifacts (invalid, conflict, write error or disk reserve). |
 | `artifact_manifest_short`, `artifact_blobs_missing`, `artifact_blobs_changed`, `artifact_blobs_corrupt` | loss | The manifest has fewer lines or bytes than the receiver's record, or a blob it names is gone, another size or (with `verify=contents`) not its digest. |
+| `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
+| `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
-| `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, so exclusions cannot be told from loss. |
+| `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
+| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest. |
 | `no_event_store` | unproven | There is no event store. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
 | `captures_unsupported` | exclusion | Captures asked for from a browser that does not have them. |
@@ -516,6 +684,35 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `category_mask` | exclusion | Records of categories the session's mask leaves out. |
 | `sensitive_artifacts_withheld` | exclusion | Artifacts withheld because they hold credentials. |
 
+## Numbers two parts both know, and which are not compared
+
+The verdict compares a number with another one only where a difference can
+only mean loss or a record that was not written by the part it names. These
+pairs are compared: the broker's records read, handled and lines written
+against the store; the end records accepted against the end records stored;
+every span's issued numbers against what is stored and counted; the receiver's
+accepted artifacts, manifest bytes and blobs against the manifest and the files;
+the artifact ids the events name against the manifest; the broker's stop
+record against the bytes of the store; and the configuration's captures and
+limits against the support the browser reported. These pairs are left out on
+purpose, each with the reason:
+
+| Pair | Why it is not compared |
+| --- | --- |
+| `capture_exclusion` records against `excluded_events` | Different units: requests against numbers of a stream (a WebSocket writes one record for each frame). The backing is the presence of a record in the carrier's stream. |
+| The broker's `sequence_gaps` against the index's holes | The broker tracks a bounded number of streams (`sequence_tracking_evictions`) and does not track the records its category mask turned away, so the two are not equal even in a complete session. The per-span ledger is the exact form of the same check. |
+| `expired` against numbers the ledgers lack | Expired records took numbers in the browser's streams, so both show them, and both are loss. The word of the verdict is the same, and the counts describe different things (records the broker turned away; numbers a stream lacks). They are not subtracted from one another. |
+| `origin_trace_lines` and `request_signal_lines` against their files | Those stores hold analysis derived from the events, which the evidence can rebuild. Capture and interpretation stay separate: a derived store that differs is not evidence lost. |
+| The receiver's `streams.opened` against what it finished, aborted, abandoned or left open | Both numbers are one record's own, not two parts of the session. The manifest against `artifacts.accepted` is the check of what the receiver stored. |
+| `drain.records` and `drain.stream_ends` against `counters` | One record's own numbers, and `connection.records_received` is already compared with what the broker handled. |
+| A manifest entry no event names | An artifact an analyzer wrote or one whose event was refused is still stored, so an entry nothing names is not a loss. |
+| An artifact's byte size or SHA-256 in an event against the manifest's | The events that carry them are the receiver's acknowledgment of the same store the manifest holds; `verify=contents` hashes the blobs against the manifest. |
+| Wall-clock times (the broker's against the browser's) | They are different clock domains (the browser's steady clock against the broker's time ticks), so a difference is not evidence of anything. |
+
+A pair that stays out must not change a verdict by omission: where a number is
+the only evidence of a kind of loss, it is compared, and where it cannot be, the
+cause that depends on it is `unproven` and says so.
+
 ## What it cannot see
 
 The verdict rests on the records above and states what is missing, not what is
@@ -524,6 +721,17 @@ so it can show only what those records and the store agree on:
 
 - A record the browser never numbered, or loss inside the browser before its
   own counters, is invisible.
+- Two instances of one process id (a pid that is reused within a session) are
+  not told apart by anything the records hold, so the second reads as
+  `duplicate_event_identity` and `span_overlap` and the session cannot be
+  `complete`. The field that would tell them apart is an instance id in the end
+  record, left to the browser lane.
+- The category-mask allowance is a total: a record the broker turned away and a
+  lost one cannot be told apart in a stream, so up to the mask's count of lost
+  numbers can hide behind it. The verdict never subtracts more than the ledgers
+  lack.
+- A blob rewritten in place with the same size is found only by `verify=contents`
+  or by the ten-minute re-read of a finished pass.
 - A process that died without a browser to write its end record is
   `browser_end_missing`.
 - A connection the broker never accepted because the stop signal arrived

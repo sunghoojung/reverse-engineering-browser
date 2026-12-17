@@ -7,6 +7,7 @@
 #include <array>
 #include <cerrno>
 #include <charconv>
+#include <chrono>
 #include <csignal>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +38,56 @@ constexpr int kSocketTimeoutSeconds = 30;
 // frame would arrive in eight reads, each waking the browser's writer again.
 // Room for a whole frame lets it arrive in one.
 constexpr int kSocketBufferBytes = 1024 * 1024;
+
+// A stop is not the end of what the browser already sent. The artifacts it
+// sent before it was killed or closed sit in a connection's receive buffer, or
+// in a connection nobody accepted yet; the broker counted them as produced, so
+// dropping them would lose evidence with a clean stop record. After a stop the
+// receiver therefore reads each connection to its end, and takes a connection
+// that is waiting to be accepted, until the peer is quiet for kStopQuietMs or
+// kStopDrainBoundMs have passed since the stop. The bound sits under the
+// launcher's five seconds for stopping the receiver, so a peer that keeps
+// sending cannot make the launcher kill it before it writes its stop record.
+constexpr int kStopQuietMs = 250;
+constexpr int kStopDrainBoundMs = 3000;
+
+using DrainClock = std::chrono::steady_clock;
+
+// Milliseconds the stop drain may still wait for the peer's next bytes: the
+// quiet period, cut short by the bound; 0 once the bound has passed. The
+// receiver is single threaded and a stop is never withdrawn, so the bound
+// starts at the first call.
+int StopDrainWaitMs() noexcept {
+  static const DrainClock::time_point bound =
+      DrainClock::now() + std::chrono::milliseconds(kStopDrainBoundMs);
+  const auto remaining =
+      std::chrono::duration_cast<std::chrono::milliseconds>(bound - DrainClock::now()).count();
+  return remaining <= 0 ? 0 : static_cast<int>(std::min<long long>(remaining, kStopQuietMs));
+}
+
+// Sets a timeout on a connection. macOS answers EINVAL to any socket option on
+// a connection whose peer has already closed, which is what a browser that
+// sent its last artifacts and went away leaves. Every read of such a
+// connection returns its buffered bytes and then end of file without waiting,
+// so the missing timeout bounds nothing, and refusing the connection would
+// drop artifacts the browser sent and counted as produced.
+bool SetTimeout(const int descriptor, const int option, const timeval& value) noexcept {
+  return setsockopt(descriptor, SOL_SOCKET, option, &value, sizeof(value)) == 0 || errno == EINVAL;
+}
+
+// A wait for `descriptor` that a stop does not end, because the drain after a
+// stop is a wait too.
+StopSignal::Wait PollReadable(const int descriptor, const int timeout_ms) noexcept {
+  pollfd wait = {descriptor, static_cast<short>(POLLIN), 0};
+  const int ready = poll(&wait, 1, timeout_ms);
+  if (ready > 0) {
+    return StopSignal::Wait::kReady;
+  }
+  if (ready == 0) {
+    return StopSignal::Wait::kTimedOut;
+  }
+  return errno == EINTR ? StopSignal::Wait::kInterrupted : StopSignal::Wait::kFailed;
+}
 
 bool InstallSignalHandlers() noexcept {
   if (!StopSignal::Install({SIGINT, SIGTERM})) {
@@ -74,11 +125,22 @@ class DescriptorStreamBuffer final : public std::streambuf {
 
  protected:
   // An authenticated connection has no receive timeout, so a stop must end
-  // the wait for the next frame even while the browser sends nothing.
+  // the wait for the next frame even while the browser sends nothing. It ends
+  // it after the drain, not at once: bytes the browser already sent are read.
   int_type underflow() override {
     for (;;) {
-      const StopSignal::Wait wait = StopSignal::Readable(descriptor_, -1);
-      if (wait == StopSignal::Wait::kInterrupted) {
+      StopSignal::Wait wait = StopSignal::Wait::kReady;
+      if (StopSignal::Requested()) {
+        const int wait_ms = StopDrainWaitMs();
+        if (wait_ms == 0) {
+          return traits_type::eof();
+        }
+        wait = PollReadable(descriptor_, wait_ms);
+      } else {
+        wait = StopSignal::Readable(descriptor_, -1);
+      }
+      if (wait == StopSignal::Wait::kInterrupted || wait == StopSignal::Wait::kStopped) {
+        // A stop that arrived during the wait takes the drain path next turn.
         continue;
       }
       if (wait != StopSignal::Wait::kReady) {
@@ -205,18 +267,26 @@ bool SendAck(const int descriptor,
 // boundary: the sender has its acknowledgment and the next frame is intact.
 // Standard input has no acknowledgment, so any rejection stops it and the exit
 // status is the only signal its producer gets.
+//
+// A sender that closed or was killed after it wrote its frames can no longer
+// read acknowledgments, but the frames are in this socket and the broker has
+// counted their artifacts as produced. A failed acknowledgment therefore stops
+// the acknowledging, never the reading: the connection is read to its end and
+// then reported as not clean, which the stop record counts.
 bool ReceiveStream(std::istream& stream,
                    reb::ArtifactReceiver& receiver,
                    const int acknowledgment_descriptor) {
+  bool acknowledging = acknowledgment_descriptor >= 0;
+  bool acknowledgment_lost = false;
   for (;;) {
     const reb::ArtifactReceiveStatus status = receiver.ReceiveOne(stream);
     if (status == reb::ArtifactReceiveStatus::kEndOfStream) {
-      return true;
+      return !acknowledgment_lost;
     }
-    if (acknowledgment_descriptor >= 0 &&
-        !SendAck(acknowledgment_descriptor, status, receiver.LastArtifactId(),
-                 receiver.ProtocolVersion())) {
-      return false;
+    if (acknowledging && !SendAck(acknowledgment_descriptor, status, receiver.LastArtifactId(),
+                                  receiver.ProtocolVersion())) {
+      acknowledging = false;
+      acknowledgment_lost = true;
     }
     if (status == reb::ArtifactReceiveStatus::kAccepted) {
       continue;
@@ -237,10 +307,22 @@ bool ReceiveSocketConnections(const int listener,
                               reb::ArtifactReceiver& receiver,
                               Run& run) {
   run.reason = "stop_signal";
-  while (!StopSignal::Requested()) {
-    const StopSignal::Wait wait = StopSignal::Readable(listener, -1);
-    if (wait == StopSignal::Wait::kStopped) {
-      return true;
+  for (;;) {
+    // After a stop, a browser that connected before it and was never accepted
+    // is still served: it holds artifacts the capture produced. The wait is
+    // a poll that returns at once, so the loop ends when none is pending.
+    const bool stopping = StopSignal::Requested();
+    StopSignal::Wait wait = StopSignal::Wait::kReady;
+    if (stopping) {
+      wait = StopDrainWaitMs() == 0 ? StopSignal::Wait::kTimedOut : PollReadable(listener, 0);
+      if (wait == StopSignal::Wait::kTimedOut || wait == StopSignal::Wait::kFailed) {
+        return true;
+      }
+    } else {
+      wait = StopSignal::Readable(listener, -1);
+      if (wait == StopSignal::Wait::kStopped) {
+        continue;
+      }
     }
     if (wait == StopSignal::Wait::kInterrupted) {
       continue;
@@ -258,9 +340,12 @@ bool ReceiveSocketConnections(const int listener,
     }
 
     const ScopedDescriptor connection(raw_connection);
-    const timeval timeout{kSocketTimeoutSeconds, 0};
-    if (setsockopt(connection.get(), SOL_SOCKET, SO_RCVTIMEO, &timeout, sizeof(timeout)) != 0 ||
-        setsockopt(connection.get(), SOL_SOCKET, SO_SNDTIMEO, &timeout, sizeof(timeout)) != 0) {
+    // The handshake of a connection taken after a stop waits only as long as
+    // the drain's quiet period: the browser sends its hello as it connects.
+    const timeval timeout =
+        stopping ? timeval{0, kStopQuietMs * 1000} : timeval{kSocketTimeoutSeconds, 0};
+    if (!SetTimeout(connection.get(), SO_RCVTIMEO, timeout) ||
+        !SetTimeout(connection.get(), SO_SNDTIMEO, timeout)) {
       std::cerr << "Unable to bound artifact connection I/O: " << std::strerror(errno)
                 << "; waiting for reconnect\n";
       continue;
@@ -279,8 +364,7 @@ bool ReceiveSocketConnections(const int listener,
     // enabled disconnects the browser after 30 seconds without an artifact and
     // makes the next Canvas readback fail even though the session is healthy.
     const timeval no_receive_timeout{};
-    if (setsockopt(connection.get(), SOL_SOCKET, SO_RCVTIMEO, &no_receive_timeout,
-                   sizeof(no_receive_timeout)) != 0) {
+    if (!SetTimeout(connection.get(), SO_RCVTIMEO, no_receive_timeout)) {
       std::cerr << "Unable to configure authenticated artifact connection: " << std::strerror(errno)
                 << "; waiting for reconnect\n";
       continue;
@@ -294,13 +378,12 @@ bool ReceiveSocketConnections(const int listener,
     receiver.AbandonStreams();
     if (!received) {
       ++run.unsynchronized_connections;
-      std::cerr << "Artifact connection closed after an unsynchronized frame; waiting for "
-                   "reconnect\n";
+      std::cerr << "Artifact connection closed after an unsynchronized frame or a lost "
+                   "acknowledgment; waiting for reconnect\n";
     } else {
       std::cerr << "Artifact connection closed; waiting for reconnect\n";
     }
   }
-  return true;
 }
 
 void PrintStats(const reb::ArtifactReceiver& receiver) {

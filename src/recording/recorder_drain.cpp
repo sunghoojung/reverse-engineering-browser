@@ -121,15 +121,21 @@ bool Recorder::StoreWords(Stream& stream, const std::uint64_t to) {
           std::to_string(options_.disk_reserve_bytes) + " bytes free");
       return false;
     }
-    int error = 0;
-    if (!Touch(stream, [&] {
-          const std::lock_guard<std::mutex> store_lock(store_mutex_);
-          // A full disk was found since the check above; the space the manifest
-          // writer is about to free is not for words.
-          error =
-              disk_full_.load(std::memory_order_acquire)
-                  ? ENOSPC
-                  : stream.writer->Append(reinterpret_cast<const std::uint64_t*>(run.begin), count);
+    // Only the copy out of the ring runs under the fault guard (see fault_guard.hpp
+    // for the rule): a page can shorten its ring file at any moment, the guard
+    // then jumps out without running a destructor, and a lock, a hash or a file
+    // write that was running there would stay held or half done for good.
+    // The words are hashed and written, under `store_mutex_`, from the copy.
+    if (staging_.empty()) {
+      staging_.resize(static_cast<std::size_t>(kBatchWords));
+    }
+    if (options_.before_read) {
+      options_.before_read(stream.number);
+    }
+    const std::uint64_t* const source = reinterpret_cast<const std::uint64_t*>(run.begin);
+    std::uint64_t* const target = staging_.data();
+    if (!Touch(stream, [source, target, count] {
+          std::memcpy(target, source, static_cast<std::size_t>(count) * 8U);
         })) {
       // The ring was shortened while its words were read. The words before the
       // cut that were written count; the chunk's digest is read from the file.
@@ -138,6 +144,15 @@ bool Recorder::StoreWords(Stream& stream, const std::uint64_t to) {
       PublishChunks(stream);
       SealStream(stream, StreamState::kLost);
       return false;
+    }
+    int error = 0;
+    {
+      const std::lock_guard<std::mutex> store_lock(store_mutex_);
+      // A full disk was found since the check above; the space the manifest
+      // writer is about to free is not for words.
+      error = disk_full_.load(std::memory_order_acquire)
+                  ? ENOSPC
+                  : stream.writer->Append(staging_.data(), count);
     }
     stream.stored = stream.writer->words();
     stream.live_words.store(stream.stored, std::memory_order_relaxed);

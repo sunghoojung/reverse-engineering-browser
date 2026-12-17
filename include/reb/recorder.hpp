@@ -63,6 +63,10 @@ struct RecorderOptions final {
   // "manifest-durable", "reserve-released", "ring-unlinked:<stream>"). Empty in
   // service.
   std::function<void(const std::string&)> trace;
+  // For tests: called from the drain thread, outside the fault guard, with the
+  // stream number, just before a batch of words is read from a ring. A test
+  // shortens the ring file here, so the read faults for certain. Empty in service.
+  std::function<void(std::uint64_t)> before_read;
   // Stands for rename(2) where the manifest replaces its older self, so that a
   // test can make the volume refuse exactly that step. Null: the real one.
   std::function<int(const char*, const char*)> rename;
@@ -116,6 +120,11 @@ class Recorder final {
                                      std::vector<GrantedRing>& granted);
   // The owner is gone: drops its rings that no thread claimed.
   void Release(std::uint64_t owner);
+  // The browser is about to configure the page process `process_id` (0: not
+  // known yet) as `owner`. The manifest lists it from now on, and one that is
+  // never granted a ring is a reason the recording is incomplete. kStopped once
+  // the recorder ends, kLimit when it already lists more processes than it can.
+  [[nodiscard]] RecorderStatus Announce(std::uint64_t owner, std::uint32_t process_id);
 
   [[nodiscard]] RecorderCounters Counters() const;
   [[nodiscard]] bool disk_full() const noexcept { return disk_full_.load(); }
@@ -141,6 +150,9 @@ class Recorder final {
   bool DrainPass(bool check_liveness);
   bool DrainStream(detail::Stream& stream, bool check_liveness);
   bool StoreWords(detail::Stream& stream, std::uint64_t to);
+  // The batch copied out of a ring under the fault guard, then hashed and written
+  // outside it. Drain thread only.
+  std::vector<std::uint64_t> staging_;
   void PublishChunks(detail::Stream& stream);
   // Whether `bytes` more can be stored and leave the disk reserve free, asked of
   // the volume each time: another writer can take the space at any moment.
@@ -162,6 +174,12 @@ class Recorder final {
   // recorder has mapped, the sealed ones included, because a thread can say so
   // after its process's first stream ended.
   [[nodiscard]] std::vector<std::string> UnservedReasons() const;
+  // The processes the browser announced, and the reason for each that was never
+  // granted a ring. Neither is kept as a reason of its own: a process that is
+  // granted rings later stops being one.
+  [[nodiscard]] std::vector<ProcessRecord> ProcessRecords() const;
+  [[nodiscard]] static std::vector<std::string> ProcessReasons(
+      const std::vector<ProcessRecord>& processes);
   void Trace(const std::string& step) const;
   void StopForDiskFull(const std::string& reason);
   // Tells every producer the recorder stores nothing more (recorder state 1).
@@ -182,6 +200,8 @@ class Recorder final {
   mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
   std::vector<std::shared_ptr<detail::Stream>> streams_;
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
+  // The page processes the browser announced or granted rings to, by owner.
+  std::map<std::uint64_t, ProcessRecord> processes_;
   // Sealed streams whose ring file is gone but whose mapping the recorder
   // keeps, so that what a page writes into it afterwards is still read.
   std::vector<std::shared_ptr<detail::Stream>> retired_streams_;
@@ -205,6 +225,11 @@ class Recorder final {
   std::atomic<bool> stop_sync_{false};
   std::atomic<bool> stop_heartbeat_{false};
   std::atomic<bool> disk_full_{false};
+  // When the manifest stops being retried for room, as steady-clock nanoseconds:
+  // set once, by the first write that had to give the reserve back, and shared by
+  // every later write, so that the whole stop is bounded and not each attempt
+  // of it. Zero until then.
+  std::atomic<std::int64_t> room_deadline_ns_{0};
   std::atomic<bool> manifest_dirty_{true};
   std::atomic<std::uint64_t> words_stored_{0};
   std::atomic<std::uint64_t> streams_sealed_{0};

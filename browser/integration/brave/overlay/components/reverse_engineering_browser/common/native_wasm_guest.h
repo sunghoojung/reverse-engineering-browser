@@ -235,6 +235,9 @@ inline void NativeGuestPut(std::array<std::byte, 128>& out,
 }
 struct NativeGuestCapture final {
   NativeProbeEvent invocation{}, dispatch{};
+  // The invocation marker took a new number for this sample; otherwise it
+  // repeats the number of the activation's earlier samples.
+  bool invocation_is_new = false;
   std::uint64_t execution_context_id = 0, document_token_high = 0, document_token_low = 0;
   std::string_view source_url, adapter_json;
   std::span<const std::uint8_t> module_bytes, bytecode_bytes;

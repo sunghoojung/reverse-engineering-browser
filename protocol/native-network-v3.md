@@ -116,8 +116,10 @@ Browser-internal evidence is not recorded by default, and every exclusion is
 counted:
 
 - A renderer counts a request with a class 16 to 20 instead of recording it.
-  One counter per class lives in the shared probe queue (queue version 4, which
-  adds the [memory-cache](#memory-cache-reuse) counter), like the drop counter,
+  One counter per class lives in the shared probe queue (queue version 4 added
+  the [memory-cache](#memory-cache-reuse) counter; version 5 added the closed
+  bit and sequence words of [native stream end](native-stream-end-v1.md)), like
+  the drop counter,
   and the browser reports it at the next drain.
 - The browser proxy counts, browser-wide, a request whose URL has a class 16 to
   20 from a factory the renderer does not issue requests through. WebUI

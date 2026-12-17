@@ -326,15 +326,39 @@ browser-process queue keeps those socket writes off the capture paths: an
 8,192-record lock-free ring and, behind it, a spill for a burst the broker
 cannot take as fast as renderers produce it. The spill is mapped only while
 a burst outruns the writer and unmapped once sent. It keeps each thread's
-records in order and has no bound of its own: it holds what the broker has not
-taken yet while the system maps pages for it, and a record it has none for is a
-counted transport gap. Earlier browsers stopped it at 256 MiB, about 800,000
-records. The renderer queue holds 8,192 records. Full queues still drop rather than block
+records in order and is bounded at 1 GiB of 160 KiB chunks, about 6.5 million
+records, so a stalled broker cannot take the browser's memory with it: a record
+past the bound is a counted transport gap. Earlier browsers stopped it at
+256 MiB, about 800,000 records. The renderer queue holds 8,192 records. Full queues still drop rather than block
 the renderer; a dropped gap report carries the number of source records it
 represents into the next queue's drop counter. Queue-wide gap reports remain
 unattributed because both queues can mix tabs and frames. Sequence discontinuities
 and queue-drop reports may describe the same missing records and must not be
 added together.
+
+A broker connection that is lost, or a quit that cannot send everything, no
+longer ends with one log line. The browser counts what it did not deliver, by
+where it was held (the ring, the spill, the batch the writer was sending, and
+what arrived after the writer ended), and writes one `REB_TRANSPORT_LOSS` line
+to its log with those counts; the launcher reads it into the live session's end
+cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
+`0025-flush-native-capture-at-quit` calls
+`NativeProbeSocketClient::FlushAtQuit()` as the last statement of
+`ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
+run loop stops and before the browser's threads are shut down. It stops the
+session, which closes and drains every page process's queue and writes each
+stream's end record, then sends the ring and the spill, writes the browser
+stream's end record and closes the connection. It waits at most three seconds, by
+polling, because the main thread must not block on a lock or an event there; no
+page thread ever waits for it. A session that reaches its deadline while the
+browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
+a delayed task on the browser sequence (`common/native_session_expiry.h`) that
+stops the session with reason `session_expired`, so every stream's end record is
+written before the broker stops waiting for them. The end records and the numbers
+they carry are in
+[`protocol/native-stream-end-v1.md`](../../../protocol/native-stream-end-v1.md).
+Only a Brave build can show that hook's timing and thread rules; the host
+checks compile the same code against stand-ins.
 
 Native quiet mode is an explicit launch-time option. Its V8 patch adds a
 disabled-by-default V8 flag that returns from the shared debugger-statement
@@ -819,6 +843,52 @@ events and promise settlements so a reader can tell what the browser was doing
 compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
+
+V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
+Wasm records of that contract (modules, instances, entries, callees, traps,
+landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`
+then implies `--liftoff-only` and turns off the native module cache, inlining of
+Wasm into JavaScript, deopts, growable stacks and deserialized code, so no Wasm
+function runs in a tier that records nothing. A function that Liftoff cannot
+compile, or a build that is not x64 or arm64, stops the process instead of
+running unrecorded. The inline append (x64 and arm64) uses the scratch
+registers and calls the recorder out of line only for a full word. The
+arm64 half is compiled and its cctests run in V8's arm64 simulator in the
+`standalone-runtime-arm64` job; no arm64 hardware has run it. The
+`test-reb-wasm-flow` cctests run in the native V8 CI jobs; their vectors come from the independent model in
+[`tools/wasm-flow`](../../../tools/wasm-flow/README.md), and `make
+wasm-flow-check` fails when the copy inside the patch drifts from the model.
+
+With `0029` and `0030` both present the stream holds the records of both, and
+the decoder of the `test-reb-js-recording` cctests follows both: it reads the
+module bytes of each `wasm_module` blob, keeps Wasm frames on the same stack as
+the JavaScript frames, and takes the decisions and return bits of each from the
+stream. `RebJsCrossesIntoWasmAndBack` runs one program that calls Wasm from
+JavaScript and JavaScript from Wasm, four levels deep and with exceptions across
+both, and the decoder must end with every word used and the `mark()` calls and
+stacks of the real run. `RebJsUncoveredClearsOnlyTheJavaScriptBit` shows that a
+recording isolate claims both coverage bits and that a `js_uncovered` takes back
+the JavaScript bit alone. The JavaScript runs of that file set the Wasm flags
+that `--reb-recording` implies, as they do for the JavaScript tiers.
+
+The Wasm cctests read their streams through that decoder too, because
+JavaScript runs in the same sessions and its decisions are in the same branch
+words. A decision with no JavaScript frame on the stack is Wasm's. Where a
+JavaScript frame called Wasm, its own return bit follows the last Wasm decision
+with no record between, and only the bytecode of both languages says where the
+Wasm ends; the cctest decoder does not run Wasm, so there it takes the model's
+number of Wasm decisions after each Wasm record, and the comparison with the
+model is made on what is left. For every scenario that a JavaScript function
+calls, and for the standalone JSPI and optimized-caller tests, the run
+also checks that the number is not a free parameter: a reader with no numbers
+refuses the stream, any number off by one in either direction is refused, and so
+is a stream with one JavaScript return removed or added. `site_loop_end_js` is the
+scenario in which the last Wasm decision and the return that follows are both 0.
+Every scenario, and every test that takes numbers from the model, is also written
+by `REB_WASM_FLOW_DUMP_DIR` (`<name>.words` and `<name>.module<i>.wasm`), so that
+a reader that has both bytecodes can read the same streams without the numbers.
+`tools/wasm-flow/decoder.py` cannot follow JavaScript frames, so it does not read
+these dumps; a reader that follows both languages does.
 
 ## Native JavaScript invocation identity (opt-in)
 

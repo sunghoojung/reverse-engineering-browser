@@ -42,6 +42,7 @@ std::string NamePrefix(const reb::ScriptCookiePayload& value) {
 void ConfigureCookies(NativeProbeQueue& queue,
                       const bool content,
                       const std::uint64_t mask = reb::kAllNativeProbeCategoryMask) {
+  RenewQueue(queue);
   transport.Configure(42, mask, kForever, false, {&queue, sizeof(queue)}, 0, {}, {}, {}, false,
                       content);
 }

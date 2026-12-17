@@ -20,6 +20,8 @@
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/task/sequenced_task_runner.h"
+#include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h"
@@ -31,6 +33,11 @@ class RenderProcessHost;
 }  // namespace content
 
 namespace reb {
+
+// How long after the deadline the browser still admits a record that happened
+// before it. A queue holds 8192 records and the browser drains it in
+// milliseconds, so this is far more than a backlog needs.
+inline constexpr std::uint64_t kNativeExpiryBacklogGraceNs = 5'000'000'000;
 
 class NativeProbeHost;
 
@@ -59,7 +66,24 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
-  void StopSession() noexcept;
+  // Ends the session. `reason` goes into the end record of every page
+  // process's stream the hosts close (protocol/native-stream-end-v1.md): a
+  // browser that quits says so. The browser's own stream has one end record:
+  // this writes it after every other record unless `write_browser_end` is
+  // false, which the quit flush uses so the writer can write it last, when the
+  // final drops are known.
+  void StopSession(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop,
+                   bool write_browser_end = true) noexcept;
+  // The session's time is over: ends every stream with reason session_expired
+  // (the broker waits for those records, which a session that ends by its
+  // deadline otherwise never gets). Does nothing for a session that already
+  // ended, or a later one. Run by the timer StartSession arms.
+  void ExpireSession(std::uint64_t session_id) noexcept;
+  // The browser stream's end record was written, or taken for the writer to
+  // send: a stream ends once.
+  [[nodiscard]] bool BrowserEndWritten() const noexcept {
+    return browser_end_written_.load(std::memory_order_acquire);
+  }
 
   [[nodiscard]] const std::string& guest_adapter_json() const noexcept {
     return guest_adapter_json_;
@@ -105,6 +129,12 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   [[nodiscard]] std::uint64_t session_id() const noexcept;
   [[nodiscard]] std::uint64_t category_mask() const noexcept;
   [[nodiscard]] std::uint64_t expires_at_monotonic_ns() const noexcept;
+  // Whether a record that happened at `record_time_ns` is past the deadline,
+  // judged at `now_ns`. A record is judged by when it happened, so a backlog
+  // drained after the deadline keeps what was recorded before it. The time is
+  // the renderer's claim, so arrival still ends admission once the backlog
+  // grace has passed.
+  [[nodiscard]] bool IsExpiredAt(std::uint64_t record_time_ns, std::uint64_t now_ns) const noexcept;
   [[nodiscard]] bool capture_canvas_images() const noexcept;
   [[nodiscard]] bool capture_request_content() const noexcept;
   // --reb-capture-browser-internal: admit WebUI renderers and record internal
@@ -128,6 +158,26 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   void EmitNamedGap(NativeProbeCategory category, std::string_view reason) noexcept;
   [[nodiscard]] std::uint64_t NextBrowserSequence() noexcept;
   void Emit(const NativeProbeEvent& event) const noexcept;
+  // Events of `process_id`'s stream that Emit turned away (another session,
+  // a category outside the mask, past expiry) since the last call. Each took a
+  // sequence number and is in no store, so the stream's end record counts
+  // them as refused; they are not drops of a queue.
+  [[nodiscard]] std::uint64_t TakeRefusedEvents(std::uint32_t process_id) noexcept;
+
+  // The browser's own stream: the numbers NextBrowserSequence issued, 1 to the
+  // number before its end record's. A record that reaches the transport
+  // without passing through Emit, and a record the transport's spill refused,
+  // tell the session here, so the end record can say how many numbers were
+  // not records that went out.
+  void NoteBrowserRecordSent() noexcept;
+  void NoteBrowserRecordDropped() noexcept;
+  // The browser stream's end record, taking the next number (it ends the
+  // numbers before it). A stream ends once, so this is made once per session:
+  // by StopSession, or by the quit's writer when StopSession left it to it.
+  // burned_sequences is every number taken that no record and no refusal
+  // explains, so it is 0 unless a path took a number it did not use.
+  [[nodiscard]] NativeProbeEvent MakeBrowserStreamEnd(std::uint64_t session_id,
+                                                      NativeStreamEndReason reason) noexcept;
 
   void AddHost(NativeProbeHost& host);
   void RemoveHost(NativeProbeHost& host);
@@ -181,6 +231,14 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::uint64_t webui_renderers_excluded_ = 0;
   std::map<std::uint8_t, std::uint64_t> browser_requests_excluded_;
   std::atomic<std::uint64_t> next_browser_sequence_{1};
+  // The browser stream's end record was made; see MakeBrowserStreamEnd.
+  std::atomic<bool> browser_end_written_{false};
+  // The browser's records that went to the transport, and those the transport
+  // then dropped; see MakeBrowserStreamEnd.
+  std::atomic<std::uint64_t> browser_sent_{0};
+  std::atomic<std::uint64_t> browser_dropped_{0};
+  // What Emit turned away, by stream, until that stream's end record reports it.
+  mutable NativeRefusalLedger refused_;
   // Each admitted renderer's host, from its process launch until that process
   // exits. A relaunch of the same process host gets a new one.
   std::map<int, std::unique_ptr<NativeProbeHost>> launched_hosts_;

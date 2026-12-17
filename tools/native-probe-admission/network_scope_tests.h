@@ -18,6 +18,7 @@
 namespace {
 
 void ConfigureScope(NativeProbeQueue& queue, bool content, bool internal, std::uint64_t session) {
+  RenewQueue(queue);
   transport.Configure(session, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {}, {}, false, content, internal);
 }
@@ -26,6 +27,7 @@ void ConfigureScope(NativeProbeQueue& queue, bool content, bool internal, std::u
 void CompleteRecordingSwitch() {
   NativeProbeQueue queue;
   const auto configure = [&queue](const bool content, const bool recording) {
+    RenewQueue(queue);
     transport.Configure(50, reb::kAllNativeProbeCategoryMask, kForever, false,
                         {&queue, sizeof(queue)}, 0, {}, {}, {}, false, content, false, recording);
   };
@@ -85,6 +87,7 @@ void BrowserInternalExclusion() {
 
   auto network_off_ring = std::make_unique<NativeProbeQueue>();
   auto& network_off = *network_off_ring;
+  RenewQueue(network_off);
   transport.Configure(53, reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kCanvas), kForever,
                       false, {&network_off, sizeof(network_off)});
   assert(!sink.RecordRequestInitiated(6, "GET", "chrome", "newtab").recorded());

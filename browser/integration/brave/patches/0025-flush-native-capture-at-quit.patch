@@ -1,0 +1,15 @@
+diff --git a/browser/brave_browser_main_parts.cc b/browser/brave_browser_main_parts.cc
+index bc319bf..576216d 100644
+--- a/browser/brave_browser_main_parts.cc
++++ b/browser/brave_browser_main_parts.cc
+@@ -180,6 +180,10 @@ void ChromeBrowserMainParts::PostBrowserStart() {
+ void ChromeBrowserMainParts::PreShutdown() {
+   content::BraveClearBrowsingData::ClearOnExit();
+   ChromeBrowserMainParts_ChromiumImpl::PreShutdown();
++  // The browser's main loop has stopped: close every page process's queue,
++  // drain it, send the queue and spill to the broker and end the stream, within
++  // a bound, so a clean quit does not strand the tail of the capture.
++  reb::NativeProbeSocketClient::Get().FlushAtQuit();
+ }
+ 
+ void ChromeBrowserMainParts::PreProfileInit() {

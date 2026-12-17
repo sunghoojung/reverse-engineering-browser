@@ -1,17 +1,26 @@
 // Native response artifact linkage component integration test.
 // No event, artifact metadata, creator sequence or ACK status is repaired in this driver.
 #include <algorithm>
+#include <array>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <mutex>
 #include <ranges>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
@@ -19,14 +28,19 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
+#include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
+#include "brave/components/reverse_engineering_browser/common/native_stream_ledger.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/event.hpp"
 #include "reb/network_headers.hpp"
 #include "reb/network_request.hpp"
@@ -79,6 +93,35 @@ void Emit(const NativeProbeEvent& event) noexcept {
 }
 std::string Payload(const NativeProbeEvent& event) {
   return {reinterpret_cast<const char*>(event.inline_payload.data()), event.header.payload_size};
+}
+// A capture_stream_end record the core accepts (include/reb/
+// capture_stream_end.hpp), closing the stream of `stream_pid` (a page
+// process's id, or the browser's own). The record is the browser's: runtime
+// category, no initiator, and none of the ledger counts it does not name.
+bool IsStreamEnd(const NativeProbeEvent& event,
+                 reb::NativeStreamEndReason reason,
+                 std::uint64_t first_sequence,
+                 std::uint64_t last_sequence,
+                 std::uint64_t queue_drops,
+                 std::uint64_t refused_events,
+                 std::uint64_t unpublished_events,
+                 std::uint32_t stream_pid,
+                 std::uint64_t excluded_events = 0) {
+  static_assert(sizeof(NativeProbeEvent) == sizeof(reb::EventRecord));
+  const auto record = std::bit_cast<reb::EventRecord>(event);
+  reb::CaptureStreamEndPayload payload;
+  return reb::IsValidEvent(record) && reb::IsValidCaptureStreamEnd(record) &&
+         reb::DecodeCaptureStreamEndPayload(
+             std::span<const std::byte>(record.inline_payload.data(), record.header.payload_size),
+             payload) &&
+         static_cast<std::uint16_t>(payload.reason) == static_cast<std::uint16_t>(reason) &&
+         payload.stream_process_id == stream_pid && payload.first_sequence == first_sequence &&
+         payload.last_sequence == last_sequence && payload.queue_drops == queue_drops &&
+         payload.burned_sequences == 0 && payload.refused_events == refused_events &&
+         payload.unpublished_events == unpublished_events &&
+         payload.excluded_events == excluded_events &&
+         event.header.category == reb::NativeProbeCategory::kRuntime &&
+         event.header.initiator_process_id == 0;
 }
 void Configure(std::uint64_t session = kSession, std::uint64_t mask = kMask) {
   base::test_now_ns = 100;
@@ -279,9 +322,12 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
   return body;
 }
 
+#include "artifact_in_flight_test.h"
+#include "emit_admission_test.h"
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
+#include "stream_end_vectors_test.h"
 
 void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output) {
   Configure();
@@ -569,6 +615,10 @@ int main(int argc, char** argv) {
     reb::ArtifactReceiver receiver(output / "in-process-artifacts", {.allow_sensitive = true});
     Corpus(receiver, output);
     Lifecycle(receiver);
+    ArtifactsInFlightAtCaptureEnd();
+    EmitAdmissionAndRefusals();
+    StreamEndMatchesContractVectors();
+    BrowserStreamCounts();
     Admission(output);
     NativeWasmDispatch(receiver);
     NativeWasmIndirect(receiver);
@@ -582,6 +632,9 @@ int main(int argc, char** argv) {
     NativeProbeHostBrowserInternalScope();
     NativeProbeHostWorkerTabLinks();
     NativeProbeHostStackRefusal();
+    NativeProbeHostStreamEnd();
+    NativeProbeHostHostilePage();
+    SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
     RequestBodyPolicy(output);

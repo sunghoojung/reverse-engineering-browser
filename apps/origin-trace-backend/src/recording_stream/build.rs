@@ -8,7 +8,7 @@ use super::{
     code_cache::CodeCache,
     cursor::Record,
     error::{Reason, Result, StreamError},
-    index::{Batch, CHECKPOINT_WORDS, Checkpoint, Index},
+    index::{Batch, CHECKPOINT_STEPS, CHECKPOINT_WORDS, Checkpoint, Index},
     inputs::InputSummary,
     registry::Registry,
     source::WordSource,
@@ -144,6 +144,7 @@ impl Sink for BuildSink<'_> {
         }
         let now = w.pos();
         let due = now.word.saturating_sub(self.committed.word) >= self.interval
+            || w.step.saturating_sub(self.committed_step) >= CHECKPOINT_STEPS
             || self.stats.len() > MAX_COUNTERS
             || self.events.len() > MAX_EVENTS;
         let late =

@@ -286,7 +286,8 @@ it.
   page and lets its threads wait for the recorder, which a page can notice, so
   use it only on owned or explicitly authorized targets, never for passive
   observation of a public site. Its files are user-only, `capture clear` removes
-  them, evidence packages never contain them, and it stops visibly at the
+  them and the reader's index built from them (`recording-index/`, user-only),
+  evidence packages never contain either, and it stops visibly at the
   artifact receiver's disk reserve. See
   [Native recording stream](protocol/native-recording-stream-v1.md).
 - Enable sensitive capture only when the authorization for that session

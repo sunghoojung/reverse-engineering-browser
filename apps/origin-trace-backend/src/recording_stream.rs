@@ -8,6 +8,11 @@
 //! and the walker (`walk`) runs the stored code against the stream and tells
 //! a [`walk::Sink`] what happened. Everything else in this module is a sink or
 //! a way to start a walker somewhere else.
+//!
+//! The module offers the whole reader, of which the app calls the five
+//! queries and the verdict: the rest (memory sources, word encoders, state
+//! and entry accessors, a walker from the start) is what the tests and the
+//! next caller use, so dead code is allowed here and nowhere else.
 #![allow(dead_code)]
 
 pub mod build;

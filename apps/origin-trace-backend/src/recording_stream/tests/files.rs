@@ -89,6 +89,52 @@ impl Disk {
         })
     }
 
+    /// Writes a stream of `total` words made by `word_at`, one chunk at a time,
+    /// so a stream of any size is written with one chunk in memory. Returns
+    /// the manifest entry.
+    pub fn write_generated(
+        &self,
+        stream: u64,
+        total: u64,
+        state: &str,
+        word_at: impl Fn(u64) -> u64,
+    ) -> serde_json::Value {
+        let dir = self
+            .session()
+            .join("recording/streams")
+            .join(stream.to_string());
+        fs::create_dir_all(&dir).unwrap();
+        let mut chunks = Vec::new();
+        let mut first = 0u64;
+        let mut n = 0u64;
+        while first < total {
+            let len = CHUNK_WORDS.min(total - first);
+            let mut bytes = Vec::with_capacity(CHUNK_HEADER_BYTES as usize + len as usize * 8);
+            bytes.extend_from_slice(b"REBCHNK1");
+            bytes.extend_from_slice(&1u32.to_le_bytes());
+            bytes.extend_from_slice(&0u32.to_le_bytes());
+            bytes.extend_from_slice(&stream.to_le_bytes());
+            bytes.extend_from_slice(&n.to_le_bytes());
+            bytes.extend_from_slice(&first.to_le_bytes());
+            bytes.extend_from_slice(&len.to_le_bytes());
+            bytes.resize(CHUNK_HEADER_BYTES as usize, 0);
+            let body_from = bytes.len();
+            for i in first..first + len {
+                bytes.extend_from_slice(&word_at(i).to_le_bytes());
+            }
+            let digest = hex(&Sha256::digest(&bytes[body_from..]));
+            fs::write(dir.join(format!("{n}.rebr")), &bytes).unwrap();
+            chunks.push(serde_json::json!({"words": len, "sha256": digest}));
+            first += len;
+            n += 1;
+        }
+        serde_json::json!({
+            "stream": stream, "process_id": 500 + stream, "thread_id": 7,
+            "thread_kind": 1, "state": state, "words": total,
+            "discarded_words": 0, "chunks": chunks,
+        })
+    }
+
     /// Writes every stream and the manifest.
     pub fn write(&self, specs: &[StreamSpec], closed: bool) {
         let streams: Vec<_> = specs.iter().map(|s| self.write_stream(s)).collect();

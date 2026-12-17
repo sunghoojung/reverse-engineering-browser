@@ -29,6 +29,10 @@ use std::{
 /// Words between two checkpoints: a jump to any place walks at most this many
 /// words (512 KiB) before it is there.
 pub const CHECKPOINT_WORDS: u64 = 65_536;
+/// Steps between two checkpoints at most. A word can hold 62 decisions and a
+/// decision a whole loop body, so a cadence in words alone would leave a jump
+/// into a dense stretch to walk hundreds of millions of steps.
+pub const CHECKPOINT_STEPS: u64 = 1 << 22;
 const VERSION: i64 = 2;
 
 fn sql(error: rusqlite::Error) -> StreamError {

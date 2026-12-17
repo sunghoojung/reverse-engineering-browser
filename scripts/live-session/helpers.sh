@@ -81,7 +81,14 @@ start_recorder() {
   # A dead recorder leaves its socket file behind, which would pass for a ready
   # recorder below.
   rm -f "${recorder_socket_path}"
-  "${recorder_binary}" "${recorder_arguments[@]}" >>"${recorder_log}" 2>&1 &
+  # Started with SIGINT ignored, which the recorder keeps: Ctrl-C reaches every
+  # process of the terminal's group, and the recorder has to outlive Brave, whose
+  # page threads send their last words while it closes. Only SIGTERM ends it. The
+  # subshell becomes the recorder (exec), so its pid is the recorder's.
+  (
+    trap '' INT
+    exec "${recorder_binary}" "${recorder_arguments[@]}"
+  ) >>"${recorder_log}" 2>&1 &
   recorder_pid=$!
   for _ in {1..100}; do
     if [[ -S "${recorder_socket_path}" ]]; then

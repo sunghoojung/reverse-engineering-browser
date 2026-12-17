@@ -75,10 +75,9 @@ case "${native_debugger_state}" in
   no_socket) echo "Pausing debugger: requested, but Brave at ${brave_binary} opened no debugger socket, so the debugger reports peer_unavailable; this Brave may predate the experiment" ;;
   *) echo "Pausing debugger: off; $(switch_hint 'Pausing debugger (experiment)' REB_NATIVE_DEBUGGER=1) to turn it on for one session" ;;
 esac
+# Said only when it is on: a session without the experiment prints what it always did.
 if [[ "${complete_recording_state}" == on ]]; then
   echo "Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target you own or are authorized to test"
-else
-  echo "Complete recording: off; $(switch_hint 'Complete recording (experiment)' REB_COMPLETE_RECORDING=1) to turn it on for one session"
 fi
 if [[ "${request_stacks_state}" == browser_unsupported ]]; then
   echo "Request call stacks: unavailable; this Brave does not define --reb-request-stacks"
@@ -86,7 +85,7 @@ fi
 if [[ "${promise_stacks_state}" == browser_unsupported ]]; then
   echo "Promise registration stacks: unavailable; this Brave does not define --reb-promise-stacks"
 fi
-echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0) native_debugger=${native_debugger} complete_recording=$([[ "${complete_recording_state}" == on ]] && echo 1 || echo 0)"
+echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0) native_debugger=${native_debugger}$([[ "${complete_recording_state}" == on ]] && echo ' complete_recording=1')"
 echo "Wasm sample budgets: every_record=${native_wasm_every_record} per_function=${native_wasm_samples_per_function:-unset} per_indirect_site=${native_wasm_samples_per_indirect_site:-unset} function_allow=${native_wasm_function_allow:-unset} function_deny=${native_wasm_function_deny:-unset} module_allowlist=$([[ -n "${native_wasm_module_allowlist:-}" ]] && echo 1 || echo 0) reset_file=${wasm_budget_reset_file:-unset}"
 if [[ "${native_js_invocation_live}" == 1 && "${js_invocation_live}" == 0 &&
       "${js_invocation_session_state}" != browser_unsupported ]]; then

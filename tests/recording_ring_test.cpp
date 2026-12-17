@@ -2,8 +2,11 @@
 // (components/reverse_engineering_browser/common/native_recording_ring.h):
 // claims, wrap, waiting and giving up, and what the recorder takes of a word
 // in progress. The layout itself is held by static_asserts in the header.
+#include <signal.h>
 #include <sys/mman.h>
+#include <unistd.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdint>
@@ -12,6 +15,7 @@
 #include <utility>
 #include <vector>
 
+#include "../src/recording/fault_guard.hpp"
 #include "recording_test_support.hpp"
 
 namespace {
@@ -83,6 +87,252 @@ void TestClaimIsExclusive() {
   RingProducer::RecordUnserved(ring.view);
   RingProducer::RecordUnserved(ring.view);
   Check(header.unserved_threads.load() == 2, "threads without a ring leave a count");
+}
+
+// Rounds of a race between threads, each started together: the main thread
+// readies the round, every worker runs it, and the main thread waits for all
+// before it checks. The rounds are what make a window of a few instructions
+// show up, which one run of a few threads would almost never hit.
+class Rounds {
+ public:
+  explicit Rounds(const int workers) : workers_(workers) {}
+
+  // Worker side: waits for round `round` to be released.
+  void Await(const int round) const {
+    while (released_.load(std::memory_order_acquire) != round) {
+      std::this_thread::yield();
+    }
+  }
+  void Done() { done_.fetch_add(1, std::memory_order_acq_rel); }
+  // Main side.
+  void Release(const int round) { released_.store(round, std::memory_order_release); }
+  void WaitDone(const int round) const {
+    while (done_.load(std::memory_order_acquire) < workers_ * round) {
+      std::this_thread::yield();
+    }
+  }
+
+ private:
+  int workers_;
+  std::atomic<int> released_{0};
+  std::atomic<int> done_{0};
+};
+
+// Eight threads reach for the same free ring at once, round after round, and
+// one of them wins every round. A claim that reads the owner and then writes it
+// lets two of them think they won: that needs the reads to meet, which a single
+// race of eight threads seldom does and thousands of rounds do.
+void TestClaimRace() {
+  constexpr int kThreads = 8;
+  constexpr int kRounds = 3000;
+  AnonymousRing ring(1024);
+  Rounds rounds(kThreads);
+  std::atomic<int> winners{0};
+  std::vector<std::thread> threads;
+  for (std::uint32_t id = 1; id <= kThreads; ++id) {
+    threads.emplace_back([&, id] {
+      for (int round = 1; round <= kRounds; ++round) {
+        rounds.Await(round);
+        if (RingProducer::TryClaim(ring.view, 4242, id, kThreadDedicatedWorker)) {
+          winners.fetch_add(1);
+        }
+        rounds.Done();
+      }
+    });
+  }
+  int wrong_rounds = 0;
+  for (int round = 1; round <= kRounds; ++round) {
+    ring.view.header().process_id.store(0);
+    winners.store(0);
+    rounds.Release(round);
+    rounds.WaitDone(round);
+    if (winners.load() != 1) {
+      ++wrong_rounds;
+    }
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  Check(wrong_rounds == 0, "one thread wins the ring in each of " + std::to_string(kRounds) +
+                               " races; the others lost: " + std::to_string(wrong_rounds) +
+                               " rounds had not exactly one winner");
+}
+
+// A reader that sees a producer's final state must see its final count. The
+// producer stores the count and then the state, and the reader reads the state
+// and then the count; a reader that read the count first could pair an old count
+// with the final state, and the recorder would seal a stream short. Both the end
+// and the give-up are raced, round after round, with the count one behind until
+// the last moment, as V8's is while a word is in progress.
+void TestObserveSeesFinalCountWithFinalState() {
+  constexpr int kRounds = 8000;
+  for (const bool give_up : {false, true}) {
+    AnonymousRing ring(1024);
+    Rounds rounds(2);
+    std::atomic<int> wrong{0};
+    std::atomic<int> seen_final{0};
+    std::thread producer_thread([&] {
+      RingHeader& header = ring.view.header();
+      Rng rng(give_up ? 17 : 19);
+      for (int round = 1; round <= kRounds; ++round) {
+        rounds.Await(round);
+        for (std::uint64_t spin = rng.Below(40); spin > 0; --spin) {
+          std::atomic_signal_fence(std::memory_order_seq_cst);
+        }
+        if (give_up) {
+          // The recorder said it stopped, so the producer's next ask for room
+          // ends the stream at word 6.
+          RingProducer producer;
+          producer.Start(ring.view, WaitPolicy{});
+          static_cast<void>(producer.MoreWords(6));
+        } else {
+          header.finished.store(6, std::memory_order_release);
+          header.producer_state.store(kProducerEnded, std::memory_order_release);
+        }
+        rounds.Done();
+      }
+    });
+    std::thread reader_thread([&] {
+      const RingConsumer consumer(ring.view);
+      for (int round = 1; round <= kRounds; ++round) {
+        rounds.Await(round);
+        for (;;) {
+          const RingObservation seen = consumer.Observe();
+          if (seen.producer_state >= kProducerEnded) {
+            seen_final.fetch_add(1);
+            if (seen.finished != 6) {
+              wrong.fetch_add(1);
+            }
+            break;
+          }
+        }
+        rounds.Done();
+      }
+    });
+    for (int round = 1; round <= kRounds; ++round) {
+      RingHeader& header = ring.view.header();
+      header.finished.store(5);
+      header.producer_state.store(kProducerWriting);
+      header.recorder_state.store(give_up ? kRecorderStopped : kRecorderStoring);
+      rounds.Release(round);
+      rounds.WaitDone(round);
+    }
+    producer_thread.join();
+    reader_thread.join();
+    const std::string what = give_up ? "give-up" : "end";
+    Check(seen_final.load() == kRounds, "every " + what + " is seen");
+    Check(wrong.load() == 0, "a reader that sees the state of an " + what +
+                                 " sees the final count: " + std::to_string(wrong.load()) + " of " +
+                                 std::to_string(kRounds) + " looks saw an old one");
+  }
+}
+
+#if REB_FAULT_GUARD_ENABLED
+// Which field a page's first store goes to. The page holding the header is made
+// read-only, the first store faults, and the handler notes the address it
+// stored to and lets the store through.
+namespace first_store {
+inline void* page = nullptr;
+inline std::size_t length = 0;
+inline std::atomic<void*> address{nullptr};
+
+void Handler(int, siginfo_t* info, void*) {
+  void* expected = nullptr;
+  address.compare_exchange_strong(expected, info->si_addr);
+  mprotect(page, length, PROT_READ | PROT_WRITE);
+}
+
+void Install() {
+  struct sigaction action {};
+  action.sa_sigaction = &Handler;
+  action.sa_flags = SA_SIGINFO | SA_NODEFER;
+  sigemptyset(&action.sa_mask);
+  sigaction(SIGSEGV, &action, nullptr);
+  sigaction(SIGBUS, &action, nullptr);
+}
+}  // namespace first_store
+
+// A producer that gives up stores the final count and then the state: a reader
+// that reads the state and then the count must find the final count with state
+// 3. The race above shows the order only by luck; this is deterministic, since
+// the first store the producer makes is the one the reader would see first.
+void TestGiveUpStoresCountBeforeState() {
+  AnonymousRing ring(1024);
+  RingHeader& header = ring.view.header();
+  Check(RingProducer::TryClaim(ring.view, 1, 1, kThreadMain), "claim for the give-up order test");
+  header.finished.store(5);
+  header.recorder_state.store(kRecorderStopped);
+  const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+  first_store::page = ring.base;
+  first_store::length = page;
+  first_store::address.store(nullptr);
+  first_store::Install();
+  RingProducer producer;
+  producer.Start(ring.view, WaitPolicy{});
+  Check(mprotect(ring.base, page, PROT_READ) == 0, "the header page is made read-only");
+  const RingWords answer = producer.MoreWords(6);
+  mprotect(ring.base, page, PROT_READ | PROT_WRITE);
+  signal(SIGSEGV, SIG_DFL);
+  signal(SIGBUS, SIG_DFL);
+  Check(answer.begin == answer.end && producer.gave_up() == GaveUpReason::kRecorderSaidStopped,
+        "a producer asking a stopped recorder for room gives up");
+  Check(first_store::address.load() == static_cast<void*>(&header.finished),
+        "the first store of a give-up is the final count, not the state");
+  Check(header.finished.load() == 6 && header.producer_state.load() == kProducerGaveUp,
+        "and both are stored");
+}
+#endif
+
+// The stall budget runs from the last progress, not from the first wait: a
+// recorder that frees a few words every 40 ms, too few for the producer to go on
+// (it waits for 64), keeps it waiting past the 150 ms budget, and the producer
+// gives up only when the freeing stops.
+void TestStallBudgetRestartsOnProgress() {
+  AnonymousRing ring(1024);
+  Check(RingProducer::TryClaim(ring.view, 1, 1, kThreadMain), "claim for the progress test");
+  RingProducer producer;
+  WaitPolicy policy;
+  policy.stall_budget_ns = 150'000'000;
+  policy.slice_ns = 10'000'000;
+  policy.minimum_grant_words = 64;
+  producer.Start(ring.view, policy);
+  ModelRecorder<RingProducer> recorder(producer);
+  recorder.Begin();
+  constexpr std::uint64_t kProgressMs = 700;
+  const std::uint64_t started = RingClockNs();
+  std::atomic<bool> running{true};
+  std::thread consumer_thread([&] {
+    const RingConsumer consumer(ring.view);
+    std::uint64_t next_step = 0;
+    while (running.load()) {
+      const std::uint64_t now = RingClockNs();
+      consumer.Beat(now);
+      if (Milliseconds(now - started) < kProgressMs && Milliseconds(now - started) >= next_step) {
+        next_step = Milliseconds(now - started) + 40;
+        const RingObservation seen = consumer.Observe();
+        if (seen.finished > seen.drained) {
+          consumer.Advance(std::min(seen.finished, seen.drained + 8));
+        }
+      }
+      std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+  });
+  Rng rng(21);
+  std::uint64_t index = 0;
+  while (!recorder.ended() && index < 1'000'000) {
+    ApplyItem(recorder, rng, index++);
+  }
+  const std::uint64_t waited = RingClockNs() - started;
+  running = false;
+  consumer_thread.join();
+  Check(recorder.ended() && producer.gave_up() == GaveUpReason::kNoProgress,
+        "the producer gives up for want of progress once the progress stops");
+  Check(Milliseconds(waited) >= kProgressMs,
+        "it kept waiting while words were freed every 40 ms: gave up after " +
+            std::to_string(Milliseconds(waited)) + " ms");
+  Check(ring.view.header().finished.load() > 1024 + 100,
+        "and it stored the words the freed room allowed, " +
+            std::to_string(ring.view.header().finished.load()) + " in all");
 }
 
 // A consumer that drains a ring in small random steps, as a recorder under
@@ -493,6 +743,14 @@ void TestGrantSizes() {
 int main() {
   TestAttachRefusesDamage();
   TestClaimIsExclusive();
+  TestClaimRace();
+  TestObserveSeesFinalCountWithFinalState();
+  TestStallBudgetRestartsOnProgress();
+#if REB_FAULT_GUARD_ENABLED
+  TestGiveUpStoresCountBeforeState();
+#else
+  std::cout << "  SKIP the give-up order test: a sanitizer owns SIGSEGV and SIGBUS\n";
+#endif
   TestGrantSizes();
   TestInProgressWord();
   TestWrapAndRandomDrain();

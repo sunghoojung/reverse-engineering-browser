@@ -131,7 +131,16 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
 }
 
 bool InstallSignalHandlers() noexcept {
-  if (!StopSignal::Install({SIGINT, SIGTERM})) {
+  // The recorder must outlive the browser it records: Ctrl-C reaches every
+  // process of the terminal's group, and stopping with the browser would lose
+  // the words the page threads still send while they close. The launcher starts
+  // it with SIGINT ignored and only its SIGTERM ends it. An ignored SIGINT stays
+  // ignored; a recorder run by hand, with the default, stops on it as before.
+  struct sigaction inherited {};
+  const bool interrupt_ignored =
+      sigaction(SIGINT, nullptr, &inherited) == 0 && inherited.sa_handler == SIG_IGN;
+  if (!(interrupt_ignored ? StopSignal::Install({SIGTERM})
+                          : StopSignal::Install({SIGINT, SIGTERM}))) {
     return false;
   }
   struct sigaction pipe_action {};

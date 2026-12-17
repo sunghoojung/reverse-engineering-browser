@@ -2742,6 +2742,7 @@ int main() {
   Run<&recording_tests::RecordingRingsAreRefusedUnlessWhole>();
   Run<&recording_tests::RecordingStreamReachesItsRing>();
   Run<&recording_tests::RecordingRingsGoToTheirThreads>();
+  Run<&recording_tests::RecordingRetiredRingIsNotClaimed>();
   Run<&recording_tests::RecordingWaitEndsWithTheRecording>();
   Run<&recording_tests::RecordingCopiesEventsBeforeTheQueue>();
   Run<&recording_tests::RecordingRefusalsAreVisible>();

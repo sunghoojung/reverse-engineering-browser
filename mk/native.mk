@@ -42,7 +42,8 @@ ARTIFACT_TEST_BINARY := $(BUILD_DIR)/tests/artifact-test
 RECORDING_RING_TEST := $(BUILD_DIR)/tests/recording-ring-test
 RECORDING_TRANSPORT_TEST := $(BUILD_DIR)/tests/recording-transport-test
 RECORDING_VERIFY_TEST := $(BUILD_DIR)/tests/recording-verify-test
-NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
+RECORDING_HARDENING_TEST := $(BUILD_DIR)/tests/recording-hardening-test
+NATIVE_TEST_BINARIES := $(RECORDING_RING_TEST) $(RECORDING_TRANSPORT_TEST) $(RECORDING_VERIFY_TEST) $(RECORDING_HARDENING_TEST) $(ARTIFACT_TEST_BINARY) $(EVENT_TEST_BINARY) $(EVENT_BROKER_TEST_BINARY) $(VM_DISPATCH_TEST_BINARY) $(OWNED_REGISTER_SAMPLER_TEST) $(PAGE_GUEST_SAMPLER_TEST) $(NATIVE_GUEST_TEST) $(JS_DISPATCH_TEST) $(NETWORK_REQUEST_TEST) $(NETWORK_SCOPE_TEST) $(TAB_LINK_TEST) $(JS_INVOCATION_TEST) $(REQUEST_STACK_TEST) $(DEBUGGER_OBSERVATION_TEST) $(DEBUGGER_PAUSE_WIRE_TEST) $(NATIVE_CONSOLE_DOCUMENT_START_TEST)
 ORIGIN_TRACE_BACKEND := apps/origin-trace-backend/target/debug/origin-trace-backend
 VM_ANALYZER := apps/origin-trace-backend/target/debug/origin-trace-vm
 
@@ -125,6 +126,10 @@ $(RECORDING_VERIFY_TEST): $(BUILD_DIR)/tests/recording_verify_test.o $(RECORDING
 	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDING_VERIFY_BINARY)
 $(RECORDING_TRANSPORT_TEST): $(BUILD_DIR)/tests/recording_transport_test.o $(RECORDING_OBJECTS) \
 	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDER_BINARY) $(RECORDING_VERIFY_BINARY)
+# The hardening test starts the recorder program too, to check what a signal does to it.
+$(BUILD_DIR)/tests/recording_hardening_test.o: CPPFLAGS += -Ibrowser/integration/brave/overlay
+$(RECORDING_HARDENING_TEST): $(BUILD_DIR)/tests/recording_hardening_test.o $(RECORDING_OBJECTS) \
+	$(BUILD_DIR)/src/transport/local_ipc.o $(RECORDER_BINARY)
 # make e2e runs the recorder as a process with real producers and the verifier,
 # and prints what it carried; it is not part of make check.
 RECORDING_THROUGHPUT := $(BUILD_DIR)/tests/recording-throughput

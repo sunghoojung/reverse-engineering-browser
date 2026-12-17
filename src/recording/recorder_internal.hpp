@@ -11,6 +11,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "../evidence/artifact_sha256.hpp"
@@ -24,14 +25,22 @@ namespace reb::recording::detail {
 // descriptor and hands this one over, so a sync that takes milliseconds never
 // holds up a chunk rotation.
 struct SyncFile final {
-  explicit SyncFile(const int descriptor_in) : descriptor(descriptor_in) {}
+  SyncFile(const int descriptor_in, std::string path_in)
+      : descriptor(descriptor_in), path(std::move(path_in)) {}
   SyncFile(const SyncFile&) = delete;
   SyncFile& operator=(const SyncFile&) = delete;
   ~SyncFile();
   int descriptor;
+  std::string path;
   std::atomic<bool> dirty{true};
   std::atomic<bool> finished{false};
 };
+
+// Whether `process_id` of a ring names a producer: 0 is a ring nobody claimed
+// and `kProcessRetired` one the recorder stopped keeping.
+[[nodiscard]] inline bool Claimed(const std::uint32_t process_id) noexcept {
+  return process_id != 0 && process_id != kProcessRetired;
+}
 
 // Flushes a file to the drive: F_FULLFSYNC on macOS, which fsync does not do,
 // and fsync elsewhere. Returns an errno value or 0.
@@ -54,13 +63,15 @@ class ChunkWriter final {
   // Takes up what an earlier recorder left: finds the stream's chunk files,
   // checks they are contiguous and rebuilds the digest of the open one.
   // `damage` says why the stream is not whole up to the words it returns.
-  // `sealed_before` is what the earlier recorder's manifest listed for the
-  // stream. A full chunk it lists with a digest keeps that digest and is not
-  // read back, so a restart costs the open chunk and the chunks sealed after
-  // that manifest, not the whole recording. A chunk it does not list, or lists
-  // with another size, is read and hashed.
+  // `listed` is what the earlier recorder's last manifest said of the chunks it
+  // had sealed. A full chunk it lists with a digest and the size on the drive
+  // keeps that digest and is not read back, so a restart costs the open chunk
+  // and the chunks sealed after that manifest, not the whole recording, and the
+  // damage of the time no recorder ran stays visible to the verifier, which
+  // compares the file with that digest. A listed chunk whose size changed is
+  // damage at once. A chunk it does not list is read and hashed.
   [[nodiscard]] std::uint64_t Resume(std::string& damage,
-                                     const std::vector<ChunkRecord>& sealed_before = {});
+                                     const std::vector<ChunkRecord>& listed = {});
 
   // Appends words. 0 or an errno value; words before the failure are stored.
   [[nodiscard]] int Append(const std::uint64_t* words, std::uint64_t count);
@@ -105,6 +116,29 @@ struct Stream final {
   ~Stream();
 
   void Unmap();
+  // Keeps the first page, which holds the header, and gives back the rest. A
+  // sealed stream's ring file is gone, but a thread of its process can still
+  // add to `unserved_threads` in its own mapping, and the recorder reads that
+  // until it ends; the words are stored and need no mapping.
+  void KeepHeaderOnly();
+
+  // Remembers who claimed the ring as the header shows it now. The process
+  // is known from the claim itself, the thread once `producer_state` says the
+  // claiming thread has written its ids.
+  void NoteClaim(const RingHeader& header, const std::uint32_t process_id) {
+    if (!claimed_seen.load(std::memory_order_relaxed)) {
+      seen_process_id.store(process_id, std::memory_order_relaxed);
+      claimed_seen.store(true, std::memory_order_release);
+    }
+    if (!ids_seen.load(std::memory_order_relaxed) &&
+        header.producer_state.load(std::memory_order_acquire) != kProducerFree) {
+      seen_thread_id.store(header.thread_id.load(std::memory_order_relaxed),
+                           std::memory_order_relaxed);
+      seen_thread_kind.store(header.thread_kind.load(std::memory_order_relaxed),
+                             std::memory_order_relaxed);
+      ids_seen.store(true, std::memory_order_release);
+    }
+  }
 
   std::uint64_t number = 0;
   std::uint64_t owner = 0;
@@ -118,7 +152,20 @@ struct Stream final {
   std::unique_ptr<ChunkWriter> writer;
   std::uint64_t stored = 0;
   std::uint64_t last_progress_ns = 0;
-  bool claimed_seen = false;
+
+  // Whoever has claimed the ring, as the recorder first saw it. A thread can
+  // later change its header, so the stream keeps its own copy: a ring that
+  // was claimed and then reads as free is a stream the page tried to remove,
+  // not a ring nobody used.
+  std::atomic<bool> claimed_seen{false};
+  std::atomic<std::uint32_t> seen_process_id{0};
+  // Set with `producer_state`, so valid once `ids_seen` is.
+  std::atomic<bool> ids_seen{false};
+  std::atomic<std::uint32_t> seen_thread_id{0};
+  std::atomic<std::uint32_t> seen_thread_kind{0};
+  // Reading the ring raised a fault (its file was truncated). The stream is
+  // sealed as lost and the ring is never touched again.
+  std::atomic<bool> faulted{false};
 
   // What the commit thread reads for the manifest. The drain thread updates
   // them; `final_record` is complete once `sealed` is set.

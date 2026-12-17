@@ -4,8 +4,12 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/syslimits.h>
+#endif
 
 #include <algorithm>
 #include <cerrno>
@@ -18,12 +22,14 @@
 #include <sstream>
 #include <utility>
 
+#include "fault_guard.hpp"
 #include "recorder_internal.hpp"
 
 namespace reb::recording {
 namespace {
 
 using detail::ChunkWriter;
+using detail::Claimed;
 using detail::Stream;
 using detail::SyncFile;
 
@@ -127,6 +133,10 @@ bool Recorder::Start(std::string& error) {
         "ring sizes must be powers of two of at least " + std::to_string(kMinRingWords) + " words";
     return false;
   }
+  RaiseDescriptorLimit();
+#if REB_FAULT_GUARD_ENABLED
+  detail::FaultGuard::Install();
+#endif
   rings_directory_ = options_.directory + "/rings";
   if (!MakeDirectory(options_.directory, error) || !MakeDirectory(rings_directory_, error) ||
       !MakeDirectory(options_.directory + "/streams", error)) {
@@ -261,10 +271,20 @@ void Recorder::AdoptRings() {
                 " is not a ring of this recording, so the stream it held may be missing");
       continue;
     }
-    stream->claimed_seen = stream->view.header().process_id.load() != 0;
     const RingConsumer consumer(stream->view);
-    consumer.SetRecorderState(kRecorderStoring);
-    consumer.Beat(RingClockNs());
+    // A recorder that stopped said so in every ring it kept; this one stores.
+    if (!detail::FaultGuard::Run([&] {
+          const RingHeader& header = stream->view.header();
+          const std::uint32_t process_id = header.process_id.load(std::memory_order_acquire);
+          if (Claimed(process_id)) {
+            stream->NoteClaim(header, process_id);
+          }
+          consumer.SetRecorderState(kRecorderStoring);
+          consumer.Beat(RingClockNs());
+        })) {
+      AddReason("ring " + std::to_string(number) + " could not be read when the recorder started");
+      continue;
+    }
     {
       const std::lock_guard<std::mutex> lock(mutex_);
       streams_.push_back(stream);
@@ -279,7 +299,10 @@ void Recorder::AdoptRings() {
     stream->stored = earlier == previous_chunks_.end()
                          ? stream->writer->Resume(damage)
                          : stream->writer->Resume(damage, earlier->second);
-    const std::uint64_t drained = stream->view.header().drained.load();
+    std::uint64_t drained = 0;
+    if (!detail::FaultGuard::Run([&] { drained = stream->view.header().drained.load(); })) {
+      damage = "its ring file was truncated";
+    }
     if (damage.empty() && stream->stored < drained) {
       damage = "its chunk files end at word " + std::to_string(stream->stored) +
                " but the ring says " + std::to_string(drained) + " were stored";
@@ -295,7 +318,7 @@ void Recorder::AdoptRings() {
     }
     // Words an earlier recorder wrote but did not yet free in the ring.
     if (stream->stored > drained) {
-      RingConsumer(stream->view).Advance(stream->stored);
+      Touch(*stream, [&] { RingConsumer(stream->view).Advance(stream->stored); });
     }
     for (auto& file : stream->writer->TakeSyncFiles()) {
       const std::lock_guard<std::mutex> lock(sync_mutex_);
@@ -374,7 +397,9 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
                                const std::uint32_t worker_rings,
                                std::vector<GrantedRing>& granted) {
   granted.clear();
-  if (main_rings + worker_rings == 0 || main_rings + worker_rings > kMaxRingsPerGrant) {
+  // Summed wide: two requests of 2^31 rings each must not wrap to a small one.
+  const std::uint64_t asked = std::uint64_t{main_rings} + worker_rings;
+  if (asked == 0 || asked > kMaxRingsPerGrant) {
     return RecorderStatus::kInvalid;
   }
   if (ending_.load()) {
@@ -383,7 +408,7 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
   if (disk_full_.load()) {
     return RecorderStatus::kDiskFull;
   }
-  const std::uint32_t wanted = main_rings + worker_rings;
+  const auto wanted = static_cast<std::uint32_t>(asked);
   RecorderStatus status = RecorderStatus::kOk;
   std::string reason;
   for (std::uint32_t index = 0; index < wanted; ++index) {
@@ -394,8 +419,8 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
       const std::lock_guard<std::mutex> lock(mutex_);
       if (streams_.size() >= options_.max_rings) {
         status = RecorderStatus::kLimit;
-        reason = "the recorder holds " + std::to_string(options_.max_rings) +
-                 " rings and granted no more, so threads started later have no stream";
+        reason = "the recorder holds " + std::to_string(options_.max_rings) + " rings" +
+                 limit_note_ + " and granted no more, so threads started later have no stream";
         break;
       }
     }
@@ -436,27 +461,75 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
   return status;
 }
 
+bool Recorder::RetireIfFree(Stream& stream) {
+  if (stream.claimed_seen.load(std::memory_order_acquire)) {
+    return false;
+  }
+  // One compare-and-swap decides between the page and the recorder: a thread
+  // that claims the ring first has a stream, and one that claims it after this
+  // finds the ring taken and goes on without a stream, which it counts. Reading
+  // the ring as free and unlinking it afterwards would let a page that holds the
+  // descriptor claim a ring nobody reads.
+  bool retired = false;
+  if (!Touch(stream, [&] {
+        std::uint32_t expected = 0;
+        retired =
+            stream.view.header().process_id.compare_exchange_strong(
+                expected, kProcessRetired, std::memory_order_acq_rel, std::memory_order_acquire) ||
+            expected == kProcessRetired;
+      })) {
+    return false;
+  }
+  if (retired) {
+    stream.sealed.store(true);
+    stream.retired.store(true);
+  }
+  return retired;
+}
+
 void Recorder::Release(const std::uint64_t owner) {
-  std::vector<std::shared_ptr<Stream>> dropped;
+  if (owner == 0) {
+    return;
+  }
+  std::vector<std::shared_ptr<Stream>> candidates;
   {
     const std::lock_guard<std::mutex> lock(mutex_);
-    auto it = streams_.begin();
-    while (it != streams_.end()) {
-      Stream& stream = **it;
-      if (stream.owner == owner && owner != 0 && !stream.sealed.load() &&
-          stream.view.header().process_id.load(std::memory_order_acquire) == 0) {
-        stream.sealed.store(true);
-        stream.retired.store(true);
-        dropped.push_back(std::move(*it));
-        it = streams_.erase(it);
-      } else {
-        ++it;
+    for (const auto& stream : streams_) {
+      if (stream->owner == owner && !stream->sealed.load()) {
+        candidates.push_back(stream);
       }
     }
+  }
+  std::vector<std::shared_ptr<Stream>> dropped;
+  for (const auto& stream : candidates) {
+    if (RetireIfFree(*stream)) {
+      dropped.push_back(stream);
+    }
+  }
+  if (dropped.empty()) {
+    return;
+  }
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    streams_.erase(std::remove_if(streams_.begin(), streams_.end(),
+                                  [&](const std::shared_ptr<Stream>& stream) {
+                                    return std::find(dropped.begin(), dropped.end(), stream) !=
+                                           dropped.end();
+                                  }),
+                   streams_.end());
   }
   for (const auto& stream : dropped) {
     unlink(stream->ring_path.c_str());
     rmdir(StreamDirectoryPath(options_.directory, stream->number).c_str());
+  }
+}
+
+void Recorder::RetireUnclaimed(const std::vector<std::shared_ptr<Stream>>& streams) {
+  for (const auto& stream : streams) {
+    if (!stream->sealed.load() && RetireIfFree(*stream)) {
+      unlink(stream->ring_path.c_str());
+      rmdir(StreamDirectoryPath(options_.directory, stream->number).c_str());
+    }
   }
 }
 
@@ -468,8 +541,13 @@ RecorderCounters Recorder::Counters() const {
   counters.disk_full = disk_full_.load();
   counters.ending = ending_.load();
   for (const auto& stream : Streams()) {
-    if (stream->view.attached() &&
-        stream->view.header().process_id.load(std::memory_order_acquire) != 0) {
+    std::uint32_t process_id = 0;
+    if (stream->claimed_seen.load(std::memory_order_acquire)) {
+      ++counters.rings_claimed;
+    } else if (!stream->faulted.load() && stream->view.attached() && detail::FaultGuard::Run([&] {
+                 process_id = stream->view.header().process_id.load(std::memory_order_acquire);
+               }) &&
+               Claimed(process_id)) {
       ++counters.rings_claimed;
     }
   }
@@ -487,9 +565,67 @@ void Recorder::StopForDiskFull(const std::string& reason) {
 void Recorder::SayStopped() {
   for (const auto& stream : Streams()) {
     if (stream->view.attached()) {
-      RingConsumer(stream->view).SetRecorderState(kRecorderStopped);
+      static_cast<void>(
+          Touch(*stream, [&] { RingConsumer(stream->view).SetRecorderState(kRecorderStopped); }));
     }
   }
+}
+
+void Recorder::Trace(const std::string& step) const {
+  if (options_.trace) {
+    options_.trace(step);
+  }
+}
+
+bool Recorder::Touch(Stream& stream, const std::function<void()>& work) {
+  if (stream.faulted.load(std::memory_order_acquire)) {
+    return false;
+  }
+  if (detail::FaultGuard::Run(work)) {
+    return true;
+  }
+  // Only marked here: the drain thread owns the stream's files and seals it, as
+  // lost, when it next looks at it.
+  if (!stream.faulted.exchange(true)) {
+    AddReason("stream " + std::to_string(stream.number) +
+              ": its ring file was shortened under the recorder's mapping, so the words after the "
+              "last ones stored are lost");
+  }
+  return false;
+}
+
+void Recorder::RaiseDescriptorLimit() {
+  // Two descriptors for each stream (the chunk being written and the copy the
+  // commit thread syncs) and the files of the recorder itself.
+  constexpr rlim_t kOwnDescriptors = 128;
+  const rlim_t wanted = rlim_t{options_.max_rings} * 2 + kOwnDescriptors;
+  struct rlimit limit {};
+  if (getrlimit(RLIMIT_NOFILE, &limit) != 0) {
+    return;
+  }
+  if (limit.rlim_cur < wanted) {
+    rlim_t ceiling = limit.rlim_max;
+#ifdef OPEN_MAX
+    // macOS refuses a soft limit above OPEN_MAX, whatever the hard limit says.
+    ceiling = std::min<rlim_t>(ceiling, OPEN_MAX);
+#endif
+    if (ceiling > limit.rlim_cur) {
+      struct rlimit raised = limit;
+      raised.rlim_cur = std::min(wanted, ceiling);
+      if (setrlimit(RLIMIT_NOFILE, &raised) == 0) {
+        limit = raised;
+      }
+    }
+  }
+  if (limit.rlim_cur >= wanted) {
+    return;
+  }
+  const rlim_t usable =
+      limit.rlim_cur > kOwnDescriptors + 2 ? (limit.rlim_cur - kOwnDescriptors) / 2 : 1;
+  limit_note_ = " (the limit of " + std::to_string(limit.rlim_cur) +
+                " open files lets the recorder keep " + std::to_string(usable) + ")";
+  options_.max_rings = static_cast<std::uint32_t>(std::min<rlim_t>(options_.max_rings, usable));
+  Log("limited to " + std::to_string(options_.max_rings) + " rings" + limit_note_);
 }
 
 Manifest Recorder::BuildManifest(const bool closed,
@@ -504,6 +640,12 @@ Manifest Recorder::BuildManifest(const bool closed,
     manifest.streams = retired_records_;
     streams = streams_;
   }
+  for (std::string& reason : UnservedReasons()) {
+    manifest.incomplete.push_back(std::move(reason));
+  }
+  std::sort(manifest.incomplete.begin(), manifest.incomplete.end());
+  manifest.incomplete.erase(std::unique(manifest.incomplete.begin(), manifest.incomplete.end()),
+                            manifest.incomplete.end());
   for (const auto& stream : streams) {
     if (stream->retired.load()) {
       continue;
@@ -516,14 +658,15 @@ Manifest Recorder::BuildManifest(const bool closed,
         sealed->push_back(stream);
       }
     } else {
-      RingHeader& header = stream->view.header();
-      if (header.process_id.load(std::memory_order_acquire) == 0) {
+      if (!stream->claimed_seen.load(std::memory_order_acquire)) {
         continue;  // never claimed: not a stream
       }
+      // The ids the recorder saw when the thread claimed the ring: a page can
+      // write to its header afterwards, and the manifest does not follow it.
       record.stream = stream->number;
-      record.process_id = header.process_id.load();
-      record.thread_id = header.thread_id.load();
-      record.thread_kind = header.thread_kind.load();
+      record.process_id = stream->seen_process_id.load();
+      record.thread_id = stream->seen_thread_id.load();
+      record.thread_kind = stream->seen_thread_kind.load();
       record.state = StreamState::kWriting;
       record.words = stream->live_words.load();
       {
@@ -549,8 +692,46 @@ Manifest Recorder::BuildManifest(const bool closed,
   return manifest;
 }
 
+std::vector<std::string> Recorder::UnservedReasons() const {
+  std::vector<std::shared_ptr<Stream>> rings;
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    rings = streams_;
+    rings.insert(rings.end(), retired_streams_.begin(), retired_streams_.end());
+  }
+  // A thread says it found no ring in a ring its process claimed, whenever that
+  // happens: after the stream it chose has ended and was sealed, too. So the
+  // count is read from every ring the recorder has mapped, at the end, and not
+  // once when each stream is sealed.
+  std::map<std::uint32_t, std::uint64_t> by_process;
+  std::vector<std::string> reasons;
+  for (const auto& stream : rings) {
+    if (!stream->claimed_seen.load(std::memory_order_acquire) || !stream->view.attached()) {
+      continue;
+    }
+    std::uint32_t unserved = 0;
+    if (stream->faulted.load() || !detail::FaultGuard::Run([&] {
+          unserved = stream->view.header().unserved_threads.load(std::memory_order_acquire);
+        })) {
+      reasons.push_back("stream " + std::to_string(stream->number) +
+                        ": its ring could not be read at the end, so threads of its process that "
+                        "found no ring cannot be counted");
+      continue;
+    }
+    by_process[stream->seen_process_id.load()] += unserved;
+  }
+  for (const auto& [process, count] : by_process) {
+    if (count != 0) {
+      reasons.push_back("process " + std::to_string(process) + ": " + std::to_string(count) +
+                        " thread" + (count == 1 ? " found" : "s found") + " no free ring, so " +
+                        (count == 1 ? "it has" : "they have") + " no stream");
+    }
+  }
+  return reasons;
+}
+
 bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
-  const std::string text = ManifestToJson(manifest);
+  std::string text = ManifestToJson(manifest);
   const std::string final_path = ManifestPath(options_.directory);
   const std::string temporary = final_path + ".tmp";
   bool released_reserve = false;
@@ -575,22 +756,42 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
       }
       close(descriptor);
     }
+    // The replace needs room too: a volume with a megabyte free can refuse it
+    // after the temporary file was written. It is retried like a write.
+    const char* failed_step = "cannot write the manifest: ";
+    if (failure == 0) {
+      failure = (options_.rename ? options_.rename(temporary.c_str(), final_path.c_str())
+                                 : rename(temporary.c_str(), final_path.c_str())) == 0
+                    ? 0
+                    : errno;
+      failed_step = "cannot replace the manifest: ";
+    }
     if (failure == 0) {
       break;
     }
     unlink(temporary.c_str());
     if ((failure == ENOSPC || failure == EDQUOT) && !released_reserve) {
       // The one use of the space kept back for this: the manifest that says the
-      // disk is full has to be written onto a full disk.
+      // disk is full has to be written onto a full disk. Nothing else may take
+      // it: the recorder stops storing first, and a store that is already
+      // running ends before the space comes back.
       released_reserve = true;
+      const std::string reason =
+          "the disk is full, so the manifest is written into the space kept back for it";
+      StopForDiskFull(reason);
+      { const std::lock_guard<std::mutex> store_lock(store_mutex_); }
+      // This manifest was built before the reason existed, and it may be the last.
+      Manifest amended = manifest;
+      if (std::find(amended.incomplete.begin(), amended.incomplete.end(), reason) ==
+          amended.incomplete.end()) {
+        amended.incomplete.push_back(reason);
+      }
+      text = ManifestToJson(amended);
       unlink((options_.directory + "/reserve.bin").c_str());
+      Trace("reserve-released");
       continue;
     }
-    error = std::string("cannot write the manifest: ") + std::strerror(failure);
-    return false;
-  }
-  if (rename(temporary.c_str(), final_path.c_str()) != 0) {
-    error = std::string("cannot replace the manifest: ") + std::strerror(errno);
+    error = std::string(failed_step) + std::strerror(failure);
     return false;
   }
   const int directory = open(options_.directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
@@ -602,18 +803,49 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
 }
 
 void Recorder::RetireStreams(const std::vector<std::shared_ptr<Stream>>& sealed) {
-  const std::lock_guard<std::mutex> lock(mutex_);
-  for (const auto& stream : sealed) {
-    if (stream->retired.exchange(true)) {
-      continue;
+  std::vector<std::shared_ptr<Stream>> gone;
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    for (const auto& stream : sealed) {
+      if (stream->retired.exchange(true)) {
+        continue;
+      }
+      {
+        const std::lock_guard<std::mutex> record_lock(stream->mutex);
+        retired_records_.push_back(stream->final_record);
+      }
+      streams_.erase(std::remove(streams_.begin(), streams_.end(), stream), streams_.end());
+      gone.push_back(stream);
     }
-    {
-      const std::lock_guard<std::mutex> record_lock(stream->mutex);
-      retired_records_.push_back(stream->final_record);
+  }
+  for (const auto& stream : gone) {
+    // The mapping stays, header only, for `unserved_threads` (see
+    // UnservedReasons). A file that is still mapped keeps its blocks after the
+    // unlink, and on a volume that has just filled up those are the blocks the
+    // last manifest needs.
+    stream->KeepHeaderOnly();
+    if (WordsAreFinal(*stream)) {
+      static_cast<void>(truncate(stream->ring_path.c_str(), static_cast<off_t>(kRingHeaderBytes)));
     }
     unlink(stream->ring_path.c_str());
-    streams_.erase(std::remove(streams_.begin(), streams_.end(), stream), streams_.end());
+    Trace("ring-unlinked:" + std::to_string(stream->number));
   }
+  const std::lock_guard<std::mutex> lock(mutex_);
+  for (const auto& stream : gone) {
+    retired_streams_.push_back(stream);
+  }
+}
+
+// True when no thread writes a word of this ring any more, so that the words
+// can be given back to the volume. A thread that ended, gave up waiting or whose
+// process is gone writes none; one that is still running when its stream was
+// sealed for a full disk or a damaged ring may, and a store into a block that
+// is gone would end its page.
+bool Recorder::WordsAreFinal(Stream& stream) {
+  const std::lock_guard<std::mutex> lock(stream.mutex);
+  const StreamState state = stream.final_record.state;
+  return state == StreamState::kEnded || state == StreamState::kProducerGone ||
+         state == StreamState::kGaveUp;
 }
 
 void Recorder::SyncFiles() {
@@ -628,6 +860,8 @@ void Recorder::SyncFiles() {
       if (error != 0) {
         AddReason(std::string("a chunk file could not be synced to the drive: ") +
                   std::strerror(error));
+      } else {
+        Trace("synced:" + file->path);
       }
     }
   }
@@ -653,9 +887,15 @@ void Recorder::SyncLoop() {
     if (manifest_dirty_.load() || now - last_manifest > std::chrono::seconds(2)) {
       std::vector<std::shared_ptr<Stream>> sealed;
       manifest_dirty_.store(false);
+      Trace("before-manifest");
       const Manifest manifest = BuildManifest(false, &sealed);
       std::string error;
       if (WriteManifestFile(manifest, error)) {
+        Trace("manifest-durable");
+        // A stream sealed since the sync above has chunks the manifest lists, and
+        // the ring that still holds their words goes next: the chunks reach the
+        // drive first, so a power cut finds the words in one place or the other.
+        SyncFiles();
         RetireStreams(sealed);
       } else {
         manifest_dirty_.store(true);
@@ -676,9 +916,22 @@ void Recorder::HeartbeatLoop() {
     }
     const std::uint64_t now = RingClockNs();
     for (const auto& stream : Streams()) {
-      if (stream->view.attached() && !stream->sealed.load()) {
-        RingConsumer(stream->view).Beat(now);
+      if (!stream->view.attached() || stream->sealed.load() || stream->faulted.load()) {
+        continue;
       }
+      // A page can shorten its own ring file; the ring is then no longer one the
+      // recorder can read, and finding out here is cheaper than by the fault.
+      struct stat info {};
+      if (stat(stream->ring_path.c_str(), &info) == 0 &&
+          static_cast<std::size_t>(info.st_size) < stream->map_bytes) {
+        if (!stream->faulted.exchange(true)) {
+          AddReason("stream " + std::to_string(stream->number) +
+                    ": its ring file was shortened, so the words after the last ones stored are "
+                    "lost");
+        }
+        continue;
+      }
+      static_cast<void>(Touch(*stream, [&] { RingConsumer(stream->view).Beat(now); }));
     }
   }
 }
@@ -692,8 +945,7 @@ RecorderResult Recorder::Finish() {
   for (;;) {
     bool open_streams = false;
     for (const auto& stream : Streams()) {
-      if (!stream->sealed.load() &&
-          stream->view.header().process_id.load(std::memory_order_acquire) != 0) {
+      if (!stream->sealed.load() && HasClaim(*stream)) {
         open_streams = true;
       }
     }
@@ -709,7 +961,9 @@ RecorderResult Recorder::Finish() {
   if (drain_thread_.joinable()) {
     drain_thread_.join();
   }
-  // One more pass with the drain thread gone: every finished word is stored.
+  // Rings nobody claimed are closed to a late claim first, so that what is left
+  // is the streams, and the pass below stores every finished word of them.
+  RetireUnclaimed(Streams());
   DrainPass(true);
   stop_heartbeat_.store(true);
   stop_sync_.store(true);
@@ -727,13 +981,6 @@ RecorderResult Recorder::Finish() {
     if (stream->sealed.load()) {
       continue;
     }
-    if (stream->view.header().process_id.load(std::memory_order_acquire) == 0) {
-      stream->sealed.store(true);
-      stream->retired.store(true);  // never claimed: nothing to list
-      unlink(stream->ring_path.c_str());
-      rmdir(StreamDirectoryPath(options_.directory, stream->number).c_str());
-      continue;
-    }
     // Still being written by a live thread: its files stay consistent so that a
     // later recorder can go on, and the manifest says it is not final.
     if (stream->writer != nullptr) {
@@ -748,6 +995,15 @@ RecorderResult Recorder::Finish() {
   }
   SyncFiles();
   streams = Streams();
+  const bool any_stream =
+      !retired_streams_.empty() || !retired_records_.empty() ||
+      std::any_of(streams.begin(), streams.end(), [](const std::shared_ptr<Stream>& stream) {
+        return stream->claimed_seen.load();
+      });
+  if (!any_stream) {
+    AddReason(
+        "no page thread claimed a ring, so the recording holds no stream: nothing was recorded");
+  }
   bool all_sealed = true;
   for (const auto& stream : streams) {
     if (!stream->retired.load() && !stream->sealed.load()) {
@@ -758,6 +1014,7 @@ RecorderResult Recorder::Finish() {
   Manifest manifest = BuildManifest(all_sealed, &sealed);
   std::string error;
   if (WriteManifestFile(manifest, error)) {
+    Trace("manifest-durable");
     RetireStreams(sealed);
     result.closed = all_sealed;
     unlink((options_.directory + "/reserve.bin").c_str());

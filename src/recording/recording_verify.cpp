@@ -154,7 +154,10 @@ class RecordScanner final {
     cut_words_ = count;
   }
 
-  // The stream's words have ended. A record still owed words is cut short.
+  // The stream's words have ended. A record still owed words is cut short. A
+  // stream its producer ended (`cut_allowed` false) says so with a stream_end
+  // record, whole, as its last: what a page that only set the state says is not
+  // taken for an end.
   void Finish(const bool cut_allowed) {
     if (index_ == 0) {
       Fail(3, "the stream holds no words, so there is no stream_begin");
@@ -164,6 +167,10 @@ class RecordScanner final {
       Fail(4, "the record at index " + std::to_string(cut_header_) + " names " +
                   std::to_string(cut_words_) + " words and the stream ends " +
                   std::to_string(owed_) + " short of them");
+    }
+    if (!cut_allowed && !(kind_ == kKindStreamEnd && owed_ == 0 && header_index_ > 0 &&
+                          index_ == header_index_ + 1 + cut_words_)) {
+      Fail(3, "the stream is marked ended but its last record is not a whole stream_end");
     }
     if (!coverage_seen_ && header_index_ == 0 && kind_ == kKindStreamBegin &&
         verdict_.condition[3]) {
@@ -261,7 +268,24 @@ std::string ReadWholeFile(const std::string& path, std::string& error) {
   return text;
 }
 
-std::set<std::string> ListDirectory(const std::string& path, bool& found) {
+// Whether `name` is what the recorder names a stream's folder: decimal digits.
+// Anything else in `streams/` (a Finder's .DS_Store, a backup tool's file) is not
+// a stream, and is left out of what is checked. A name made of digits is always
+// taken for one, so that a stream folder the manifest lacks is never ignored.
+bool LooksLikeStreamFolder(const std::string_view name) {
+  return !name.empty() &&
+         std::all_of(name.begin(), name.end(), [](const char c) { return c >= '0' && c <= '9'; });
+}
+
+// The same for a chunk file: digits and ".rebr".
+bool LooksLikeChunkFile(const std::string_view name) {
+  return name.size() > 5 && name.ends_with(".rebr") &&
+         LooksLikeStreamFolder(name.substr(0, name.size() - 5));
+}
+
+std::set<std::string> ListDirectory(const std::string& path,
+                                    bool& found,
+                                    bool (*const keep)(std::string_view)) {
   std::set<std::string> names;
   found = false;
   DIR* const directory = opendir(path.c_str());
@@ -271,7 +295,7 @@ std::set<std::string> ListDirectory(const std::string& path, bool& found) {
   found = true;
   while (const dirent* entry = readdir(directory)) {
     const std::string_view name(entry->d_name);
-    if (name != "." && name != "..") {
+    if (name != "." && name != ".." && keep(name)) {
       names.emplace(name);
     }
   }
@@ -406,7 +430,8 @@ StreamVerdict VerifyStream(const std::string& directory,
              std::to_string(stream.words));
   }
   bool found = false;
-  std::set<std::string> files = ListDirectory(StreamDirectoryPath(directory, stream.stream), found);
+  std::set<std::string> files =
+      ListDirectory(StreamDirectoryPath(directory, stream.stream), found, &LooksLikeChunkFile);
   if (!found && !stream.chunks.empty()) {
     Fail(verdict, 2, "the stream's folder is missing");
   }
@@ -506,8 +531,10 @@ std::uint64_t VerifyReport::whole_streams() const noexcept {
 }
 
 bool VerifyReport::complete() const noexcept {
+  // A recording that holds no stream holds nothing: all of no streams being
+  // whole is not a whole recording.
   return manifest_readable && closed && incomplete.empty() && unlisted_streams.empty() &&
-         whole_streams() == streams.size();
+         !streams.empty() && whole_streams() == streams.size();
 }
 
 VerifyReport VerifyRecording(const std::string& directory) {
@@ -532,7 +559,8 @@ VerifyReport VerifyRecording(const std::string& directory) {
     report.words += stream.words;
   }
   bool found = false;
-  for (const std::string& name : ListDirectory(directory + "/streams", found)) {
+  for (const std::string& name :
+       ListDirectory(directory + "/streams", found, &LooksLikeStreamFolder)) {
     if (!listed.contains(name)) {
       report.unlisted_streams.push_back(name);
     }
@@ -556,6 +584,9 @@ std::string FormatReport(const VerifyReport& report) {
   }
   for (const std::string& name : report.unlisted_streams) {
     out += "  recording is incomplete: stream folder " + name + " is not in the manifest\n";
+  }
+  if (report.streams.empty()) {
+    out += "  recording is incomplete: it holds no stream, so nothing was recorded\n";
   }
   for (const StreamVerdict& verdict : report.streams) {
     out += "  stream " + std::to_string(verdict.stream) + " (" +

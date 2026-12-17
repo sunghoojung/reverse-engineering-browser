@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <string>
 #include <string_view>
 
@@ -167,6 +168,75 @@ class StopRecordFile final {
   }
 
   [[nodiscard]] bool IsOpen() const noexcept { return descriptor_ >= 0; }
+
+  // What an earlier run left in `name`, read before Open replaces it: the text
+  // of one regular file the current user owns, at most kSize bytes, never
+  // through a link. Empty when there is none or it is not safe to read. A
+  // restarted service reads it so the evidence an earlier run left (streams it
+  // was killed holding) is carried into the new record instead of erased.
+  [[nodiscard]] static std::string ReadEarlier(const int directory, const std::string& name) {
+    const int descriptor = EvidenceGuard::OpenFile(directory, name, O_RDONLY);
+    if (descriptor < 0) {
+      return {};
+    }
+    std::string text(kSize, '\0');
+    std::size_t length = 0;
+    while (length < text.size()) {
+      const ssize_t count = read(descriptor, text.data() + length, text.size() - length);
+      if (count < 0 && errno == EINTR) {
+        continue;
+      }
+      if (count <= 0) {
+        break;
+      }
+      length += static_cast<std::size_t>(count);
+    }
+    close(descriptor);
+    text.resize(length);
+    return text;
+  }
+
+  // The whole number after `"key":` inside the object named `group` of a
+  // record this writer made. False when the group or the key is absent or the
+  // value is not digits: a reader never invents a zero for a count it cannot
+  // find.
+  [[nodiscard]] static bool FindCount(const std::string_view record,
+                                      const std::string_view group,
+                                      const std::string_view key,
+                                      std::uint64_t& value) {
+    const std::string opening = "\"" + std::string(group) + "\":{";
+    const std::size_t inside = record.find(opening);
+    if (inside == std::string_view::npos) {
+      return false;
+    }
+    const std::size_t closing = record.find('}', inside);
+    const std::string_view body =
+        record.substr(inside + opening.size(), closing == std::string_view::npos
+                                                   ? std::string_view::npos
+                                                   : closing - inside - opening.size());
+    const std::string wanted = "\"" + std::string(key) + "\":";
+    const std::size_t at = body.find(wanted);
+    if (at == std::string_view::npos) {
+      return false;
+    }
+    const std::string_view digits = body.substr(at + wanted.size());
+    std::size_t used = 0;
+    std::uint64_t parsed = 0;
+    while (used < digits.size() && digits[used] >= '0' && digits[used] <= '9') {
+      const std::uint64_t digit = static_cast<std::uint64_t>(digits[used] - '0');
+      if (parsed > (std::numeric_limits<std::uint64_t>::max() - digit) / 10) {
+        parsed = std::numeric_limits<std::uint64_t>::max();
+      } else {
+        parsed = parsed * 10 + digit;
+      }
+      ++used;
+    }
+    if (used == 0) {
+      return false;
+    }
+    value = parsed;
+    return true;
+  }
 
  private:
   [[nodiscard]] bool Write(const std::string& record) noexcept {

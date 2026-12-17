@@ -44,6 +44,18 @@ struct SessionPolicy final {
   [[nodiscard]] bool IsValid() const noexcept;
   [[nodiscard]] bool Allows(EventCategory category) const noexcept;
   [[nodiscard]] bool IsExpired(std::uint64_t monotonic_now_ns) const noexcept;
+  // How far past the deadline a record's own time may lie and still be kept.
+  // The producer and the broker read the same monotonic clock on one machine;
+  // this covers the few reads and the batching between them.
+  static constexpr std::uint64_t kExpiryAllowanceNs = 5'000'000'000ULL;
+  // An observation is judged by when it was made, not by when it reached the
+  // broker: after a stop or the deadline the broker keeps reading a connected
+  // browser until it closes, and what the browser made before the deadline
+  // and flushed afterwards is evidence of the session, not a late record. It
+  // is expired only when the deadline has passed and its own time lies at
+  // least kExpiryAllowanceNs beyond it.
+  [[nodiscard]] bool IsExpiredRecord(std::uint64_t monotonic_now_ns,
+                                     std::uint64_t record_time_ns) const noexcept;
 };
 
 struct BrokerStats final {

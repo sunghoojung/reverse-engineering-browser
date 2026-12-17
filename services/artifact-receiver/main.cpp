@@ -317,6 +317,62 @@ void PrintStats(const reb::ArtifactReceiver& receiver) {
             << " stored_bytes=" << receiver.StoredBytes() << '\n';
 }
 
+// What this receiver and the ones before it in the same store recovered at
+// start. A receiver that was killed leaves half-written streams and a stop
+// record that still says it was running; the next one removes the streams and
+// counts them. It also reads the record it is about to replace, so a third
+// start, which finds nothing left to remove, does not erase what the second
+// one counted.
+struct Recovery final {
+  std::uint64_t removed_stream_files = 0;
+  std::uint64_t recovered_manifest_bytes = 0;
+  // Earlier receivers of this session whose stop record still said "running".
+  std::uint64_t earlier_runs_killed = 0;
+};
+
+std::uint64_t SaturatingAdd(const std::uint64_t left, const std::uint64_t right) noexcept {
+  return left > std::numeric_limits<std::uint64_t>::max() - right
+             ? std::numeric_limits<std::uint64_t>::max()
+             : left + right;
+}
+
+// `earlier` is the text of the stop record this run replaces, empty when there
+// is none. A record of another session is not carried: it is not this
+// session's evidence.
+Recovery CarryRecovery(const Options& options,
+                       const reb::ArtifactReceiver& receiver,
+                       const std::string_view earlier) {
+  using reb::services::StopRecordFile;
+  Recovery recovery{receiver.RemovedStreamFiles(), receiver.RecoveredManifestBytes(), 0};
+  const std::string session = "\"session_id\":\"" + std::to_string(options.session_id) + "\"";
+  if (earlier.find("\"schema\":\"reb-receiver-stop-v1\"") == std::string_view::npos ||
+      earlier.find(session) == std::string_view::npos) {
+    return recovery;
+  }
+  std::uint64_t value = 0;
+  if (StopRecordFile::FindCount(earlier, "recovery", "removed_stream_files", value)) {
+    recovery.removed_stream_files = SaturatingAdd(recovery.removed_stream_files, value);
+  }
+  if (StopRecordFile::FindCount(earlier, "recovery", "recovered_manifest_bytes", value)) {
+    recovery.recovered_manifest_bytes = SaturatingAdd(recovery.recovered_manifest_bytes, value);
+  }
+  if (StopRecordFile::FindCount(earlier, "recovery", "earlier_runs_killed", value)) {
+    recovery.earlier_runs_killed = value;
+  }
+  if (earlier.find("\"state\":\"running\"") != std::string_view::npos) {
+    recovery.earlier_runs_killed = SaturatingAdd(recovery.earlier_runs_killed, 1);
+  }
+  return recovery;
+}
+
+std::string RecoveryJson(const Recovery& recovery) {
+  return reb::services::JsonObject()
+      .Number("removed_stream_files", recovery.removed_stream_files)
+      .Number("recovered_manifest_bytes", recovery.recovered_manifest_bytes)
+      .Number("earlier_runs_killed", recovery.earlier_runs_killed)
+      .Finish();
+}
+
 // reb-receiver-stop-v1, protocol/capture-completeness-v1.md: what the receiver
 // accepted and refused, how every stream it opened ended, and whether the
 // store is on the medium. It holds no path, socket or token.
@@ -325,6 +381,7 @@ std::string StopRecord(const Options& options,
                        const Run& run,
                        const bool clean,
                        const reb::ArtifactReceiver& receiver,
+                       const Recovery& recovery,
                        const reb::services::SyncLevel sync) {
   using reb::services::JsonObject;
   const reb::ArtifactReceiverStats stats = receiver.Stats();
@@ -366,10 +423,7 @@ std::string StopRecord(const Options& options,
                              .Number("io_errors", stats.io_errors)
                              .Number("disk_reserve", stats.disk_reserve)
                              .Finish());
-  record.Raw("recovery", JsonObject()
-                             .Number("removed_stream_files", receiver.RemovedStreamFiles())
-                             .Number("recovered_manifest_bytes", receiver.RecoveredManifestBytes())
-                             .Finish());
+  record.Raw("recovery", RecoveryJson(recovery));
   record.Raw("durability", JsonObject()
                                .Bool("synced", sync != reb::services::SyncLevel::kFailed)
                                .Bool("full_sync", sync == reb::services::SyncLevel::kFull)
@@ -380,7 +434,7 @@ std::string StopRecord(const Options& options,
 // What a receiver that never finished leaves behind. The recovery it did at
 // start is kept, because a receiver killed after it would otherwise erase the
 // evidence that an earlier one was killed with streams open.
-std::string RunningRecord(const Options& options, const reb::ArtifactReceiver& receiver) {
+std::string RunningRecord(const Options& options, const Recovery& recovery) {
   using reb::services::JsonObject;
   return JsonObject()
       .String("schema", "reb-receiver-stop-v1")
@@ -389,10 +443,7 @@ std::string RunningRecord(const Options& options, const reb::ArtifactReceiver& r
       .String("reason", "running")
       .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
       .String("session_id", std::to_string(options.session_id))
-      .Raw("recovery", JsonObject()
-                           .Number("removed_stream_files", receiver.RemovedStreamFiles())
-                           .Number("recovered_manifest_bytes", receiver.RecoveredManifestBytes())
-                           .Finish())
+      .Raw("recovery", RecoveryJson(recovery))
       .Finish();
 }
 
@@ -428,8 +479,12 @@ int main(const int argc, char* argv[]) {
     // last act: a receiver that is killed leaves this running record, which a
     // reader takes as an unclean end, and a full disk cannot stop the final one.
     reb::services::StopRecordFile stop_record;
+    const Recovery recovery =
+        CarryRecovery(options, receiver,
+                      reb::services::StopRecordFile::ReadEarlier(
+                          receiver.StoreDirectoryDescriptor(), "receiver-stop-v1.json"));
     if (!stop_record.Open(receiver.StoreDirectoryDescriptor(), "receiver-stop-v1.json",
-                          RunningRecord(options, receiver))) {
+                          RunningRecord(options, recovery))) {
       std::cerr << "Unable to open the artifact receiver stop record: " << std::strerror(errno)
                 << '\n';
       return 1;
@@ -467,11 +522,11 @@ int main(const int argc, char* argv[]) {
     PrintStats(receiver);
     const bool store_synced = receiver.SyncStore(true);
     const bool clean = received && store_synced;
-    const bool recorded =
-        stop_record.Finish(StopRecord(options, clean ? "stopped" : "failed", run, clean, receiver,
-                                      store_synced ? reb::services::SyncLevel::kFull
-                                                   : reb::services::SyncLevel::kFailed),
-                           true);
+    const bool recorded = stop_record.Finish(
+        StopRecord(
+            options, clean ? "stopped" : "failed", run, clean, receiver, recovery,
+            store_synced ? reb::services::SyncLevel::kFull : reb::services::SyncLevel::kFailed),
+        true);
     if (!recorded) {
       std::cerr << "Unable to write the artifact receiver stop record: " << std::strerror(errno)
                 << '\n';

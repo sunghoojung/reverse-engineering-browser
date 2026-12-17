@@ -48,11 +48,28 @@ constexpr std::size_t kSocketEventBatchCapacity = 256;
 // once, at the end.
 constexpr std::uint64_t kSyncIntervalNs = 1'000'000'000ULL;
 // What a stop signal or the session deadline still reads from a connected
-// browser: until it closes, 250 ms pass with nothing to read, or this bound.
-// Records already sent sit in the socket's buffer when the stop arrives; a
-// producer that is still sending is read for at most the bound.
-constexpr std::uint64_t kDrainBoundNs = 2'000'000'000ULL;
-constexpr std::uint64_t kDrainQuietNs = 250'000'000ULL;
+// browser: everything, until the browser closes the connection. The browser
+// sends its stream end records while it shuts down, after the signal that
+// ends the session has reached the broker, so a pause in the stream proves
+// nothing and there is no quiet period: only the browser closing its end shows
+// that nothing more is coming. The bound only keeps a browser that never
+// closes from holding the broker for good. It is longer than the launcher's
+// grace for the browser (kBrowserStopGraceSeconds in
+// scripts/live-session/cleanup.sh, 20 s, after which the launcher kills it
+// and the connection closes) so a slow Chromium shutdown, which tears down its
+// renderers and flushes its profile before it exits, is read to its end. A
+// session that is ended by signalling the browser and the broker together is
+// bounded by this alone. `--drain-seconds` shortens it for tests.
+constexpr std::uint64_t kDefaultDrainSeconds = 30;
+// A stop that leaves the browser running (SIGUSR1 from the stop-capture
+// request) or the session deadline ends capture without the browser going
+// away, so it has no final counts to send and nothing marks the end of its
+// stream. The broker reads what the browser had already sent, until the
+// connection closes, 250 ms pass with nothing to read or this bound. A browser
+// still connected afterwards is a drain that did not complete, and the verdict
+// says so.
+constexpr std::uint64_t kCaptureStopBoundNs = 2'000'000'000ULL;
+constexpr std::uint64_t kCaptureStopQuietNs = 250'000'000ULL;
 
 struct Options final {
   std::string store_path;
@@ -64,6 +81,8 @@ struct Options final {
   std::uint64_t session_id = 0;
   std::uint64_t category_mask = 0;
   std::uint64_t duration_seconds = 0;
+  // 0 means kDefaultDrainSeconds.
+  std::uint64_t drain_seconds = 0;
 };
 
 void PrintUsage(const char* program) {
@@ -72,7 +91,8 @@ void PrintUsage(const char* program) {
             << "       " << program
             << " --store PATH --socket PATH --token-file PATH --session-id ID"
                " --category-mask MASK --duration-seconds SECONDS"
-               " [--trace-store PATH] [--signal-store PATH] [--capacity COUNT]\n";
+               " [--trace-store PATH] [--signal-store PATH] [--capacity COUNT]"
+               " [--drain-seconds SECONDS]\n";
 }
 
 template <typename Integer>
@@ -112,6 +132,10 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
       if (!ParseInteger<std::uint64_t>(argv[++index], options.duration_seconds)) {
         return false;
       }
+    } else if (argument == "--drain-seconds" && index + 1 < argc) {
+      if (!ParseInteger<std::uint64_t>(argv[++index], options.drain_seconds)) {
+        return false;
+      }
     } else {
       return false;
     }
@@ -144,8 +168,15 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
                                   options.session_id != 0 && options.category_mask != 0 &&
                                   options.duration_seconds != 0;
   return (!any_socket_option || all_socket_options) &&
+         (options.drain_seconds == 0 || !options.socket_path.empty()) &&
          (options.category_mask & ~reb::kAllEventCategoryMask) == 0 &&
-         options.duration_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL;
+         options.duration_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL &&
+         options.drain_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL;
+}
+
+std::uint64_t DrainBoundNs(const Options& options) noexcept {
+  return (options.drain_seconds != 0 ? options.drain_seconds : kDefaultDrainSeconds) *
+         1'000'000'000ULL;
 }
 
 std::uint64_t MonotonicTimeNs() noexcept {
@@ -374,6 +405,11 @@ struct Outcome final {
   bool drain_attempted = false;
   bool drain_completed = true;
   std::uint64_t drained_records = 0;
+  // Records read from the browser's connection, whatever became of them, and
+  // the bytes of a record that the connection ended in the middle of. A
+  // browser that connected and delivered nothing reads as zero here.
+  std::uint64_t records_received = 0;
+  std::uint64_t partial_bytes = 0;
   std::string detail;
 };
 
@@ -525,6 +561,9 @@ class SocketEventReader final {
     return TimedReadStatus::kComplete;
   }
 
+  // Bytes read that do not yet make a whole record.
+  [[nodiscard]] std::size_t BufferedBytes() const noexcept { return buffered_bytes_; }
+
  private:
   std::array<std::byte, sizeof(reb::EventRecord) * kSocketEventBatchCapacity> bytes_{};
   std::size_t buffered_bytes_ = 0;
@@ -551,59 +590,73 @@ BatchResult StoreBatch(Outputs& out,
   return FlushStores(out) ? BatchResult::kStored : BatchResult::kStoreFailed;
 }
 
-// Reads what a connected browser had already sent when a stop or the deadline
-// arrived, through the same validation and store path as any batch, so its
-// last records and its stream-end accounting are not lost to the timing of a
-// signal. Ends when the browser closes (complete), when nothing arrives for
-// kDrainQuietNs (complete: what was in flight has been read) or at
-// kDrainBoundNs (not complete: the browser was still sending).
+// Reads what a connected browser sends after a stop or the deadline, through
+// the same validation and store path as any batch, so its last records and its
+// stream-end accounting are not lost to the timing of a signal. Ends when the
+// browser closes the connection having sent whole records only (complete).
+// Anything else is not: the bound passes with the browser still connected, a
+// read fails, the connection ends inside a record, or a record cannot be
+// stored. A partial record left in the buffer is reported in bytes.
 void Drain(const int descriptor,
            const Options& options,
+           const bool until_closed,
            SocketEventReader& reader,
            Outputs& out,
            Outcome& outcome) {
   outcome.drain_attempted = true;
-  const std::uint64_t bound = MonotonicTimeNs() + kDrainBoundNs;
+  const std::uint64_t bound =
+      MonotonicTimeNs() + (until_closed ? DrainBoundNs(options) : kCaptureStopBoundNs);
   std::array<reb::EventRecord, kSocketEventBatchCapacity> events{};
   std::string error;
   for (;;) {
-    const std::uint64_t now = MonotonicTimeNs();
-    if (now >= bound) {
+    if (MonotonicTimeNs() >= bound) {
       outcome.drain_completed = false;
-      return;
+      outcome.detail = "the browser did not close the connection before the drain bound";
+      break;
     }
     std::size_t count = 0;
+    const std::uint64_t now = MonotonicTimeNs();
     const TimedReadStatus status = reader.ReadBatch(
-        descriptor, events, std::min(bound, now + kDrainQuietNs), count, error, false);
+        descriptor, events, until_closed ? bound : std::min(bound, now + kCaptureStopQuietNs),
+        count, error, false);
     if (status == TimedReadStatus::kEndOfFile) {
-      return;
+      break;
     }
     if (status == TimedReadStatus::kExpired) {
-      outcome.drain_completed = MonotonicTimeNs() < bound;
-      return;
+      // The browser is still connected: whatever it sends next is not read.
+      outcome.drain_completed = false;
+      outcome.detail = until_closed
+                           ? "the browser did not close the connection before the drain bound"
+                           : "the browser was still connected when capture stopped";
+      break;
     }
     if (status == TimedReadStatus::kError) {
       std::cerr << "Unable to read native event while draining: " << error << '\n';
       outcome.drain_completed = false;
       outcome.detail = error;
-      return;
+      break;
     }
     if (status != TimedReadStatus::kComplete) {
       continue;
     }
     outcome.drained_records += count;
-    switch (StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), count))) {
-      case BatchResult::kStored:
-        break;
-      case BatchResult::kSessionMismatch:
-        outcome.ending = Ending::kSessionMismatch;
-        outcome.drain_completed = false;
-        return;
-      case BatchResult::kStoreFailed:
-        outcome = StoreFailed(out, outcome);
-        outcome.drain_completed = false;
-        return;
+    outcome.records_received += count;
+    const BatchResult stored =
+        StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), count));
+    if (stored == BatchResult::kSessionMismatch) {
+      outcome.ending = Ending::kSessionMismatch;
+      outcome.drain_completed = false;
+      break;
     }
+    if (stored == BatchResult::kStoreFailed) {
+      outcome = StoreFailed(out, outcome);
+      outcome.drain_completed = false;
+      break;
+    }
+  }
+  outcome.partial_bytes = reader.BufferedBytes();
+  if (outcome.partial_bytes != 0) {
+    outcome.drain_completed = false;
   }
 }
 
@@ -675,21 +728,28 @@ Outcome IngestSocket(const int descriptor,
       }
       std::cerr << "Capture session expired\n";
       outcome.ending = Ending::kSessionExpired;
-      Drain(descriptor, options, reader, out, outcome);
+      Drain(descriptor, options, false, reader, out, outcome);
       return outcome;
     }
     if (event_status == TimedReadStatus::kStopped) {
       outcome.ending = Ending::kStopSignal;
-      Drain(descriptor, options, reader, out, outcome);
+      // SIGTERM and SIGINT end the session, and the browser goes with it: it
+      // sends its last records and final counts while it shuts down, so the
+      // broker reads until it closes the connection. SIGUSR1 stops capture
+      // while the browser carries on.
+      const int signal = reb::services::StopSignal::Signal();
+      Drain(descriptor, options, signal == SIGTERM || signal == SIGINT, reader, out, outcome);
       return outcome;
     }
     if (event_status == TimedReadStatus::kError) {
       std::cerr << "Unable to read native event: " << error << '\n';
       outcome.ending = Ending::kReadError;
       outcome.detail = error;
+      outcome.partial_bytes = reader.BufferedBytes();
       return outcome;
     }
 
+    outcome.records_received += event_count;
     switch (
         StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), event_count))) {
       case BatchResult::kStored:
@@ -779,10 +839,15 @@ std::string StopRecord(const Options& options,
       .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
       .String("session_id", std::to_string(options.session_id))
       .Bool("browser_connected", outcome.connected);
+  record.Raw("connection", JsonObject()
+                               .Bool("authenticated", outcome.connected)
+                               .Number("records_received", outcome.records_received)
+                               .Finish());
   record.Raw("drain", JsonObject()
                           .Bool("attempted", outcome.drain_attempted)
                           .Bool("completed", outcome.drain_completed)
                           .Number("records", outcome.drained_records)
+                          .Number("partial_bytes", outcome.partial_bytes)
                           .Finish());
   record.Raw("stores", JsonObject()
                            .Number("events_bytes", events_bytes)

@@ -356,10 +356,10 @@ index c7e4b36..1941b72 100644
  #endif  // V8_ENABLE_SPARKPLUG
 diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
 new file mode 100644
-index 0000000..589ec8f
+index 0000000..f081125
 --- /dev/null
 +++ b/src/execution/reb-recorder.cc
-@@ -0,0 +1,211 @@
+@@ -0,0 +1,212 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -546,6 +546,7 @@ index 0000000..589ec8f
 +    case State::kEnded:
 +      return Adopt({scratch_.get(), scratch_.get() + kScratchWords});
 +  }
++  UNREACHABLE();
 +}
 +
 +RebRecorder::Word* RebRecorder::End(uint64_t index) {

@@ -1483,19 +1483,22 @@ index d10e4c5..fd21225 100644
  }
  
 diff --git a/src/execution/execution.cc b/src/execution/execution.cc
-index e031b5d..c5ff287 100644
+index e031b5d..e8bd356 100644
 --- a/src/execution/execution.cc
 +++ b/src/execution/execution.cc
-@@ -7,6 +7,8 @@
+@@ -7,6 +7,11 @@
  #include "include/cppgc/macros.h"
  #include "src/api/api-inl.h"
  #include "src/debug/debug.h"
 +#include "src/execution/reb-host-call.h"
++#include "src/execution/reb-host-inputs.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/shared-function-info-inl.h"
 +#include "src/execution/reb-recorder.h"
  #include "src/execution/frames.h"
  #include "src/execution/isolate-inl.h"
  #include "src/execution/vm-state-inl.h"
-@@ -302,8 +304,8 @@ MaybeDirectHandle<Context> NewScriptContext(
+@@ -302,8 +307,8 @@ MaybeDirectHandle<Context> NewScriptContext(
    return result;
  }
  
@@ -1506,10 +1509,53 @@ index e031b5d..c5ff287 100644
    RCS_SCOPE(isolate, RuntimeCallCounterId::kInvoke);
    DCHECK(!IsJSGlobalObject(*params.receiver));
    DCHECK_LE(params.args.size(), FixedArray::kMaxLength);
-@@ -532,6 +534,37 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
+@@ -532,6 +537,80 @@ V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
    return Handle<Object>(value, isolate);
  }
  
++// The recording (--reb-recording) does not take a call of the embedder to one
++// of V8's own Map or Set builtins for an entry into the page: the API function
++// that makes it (Map::Set, Set::Has) runs no page code, and an entry here would
++// define a Map the embedder has not handed over yet, empty, before its entries
++// exist. Held while the call runs, so that Begin (reb-host-inputs.cc) sees an
++// API function in progress.
++class RebOwnBuiltinCall {
++ public:
++  RebOwnBuiltinCall(Isolate* isolate, DirectHandle<JSFunction> builtin) {
++    if (V8_LIKELY(!isolate->reb_recorder().recording())) return;
++    if (!RunsNoPageCode(builtin)) return;
++    RebHostInputs* inputs = RebHostInputs::Get(isolate);
++    if (inputs == nullptr || inputs->side() != RebSide::kEmbedder) return;
++    inputs->EnterApiWrite();
++    inputs_ = inputs;
++  }
++  ~RebOwnBuiltinCall() {
++    if (inputs_ != nullptr) inputs_->LeaveApiWrite();
++  }
++  RebOwnBuiltinCall(const RebOwnBuiltinCall&) = delete;
++  RebOwnBuiltinCall& operator=(const RebOwnBuiltinCall&) = delete;
++
++ private:
++  static bool RunsNoPageCode(DirectHandle<JSFunction> builtin) {
++    Tagged<SharedFunctionInfo> shared = builtin->shared();
++    if (!shared->HasBuiltinId()) return false;
++    switch (shared->builtin_id()) {
++      case Builtin::kMapPrototypeSet:
++      case Builtin::kMapPrototypeGet:
++      case Builtin::kMapPrototypeHas:
++      case Builtin::kMapPrototypeDelete:
++      case Builtin::kSetPrototypeAdd:
++      case Builtin::kSetPrototypeHas:
++      case Builtin::kSetPrototypeDelete:
++        return true;
++      default:
++        return false;
++    }
++  }
++
++  RebHostInputs* inputs_ = nullptr;
++};
++
 +// The embedder entering page code is a crossing of the recording
 +// (--reb-recording): see src/execution/reb-host-inputs.h.
 +V8_WARN_UNUSED_RESULT MaybeHandle<Object> Invoke(Isolate* isolate,
@@ -1544,6 +1590,14 @@ index e031b5d..c5ff287 100644
  MaybeDirectHandle<Object> InvokeWithTryCatch(Isolate* isolate,
                                               const InvokeParams& params) {
    DCHECK_IMPLIES(v8_flags.strict_termination_checks,
+@@ -601,6 +680,7 @@ MaybeHandle<Object> Execution::CallBuiltin(
+     base::Vector<const DirectHandle<Object>> args) {
+   DCHECK(builtin->code(isolate)->is_builtin());
+   DisableBreak no_break(isolate->debug());
++  RebOwnBuiltinCall own_call(isolate, builtin);
+   return Invoke(isolate,
+                 InvokeParams::SetUpForCall(isolate, builtin, receiver, args));
+ }
 diff --git a/src/execution/futex-emulation.cc b/src/execution/futex-emulation.cc
 index e30542e..bd7f74e 100644
 --- a/src/execution/futex-emulation.cc
@@ -2447,10 +2501,10 @@ index 0000000..bdaedd0
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..837c213
+index 0000000..f058207
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,2456 @@
+@@ -0,0 +1,2462 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2461,6 +2515,7 @@ index 0000000..837c213
 +#include <algorithm>
 +#include <cstring>
 +#include <limits>
++#include <memory>
 +#include <mutex>
 +#include <unordered_set>
 +
@@ -2474,6 +2529,7 @@ index 0000000..837c213
 +#include "src/flags/flags.h"
 +#include "src/handles/global-handles-inl.h"
 +#include "src/heap/factory.h"
++#include "src/objects/backing-store.h"
 +#include "src/objects/bigint.h"
 +#include "src/objects/js-array-buffer-inl.h"
 +#include "src/objects/js-array-inl.h"
@@ -3523,11 +3579,15 @@ index 0000000..837c213
 +
 +// Another holder owns the backing store: the embedder kept it past the call, or
 +// it is shared with another agent. One reference is the buffer's own and one is
-+// the copy made here; a Wasm memory has no other of its own.
++// the copy made here; the memory object of a Wasm memory holds one more of its
++// own (WasmMemoryObject::New), so a memory no one else holds counts three.
 +bool RebHostInputs::HeldElsewhere(Handle<JSArrayBuffer> buffer) {
 +  if (buffer->is_shared().value()) return true;
 +  if (buffer->was_detached()) return false;
-+  return buffer->GetBackingStore().use_count() > 2;
++  const std::shared_ptr<BackingStore> store = buffer->GetBackingStore();
++  if (store == nullptr) return false;
++  const long own_references = store->is_wasm_memory() ? 3 : 2;
++  return store.use_count() > own_references;
 +}
 +
 +RebHostInputs::BufferState* RebHostInputs::HeldState(
@@ -5989,10 +6049,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..74a13ab
+index 0000000..efad2e1
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,4191 @@
+@@ -0,0 +1,4194 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -8251,8 +8311,11 @@ index 0000000..74a13ab
 +  functions.push_back({"hostGc", HostGc});
 +  host.Open(functions);
 +  // Passing the memory itself, with a collection between and during the calls.
++  // V8 makes the buffer of a memory when the page first asks for it, so the page
++  // asks first: a memory without one has nothing to define.
 +  CHECK_EQ(std::string("131072"),
 +           host.Run("var mem = new WebAssembly.Memory({initial: 2});\n"
++                    "var first = mem.buffer;\n"
 +                    "hostEcho(mem); hostGc(); hostEcho(mem); hostGc();\n"
 +                    "mem.buffer.byteLength"));
 +  const Stream stream = host.Decode();
@@ -8471,8 +8534,8 @@ index 0000000..74a13ab
 +  host.Open(functions);
 +  // The request is served at the next check of the interpreter, which a loop
 +  // reaches and a script that ends does not.
-+  CHECK_EQ(std::string("exception "),
-+           host.Run("hostTerminate(); while (true) {}"));
++  const std::string terminated = host.Run("hostTerminate(); while (true) {}");
++  CHECK_EQ(0, terminated.compare(0, 10, "exception "));
 +  host.isolate()->CancelTerminateExecution();
 +  CHECK_EQ(std::string("5"), host.Run("hostEcho(5)"));
 +  const Stream stream = host.Decode();

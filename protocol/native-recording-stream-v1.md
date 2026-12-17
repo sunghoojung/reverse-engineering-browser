@@ -665,7 +665,11 @@ The functions V8 builds with its own API calls, such as the `WebAssembly`
 constructors and methods, are V8's: V8 knows them by their address, or for the
 ones the snapshot makes before any flag is read, by a private symbol it gives
 them as their data. They are not crossings, and the stream has no `host_call`
-for them.
+for them. The same holds for the embedder's own `Map` and `Set` API calls
+(`get`, `set`, `has`, `delete`, `add`): V8 runs its builtin for them, which runs
+no page code, so the stream has no `host_enter` for the builtin. A `Map` or
+`Set` that the embedder made and has not handed over is defined with its
+entries when it first crosses, not empty before them.
 
 **When a stream holds every input.** A stream whose coverage has the value 4
 and that has none of the following marks holds every input of the page it ran.

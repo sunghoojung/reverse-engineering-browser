@@ -84,7 +84,7 @@ index 60711ee..98d7049 100644
    IF_WASM(V, wasm_f32_floor, "wasm::f32_floor_wrapper")                        \
    IF_WASM(V, wasm_f32_nearest_int, "wasm::f32_nearest_int_wrapper")            \
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..4918f63 100644
+index dec3a45..a3d3470 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -160,6 +160,7 @@
@@ -100,7 +100,7 @@ index dec3a45..4918f63 100644
    // over the stack and dispatching according to the frame type.
    bool ignore_next_frame = false;
 +#if V8_ENABLE_WEBASSEMBLY
-+  wasm::reb::UnwindState reb_unwind(this);
++  wasm::reb::UnwindState reb_wasm_unwind(this);
 +#endif  // V8_ENABLE_WEBASSEMBLY
    for (StackFrameIterator iter(this, thread_local_top());; iter.Advance()) {
      if (ignore_next_frame) {
@@ -111,7 +111,7 @@ index dec3a45..4918f63 100644
      if (iter.frame()->type() == StackFrame::WASM_JSPI) {
 +      // A frame that is not Wasm ends the run of removed Wasm frames, whichever
 +      // way this block leaves the loop.
-+      reb_unwind.Visit(iter.frame());
++      reb_wasm_unwind.Visit(iter.frame());
        if (catchable_by_js && iter.frame()->LookupCode()->builtin_id() !=
                                   Builtin::kJSToWasmStressSwitchStacksAsm) {
          Tagged<Code> code =
@@ -120,7 +120,7 @@ index dec3a45..4918f63 100644
  
      StackFrame* frame = iter.frame();
 +#if V8_ENABLE_WEBASSEMBLY
-+    reb_unwind.Visit(frame);
++    reb_wasm_unwind.Visit(frame);
 +#endif  // V8_ENABLE_WEBASSEMBLY
  
      // The debugger implements the "restart frame" feature by throwing a
@@ -129,7 +129,7 @@ index dec3a45..4918f63 100644
          }
  #endif  // V8_ENABLE_DRUMBRAKE
  
-+        reb_unwind.Land(wasm_frame, offset);
++        reb_wasm_unwind.Land(wasm_frame, offset);
          return FoundHandler(iter, {}, wasm_code->instruction_start(), offset,
                              wasm_code->constant_pool(), return_sp, frame->fp(),
                              visited_frames);
@@ -138,7 +138,7 @@ index dec3a45..4918f63 100644
      }
  
 +#if V8_ENABLE_WEBASSEMBLY
-+    reb_unwind.Removed(frame);
++    reb_wasm_unwind.Removed(frame);
 +#endif  // V8_ENABLE_WEBASSEMBLY
      if (frame->is_optimized_js()) {
        // Remove per-frame stored materialized objects.
@@ -229,7 +229,7 @@ index 37a4484..c4477f5 100644
  DEFINE_EXPERIMENTAL_FEATURE(lazy_compile_dispatcher,
                              "enable compiler dispatcher")
 diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
-index 80160f9..b069949 100644
+index 80160f9..5da8972 100644
 --- a/src/runtime/runtime-wasm.cc
 +++ b/src/runtime/runtime-wasm.cc
 @@ -44,6 +44,7 @@
@@ -276,7 +276,7 @@ index 80160f9..b069949 100644
    return isolate->StackOverflow();
  }
  
-@@ -1018,8 +1034,21 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
+@@ -1018,10 +1034,27 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuard) {
  
    // Check if this is a real stack overflow.
    StackLimitCheck check(isolate);
@@ -290,16 +290,23 @@ index 80160f9..b069949 100644
 +    return isolate->StackOverflow();
 +  }
  
-+  // A pending termination request is the only interrupt that ends the
-+  // execution, and it is handled before every other one.
-+  if (V8_UNLIKELY(v8_flags.reb_recording) &&
-+      isolate->stack_guard()->HasPendingTerminationRequest()) {
+-  return isolate->stack_guard()->HandleInterrupts(
++  Tagged<Object> result = isolate->stack_guard()->HandleInterrupts(
+       StackGuard::InterruptLevel::kAnyEffect);
++  // Another thread can request termination at any moment, also between a
++  // question whether one is pending and the interrupts being fetched, so the
++  // stop is written when the interrupt handling has ended the execution.
++  // Ending it runs no script, so the stop still stands before any frame is
++  // removed.
++  if (V8_UNLIKELY(v8_flags.reb_recording) && IsExceptionHole(result) &&
++      isolate->is_execution_terminating()) {
 +    wasm::reb::RecordStop(isolate, wasm::reb::kStopTermination);
 +  }
-   return isolate->stack_guard()->HandleInterrupts(
-       StackGuard::InterruptLevel::kAnyEffect);
++  return result;
  }
-@@ -1048,6 +1077,13 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuardLoop) {
+ 
+ // For loop back edges in optimized code. Avoids triggering side effects that
+@@ -1048,6 +1081,13 @@ RUNTIME_FUNCTION(Runtime_WasmStackGuardLoop) {
        StackGuard::InterruptLevel::kNoHeapWrites);
  }
  
@@ -313,7 +320,7 @@ index 80160f9..b069949 100644
  RUNTIME_FUNCTION(Runtime_WasmRebTraceExecutionEnter) {
    auto callback = isolate->wasm_execution_enter_callback();
    if (callback == nullptr) return ReadOnlyRoots(isolate).undefined_value();
-@@ -1456,8 +1492,13 @@ RUNTIME_FUNCTION(Runtime_WasmI32AtomicWait) {
+@@ -1456,8 +1496,13 @@ RUNTIME_FUNCTION(Runtime_WasmI32AtomicWait) {
          isolate, MessageTemplate::kAtomicsOperationNotAllowed,
          {isolate->factory()->NewStringFromAsciiChecked("Atomics.wait")});
    }
@@ -329,7 +336,7 @@ index 80160f9..b069949 100644
  }
  
  RUNTIME_FUNCTION(Runtime_WasmI64AtomicWait) {
-@@ -1482,9 +1523,13 @@ RUNTIME_FUNCTION(Runtime_WasmI64AtomicWait) {
+@@ -1482,9 +1527,13 @@ RUNTIME_FUNCTION(Runtime_WasmI64AtomicWait) {
          isolate, MessageTemplate::kAtomicsOperationNotAllowed,
          {isolate->factory()->NewStringFromAsciiChecked("Atomics.wait")});
    }
@@ -346,7 +353,7 @@ index 80160f9..b069949 100644
  }
  
  namespace {
-@@ -1510,10 +1555,14 @@ Tagged<Object> WasmManagedObjectWait(Isolate* isolate,
+@@ -1510,10 +1559,14 @@ Tagged<Object> WasmManagedObjectWait(Isolate* isolate,
          {isolate->factory()->NewStringFromAsciiChecked(op_name)});
    }
  
@@ -501,7 +508,7 @@ index feaba99..16c8d27 100644
  
    inline void AssertUnreachable(AbortReason reason);
 diff --git a/src/wasm/baseline/liftoff-compiler.cc b/src/wasm/baseline/liftoff-compiler.cc
-index 462d164..f781198 100644
+index 462d164..8bce4a3 100644
 --- a/src/wasm/baseline/liftoff-compiler.cc
 +++ b/src/wasm/baseline/liftoff-compiler.cc
 @@ -7,6 +7,7 @@
@@ -582,7 +589,18 @@ index 462d164..f781198 100644
    };
  
    LiftoffCompiler(compiler::CallDescriptor* call_descriptor,
-@@ -1148,6 +1198,144 @@ class LiftoffCompiler {
+@@ -933,6 +983,10 @@ class LiftoffCompiler {
+   }
+ 
+   bool did_bailout() const { return bailout_reason_ != kNoReason; }
++  // Whether the records of --reb-recording were generated into this code:
++  // the enter record and prologue bit at the start, and the landing
++  // symbols and full-word stubs at the end.
++  bool reb_recorded() const { return reb_generated_; }
+   LiftoffBailoutReason bailout_reason() const { return bailout_reason_; }
+ 
+   void GetCode(CodeDesc* desc) {
+@@ -1148,6 +1202,144 @@ class LiftoffCompiler {
      LiftoffRegList param_regs_;
    };
  
@@ -727,7 +745,7 @@ index 462d164..f781198 100644
    void StackCheck(FullDecoder* decoder, WasmCodePosition position) {
      CODE_COMMENT("stack check");
      if (!v8_flags.wasm_stack_checks) return;
-@@ -1415,6 +1603,8 @@ class LiftoffCompiler {
+@@ -1415,6 +1607,8 @@ class LiftoffCompiler {
        __ bind(&ok);
      }
  
@@ -736,7 +754,7 @@ index 462d164..f781198 100644
      // The function-prologue stack check is associated with position 0, which
      // is never a position of any instruction in the function.
      StackCheck(decoder, 0);
-@@ -1444,6 +1634,7 @@ class LiftoffCompiler {
+@@ -1444,6 +1638,7 @@ class LiftoffCompiler {
          ool->builtin == Builtin::kWasmStackGuard ||
          ool->builtin == Builtin::kWasmGrowableStackGuard;
      const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
@@ -744,7 +762,7 @@ index 462d164..f781198 100644
  
      if (!ool->regs_to_save.is_empty()) {
        __ PushRegisters(ool->regs_to_save);
-@@ -1477,6 +1668,10 @@ class LiftoffCompiler {
+@@ -1477,6 +1672,10 @@ class LiftoffCompiler {
        DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
        Register param_reg = descriptor.GetRegisterParameter(0);
        __ LoadConstant(LiftoffRegister(param_reg), WasmValue::ForUintPtr(0));
@@ -755,7 +773,7 @@ index 462d164..f781198 100644
      }
  
      Builtin builtin = ool->builtin;
-@@ -1531,12 +1726,13 @@ class LiftoffCompiler {
+@@ -1531,12 +1730,13 @@ class LiftoffCompiler {
      if (V8_UNLIKELY(ool->debug_sidetable_entry_builder)) {
        ool->debug_sidetable_entry_builder->set_pc_offset(pc_offset_after_call);
      }
@@ -771,15 +789,18 @@ index 462d164..f781198 100644
        if (V8_UNLIKELY(ool->spilled_registers != nullptr)) {
          DCHECK(for_debugging_);
          for (auto& entry : ool->spilled_registers->entries) {
-@@ -1592,6 +1788,7 @@ class LiftoffCompiler {
+@@ -1592,6 +1792,10 @@ class LiftoffCompiler {
        DCHECK_NULL(ool->safepoint_info);
        GenerateOutOfLineCode(ool);
      }
-+    if (V8_UNLIKELY(reb_recording_)) GenerateRebCode();
++    if (V8_UNLIKELY(reb_recording_)) {
++      GenerateRebCode();
++      reb_generated_ = true;
++    }
      DCHECK_EQ(frame_size, __ GetTotalFrameSize());
      __ PatchPrepareStackFrame(pc_offset_stack_frame_construction_,
                                &safepoint_table_builder_, v8_flags.wasm_inlining,
-@@ -1898,6 +2095,7 @@ class LiftoffCompiler {
+@@ -1898,6 +2102,7 @@ class LiftoffCompiler {
  
    void Try(FullDecoder* decoder, Control* block) {
      block->try_info = zone_->New<TryInfo>(zone_);
@@ -787,7 +808,7 @@ index 462d164..f781198 100644
      PushControl(block);
    }
  
-@@ -2039,6 +2237,7 @@ class LiftoffCompiler {
+@@ -2039,6 +2244,7 @@ class LiftoffCompiler {
        GetExceptionValues(decoder, __ cache_state()->stack_state.back(),
                           imm.tag);
      }
@@ -795,7 +816,7 @@ index 462d164..f781198 100644
      if (!block->try_info->in_handler) {
        block->try_info->in_handler = true;
        num_exceptions_++;
-@@ -2091,6 +2290,13 @@ class LiftoffCompiler {
+@@ -2091,6 +2297,13 @@ class LiftoffCompiler {
      DCHECK_EQ(decoder->control_at(0), block);
      __ bind(&block->try_info->catch_label);
      __ cache_state()->Split(block->try_info->catch_state);
@@ -809,7 +830,7 @@ index 462d164..f781198 100644
      if (!block->try_info->in_handler) {
        block->try_info->in_handler = true;
        num_exceptions_++;
-@@ -2099,6 +2305,9 @@ class LiftoffCompiler {
+@@ -2099,6 +2312,9 @@ class LiftoffCompiler {
  
    void TryTable(FullDecoder* decoder, Control* block) {
      block->try_info = zone_->New<TryInfo>(zone_);
@@ -819,7 +840,7 @@ index 462d164..f781198 100644
      PushControl(block);
    }
  
-@@ -2119,6 +2328,8 @@ class LiftoffCompiler {
+@@ -2119,6 +2335,8 @@ class LiftoffCompiler {
        if (catch_case.kind == kCatchAll) {
          __ DropValues(1);
        }
@@ -828,7 +849,7 @@ index 462d164..f781198 100644
        BrOrRet(decoder, catch_case.br_imm.depth);
        return;
      }
-@@ -2246,11 +2457,14 @@ class LiftoffCompiler {
+@@ -2246,11 +2464,14 @@ class LiftoffCompiler {
      }
      // There is an extra copy of the exception at this point, below the unpacked
      // values (if any). It will be dropped in the branch below.
@@ -843,7 +864,7 @@ index 462d164..f781198 100644
        ThrowRef(decoder, nullptr);
      }
    }
-@@ -2426,6 +2640,7 @@ class LiftoffCompiler {
+@@ -2426,6 +2647,7 @@ class LiftoffCompiler {
      // Test the condition on the value stack, jump to else if zero.
      std::optional<FreezeCacheState> frozen;
      JumpIfFalse(decoder, if_block->else_state->label.get(), frozen);
@@ -851,7 +872,7 @@ index 462d164..f781198 100644
      frozen.reset();
  
      // Store the state (after popping the value) for executing the else branch.
-@@ -2461,6 +2676,7 @@ class LiftoffCompiler {
+@@ -2461,6 +2683,7 @@ class LiftoffCompiler {
        // state first so helper functions know which registers are in use.
        __ bind(c->else_state->label.get());
        __ cache_state()->Steal(c->else_state->state);
@@ -859,7 +880,7 @@ index 462d164..f781198 100644
        __ MergeFullStackWith(c->label_state);
        __ cache_state()->Steal(c->label_state);
      } else if (c->reachable()) {
-@@ -2476,12 +2692,14 @@ class LiftoffCompiler {
+@@ -2476,12 +2699,14 @@ class LiftoffCompiler {
        // state first so helper functions know which registers are in use.
        __ bind(c->else_state->label.get());
        __ cache_state()->Steal(c->else_state->state);
@@ -874,7 +895,7 @@ index 462d164..f781198 100644
      }
    }
  
-@@ -4010,7 +4228,22 @@ class LiftoffCompiler {
+@@ -4010,7 +4235,22 @@ class LiftoffCompiler {
      __ jmp(target->label.get());
    }
  
@@ -897,7 +918,7 @@ index 462d164..f781198 100644
      if (depth != decoder->control_depth() - 1) {
        BrImpl(decoder, decoder->control_at(depth));
        return;
-@@ -4038,10 +4271,12 @@ class LiftoffCompiler {
+@@ -4038,10 +4278,12 @@ class LiftoffCompiler {
      // Test the condition on the value stack, jump to {cont_false} if zero.
      std::optional<FreezeCacheState> frozen;
      JumpIfFalse(decoder, &cont_false, frozen);
@@ -910,7 +931,7 @@ index 462d164..f781198 100644
    }
  
    // Generate a branch table case, potentially reusing previously generated
-@@ -4215,6 +4450,13 @@ class LiftoffCompiler {
+@@ -4215,6 +4457,13 @@ class LiftoffCompiler {
      }
      LiftoffRegList pinned;
      LiftoffRegister value = pinned.set(__ PopToRegister());
@@ -924,7 +945,7 @@ index 462d164..f781198 100644
  
      {
        // All targets must have the same arity (checked by validation), so
-@@ -4262,6 +4504,7 @@ class LiftoffCompiler {
+@@ -4262,6 +4511,7 @@ class LiftoffCompiler {
      }
      __ bind(c->else_state->label.get());
      __ cache_state()->Steal(c->else_state->state);
@@ -932,7 +953,7 @@ index 462d164..f781198 100644
    }
  
    SpilledRegistersForInspection* GetSpilledRegistersForInspection() {
-@@ -5240,9 +5483,11 @@ class LiftoffCompiler {
+@@ -5240,9 +5490,11 @@ class LiftoffCompiler {
        FREEZE_STATE(frozen);
        __ emit_cond_jump(kNotEqual, &cont_false, ref_object.type.kind(),
                          ref.gp(), null, frozen);
@@ -944,7 +965,7 @@ index 462d164..f781198 100644
      if (!pass_null_along_branch) {
        // We popped the value earlier, must push it back now.
        __ PushRegister(kRef, ref);
-@@ -5269,11 +5514,13 @@ class LiftoffCompiler {
+@@ -5269,11 +5521,13 @@ class LiftoffCompiler {
        __ emit_cond_jump(kEqual, &cont_false, ref_object.type.kind(), ref.gp(),
                          null, frozen);
  
@@ -958,7 +979,7 @@ index 462d164..f781198 100644
    }
  
    template <ValueKind src_kind, ValueKind result_kind,
-@@ -6516,6 +6763,14 @@ class LiftoffCompiler {
+@@ -6516,6 +6770,14 @@ class LiftoffCompiler {
      // Handler: merge into the catch state, and jump to the catch body.
      CODE_COMMENT("-- landing pad --");
      __ bind(handler.get());
@@ -973,7 +994,7 @@ index 462d164..f781198 100644
      __ ExceptionHandler();
      if (V8_UNLIKELY(for_debugging_)) {
        // Any pending OSR target was computed for the call's return continuation
-@@ -9391,9 +9646,11 @@ class LiftoffCompiler {
+@@ -9391,9 +9653,11 @@ class LiftoffCompiler {
                   scratch_null, scratch2, &cont_false, null_handling,
                   rtt_is_custom_descriptor, frozen);
  
@@ -985,7 +1006,7 @@ index 462d164..f781198 100644
    }
  
    void BrOnCastFail(FullDecoder* decoder, HeapType target_type,
-@@ -9442,9 +9699,11 @@ class LiftoffCompiler {
+@@ -9442,9 +9706,11 @@ class LiftoffCompiler {
      __ emit_jump(&fallthrough);
  
      __ bind(&cont_branch);
@@ -997,7 +1018,7 @@ index 462d164..f781198 100644
    }
  
    void BrOnCastAbstractFromAnyRejectShared(FullDecoder* decoder, uint32_t depth,
-@@ -9468,8 +9727,10 @@ class LiftoffCompiler {
+@@ -9468,8 +9734,10 @@ class LiftoffCompiler {
      Label no_match;
      __ emit_cond_jump(inverted ? kNotZero : kZero, &no_match, kI32,
                        kReturnRegister0, no_reg, frozen);
@@ -1008,7 +1029,7 @@ index 462d164..f781198 100644
    }
  
    void BrOnCastAbstract(FullDecoder* decoder, const Value& obj, HeapType type,
-@@ -9778,9 +10039,11 @@ class LiftoffCompiler {
+@@ -9778,9 +10046,11 @@ class LiftoffCompiler {
        (this->*type_checker)(check, frozen);
        __ bind(&match);
      }
@@ -1020,7 +1041,7 @@ index 462d164..f781198 100644
    }
  
    template <TypeChecker type_checker>
-@@ -9808,9 +10071,11 @@ class LiftoffCompiler {
+@@ -9808,9 +10078,11 @@ class LiftoffCompiler {
  
        __ bind(&no_match);
      }
@@ -1032,7 +1053,7 @@ index 462d164..f781198 100644
    }
  
    void StringNewWtf8(FullDecoder* decoder, const MemoryIndexImmediate& imm,
-@@ -11040,6 +11305,7 @@ class LiftoffCompiler {
+@@ -11040,6 +11312,7 @@ class LiftoffCompiler {
            zone_, imm.sig, compiler::WasmCallKind::kWasmIndirectFunction);
        call_descriptor = GetLoweredCallDescriptor(zone_, call_descriptor);
  
@@ -1040,7 +1061,7 @@ index 462d164..f781198 100644
        __ PrepareCall(&sig, call_descriptor, &target, implicit_arg);
        if (call_jump_mode == CallJumpMode::kTailCall) {
          __ PrepareTailCall(
-@@ -11196,6 +11462,7 @@ class LiftoffCompiler {
+@@ -11196,6 +11469,7 @@ class LiftoffCompiler {
        // {implicit_arg_reg}.
      }  // v8_flags.wasm_inlining
  
@@ -1048,7 +1069,7 @@ index 462d164..f781198 100644
      __ PrepareCall(&sig, call_descriptor, &target_reg, implicit_arg_reg);
      if (call_jump_mode == CallJumpMode::kTailCall) {
        __ PrepareTailCall(
-@@ -11431,6 +11698,9 @@ class LiftoffCompiler {
+@@ -11431,6 +11705,9 @@ class LiftoffCompiler {
      MaybeOSR();
      EmitLandingPad(decoder, pc_offset_after_call);
      __ FinishCall(sig, call_descriptor);
@@ -1058,17 +1079,26 @@ index 462d164..f781198 100644
    }
  
    void ArrayFillImpl(FullDecoder* decoder, LiftoffRegList pinned,
-@@ -11613,6 +11883,10 @@ class LiftoffCompiler {
+@@ -11613,6 +11890,11 @@ class LiftoffCompiler {
    // their contained Labels are stable.
    ZoneVector<OutOfLineCode*> out_of_line_code_;
    ZoneVector<OutOfLineCode*> out_of_line_code_without_safepoints_;
 +  // --reb-recording
 +  const bool reb_recording_ = v8_flags.reb_recording;
++  bool reb_generated_ = false;
 +  std::vector<RebAppend*> reb_appends_;
 +  std::vector<RebSymbol*> reb_symbols_;
    SourcePositionTableBuilder source_position_table_builder_;
    ZoneVector<trap_handler::TrappingInstructionData> trapping_instructions_;
    // Zone used to store information during compilation. The result will be
+@@ -11793,6 +12075,7 @@ WasmCompilationResult ExecuteLiftoffCompilation(
+   result.tagged_parameter_slots = lowered_call_desc->GetTaggedParameterSlots();
+   result.func_index = compiler_options.func_index;
+   result.result_tier = ExecutionTier::kLiftoff;
++  result.reb_recorded = compiler->reb_recorded();
+   result.for_debugging = compiler_options.for_debugging;
+   result.frame_has_feedback_slot = v8_flags.wasm_inlining;
+   result.liftoff_frame_descriptions = compiler->ReleaseFrameDescriptions();
 diff --git a/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h b/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h
 index 758d0ed..1de230b 100644
 --- a/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h
@@ -1242,8 +1272,23 @@ index d7f7bc0..3757012 100644
    DCHECK(result.succeeded());
    counter_updates->AddIncrement(&Counters::wasm_generated_code_size,
                                  result.code_desc.instr_size);
+diff --git a/src/wasm/function-compiler.h b/src/wasm/function-compiler.h
+index 27f9ffc..b71bbec 100644
+--- a/src/wasm/function-compiler.h
++++ b/src/wasm/function-compiler.h
+@@ -93,6 +93,10 @@ struct WasmCompilationResult {
+   Kind kind = kFunction;
+   ForDebugging for_debugging = kNotForDebugging;
+   bool frame_has_feedback_slot = false;
++  // --reb-recording: Liftoff compiled this function with the code that
++  // writes the flow records. NativeModule::AddCompiledCode refuses code
++  // of a function that lacks it while recording.
++  bool reb_recorded = false;
+   LiftoffBailoutReason bailout_reason = kNoReason;
+ };
+ 
 diff --git a/src/wasm/module-instantiate.cc b/src/wasm/module-instantiate.cc
-index 26b59a4..7ad44b1 100644
+index 26b59a4..8c61712 100644
 --- a/src/wasm/module-instantiate.cc
 +++ b/src/wasm/module-instantiate.cc
 @@ -38,6 +38,7 @@
@@ -1263,15 +1308,22 @@ index 26b59a4..7ad44b1 100644
    // We pass this {Zone} to the temporary {WasmFullDecoder} we allocate during
    // each call to {EvaluateConstantExpression}, and reset it after each such
    // call. This has been found to improve performance a bit over allocating a
-@@ -1212,6 +1215,17 @@ Maybe<bool> InstanceBuilder::Build_Phase1(
+@@ -1212,6 +1215,24 @@ Maybe<bool> InstanceBuilder::Build_Phase1(
    if (!module_->import_table.empty()) {
      if (!ProcessImports()) return {};
    }
 +  // Generated code appends to the isolate's stream without a test, so an
-+  // instance must not exist where there is none (an isolate that builds a
-+  // snapshot starts none). Nothing can run before the instance exists.
-+  if (V8_UNLIKELY(v8_flags.reb_recording)) {
-+    CHECK(wasm::reb::Recording(isolate_));
++  // instance must not exist where there is none. Isolate::Init starts a
++  // stream for every isolate that runs code, so only an isolate that builds a
++  // snapshot has none, and the flag should not reach one. Stopping here, before
++  // any code of the instance can run, is the one answer that neither crashes
++  // later in generated code nor lets Wasm run without a record. Nothing can
++  // run before the instance exists.
++  if (V8_UNLIKELY(v8_flags.reb_recording) && !wasm::reb::Recording(isolate_)) {
++    FATAL(
++        "--reb-recording: this isolate has no recording stream, so it cannot "
++        "run WebAssembly (an isolate that builds a snapshot starts none; pass "
++        "the flag only to processes that run pages)");
 +  }
 +  // The stream learns the instance before any of its code can run.
 +  if (V8_UNLIKELY(wasm::reb::Recording(isolate_))) {
@@ -1281,7 +1333,7 @@ index 26b59a4..7ad44b1 100644
  
    //--------------------------------------------------------------------------
    // Create maps for managed objects (GC proposal).
-@@ -1733,6 +1747,13 @@ bool InstanceBuilder::ProcessImportedFunction(int import_index,
+@@ -1733,6 +1754,13 @@ bool InstanceBuilder::ProcessImportedFunction(int import_index,
            function_data->instance_data();
        CHECK_GE(function_data->function_index(),
                 instance_data->module()->num_imported_functions);
@@ -1307,6 +1359,35 @@ index ab0158e..82cc7c2 100644
    V(WasmTraceMemory)                                                           \
    V(WasmTraceGlobal)                                                           \
    V(BigIntToI32Pair)                                                           \
+diff --git a/src/wasm/wasm-code-manager.cc b/src/wasm/wasm-code-manager.cc
+index 500a7a7..ef3afe3 100644
+--- a/src/wasm/wasm-code-manager.cc
++++ b/src/wasm/wasm-code-manager.cc
+@@ -1674,6 +1674,8 @@ std::unique_ptr<WasmCode> NativeModule::AddDeserializedCode(
+     base::Vector<const uint8_t> inlining_positions,
+     base::Vector<const uint8_t> deopt_data, WasmCode::Kind kind,
+     ExecutionTier tier, base::Vector<const uint8_t> effect_handlers) {
++  // --reb-recording: code from the cache carries no flow records.
++  CHECK(!v8_flags.reb_recording);
+   uint64_t signature_hash =
+       module_->signature_hash(GetTypeCanonicalizer(), index);
+ 
+@@ -2755,6 +2757,15 @@ std::vector<UnpublishedWasmCode> NativeModule::AddCompiledCode(
+   size_t total_code_space = 0;
+   for (auto& result : results) {
+     DCHECK(result.succeeded());
++    // --reb-recording: every function that can run is Liftoff code that
++    // writes the flow records. This is the one place all compiled function
++    // code passes before it can be called, so a way to run Wasm that the
++    // flags above did not close stops here, before any code of it runs.
++    if (V8_UNLIKELY(v8_flags.reb_recording) &&
++        result.kind == WasmCompilationResult::kFunction) {
++      CHECK(result.result_tier == ExecutionTier::kLiftoff &&
++            result.reb_recorded);
++    }
+     size_t new_code_space =
+         RoundUp<kCodeAlignment>(result.code_desc.instr_size);
+     if (total_code_space + new_code_space > max_code_batch_size) {
 diff --git a/src/wasm/wasm-engine.cc b/src/wasm/wasm-engine.cc
 index f639d93..8f1ad18 100644
 --- a/src/wasm/wasm-engine.cc
@@ -2128,10 +2209,10 @@ index cb53138..65d74d8 100644
        "wasm/test-run-wasm-atomics64.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
-index 0000000..3dea090
+index 0000000..668c9cd
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow-data.h
-@@ -0,0 +1,8313 @@
+@@ -0,0 +1,8565 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2653,6 +2734,75 @@ index 0000000..3dea090
 +    "b:1101101101",
 +    "stop:1.2:term@P:frames=2",
 +    "unwind:2",
++};
++const uint8_t ksite_term_prologue_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1d, 0x02, 0x0f, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x10, 0x02, 0x0b, 0x0b, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x0b,
++};
++const Segment ksite_term_prologue_m0[] = {
++    {ksite_term_prologue_m0_0, 120, 1},
++};
++const Module ksite_term_prologue_modules[] = {
++    {ksite_term_prologue_m0, 1, 1},
++};
++const Step ksite_term_prologue_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCall, 1, 1, 0},
++};
++const Import ksite_term_prologue_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_term_prologue_a0[] = {{3, 0u, 0u, 0}};
++const HostCall ksite_term_prologue_tape[] = {
++    {ksite_term_prologue_a0, 1},
++};
++const char* const ksite_term_prologue_items[] = {
++    "module#1:sha=f7338bcba250d811b024b6efe98a45dac0807615e8661063ab54a0b1960f8255:len=120",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:101",
++    "stop:1.2:term@P:frames=2",
++    "unwind:2",
++};
++const uint8_t ksite_term_loop_entry_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x12, 0x01, 0x10, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x03, 0x40, 0x0b, 0x0b,
++};
++const Segment ksite_term_loop_entry_m0[] = {
++    {ksite_term_loop_entry_m0_0, 102, 1},
++};
++const Module ksite_term_loop_entry_modules[] = {
++    {ksite_term_loop_entry_m0, 1, 1},
++};
++const Step ksite_term_loop_entry_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCall, 1, 1, 0},
++};
++const Import ksite_term_loop_entry_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_term_loop_entry_a0[] = {{3, 0u, 0u, 0}};
++const HostCall ksite_term_loop_entry_tape[] = {
++    {ksite_term_loop_entry_a0, 1},
++};
++const char* const ksite_term_loop_entry_items[] = {
++    "module#1:sha=c20a04388b922b77dc3afa6c1757c382964c49639244b6b5d9ceb0aa41805519:len=102",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:10",
++    "stop:1.1:term@98:frames=1",
++    "unwind:1",
 +};
 +const uint8_t ksite_try_table_host_throw_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
@@ -5094,6 +5244,78 @@ index 0000000..3dea090
 +    "callee:1.1",
 +    "b:1100",
 +};
++const uint8_t ksite_callee_other_instance_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x01, 0x00, 0x03,
++    0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05,
++    0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02, 0x66, 0x30, 0x00, 0x00, 0x03, 0x6d, 0x65,
++    0x6d, 0x02, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00, 0x0a, 0x12, 0x01, 0x10, 0x04, 0x04,
++    0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x41, 0x01, 0x04, 0x40, 0x0b, 0x0b,
++};
++const Segment ksite_callee_other_instance_m0[] = {
++    {ksite_callee_other_instance_m0_0, 94, 1},
++};
++const uint8_t ksite_callee_other_instance_m1_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x05, 0x04, 0x00, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01,
++    0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07,
++    0x1b, 0x05, 0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x02, 0x66, 0x32, 0x00,
++    0x03, 0x02, 0x66, 0x33, 0x00, 0x04, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x0f, 0x02, 0x00,
++    0x41, 0x00, 0x0b, 0x01, 0x00, 0x03, 0x00, 0x05, 0x00, 0x01, 0x02, 0x03, 0x04, 0x0a, 0x43, 0x04,
++    0x10, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x41, 0x00, 0x11, 0x00, 0x00,
++    0x0b, 0x0f, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0xd2, 0x00, 0x14, 0x00,
++    0x0b, 0x10, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x41, 0x00, 0x13, 0x00,
++    0x00, 0x0b, 0x0f, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0xd2, 0x00, 0x15,
++    0x00, 0x0b,
++};
++const Segment ksite_callee_other_instance_m1[] = {
++    {ksite_callee_other_instance_m1_0, 178, 1},
++};
++const Module ksite_callee_other_instance_modules[] = {
++    {ksite_callee_other_instance_m0, 1, 0},
++    {ksite_callee_other_instance_m1, 1, 1},
++};
++const Step ksite_callee_other_instance_steps[] = {
++    {kNew, 0, 0, 0},
++    {kNew, 0, 0, 0},
++    {kNew, 1, 0, 1},
++    {kCall, 3, 1, 0},
++    {kCall, 3, 2, 0},
++    {kCall, 3, 3, 0},
++    {kCall, 3, 4, 0},
++};
++const Import ksite_callee_other_instance_imports[] = {
++    {1, 2, 0},
++};
++const HostCall ksite_callee_other_instance_tape[] = {
++    {nullptr, 0},
++};
++const char* const ksite_callee_other_instance_items[] = {
++    "module#1:sha=340e2ba5b1fe9de9fd42a473419b34cbc8cce0eb7370d10e631816e7ffd521ca:len=94",
++    "inst#1:mod=1:imports=",
++    "inst#2:mod=1:imports=",
++    "module#2:sha=e4f2d38693d94c50baf3ca2a3aea4d2803aa9eeea3c6be8bcc964102e0932ef1:len=178",
++    "inst#3:mod=2:imports=2.0",
++    "enter:3.1:caller=none",
++    "b:1",
++    "callee:2.0",
++    "b:110",
++    "enter:3.2:caller=none",
++    "b:1",
++    "callee:2.0",
++    "b:110",
++    "enter:3.3:caller=none",
++    "b:1",
++    "callee:2.0",
++    "enter:2.0:caller=none",
++    "b:11",
++    "enter:3.4:caller=none",
++    "b:1",
++    "callee:2.0",
++    "enter:2.0:caller=none",
++    "b:11",
++};
 +const uint8_t ksite_catch_ref_throw_ref_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
 +    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x01, 0x00, 0x03,
@@ -5273,6 +5495,33 @@ index 0000000..3dea090
 +    {nullptr, 0},
 +};
 +const char* const ksite_stack_overflow_items[] = {
++
++};
++const uint8_t ksite_stack_overflow_loop_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x01, 0x00, 0x03,
++    0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05,
++    0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02, 0x66, 0x30, 0x00, 0x00, 0x03, 0x6d, 0x65,
++    0x6d, 0x02, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00, 0x0a, 0x12, 0x01, 0x10, 0x04, 0x04,
++    0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x03, 0x40, 0x10, 0x00, 0x0b, 0x0b,
++};
++const Segment ksite_stack_overflow_loop_m0[] = {
++    {ksite_stack_overflow_loop_m0_0, 94, 1},
++};
++const Module ksite_stack_overflow_loop_modules[] = {
++    {ksite_stack_overflow_loop_m0, 1, 0},
++};
++const Step ksite_stack_overflow_loop_steps[] = {
++    {kNew, 0, 0, 0},
++    {kCall, 1, 0, 0},
++};
++const Import ksite_stack_overflow_loop_imports[] = {
++    {0, 0, 0},
++};
++const HostCall ksite_stack_overflow_loop_tape[] = {
++    {nullptr, 0},
++};
++const char* const ksite_stack_overflow_loop_items[] = {
 +
 +};
 +const uint8_t khand_legacy_exceptions_m0_0[] = {
@@ -6414,6 +6663,84 @@ index 0000000..3dea090
 +    "trap:1.2:Unreachable@113:frames=2",
 +    "unwind:1",
 +    "b:0",
++};
++const uint8_t kjspi_terminate_start_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1d, 0x02, 0x0f, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x10, 0x02, 0x0b, 0x0b, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x0b,
++};
++const Segment kjspi_terminate_start_m0[] = {
++    {kjspi_terminate_start_m0_0, 120, 1},
++};
++const Module kjspi_terminate_start_modules[] = {
++    {kjspi_terminate_start_m0, 1, 1},
++};
++const Step kjspi_terminate_start_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++};
++const Import kjspi_terminate_start_imports[] = {
++    {0, 0, 0},
++};
++const Action kjspi_terminate_start_a0[] = {{3, 0u, 0u, 0}};
++const HostCall kjspi_terminate_start_tape[] = {
++    {kjspi_terminate_start_a0, 1},
++};
++const char* const kjspi_terminate_start_items[] = {
++    "module#1:sha=f7338bcba250d811b024b6efe98a45dac0807615e8661063ab54a0b1960f8255:len=120",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:101",
++    "stop:1.2:term@P:frames=2",
++    "unwind:2",
++};
++const uint8_t kjspi_terminate_resumed_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x03, 0x02,
++    0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02,
++    0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03, 0x02, 0x66, 0x30, 0x00, 0x02, 0x02, 0x66, 0x31, 0x00,
++    0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02,
++    0x03, 0x0a, 0x1f, 0x02, 0x11, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10,
++    0x00, 0x10, 0x01, 0x10, 0x03, 0x0b, 0x0b, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01,
++    0x69, 0x0b,
++};
++const Segment kjspi_terminate_resumed_m0[] = {
++    {kjspi_terminate_resumed_m0_0, 130, 1},
++};
++const Module kjspi_terminate_resumed_modules[] = {
++    {kjspi_terminate_resumed_m0, 1, 2},
++};
++const Step kjspi_terminate_resumed_steps[] = {
++    {kNew, 0, 0, 2},
++    {kCallPromising, 1, 2, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_terminate_resumed_imports[] = {
++    {2, 0, 0},
++    {0, 0, 0},
++};
++const Action kjspi_terminate_resumed_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_terminate_resumed_a1[] = {{3, 0u, 0u, 0}};
++const HostCall kjspi_terminate_resumed_tape[] = {
++    {kjspi_terminate_resumed_a0, 1},
++    {kjspi_terminate_resumed_a1, 1},
++};
++const char* const kjspi_terminate_resumed_items[] = {
++    "module#1:sha=6abccaf2e1a912feaff8f3890011e99d083cd2cff02b6f3d4cbde4a9f98b596c:len=130",
++    "inst#1:mod=1:imports=h,h",
++    "enter:1.2:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "resume:1",
++    "b:001",
++    "stop:1.3:term@P:frames=2",
++    "unwind:2",
 +};
 +const uint8_t kjspi_js_between_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
@@ -10366,6 +10693,8 @@ index 0000000..3dea090
 +    {"site_call_indirect", ksite_call_indirect_modules, 2, ksite_call_indirect_steps, 7, ksite_call_indirect_imports, ksite_call_indirect_tape, 0, ksite_call_indirect_items, 26, 0, 25u, 15u},
 +    {"site_tail_calls", ksite_tail_calls_modules, 2, ksite_tail_calls_steps, 7, ksite_tail_calls_imports, ksite_tail_calls_tape, 0, ksite_tail_calls_items, 24, 0, 17u, 11u},
 +    {"site_tail_loop", ksite_tail_loop_modules, 1, ksite_tail_loop_steps, 2, ksite_tail_loop_imports, ksite_tail_loop_tape, 3, ksite_tail_loop_items, 6, 0, 9u, 10u},
++    {"site_term_prologue", ksite_term_prologue_modules, 1, ksite_term_prologue_steps, 2, ksite_term_prologue_imports, ksite_term_prologue_tape, 1, ksite_term_prologue_items, 6, 0, 2u, 3u},
++    {"site_term_loop_entry", ksite_term_loop_entry_modules, 1, ksite_term_loop_entry_steps, 2, ksite_term_loop_entry_imports, ksite_term_loop_entry_tape, 1, ksite_term_loop_entry_items, 6, 0, 2u, 2u},
 +    {"site_try_table_host_throw", ksite_try_table_host_throw_modules, 1, ksite_try_table_host_throw_steps, 3, ksite_try_table_host_throw_imports, ksite_try_table_host_throw_tape, 2, ksite_try_table_host_throw_items, 8, 0, 12u, 8u},
 +    {"site_try_table_clauses", ksite_try_table_clauses_modules, 1, ksite_try_table_clauses_steps, 5, ksite_try_table_clauses_imports, ksite_try_table_clauses_tape, 0, ksite_try_table_clauses_items, 21, 0, 9u, 11u},
 +    {"site_throw_unwind", ksite_throw_unwind_modules, 1, ksite_throw_unwind_steps, 3, ksite_throw_unwind_imports, ksite_throw_unwind_tape, 2, ksite_throw_unwind_items, 11, 0, 6u, 6u},
@@ -10383,10 +10712,12 @@ index 0000000..3dea090
 +    {"site_ref_static_branches", ksite_ref_static_branches_modules, 1, ksite_ref_static_branches_steps, 12, ksite_ref_static_branches_imports, ksite_ref_static_branches_tape, 0, ksite_ref_static_branches_items, 24, 0, 69u, 22u},
 +    {"site_ref_static_loops", ksite_ref_static_loops_modules, 1, ksite_ref_static_loops_steps, 7, ksite_ref_static_loops_imports, ksite_ref_static_loops_tape, 0, ksite_ref_static_loops_items, 14, 0, 246u, 42u},
 +    {"site_call_ref", ksite_call_ref_modules, 1, ksite_call_ref_steps, 8, ksite_call_ref_imports, ksite_call_ref_tape, 0, ksite_call_ref_items, 32, 0, 34u, 18u},
++    {"site_callee_other_instance", ksite_callee_other_instance_modules, 2, ksite_callee_other_instance_steps, 7, ksite_callee_other_instance_imports, ksite_callee_other_instance_tape, 0, ksite_callee_other_instance_items, 23, 0, 26u, 14u},
 +    {"site_catch_ref_throw_ref", ksite_catch_ref_throw_ref_modules, 1, ksite_catch_ref_throw_ref_steps, 7, ksite_catch_ref_throw_ref_imports, ksite_catch_ref_throw_ref_tape, 0, ksite_catch_ref_throw_ref_items, 29, 0, 33u, 12u},
 +    {"site_start_reenters", ksite_start_reenters_modules, 2, ksite_start_reenters_steps, 3, ksite_start_reenters_imports, ksite_start_reenters_tape, 2, ksite_start_reenters_items, 10, 0, 8u, 6u},
 +    {"site_overhead", ksite_overhead_modules, 1, ksite_overhead_steps, 2, ksite_overhead_imports, ksite_overhead_tape, 0, ksite_overhead_items, 0, 2, 360003u, 100001u},
 +    {"site_stack_overflow", ksite_stack_overflow_modules, 1, ksite_stack_overflow_steps, 2, ksite_stack_overflow_imports, ksite_stack_overflow_tape, 0, ksite_stack_overflow_items, 0, 1, 0u, 0u},
++    {"site_stack_overflow_loop", ksite_stack_overflow_loop_modules, 1, ksite_stack_overflow_loop_steps, 2, ksite_stack_overflow_loop_imports, ksite_stack_overflow_loop_tape, 0, ksite_stack_overflow_loop_items, 0, 1, 0u, 0u},
 +    {"hand_legacy_exceptions", khand_legacy_exceptions_modules, 1, khand_legacy_exceptions_steps, 7, khand_legacy_exceptions_imports, khand_legacy_exceptions_tape, 0, khand_legacy_exceptions_items, 29, 0, 0u, 0u},
 +    {"hand_call_ref", khand_call_ref_modules, 1, khand_call_ref_steps, 3, khand_call_ref_imports, khand_call_ref_tape, 0, khand_call_ref_items, 11, 0, 0u, 0u},
 +    {"hand_br_on_null", khand_br_on_null_modules, 1, khand_br_on_null_steps, 5, khand_br_on_null_imports, khand_br_on_null_tape, 0, khand_br_on_null_items, 10, 0, 0u, 0u},
@@ -10413,6 +10744,8 @@ index 0000000..3dea090
 +    {"jspi_refused", kjspi_refused_modules, 1, kjspi_refused_steps, 2, kjspi_refused_imports, kjspi_refused_tape, 1, kjspi_refused_items, 8, 0, 2u, 2u},
 +    {"jspi_resume_under_wasm", kjspi_resume_under_wasm_modules, 1, kjspi_resume_under_wasm_steps, 3, kjspi_resume_under_wasm_imports, kjspi_resume_under_wasm_tape, 2, kjspi_resume_under_wasm_items, 9, 0, 4u, 4u},
 +    {"jspi_resume_under_wasm_trap", kjspi_resume_under_wasm_trap_modules, 1, kjspi_resume_under_wasm_trap_steps, 3, kjspi_resume_under_wasm_trap_imports, kjspi_resume_under_wasm_trap_tape, 2, kjspi_resume_under_wasm_trap_items, 12, 0, 4u, 4u},
++    {"jspi_terminate_start", kjspi_terminate_start_modules, 1, kjspi_terminate_start_steps, 2, kjspi_terminate_start_imports, kjspi_terminate_start_tape, 1, kjspi_terminate_start_items, 6, 0, 2u, 3u},
++    {"jspi_terminate_resumed", kjspi_terminate_resumed_modules, 1, kjspi_terminate_resumed_steps, 3, kjspi_terminate_resumed_imports, kjspi_terminate_resumed_tape, 2, kjspi_terminate_resumed_items, 9, 0, 3u, 4u},
 +    {"jspi_js_between", kjspi_js_between_modules, 1, kjspi_js_between_steps, 4, kjspi_js_between_imports, kjspi_js_between_tape, 1, kjspi_js_between_items, 9, 0, 3u, 3u},
 +    {"fuzz_0", kfuzz_0_modules, 2, kfuzz_0_steps, 5, kfuzz_0_imports, kfuzz_0_tape, 2, kfuzz_0_items, 15, 0, 99u, 10u},
 +    {"fuzz_1", kfuzz_1_modules, 2, kfuzz_1_steps, 3, kfuzz_1_imports, kfuzz_1_tape, 0, kfuzz_1_items, 8, 0, 35u, 4u},
@@ -10439,18 +10772,18 @@ index 0000000..3dea090
 +    {"fuzz_29", kfuzz_29_modules, 2, kfuzz_29_steps, 3, kfuzz_29_imports, kfuzz_29_tape, 0, kfuzz_29_items, 18, 0, 207u, 17u},
 +    {"fuzz_30", kfuzz_30_modules, 2, kfuzz_30_steps, 4, kfuzz_30_imports, kfuzz_30_tape, 4, kfuzz_30_items, 17, 0, 253u, 28u},
 +};
-+constexpr size_t kScenarioCount = 80;
-+constexpr size_t kHandScenarioCount = 56;
++constexpr size_t kScenarioCount = 86;
++constexpr size_t kHandScenarioCount = 62;
 +
 +}  // namespace v8::internal::reb_wasm_flow_data
 +
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..694c437
+index 0000000..b52c6ca
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1649 @@
+@@ -0,0 +1,1682 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -11008,7 +11341,15 @@ index 0000000..694c437
 +      }
 +      if (step.kind == data::kSettle) {
 +        Settle(static_cast<size_t>(step.a), step.b != 0);
++        // A stack that the checkpoint resumes can be terminated, which ends
++        // the checkpoint and the scenario, as it ends a call.
++        v8::TryCatch try_catch(session_.isolate());
 +        session_.isolate()->PerformMicrotaskCheckpoint();
++        if (try_catch.HasTerminated() ||
++            session_.isolate()->IsExecutionTerminating()) {
++          session_.isolate()->CancelTerminateExecution();
++          break;
++        }
 +        continue;
 +      }
 +      const RebSession::Via via =
@@ -11360,6 +11701,13 @@ index 0000000..694c437
 +  RunScenarioNamed("site_tail_calls");
 +}
 +UNINITIALIZED_TEST(RebWasmSiteTailLoop) { RunScenarioNamed("site_tail_loop"); }
++// Termination at a prologue, and at a loop that is entered by falling into it.
++UNINITIALIZED_TEST(RebWasmSiteTermPrologue) {
++  RunScenarioNamed("site_term_prologue");
++}
++UNINITIALIZED_TEST(RebWasmSiteTermLoopEntry) {
++  RunScenarioNamed("site_term_loop_entry");
++}
 +UNINITIALIZED_TEST(RebWasmSiteTryTableHostThrow) {
 +  RunScenarioNamed("site_try_table_host_throw");
 +}
@@ -11382,6 +11730,10 @@ index 0000000..694c437
 +}
 +UNINITIALIZED_TEST(RebWasmSiteStackOverflow) {
 +  RunScenarioNamed("site_stack_overflow");
++}
++// The same with a loop in every frame: the overflow still stops in a prologue.
++UNINITIALIZED_TEST(RebWasmSiteStackOverflowLoop) {
++  RunScenarioNamed("site_stack_overflow_loop");
 +}
 +
 +// A stack that frames of 20,000 locals fill after a few calls.
@@ -11414,6 +11766,11 @@ index 0000000..694c437
 +  RunScenarioNamed("site_ref_static_loops");
 +}
 +UNINITIALIZED_TEST(RebWasmSiteCallRef) { RunScenarioNamed("site_call_ref"); }
++// An import that is a function of a second copy of another module, called
++// through call_indirect and call_ref and their tail forms.
++UNINITIALIZED_TEST(RebWasmSiteCalleeOtherInstance) {
++  RunScenarioNamed("site_callee_other_instance");
++}
 +UNINITIALIZED_TEST(RebWasmSiteCatchRefThrowRef) {
 +  RunScenarioNamed("site_catch_ref_throw_ref");
 +}
@@ -11485,6 +11842,15 @@ index 0000000..694c437
 +// JavaScript runs Wasm while a stack is suspended, and the stack resumes after.
 +UNINITIALIZED_TEST(RebWasmJspiJavaScriptBetween) {
 +  RunScenarioNamed("jspi_js_between");
++}
++
++// Termination crosses the stack switch: in a stack that promising started and
++// in a stack that a microtask resumed.
++UNINITIALIZED_TEST(RebWasmJspiTerminateStart) {
++  RunScenarioNamed("jspi_terminate_start");
++}
++UNINITIALIZED_TEST(RebWasmJspiTerminateResumed) {
++  RunScenarioNamed("jspi_terminate_resumed");
 +}
 +
 +// Legacy exceptions nested, with a delegate that skips a try, a rethrow that

@@ -120,6 +120,8 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmSiteCallIndirect",
     "test-reb-wasm-flow/RebWasmSiteTailCalls",
     "test-reb-wasm-flow/RebWasmSiteTailLoop",
+    "test-reb-wasm-flow/RebWasmSiteTermPrologue",
+    "test-reb-wasm-flow/RebWasmSiteTermLoopEntry",
     "test-reb-wasm-flow/RebWasmSiteTryTableHostThrow",
     "test-reb-wasm-flow/RebWasmSiteTryTableClauses",
     "test-reb-wasm-flow/RebWasmSiteThrowUnwind",
@@ -129,6 +131,7 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmSiteInstances",
     "test-reb-wasm-flow/RebWasmSiteManyImports",
     "test-reb-wasm-flow/RebWasmSiteStackOverflow",
+    "test-reb-wasm-flow/RebWasmSiteStackOverflowLoop",
     "test-reb-wasm-flow/RebWasmWordBoundaries",
     "test-reb-wasm-flow/RebWasmLandingWidths",
     "test-reb-wasm-flow/RebWasmLegacyExceptions",
@@ -153,6 +156,7 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmSiteRefStaticBranches",
     "test-reb-wasm-flow/RebWasmSiteRefStaticLoops",
     "test-reb-wasm-flow/RebWasmSiteCallRef",
+    "test-reb-wasm-flow/RebWasmSiteCalleeOtherInstance",
     "test-reb-wasm-flow/RebWasmSiteCatchRefThrowRef",
     "test-reb-wasm-flow/RebWasmLegacyNest",
     "test-reb-wasm-flow/RebWasmLiveValuesAcrossCalls",
@@ -180,6 +184,8 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmJspiResumeUnderWasm",
     "test-reb-wasm-flow/RebWasmJspiResumeUnderWasmTrap",
     "test-reb-wasm-flow/RebWasmJspiJavaScriptBetween",
+    "test-reb-wasm-flow/RebWasmJspiTerminateStart",
+    "test-reb-wasm-flow/RebWasmJspiTerminateResumed",
 ]
 
 

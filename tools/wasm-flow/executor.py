@@ -126,6 +126,13 @@ class World:
         s.cur = prev
         if stack.crash is not None:
             raise stack.crash
+        if stack.done and stack.error is not None and stack.error.kind == 'term':
+            # Termination is catchable by nobody: the unwinder walks across the stack switch (it
+            # takes the promise wrapper's handler only for an exception JavaScript can catch), so
+            # the exception goes on in whatever resumed or started the stack. Its Wasm frames
+            # there, if any, form a run of their own.
+            stack.error = None
+            raise InFlight('term')
 
     def call_promising(s, inst, fi, caller=None):
         """WebAssembly.promising(export)(): the export runs on a new stack until it suspends or

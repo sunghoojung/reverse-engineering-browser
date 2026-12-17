@@ -189,7 +189,8 @@ def run_scenario(sc):
             insts.append(w.instantiate(mods[step[1]], [binding(b) for b in step[2]]))
         elif step[0] == 'settle':
             w.settle(step[1], step[2])
-            w.drain()
+            if not drained(w):
+                break
         else:
             try:
                 if step[0] in ('callp', 'callpjs'):
@@ -199,8 +200,20 @@ def run_scenario(sc):
             except InFlight as e:
                 if e.kind == 'term':
                     break
-            w.drain()
+            if not drained(w):
+                break
     return w
+
+
+def drained(w):
+    """Runs the microtasks. False when termination ended one, which ends the scenario."""
+    try:
+        w.drain()
+    except InFlight as e:
+        if e.kind == 'term':
+            return False
+        raise
+    return True
 
 
 def finish(sc):
@@ -289,6 +302,13 @@ def hand_scenarios():
     m = module(1, [f0, f1, f2, Asm().call(1)])
     out.append(Scenario('site_tail_loop', [m], [('new', 0, [HOST])] + calls(1, 4),
                         [[], [], [('terminate',)]]))
+
+    # termination at a prologue, and at the header of a loop that is entered by falling into it (the
+    # back edge is site_br_loop): the host asks for it and the next stack check ends the run there
+    m = module(1, [Asm().call(0).call(2), Asm()])
+    out.append(Scenario('site_term_prologue', [m], [('new', 0, [HOST])] + calls(1, 1), [[('terminate',)]]))
+    m = module(1, [Asm().call(0).loop().end()])
+    out.append(Scenario('site_term_loop_entry', [m], [('new', 0, [HOST])] + calls(1, 1), [[('terminate',)]]))
 
     # try_table: a host exception caught by catch_all in the caller
     inner = Asm().call(0)
@@ -512,19 +532,23 @@ def hand_built_scenarios():
     out.append(Scenario('hand_multi_value', [raw], [('new', 0, [])] + calls(1, 0, 1, 2, 3, 4, 5, 6), items=items))
 
     # A legacy exception through nested tries. Each landing is named by the try that the throwing instruction
-    # sits in (the innermost one whose body, not its handler, holds it); a delegate forwards the exception and
-    # lands nowhere; a rethrow in a catch body lands in the try around it.
+    # sits in (the innermost one whose body, not its handler, holds it). A delegate lands too: the landing names
+    # the delegating try, and the one symbol that follows is the target try's (its width from the target's clauses,
+    # its value the clause taken); a delegate to the caller has no target try, so no symbol follows, and the frame
+    # is removed by the next unwind. A rethrow in a catch body lands in the try around it.
     m = Mod2()
     t0 = m.type()
     m.tags = [t0, t0]
     TRY, CATCH, THROW, RETHROW, DELEGATE, CATCH_ALL, END, EMPTY = 0x06, 0x07, 0x08, 0x09, 0x18, 0x19, 0x0B, 0x40
-    # try (try (try throw 0 delegate 1) catch 1 end) catch 0 end: the delegate skips the middle try.
+    # try (try (try throw 0 delegate 1) catch 1 end) catch 0 end: the delegate skips the middle try, so the
+    # landing names the innermost try and its symbol is the outer try's clause 0.
     skipping = bytes([TRY, EMPTY, TRY, EMPTY, TRY, EMPTY, THROW, 0, DELEGATE, 1, CATCH, 1, END, CATCH, 0, END])
     # try (try (try throw 0 catch 0 rethrow 0 end) catch 1 end) catch_all end: the rethrow misses the
     # middle try's only clause, which rethrows it into the outer try.
     rethrowing = bytes([TRY, EMPTY, TRY, EMPTY, TRY, EMPTY, THROW, 0, CATCH, 0, RETHROW, 0, END,
                         CATCH, 1, 0x01, END, CATCH_ALL, END])
-    # try throw 0 delegate 0: the exception is forwarded to the caller of the function.
+    # try throw 0 delegate 0: the exception is forwarded to the caller of the function: the landing names the
+    # try, no symbol follows, and the unwind that comes next removes the frame.
     to_caller = bytes([TRY, EMPTY, THROW, 0, DELEGATE, 0])
     for body in (skipping, rethrowing, to_caller):
         m.func(t0, body)
@@ -660,6 +684,12 @@ def model_scenarios():
     # Stack overflow: the depth is the machine's, so the cctest checks the shape of the stream.
     m = module(0, [Asm().call(0)])
     out.append(Scenario('site_stack_overflow', [m], [('new', 0, []), ('call', 1, 0)], check=CHECK_OVERFLOW))
+    # The same with a loop in every frame, which Liftoff gives a stack check of its own at the loop header.
+    # The frame is allocated before the prologue check, so the loop check stands at the same stack pointer
+    # as the prologue check of the same frame and never fails first: the overflow is still a stop in the
+    # prologue of the frame that does not fit.
+    m = module(0, [Asm().loop().call(0).end()])
+    out.append(Scenario('site_stack_overflow_loop', [m], [('new', 0, []), ('call', 1, 0)], check=CHECK_OVERFLOW))
     return out
 
 
@@ -757,6 +787,16 @@ def jspi_scenarios():
         m = module(2, [tail, Asm().call(1)])
         out.append(Scenario(label, [m], [('new', 0, [SUSP, HOST_IMPORT]), ('callp', 1, 2), ('call', 1, 3)],
                             [S1, [('settle', 0, 'value'), ('checkpoint',)]]))
+
+    # Termination crosses the stack switch, which the unwinder walks across when JavaScript cannot catch
+    # the exception: in a stack that WebAssembly.promising started, and in one a microtask resumed. The
+    # stop counts the frames of the stack, and the unwind removes them; nothing rejects a promise.
+    m = module(1, [Asm().call(0).call(2), Asm()])
+    out.append(Scenario('jspi_terminate_start', [m], [('new', 0, [HOST_IMPORT]), ('callp', 1, 1)],
+                        [[('terminate',)]]))
+    m = module(2, [Asm().call(0).call(1).call(3), Asm()])
+    out.append(Scenario('jspi_terminate_resumed', [m], [
+        ('new', 0, [SUSP, HOST_IMPORT]), ('callp', 1, 2), ('settle', 0, 'value')], [S1, [('terminate',)]]))
 
     # JavaScript runs Wasm while the stack is suspended, and the stack resumes after it: the
     # function that JavaScript calls enters on the central stack, whose frames are not the stack's.
@@ -858,6 +898,17 @@ def reference_scenarios():
                    Asm().ref_func(1).return_call_ref(0), Asm().ref_func(0).return_call_ref(0),
                    Asm().lget(4).return_call_ref(0), Asm().ref_func(2).lset(4).lget(4).call_ref(0)])
     out.append(Scenario('site_call_ref', [m], [('new', 0, [HOST])] + calls(1, *range(2, 9))))
+
+    # An import that is a function of another instance, called through call_indirect, call_ref and
+    # their tail forms. The callee module is instantiated twice and the caller imports the second
+    # instance, so that the stream must name instance 2 (not the caller's 3, and not the first copy of
+    # the same module).
+    m_callee = module(0, [Asm().const(1).if_().end()])
+    m = module(1, [Asm().const(0).call_indirect(), Asm().ref_func(0).call_ref(0),
+                   Asm().const(0).return_call_indirect(), Asm().ref_func(0).return_call_ref(0)],
+               table=[0])
+    out.append(Scenario('site_callee_other_instance', [m_callee, m],
+                        [('new', 0, []), ('new', 0, []), ('new', 1, [('wasm', 2, 0)])] + calls(3, 1, 2, 3, 4)))
 
     # catch_ref and catch_all_ref keep the exception, throw_ref throws it again; null is a trap.
     def keep(clauses, throw_tag):

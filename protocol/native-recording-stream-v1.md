@@ -59,6 +59,18 @@ is taken, after anything the deciding instruction called. Before a record is
 written the branch word in progress is finished, so a record always stands
 between the decisions before it and those after it.
 
+**Isolates.** With the flag set, V8 starts a stream in every isolate that
+reads a startup snapshot, so an isolate with no stream is one that builds a
+snapshot or has none to read. Such an isolate cannot make an instance of a Wasm
+module: V8 stops the process with a message at the instantiation, before any
+code of it can run, because generated code writes to the stream without a test.
+The flag does not belong in a process that builds a snapshot. An isolate that
+has a stream and no sink still records, in memory up to a bound and then as
+counted drops, and loses that when the isolate ends. V8 cannot know that no
+sink will come, so the embedder guarantees it: every isolate of a process that
+has the flag either gets a sink or is reported as one that has none, and a
+stream's coverage bits speak for that stream only.
+
 **Position.** A place in a stream is `(word, bits)`: `bits` decisions into the
 branch word at index `word`. Other evidence names a place by stream and word.
 
@@ -195,9 +207,9 @@ function index (bits 19..0).
 | `0x23` | `wasm_callee` | function reference | none |
 | `0x24` | `wasm_callee_host` | 0 | none |
 | `0x25` | `wasm_trap` | function reference | module offset of the instruction (low 32 bits), trap reason (high 32): the `MessageTemplate` value of the V8 named in `stream_begin`; Wasm frames on the stack |
-| `0x26` | `wasm_land` | function reference | module offset of the `try` or `try_table` opcode that owns the handler, Wasm frames removed above it. A legacy `delegate` forwards the exception and appends no landing of its own |
+| `0x26` | `wasm_land` | function reference | module offset of the `try` or `try_table` opcode whose handler the search took: the innermost one whose body holds the throwing call. Wasm frames removed above it. For a legacy `try` that ends in `delegate`, this is the delegating `try`, and the symbol that follows is the target's: see *Legacy `delegate`* under Exceptions |
 | `0x27` | `wasm_unwind` | Wasm frames removed | none |
-| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode, one in an atomic wait that termination ends the offset of that instruction. A stop is written before the exception that follows it is created |
+| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode, one in an atomic wait that termination ends the offset of that instruction. A stack overflow's stop is written before the exception that follows it is created, because creating it can run script. A termination's stop is written when the interrupt handling has ended the execution, which runs no script, and before any frame is removed: another thread can request termination at any moment, so V8 never tests for a request and handles it afterwards, which would end frames with no stop |
 | `0x29` | `wasm_grow` | memory index | old pages, new pages or 2^64 - 1 for a refusal. Only the `memory.grow` instruction writes it; `WebAssembly.Memory.grow` from JavaScript does not |
 | `0x2a` | `wasm_suspend` | stack number: the suspended stack, numbered from 1 in the order the isolate first used them | one word: the Wasm frames the stack holds when it suspends. It can be 0, after a tail call to the suspending import |
 | `0x2b` | `wasm_resume` | stack number | none |
@@ -218,7 +230,7 @@ function that overflows the stack in its own prologue counts too.
 | `br_table` with *n* targets besides the default | the smallest width that holds 0..n, at least 1; the clamped index, so *n* is the default. It is the position in the table, not the depth of the label it selects |
 | `br` to a loop | 1, always 1. A `br_if`, `br_table` or `br_on_*` that names a loop appends its own decision and nothing more |
 | after any call that is not a tail call returns | 1, always 0 |
-| at a landing, for a handler with *n* clauses | the smallest width that holds 0..n; the clause taken, or *n* for none |
+| at a landing, for a handler with *n* clauses | the smallest width that holds 0..n; the clause taken, or *n* for none. After a legacy `delegate` the handler is the target's, see Exceptions |
 
 `call_indirect`, `call_ref` and their tail forms append `wasm_callee` or
 `wasm_callee_host` after their checks pass. A direct call appends nothing: the
@@ -295,6 +307,49 @@ stack also ends a run, whether the exception is a trap, a throw or a rejection
 resumed into the suspended frame. The search ends in `wasm_land` (its
 count is the run directly above the handler, which then has no `wasm_unwind`),
 in `js_catch`, or at a host frame with neither.
+
+**Legacy `delegate`.** A `try ... delegate N` has no clause. It forwards the
+exception to the block that `N` names, counted outward from the block that
+encloses the `try` (0 is that block). A target that is itself ended by
+`delegate` hands the exception on the same way, so the exception reaches the
+first target that no `delegate` ends. V8 takes the handler of the delegating
+`try`, so the landing names that `try`, the innermost one whose body holds the
+throwing call, and never the target. What follows depends on the target:
+
+- A `try` of the same function: one decision symbol follows the landing and
+  belongs to the *target*. Its width comes from the target's clause count *n*
+  and its value is the clause taken, or *n* for none (every `catch` of the
+  target names another tag). For none, the exception goes on from the target,
+  and a further `wasm_land` follows when an enclosing handler takes it, as after
+  a rethrow.
+- The caller, when `N` names the function's own label: no symbol follows,
+  because no clause is tested. The frame is not landed in. It counts among the
+  frames of the next `wasm_unwind`, or of the `wasm_land` that a handler in a
+  caller takes.
+
+The `try_table` instruction has no `delegate`; its landing names the
+`try_table` and is followed by its own symbol as the Decisions table says.
+
+## What the Wasm records do not carry
+
+Two outcomes have no Wasm record. A reader that needs them takes them from the
+record that does carry them, and a reader that has only the Wasm records must
+not guess.
+
+- **A host function that a tail call reached with no Wasm frame below.** The
+  frame that tail-called it is gone, so when the host function returns or throws
+  there is no frame to give a return bit or a `wasm_unwind`, and nothing is
+  appended. A JavaScript host function leaves its own records: the `Return` it
+  executes in its decision path, and for an exception `js_unwind` for each of its
+  frames, then `js_catch` where one takes it. A native host function leaves none
+  in this stream, except for the outside inputs it reads.
+- **Whether a promise a stack waited on was fulfilled or rejected, when the stack
+  holds no Wasm frame (*K* = 0).** `wasm_resume` carries no mode. With *K* of
+  1 or more, a rejection shows in the resumed frame as `wasm_land` or
+  `wasm_unwind`, and a fulfilment as neither. With *K* = 0 nothing in the Wasm
+  records tells them apart. The microtask that resumes the stack is a promise
+  reaction, so the `task_begin` that starts it says how the promise settled:
+  task kind 4 for a fulfil reaction, 5 for a reject reaction.
 
 ## Outside inputs
 

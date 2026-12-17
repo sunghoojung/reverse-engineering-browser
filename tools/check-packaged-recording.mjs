@@ -152,7 +152,7 @@ export async function checkPackagedRecording({ app, browser, environment }) {
     const report = JSON.parse(await readFile(join(session, "recording-verification.json"), "utf8"));
     assert.equal(report.complete, false, "a recording of no stream is not complete");
     assert.equal(report.closed, true);
-    assert.equal(report.unlisted_streams, 0);
+    assert.deepEqual(report.unlisted_streams, []);
     assert.match(await readFile(join(session, "recording-verification.txt"), "utf8"), /result: NOT COMPLETE/);
     assert.match(await readFile(join(session, "recording-verification.txt"), "utf8"), /it holds no stream, so nothing was recorded/);
     assert.equal(processesOf(recorder).filter((line) => line.includes(summary.folder)).length, 0, "the recorder ended with the session");

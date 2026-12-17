@@ -125,7 +125,7 @@ python3 - "$SESSION/recording-verification.json" <<'PY'
 import json, sys
 r = json.load(open(sys.argv[1]))
 assert r["complete"] is True and r["closed"] is True and r["manifest_readable"] is True
-assert r["incomplete"] == [] and r["unlisted_streams"] == 0
+assert r["incomplete"] == [] and r["unlisted_streams"] == []
 assert r["whole_streams"] == len(r["streams"]) >= 1
 assert all(s["whole"] and not s["failures"] for s in r["streams"])
 print("complete:", r["whole_streams"], "streams")

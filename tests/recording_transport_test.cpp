@@ -12,6 +12,8 @@
 #include <sys/un.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
@@ -66,6 +68,76 @@ const StreamVerdict* Find(const VerifyReport& report, const std::uint64_t stream
 
 std::string Describe(const VerifyReport& report) {
   return "\n" + FormatReport(report);
+}
+
+// -- The socket a service listens on ---------------------------------------------
+
+// The launcher starts the browser, and a test its client, as soon as a service's
+// socket file exists. So the file may not exist before the service listens: a
+// client that comes in between is refused, and the browser then leaves the
+// recorder alone for ten seconds.
+void TestSocketFileAppearsOnlyOnceItListens() {
+  const TempDirectory directory("socket");
+  const std::string path = directory.path() + "/service.sock";
+  sockaddr_un address{};
+  address.sun_family = AF_UNIX;
+  if (path.size() >= sizeof(address.sun_path)) {
+    Check(false, "the test's socket path is short enough");
+    return;
+  }
+  std::copy(path.begin(), path.end(), address.sun_path);
+  int refused = 0;
+  int unseen = 0;
+  for (int round = 0; round < 400; ++round) {
+    std::atomic<bool> watching{false};
+    std::atomic<int> result{-1};
+    std::thread client([&] {
+      const int descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
+      const std::uint64_t deadline = NowMs() + 10'000;
+      watching.store(true);
+      while (access(path.c_str(), F_OK) != 0 && NowMs() < deadline) {
+      }
+      if (connect(descriptor, reinterpret_cast<const sockaddr*>(&address),
+                  static_cast<socklen_t>(sizeof(address))) == 0) {
+        result.store(0);
+      } else {
+        result.store(errno);
+      }
+      close(descriptor);
+    });
+    while (!watching.load()) {
+      std::this_thread::yield();
+    }
+    std::string error;
+    const int listener = reb::ListenOnLocalSocket(path, error);
+    client.join();
+    Check(listener >= 0, "the service listens: " + error);
+    refused += result.load() == ECONNREFUSED ? 1 : 0;
+    unseen += result.load() != 0 && result.load() != ECONNREFUSED ? 1 : 0;
+    close(listener);
+    unlink(path.c_str());
+  }
+  Check(refused == 0 && unseen == 0,
+        "every client that sees the file can connect: " + std::to_string(refused) + " refused, " +
+            std::to_string(unseen) + " failed otherwise, of 400");
+
+  std::string error;
+  const int listener = reb::ListenOnLocalSocket(path, error);
+  struct stat status {};
+  Check(listener >= 0 && lstat(path.c_str(), &status) == 0 && S_ISSOCK(status.st_mode) &&
+            (status.st_mode & 0777) == 0600,
+        "the socket file is there and user-only: " + error);
+  const ino_t first = status.st_ino;
+  const int second = reb::ListenOnLocalSocket(path, error);
+  Check(second < 0 && lstat(path.c_str(), &status) == 0 && status.st_ino == first,
+        "a second service is refused and replaces nothing");
+  std::size_t entries = 0;
+  for ([[maybe_unused]] const auto& entry : std::filesystem::directory_iterator(directory.path())) {
+    ++entries;
+  }
+  Check(entries == 1, "nothing but the socket is left in the folder, found " +
+                          std::to_string(entries) + " entries");
+  close(listener);
 }
 
 // -- A producer that ends --------------------------------------------------------
@@ -1249,6 +1321,7 @@ int main(const int argc, char* argv[]) {
     void (*run)();
   };
   const Step steps[] = {
+      {"socket file appears once it listens", TestSocketFileAppearsOnlyOnceItListens},
       {"ended stream", TestEndedStream},
       {"producers killed at random moments", TestKilledAtRandomMoments},
       {"producers killed after every store", TestKilledAfterEveryStore},

@@ -26,6 +26,27 @@ counts a later push. The run fails if no kill landed in the window within its
 trial budget (`--trials`, `--cap`), because then it would not have exercised
 the stuck slot.
 
+The writers take their numbers the way a page process does, from the queue's
+own sequence word (`NativeSequenceCounter`), and count each record a full ring
+refuses and each one admission turns away. After every kill the parent builds
+the stream's end record figures from the shared words with the overlay's own
+`RendererStreamEndCounts` and requires the ledger to close exactly:
+
+```text
+issued = stored + queue_drops + refused_events + unpublished_events
+```
+
+A number the dead process took and never offered to the ring is
+`unpublished_events`, so nothing is unaccounted for whatever instruction the
+kill landed on.
+
+`every step` is the deterministic half: a child kills itself with SIGKILL at
+each named step of taking a number, writing and publishing (before taking a
+number, after taking one, after claiming its slot, after publishing it, after
+counting a drop, after counting a refusal, after claiming a Mojo send, after the
+send), and the parent requires the exact figures that step must leave
+(`stored`, drops, refused, Mojo, unpublished) as well as the identity.
+
 The live consumer is unchanged: while the queue is open it still stops at an
 unpublished slot, because there the slot may be published a moment later. The
 check covers that state too.
@@ -35,14 +56,20 @@ again under the thread sanitizer.
 
 ## What it printed
 
-One run on the development machine (numbers differ from run to run, as above):
+One run on the development machine while about fifty other builds were running
+(numbers differ from run to run, as above):
 
 | writer threads | kills | left a stuck slot | before: stranded, none counted | after: recovered, slots counted |
 | --- | --- | --- | --- | --- |
-| 2 | 80 | 54 | 517 (9.6 per kill, worst 433) | all of them, 58 slots counted, 0 silent |
-| 4 | 80 | 62 | 245 (4.0 per kill, worst 63) | all of them, 75 slots counted, 0 silent |
+| 2 | 80 | 9 | 24 (2.7 per such kill, worst 5) | all of them, 9 slots counted as unpublished, 0 silent |
+| 4 | 80 | 16 | 61 (3.8 per such kill, worst 9) | all of them, 20 slots counted as unpublished, 0 silent |
+
+Over those runs 30.9 and 23.6 million numbers were issued; every one that was
+not stored was a counted drop (19.1 and 14.6 million), a counted refusal (2.4
+and 1.8 million) or an unpublished number (71 and 144, at most one per writer
+thread in a kill), and none was unaccounted for.
 
 `tools/native-probe-admission` and `apps/reb-event-demo` check the other half of
-the contract on the same queue: the numbers a page process issues reach the
-queue's sequence words, and the words never move backwards.
-
+the contract on the same queue: the numbers a page process issues come from the
+queue's sequence word, a number is never taken twice, and numbering ends when
+the queue is closed or replaced.

@@ -3,25 +3,31 @@
 // License, v. 2.0. If a copy of the MPL was not distributed with this file,
 // You can obtain one at https://mozilla.org/MPL/2.0/.
 
-// What killing a renderer does to the real NativeProbeQueue, before and after
-// the closed-bit protocol (README.md in this directory).
+// What killing a renderer does to the real NativeProbeQueue and the sequence
+// numbers in it, before and after the closed-bit protocol and the shared
+// counter (README.md in this directory).
 //
-// The child process stands in for a renderer: P producer threads push records
-// into a shared mapping flat out. The parent stands in for the browser: it
-// drains the way the live consumer does (TryPop), kills the child at a seeded
+// The child process stands in for a renderer: P producer threads each take a
+// number from the queue (NativeProbeQueue::TakeSequences, as the page's sink
+// does) and push a record flat out, counting what a full queue refuses and
+// what admission turns away. The parent stands in for the browser: it drains
+// the way the live consumer does (TryPop), kills the child at a seeded
 // pseudo-random moment, and then drains what is left twice on the same queue.
 //
 //   before: TryPop only, as FinishAfterExit did. A slot claimed by a producer
 //           that died before it published it stops TryPop for good, so every
 //           record published behind it stays stranded and nothing counts it.
-//   after:  Close(), then TryPopClosed and SkipUnpublished, as the host does.
-//           Every published record is recovered and each slot that was
-//           claimed and never published is counted.
+//   after:  Close(), then TryPopClosed and SkipUnpublished, as the host does,
+//           and the stream's end counts from RendererStreamEndCounts, the
+//           function the host calls. Every published record is recovered, each
+//           number a killed thread had taken and not finished is counted as
+//           unpublished, and issued = stored + drops + refused + unpublished.
 //
-// Timing only decides how often a kill lands inside a producer's claim to
+// Timing only decides how often a kill lands inside a producer's take to
 // publish window. The assertions below are accounting identities that hold
 // for every timing, and the run fails if no kill landed in the window within
 // the trial budget, because then it would not have exercised what it claims.
+// EveryStep kills a single writer deterministically at each step instead.
 #include <sys/mman.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -36,11 +42,13 @@
 #include <cstring>
 #include <memory>
 #include <random>
+#include <set>
 #include <string>
 #include <thread>
 #include <vector>
 
 #include "native_probe_queue.h"
+#include "native_stream_ledger.h"
 
 namespace {
 
@@ -86,13 +94,24 @@ NativeProbeQueue* MapQueue() {
     threads.emplace_back([queue, index] {
       const std::uint32_t thread = static_cast<std::uint32_t>(index) + 1;
       NativeProbeEvent event = MakeEvent(thread, 0);
-      for (std::uint64_t number = 0;; ++number) {
+      for (std::uint64_t iteration = 1;; ++iteration) {
+        // The number first, as the sink takes it, then the record. A kill
+        // anywhere from here to the publish leaves this number unpublished.
+        const std::uint64_t number = queue->TakeSequences(1);
+        if (number == 0) {
+          continue;
+        }
+        if (thread % 2 == 0 && iteration % 7 == 0) {
+          // Admission turned this record away after it took its number.
+          queue->NoteNumberUnadmitted();
+          continue;
+        }
         event.header.sequence_number = number;
         event.header.monotonic_time_ns = Stamp(thread, number);
-        // Wait for room. This keeps the ring full so producers sit between
-        // their claim and their publish as often as they can.
-        while (!queue->TryPushUncounted(event)) {
-        }
+        // A full queue refuses the record and counts the number as dropped, so
+        // the ring stays full and producers sit between their claim and their
+        // publish as often as they can.
+        static_cast<void>(queue->TryPush(event));
       }
     });
   }
@@ -107,27 +126,32 @@ NativeProbeQueue* MapQueue() {
 // claimed and not published is the record after the last one seen.
 class Writers {
  public:
-  explicit Writers(const int producers) : next_(static_cast<std::size_t>(producers), 0) {}
+  explicit Writers(const int producers) : last_(static_cast<std::size_t>(producers), 0) {}
 
   void See(const NativeProbeEvent& event) {
     const std::uint32_t thread = event.header.thread_id;
-    Require(thread >= 1 && thread <= next_.size(), "record from an unknown writer thread");
-    std::uint64_t& next = next_[thread - 1];
-    Require(event.header.sequence_number == next, "a writer's records arrive in order, no hole");
-    Require(event.header.monotonic_time_ns == Stamp(thread, next), "a record arrives intact");
-    ++next;
+    Require(thread >= 1 && thread <= last_.size(), "record from an unknown writer thread");
+    std::uint64_t& last = last_[thread - 1];
+    const std::uint64_t number = event.header.sequence_number;
+    Require(number > last, "a writer's records arrive in the order it numbered them");
+    Require(event.header.monotonic_time_ns == Stamp(thread, number), "a record arrives intact");
+    Require(numbers_.insert(number).second, "no number is stored twice");
+    last = number;
+    lowest_ = lowest_ == 0 ? number : std::min(lowest_, number);
+    highest_ = std::max(highest_, number);
+    ++total_;
   }
 
-  [[nodiscard]] std::uint64_t Total() const {
-    std::uint64_t total = 0;
-    for (const std::uint64_t count : next_) {
-      total += count;
-    }
-    return total;
-  }
+  [[nodiscard]] std::uint64_t Total() const { return total_; }
+  [[nodiscard]] std::uint64_t Lowest() const { return lowest_; }
+  [[nodiscard]] std::uint64_t Highest() const { return highest_; }
 
  private:
-  std::vector<std::uint64_t> next_;
+  std::vector<std::uint64_t> last_;
+  std::set<std::uint64_t> numbers_;
+  std::uint64_t total_ = 0;
+  std::uint64_t lowest_ = 0;
+  std::uint64_t highest_ = 0;
 };
 
 struct Trial {
@@ -141,10 +165,16 @@ struct Trial {
   std::uint64_t recovered = 0;
   std::uint64_t unpublished = 0;
   bool stuck = false;
+  // The stream's end counts, as the host computes them after the drain.
+  std::uint64_t issued = 0;
+  std::uint64_t drops = 0;
+  std::uint64_t refused = 0;
+  std::uint64_t unpublished_numbers = 0;
 };
 
 Trial RunTrial(const int producers, const std::chrono::microseconds live) {
   NativeProbeQueue* const queue = MapQueue();
+  queue->BeginSequences(1);
   const pid_t child = fork();
   Require(child >= 0, "fork");
   if (child == 0) {
@@ -213,10 +243,37 @@ Trial RunTrial(const int producers, const std::chrono::microseconds live) {
           "the closed drain reaches exactly what TryPop left");
   Require(trial.unpublished == 0 || trial.before_stranded >= trial.unpublished,
           "a stuck slot strands at least itself");
+  // The stream's end counts, from the function the host calls after the same
+  // drain, against what the writers actually did.
+  const std::uint64_t popped_total = popped_by_pop + trial.recovered;
+  reb::NativeStreamObserved observed;
+  observed.popped_records = popped_total;
+  observed.lowest_number = writers.Lowest();
+  observed.highest_number = writers.Highest();
+  const reb::NativeStreamEndCounts counts = reb::RendererStreamEndCounts(*queue, observed);
+  Require(counts.first_sequence == 1 && counts.last_sequence + 1 == queue->NextSequence() &&
+              queue->SequencesRetired(),
+          "the queue holds the last number issued, and Close() ended the numbering");
+  trial.issued = counts.last_sequence - counts.first_sequence + 1;
+  trial.drops = counts.queue_drops;
+  trial.refused = counts.refused_events;
+  trial.unpublished_numbers = counts.unpublished_events;
+  Require(trial.issued == popped_total + counts.queue_drops + counts.burned_sequences +
+                              counts.refused_events + counts.unpublished_events,
+          "issued = stored + drops + burned + refused + unpublished");
+  Require(counts.burned_sequences == 0, "a producer burns no number");
+  // A thread holds one number at a time, so a kill leaves at most one per
+  // thread that is neither stored nor counted. Were any number lost to a
+  // process-local counter, this remainder would grow without bound.
+  Require(counts.unpublished_events <= static_cast<std::uint64_t>(producers),
+          "at most one unpublished number per writer thread");
+  Require(counts.unpublished_events >= trial.unpublished,
+          "every claimed slot that was never published is an unpublished number");
   // Nothing is left and nothing more is reachable.
   Require(queue->TryPopClosed(event) == NativeProbeQueue::ClosedPop::kDone,
           "the closed queue is drained");
   const std::uint64_t dropped_before = queue->DroppedCount();
+  Require(queue->TakeSequences(1) == 0, "a closed queue issues no number");
   Require(!queue->TryPush(MakeEvent(1, 0)), "a closed queue refuses a push");
   Require(queue->DroppedCount() == dropped_before + 1, "the refused push is counted");
   Require(queue->EnqueuePosition() == trial.claimed, "a refused push claims nothing");
@@ -235,6 +292,13 @@ struct Summary {
   std::uint64_t unpublished_worst = 0;
   std::uint64_t published_total = 0;
   std::uint64_t silent_after = 0;
+  // The numbers the writers issued and what became of those that were not
+  // stored, over every kill.
+  std::uint64_t issued_total = 0;
+  std::uint64_t drops_total = 0;
+  std::uint64_t refused_total = 0;
+  std::uint64_t unpublished_numbers_total = 0;
+  std::uint64_t unpublished_numbers_worst = 0;
 };
 
 Summary RunWriters(const int producers, const int trials, const int cap) {
@@ -256,6 +320,12 @@ Summary RunWriters(const int producers, const int trials, const int cap) {
       summary.stranded_worst = std::max(summary.stranded_worst, trial.before_stranded);
       summary.recovered_total += trial.recovered;
     }
+    summary.issued_total += trial.issued;
+    summary.drops_total += trial.drops;
+    summary.refused_total += trial.refused;
+    summary.unpublished_numbers_total += trial.unpublished_numbers;
+    summary.unpublished_numbers_worst =
+        std::max(summary.unpublished_numbers_worst, trial.unpublished_numbers);
     summary.unpublished_total += trial.unpublished;
     summary.unpublished_worst = std::max(summary.unpublished_worst, trial.unpublished);
     summary.silent_after += trial.claimed - (trial.live_popped + trial.before_popped +
@@ -271,14 +341,177 @@ void Report(const int producers, const Summary& summary) {
       "  before: %.1f records silently stranded per such kill (worst %llu), %llu in all, none "
       "counted\n"
       "  after:  %.1f records recovered per such kill, %llu slots counted as unpublished (worst "
-      "%llu in one kill), %llu records silently lost\n",
+      "%llu in one kill), %llu records silently lost\n"
+      "  numbers: %llu issued; of those not stored, %llu dropped by a full queue, %llu refused "
+      "at admission, %llu unpublished (worst %llu in one kill, at most one per thread), none "
+      "unaccounted\n",
       producers, summary.trials, summary.stuck, static_cast<double>(summary.stranded_total) / stuck,
       static_cast<unsigned long long>(summary.stranded_worst),
       static_cast<unsigned long long>(summary.stranded_total),
       static_cast<double>(summary.recovered_total) / stuck,
       static_cast<unsigned long long>(summary.unpublished_total),
       static_cast<unsigned long long>(summary.unpublished_worst),
-      static_cast<unsigned long long>(summary.silent_after));
+      static_cast<unsigned long long>(summary.silent_after),
+      static_cast<unsigned long long>(summary.issued_total),
+      static_cast<unsigned long long>(summary.drops_total),
+      static_cast<unsigned long long>(summary.refused_total),
+      static_cast<unsigned long long>(summary.unpublished_numbers_total),
+      static_cast<unsigned long long>(summary.unpublished_numbers_worst));
+}
+
+// One writer, killed at each step of taking a number, writing a record and
+// publishing it, and the ledger it leaves. Deterministic: the child kills
+// itself, so every step is hit and none is left to timing. The numbers are the
+// queue's own, so a kill between taking one and doing anything with it leaves
+// it unpublished, exactly.
+enum class Step : int {
+  kBeforeTake,
+  kAfterTake,
+  kAfterClaim,
+  kAfterPublish,
+  kAfterDropCount,
+  kAfterUnadmittedCount,
+  kAfterMojoClaim,
+  kAfterMojoSend,
+};
+
+struct Expected {
+  // Records stored from the ring, then those that arrived over Mojo.
+  std::uint64_t stored;
+  std::uint64_t mojo;
+  std::uint64_t drops;
+  std::uint64_t refused;
+  std::uint64_t unpublished;
+};
+
+// What the single writer of EveryStep leaves for each step, over its three whole
+// records and the one it is killed in.
+Expected ExpectedAt(const Step step) {
+  switch (step) {
+    case Step::kBeforeTake:
+      return {3, 0, 0, 0, 0};
+    case Step::kAfterTake:
+    case Step::kAfterClaim:
+      return {3, 0, 0, 0, 1};
+    case Step::kAfterPublish:
+      return {4, 0, 0, 0, 0};
+    case Step::kAfterDropCount:
+      return {3, 0, 1, 0, 0};
+    case Step::kAfterUnadmittedCount:
+      return {3, 0, 0, 1, 0};
+    case Step::kAfterMojoClaim:
+      // Claimed before the send, but the browser received nothing: it believes
+      // the smaller count, so the number is unpublished.
+      return {3, 0, 0, 0, 1};
+    case Step::kAfterMojoSend:
+      // Claimed, sent and received: handed over, whole.
+      return {3, 1, 0, 0, 0};
+  }
+  return {};
+}
+
+void EveryStep() {
+  for (int index = 0; index <= static_cast<int>(Step::kAfterMojoSend); ++index) {
+    const auto step = static_cast<Step>(index);
+    NativeProbeQueue* const queue = MapQueue();
+    queue->BeginSequences(1);
+    const pid_t child = fork();
+    Require(child >= 0, "fork");
+    if (child == 0) {
+      const auto die = [] {
+        kill(getpid(), SIGKILL);
+        _exit(1);
+      };
+      // Three whole records.
+      for (int whole = 0; whole < 3; ++whole) {
+        const std::uint64_t number = queue->TakeSequences(1);
+        if (!queue->TryPush(MakeEvent(1, number))) {
+          _exit(2);
+        }
+      }
+      if (step == Step::kBeforeTake) {
+        die();
+      }
+      if (step == Step::kAfterDropCount) {
+        // Fill the ring, so the next push is refused and counted.
+        while (queue->TryPushUncounted(MakeEvent(1, 0))) {
+        }
+      }
+      const std::uint64_t number = queue->TakeSequences(1);
+      if (step == Step::kAfterTake) {
+        die();
+      }
+      if (step == Step::kAfterClaim) {
+        static_cast<void>(queue->ClaimWithoutPublishingForTesting());
+        die();
+      }
+      if (step == Step::kAfterUnadmittedCount) {
+        queue->NoteNumberUnadmitted();
+        die();
+      }
+      if (step == Step::kAfterMojoClaim || step == Step::kAfterMojoSend) {
+        queue->NoteNumbersSentByMojo(1);
+        die();
+      }
+      static_cast<void>(queue->TryPush(MakeEvent(1, number)));
+      die();
+    }
+    int status = 0;
+    Require(
+        waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
+        "the writer was killed at its step");
+    // The browser: close, drain, count, as the host does for an exited process.
+    queue->Close();
+    NativeProbeEvent event;
+    Writers writers(1);
+    std::uint64_t popped = 0;
+    std::uint64_t filler = 0;
+    for (bool done = false; !done;) {
+      switch (queue->TryPopClosed(event)) {
+        case NativeProbeQueue::ClosedPop::kPopped:
+          // The records the ring-filling child pushed carry no number.
+          if (event.header.sequence_number == 0) {
+            ++filler;
+          } else {
+            writers.See(event);
+            ++popped;
+          }
+          break;
+        case NativeProbeQueue::ClosedPop::kUnpublished:
+          queue->SkipUnpublished();
+          break;
+        case NativeProbeQueue::ClosedPop::kDone:
+          done = true;
+          break;
+      }
+    }
+    static_cast<void>(filler);
+    // The Mojo pipe stands in as a count: the browser received the record only
+    // if the writer lived to send it.
+    const std::uint64_t mojo_received = step == Step::kAfterMojoSend ? 1 : 0;
+    reb::NativeStreamObserved observed;
+    observed.popped_records = popped;
+    observed.mojo_received = mojo_received;
+    observed.lowest_number = writers.Lowest();
+    observed.highest_number = writers.Highest();
+    const reb::NativeStreamEndCounts counts = reb::RendererStreamEndCounts(*queue, observed);
+    const std::uint64_t issued = counts.last_sequence - counts.first_sequence + 1;
+    const Expected expected = ExpectedAt(step);
+    Require(popped == expected.stored, "every record that was published is stored");
+    Require(counts.queue_drops == expected.drops, "a refused push is a counted drop");
+    Require(counts.refused_events == expected.refused, "an unadmitted number is counted");
+    Require(counts.unpublished_events == expected.unpublished,
+            "the number a writer died holding is unpublished, exactly");
+    Require(counts.burned_sequences == 0, "no number is burned");
+    Require(issued == popped + mojo_received + counts.queue_drops + counts.refused_events +
+                          counts.unpublished_events + counts.burned_sequences,
+            "issued = stored + drops + burned + refused + unpublished at this step");
+    munmap(queue, sizeof(NativeProbeQueue));
+  }
+  std::printf(
+      "every step: a writer killed before taking a number, after taking one, after claiming its "
+      "slot, after publishing it, after counting a drop, after counting a refusal, and after "
+      "claiming a Mojo send leaves a ledger that closes exactly\n");
 }
 
 // The other states, which need no kill: a queue nobody wrote to closes empty,
@@ -329,6 +562,7 @@ int main(int argc, char** argv) {
   }
   try {
     CheckStates();
+    EveryStep();
     for (const int producers : {2, 4}) {
       const Summary summary = RunWriters(producers, trials, std::max(cap, trials));
       Report(producers, summary);

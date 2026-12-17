@@ -2,7 +2,10 @@
 //! site: the request, the worker's answer, its validation, and the
 //! candidate list the resolution document shows.
 use super::{BOM, CANDIDATE_LIMIT, CONTEXT_CHARS, Saved, URL_BYTES, parse_sites_file, script_text};
-use crate::error::{Error, Result};
+use crate::{
+    error::{Error, Result},
+    lone_surrogates,
+};
 use reb_js_lexer::invocation_site::{self, Index, Query};
 use serde_json::{Value, json};
 
@@ -61,11 +64,24 @@ fn identifier(value: &str) -> bool {
         && chars.all(|c| c == '$' || c == '_' || c.is_alphanumeric())
 }
 
+/// Why `raw` has no script text. A site key is the digest of strict UTF-8
+/// text (protocol/native-js-invocation-v1.md), which a lone surrogate's
+/// three-byte form is not, so such a script names no site.
+fn not_script_text(raw: &[u8]) -> Error {
+    if lone_surrogates::display(raw).1 > 0 {
+        Error::bad(
+            "Artifact holds a lone surrogate; invocation sites need strict UTF-8 text, so none can name it",
+        )
+    } else {
+        Error::bad("Artifact is not valid UTF-8 JavaScript")
+    }
+}
+
 /// The BOM-free script text the worker indexes.
 pub fn indexed_text(raw: &[u8]) -> Result<&str> {
     script_text(raw)
         .map(|(text, _)| text)
-        .ok_or_else(|| Error::bad("Artifact is not valid UTF-8 JavaScript"))
+        .ok_or_else(|| not_script_text(raw))
 }
 
 /// The answer to `target` from the index of the artifact's script text, in
@@ -77,8 +93,7 @@ pub fn answer(
     target: &Target,
     index: &std::result::Result<Index, String>,
 ) -> Result<Value> {
-    let (text, bom) =
-        script_text(raw).ok_or_else(|| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
+    let (text, bom) = script_text(raw).ok_or_else(|| not_script_text(raw))?;
     if let Target::Offset(offset) = target
         && (*offset < bom || *offset >= raw.len() || !text.is_char_boundary(offset - bom))
     {

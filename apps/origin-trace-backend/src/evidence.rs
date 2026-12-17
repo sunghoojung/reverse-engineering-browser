@@ -198,6 +198,10 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
                 "request_stack",
                 "stack_script",
                 "compiled_script",
+                "webassembly_streaming",
+                "webassembly_embedder_compile",
+                "webassembly_imported",
+                "webassembly_deserialized",
             ]
             .contains(&origin)
             || (artifact["kind"] == "wasm_guest_adapter" && origin != "native_wasm_guest")

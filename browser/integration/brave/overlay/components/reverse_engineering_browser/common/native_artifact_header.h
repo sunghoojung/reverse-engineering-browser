@@ -72,6 +72,15 @@ enum class NativeArtifactCaptureOrigin : std::uint16_t {
   kRequestStack = 12,
   kStackScript = 13,
   kCompiledScript = 14,
+  // Which way the module object was made when none of the three JavaScript
+  // API calls above was it (protocol/native-wasm-dispatch-v1.md):
+  // compileStreaming and instantiateStreaming, an embedder compile such as an
+  // ES module import, a module received through structured clone or IndexedDB,
+  // and one rebuilt from V8's code cache.
+  kWebAssemblyStreaming = 15,
+  kWebAssemblyEmbedderCompile = 16,
+  kWebAssemblyImported = 17,
+  kWebAssemblyDeserialized = 18,
 };
 
 // Transient views: emitters must copy before returning. The script identity is

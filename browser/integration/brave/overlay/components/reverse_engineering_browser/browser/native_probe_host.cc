@@ -965,7 +965,7 @@ void NativeProbeHost::CaptureGeneratedArtifact(const std::uint16_t kind,
       static_cast<NativeArtifactKind>(kind),
       static_cast<NativeArtifactCaptureOrigin>(capture_origin), creator_event_id,
       execution_context_id, frame_id, source_url, std::move(content), 0, std::move(on_refused),
-      std::move(content_released));
+      std::move(content_released), RendererOsPid());
 }
 
 void NativeProbeHost::SendNativeStackArtifactRefused(const std::uint64_t creator_event_id) {

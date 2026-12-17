@@ -267,6 +267,24 @@ void Admission(const std::filesystem::path& output) {
                                         "fixture://source", mojo_base::BigBuffer(script_text)) == 0,
           "Page script text refused outside content capture");
   }
+  // A refusal names the renderer record that made the text: its sequence as the
+  // parent and its process in initiator_process_id. Without the process the
+  // sequence could be any renderer's, so none is claimed.
+  Check(sink.CaptureGeneratedArtifact(reb::NativeArtifactKind::kJavaScript,
+                                      reb::NativeArtifactCaptureOrigin::kCompiledScript, 9, 1,
+                                      kFrame, "fixture://source", mojo_base::BigBuffer(script_text),
+                                      0, {}, {}, 4242) == 0 &&
+            events.back().header.type == NativeProbeType::kArtifactCaptureFailed &&
+            Payload(events.back()) == "script_source_capture_disabled" &&
+            events.back().header.parent_event_id == 9 &&
+            events.back().header.initiator_process_id == 4242,
+        "A refused script source names its record and its renderer");
+  Check(sink.CaptureGeneratedArtifact(
+            reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kCompiledScript,
+            9, 1, kFrame, "fixture://source", mojo_base::BigBuffer(script_text)) == 0 &&
+            events.back().header.parent_event_id == 0 &&
+            events.back().header.initiator_process_id == 0,
+        "A creator in no named process is not claimed as a parent");
   reb::NativeProbeSession::Get().request_content = true;
 
   const std::vector<std::uint8_t> empty;
@@ -292,6 +310,16 @@ void Admission(const std::filesystem::path& output) {
   Check(events.back().header.type == NativeProbeType::kArtifactCaptureFailed &&
             Payload(events.back()) == "disk_reserve",
         "Real negative ACK yields failure, not exact success");
+  const auto lost = sink.CaptureGeneratedArtifact(
+      reb::NativeArtifactKind::kJavaScript, reb::NativeArtifactCaptureOrigin::kCompiledScript, 9, 1,
+      kFrame, "fixture://lost", mojo_base::BigBuffer(script_text), 0, {}, {}, 4242);
+  Check(lost != 0, "Compiled script text accepted for the receiver to refuse");
+  Receive(rejecting, lost, true, reb::ArtifactReceiveStatus::kDiskReserve);
+  Check(events.back().header.type == NativeProbeType::kArtifactCaptureFailed &&
+            events.back().header.artifact_id == lost && Payload(events.back()) == "disk_reserve" &&
+            events.back().header.parent_event_id == 9 &&
+            events.back().header.initiator_process_id == 4242,
+        "A refusal after the transfer names the record and renderer too");
   const auto event_count = events.size();
   NativeArtifactCaptureSink::TransferCompleted(rejected,
                                                reb::NativeArtifactReceiveStatus::kAccepted);

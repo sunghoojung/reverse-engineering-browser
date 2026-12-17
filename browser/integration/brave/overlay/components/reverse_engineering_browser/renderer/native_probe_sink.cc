@@ -2357,7 +2357,11 @@ void NativeProbeSink::SendGeneratedArtifact(const NativeArtifactKind kind,
       (kind == NativeArtifactKind::kWasm &&
        (capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyCompile ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyModule ||
-        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate)) ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyStreaming ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyImported ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyDeserialized)) ||
       (kind == NativeArtifactKind::kCanvasDataUrl &&
        capture_origin == NativeArtifactCaptureOrigin::kCanvasToDataUrl && creator_event_id != 0 &&
        execution_context_id == 0) ||

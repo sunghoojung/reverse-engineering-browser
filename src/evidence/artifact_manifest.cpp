@@ -112,7 +112,10 @@ bool ParseManifestRecord(const std::string_view line,
         capture_origin != "canvas_to_data_url" && capture_origin != "runtime_typed_array" &&
         capture_origin != "runtime_allocating_script" && capture_origin != "native_wasm_guest" &&
         capture_origin != "network_request" && capture_origin != "request_stack" &&
-        capture_origin != "stack_script" && capture_origin != "compiled_script") {
+        capture_origin != "stack_script" && capture_origin != "compiled_script" &&
+        capture_origin != "webassembly_streaming" &&
+        capture_origin != "webassembly_embedder_compile" &&
+        capture_origin != "webassembly_imported" && capture_origin != "webassembly_deserialized") {
       return false;
     }
     position = origin_end + std::string_view("\",\"kind\":\"").size();

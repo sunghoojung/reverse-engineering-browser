@@ -160,7 +160,11 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
       header.capture_origin == ArtifactCaptureOrigin::kRequestStack ||
       header.capture_origin == ArtifactCaptureOrigin::kStackScript ||
-      header.capture_origin == ArtifactCaptureOrigin::kCompiledScript;
+      header.capture_origin == ArtifactCaptureOrigin::kCompiledScript ||
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyStreaming ||
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized;
   const bool compatible_origin =
       header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
       header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
@@ -175,7 +179,11 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       (header.kind == ArtifactKind::kWasm &&
        (header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyCompile ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyModule ||
-        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyInstantiate)) ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyInstantiate ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyStreaming ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized)) ||
       (header.kind == ArtifactKind::kCanvasDataUrl &&
        header.capture_origin == ArtifactCaptureOrigin::kCanvasToDataUrl) ||
       (header.kind == ArtifactKind::kBytecodeBuffer &&
@@ -254,6 +262,14 @@ const char* ArtifactCaptureOriginName(const ArtifactCaptureOrigin origin) noexce
       return "request_stack";
     case ArtifactCaptureOrigin::kStackScript:
       return "stack_script";
+    case ArtifactCaptureOrigin::kWebAssemblyStreaming:
+      return "webassembly_streaming";
+    case ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile:
+      return "webassembly_embedder_compile";
+    case ArtifactCaptureOrigin::kWebAssemblyImported:
+      return "webassembly_imported";
+    case ArtifactCaptureOrigin::kWebAssemblyDeserialized:
+      return "webassembly_deserialized";
     case ArtifactCaptureOrigin::kUnknown:
       return "unknown";
   }

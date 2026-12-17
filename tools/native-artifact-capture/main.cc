@@ -326,6 +326,25 @@ void Corpus(reb::ArtifactReceiver& receiver, const std::filesystem::path& output
   Check(compiled_id != 0, "Compiled script text accepted in content capture");
   Receive(receiver, compiled_id);
 
+  // Every way V8 makes a module object has a capture origin of its own, so a
+  // stored module says which path created it. A script cannot claim one.
+  const std::vector<std::uint8_t> module_bytes{0, 'a', 's', 'm', 1, 0, 0, 0};
+  for (const auto origin : {reb::NativeArtifactCaptureOrigin::kWebAssemblyStreaming,
+                            reb::NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile,
+                            reb::NativeArtifactCaptureOrigin::kWebAssemblyImported,
+                            reb::NativeArtifactCaptureOrigin::kWebAssemblyDeserialized}) {
+    const auto module_id = NativeArtifactCaptureSink::Get().CaptureGeneratedArtifact(
+        reb::NativeArtifactKind::kWasm, origin, 0, 71, kFrame, "https://fixture.test/module.wasm",
+        mojo_base::BigBuffer(module_bytes));
+    Check(module_id != 0, "A module made through any V8 path is accepted");
+    Receive(receiver, module_id);
+    CheckCapture(module_id, 0, 0);
+    Check(NativeArtifactCaptureSink::Get().CaptureGeneratedArtifact(
+              reb::NativeArtifactKind::kJavaScript, origin, 0, 71, kFrame,
+              "https://fixture.test/module.js", mojo_base::BigBuffer(source)) == 0,
+          "A script cannot claim a Wasm creation path");
+  }
+
   const auto runtime = Start(105);
   std::vector<std::uint8_t> initialized(32, 0);
   initialized[0] = 1;

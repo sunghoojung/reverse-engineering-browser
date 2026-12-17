@@ -73,6 +73,15 @@ enum class ArtifactCaptureOrigin : std::uint16_t {
   // A JavaScript source retained because a request stack named it.
   kStackScript = 13,
   kCompiledScript = 14,
+  // Which way the module object was made when none of the three JavaScript
+  // API calls above was it (protocol/native-wasm-dispatch-v1.md):
+  // compileStreaming and instantiateStreaming, an embedder compile such as an
+  // ES module import, a module received through structured clone or IndexedDB,
+  // and one rebuilt from V8's code cache.
+  kWebAssemblyStreaming = 15,
+  kWebAssemblyEmbedderCompile = 16,
+  kWebAssemblyImported = 17,
+  kWebAssemblyDeserialized = 18,
 };
 
 struct ArtifactHeader final {

@@ -2224,7 +2224,7 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..79d556d
+index 0000000..90025c1
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
 @@ -0,0 +1,1917 @@
@@ -3558,7 +3558,7 @@ index 0000000..79d556d
 +}
 +
 +void RebHostInputs::RecordMemoryLimit(uint32_t which, uint64_t size) {
-+  RecordRead(5, which, {size});
++  RecordRead(5, 0, {which, size});
 +}
 +
 +void RebHostInputs::RecordStackOverflow(uint64_t used, uint64_t limit) {

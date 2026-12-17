@@ -235,11 +235,12 @@ chips.formatEvidenceTime(ns);   // {text: '+12.345 s', title, exact}; timeElemen
   shows on keyboard focus or after a short hover, stays while the pointer is
   on it, and Escape hides it. Captured values are always inserted as text.
 
-The status bar is four slots: the connection chip (Live, Stored, Ended,
+The status bar is five slots: the connection chip (Live, Stored, Ended,
 Stopped, Degraded, Not responding, Offline or Malformed, whose facts list the
 session, backend, broker, artifact receiver, retained evidence and last
-update), the request count, one gap chip and **Local only**, which is hidden
-while the session on screen has data sharing on. The gap chip totals lost
+update), the request count, one gap chip, an ended session's completeness chip
+and **Local only**, which is hidden while the session on screen has data
+sharing on. The gap chip totals lost
 evidence, in the tone of the worst class. A sampling budget counts times a
 limit filled and a policy exclusion is the session's own choice, so neither is
 a lost record: both are named beside the total (`14 gaps · capture limits`),
@@ -254,9 +255,26 @@ index catches up) and Traffic's `N failed` chip, which is the Failed filter.
 A line leads with **Incomplete capture** and the loss tone when any class is
 loss, and with **Capture limits** and the limit tone otherwise. A dismissed line stays hidden for the session until a class it did not hold
 appears; the status bar keeps every count meanwhile.
-`node tools/check-evidence-chips.mjs` (run by `make javascript-check`)
-exercises every block in a LinkeDOM document, and the rendered suite drives
-the status bar and gap chips from the keyboard in the packaged app.
+An ended live session also shows its completeness verdict, read once from
+`GET /api/session/completeness` (the contract is
+[`capture-completeness-v1`](../../protocol/capture-completeness-v1.md)): **Capture
+complete** (ok tone), **Complete, with exclusions** and **Not proven complete**
+(limit tone) or **Capture incomplete** (loss tone). The backend decides; the
+chip only words it. Its panel says in a sentence what the word means and lists
+what is missing, one row per cause, losses first, then what is not shown, then
+what was left out on purpose, each row labeled with that class (**Lost**, **Not
+shown**, **Left out**) so the tone is never the only channel, with the cause's
+exact count and the backend's own sentence as text. The first twelve causes are
+listed and the rest are counted. When the answer did not read the stored files
+back, its qualifier is the panel's note. A read that fails draws **Completeness
+not read** in the neutral tone, never a verdict, and is tried again after 30
+seconds; a session that is not ended, or is stored evidence with no live
+session, shows no chip and reads nothing, and leaving an ended session clears
+it.
+`node tools/check-evidence-chips.mjs` and `node tools/check-completeness-footer.mjs`
+(run by `make javascript-check`) exercise the chip blocks and the verdict chip in
+a LinkeDOM document, and the rendered suite drives the status bar, the gap chip
+and the ended session's completeness chip from the keyboard in the packaged app.
 
 ## Connected investigations
 

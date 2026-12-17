@@ -300,6 +300,41 @@ extension OriginTraceRenderedUITests {
         XCTAssertGreaterThan(rows, 0, "\(size.name): the session's requests are shown")
         try await assertLayout(ui, ".titlebar", "\(size.name) ended session titlebar")
         try await ui.screenshot("ended-session-review-\(size.name)")
+        // The footer says in words whether the ended session holds everything
+        // its capture produced. This folder holds no broker or receiver stop
+        // record, so it can never read complete, and its panel names why.
+        let chip = "#completeness-status .ev-chip"
+        try await ui.waitUntil("document.querySelector('\(chip)')?.dataset.key === 'completeness'", "\(size.name): the completeness verdict did not show in the footer")
+        let completeness = try await ui.json("""
+          ({hidden: document.querySelector('#completeness-status').hidden, text: document.querySelector('\(chip)-text').textContent,
+            tone: document.querySelector('\(chip)').dataset.tone, name: document.querySelector('\(chip)').getAttribute('aria-label'),
+            clipped: [...document.querySelectorAll('.statusbar .ev-chip-text')].filter(text => text.scrollWidth > text.clientWidth).map(text => text.textContent)})
+          """)
+        let phrases = ["Not proven complete", "Capture incomplete"]
+        XCTAssertEqual(completeness["hidden"] as? Bool, false, "\(size.name): \(completeness)")
+        XCTAssertTrue(phrases.contains(completeness["text"] as? String ?? ""), "\(size.name): a session without stop records reads unproven or incomplete, never complete: \(completeness)")
+        XCTAssertTrue(["limit", "loss"].contains(completeness["tone"] as? String ?? ""), "\(size.name): \(completeness)")
+        XCTAssertEqual(completeness["clipped"] as? [String], [], "\(size.name): the footer's labels are not cut off: \(completeness)")
+        try await assertLayout(ui, ".statusbar", "\(size.name) ended session status bar")
+        // Enter opens the panel, which lists what is missing, worst first, and
+        // Escape closes it and returns focus to the chip.
+        _ = try await ui.value("(document.querySelector('\(chip)').focus(), true)")
+        try await ui.key(36, "\r")
+        try await ui.waitUntil("document.querySelector('\(chip)').getAttribute('aria-expanded') === 'true'", "\(size.name): Enter did not open the completeness chip")
+        let missing = try await ui.value("[...document.querySelectorAll('#completeness-status .ev-panel-label')].map(label => label.textContent).join(' | ')") as? String ?? ""
+        XCTAssertNotNil(missing.range(of: #"^(Lost|Not shown|Left out): "#, options: .regularExpression), "\(size.name): the panel names what is missing: \(missing)")
+        let lede = try await ui.value("document.querySelector('#completeness-status .ev-panel-lede')?.textContent ?? ''") as? String ?? ""
+        XCTAssertFalse(lede.isEmpty, "\(size.name): the panel says in a sentence what the word means")
+        try await assertFullyVisible(ui, "#completeness-status .ev-panel", "\(size.name) completeness panel")
+        try await assertInert(ui, "\(size.name) completeness panel")
+        try await ui.park()
+        try await ui.waitUntil("document.querySelector('.ev-tip')?.hidden ?? true", "\(size.name): a hover tooltip stayed over the completeness panel")
+        try await ui.screenshot("ended-session-completeness-\(size.name)")
+        try await lightScreenshot(ui, "ended-session-completeness", size.name, scope: "#completeness-status .ev-panel")
+        try await ui.key(53, "\u{1b}")
+        let closed = try await ui.json("({expanded: document.querySelector('\(chip)').getAttribute('aria-expanded'), focused: document.activeElement === document.querySelector('\(chip)')})")
+        XCTAssertEqual(closed["expanded"] as? String, "false", "\(size.name): Escape closes the completeness panel: \(closed)")
+        XCTAssertEqual(closed["focused"] as? Bool, true, "\(size.name): Escape returns focus to the chip: \(closed)")
       }
       // New Live Session leaves the review for the configured workspace.
       try await openStartPanel(ui)

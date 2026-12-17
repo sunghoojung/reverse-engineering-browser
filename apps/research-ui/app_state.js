@@ -281,6 +281,9 @@
         // An ended live session opened for review: its evidence stays, and it
         // captures nothing more.
         sessionEnded: false,
+        // The ended session's completeness verdict for the status bar:
+        // idle, loading, ready or failed (see noteSessionCompleteness).
+        completeness: {status: 'idle', answer: null, reason: '', at: 0, pending: false},
         captureControlsAvailable: false,
         // 'stop' or 'clear' while its POST runs. The generation changes when an
         // action starts and ends, so an overlapping event poll is discarded.
@@ -297,6 +300,7 @@
         sessionContent: document.querySelector('#session-content'),
         broker: document.querySelector('#broker-status'),
         gaps: document.querySelector('#gap-status'),
+        completeness: document.querySelector('#completeness-status'),
         requestCount: document.querySelector('#request-count'),
         requestCountLabel: document.querySelector('#request-count-label'),
         requestSummary: document.querySelector('#request-summary'),

@@ -37,9 +37,18 @@ constexpr std::uint64_t kReserveFileBytes = 2 * 1024 * 1024;
 // commits, not at the unlink. APFS took up to three seconds for it in a test that
 // removed a 2 MiB file from a full 48 MiB volume, and a manifest written at once
 // after the reserve was handed back was refused for room until then. It is tried
-// again, this far apart, for `room_wait_ms` (ten seconds), by a recorder that has
-// already stopped storing and has nothing else to do.
+// again, this far apart, until `room_wait_ms` (ten seconds) after the first
+// refusal has passed, by a recorder that has already stopped storing and has
+// nothing else to do. The limit is a time and not a number of attempts: an
+// attempt that writes and syncs a file on a struggling volume takes as long as
+// it takes (21 seconds were seen for ten counted).
 constexpr std::chrono::milliseconds kRoomRetryWait{100};
+
+std::int64_t SteadyNowNs() noexcept {
+  return std::chrono::duration_cast<std::chrono::nanoseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 
 bool MakeDirectory(const std::string& path, std::string& error) {
   if (mkdir(path.c_str(), 0700) == 0) {
@@ -717,7 +726,6 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
   const std::string final_path = ManifestPath(options_.directory);
   const std::string temporary = final_path + ".tmp";
   bool released_reserve = false;
-  int room_retries_left = static_cast<int>(options_.room_wait_ms / kRoomRetryWait.count());
   for (;;) {
     const int descriptor = open(temporary.c_str(), O_CREAT | O_TRUNC | O_WRONLY | O_CLOEXEC, 0600);
     int failure = descriptor < 0 ? errno : 0;
@@ -759,6 +767,9 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
       // it: the recorder stops storing first, and a store that is already
       // running ends before the space comes back.
       released_reserve = true;
+      std::int64_t unset = 0;
+      room_deadline_ns_.compare_exchange_strong(
+          unset, SteadyNowNs() + static_cast<std::int64_t>(options_.room_wait_ms) * 1'000'000);
       const std::string reason =
           "the disk is full, so the manifest is written into the space kept back for it";
       StopForDiskFull(reason);
@@ -774,8 +785,8 @@ bool Recorder::WriteManifestFile(const Manifest& manifest, std::string& error) {
       Trace("reserve-released");
       continue;
     }
-    if ((failure == ENOSPC || failure == EDQUOT) && released_reserve && room_retries_left > 0) {
-      --room_retries_left;
+    if ((failure == ENOSPC || failure == EDQUOT) && released_reserve &&
+        SteadyNowNs() < room_deadline_ns_.load()) {
       std::this_thread::sleep_for(kRoomRetryWait);
       continue;
     }

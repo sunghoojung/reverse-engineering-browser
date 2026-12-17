@@ -63,6 +63,10 @@ struct RecorderOptions final {
   // "manifest-durable", "reserve-released", "ring-unlinked:<stream>"). Empty in
   // service.
   std::function<void(const std::string&)> trace;
+  // For tests: called from the drain thread, outside the fault guard, with the
+  // stream number, just before a batch of words is read from a ring. A test
+  // shortens the ring file here, so the read faults for certain. Empty in service.
+  std::function<void(std::uint64_t)> before_read;
   // Stands for rename(2) where the manifest replaces its older self, so that a
   // test can make the volume refuse exactly that step. Null: the real one.
   std::function<int(const char*, const char*)> rename;
@@ -141,6 +145,9 @@ class Recorder final {
   bool DrainPass(bool check_liveness);
   bool DrainStream(detail::Stream& stream, bool check_liveness);
   bool StoreWords(detail::Stream& stream, std::uint64_t to);
+  // The batch copied out of a ring under the fault guard, then hashed and written
+  // outside it. Drain thread only.
+  std::vector<std::uint64_t> staging_;
   void PublishChunks(detail::Stream& stream);
   // Whether `bytes` more can be stored and leave the disk reserve free, asked of
   // the volume each time: another writer can take the space at any moment.
@@ -205,6 +212,11 @@ class Recorder final {
   std::atomic<bool> stop_sync_{false};
   std::atomic<bool> stop_heartbeat_{false};
   std::atomic<bool> disk_full_{false};
+  // When the manifest stops being retried for room, as steady-clock nanoseconds:
+  // set once, by the first write that had to give the reserve back, and shared by
+  // every later write, so that the whole stop is bounded and not each attempt
+  // of it. Zero until then.
+  std::atomic<std::int64_t> room_deadline_ns_{0};
   std::atomic<bool> manifest_dirty_{true};
   std::atomic<std::uint64_t> words_stored_{0};
   std::atomic<std::uint64_t> streams_sealed_{0};

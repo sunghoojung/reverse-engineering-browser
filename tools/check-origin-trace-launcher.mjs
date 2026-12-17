@@ -319,7 +319,7 @@ setInterval(() => {}, 1000);
     const verifier = join(directory, "verifier");
     await writeFile(verifier, `#!/bin/sh
 case "$1" in --json-out) printf '{}\\n' > "$2"; shift 2;; esac
-printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE\\n' "$1"
+printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
 `, {mode: 0o700});
     const recordingSetup = scenario.recording ? `complete_recording=1
 session_id=7
@@ -425,7 +425,7 @@ ${monitor}`);
       const markedFailures = output.split("\n").filter(line => line.startsWith("REB_LIVE_SESSION_FAILURE: "));
       if (scenario.recording) {
         const restarted = scenario.crash ? "; the recorder had to be started again 1 time" : "";
-        const verdict = `Recording COMPLETE (2 of 2 streams are whole)${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
+        const verdict = `Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); 2 of 2 streams are whole${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
         assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}. ${verdict}`]);
         // Brave stops first. The recorder is asked to stop only once Brave is
         // gone, because a page thread that outlived it would wait for nothing.

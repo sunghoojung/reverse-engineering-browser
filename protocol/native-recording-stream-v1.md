@@ -286,9 +286,12 @@ a full recorder. Reading the process ID as 0 and removing the file afterwards
 would let a page claim a ring that nobody reads.
 
 A page writes the whole header of a ring it holds, so the recorder believes a
-ring's process ID, thread ID and kind only as the claim it saw first, and takes
-a process ID that falls back to 0 or to the retired value after a claim as a
-stream it cannot trust (`lost`). It believes `finished` only within the ring:
+ring's process ID and thread ID only as the claim it saw first. The thread kind
+it reads again on every beat while the stream is live, the one that seals it
+included, because a thread can learn its kind after it claims (a worker's global
+scope is made after its isolate), and it takes a value from 1 to 6 only: the
+kind labels the stream and is no evidence. It takes a process ID that falls back to 0 or to the retired
+value after a claim as a stream it cannot trust (`lost`). It believes `finished` only within the ring:
 more than one word behind what it has stored, or further ahead than the
 capacity, seals the stream as `lost` with the reason that the counters are not
 believed. The recorder also expects a page to truncate its ring file: a fault
@@ -335,10 +338,12 @@ The recorder writes `recording/` in the session folder:
 The folder and its files, the ring files included, are readable by the user only
 (0700 and 0600). They hold page source, module bytes, event copies and, later,
 values from the network, so they are sensitive capture like retained request
-content: `capture clear` removes them, evidence packages never contain them, and
-the recorder stops with `disk_full` before it would leave less free disk than
-the artifact receiver's reserve. Over MCP, blobs and input values follow the
-content permission; counts, offsets and function numbers do not need it.
+content: evidence packages never contain them, and the recorder stops with
+`disk_full` before it would leave less free disk than the artifact receiver's
+reserve. They stay in the session's `recording` folder until that folder is
+deleted; `capture clear` does not remove them in this version. Over MCP, blobs
+and input values follow the content permission; counts, offsets and function
+numbers do not need it.
 
 While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of
 each stream the manifest does not yet list as sealed, which a recorder started
@@ -359,6 +364,17 @@ page when no thread writes its words any more (the thread ended, gave up
 waiting, or its process is gone). A stream sealed while its thread may still
 write keeps its size, since a store into a block that is gone would end the
 page. The count is not an event: a page can raise it until the recorder ends.
+
+A volume can refuse the last manifest for room even after the reserve is handed
+back, because a file system returns the blocks of a removed file some time later
+(APFS: up to several seconds). The recorder tries again until 10 seconds after
+the first refusal, a time for the whole stop and not for each attempt. A
+manifest that was never written leaves the recording open, which a reader does
+not find complete.
+
+A recorder that was started by a process ends, as a stop would end it, when that
+process is gone (the launcher was killed): it drains what the producers wrote
+and closes the manifest, since nothing else would stop it.
 
 A recorder started again over a folder that holds chunk files reads a sealed
 chunk again only when it differs from the digest in the manifest it replaces;
@@ -403,8 +419,9 @@ whole session.
 A stream is whole when all of this holds, and a reader checks it from the files
 alone:
 
-1. The manifest is closed, lists the stream as `ended` or `producer_gone`, and
-   lists no reason, no unlisted stream folder and no thread that found no ring.
+1. The manifest is closed, lists the stream as `ended` or `producer_gone`, says
+   the producer discarded no words (`discarded_words` 0), and lists no reason,
+   no unlisted stream folder and no thread that found no ring.
    A recording that holds no stream is not complete: nothing was recorded.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.

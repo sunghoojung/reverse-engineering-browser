@@ -419,6 +419,14 @@ StreamVerdict VerifyStream(const std::string& directory,
              StreamStateMeaning(stream.state));
   }
 
+  // Words the producer discarded after it gave up never reached the recorder,
+  // whatever state the stream ends in.
+  if (stream.discarded_words != 0) {
+    Fail(verdict, 1,
+         "the producer discarded " + std::to_string(stream.discarded_words) +
+             " words after it gave up");
+  }
+
   // Condition 2: the chunks the manifest lists, and no others.
   std::uint64_t listed_words = 0;
   for (const ChunkRecord& chunk : stream.chunks) {
@@ -608,7 +616,13 @@ std::string FormatReport(const VerifyReport& report) {
   out +=
       "  condition 5, that the decoder consumes every word and finds every function, module\n"
       "  and blob, is not checked here\n";
-  out += std::string("  result: ") + (report.complete() ? "COMPLETE" : "NOT COMPLETE") + "\n";
+  // What was checked goes in the verdict itself: the decoder did not run, so
+  // COMPLETE here says conditions 1 to 4 hold and nothing more.
+  out += std::string("  result: ") +
+         (report.complete()
+              ? "COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)"
+              : "NOT COMPLETE") +
+         "\n";
   return out;
 }
 

@@ -53,6 +53,11 @@ struct Options final {
   // Adopt and seal what a previous recorder left, then end. For a recorder
   // that died: no producer can be waited for and no socket is opened.
   bool recover_only = false;
+  // The process that started this recorder, as it was at the start. A recorder
+  // runs for as long as its session does and is stopped by it; one whose parent
+  // is gone (the launcher was killed) has nobody left to stop it, and the
+  // browser it records would wait for it for good. Zero: no parent to watch.
+  pid_t parent_pid = 0;
 };
 
 void PrintUsage(const char* program) {
@@ -314,6 +319,16 @@ void AcceptConnections(const int listener,
   while (!StopSignal::Requested() && !recorder.disk_full()) {
     const StopSignal::Wait wait = StopSignal::Readable(listener, 500);
     ReapConnections(connections, false);
+    // A process that loses its parent is adopted by another (launchd, or a
+    // subreaper), so a changed parent is how it knows. It stops as a SIGTERM
+    // would stop it, sent to itself so that the connection threads, which wait on
+    // the same stop, end too: the streams are drained and the manifest closed.
+    if (options.parent_pid > 1 && getppid() != options.parent_pid) {
+      std::cerr << "Recorder: the process that started it is gone, so it stops and closes the "
+                   "recording\n";
+      raise(SIGTERM);
+      break;
+    }
     if (wait == StopSignal::Wait::kStopped) {
       break;
     }
@@ -397,6 +412,8 @@ int main(const int argc, char* argv[]) {
   }
   if (options.recover_only) {
     options.recorder.end_grace_ms = 0;
+  } else {
+    options.parent_pid = getppid();
   }
 
   std::string error;

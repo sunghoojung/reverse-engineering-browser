@@ -134,7 +134,7 @@ finish_recording() {
   local verdict whole
   verdict="$(sed -n 's/^  result: //p' "${recording_verification_text}" | tail -n 1)"
   whole="$(sed -n 's/^  \(.* streams are whole\)$/\1/p' "${recording_verification_text}" | tail -n 1)"
-  recording_summary="Recording ${verdict:-NOT COMPLETE}${whole:+ (${whole})}"
+  recording_summary="Recording ${verdict:-NOT COMPLETE}${whole:+; ${whole}}"
   if [[ "${recorder_exit_status}" == 3 ]]; then
     recording_summary+=": the recorder stopped because the disk filled, so the streams end where it did"
   fi

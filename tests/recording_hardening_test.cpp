@@ -18,6 +18,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <memory>
 #include <mutex>
@@ -335,6 +336,190 @@ void TestTruncatedRing() {
   RunTruncation(20, "found by size");
   RunTruncation(600000, "found by the fault");
 }
+
+// A page shortens its ring while the recorder is reading it to store words, the
+// moment the first version of the store held a lock in the guard: the jump out
+// of the fault left the lock held, every later store and the end of the recording
+// blocked, and other pages stalled for 30 seconds. `before_read` shortens the
+// file just before a batch is read, so the read faults for certain.
+// A worker learns that it is a worker after it has claimed its ring, so the kind
+// in the manifest follows the header while the stream is live, and only to a
+// kind the contract defines.
+std::uint32_t ListedKind(const std::string& recording, const std::uint64_t stream) {
+  std::ifstream file(ManifestPath(recording), std::ios::binary);
+  const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+  Manifest manifest;
+  std::string error;
+  if (!ParseManifest(text, manifest, error)) {
+    return 0;
+  }
+  for (const StreamRecord& record : manifest.streams) {
+    if (record.stream == stream) {
+      return record.thread_kind;
+    }
+  }
+  return 0;
+}
+
+void TestThreadKindIsReadAgain() {
+  const TempDirectory directory("hard-kind");
+  const std::string recording = directory.path() + "/recording";
+  RecorderOptions options = Options(recording);
+  options.group_commit_ms = 20;
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
+  const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
+  const std::uint64_t stream = rings[0].stream_number;
+  PutStream(ring->view, 50, false);
+  Check(WaitFor(10000, [&] { return ListedKind(recording, stream) == kThreadMain; }),
+        "the live manifest lists the kind the claim stored");
+  // The thread learns its global scope: a dedicated worker.
+  ring->view.header().thread_kind.store(kThreadDedicatedWorker, std::memory_order_release);
+  Check(WaitFor(10000, [&] { return ListedKind(recording, stream) == kThreadDedicatedWorker; }),
+        "the live manifest follows the kind the thread sets after its claim");
+  ring->view.header().thread_kind.store(kThreadAudioWorklet, std::memory_order_release);
+  Check(WaitFor(10000, [&] { return ListedKind(recording, stream) == kThreadAudioWorklet; }),
+        "the highest defined kind is taken");
+  // Values the contract does not define are not kinds. The manifest of a live
+  // stream is rewritten only now and then, so what a recorder made of them is
+  // read from the sealed one: the last kind it took is the one it keeps.
+  for (const std::uint32_t value :
+       {std::uint32_t{0}, kThreadAudioWorklet + 1, std::uint32_t{900}}) {
+    ring->view.header().thread_kind.store(value, std::memory_order_release);
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+  }
+  PutStream(ring->view, 50, true);
+  MarkEnded(*ring);
+  static_cast<void>(recorder->Finish());
+  const VerifyReport report = VerifyRecording(recording);
+  Check(report.streams.size() == 1 && report.streams[0].thread_kind == kThreadAudioWorklet,
+        "the sealed stream keeps the last kind the contract defines: " +
+            std::to_string(report.streams.empty() ? 0U : report.streams[0].thread_kind));
+}
+
+void TestTruncatedWhileTheRecorderStores() {
+  const TempDirectory directory("hard-truncate-busy");
+  const std::string recording = directory.path() + "/recording";
+  std::atomic<std::uint64_t> victim{0};
+  std::atomic<int> victim_descriptor{-1};
+  std::atomic<int> cuts{0};
+  RecorderOptions options = Options(recording);
+  // A beat that looks at the file's size would find the cut first; the fault must.
+  options.heartbeat_ms = 600000;
+  options.before_read = [&](const std::uint64_t stream) {
+    if (stream == victim.load() && cuts.fetch_add(1) == 0) {
+      // To nothing: a page keeps the part of the last page of a file that lies
+      // beyond its end, so a cut inside the first page would not fault.
+      static_cast<void>(ftruncate(victim_descriptor.load(), 0));
+    }
+  };
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 2);
+  std::vector<std::unique_ptr<MappedRing>> mapped;
+  mapped.push_back(ClaimRing(rings[0]));
+  mapped.push_back(ClaimRing(rings[1]));
+  // The first thread's words are written before the recorder is told to look at
+  // the second's, so the cut comes first.
+  victim = rings[0].stream_number;
+  victim_descriptor = rings[0].descriptor;
+  PutStream(mapped[0]->view, 300, false);
+  Check(WaitFor(10000, [&] { return cuts.load() > 0; }),
+        "the first ring is shortened just before the recorder reads it");
+  const std::uint64_t written = PutStream(mapped[1]->view, 300, true);
+  MarkEnded(*mapped[1]);
+  Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= written; }),
+        "the recorder goes on and stores the second thread's words");
+  auto finishing = std::async(std::launch::async, [&] { return recorder->Finish(); });
+  if (finishing.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::cout << "FAIL the recorder does not finish: a lock is held for good\n" << std::flush;
+    _exit(1);
+  }
+  const RecorderResult result = finishing.get();
+  Check(result.streams == 2 && result.streams_not_whole == 1,
+        "the recording ends with one stream lost: " + std::to_string(result.streams_not_whole));
+  const VerifyReport report = VerifyRecording(recording);
+  const StreamVerdict* cut = Find(report, rings[0].stream_number);
+  const StreamVerdict* healthy = Find(report, rings[1].stream_number);
+  Check(cut != nullptr && cut->state == StreamState::kLost, "the cut stream is lost");
+  Check(healthy != nullptr && healthy->whole(), "the other thread's stream is whole");
+  Check(Mentions(result.incomplete, "shortened"), "and the manifest says a ring was cut");
+  mapped[0]->Unmap();
+}
+
+// The same while the recorder hashes and writes a batch of 8 MiB, which is where
+// the first version held its lock: a page shortens its ring at a moment the
+// recorder does not choose, from just before the read to after it. The write
+// itself fails with a bad address when the pages are gone, but the hash of the
+// words that follows reads them again in user space and faults. Forty cuts,
+// spread over the time a batch takes (0 to 60 ms after the read starts).
+void TestTruncatedWhileTheRecorderHashes() {
+  constexpr int kTrials = 40;
+  int hung_or_wrong = 0;
+  for (int trial = 0; trial < kTrials; ++trial) {
+    const TempDirectory directory("hard-truncate-hash");
+    const std::string recording = directory.path() + "/recording";
+    std::atomic<std::uint64_t> victim{0};
+    std::atomic<int> victim_descriptor{-1};
+    std::atomic<int> reads{0};
+    // The cutter exists before the read, and the hook only tells it to begin: a
+    // thread made in the hook would be a thread object two threads touch.
+    std::atomic<bool> begin{false};
+    std::atomic<bool> give_up{false};
+    std::thread cutter([&, trial] {
+      while (!begin.load() && !give_up.load()) {
+        std::this_thread::sleep_for(std::chrono::microseconds(20));
+      }
+      if (begin.load()) {
+        std::this_thread::sleep_for(std::chrono::microseconds(1500 * trial));
+        static_cast<void>(ftruncate(victim_descriptor.load(), 0));
+      }
+    });
+    RecorderOptions options = Options(recording, 1U << 20);
+    options.heartbeat_ms = 600000;
+    options.before_read = [&](const std::uint64_t stream) {
+      if (stream == victim.load() && reads.fetch_add(1) == 0) {
+        begin = true;
+      }
+    };
+    const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+    const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 2);
+    std::vector<std::unique_ptr<MappedRing>> mapped;
+    mapped.push_back(ClaimRing(rings[0]));
+    mapped.push_back(ClaimRing(rings[1]));
+    victim = rings[0].stream_number;
+    victim_descriptor = rings[0].descriptor;
+    PutStream(mapped[0]->view, 1'000'000, false);
+    Check(WaitFor(10000, [&] { return reads.load() > 0; }), "the recorder reads the big ring");
+    give_up = true;
+    cutter.join();
+    // The other thread's words come after the cut, so storing them needs the lock
+    // that the fault must not have left held.
+    const std::uint64_t other = PutStream(mapped[1]->view, 300, true);
+    MarkEnded(*mapped[1]);
+    Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= other; }),
+          "the recorder stores the other thread's words after the cut");
+    auto finishing = std::async(std::launch::async, [&] { return recorder->Finish(); });
+    if (finishing.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+      std::cout << "FAIL the recorder does not finish after a cut " << trial
+                << ": a lock is held for good\n"
+                << std::flush;
+      _exit(1);
+    }
+    const RecorderResult result = finishing.get();
+    const VerifyReport report = VerifyRecording(recording);
+    const StreamVerdict* cut = Find(report, rings[0].stream_number);
+    const StreamVerdict* healthy = Find(report, rings[1].stream_number);
+    const bool right = cut != nullptr && cut->state == StreamState::kLost && healthy != nullptr &&
+                       healthy->whole() && result.words >= other;
+    if (!right) {
+      ++hung_or_wrong;
+    }
+    mapped[0]->Unmap();
+  }
+  Check(hung_or_wrong == 0,
+        "in every cut the big stream is lost, the other is whole and the recorder finishes: " +
+            std::to_string(hung_or_wrong) + " of " + std::to_string(kTrials) + " were not");
+}
 #endif
 
 // -- Descriptors ----------------------------------------------------------------------
@@ -623,6 +808,51 @@ void TestManifestReplaceRefusedForRoom() {
   const VerifyReport report = VerifyRecording(recording);
   Check(report.manifest_readable && report.closed && Mentions(report.incomplete, "disk is full"),
         "a reader finds the closed manifest with the reason" + Describe(report));
+}
+
+// A volume that never gives room back ends the stop at the deadline of the whole
+// stop, however long one attempt takes, and the recording does not read as
+// complete. Each replace here takes 200 ms, as a write and sync can on a
+// struggling volume; counting ten attempts of them would take over three seconds.
+void TestManifestRetryEndsAtItsDeadline() {
+  const TempDirectory directory("hard-deadline");
+  const std::string recording = directory.path() + "/recording";
+  std::atomic<bool> armed{false};
+  std::atomic<int> calls{0};
+  RecorderOptions options = Options(recording);
+  options.group_commit_ms = 600000;
+  options.room_wait_ms = 1000;
+  options.rename = [&](const char* from, const char* to) {
+    if (armed.load()) {
+      calls.fetch_add(1);
+      std::this_thread::sleep_for(std::chrono::milliseconds(200));
+      errno = ENOSPC;
+      return -1;
+    }
+    return std::rename(from, to);
+  };
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
+  const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
+  const std::uint64_t words = PutStream(ring->view, 500, true);
+  MarkEnded(*ring);
+  Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= words; }),
+        "the recorder stores the stream");
+  armed = true;
+  const std::uint64_t started = NowMs();
+  auto finishing = std::async(std::launch::async, [&] { return recorder->Finish(); });
+  if (finishing.wait_for(std::chrono::seconds(30)) != std::future_status::ready) {
+    std::cout << "FAIL the stop does not end when the volume never gives room back\n" << std::flush;
+    _exit(1);
+  }
+  const RecorderResult result = finishing.get();
+  const std::uint64_t took = NowMs() - started;
+  Check(took >= 900, "the manifest was tried until the deadline: " + std::to_string(took) + " ms");
+  Check(took < 2200, "and not for longer: " + std::to_string(took) + " ms, " +
+                         std::to_string(calls.load()) + " replaces");
+  Check(!result.closed, "the recording is not closed, since its last manifest was never written");
+  const VerifyReport report = VerifyRecording(recording);
+  Check(!report.complete(), "and a reader does not find it complete" + Describe(report));
 }
 
 // -- The reserve is blocks, not a length --------------------------------------------
@@ -996,6 +1226,10 @@ void TestReserveIsNotTakenByWords() {
     // run by "full disk by reserve" and "full disk on a small image" of the
     // transport test, which stop before the volume refuses anything.
     if (!result.closed) {
+      // The volume refused it, so the recording is open, and no reader may read
+      // it as complete.
+      const VerifyReport refused = VerifyRecording(mount + "/recording");
+      Check(!refused.complete(), "a recording whose last manifest was refused is not complete");
       std::cout << "  SKIP the last manifest on a full volume: the volume refused it ("
                 << FreeOnVolume(mount) << " bytes free, " << free_when_full << " when it filled)\n";
     } else {
@@ -1037,8 +1271,11 @@ int main(const int, char* argv[]) {
       {"late claim", TestLateClaimFindsNoRing},
       {"unserved threads", TestUnservedThreadsCountedAtTheEnd},
       {"hostile counters", TestHostileCounters},
+      {"thread kind", TestThreadKindIsReadAgain},
 #if REB_FAULT_GUARD_ENABLED
       {"truncated ring", TestTruncatedRing},
+      {"truncated while storing", TestTruncatedWhileTheRecorderStores},
+      {"truncated while hashing", TestTruncatedWhileTheRecorderHashes},
 #endif
       {"descriptor limit", TestDescriptorLimitRaised},
       {"interrupt", TestInterruptIsIgnoredWhenTheLauncherSaysSo},
@@ -1046,6 +1283,7 @@ int main(const int, char* argv[]) {
       {"removed ring blocks", TestRemovedRingGivesItsBlocksBack},
       {"reserve holds blocks", TestReserveHoldsBlocks},
       {"manifest replace refused", TestManifestReplaceRefusedForRoom},
+      {"manifest retry deadline", TestManifestRetryEndsAtItsDeadline},
       {"grant sum", TestGrantSumDoesNotWrap},
       {"adoption frees", TestAdoptionFreesWhatWasStored},
       {"adoption torn word", TestAdoptionDropsATornWord},

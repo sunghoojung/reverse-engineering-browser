@@ -432,6 +432,65 @@ void TestRecorderProcessGrantsAndEnds() {
         "a ring no thread claimed is removed when its process is released");
 }
 
+// The launcher is killed while the recorder runs. Nothing is left to stop the
+// recorder, so it has to end by itself, after it has stored what its producers
+// wrote and closed the manifest. Here the recorder is the child of a middle
+// process that is killed, which is what the launcher is to the real one.
+void TestRecorderEndsWhenItsParentIsKilled() {
+  const TempDirectory directory("orphan");
+  const std::string recording = directory.path() + "/recording";
+  int pipe_fds[2] = {-1, -1};
+  Check(pipe(pipe_fds) == 0, "a pipe tells the test which recorder it is");
+  const pid_t middle = fork();
+  if (middle == 0) {
+    close(pipe_fds[0]);
+    RecorderProcess recorder(recording, directory.path());
+    const pid_t recorder_pid = recorder.pid();
+    static_cast<void>(write(pipe_fds[1], &recorder_pid, sizeof(recorder_pid)));
+    close(pipe_fds[1]);
+    // Never destroyed: the test kills this process, and the recorder with it only
+    // if it fails to notice.
+    pause();
+    _exit(0);
+  }
+  close(pipe_fds[1]);
+  pid_t recorder_pid = -1;
+  Check(read(pipe_fds[0], &recorder_pid, sizeof(recorder_pid)) ==
+                static_cast<ssize_t>(sizeof(recorder_pid)) &&
+            recorder_pid > 0,
+        "the middle process started a recorder");
+  close(pipe_fds[0]);
+  RecorderClient client;
+  std::string error;
+  Check(client.Connect(directory.path() + "/recorder.sock", directory.path() + "/token", kSessionId,
+                       error),
+        "the browser connects: " + error);
+  RecorderStatus status = RecorderStatus::kInvalid;
+  std::vector<ReceivedRing> rings;
+  Check(client.Grant(77, 1, 0, status, rings, error) && rings.size() == 1, "a ring is granted");
+  const std::string progress_path = directory.path() + "/progress";
+  const ProgressFile progress(progress_path, true);
+  const pid_t producer = SpawnProducer(rings[0].descriptor, 31, progress_path, "finish", 50000);
+  Check(producer > 0 && Reap(producer) == 0, "a producer writes its stream and ends");
+  // A recorder with its parent alive goes on. It would not, if the check were
+  // wrong about who the parent is.
+  std::this_thread::sleep_for(std::chrono::milliseconds(1200));
+  Check(kill(recorder_pid, 0) == 0, "the recorder runs while its parent does");
+  kill(middle, SIGKILL);
+  Reap(middle);
+  const bool ended = WaitFor(20000, [&] { return kill(recorder_pid, 0) != 0 && errno == ESRCH; });
+  if (!ended) {
+    kill(recorder_pid, SIGKILL);
+  }
+  Check(ended, "the recorder ends by itself once its parent is gone");
+  const VerifyReport report = VerifyRecording(recording);
+  Check(report.manifest_readable && report.closed && report.streams.size() == 1,
+        "and it closed the manifest" + Describe(report));
+  Check(ReadStreamWords(recording, rings[0].ring.stream_number) == ExpectedWords(31, 50000, true),
+        "with every word the producer wrote");
+  close(rings[0].descriptor);
+}
+
 void TestRecorderRefusesWrongToken() {
   const TempDirectory directory("token");
   const std::string recording = directory.path() + "/recording";
@@ -864,6 +923,7 @@ int main(const int argc, char* argv[]) {
       {"many streams", TestManyStreams},
       {"recorder process grants and ends", TestRecorderProcessGrantsAndEnds},
       {"recorder refuses a wrong token", TestRecorderRefusesWrongToken},
+      {"recorder ends with its parent", TestRecorderEndsWhenItsParentIsKilled},
       {"browser death keeps draining", TestBrowserDeathKeepsDraining},
       {"stalled recorder", TestStalledRecorder},
       {"killed recorder, never replaced", TestKilledRecorderAndRestart},

@@ -99,7 +99,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                                std::uint64_t generation) noexcept;
   static bool EmitWasmExecution(const NativeWasmExecutionObservation& observation,
                                 std::uint64_t generation) noexcept;
-  static void EmitArtifact(NativeArtifactKind kind,
+  static bool EmitArtifact(NativeArtifactKind kind,
                            NativeArtifactCaptureOrigin capture_origin,
                            std::uint64_t creator_event_id,
                            std::uint64_t execution_context_id,
@@ -108,7 +108,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                            std::span<const std::uint8_t> content,
                            const NativeRuntimeScript& script,
                            std::uint64_t credit_bytes) noexcept;
-  void EmitGeneratedArtifact(NativeArtifactKind kind,
+  bool EmitGeneratedArtifact(NativeArtifactKind kind,
                              NativeArtifactCaptureOrigin capture_origin,
                              std::uint64_t creator_event_id,
                              std::uint64_t execution_context_id,

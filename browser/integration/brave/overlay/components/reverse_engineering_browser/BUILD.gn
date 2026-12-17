@@ -120,6 +120,7 @@ component("renderer_sink") {
     "common/native_vm_dispatch_emit.h",
     "common/native_worker_source.cc",
     "common/native_worker_source.h",
+    "renderer/native_compiled_script_scope.h",
     "renderer/native_debugger_observation.cc",
     "renderer/native_debugger_observation.h",
     "renderer/native_fetch_owner.h",

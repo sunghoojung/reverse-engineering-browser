@@ -135,7 +135,7 @@ page's main world (0).
 For origin 4 the record names the attribute (`onclick`, `onerror`), and the
 flags say what the handler could see: its element, its form owner, the SVG
 alias `evt`, or the five-argument `onerror` signature. An attribute name over
-27 bytes sets `handler_name_truncated`.
+28 bytes is cut at a whole character and sets bit 5 (`handler_name_truncated`).
 
 ### Lone surrogates
 

@@ -396,7 +396,7 @@ void RuntimeScriptProvenance() {
 }
 
 std::string captured_runtime_url;
-void CaptureRuntimeMetadata(reb::NativeArtifactKind,
+bool CaptureRuntimeMetadata(reb::NativeArtifactKind,
                             reb::NativeArtifactCaptureOrigin,
                             std::uint64_t,
                             std::uint64_t,
@@ -406,6 +406,7 @@ void CaptureRuntimeMetadata(reb::NativeArtifactKind,
                             const reb::NativeRuntimeScript&,
                             std::uint64_t) noexcept {
   captured_runtime_url = url;
+  return true;
 }
 reb::NativeProbeEmitStatus AcceptRuntimeEvent(const NativeProbeEvent&, std::uint64_t) noexcept {
   return reb::NativeProbeEmitStatus::kAdmitted;
@@ -2736,6 +2737,13 @@ int main() {
   Run<&CompiledScriptBacklogIsVisible>();
   Run<&CompiledScriptLargerThanTheCredit>();
   Run<&CompiledScriptRefusedRecordKeepsNothing>();
+  Run<&CompiledScriptCompleteRecordingSendsEveryText>();
+  Run<&CompiledScriptOriginDecidesTheNetworkJoin>();
+  Run<&CompiledScriptRecordsOriginWorldAndFlags>();
+  Run<&CompiledScriptReportsLoneSurrogates>();
+  Run<&CompiledScriptRecordsFailedCompiles>();
+  Run<&CompiledScriptUndeliveredTextIsMarkedAndSentAgain>();
+  Run<&CompiledScriptScopeNamesTheOrigin>();
   Run<&CompiledScriptDisabledRecordsNothing>();
   std::cout << "Renderer ring admission only; no full Chromium/Mojo/runtime validation.\n";
 }

@@ -5,6 +5,7 @@
 
 #ifndef BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_COMPILED_SCRIPT_H_
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_COMPILED_SCRIPT_H_
+#include <algorithm>
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -21,9 +22,10 @@ enum class NativeCompiledScriptKind : std::uint8_t {
   kFunctionConstructor = 5,
 };
 
-// Version 2 hashes every source and has no source budget or size limit
+// Version 3 records the compiles that failed, where the text came from, the
+// world and request, and the facts that make a stored text what V8 saw
 // (protocol/native-compiled-scripts-v3.md).
-inline constexpr std::uint16_t kNativeCompiledScriptPayloadVersion = 2;
+inline constexpr std::uint16_t kNativeCompiledScriptPayloadVersion = 3;
 
 // What happened to the source. Every compiled script gets exactly one.
 enum class NativeCompiledScriptRetention : std::uint8_t {
@@ -38,9 +40,47 @@ enum class NativeCompiledScriptRetention : std::uint8_t {
   kTransferBacklog = 8,
 };
 
+// Values match v8::CompiledScriptOutcome. A compile that is not kCompiled has
+// no V8 script.
+enum class NativeCompiledScriptOutcome : std::uint8_t {
+  kCompiled = 0,
+  kSyntaxError = 1,
+  kBlocked = 2,
+  kFailed = 3,
+};
+
+// Which feature handed V8 the text. Blink sets it around each compile with
+// NativeCompiledScriptScope; eval and Function text are V8's own, so they have
+// none.
+enum class NativeCompiledScriptOrigin : std::uint8_t {
+  kUnknown = 0,
+  kFetched = 1,
+  kInline = 2,
+  kScheduledString = 3,
+  kHandlerAttribute = 4,
+  kJavascriptUrl = 5,
+  kEmbedder = 6,
+};
+
+inline constexpr std::uint32_t kNativeCompiledScriptUnknownWorld = 0xFFFFFFFFU;
+inline constexpr std::size_t kNativeCompiledScriptHandlerNameBytes = 28;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagLoneSurrogates = 1U << 0;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerElementScope = 1U << 1;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerFormOwnerScope = 1U << 2;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerSvgAlias = 1U << 3;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerOnerrorSignature = 1U << 4;
+inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerNameTruncated = 1U << 5;
+inline constexpr std::uint32_t kNativeCompiledScriptHandlerFlags =
+    kNativeCompiledScriptFlagHandlerElementScope | kNativeCompiledScriptFlagHandlerFormOwnerScope |
+    kNativeCompiledScriptFlagHandlerSvgAlias | kNativeCompiledScriptFlagHandlerOnerrorSignature |
+    kNativeCompiledScriptFlagHandlerNameTruncated;
+
 // Transient views: the sink copies what it keeps before returning.
 struct NativeCompiledScript final {
   NativeCompiledScriptKind kind = NativeCompiledScriptKind::kScript;
+  NativeCompiledScriptOutcome outcome = NativeCompiledScriptOutcome::kCompiled;
+  NativeCompiledScriptOrigin origin = NativeCompiledScriptOrigin::kUnknown;
+  // Zero exactly when the outcome is not kCompiled.
   std::uint32_t script_id = 0;
   std::uint32_t start_line = 0;
   std::uint32_t start_column = 0;
@@ -48,6 +88,15 @@ struct NativeCompiledScript final {
   std::uint32_t creator_position = 0;
   std::uint64_t execution_context_id = 0;
   std::uint64_t frame_id = 0;
+  std::uint32_t world_id = kNativeCompiledScriptUnknownWorld;
+  // The request that fetched a classic script; zero when not known.
+  std::uint64_t fetch_request_id = 0;
+  // kNativeCompiledScriptFlagHandler* bits, for origin kHandlerAttribute.
+  std::uint32_t handler_flags = 0;
+  std::string_view handler_attribute;
+  // Lone UTF-16 surrogates V8 replaced when it converted the text to UTF-8.
+  std::uint32_t lone_surrogate_count = 0;
+  std::uint32_t first_lone_surrogate_index = 0;
   // Empty when V8 has no name for the script.
   std::string_view script_url;
   std::string_view context_url;
@@ -57,23 +106,120 @@ struct NativeCompiledScript final {
   std::span<const std::uint8_t> source;
 };
 
+// The lone surrogates of a UTF-16 text. V8 converts them to U+FFFD when it
+// writes UTF-8 with kReplaceInvalidUtf8, so the stored text is valid UTF-8 and
+// cannot say it happened; this count does.
+struct NativeLoneSurrogates final {
+  std::uint32_t count = 0;
+  std::uint32_t first_index = 0;
+};
+
+[[nodiscard]] inline NativeLoneSurrogates NativeFindLoneSurrogates(
+    const std::u16string_view text) noexcept {
+  NativeLoneSurrogates found;
+  const auto is_high = [](const char16_t c) { return c >= 0xD800 && c <= 0xDBFF; };
+  const auto is_low = [](const char16_t c) { return c >= 0xDC00 && c <= 0xDFFF; };
+  for (std::size_t i = 0; i < text.size(); ++i) {
+    if (is_high(text[i]) && i + 1 < text.size() && is_low(text[i + 1])) {
+      ++i;
+      continue;
+    }
+    if (is_high(text[i]) || is_low(text[i])) {
+      if (found.count == 0) {
+        found.first_index = static_cast<std::uint32_t>(std::min<std::size_t>(i, 0xFFFFFFFFU));
+      }
+      if (found.count != 0xFFFFFFFFU)
+        ++found.count;
+    }
+  }
+  return found;
+}
+
+// A handler attribute's name as the record keeps it: whole UTF-8 characters
+// only, at most kNativeCompiledScriptHandlerNameBytes. `truncated` is set when
+// bytes were cut.
+struct NativeCompiledScriptHandlerName final {
+  std::array<std::uint8_t, kNativeCompiledScriptHandlerNameBytes> bytes{};
+  bool truncated = false;
+};
+
+[[nodiscard]] inline NativeCompiledScriptHandlerName NativeHandlerAttributeName(
+    const std::string_view name) noexcept {
+  NativeCompiledScriptHandlerName out;
+  std::size_t length = std::min(name.size(), out.bytes.size());
+  out.truncated = length < name.size();
+  // Back up over a character the cut split: continuation bytes are 10xxxxxx.
+  while (out.truncated && length != 0 &&
+         (static_cast<std::uint8_t>(name[length]) & 0xC0U) == 0x80U) {
+    --length;
+  }
+  for (std::size_t i = 0; i < length; ++i)
+    out.bytes[i] = static_cast<std::uint8_t>(name[i]);
+  return out;
+}
+
 // True when no response body carries this source, so nothing else can retain
-// it. A document's inline scripts carry the document's URL. A worker's entry
-// script also carries its context's URL, but it was fetched.
+// it. Version 3 reads the origin Blink named where it handed V8 the text:
+// only a fetched script has a response body, and only when the network service
+// saw the fetch. A name the old rule matched (a document's own URL) was wrong
+// for an inline module under a URL fragment and for a handler after
+// pushState. Without an origin the old rule applies: a document's inline
+// scripts carry the document's URL, and a worker's entry script also carries
+// its context's URL, but it was fetched.
 [[nodiscard]] inline bool NativeCompiledScriptSkipsNetwork(
     const NativeCompiledScript& script) noexcept {
   if (script.kind == NativeCompiledScriptKind::kEval ||
-      script.kind == NativeCompiledScriptKind::kFunctionConstructor || script.script_url.empty() ||
-      (script.is_document && script.script_url == script.context_url)) {
+      script.kind == NativeCompiledScriptKind::kFunctionConstructor || script.script_url.empty()) {
     return true;
   }
-  return script.script_url.starts_with("blob:") || script.script_url.starts_with("data:") ||
-         script.script_url.starts_with("about:");
+  const bool not_on_network = script.script_url.starts_with("blob:") ||
+                              script.script_url.starts_with("data:") ||
+                              script.script_url.starts_with("about:");
+  switch (script.origin) {
+    case NativeCompiledScriptOrigin::kFetched:
+      return not_on_network;
+    case NativeCompiledScriptOrigin::kInline:
+    case NativeCompiledScriptOrigin::kScheduledString:
+    case NativeCompiledScriptOrigin::kHandlerAttribute:
+    case NativeCompiledScriptOrigin::kJavascriptUrl:
+    case NativeCompiledScriptOrigin::kEmbedder:
+      return true;
+    case NativeCompiledScriptOrigin::kUnknown:
+      break;
+  }
+  return (script.is_document && script.script_url == script.context_url) || not_on_network;
+}
+
+// The kinds each feature can hand to the compiler. The wire validator refuses
+// any other pairing, so the sink drops an origin that does not fit rather than
+// send a record the browser would reject.
+[[nodiscard]] inline bool NativeCompiledScriptOriginFitsKind(
+    const NativeCompiledScriptKind kind,
+    const NativeCompiledScriptOrigin origin) noexcept {
+  switch (origin) {
+    case NativeCompiledScriptOrigin::kUnknown:
+      return true;
+    case NativeCompiledScriptOrigin::kFetched:
+    case NativeCompiledScriptOrigin::kInline:
+      return kind == NativeCompiledScriptKind::kScript || kind == NativeCompiledScriptKind::kModule;
+    case NativeCompiledScriptOrigin::kScheduledString:
+    case NativeCompiledScriptOrigin::kJavascriptUrl:
+      return kind == NativeCompiledScriptKind::kScript;
+    case NativeCompiledScriptOrigin::kHandlerAttribute:
+      return kind == NativeCompiledScriptKind::kFunction;
+    case NativeCompiledScriptOrigin::kEmbedder:
+      return kind == NativeCompiledScriptKind::kScript ||
+             kind == NativeCompiledScriptKind::kModule ||
+             kind == NativeCompiledScriptKind::kFunction;
+  }
+  return false;
 }
 
 struct NativeCompiledScriptPayload final {
   NativeCompiledScriptKind kind = NativeCompiledScriptKind::kScript;
   NativeCompiledScriptRetention retention = NativeCompiledScriptRetention::kUnavailable;
+  NativeCompiledScriptOutcome outcome = NativeCompiledScriptOutcome::kCompiled;
+  NativeCompiledScriptOrigin origin = NativeCompiledScriptOrigin::kUnknown;
   std::uint32_t script_id = 0;
   std::uint32_t start_line = 0;
   std::uint32_t start_column = 0;
@@ -82,6 +228,12 @@ struct NativeCompiledScriptPayload final {
   std::uint64_t source_length = 0;
   std::array<std::uint8_t, 32> source_sha256{};
   std::uint32_t creator_position = 0;
+  std::uint32_t world_id = kNativeCompiledScriptUnknownWorld;
+  std::uint64_t fetch_request_id = 0;
+  std::uint32_t flags = 0;
+  std::uint32_t lone_surrogate_count = 0;
+  std::uint32_t first_lone_surrogate_index = 0;
+  std::array<std::uint8_t, kNativeCompiledScriptHandlerNameBytes> handler_attribute{};
 };
 
 [[nodiscard]] inline std::array<std::byte, 128> EncodeNativeCompiledScriptPayload(
@@ -95,6 +247,8 @@ struct NativeCompiledScriptPayload final {
   put(2, 128, 2);
   put(4, static_cast<std::uint8_t>(value.kind), 1);
   put(5, static_cast<std::uint8_t>(value.retention), 1);
+  put(6, static_cast<std::uint8_t>(value.outcome), 1);
+  put(7, static_cast<std::uint8_t>(value.origin), 1);
   put(8, value.script_id, 4);
   put(12, value.start_line, 4);
   put(16, value.start_column, 4);
@@ -104,6 +258,13 @@ struct NativeCompiledScriptPayload final {
   for (std::size_t i = 0; i < value.source_sha256.size(); ++i)
     out[40 + i] = static_cast<std::byte>(value.source_sha256[i]);
   put(72, value.creator_position, 4);
+  put(76, value.world_id, 4);
+  put(80, value.fetch_request_id, 8);
+  put(88, value.flags, 4);
+  put(92, value.lone_surrogate_count, 4);
+  put(96, value.first_lone_surrogate_index, 4);
+  for (std::size_t i = 0; i < value.handler_attribute.size(); ++i)
+    out[100 + i] = static_cast<std::byte>(value.handler_attribute[i]);
   return out;
 }
 

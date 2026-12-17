@@ -85,7 +85,10 @@ struct NativeRuntimeScript final {
   std::uint64_t capture_generation = 0;
 };
 
-using NativeGeneratedArtifactEmitter = void (*)(NativeArtifactKind kind,
+// True when the content went to the browser, which now owns its credit. False
+// when the renderer dropped it (no host bound, or the capture changed) and
+// released the credit itself, so the caller must not remember it as stored.
+using NativeGeneratedArtifactEmitter = bool (*)(NativeArtifactKind kind,
                                                 NativeArtifactCaptureOrigin capture_origin,
                                                 std::uint64_t creator_event_id,
                                                 std::uint64_t execution_context_id,

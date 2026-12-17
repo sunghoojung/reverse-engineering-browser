@@ -207,10 +207,10 @@ struct CompiledScriptPayload final {
                     !too_large;
   const bool source_is_hashed = value.source_length != 0 && !digest_is_zero &&
                                 (!limited || value.source_length <= kCompiledScriptMaxSourceBytes);
-  const bool source_valid = too_large     ? value.source_length > kCompiledScriptMaxSourceBytes &&
-                                                digest_is_zero
-                            : unavailable ? digest_is_zero
-                                          : source_is_hashed;
+  const bool source_valid =
+      too_large     ? value.source_length > kCompiledScriptMaxSourceBytes && digest_is_zero
+      : unavailable ? digest_is_zero
+                    : source_is_hashed;
   if (!(value.protocol_version >= 1 && value.protocol_version <= kCompiledScriptPayloadVersion) ||
       value.payload_size != 128 || value.kind < 1 || value.kind > 5 || !retention_known ||
       !source_valid || value.execution_context_id == 0) {

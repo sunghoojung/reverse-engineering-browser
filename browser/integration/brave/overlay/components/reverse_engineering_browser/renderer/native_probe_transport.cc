@@ -384,7 +384,7 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
   return true;
 }
 
-void NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
+bool NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
                                         const NativeArtifactCaptureOrigin capture_origin,
                                         const std::uint64_t creator_event_id,
                                         const std::uint64_t execution_context_id,
@@ -393,8 +393,8 @@ void NativeProbeTransport::EmitArtifact(const NativeArtifactKind kind,
                                         const std::span<const std::uint8_t> content,
                                         const NativeRuntimeScript& script,
                                         const std::uint64_t credit_bytes) noexcept {
-  Get().EmitGeneratedArtifact(kind, capture_origin, creator_event_id, execution_context_id,
-                              frame_id, source_url, content, script, credit_bytes);
+  return Get().EmitGeneratedArtifact(kind, capture_origin, creator_event_id, execution_context_id,
+                                     frame_id, source_url, content, script, credit_bytes);
 }
 
 NativeProbeEmitStatus NativeProbeTransport::EmitEvent(
@@ -447,7 +447,7 @@ void NativeProbeTransport::CountExclusion(const std::uint8_t exclusion_class,
   }
 }
 
-void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
+bool NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
                                                  const NativeArtifactCaptureOrigin capture_origin,
                                                  const std::uint64_t creator_event_id,
                                                  const std::uint64_t execution_context_id,
@@ -461,7 +461,7 @@ void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
        script.capture_generation != NativeProbeSink::Get().RuntimeCaptureGeneration()) ||
       !*thread_host) {
     NativeProbeSink::Get().ReleaseArtifactCredit(credit_bytes);
-    return;
+    return false;
   }
   // The browser releases credit_bytes once it has copied the content out, on
   // every path, including a buffer it could not map.
@@ -472,6 +472,7 @@ void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
           creator_event_id, execution_context_id, frame_id, std::string(source_url),
           mojo_base::BigBuffer(content), script.script_id, script.is_eval,
           mojo_base::BigBuffer(script.source), script.session_id, credit_bytes);
+  return true;
 }
 
 NativeProbeTransport::WasmRecordBatch::WasmRecordBatch() = default;

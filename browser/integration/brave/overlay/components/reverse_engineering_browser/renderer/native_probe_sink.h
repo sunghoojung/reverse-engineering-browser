@@ -779,12 +779,12 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                        std::uint64_t generation,
                                        std::string_view unavailable,
                                        WasmModuleCredit& credit) noexcept;
-  std::uint64_t RecordRuntimeBufferEvent(
-      NativeProbeType type,
-      std::uint64_t frame_id,
-      std::string_view reason,
-      std::uint64_t generation,
-      NativeProbeCategory category = NativeProbeCategory::kVm) noexcept;
+  std::uint64_t RecordRuntimeBufferEvent(NativeProbeType type,
+                                         std::uint64_t frame_id,
+                                         std::string_view reason,
+                                         std::uint64_t generation,
+                                         NativeProbeCategory category = NativeProbeCategory::kVm,
+                                         std::uint64_t parent_event_id = 0) noexcept;
 
   [[nodiscard]] std::uint64_t RecordSurfaceOperation(
       NativeProbeCategory category,

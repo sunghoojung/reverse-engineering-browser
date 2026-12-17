@@ -3,6 +3,7 @@
 #pragma once
 
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
 #include "reb/compiled_script.hpp"
 
 namespace {
@@ -29,6 +30,8 @@ constexpr std::uint64_t kCredit = reb::kNativeRendererArtifactCreditBytes;
 std::vector<NativeProbeEvent> compiled_events;
 std::vector<CapturedScriptSource> compiled_sources;
 bool refuse_compiled_events = false;
+// The transport dropped the text (no host, or the capture changed).
+bool refuse_compiled_sources = false;
 
 reb::NativeProbeEmitStatus CaptureCompiledEvent(const NativeProbeEvent& event,
                                                 std::uint64_t) noexcept {
@@ -37,7 +40,7 @@ reb::NativeProbeEmitStatus CaptureCompiledEvent(const NativeProbeEvent& event,
   compiled_events.push_back(event);
   return reb::NativeProbeEmitStatus::kAdmitted;
 }
-void CaptureCompiledSource(reb::NativeArtifactKind kind,
+bool CaptureCompiledSource(reb::NativeArtifactKind kind,
                            reb::NativeArtifactCaptureOrigin origin,
                            std::uint64_t creator_event_id,
                            std::uint64_t execution_context_id,
@@ -47,27 +50,33 @@ void CaptureCompiledSource(reb::NativeArtifactKind kind,
                            const reb::NativeRuntimeScript&,
                            std::uint64_t credit) noexcept {
   assert(kind == reb::NativeArtifactKind::kJavaScript);
+  if (refuse_compiled_sources) {
+    sink.ReleaseArtifactCredit(credit);
+    return false;
+  }
   compiled_sources.push_back(
       {origin, creator_event_id, execution_context_id, frame_id, std::string(url),
        content.size() <= 4096 ? std::vector<std::uint8_t>(content.begin(), content.end())
                               : std::vector<std::uint8_t>(),
        content.size(), credit});
+  return true;
 }
 // A new configuration alone returns no credit.
-void ReconfigureCompiledScripts(bool capture_sources) {
+void ReconfigureCompiledScripts(bool capture_sources, bool complete_recording = false) {
+  reb::NativeNetworkScope scope;
+  scope.capture_request_content = capture_sources;
+  scope.complete_recording = complete_recording;
   sink.SetEmitters(&CaptureCompiledEvent, &CaptureCompiledSource, 42,
-                   reb::kAllNativeProbeCategoryMask, kForever, false, nullptr,
-                   {.capture_request_content = capture_sources,
-                    .capture_browser_internal = false,
-                    .exclusion_counter = nullptr});
+                   reb::kAllNativeProbeCategoryMask, kForever, false, nullptr, scope);
 }
-void ConfigureCompiledScripts(bool capture_sources) {
+void ConfigureCompiledScripts(bool capture_sources, bool complete_recording = false) {
   compiled_events.clear();
   compiled_sources.clear();
   refuse_compiled_events = false;
+  refuse_compiled_sources = false;
   // The harness plays the browser: everything sent before has been copied out.
   sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
-  ReconfigureCompiledScripts(capture_sources);
+  ReconfigureCompiledScripts(capture_sources, complete_recording);
 }
 std::vector<std::uint8_t> ScriptBytes(std::uint8_t seed, std::size_t size = 32) {
   std::vector<std::uint8_t> bytes(size, 'x');
@@ -275,10 +284,14 @@ void CompiledScriptRefusedRecordKeepsNothing() {
   refuse_compiled_events = true;
   sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 71, source));
   assert(compiled_events.empty() && compiled_sources.empty());
+  // The refusal is not remembered: the same script is recorded when V8 reports
+  // it again, as it does for an eval compilation cache hit.
+  assert(sink.CompiledScriptNeedsRecord(kCompiledContext, 71));
   refuse_compiled_events = false;
-  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 72, source));
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 71, source));
   assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
   assert(compiled_sources.size() == 1);
+  assert(!sink.CompiledScriptNeedsRecord(kCompiledContext, 71));
   for (std::uint32_t i = 0; i < 3; ++i) {
     source[0] = static_cast<std::uint8_t>(80 + i);
     sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 80 + i, source));
@@ -303,4 +316,329 @@ void CompiledScriptDisabledRecordsNothing() {
                     .exclusion_counter = nullptr});
   sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 91, source));
   assert(compiled_events.empty() && compiled_sources.empty());
+}
+
+namespace {
+using reb::NativeCompiledScriptOrigin;
+using reb::NativeCompiledScriptOutcome;
+
+NativeCompiledScript FetchedScript(std::uint32_t id,
+                                   std::span<const std::uint8_t> source,
+                                   std::string_view url) {
+  auto script = CompiledScript(NativeCompiledScriptKind::kScript, id, source);
+  script.origin = NativeCompiledScriptOrigin::kFetched;
+  script.script_url = url;
+  return script;
+}
+}  // namespace
+
+// A complete recording keeps the text of every compile. What a network body, a
+// duplicate or the retention class would have claimed is a reason to skip a
+// copy, and the mode exists so no copy depends on one.
+void CompiledScriptCompleteRecordingSendsEveryText() {
+  ConfigureCompiledScripts(true, true);
+  assert(sink.IsCompleteRecording());
+  const auto source = ScriptBytes(7);
+  // A fetched script: a response body carries it, and the text is sent anyway.
+  sink.RecordCompiledScript(FetchedScript(100, source, "https://owned.test/app.js"));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
+  // The same text under another script: a passive session says duplicate.
+  sink.RecordCompiledScript(FetchedScript(101, source, "https://owned.test/copy.js"));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
+  // Inline text under the document's own URL, with and without an origin.
+  auto inline_script = CompiledScript(NativeCompiledScriptKind::kScript, 102, source);
+  inline_script.script_url = "https://owned.test/page";
+  sink.RecordCompiledScript(inline_script);
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
+  // A script whose name is the page's own URL but with a fragment: the name no
+  // longer matches, which fooled the old rule into calling it fetched.
+  auto module = CompiledScript(NativeCompiledScriptKind::kModule, 103, source);
+  module.origin = NativeCompiledScriptOrigin::kInline;
+  module.script_url = "https://owned.test/page#section";
+  sink.RecordCompiledScript(module);
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
+  assert(compiled_sources.size() == 4);
+  for (const auto& retained : compiled_sources) {
+    assert(retained.bytes == source && retained.credit == source.size());
+  }
+  // Only a source V8 could not provide, or one past the credit, goes unsent.
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 104, {}));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kUnavailable));
+  std::vector<std::uint8_t> huge(kCredit, 'h');
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 105, huge));
+  assert(PayloadText(compiled_events.back()) == "compiled_script_source_backlog");
+  compiled_events.pop_back();
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kTransferBacklog));
+
+  // The same four records in a passive session skip the copies.
+  ConfigureCompiledScripts(true, false);
+  assert(!sink.IsCompleteRecording());
+  sink.RecordCompiledScript(FetchedScript(100, source, "https://owned.test/app.js"));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kNetworkFetched));
+  // Complete recording is only ever beside content capture.
+  ConfigureCompiledScripts(false, true);
+  assert(!sink.IsCompleteRecording());
+  sink.RecordCompiledScript(FetchedScript(100, source, "https://owned.test/blob.js"));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kNetworkFetched));
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 106, source));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kNotPermitted));
+}
+
+// In a passive session the origin, not the name, says whether a response body
+// carries the source.
+void CompiledScriptOriginDecidesTheNetworkJoin() {
+  ConfigureCompiledScripts(true);
+  const auto retained = [&](NativeCompiledScriptKind kind, NativeCompiledScriptOrigin origin,
+                            std::string_view url, std::uint32_t id) {
+    const auto source = ScriptBytes(static_cast<std::uint8_t>(id));
+    auto script = CompiledScript(kind, id, source);
+    script.origin = origin;
+    script.script_url = url;
+    sink.RecordCompiledScript(script);
+    return RetentionOf(LastCompiledScript()) == Value(Retention::kQueued);
+  };
+  using Kind = NativeCompiledScriptKind;
+  using Origin = NativeCompiledScriptOrigin;
+  // An inline module under a URL with a fragment, and a handler compiled after
+  // pushState changed the document's URL, are not on the network.
+  assert(retained(Kind::kModule, Origin::kInline, "https://owned.test/page#a", 110));
+  assert(retained(Kind::kFunction, Origin::kHandlerAttribute, "https://owned.test/other", 111));
+  assert(retained(Kind::kScript, Origin::kScheduledString, "https://owned.test/page", 112));
+  assert(retained(Kind::kScript, Origin::kJavascriptUrl, "https://owned.test/page", 113));
+  assert(retained(Kind::kScript, Origin::kEmbedder, "chrome-extension://id/content.js", 114));
+  // A fetched script is, unless its scheme never reaches the network service.
+  assert(!retained(Kind::kScript, Origin::kFetched, "https://owned.test/page", 115));
+  assert(!retained(Kind::kModule, Origin::kFetched, "https://owned.test/m.js", 116));
+  assert(retained(Kind::kScript, Origin::kFetched, "blob:https://owned.test/x", 117));
+  assert(retained(Kind::kScript, Origin::kFetched, "data:text/javascript,1", 118));
+  // Without an origin the old rule applies.
+  assert(retained(Kind::kScript, Origin::kUnknown, "https://owned.test/page", 119));
+  assert(!retained(Kind::kScript, Origin::kUnknown, "https://owned.test/app.js", 120));
+}
+
+// Version 3's facts reach the record, and the sink refuses to send a pairing
+// the wire validator would reject.
+void CompiledScriptRecordsOriginWorldAndFlags() {
+  ConfigureCompiledScripts(true);
+  const auto source = ScriptBytes(8);
+  auto script = FetchedScript(130, source, "https://owned.test/app.js");
+  script.world_id = 3;
+  script.fetch_request_id = 0x1122334455667788ULL;
+  sink.RecordCompiledScript(script);
+  auto payload = LastCompiledScript();
+  assert(payload.origin == static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kFetched));
+  assert(payload.outcome == 0 && payload.world_id == 3 &&
+         payload.fetch_request_id == 0x1122334455667788ULL && payload.flags == 0);
+
+  // A request names a fetched script only.
+  auto inline_script = CompiledScript(NativeCompiledScriptKind::kScript, 131, source);
+  inline_script.origin = NativeCompiledScriptOrigin::kInline;
+  inline_script.fetch_request_id = 9;
+  sink.RecordCompiledScript(inline_script);
+  payload = LastCompiledScript();
+  assert(payload.origin == static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kInline) &&
+         payload.fetch_request_id == 0);
+  assert(payload.world_id == reb::kCompiledScriptUnknownWorld);
+
+  // A handler names its attribute and what it could see.
+  auto handler = CompiledScript(NativeCompiledScriptKind::kFunction, 132, source);
+  handler.origin = NativeCompiledScriptOrigin::kHandlerAttribute;
+  handler.handler_attribute = "onclick";
+  handler.handler_flags = reb::kNativeCompiledScriptFlagHandlerElementScope |
+                          reb::kNativeCompiledScriptFlagHandlerFormOwnerScope;
+  sink.RecordCompiledScript(handler);
+  payload = LastCompiledScript();
+  assert(payload.origin ==
+         static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kHandlerAttribute));
+  assert(reb::CompiledScriptHandlerNameLength(payload.handler_attribute) == 7 &&
+         payload.handler_attribute[0] == std::byte{'o'});
+  assert(payload.flags == (reb::kCompiledScriptFlagHandlerElementScope |
+                           reb::kCompiledScriptFlagHandlerFormOwnerScope));
+  // A handler with no attribute name has no origin: the record stays valid.
+  handler.script_id = 133;
+  handler.handler_attribute = {};
+  sink.RecordCompiledScript(handler);
+  payload = LastCompiledScript();
+  assert(payload.origin == 0 && payload.flags == 0);
+  // Handler flags do not outlive a handler.
+  auto not_handler = CompiledScript(NativeCompiledScriptKind::kScript, 134, source);
+  not_handler.origin = NativeCompiledScriptOrigin::kInline;
+  not_handler.handler_flags = reb::kNativeCompiledScriptFlagHandlerSvgAlias;
+  sink.RecordCompiledScript(not_handler);
+  assert(LastCompiledScript().flags == 0);
+  // A name over 28 bytes is cut at a whole character and says so.
+  const std::string long_name = "on" + std::string(24, 'a') + "\xC3\xA9\xC3\xA9\xC3\xA9";
+  handler.script_id = 135;
+  handler.handler_attribute = long_name;
+  sink.RecordCompiledScript(handler);
+  payload = LastCompiledScript();
+  assert(payload.flags & reb::kCompiledScriptFlagHandlerNameTruncated);
+  assert(reb::CompiledScriptHandlerNameLength(payload.handler_attribute) == 28);
+  // Origins that do not fit the kind are dropped, and eval and Function text
+  // never have one.
+  auto mismatch = CompiledScript(NativeCompiledScriptKind::kFunction, 136, source);
+  mismatch.origin = NativeCompiledScriptOrigin::kFetched;
+  sink.RecordCompiledScript(mismatch);
+  assert(LastCompiledScript().origin == 0);
+  auto eval = CompiledScript(NativeCompiledScriptKind::kEval, 137, source);
+  eval.origin = NativeCompiledScriptOrigin::kInline;
+  sink.RecordCompiledScript(eval);
+  assert(LastCompiledScript().origin == 0);
+  // A creator is kept for any kind, and with its position.
+  auto creator = CompiledScript(NativeCompiledScriptKind::kScript, 138, source);
+  creator.creator_script_id = 130;
+  creator.creator_position = 44;
+  sink.RecordCompiledScript(creator);
+  payload = LastCompiledScript();
+  assert(payload.creator_script_id == 130 && payload.creator_position == 44);
+}
+
+// V8 writes a lone surrogate as U+FFFD, so the stored text is valid UTF-8; the
+// count and the first index are what say it happened.
+void CompiledScriptReportsLoneSurrogates() {
+  using reb::NativeFindLoneSurrogates;
+  assert(NativeFindLoneSurrogates(u"").count == 0);
+  assert(NativeFindLoneSurrogates(u"plain é中 text").count == 0);
+  // A pair is not lone, wherever it falls.
+  assert(NativeFindLoneSurrogates(u"\U0001F600 and \U0001F4A9").count == 0);
+  auto found = NativeFindLoneSurrogates(
+      u"ab\xD800"
+      u"c");
+  assert(found.count == 1 && found.first_index == 2);
+  found = NativeFindLoneSurrogates(u"\xDC00\xD800\xDC00\xD800");
+  assert(found.count == 2 && found.first_index == 0);
+  // A high surrogate at the end, and a low one after a high one's pair.
+  found = NativeFindLoneSurrogates(u"x\U0001F600\xDC00 y\xD83D");
+  assert(found.count == 2 && found.first_index == 3);
+
+  ConfigureCompiledScripts(true);
+  // The harness's text is what V8 wrote: U+FFFD for the lone surrogate.
+  const std::vector<std::uint8_t> source = {'a', 0xEF, 0xBF, 0xBD, 'b'};
+  auto script = CompiledScript(NativeCompiledScriptKind::kScript, 140, source);
+  script.lone_surrogate_count = 1;
+  script.first_lone_surrogate_index = 1;
+  sink.RecordCompiledScript(script);
+  const auto payload = LastCompiledScript();
+  assert(payload.flags == reb::kCompiledScriptFlagLoneSurrogates);
+  assert(payload.lone_surrogate_count == 1 && payload.first_lone_surrogate_index == 1);
+  assert(payload.source_length == source.size() && compiled_sources.back().bytes == source);
+  script.script_id = 141;
+  script.lone_surrogate_count = 0;
+  sink.RecordCompiledScript(script);
+  assert(LastCompiledScript().flags == 0);
+}
+
+// A compile that produced no script is a record of its own: no script ID, the
+// text V8 refused, and one record for a repeat.
+void CompiledScriptRecordsFailedCompiles() {
+  ConfigureCompiledScripts(true);
+  const auto source = ScriptBytes(9);
+  auto failed = FetchedScript(0, source, "https://owned.test/app.js");
+  failed.outcome = NativeCompiledScriptOutcome::kSyntaxError;
+  failed.start_line = 12;
+  sink.RecordCompiledScript(failed);
+  auto payload = LastCompiledScript();
+  assert(payload.outcome == 1 && payload.script_id == 0 && payload.start_line == 12);
+  assert(payload.origin == static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kFetched));
+  assert(RetentionOf(payload) == Value(Retention::kNetworkFetched));
+  assert(compiled_sources.empty());
+  // The same failure again is one record. A different position, outcome or
+  // text is another.
+  sink.RecordCompiledScript(failed);
+  assert(compiled_events.size() == 1);
+  failed.start_line = 13;
+  sink.RecordCompiledScript(failed);
+  assert(compiled_events.size() == 2);
+  failed.outcome = NativeCompiledScriptOutcome::kFailed;
+  sink.RecordCompiledScript(failed);
+  assert(compiled_events.size() == 3 && LastCompiledScript().outcome == 3);
+  // A failed compile never takes the slot of a script ID.
+  assert(sink.CompiledScriptNeedsRecord(kCompiledContext, 1));
+
+  // Eval refused by CSP: the text is V8's own and has no origin. In a complete
+  // recording it is sent.
+  ConfigureCompiledScripts(true, true);
+  auto blocked = CompiledScript(NativeCompiledScriptKind::kEval, 0, source);
+  blocked.outcome = NativeCompiledScriptOutcome::kBlocked;
+  blocked.creator_script_id = 130;
+  blocked.creator_position = 7;
+  sink.RecordCompiledScript(blocked);
+  payload = LastCompiledScript();
+  assert(payload.outcome == 2 && payload.script_id == 0);
+  assert(RetentionOf(payload) == Value(Retention::kQueued) && compiled_sources.size() == 1);
+  assert(compiled_sources[0].origin == reb::NativeArtifactCaptureOrigin::kDynamicJavaScript);
+  assert(payload.creator_script_id == 130 && payload.creator_position == 7);
+  // A string the policy refused that was not a string has no text at all.
+  auto no_text = CompiledScript(NativeCompiledScriptKind::kFunctionConstructor, 0, {});
+  no_text.outcome = NativeCompiledScriptOutcome::kBlocked;
+  no_text.source_length = 0;
+  sink.RecordCompiledScript(no_text);
+  payload = LastCompiledScript();
+  assert(RetentionOf(payload) == Value(Retention::kUnavailable) && payload.source_length == 0);
+  // A script V8 reports as failed with an ID is still no script.
+  auto odd = CompiledScript(NativeCompiledScriptKind::kScript, 55, source);
+  odd.outcome = NativeCompiledScriptOutcome::kSyntaxError;
+  sink.RecordCompiledScript(odd);
+  assert(LastCompiledScript().script_id == 0);
+  assert(sink.CompiledScriptNeedsRecord(kCompiledContext, 55));
+}
+
+// A record the queue refused is not remembered as stored, and a source the
+// transport dropped is not remembered as sent: the next compile sends it, and
+// the drop is named with the record as its parent.
+void CompiledScriptUndeliveredTextIsMarkedAndSentAgain() {
+  ConfigureCompiledScripts(true);
+  const auto source = ScriptBytes(10);
+  refuse_compiled_sources = true;
+  const auto eval = CompiledScript(NativeCompiledScriptKind::kEval, 150, source);
+  sink.RecordCompiledScript(eval);
+  assert(compiled_sources.empty() && compiled_events.size() == 2);
+  const auto record_sequence = compiled_events[0].header.sequence_number;
+  assert(compiled_events[1].header.type == reb::NativeProbeType::kArtifactCaptureFailed);
+  assert(PayloadText(compiled_events[1]) == "compiled_script_source_not_delivered");
+  assert(compiled_events[1].header.parent_event_id == record_sequence);
+  // The credit came back with the drop, so nothing is left charged.
+  refuse_compiled_sources = false;
+  // The same text under another script is queued, not a duplicate of nothing.
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 151, source));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kQueued));
+  assert(compiled_sources.size() == 1);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kEval, 152, source));
+  assert(RetentionOf(LastCompiledScript()) == Value(Retention::kDuplicate));
+}
+
+// Blink names the origin around each compile; nesting restores the outer one.
+void CompiledScriptScopeNamesTheOrigin() {
+  using reb::NativeCompiledScriptScope;
+  assert(NativeCompiledScriptScope::Current().origin == NativeCompiledScriptOrigin::kUnknown);
+  {
+    NativeCompiledScriptScope outer(NativeCompiledScriptOrigin::kFetched, 77);
+    assert(NativeCompiledScriptScope::Current().origin == NativeCompiledScriptOrigin::kFetched);
+    assert(NativeCompiledScriptScope::Current().fetch_request_id == 77);
+    {
+      // An unknown origin leaves the thread untouched.
+      NativeCompiledScriptScope none(NativeCompiledScriptOrigin::kUnknown);
+      assert(NativeCompiledScriptScope::Current().fetch_request_id == 77);
+    }
+    {
+      NativeCompiledScriptScope handler("onerror",
+                                        reb::kNativeCompiledScriptFlagHandlerOnerrorSignature);
+      const auto current = NativeCompiledScriptScope::Current();
+      assert(current.origin == NativeCompiledScriptOrigin::kHandlerAttribute);
+      assert(current.fetch_request_id == 0 && current.handler_attribute[0] == 'o' &&
+             current.handler_attribute[6] == 'r' && current.handler_attribute[7] == 0);
+      assert(current.handler_flags == reb::kNativeCompiledScriptFlagHandlerOnerrorSignature);
+    }
+    assert(NativeCompiledScriptScope::Current().fetch_request_id == 77);
+    assert(NativeCompiledScriptScope::Current().handler_attribute[0] == 0);
+    // A request ID belongs to a fetched script only.
+    NativeCompiledScriptScope inline_text(NativeCompiledScriptOrigin::kInline, 5);
+    assert(NativeCompiledScriptScope::Current().fetch_request_id == 0);
+  }
+  assert(NativeCompiledScriptScope::Current().origin == NativeCompiledScriptOrigin::kUnknown);
+  // A thread that never entered a scope sees none.
+  std::thread other([] {
+    assert(NativeCompiledScriptScope::Current().origin == NativeCompiledScriptOrigin::kUnknown);
+  });
+  other.join();
 }

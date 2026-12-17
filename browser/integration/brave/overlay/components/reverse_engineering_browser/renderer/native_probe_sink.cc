@@ -9,6 +9,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/common/page_guest_dispatch.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_fetch_owner.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_service_worker_starts.h"
 
@@ -1514,6 +1515,48 @@ NativeFetchOwner NativeFetchOwnerScope::Current() noexcept {
   return g_fetch_owner;
 }
 
+namespace {
+// Constant-initialized and trivially destructible, like g_fetch_owner: Blink
+// compiles scripts on worker threads that can be torn down while a compile
+// is still reporting.
+constinit thread_local NativeCompiledScriptOriginInfo g_compiled_script_origin;
+}  // namespace
+
+NativeCompiledScriptScope::NativeCompiledScriptScope(const NativeCompiledScriptOrigin origin,
+                                                     const std::uint64_t fetch_request_id) noexcept
+    : active_(origin != NativeCompiledScriptOrigin::kUnknown) {
+  if (active_) {
+    previous_ = g_compiled_script_origin;
+    g_compiled_script_origin = {};
+    g_compiled_script_origin.origin = origin;
+    g_compiled_script_origin.fetch_request_id =
+        origin == NativeCompiledScriptOrigin::kFetched ? fetch_request_id : 0;
+  }
+}
+
+NativeCompiledScriptScope::NativeCompiledScriptScope(const std::string_view handler_attribute,
+                                                     const std::uint32_t handler_flags) noexcept
+    : active_(true) {
+  previous_ = g_compiled_script_origin;
+  g_compiled_script_origin = {};
+  g_compiled_script_origin.origin = NativeCompiledScriptOrigin::kHandlerAttribute;
+  const NativeCompiledScriptHandlerName name = NativeHandlerAttributeName(handler_attribute);
+  g_compiled_script_origin.handler_attribute = name.bytes;
+  g_compiled_script_origin.handler_flags =
+      (handler_flags & kNativeCompiledScriptHandlerFlags) |
+      (name.truncated ? kNativeCompiledScriptFlagHandlerNameTruncated : 0U);
+}
+
+NativeCompiledScriptScope::~NativeCompiledScriptScope() {
+  if (active_) {
+    g_compiled_script_origin = previous_;
+  }
+}
+
+NativeCompiledScriptOriginInfo NativeCompiledScriptScope::Current() noexcept {
+  return g_compiled_script_origin;
+}
+
 // Constant-initialized, so no constructor runs before a hook can reach it,
 // and trivially destructible, so hooks still running during process exit
 // find it intact.
@@ -2066,10 +2109,40 @@ void NativeProbeSink::ReleaseArtifactCredit(const std::uint64_t bytes) noexcept 
   }
 }
 
+namespace {
+// Who a failed compile is, for the per-thread repeat table. A compile that
+// produced no script has no V8 script ID, so its identity is a 64-bit FNV-1a
+// of what makes two failures the same evidence: the kind, the outcome, the
+// source's digest, where it began and the name V8 saw. The top bit keeps it
+// apart from a script ID, which is 32 bits.
+std::uint64_t CompiledScriptFailureIdentity(const NativeCompiledScript& script,
+                                            const std::array<std::uint8_t, 32>& digest) noexcept {
+  std::uint64_t hash = 0xCBF29CE484222325ULL;
+  const auto mix = [&hash](const std::uint64_t value, const std::size_t bytes) {
+    for (std::size_t i = 0; i < bytes; ++i) {
+      hash = (hash ^ ((value >> (8U * i)) & 255U)) * 0x100000001B3ULL;
+    }
+  };
+  mix(static_cast<std::uint8_t>(script.kind), 1);
+  mix(static_cast<std::uint8_t>(script.outcome), 1);
+  mix(script.start_line, 4);
+  mix(script.start_column, 4);
+  for (const std::uint8_t byte : digest) {
+    mix(byte, 1);
+  }
+  for (const char byte : script.script_url) {
+    mix(static_cast<std::uint8_t>(byte), 1);
+  }
+  return hash | (1ULL << 63U);
+}
+}  // namespace
+
 void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) noexcept {
   const std::uint64_t generation = config_generation_.load(std::memory_order_acquire);
-  if ((generation & 1U) != 0 || !IsArtifactCaptureEnabled() || script.script_id == 0 ||
-      script.execution_context_id == 0) {
+  const bool compiled = script.outcome == NativeCompiledScriptOutcome::kCompiled;
+  if ((generation & 1U) != 0 || !IsArtifactCaptureEnabled() || script.execution_context_id == 0 ||
+      script.outcome > NativeCompiledScriptOutcome::kFailed ||
+      (compiled && script.script_id == 0)) {
     return;
   }
   // Workers record on their own threads, so capture can end during this call.
@@ -2081,34 +2154,75 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
     return;
   }
   CompiledScriptThreadState& state = CompiledScriptStateFor(generation);
-  const CompiledScriptKey key{script.execution_context_id, script.script_id};
-  CompiledScriptKey& recorded = state.recorded[CompiledScriptSlot(key)];
-  if (recorded == key) {
+  CompiledScriptKey key{script.execution_context_id, script.script_id};
+  // A script is told apart by its ID before any text is hashed, so a compile
+  // V8 repeats (an eval cache hit) costs one lookup.
+  if (compiled && state.recorded[CompiledScriptSlot(key)] == key) {
     return;
   }
-  recorded = key;
 
+  std::array<std::uint8_t, 32> digest{};
+  if (!script.source.empty()) {
+    digest = NativeGuestDigest(script.source);
+  }
+  if (!compiled) {
+    key.script_id = CompiledScriptFailureIdentity(script, digest);
+    if (state.recorded[CompiledScriptSlot(key)] == key) {
+      return;
+    }
+  }
+
+  const bool generated = script.kind == NativeCompiledScriptKind::kEval ||
+                         script.kind == NativeCompiledScriptKind::kFunctionConstructor;
   NativeCompiledScriptPayload payload;
   payload.kind = script.kind;
-  payload.script_id = script.script_id;
+  payload.outcome = script.outcome;
+  payload.script_id = compiled ? script.script_id : 0;
   payload.start_line = script.start_line;
   payload.start_column = script.start_column;
   payload.creator_script_id = script.creator_script_id;
   payload.creator_position = script.creator_script_id != 0 ? script.creator_position : 0;
   payload.execution_context_id = script.execution_context_id;
   payload.source_length = script.source_length;
-  if (!script.source.empty()) {
-    payload.source_sha256 = NativeGuestDigest(script.source);
+  payload.source_sha256 = digest;
+  payload.world_id = script.world_id;
+  // Eval and Function text are V8's own; any other origin must fit the kind.
+  // A handler is named by its attribute, which it cannot be without.
+  const NativeCompiledScriptHandlerName handler_name =
+      NativeHandlerAttributeName(script.handler_attribute);
+  const bool handler = script.origin == NativeCompiledScriptOrigin::kHandlerAttribute;
+  const bool has_origin = !generated &&
+                          NativeCompiledScriptOriginFitsKind(script.kind, script.origin) &&
+                          (!handler || handler_name.bytes[0] != 0);
+  payload.origin = has_origin ? script.origin : NativeCompiledScriptOrigin::kUnknown;
+  if (payload.origin == NativeCompiledScriptOrigin::kFetched) {
+    payload.fetch_request_id = script.fetch_request_id;
   }
-  auto& queued_digest = state.queued_digests[CompiledScriptDigestSlot(payload.source_sha256)];
+  if (handler && has_origin) {
+    payload.handler_attribute = handler_name.bytes;
+    payload.flags |= (script.handler_flags & kNativeCompiledScriptHandlerFlags) |
+                     (handler_name.truncated ? kNativeCompiledScriptFlagHandlerNameTruncated : 0U);
+  }
+  if (script.lone_surrogate_count != 0) {
+    payload.flags |= kNativeCompiledScriptFlagLoneSurrogates;
+    payload.lone_surrogate_count = script.lone_surrogate_count;
+    payload.first_lone_surrogate_index = script.first_lone_surrogate_index;
+  }
+
+  // In a complete recording the text of every compile is kept, whatever a
+  // network response, an earlier compile on this thread or the retention
+  // class would have claimed: those are reasons to skip a copy, and the point
+  // of the mode is that no copy depends on one.
+  const bool complete = IsCompleteRecording();
+  auto& queued_digest = state.queued_digests[CompiledScriptDigestSlot(digest)];
   using Retention = NativeCompiledScriptRetention;
   if (script.source.empty()) {
     payload.retention = Retention::kUnavailable;
-  } else if (!NativeCompiledScriptSkipsNetwork(script)) {
+  } else if (!complete && !NativeCompiledScriptSkipsNetwork(script)) {
     payload.retention = Retention::kNetworkFetched;
   } else if (!capture_request_content_.load(std::memory_order_relaxed)) {
     payload.retention = Retention::kNotPermitted;
-  } else if (queued_digest == payload.source_sha256) {
+  } else if (!complete && queued_digest == digest) {
     payload.retention = Retention::kDuplicate;
   } else if (!TryChargeArtifactCredit(script.source.size())) {
     payload.retention = Retention::kTransferBacklog;
@@ -2128,11 +2242,15 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   event.header.payload_size = 128;
   event.inline_payload = EncodeNativeCompiledScriptPayload(payload);
   if (EmitStatus(event, generation) != NativeProbeEmitStatus::kAdmitted) {
+    // Not remembered: the queue counted the drop, and the next compile of this
+    // script records it again. Remembering it would turn the drop into a
+    // script the session never learns about.
     if (payload.retention == Retention::kQueued) {
       ReleaseArtifactCredit(script.source.size());
     }
     return;
   }
+  state.recorded[CompiledScriptSlot(key)] = key;
 
   // Each record names its own backlog; the gap puts the reason in the
   // session's failure counts.
@@ -2145,15 +2263,25 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
   if (payload.retention != Retention::kQueued) {
     return;
   }
-  queued_digest = payload.source_sha256;
-  const bool generated = script.kind == NativeCompiledScriptKind::kEval ||
-                         script.kind == NativeCompiledScriptKind::kFunctionConstructor;
-  artifact_emitter(NativeArtifactKind::kJavaScript,
-                   generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
-                             : NativeArtifactCaptureOrigin::kCompiledScript,
-                   event.header.sequence_number, script.execution_context_id, script.frame_id,
-                   script.script_url.empty() ? script.context_url : script.script_url,
-                   script.source, {}, script.source.size());
+  const bool delivered =
+      artifact_emitter(NativeArtifactKind::kJavaScript,
+                       generated ? NativeArtifactCaptureOrigin::kDynamicJavaScript
+                                 : NativeArtifactCaptureOrigin::kCompiledScript,
+                       event.header.sequence_number, script.execution_context_id, script.frame_id,
+                       script.script_url.empty() ? script.context_url : script.script_url,
+                       script.source, {}, script.source.size());
+  if (delivered) {
+    // Remembered as sent only now: a text the transport dropped has to be sent
+    // again by the next script with the same digest.
+    queued_digest = digest;
+    return;
+  }
+  // The credit went back with the drop. The record said queued, so the session
+  // is told, with the record as the parent, that the text never left.
+  static_cast<void>(
+      RecordRuntimeBufferEvent(NativeProbeType::kArtifactCaptureFailed, script.frame_id,
+                               "compiled_script_source_not_delivered", generation,
+                               NativeProbeCategory::kArtifact, event.header.sequence_number));
 }
 
 std::uint64_t NativeProbeSink::RecordRuntimeBufferEvent(
@@ -2161,10 +2289,12 @@ std::uint64_t NativeProbeSink::RecordRuntimeBufferEvent(
     const std::uint64_t frame_id,
     const std::string_view reason,
     const std::uint64_t generation,
-    const NativeProbeCategory category) noexcept {
+    const NativeProbeCategory category,
+    const std::uint64_t parent_event_id) noexcept {
   NativeProbeEvent event;
   event.header.category = category;
   event.header.type = type;
+  event.header.parent_event_id = parent_event_id;
   event.header.sequence_number = next_sequence_.fetch_add(1, std::memory_order_relaxed);
   event.header.monotonic_time_ns = MonotonicTimeNs();
   event.header.session_id = session_id_.load(std::memory_order_relaxed);

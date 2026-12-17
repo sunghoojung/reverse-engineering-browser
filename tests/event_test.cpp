@@ -170,7 +170,10 @@ bool CheckScriptCompiledVersion3() {
   ok = ok && accepted(creator);
   ok = ok && refused([](auto& p) { p.creator_position = 5; });
   // The fetch request names a fetched script only.
-  ok = ok && refused([](auto& p) { p.origin = static_cast<std::uint8_t>(Origin::kInline); p.fetch_request_id = 7; });
+  ok = ok && refused([](auto& p) {
+         p.origin = static_cast<std::uint8_t>(Origin::kInline);
+         p.fetch_request_id = 7;
+       });
   auto fetched = classic();
   fetched.fetch_request_id = 7;
   ok = ok && accepted(fetched);
@@ -179,7 +182,8 @@ bool CheckScriptCompiledVersion3() {
   ok = ok && refused([](auto& p) {
          p.kind = static_cast<std::uint8_t>(reb::CompiledScriptKind::kFunctionConstructor);
        });
-  ok = ok && refused([](auto& p) { p.origin = static_cast<std::uint8_t>(Origin::kHandlerAttribute); });
+  ok = ok &&
+       refused([](auto& p) { p.origin = static_cast<std::uint8_t>(Origin::kHandlerAttribute); });
   ok = ok && refused([](auto& p) { p.origin = 7; });
   ok = ok && refused([](auto& p) {
          p.kind = static_cast<std::uint8_t>(reb::CompiledScriptKind::kModule);
@@ -362,5 +366,6 @@ int main() {
     std::cerr << "VM dispatch event type contract failed\n";
     return 1;
   }
-  return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckScriptCompiledVersion3() ? 0 : 1;
+  return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckScriptCompiledVersion3() ? 0
+                                                                                              : 1;
 }

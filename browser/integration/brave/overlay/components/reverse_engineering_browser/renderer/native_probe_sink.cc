@@ -398,6 +398,9 @@ struct CompiledScriptKey final {
 // gives the module for as long as it holds it. Direct-mapped like the rest: a
 // collision hashes the module again.
 struct WasmDigestEntry final {
+  // A script ID is unique only inside one isolate, so the isolate is part of
+  // the key. A module's bytes never change under their script ID.
+  std::uint64_t isolate_key = 0;
   std::uint32_t script_id = 0;
   std::uint64_t length = 0;
   std::array<std::uint8_t, 32> digest{};
@@ -2199,12 +2202,16 @@ void NativeProbeSink::RecordCompiledScript(const NativeCompiledScript& script) n
       digest = summary.digest;
     }
   } else if (!source.empty()) {
+    // The length is the bytes the sink holds, whatever the caller said: a
+    // record that claims a digest of no bytes is refused by every reader.
+    source_length = source.size();
     if (wasm && compiled) {
       // V8 gives a module the same script ID for as long as the isolate holds
       // it, so a module it reports again is not hashed again.
       WasmDigestEntry& known = state.wasm_digests[script.script_id % state.wasm_digests.size()];
-      if (known.script_id != script.script_id || known.length != source.size()) {
-        known = {script.script_id, source.size(), NativeGuestDigest(source)};
+      if (known.isolate_key != script.isolate_key || known.script_id != script.script_id ||
+          known.length != source.size()) {
+        known = {script.isolate_key, script.script_id, source.size(), NativeGuestDigest(source)};
       }
       digest = known.digest;
     } else {

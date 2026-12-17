@@ -2753,6 +2753,7 @@ int main() {
   Run<&WasmModuleRecordsEveryOutcomeWithItsBytes>();
   Run<&WasmModuleRecordsAValidatedModule>();
   Run<&WasmModuleSecondLoadIsAnotherRecord>();
+  Run<&WasmModuleDigestMemoNamesTheModule>();
   Run<&WasmModuleRefusedBytesAreOfferedAgain>();
   Run<&WasmModuleBytesNeedNoContentCapture>();
   Run<&WasmModuleErrorTextBacklogIsVisible>();

@@ -10,23 +10,29 @@ namespace {
 using reb::NativeArtifactCaptureOrigin;
 using reb::NativeArtifactKind;
 
+// A module report as patch 0070 hands it to the sink: V8's values, turned into a
+// record by the production fill and nothing else. A record origin that is not
+// a module origin is set afterwards, to see what the sink does with one.
 NativeCompiledScript WasmReport(NativeCompiledScriptOrigin origin,
                                 NativeCompiledScriptOutcome outcome,
                                 std::uint32_t script_id,
                                 std::span<const std::uint8_t> bytes,
                                 std::string_view error = {}) {
+  const auto wasm_origin = static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kWasmCompile);
+  const std::uint8_t value = static_cast<std::uint8_t>(origin);
+  reb::NativeV8WasmReport report;
+  report.origin = value >= wasm_origin ? static_cast<std::uint8_t>(value - wasm_origin) : 255;
+  report.outcome = static_cast<std::uint8_t>(outcome);
+  report.script_id = static_cast<std::int32_t>(script_id);
+  report.bytes = bytes.data();
+  report.size = bytes.size();
+  report.message = error.data();
+  report.message_size = error.size();
   NativeCompiledScript script;
-  script.kind = NativeCompiledScriptKind::kWasmModule;
-  script.origin = origin;
-  script.outcome = outcome;
-  script.script_id = script_id;
-  script.execution_context_id = kCompiledContext;
-  script.frame_id = 5;
-  script.context_url = "https://owned.test/page";
-  script.is_document = true;
-  script.source_length = bytes.size();
-  script.source = bytes;
-  script.error_message = error;
+  reb::NativeFillWasmModule(script, report, TestCompileFacts());
+  if (value < wasm_origin) {
+    script.origin = origin;
+  }
   return script;
 }
 const std::vector<std::uint8_t>& ValidModule() {
@@ -173,6 +179,43 @@ void WasmModuleSecondLoadIsAnotherRecord() {
   assert(compiled_sources.size() == 1);
   assert(compiled_sources[0].creator_event_id == compiled_events[0].header.sequence_number);
   assert(compiled_sources[0].origin == NativeArtifactCaptureOrigin::kWebAssemblyCompile);
+}
+
+// The digest of a module V8 reports again is remembered, and the memory names
+// the module by its isolate, its script ID and its length. Two modules of one
+// length whose IDs fall in one slot of the memory, or one ID in two isolates,
+// are two modules with two digests: a digest taken from the wrong one would
+// name bytes that were never stored.
+void WasmModuleDigestMemoNamesTheModule() {
+  ConfigureCompiledScripts(true);
+  const std::vector<std::uint8_t> a = {0, 'a', 's', 'm', 1, 0, 0, 0, 0x01, 0x01};
+  const std::vector<std::uint8_t> b = {0, 'a', 's', 'm', 1, 0, 0, 0, 0x02, 0x02};
+  auto digest_of = [](const std::vector<std::uint8_t>& bytes) {
+    return reb::NativeGuestDigest(bytes);
+  };
+  auto report = [](std::uint32_t script_id, std::uint64_t isolate,
+                   const std::vector<std::uint8_t>& bytes) {
+    auto script = WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                             NativeCompiledScriptOutcome::kCompiled, script_id, bytes);
+    script.isolate_key = isolate;
+    return script;
+  };
+  auto expect = [&](const std::vector<std::uint8_t>& bytes) {
+    const auto want = digest_of(bytes);
+    const auto payload = LastCompiledScript();
+    assert(std::memcmp(want.data(), payload.source_sha256.data(), want.size()) == 0);
+  };
+  sink.RecordCompiledScript(report(5, 1, a));
+  expect(a);
+  // Slot 5 holds id 5; id 1029 uses the same slot and has the same length.
+  sink.RecordCompiledScript(report(1029, 1, b));
+  expect(b);
+  // The same ID in another isolate is another module.
+  sink.RecordCompiledScript(report(1029, 2, a));
+  expect(a);
+  // The same module again, from the memory, is the same digest.
+  sink.RecordCompiledScript(report(1029, 2, a));
+  expect(a);
 }
 
 // A refusal by the sink or the transport is not a record that the bytes were

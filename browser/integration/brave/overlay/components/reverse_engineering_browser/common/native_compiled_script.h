@@ -144,6 +144,10 @@ struct NativeCompiledScript final {
   // A Wasm module's V8 error text for an outcome other than kCompiled, as the
   // page saw it. Empty when V8 gave none.
   std::string_view error_message;
+  // Names the isolate that made the report. A module's script ID is unique only
+  // inside one isolate, so the sink's memory of a module's digest is keyed by
+  // this as well. Zero when the caller has no isolate to name.
+  std::uint64_t isolate_key = 0;
 };
 
 // The lone surrogates of a UTF-16 text. V8 writes each one as its own

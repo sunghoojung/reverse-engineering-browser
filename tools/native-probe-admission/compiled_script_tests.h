@@ -2,7 +2,10 @@
 // through the core wire validator.
 #pragma once
 
+#include <deque>
+
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_compile_report.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
 #include "reb/compiled_script.hpp"
 
@@ -85,18 +88,70 @@ std::vector<std::uint8_t> ScriptBytes(std::uint8_t seed, std::size_t size = 32) 
   bytes[0] = seed;
   return bytes;
 }
+// A text that stays "in V8" as UTF-16, decoded from the UTF-8 a test writes: a
+// three-byte sequence for a surrogate is that lone code unit, as the sink
+// stores it.
+class LazyUtf8Source final : public reb::NativeLazyScriptSource {
+ public:
+  explicit LazyUtf8Source(std::span<const std::uint8_t> bytes) {
+    for (std::size_t i = 0; i < bytes.size();) {
+      const std::uint8_t lead = bytes[i];
+      const std::size_t width = lead < 0x80 ? 1 : lead < 0xE0 ? 2 : lead < 0xF0 ? 3 : 4;
+      assert(i + width <= bytes.size());
+      std::uint32_t code = width == 1 ? lead : lead & (0xFFU >> (width + 1));
+      for (std::size_t k = 1; k < width; ++k) {
+        code = (code << 6) | (bytes[i + k] & 0x3FU);
+      }
+      i += width;
+      if (code >= 0x10000) {
+        code -= 0x10000;
+        units_.push_back(static_cast<char16_t>(0xD800 + (code >> 10)));
+        units_.push_back(static_cast<char16_t>(0xDC00 + (code & 0x3FF)));
+      } else {
+        units_.push_back(static_cast<char16_t>(code));
+      }
+    }
+  }
+  std::uint32_t Units() noexcept override { return static_cast<std::uint32_t>(units_.size()); }
+  void Read(std::uint32_t offset, std::span<char16_t> out) noexcept override {
+    assert(offset + out.size() <= units_.size());
+    std::copy_n(units_.begin() + offset, out.size(), out.begin());
+  }
+
+ private:
+  std::u16string units_;
+};
+
+// The facts patch 0070 reads from Blink for a compile in the test document.
+reb::NativeCompileFacts TestCompileFacts() {
+  reb::NativeCompileFacts facts;
+  facts.execution_context_id = kCompiledContext;
+  facts.frame_id = 5;
+  facts.context_url = "https://owned.test/page";
+  facts.is_document = true;
+  facts.isolate_key = 1;
+  return facts;
+}
+
+// A compile as patch 0070 hands it to the sink: V8's report as plain values,
+// turned into a record by the production fill and nothing else, with the text
+// still "in V8" as the sink reads it.
 NativeCompiledScript CompiledScript(NativeCompiledScriptKind kind,
                                     std::uint32_t script_id,
                                     std::span<const std::uint8_t> source) {
+  static std::deque<LazyUtf8Source> texts;
+  static std::deque<std::string> attribute_storage;
+  reb::NativeV8ScriptReport report;
+  report.kind = static_cast<std::uint8_t>(kind);
+  report.outcome = 0;
+  report.script_id = static_cast<std::int32_t>(script_id);
+  if (!source.empty()) {
+    report.source = &texts.emplace_back(source);
+  }
   NativeCompiledScript script;
-  script.kind = kind;
-  script.script_id = script_id;
-  script.execution_context_id = kCompiledContext;
-  script.frame_id = 5;
-  script.context_url = "https://owned.test/page";
-  script.is_document = true;
-  script.source_length = source.size();
-  script.source = source;
+  reb::NativeFillCompiledScript(script, report, TestCompileFacts(),
+                                reb::NativeCompiledScriptOriginInfo{},
+                                attribute_storage.emplace_back());
   return script;
 }
 reb::CompiledScriptPayload LastCompiledScript() {
@@ -517,9 +572,9 @@ void CompiledScriptReportsLoneSurrogates() {
   ConfigureCompiledScripts(true);
   // The harness's text is what V8 wrote: ED A0 80 for the lone U+D800.
   const std::vector<std::uint8_t> source = {'a', 0xED, 0xA0, 0x80, 'b'};
+  // The sink reads the surrogate from the text, as it does in a real build:
+  // nothing here says where it is.
   auto script = CompiledScript(NativeCompiledScriptKind::kScript, 140, source);
-  script.lone_surrogate_count = 1;
-  script.first_lone_surrogate_index = 1;
   sink.RecordCompiledScript(script);
   const auto payload = LastCompiledScript();
   assert(payload.flags == reb::kCompiledScriptFlagLoneSurrogates);
@@ -539,9 +594,20 @@ void CompiledScriptReportsLoneSurrogates() {
   };
   assert(same(digest_of(source), payload.source_sha256));
   assert(!same(digest_of({'a', 0xEF, 0xBF, 0xBD, 'b'}), payload.source_sha256));
-  script.script_id = 141;
-  script.lone_surrogate_count = 0;
-  sink.RecordCompiledScript(script);
+  // A lone low surrogate is found at its own index, not the next one, and is
+  // stored as its own three bytes (ED B0 80 for U+DC00).
+  const std::vector<std::uint8_t> low = {'x', 'y', 0xED, 0xB0, 0x80, 'z'};
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 142, low));
+  const auto low_payload = LastCompiledScript();
+  assert(low_payload.flags == reb::kCompiledScriptFlagLoneSurrogates);
+  assert(low_payload.lone_surrogate_count == 1 && low_payload.first_lone_surrogate_index == 2);
+  assert(compiled_sources.back().bytes == low);
+  // A pair split by a chunk boundary is a pair, and no surrogate is lone.
+  const std::vector<std::uint8_t> pair = {'a', 0xF0, 0x9F, 0x98, 0x80, 'b'};
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 143, pair));
+  assert(LastCompiledScript().flags == 0 && compiled_sources.back().bytes == pair);
+  // A text without one carries no flag.
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 141, ScriptBytes(7)));
   assert(LastCompiledScript().flags == 0);
 }
 

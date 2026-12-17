@@ -29,17 +29,17 @@ class CountingText final : public reb::NativeLazyScriptSource {
 NativeCompiledScript RefusedEvalOf(reb::NativeLazyScriptSource& text,
                                    std::uint32_t creator,
                                    std::uint32_t position) {
+  static std::deque<std::string> attribute_storage;
+  reb::NativeV8ScriptReport report;
+  report.kind = static_cast<std::uint8_t>(NativeCompiledScriptKind::kEval);
+  report.outcome = static_cast<std::uint8_t>(reb::NativeCompiledScriptOutcome::kBlocked);
+  report.creator_script_id = static_cast<std::int32_t>(creator);
+  report.creator_position = static_cast<std::int32_t>(position);
+  report.source = &text;
   NativeCompiledScript script;
-  script.kind = NativeCompiledScriptKind::kEval;
-  script.outcome = reb::NativeCompiledScriptOutcome::kBlocked;
-  script.script_id = 0;
-  script.execution_context_id = kCompiledContext;
-  script.frame_id = 5;
-  script.context_url = "https://owned.test/page";
-  script.is_document = true;
-  script.creator_script_id = creator;
-  script.creator_position = position;
-  script.lazy_source = &text;
+  reb::NativeFillCompiledScript(script, report, TestCompileFacts(),
+                                reb::NativeCompiledScriptOriginInfo{},
+                                attribute_storage.emplace_back());
   return script;
 }
 

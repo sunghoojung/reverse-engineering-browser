@@ -14,6 +14,12 @@ artifact, a full disk, a clear. The verdict is one of:
 | `unproven` | Nothing is proven missing, but a record that would show completeness is missing, disagrees or was not read, so completeness cannot be claimed. |
 | `incomplete` | Something is proven missing: at least one cause is a `loss`. |
 
+`complete_with_named_exclusions` is a whole capture, not a warning. Every
+default session ends there at best, because browser-internal and extension
+traffic are off unless asked for, and a reader (the app's footer words it as
+`Capture complete` in the same tone as `complete`) shows it as whole and lists
+what was left out on purpose one click away.
+
 A missing record never reads as complete, and a verdict whose only causes are
 unproven never uses the word of a proven loss: a reader who sees `incomplete`
 may rely on evidence being absent, and one who sees `unproven` learns only that

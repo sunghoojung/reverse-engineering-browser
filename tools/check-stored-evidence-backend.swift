@@ -30,8 +30,13 @@ enum StoredEvidenceBackendChecks {
       precondition(StoredEvidenceBackend.serves(request(path)) && StoredEvidenceBackend.isEventPoll(request(path)), path)
     }
     precondition(!StoredEvidenceBackend.isEventPoll(request("/api/events?request_id=1&limit=5")))
-    for path in ["/api/artifacts/1/content", "/api/health",
-      "/api/native-debugger/actions", "/api/session/summary"] {
+    // The page reads the session summary (the store's first record time and the
+    // bodies not kept) and an ended session's completeness verdict; the window
+    // is a stored one, so both come from the bundled backend, not from a 404.
+    for path in ["/api/session/summary", "/api/session/completeness"] {
+      precondition(StoredEvidenceBackend.serves(request(path)), "\(path) is read from the backend")
+    }
+    for path in ["/api/artifacts/1/content", "/api/health", "/api/native-debugger/actions"] {
       precondition(!StoredEvidenceBackend.serves(request(path)), "\(path) stays native")
     }
 
@@ -188,9 +193,73 @@ enum StoredEvidenceBackendChecks {
     precondition(cancelledReplies == 1, "a cancelled forward replies once")
     backend.stop()
 
+    // An ended session folder opened for review: the app starts the backend with the folder's four
+    // stores (EvidenceStores.session), and the verdict reads the stop records and the launcher's
+    // capture configuration from beside them. A folder that holds its records, written by the same
+    // rules as the launcher, broker and receiver, reads complete; if the arguments did not lead to
+    // those files every ended session would read unproven in the app while the API said otherwise.
+    let ended = root.appendingPathComponent("ended", isDirectory: true)
+    try FileManager.default.createDirectory(at: ended.appendingPathComponent("artifacts"), withIntermediateDirectories: true)
+    var endedLines = ""
+    for (sequence, (request, type, status)) in [(1, "request_started", 0), (1, "request_completed", 200),
+      (2, "request_started", 0), (3, "request_started", 0)].enumerated() {
+      let hex = (type == "request_started" ? "GET fixture.test" : "completed").utf8.map { String(format: "%02x", $0) }.joined()
+      let size = type == "request_started" ? "GET fixture.test".utf8.count : "completed".utf8.count
+      endedLines += #"{"protocol_version":3,"session_id":"1","sequence_number":"\#(sequence + 1)","monotonic_time_ns":"\#((sequence + 1) * 1000)","navigation_id":"0","frame_id":"9","artifact_id":"0","parent_event_id":"0","request_id":"\#(request)","process_id":7,"thread_id":1,"tab_id":1,"category":"network","type":"\#(type)","flags":0,"status_code":\#(status),"error_code":0,"encoded_data_length":"0","decoded_body_length":"0","resource_type":11,"initiator_process_id":0,"initiator_request_id":0,"payload_encoding":"hex","payload":"\#(hex)","payload_size":\#(size),"payload_truncated":false}"# + "\n"
+    }
+    // The browser's capture_stream_end for process 7: numbers 1 to 4, all stored, clean stop
+    // (protocol/capture-completeness-v1.md). Version 1, size 64, reason 1, stream process 7, first 1, last 4.
+    let endPayload = "0100" + "4000" + "0100" + "0000" + "07000000" + "00000000" + "0100000000000000" + "0400000000000000"
+      + String(repeating: "00", count: 32)
+    endedLines += #"{"protocol_version":3,"session_id":"1","sequence_number":"5","monotonic_time_ns":"5000","navigation_id":"0","frame_id":"0","artifact_id":"0","parent_event_id":"0","request_id":"0","process_id":7,"thread_id":1,"tab_id":0,"category":"runtime","type":"capture_stream_end","flags":0,"status_code":0,"error_code":0,"encoded_data_length":"0","decoded_body_length":"0","resource_type":0,"initiator_process_id":0,"initiator_request_id":0,"payload_encoding":"hex","payload":"\#(endPayload)","payload_size":64,"payload_truncated":false}"# + "\n"
+    let endedEvents = ended.appendingPathComponent("events.jsonl")
+    try Data(endedLines.utf8).write(to: endedEvents)
+    let endedBytes = Data(endedLines.utf8).count
+    let brokerRecord = #"{"schema":"reb-broker-stop-v1","state":"stopped","clean":true,"reason":"stop_signal","detail":"","mode":"socket","session_id":"1","browser_connected":false,"connection":{"authenticated":true,"records_received":5},"drain":{"attempted":true,"completed":true,"kind":"session_end","browser_open":false,"records":0,"stream_ends":0,"partial_bytes":0},"stores":{"events_bytes":\#(endedBytes),"events_lines":5,"origin_trace_lines":0,"request_signal_lines":0},"durability":{"synced":true,"full_sync":true},"counters":{"accepted":5,"invalid":0,"refusals_recorded":0,"category_rejected":0,"expired":0,"sequence_gaps":0,"sequence_gaps_saturated":false,"queue_drops":0,"queue_drops_saturated":false,"sequence_tracking_evictions":0,"evicted":0,"stream_ends":1},"origin_trace_index":null,"request_signal_index":null}"#
+    // The broker writes its stop record as a fixed 4096 byte file, JSON padded with spaces.
+    var padded = Data(brokerRecord.utf8)
+    padded.append(Data(repeating: 0x20, count: 4095 - padded.count))
+    padded.append(0x0a)
+    try padded.write(to: ended.appendingPathComponent("events.jsonl.broker-stop-v1.json"))
+    try Data(#"{"schema":"reb-receiver-stop-v1","state":"stopped","clean":true,"reason":"end_of_input","detail":"","mode":"socket","session_id":"1","streams":{"opened":0,"finished":0,"aborted":0,"abandoned":0,"open_at_stop":0,"dropped_after_refusal":0},"artifacts":{"accepted":0,"manifest_bytes":0},"refusals":{"invalid":0,"sensitive_rejected":0,"conflicts":0,"io_errors":0,"disk_reserve":0},"recovery":{"removed_stream_files":0,"recovered_manifest_bytes":0,"earlier_runs_killed":0},"durability":{"synced":true,"full_sync":true}}"#.utf8)
+      .write(to: ended.appendingPathComponent("artifacts/receiver-stop-v1.json"))
+    try Data(#"{"schema":"reb-capture-configuration-v1","complete_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,"duration_limited":false,"duration_seconds":null,"captures":{"request_content":true,"canvas_images":true,"wasm_dispatch":true,"wasm_call_indirect":true,"wasm_every_record":true,"request_stacks":true,"promise_stacks":true,"js_invocation_sites":true,"browser_internal":true,"extension_traffic":true},"support":{"request_content":"on","canvas_images":"on","wasm_dispatch":"on","wasm_call_indirect":"on","request_stacks":"on","promise_stacks":"on","js_invocation":"armed"},"limits":{"wasm_samples_per_function":null,"wasm_samples_per_indirect_site":null,"wasm_function_allow":null,"wasm_function_deny":null,"wasm_module_allowlist_sha256":null,"js_invocation_sites_sha256":null,"artifact_disk_reserve_mib":4096}}"#.utf8)
+      .write(to: ended.appendingPathComponent("capture-configuration-v1.json"))
+    var endedStores: [String] = []
+    for (flag, path) in [("--store", endedEvents), ("--trace-store", ended.appendingPathComponent("origin-trace.jsonl")),
+      ("--signal-store", ended.appendingPathComponent("request-signals.jsonl")), ("--artifacts", ended.appendingPathComponent("artifacts", isDirectory: true)),
+      ("--api-collection", root.appendingPathComponent("collection.json")), ("--local-analyst", root.appendingPathComponent("analyst.json")),
+      ("--js-invocation-site-store", root.appendingPathComponent("sites.json"))] {
+      endedStores += [flag, path.path]
+    }
+    let review = StoredEvidenceBackend(executableURL: URL(fileURLWithPath: CommandLine.arguments[1]), arguments: endedStores)
+    defer { review.stop() }
+    let verdict = call(request("/api/session/completeness"), on: review)
+    precondition(verdict.status == 200 && verdict.json["verdict"] as? String == "complete",
+      "a session folder that holds its stop records and configuration reads complete in the stored window: \(verdict)")
+    precondition((verdict.json["causes"] as? [Any])?.isEmpty == true && verdict.json["qualifier"] is NSNull, "\(verdict)")
+    // The page also reads the summary, whose verdict is the same one, and the store's first record time.
+    let summary = call(request("/api/session/summary"), on: review)
+    let summaryVerdict = (summary.json["completeness"] as? [String: Any])?["verdict"] as? String
+    let firstTime = (summary.json["events"] as? [String: Any])?["first_time_ns"] as? String
+    precondition(summary.status == 200 && summaryVerdict == "complete" && firstTime == "1000", "\(summary)")
+    // The same folder without its configuration and stop records is not complete: the reads above
+    // are the files', not a default.
+    let unrecorded = root.appendingPathComponent("unrecorded", isDirectory: true)
+    try FileManager.default.createDirectory(at: unrecorded.appendingPathComponent("artifacts"), withIntermediateDirectories: true)
+    try Data(endedLines.utf8).write(to: unrecorded.appendingPathComponent("events.jsonl"))
+    var unrecordedStores = endedStores
+    for (flag, name) in [("--store", "events.jsonl"), ("--trace-store", "origin-trace.jsonl"), ("--signal-store", "request-signals.jsonl"), ("--artifacts", "artifacts")] {
+      unrecordedStores[unrecordedStores.firstIndex(of: flag)! + 1] = unrecorded.appendingPathComponent(name).path
+    }
+    let undeclared = StoredEvidenceBackend(executableURL: URL(fileURLWithPath: CommandLine.arguments[1]), arguments: unrecordedStores)
+    defer { undeclared.stop() }
+    let unproven = call(request("/api/session/completeness"), on: undeclared)
+    precondition(unproven.status == 200 && unproven.json["verdict"] as? String == "unproven", "a folder without records is unproven: \(unproven)")
+
     let missing = StoredEvidenceBackend(executableURL: root.appendingPathComponent("missing"), arguments: stores)
     let refused = call(request("/api/requests"), on: missing)
     precondition(refused.status == 503 && refused.json["code"] as? String == "dependency_unavailable", "\(refused)")
-    print("PASS stored-evidence reb:// reads of the request index, the event poll with the app's broker state, filtered events, headers, cookies, HAR exports and saves, stacks, source format, Facts, static cleanup, artifact map, Wasm inspection and debugger state come from the bundled backend, which stops and restarts on demand and never sends a cancelled forward")
+    print("PASS stored-evidence reb:// reads of the request index, the event poll with the app's broker state, filtered events, headers, cookies, HAR exports and saves, stacks, source format, Facts, static cleanup, artifact map, Wasm inspection, debugger state, the session summary and an ended session folder's completeness verdict (complete with its stop records and configuration, unproven without) come from the bundled backend, which stops and restarts on demand and never sends a cancelled forward")
   }
 }

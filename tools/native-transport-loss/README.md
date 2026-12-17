@@ -29,10 +29,13 @@ claimed and unpublished on purpose, every run, and whether a random kill lands
 there depends on the scheduler and the machine.
 
 The writers take their numbers the way a page process does, from the queue's
-own sequence word (`NativeSequenceCounter`), and count each record a full ring
-refuses and each one admission turns away. After every kill the parent builds
-the stream's end record figures from the shared words with the overlay's own
-`RendererStreamEndCounts` and requires the ledger to close exactly:
+own sequence word (`NativeSequenceCounter`, one `fetch_add` a take), and count
+each record a full ring refuses and each one admission turns away. After every
+kill the parent closes the queue, takes the stream's final number from what
+`Close()` returns (a take refused after the close still moves the word, so only
+that number is exact), builds the stream's end record figures from the shared
+words with the overlay's own `RendererStreamEndCounts` and requires the ledger
+to close exactly:
 
 ```text
 issued = stored + queue_drops + refused_events + unpublished_events

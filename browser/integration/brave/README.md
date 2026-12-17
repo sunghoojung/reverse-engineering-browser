@@ -350,7 +350,12 @@ session, which closes and drains every page process's queue and writes each
 stream's end record, then sends the ring and the spill, writes the browser
 stream's end record and closes the connection. It waits at most three seconds, by
 polling, because the main thread must not block on a lock or an event there; no
-page thread ever waits for it. The end records and the numbers they carry are in
+page thread ever waits for it. A session that reaches its deadline while the
+browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
+a delayed task on the browser sequence (`common/native_session_expiry.h`) that
+stops the session with reason `session_expired`, so every stream's end record is
+written before the broker stops waiting for them. The end records and the numbers
+they carry are in
 [`protocol/native-stream-end-v1.md`](../../../protocol/native-stream-end-v1.md).
 Only a Brave build can show that hook's timing and thread rules; the host
 checks compile the same code against stand-ins.

@@ -118,18 +118,26 @@ admitted, policy-rejected or queue-full status. The sink never links back into
 the renderer transport; queue-full status keeps dispatch loss accounting from
 counting a ring rejection twice.
 The renderer queue is closed when its stream ends (version 5 of the queue
-adds the closed bit and the sequence words, in the former header padding, so the
-size is unchanged). The browser then recovers the records published behind a
+adds the closed bit, the sequence words and the counts of takes a closed queue
+refused, in the former header padding, so the size is unchanged). The browser then recovers the records published behind a
 slot whose writer died, counts each slot claimed and never published, and
 writes the stream's `capture_stream_end` record
 ([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).
 The live consumer is unchanged while the queue is open, because a slot can be
 unpublished for a moment. `common/native_sequence_counter.h` is the page
 process's one sequence counter: every number comes from a word in the queue's
-shared memory, taken with a compare-and-swap and never waiting, so the browser
-knows the last number of a stream whose process died and what became of each
-number (stored, refused by a full ring, turned away at admission, sent over
-Mojo, or never published). `common/native_stream_ledger.h` turns those words and
+shared memory, taken with one `fetch_add` and never waiting, so the browser
+knows the last number of a stream whose process died (the number `Close()`
+returns is the only exact one; a take refused after it still moves the word) and
+what became of each number (stored, refused by a full ring, turned away at
+admission, sent over Mojo, or never published). The browser reads every other
+word and slot a page can write as a claim with a bound that no page value can
+move (the table in
+[`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)),
+refuses a popped record that names another process, and ends every stream with a
+`session_expired` record when the session's deadline timer
+(`common/native_session_expiry.h`, started by `NativeProbeSession::StartSession`)
+runs before the broker stops reading. `common/native_stream_ledger.h` turns those words and
 what the browser itself counted into the end record's figures, treating every
 page-written word as a claim. `common/native_emit_admission.h` is what the
 session does with a record it is asked to emit, and counts the records it turns

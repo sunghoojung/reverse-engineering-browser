@@ -204,7 +204,10 @@ first and last sequence number the stream issued and what became of every
 number between them. The renderer takes its numbers from a counter in the
 queue's shared memory, so the last one is exact even when the process was
 killed. The layout is in `protocol/capture-completeness-v1.md`; what each native
-stream puts in it is in [`native-stream-end-v1.md`](native-stream-end-v1.md).
+stream puts in it, what the browser reads from the shared queue and the bound on
+each value a page can write there, how a session's deadline ends its streams, and
+which records the browser leaves out on purpose (`excluded_events`) is in
+[`native-stream-end-v1.md`](native-stream-end-v1.md).
 The browser's own broker queue mixes every process's records, so its drops
 cannot be charged to one renderer stream. Its `gap` record is a browser record:
 it carries the browser process ID, takes the next browser sequence number, names
@@ -231,6 +234,12 @@ complete. Browser capture reports `artifact_captured` after an accepted
 acknowledgment and `artifact_capture_failed` for every other local or receiver
 outcome. These event types use the `artifact` category in the normal event
 stream, so a missing artifact is explicit evidence rather than silent loss.
+A capture that ends (a stop, a deadline or a new configuration) names each
+transfer the receiver has not yet answered with `artifact_capture_failed` and the
+detail `capture_ended_before_acknowledgment`, while the session can still record
+it. That record says the verdict had not arrived, not that the artifact is lost:
+the receiver may still store it, and then the artifact store, not this record,
+says it is there. The late verdict settles nothing a second time.
 A rejection whose header was valid keeps the connection open, and the browser
 reconnects after a connection failure. If it cannot reconnect, it emits one
 `gap` record with the payload `artifact_channel_lost` in the `artifact`

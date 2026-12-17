@@ -64,7 +64,15 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   vector of `protocol/capture-stream-end-v1.vectors.json`, and the ten refused
   ones are refused in the overlay's envelope (`probe_host_stream_end_test.h`,
   `stream_end_vectors_test.h`, `protocol/native-stream-end-v1.md`). A stream
-  whose renderer never began writes none. `emit_admission_test.h` compiles the
+  whose renderer never began writes none. `probe_host_hostile_test.h` writes the
+  words of a hostile page (positions of 2^62, words moved between two reads, a
+  queue it keeps full, records that name the browser or another renderer, a
+  number of 2^64-1, a counter lowered after a drain pass) through the queue's
+  test hooks and requires that the drain ends within its stated bounds, that
+  nothing a page writes makes a loss read as none, that records left out on
+  purpose go in `excluded_events` beside an exclusion record for the same
+  process, and that the takes a closed queue refused are reported once; a
+  watchdog ends the process with the case's name if a case does not finish. `emit_admission_test.h` compiles the
   session's admission decision and refusal ledger.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the

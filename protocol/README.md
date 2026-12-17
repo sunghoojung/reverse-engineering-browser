@@ -196,13 +196,15 @@ dropped records. The gap record repeats the last retained sequence number of
 that renderer's stream so it does not hide the missing sequence range from
 broker accounting; a stream with no retained record takes the browser's own next
 number. A slot a writer claimed and never published, found when the stream is
-closed, counts as one drop in the same record.
+closed, is counted as `unpublished_events` in the stream's end record.
 When a renderer's stream ends, because the session stopped, a new configuration
 replaced it, or the process exited, the browser closes the renderer's queue,
 drains it, and writes one `capture_stream_end` record (event type 54) with the
-first and last sequence number the stream issued and the drops it counted. The
-layout is in `protocol/capture-completeness-v1.md`; what each native stream
-puts in it is in [`native-stream-end-v1.md`](native-stream-end-v1.md).
+first and last sequence number the stream issued and what became of every
+number between them. The renderer takes its numbers from a counter in the
+queue's shared memory, so the last one is exact even when the process was
+killed. The layout is in `protocol/capture-completeness-v1.md`; what each native
+stream puts in it is in [`native-stream-end-v1.md`](native-stream-end-v1.md).
 The browser's own broker queue mixes every process's records, so its drops
 cannot be charged to one renderer stream. Its `gap` record is a browser record:
 it carries the browser process ID, takes the next browser sequence number, names

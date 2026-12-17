@@ -59,6 +59,12 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         "transfer_disconnected" => {
             "the artifact receiver's connection ended or refused the transfer before the bytes were stored"
         }
+        "wasm_error_text_backlog" => {
+            "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so V8's error text for a Wasm module was not sent. The module's compile record keeps its outcome, length and digest"
+        }
+        "wasm_error_text_not_delivered" => {
+            "the renderer's Wasm record said V8's error text was queued, and the transport refused it or lost it. This record's parent names the Wasm module record, which keeps its outcome, length and digest"
+        }
         "compiled_script_source_budget" | "compiled_script_source_too_large" => {
             "a source budget or size limit of the browser that recorded this session. Current capture keeps every source whole"
         }

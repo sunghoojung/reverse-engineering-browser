@@ -24919,7 +24919,8 @@
               "request_headers",
               "response_headers",
               "cookie_list",
-              "stack"
+              "stack",
+              "wasm_error"
             ]
           },
           "url": {
@@ -39195,7 +39196,8 @@
               "webassembly_streaming",
               "webassembly_embedder_compile",
               "webassembly_imported",
-              "webassembly_deserialized"
+              "webassembly_deserialized",
+              "webassembly_validate"
             ]
           },
           "kind": {
@@ -39213,7 +39215,8 @@
               "request_headers",
               "response_headers",
               "cookie_list",
-              "stack"
+              "stack",
+              "wasm_error"
             ]
           },
           "byte_size": {
@@ -45649,7 +45652,7 @@
       "CompiledScriptDecode": {
         "type": "object",
         "additionalProperties": false,
-        "description": "Read-path decode of one valid script_compiled record (protocol/native-compiled-scripts-v3.md), placed beside the unchanged payload hex. A record the validators refuse has no decode. outcome, origin and world_id are null for a record written before version 3, which has none of them.",
+        "description": "Read-path decode of one valid script_compiled record (protocol/native-compiled-scripts-v3.md), a script V8 compiled or refused or a WebAssembly module it loaded, refused or validated, placed beside the unchanged payload hex. A record the validators refuse has no decode. outcome, origin and world_id are null for a record written before version 3, which has none of them.",
         "required": [
           "version",
           "kind",
@@ -45683,7 +45686,8 @@
               "module",
               "function",
               "eval",
-              "function_constructor"
+              "function_constructor",
+              "wasm_module"
             ]
           },
           "retention": {
@@ -45705,11 +45709,14 @@
               "string",
               "null"
             ],
+            "description": "invalid is a module whose bytes did not decode or validate (a script's syntax_error); validated is WebAssembly.validate accepting bytes, which makes no module.",
             "enum": [
               "compiled",
               "syntax_error",
+              "invalid",
               "blocked",
               "failed",
+              "validated",
               null
             ]
           },
@@ -45726,6 +45733,14 @@
               "handler_attribute",
               "javascript_url",
               "embedder",
+              "webassembly_compile",
+              "webassembly_module",
+              "webassembly_instantiate",
+              "webassembly_streaming",
+              "webassembly_embedder_compile",
+              "webassembly_imported",
+              "webassembly_deserialized",
+              "webassembly_validate",
               null
             ]
           },
@@ -45805,7 +45820,8 @@
                 "handler_form_owner_scope",
                 "handler_svg_event_alias",
                 "handler_onerror_signature",
-                "handler_name_truncated"
+                "handler_name_truncated",
+                "error_text"
               ]
             }
           },

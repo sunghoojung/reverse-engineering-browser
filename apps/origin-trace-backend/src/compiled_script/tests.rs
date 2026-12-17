@@ -141,6 +141,118 @@ fn lone_surrogates_are_flagged_with_their_count_and_first_index() {
     assert!(decode(&event(1, &flag_only)).is_none());
 }
 
+/// A WebAssembly module's record: kind 6, one of the module origins 7 to 14,
+/// and a script ID only when V8 made a module.
+fn wasm(outcome: u8, origin: u8) -> [u8; 128] {
+    let mut p = payload(9);
+    p[4] = 6;
+    p[6] = outcome;
+    p[7] = origin;
+    if outcome != 0 {
+        p[8..12].fill(0);
+    }
+    p[80..88].fill(0);
+    p
+}
+
+#[test]
+fn a_wasm_module_record_names_how_v8_came_by_its_bytes_and_what_it_did() {
+    let origins = [
+        (7, "webassembly_compile"),
+        (8, "webassembly_module"),
+        (9, "webassembly_instantiate"),
+        (10, "webassembly_streaming"),
+        (11, "webassembly_embedder_compile"),
+        (12, "webassembly_imported"),
+        (13, "webassembly_deserialized"),
+        (14, "webassembly_validate"),
+    ];
+    for (origin, name) in origins {
+        let json = decode(&event(1, &wasm(0, origin))).unwrap().json();
+        assert_eq!(json["kind"], "wasm_module");
+        assert_eq!(json["origin"], name);
+        assert_eq!(json["outcome"], "compiled");
+        assert_eq!(json["script_id"], "7");
+    }
+    // Bytes V8 refused have no script, and name the refusal: for a module the
+    // first outcome is "invalid", not a syntax error.
+    for (outcome, name) in [(1, "invalid"), (2, "blocked"), (3, "failed"), (4, "validated")] {
+        let decoded = decode(&event(1, &wasm(outcome, 7))).unwrap();
+        let json = decoded.json();
+        assert_eq!(json["outcome"], name);
+        assert_eq!(json["script_id"], Value::Null);
+        assert_eq!(json["sha256"], "09".repeat(32));
+    }
+    // An error text goes with a refusal that has one, and nothing else.
+    let mut with_error = wasm(1, 10);
+    with_error[88..92].copy_from_slice(&(1u32 << 6).to_le_bytes());
+    let json = decode(&event(1, &with_error)).unwrap().json();
+    assert_eq!(json["flags"], json!(["error_text"]));
+    for outcome in [0, 4] {
+        let mut p = wasm(outcome, 7);
+        p[88..92].copy_from_slice(&(1u32 << 6).to_le_bytes());
+        assert!(decode(&event(1, &p)).is_none());
+    }
+    let mut script_with_error = payload(9);
+    script_with_error[88..92].copy_from_slice(&(1u32 << 6).to_le_bytes());
+    assert!(decode(&event(1, &script_with_error)).is_none());
+}
+
+#[test]
+fn a_module_origin_pairs_with_a_module_and_nothing_else() {
+    // A script with a module's origin, and a module with a script's origin or
+    // none, are all malformed.
+    let mut script = payload(9);
+    script[7] = 8;
+    assert!(decode(&event(1, &script)).is_none());
+    assert!(decode(&event(1, &wasm(0, 1))).is_none());
+    assert!(decode(&event(1, &wasm(0, 0))).is_none());
+    assert!(decode(&event(1, &wasm(0, 15))).is_none());
+    // Only a module has the outcome "validated", and only a module has no
+    // lone surrogates to flag.
+    let mut validated_script = failure(1);
+    validated_script[6] = 4;
+    assert!(decode(&event(1, &validated_script)).is_none());
+    let mut lone = wasm(0, 7);
+    lone[88..92].copy_from_slice(&1u32.to_le_bytes());
+    lone[92..96].copy_from_slice(&1u32.to_le_bytes());
+    assert!(decode(&event(1, &lone)).is_none());
+    // A module has no version 1 or 2 form.
+    let mut old = wasm(0, 7);
+    old[0] = 2;
+    old[7] = 0;
+    old[76..128].fill(0);
+    assert!(decode(&event(1, &old)).is_none());
+}
+
+#[test]
+fn surrogate_and_world_fields_have_to_fit_the_record() {
+    // The surrogates are three bytes each: the first index plus three times
+    // the count has to fit inside the text (40 bytes here).
+    let lone = |count: u32, first: u32| {
+        let mut p = payload(6);
+        p[88..92].copy_from_slice(&1u32.to_le_bytes());
+        p[92..96].copy_from_slice(&count.to_le_bytes());
+        p[96..100].copy_from_slice(&first.to_le_bytes());
+        decode(&event(1, &p))
+    };
+    assert!(lone(1, 37).is_some());
+    assert!(lone(1, 38).is_none());
+    assert!(lone(14, 0).is_none());
+    assert!(lone(13, 0).is_some());
+    assert!(lone(u32::MAX, 0).is_none());
+    // A world is a small non-negative number, or unknown.
+    let world = |id: u32| {
+        let mut p = payload(6);
+        p[76..80].copy_from_slice(&id.to_le_bytes());
+        decode(&event(1, &p))
+    };
+    assert!(world(0x7fff_ffff).is_some());
+    assert!(world(NO_WORLD).is_some());
+    assert!(world(0x8000_0000).is_none());
+    assert!(world(0xffff_fffe).is_none());
+}
+
 #[test]
 fn a_version_two_record_reads_without_outcome_or_origin() {
     let mut p = payload(7);

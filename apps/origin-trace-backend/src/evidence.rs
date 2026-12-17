@@ -146,6 +146,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
             "response_headers",
             "cookie_list",
             "stack",
+            "wasm_error",
         ]
         .contains(&artifact["kind"].as_str().unwrap_or(""))
         && artifact["url"].as_str().is_some_and(|s| !s.is_empty())
@@ -202,6 +203,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
                 "webassembly_embedder_compile",
                 "webassembly_imported",
                 "webassembly_deserialized",
+                "webassembly_validate",
             ]
             .contains(&origin)
             || (artifact["kind"] == "wasm_guest_adapter" && origin != "native_wasm_guest")
@@ -230,7 +232,11 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
                 && (artifact["execution_context_id"] == "0"
                     || artifact["creator_event_id"] == "0"))
             || (origin.starts_with("webassembly_")
-                && (artifact["kind"] != "wasm" || artifact["execution_context_id"] == "0"))
+                && (!matches!(artifact["kind"].as_str(), Some("wasm" | "wasm_error"))
+                    || artifact["execution_context_id"] == "0"))
+            // The error text of a refused module belongs to its record.
+            || (artifact["kind"] == "wasm_error"
+                && (!origin.starts_with("webassembly_") || artifact["creator_event_id"] == "0"))
             || (origin == "canvas_to_data_url"
                 && (artifact["kind"] != "canvas_data_url"
                     || artifact["execution_context_id"] != "0"))
@@ -253,6 +259,7 @@ pub fn validate_artifact(artifact: &mut Value) -> Result<()> {
         if artifact["kind"] == "wasm_guest_adapter"
             || is_network_request_artifact(artifact)
             || artifact["kind"] == "stack"
+            || artifact["kind"] == "wasm_error"
         {
             return Err(Error::new(500, "Native artifact origin is missing"));
         }

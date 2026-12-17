@@ -1,6 +1,7 @@
 //! `script_compiled` records (protocol/native-compiled-scripts-v3.md): one per
-//! script V8 compiled, or tried to, with the SHA-256 of the text V8 saw and
-//! what became of the text. Every rule here mirrors `IsValidScriptCompiled` in
+//! script V8 compiled, or tried to, and one per WebAssembly module it loaded
+//! or refused, with the SHA-256 of the text or bytes V8 saw and what became of
+//! them. Every rule here mirrors `IsValidScriptCompiled` in
 //! src/capture/event.cpp, `valid_script_compiled` in the Python validator and
 //! the overlay's encoder; a record any of them refuses is neither decoded nor
 //! counted. Versions 1 and 2 are read as they were written: they have no
@@ -14,15 +15,27 @@ const PAYLOAD_BYTES: usize = 128;
 const VERSION_1_LIMIT: u64 = 16 * 1024 * 1024;
 pub const NO_WORLD: u32 = 0xffff_ffff;
 
-pub const KINDS: [&str; 5] = [
+pub const KINDS: [&str; 6] = [
     "script",
     "module",
     "function",
     "eval",
     "function_constructor",
+    "wasm_module",
 ];
-pub const OUTCOMES: [&str; 4] = ["compiled", "syntax_error", "blocked", "failed"];
-pub const ORIGINS: [&str; 7] = [
+const WASM_KIND: u8 = 6;
+pub const OUTCOMES: [&str; 5] = ["compiled", "syntax_error", "blocked", "failed", "validated"];
+/// What outcome 1 is called for a module: its bytes did not decode or validate.
+const WASM_INVALID: &str = "invalid";
+/// The outcome's name for a record of this kind.
+pub fn outcome_name(kind: u8, outcome: u8) -> &'static str {
+    if kind == WASM_KIND && outcome == 1 {
+        WASM_INVALID
+    } else {
+        OUTCOMES[usize::from(outcome)]
+    }
+}
+pub const ORIGINS: [&str; 15] = [
     "unknown",
     "fetched",
     "inline",
@@ -30,18 +43,31 @@ pub const ORIGINS: [&str; 7] = [
     "handler_attribute",
     "javascript_url",
     "embedder",
+    "webassembly_compile",
+    "webassembly_module",
+    "webassembly_instantiate",
+    "webassembly_streaming",
+    "webassembly_embedder_compile",
+    "webassembly_imported",
+    "webassembly_deserialized",
+    "webassembly_validate",
 ];
-const FLAGS: [(u32, &str); 6] = [
+/// The largest world ID Blink assigns; a larger one is not a world.
+const MAX_WORLD: u32 = 0x7fff_ffff;
+const FLAGS: [(u32, &str); 7] = [
     (1 << 0, "lone_surrogates"),
     (1 << 1, "handler_element_scope"),
     (1 << 2, "handler_form_owner_scope"),
     (1 << 3, "handler_svg_event_alias"),
     (1 << 4, "handler_onerror_signature"),
     (1 << 5, "handler_name_truncated"),
+    (1 << 6, "error_text"),
 ];
 const HANDLER_FLAGS: u32 = (1 << 6) - 1 - 1;
-/// The kinds each origin can have, as the wire validator pairs them.
-const ORIGIN_KINDS: [&[u8]; 7] = [
+const ERROR_TEXT: u32 = 1 << 6;
+/// The kinds each origin can have, as the wire validator pairs them: a module
+/// has an origin of its own, and nothing else has one of those.
+const ORIGIN_KINDS: [&[u8]; 15] = [
     &[1, 2, 3, 4, 5],
     &[1, 2],
     &[1, 2],
@@ -49,6 +75,14 @@ const ORIGIN_KINDS: [&[u8]; 7] = [
     &[3],
     &[1],
     &[1, 2, 3],
+    &[6],
+    &[6],
+    &[6],
+    &[6],
+    &[6],
+    &[6],
+    &[6],
+    &[6],
 ];
 
 /// What became of the source text (`retention`). 5 and 6 are version 1's
@@ -157,7 +191,7 @@ pub fn decode(event: &Value) -> Option<Record> {
         7 => digest_is_zero,
         _ => length != 0 && !digest_is_zero && (!limited || length <= VERSION_1_LIMIT),
     };
-    if !((1..=5).contains(&kind)
+    if !((1..=WASM_KIND).contains(&kind)
         && known
         && source_valid
         && field(24, 8) != 0
@@ -170,7 +204,8 @@ pub fn decode(event: &Value) -> Option<Record> {
     if version < 3 {
         // Versions 1 and 2 recorded only compiles that succeeded, and only
         // eval and Function text had a creator.
-        if outcome != 0
+        if kind == WASM_KIND
+            || outcome != 0
             || origin != 0
             || script_id == 0
             || (kind < 4 && (creator != 0 || position != 0))
@@ -210,10 +245,20 @@ pub fn decode(event: &Value) -> Option<Record> {
         .unwrap_or(name.len());
     let handler = origin == 4;
     let flag_bits = FLAGS.iter().fold(0, |all, (bit, _)| all | bit);
-    if outcome > 3
-        || origin > 6
+    let wasm = kind == WASM_KIND;
+    let world = field(76, 4) as u32;
+    if outcome > if wasm { 4 } else { 3 }
+        || origin > 14
         || !ORIGIN_KINDS[origin as usize].contains(&kind)
-        || (kind >= 4 && origin != 0)
+        || (matches!(kind, 4 | 5) && origin != 0)
+        // A world is a small non-negative number or unknown.
+        || (world != NO_WORLD && world > MAX_WORLD)
+        // The lone surrogates are three bytes each, and they and the units
+        // before the first fit inside the text. A module's bytes have none.
+        || (flags & 1 != 0
+            && (wasm || u64::from(first) + 3 * u64::from(count) > length))
+        // An error text goes with a module outcome that has one.
+        || (flags & ERROR_TEXT != 0 && !(wasm && (1..=3).contains(&outcome)))
         // Only a compile that produced a script has a V8 script ID.
         || (outcome == 0) != (script_id != 0)
         || (field(80, 8) != 0 && origin != 1)
@@ -244,7 +289,7 @@ pub fn decode(event: &Value) -> Option<Record> {
         execution_context_id: field(24, 8),
         source_length: length,
         sha256,
-        world_id: field(76, 4) as u32,
+        world_id: world,
         fetch_request_id: field(80, 8),
         flags,
         lone_surrogate_count: count,
@@ -261,7 +306,7 @@ impl Record {
             "version": self.version,
             "kind": KINDS[usize::from(self.kind) - 1],
             "retention": retention_name(self.retention),
-            "outcome": known.then(|| OUTCOMES[usize::from(self.outcome)]),
+            "outcome": known.then(|| outcome_name(self.kind, self.outcome)),
             "origin": known.then(|| ORIGINS[usize::from(self.origin)]),
             "script_id": (self.script_id != 0).then(|| self.script_id.to_string()),
             "start_line": self.start_line,

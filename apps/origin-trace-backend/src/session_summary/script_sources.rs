@@ -7,7 +7,7 @@
 use super::{bump, clamp, counts_named};
 use crate::{
     artifact_lookup::{self, Content},
-    compiled_script::{self, KINDS, ORIGINS, OUTCOMES},
+    compiled_script::{self, KINDS, ORIGINS, outcome_name},
     error::Result,
     event_window,
     index_db::{self, SqlResult},
@@ -51,7 +51,7 @@ impl ScriptSources {
         // Blink did not name.
         add(format!(
             "script:outcome:{}",
-            OUTCOMES[usize::from(record.outcome)]
+            outcome_name(record.kind, record.outcome)
         ));
         add(format!(
             "script:origin:{}",

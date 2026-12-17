@@ -145,8 +145,13 @@ def valid_js_invocation(event: dict, payload: bytes) -> bool:
 
 # Version 3 payload offsets: outcome 6, origin 7, world 76, fetch request 80,
 # flags 88, lone surrogates 92 and 96, handler attribute 100 to 128.
-_SCRIPT_UNKNOWN_FLAGS = ~((1 << 6) - 1) & 0xFFFFFFFF
+_SCRIPT_UNKNOWN_FLAGS = ~((1 << 7) - 1) & 0xFFFFFFFF
 _SCRIPT_HANDLER_FLAGS = ((1 << 6) - 1) & ~1
+_SCRIPT_ERROR_TEXT = 1 << 6
+_SCRIPT_WASM_KIND = 6
+_SCRIPT_MAX_WORLD = 0x7FFFFFFF
+_SCRIPT_UNKNOWN_WORLD = 0xFFFFFFFF
+# A module has origins of its own (7 to 14), and nothing else has one of them.
 _SCRIPT_ORIGIN_KINDS = {
     0: range(1, 6),
     1: (1, 2),
@@ -155,6 +160,7 @@ _SCRIPT_ORIGIN_KINDS = {
     4: (3,),
     5: (1,),
     6: (1, 2, 3),
+    **{origin: (_SCRIPT_WASM_KIND,) for origin in range(7, 15)},
 }
 
 
@@ -191,7 +197,7 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
     else:
         source_valid = length != 0 and not digest_is_zero and (not limited or length <= limit)
     if not (
-        1 <= kind <= 5
+        1 <= kind <= _SCRIPT_WASM_KIND
         and retention in known
         and source_valid
         and int.from_bytes(payload[24:32], "little") != 0
@@ -203,7 +209,8 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         # Versions 1 and 2 recorded only compiles that succeeded, and only eval
         # and Function text had a creator.
         return (
-            outcome == 0
+            kind <= 5
+            and outcome == 0
             and origin == 0
             and script_id != 0
             and (kind >= 4 or (creator == 0 and position == 0))
@@ -216,11 +223,20 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
     name_length = name.index(0) if 0 in name else len(name)
     handler = origin == 4
     surrogates = bool(flags & 1)
+    wasm = kind == _SCRIPT_WASM_KIND
+    world = int.from_bytes(payload[76:80], "little")
     return (
-        outcome <= 3
-        and origin <= 6
+        outcome <= (4 if wasm else 3)
+        and origin <= 14
         and kind in _SCRIPT_ORIGIN_KINDS[origin]
-        and (kind < 4 or origin == 0)
+        and (kind not in (4, 5) or origin == 0)
+        # A world is a small non-negative number, or unknown.
+        and (world == _SCRIPT_UNKNOWN_WORLD or world <= _SCRIPT_MAX_WORLD)
+        # The surrogates are three bytes each and they, and the units before
+        # the first, fit inside the text. A module's bytes have none.
+        and (not surrogates or (not wasm and first_surrogate + 3 * surrogate_count <= length))
+        # An error text goes with a module outcome that has one.
+        and (not flags & _SCRIPT_ERROR_TEXT or (wasm and 1 <= outcome <= 3))
         # Only a compile that produced a script has a V8 script ID.
         and ((outcome == 0) == (script_id != 0))
         and (int.from_bytes(payload[80:88], "little") == 0 or origin == 1)

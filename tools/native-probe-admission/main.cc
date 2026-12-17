@@ -2744,6 +2744,7 @@ int main() {
   Run<&CompiledScriptRecordsFailedCompiles>();
   Run<&CompiledScriptUndeliveredTextIsMarkedAndSentAgain>();
   Run<&CompiledScriptScopeNamesTheOrigin>();
+  Run<&CompiledScriptCallbackCopiesTheScope>();
   Run<&CompiledScriptDisabledRecordsNothing>();
   std::cout << "Renderer ring admission only; no full Chromium/Mojo/runtime validation.\n";
 }

@@ -642,3 +642,53 @@ void CompiledScriptScopeNamesTheOrigin() {
   });
   other.join();
 }
+
+// What the compile callback does with the scope: copy it onto the record, so a
+// handler's attribute, flags and request reach the payload.
+void CompiledScriptCallbackCopiesTheScope() {
+  using reb::NativeCompiledScriptScope;
+  ConfigureCompiledScripts(true);
+  const auto source = ScriptBytes(9);
+  std::string attribute;
+  {
+    NativeCompiledScriptScope fetched(NativeCompiledScriptOrigin::kFetched, 0xABCDEF);
+    auto script = FetchedScript(160, source, "https://owned.test/app.js");
+    const auto info = NativeCompiledScriptScope::Current();
+    reb::NativeApplyCompiledScriptOrigin(script, info, attribute);
+    assert(script.origin == NativeCompiledScriptOrigin::kFetched);
+    assert(script.fetch_request_id == 0xABCDEF && script.handler_attribute.empty());
+    sink.RecordCompiledScript(script);
+    const auto payload = LastCompiledScript();
+    assert(payload.origin == static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kFetched));
+    assert(payload.fetch_request_id == 0xABCDEF);
+  }
+  {
+    // A name that does not fit is cut, and the scope carries the flag the sink
+    // cannot recompute from the cut name.
+    const std::string long_name = "on" + std::string(24, 'a') + "\xC3\xA9\xC3\xA9";
+    NativeCompiledScriptScope handler(long_name, reb::kNativeCompiledScriptFlagHandlerElementScope |
+                                                     reb::kNativeCompiledScriptFlagHandlerSvgAlias);
+    auto script = CompiledScript(NativeCompiledScriptKind::kFunction, 161, source);
+    const auto info = NativeCompiledScriptScope::Current();
+    reb::NativeApplyCompiledScriptOrigin(script, info, attribute);
+    assert(script.origin == NativeCompiledScriptOrigin::kHandlerAttribute);
+    assert(script.handler_attribute.size() == 28 && script.handler_attribute.starts_with("onaaaa"));
+    sink.RecordCompiledScript(script);
+    const auto payload = LastCompiledScript();
+    assert(payload.origin ==
+           static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kHandlerAttribute));
+    assert(reb::CompiledScriptHandlerNameLength(payload.handler_attribute) == 28);
+    assert(payload.flags ==
+           (reb::kCompiledScriptFlagHandlerElementScope | reb::kCompiledScriptFlagHandlerSvgAlias |
+            reb::kCompiledScriptFlagHandlerNameTruncated));
+  }
+  {
+    // No scope: the record keeps no origin, and a name from an earlier record
+    // does not leak into it.
+    auto script = CompiledScript(NativeCompiledScriptKind::kScript, 162, source);
+    const auto info = NativeCompiledScriptScope::Current();
+    reb::NativeApplyCompiledScriptOrigin(script, info, attribute);
+    assert(script.origin == NativeCompiledScriptOrigin::kUnknown && attribute.empty());
+    assert(script.handler_attribute.empty() && script.fetch_request_id == 0);
+  }
+}

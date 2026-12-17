@@ -139,10 +139,10 @@ index 7249852..bfdd7c3 100644
    return maybe_result;
  }
 diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
-index ac7ba07..0727da0 100644
+index ac7ba07..670bf7e 100644
 --- a/src/codegen/compiler.cc
 +++ b/src/codegen/compiler.cc
-@@ -3419,6 +3419,71 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
+@@ -3419,6 +3419,94 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
    callback(compiled);
  }
  
@@ -169,8 +169,8 @@ index ac7ba07..0727da0 100644
 +                                    DirectHandle<Object> source,
 +                                    DirectHandle<Object> name, int line_offset,
 +                                    int column_offset, Tagged<Context> realm,
-+                                    v8::CompiledScriptKind kind,
-+                                    bool blocked) {
++                                    v8::CompiledScriptKind kind, bool blocked,
++                                    int creator_position) {
 +  const v8::CompiledScriptCallback callback =
 +      isolate->compiled_script_callback();
 +  const v8::CompiledScriptEnabledCallback enabled =
@@ -201,6 +201,29 @@ index ac7ba07..0727da0 100644
 +  if (IsString(*name)) {
 +    failed.name = Utils::ToLocal(direct_handle(Cast<String>(name), isolate));
 +  }
++  if (kind == v8::CompiledScriptKind::kEval ||
++      kind == v8::CompiledScriptKind::kFunctionConstructor) {
++    // A successful compile reads the creator from the script's eval origin,
++    // which is the topmost JavaScript frame. A refused or failed one made no
++    // script, so the same frame is read here. The Function constructor and an
++    // indirect eval are builtin frames themselves, which the embedder's stack
++    // trace would stop at.
++    DebuggableStackFrameIterator it(isolate);
++    if (!it.done() && it.is_javascript()) {
++      FrameSummary summary = it.GetTopValidFrame();
++      Handle<Object> creator = summary.script();
++      if (IsScript(*creator) &&
++          Cast<Script>(*creator)->type() == Script::Type::kNormal) {
++        failed.creator_script_id = Cast<Script>(*creator)->id();
++        if (creator_position != kNoSourcePosition) {
++          failed.creator_position = creator_position;
++        } else {
++          summary.AsJavaScript().EnsureSourcePositionsAvailable();
++          failed.creator_position = summary.SourcePosition();
++        }
++      }
++    }
++  }
 +  // The embedder may not run JavaScript here, but it may call the API, so the
 +  // exception the compile left is held and put back as it was.
 +  if (isolate->has_exception()) {
@@ -214,10 +237,13 @@ index ac7ba07..0727da0 100644
  MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
      Isolate* isolate, DirectHandle<String> source,
      DirectHandle<SharedFunctionInfo> outer_info, DirectHandle<Context> context,
-@@ -3450,6 +3515,15 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+@@ -3450,6 +3538,18 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
                                ? v8::CompiledScriptKind::kFunctionConstructor
                                : v8::CompiledScriptKind::kEval);
    };
++  // A direct eval carries the call's position; the other two read the stack.
++  // Taken now: eval_position is replaced by a code offset further down.
++  const int call_position = eval_position;
 +  const auto observe_failure = [&](DirectHandle<String> text) {
 +    if (parsing_while_debugging == ParsingWhileDebugging::kYes) return;
 +    ObserveFailedCompile(isolate, text, isolate->factory()->undefined_value(),
@@ -225,12 +251,12 @@ index ac7ba07..0727da0 100644
 +                         restriction == ONLY_SINGLE_FUNCTION_LITERAL
 +                             ? v8::CompiledScriptKind::kFunctionConstructor
 +                             : v8::CompiledScriptKind::kEval,
-+                         /*blocked=*/false);
++                         /*blocked=*/false, call_position);
 +  };
    CompilationCache* compilation_cache = isolate->compilation_cache();
    // REB capture: an armed source never reuses or enters the eval cache, so
    // each evaluation runs the generator with the current arming.
-@@ -3550,6 +3624,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+@@ -3550,6 +3650,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
                                         maybe_outer_scope_info, isolate,
                                         &is_compiled_scope)
               .ToHandle(&shared_info)) {
@@ -238,24 +264,25 @@ index ac7ba07..0727da0 100644
        return MaybeDirectHandle<JSFunction>();
      }
      allow_eval_cache = parse_info.allow_eval_cache() && !reb_armed;
-@@ -3645,7 +3720,15 @@ std::pair<MaybeDirectHandle<String>, bool>
+@@ -3645,7 +3746,16 @@ std::pair<MaybeDirectHandle<String>, bool>
  Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
                                             DirectHandle<NativeContext> context,
                                             Handle<i::Object> original_source,
 -                                           bool is_code_like) {
 +                                           bool is_code_like,
-+                                           v8::CompiledScriptKind blocked_kind) {
++                                           v8::CompiledScriptKind blocked_kind,
++                                           int eval_position) {
 +  // A refusal is a compile that never reached the parser, so the embedder
 +  // learns the text it refused. A non-string source reports no text.
 +  const auto observe_blocked = [&]() {
 +    ObserveFailedCompile(isolate, original_source,
 +                         isolate->factory()->undefined_value(), 0, 0, *context,
-+                         blocked_kind, /*blocked=*/true);
++                         blocked_kind, /*blocked=*/true, eval_position);
 +  };
    // Check if the context unconditionally allows code gen from strings.
    // allow_code_gen_from_strings can be many things, so we'll always check
    // against the 'false' literal, so that e.g. undefined and 'true' are treated
-@@ -3662,6 +3745,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+@@ -3662,6 +3772,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
      Handle<i::Object> modified_source = original_source;
      if (!ModifyCodeGenerationFromStrings(isolate, context, &modified_source,
                                           is_code_like)) {
@@ -263,7 +290,7 @@ index ac7ba07..0727da0 100644
        return {MaybeHandle<String>(), false};
      }
      if (!IsString(*modified_source)) {
-@@ -3681,6 +3765,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+@@ -3681,6 +3792,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
  
    // If unconditional codegen was disabled, and no callback defined, we block
    // strings and allow all other objects.
@@ -271,7 +298,7 @@ index ac7ba07..0727da0 100644
    return {MaybeHandle<String>(), !IsString(*original_source)};
  }
  
-@@ -3711,7 +3796,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromString(
+@@ -3711,7 +3823,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromString(
      Isolate* isolate, DirectHandle<NativeContext> context,
      Handle<Object> source, int parameters_end_pos, bool is_code_like) {
    MaybeDirectHandle<String> validated_source =
@@ -283,10 +310,10 @@ index ac7ba07..0727da0 100644
    return GetFunctionFromValidatedString(isolate, context, validated_source,
                                          ONLY_SINGLE_FUNCTION_LITERAL,
 diff --git a/src/codegen/compiler.h b/src/codegen/compiler.h
-index 5d32639..2f8d405 100644
+index 5d32639..8d7cac4 100644
 --- a/src/codegen/compiler.h
 +++ b/src/codegen/compiler.h
-@@ -165,6 +165,18 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+@@ -165,6 +165,20 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
                                      Tagged<Context> realm,
                                      v8::CompiledScriptKind kind);
  
@@ -295,27 +322,44 @@ index 5d32639..2f8d405 100644
 +  // the embedder refused it before parsing (blocked). source and name are
 +  // taken as they are, so a non-string source reports an empty one. realm may
 +  // be null, which reports nothing, as does a terminating isolate. The pending
-+  // exception is left as it was. Runs no JavaScript.
-+  static void ObserveFailedCompile(Isolate* isolate,
-+                                   DirectHandle<Object> source,
-+                                   DirectHandle<Object> name, int line_offset,
-+                                   int column_offset, Tagged<Context> realm,
-+                                   v8::CompiledScriptKind kind, bool blocked);
++  // exception is left as it was. Runs no JavaScript. For eval and the Function
++  // constructor the creator is the topmost JavaScript frame; a direct eval
++  // passes the call's own source position, which the frame cannot give.
++  static void ObserveFailedCompile(
++      Isolate* isolate, DirectHandle<Object> source, DirectHandle<Object> name,
++      int line_offset, int column_offset, Tagged<Context> realm,
++      v8::CompiledScriptKind kind, bool blocked,
++      int creator_position = kNoSourcePosition);
 +
    // Create a (bound) function for a String source within a context for eval.
    V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
    GetFunctionFromEval(Isolate* isolate, DirectHandle<String> source,
-@@ -196,7 +208,9 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+@@ -196,7 +210,10 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
    ValidateDynamicCompilationSource(Isolate* isolate,
                                     DirectHandle<NativeContext> context,
                                     Handle<i::Object> source_object,
 -                                   bool is_code_like = false);
 +                                   bool is_code_like = false,
 +                                   v8::CompiledScriptKind blocked_kind =
-+                                       v8::CompiledScriptKind::kEval);
++                                       v8::CompiledScriptKind::kEval,
++                                   int eval_position = kNoSourcePosition);
    V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
    GetFunctionFromValidatedString(Isolate* isolate,
                                   DirectHandle<NativeContext> context,
+diff --git a/src/runtime/runtime-compiler.cc b/src/runtime/runtime-compiler.cc
+index b0de6f7..7652d49 100644
+--- a/src/runtime/runtime-compiler.cc
++++ b/src/runtime/runtime-compiler.cc
+@@ -845,7 +845,8 @@ static Tagged<Object> CompileGlobalEval(
+   MaybeDirectHandle<String> source;
+   bool unknown_object;
+   std::tie(source, unknown_object) = Compiler::ValidateDynamicCompilationSource(
+-      isolate, native_context, source_object);
++      isolate, native_context, source_object, /*is_code_like=*/false,
++      v8::CompiledScriptKind::kEval, eval_position);
+   // If the argument is an unhandled string time, bounce to GlobalEval.
+   if (unknown_object) {
+     return native_context->global_eval_fun();
 diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
 index cea84a1..5e6df76 100644
 --- a/src/wasm/module-compiler.cc
@@ -685,7 +729,7 @@ index 3e995ec..bb26da9 100644
        WasmModuleObject::New(isolate, script);
  
 diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
-index 08b08c4..b90b5c9 100644
+index 08b08c4..e869190 100644
 --- a/test/cctest/test-api.cc
 +++ b/test/cctest/test-api.cc
 @@ -34254,10 +34254,15 @@ namespace {
@@ -751,7 +795,7 @@ index 08b08c4..b90b5c9 100644
    }
    ~RebCompiledScriptScope() {
      isolate_->SetCompiledScriptCallback(nullptr, nullptr);
-@@ -34462,6 +34480,485 @@ TEST(RebNativeCompiledScriptStreaming) {
+@@ -34462,6 +34480,526 @@ TEST(RebNativeCompiledScriptStreaming) {
    CHECK_EQ(v8::CompiledScriptKind::kModule, module.kind);
  }
  
@@ -765,7 +809,12 @@ index 08b08c4..b90b5c9 100644
 +    if (record.kind == kind && record.outcome == outcome &&
 +        record.source.find(source_part) != std::string::npos) {
 +      CHECK_EQ(0, record.script_id);
-+      CHECK_EQ(0, record.creator_script_id);
++      // Only eval and Function text has a creator: the script V8 saw call it.
++      // Callers that care check it; the others report none.
++      if (kind != v8::CompiledScriptKind::kEval &&
++          kind != v8::CompiledScriptKind::kFunctionConstructor) {
++        CHECK_EQ(0, record.creator_script_id);
++      }
 +      return record;
 +    }
 +  }
@@ -826,12 +875,40 @@ index 08b08c4..b90b5c9 100644
 +  reb_compiled_scripts.clear();
 +  // eval and the Function constructor: the page catches the SyntaxError, and
 +  // the text it supplied is still recorded.
++  // The script that made the call is the creator, as for an eval that
++  // compiles: the Function constructor and an indirect eval are builtin frames,
++  // so the failed compile reads the topmost JavaScript frame.
++  const std::string caller =
++      "try { eval('var = 1;'); } catch (e) {} "
++      "try { (0, eval)('var = 2;'); } catch (e) {} "
++      "try { new Function('a b'); } catch (e) {}";
++  CompileRun(caller.c_str());
++  const int caller_id = RebCompiledScriptWithSource(caller).script_id;
++  CHECK_NE(0, caller_id);
++  const RebCompiledScriptRecord& direct_failure =
++      RebFailedCompile(v8::CompiledScriptKind::kEval,
++                       v8::CompiledScriptOutcome::kSyntaxError, "var = 1;");
++  CHECK_EQ(caller_id, direct_failure.creator_script_id);
++  CHECK_EQ(static_cast<int>(caller.find("eval('var = 1;')")),
++           direct_failure.creator_position);
++  const RebCompiledScriptRecord& indirect_failure =
++      RebFailedCompile(v8::CompiledScriptKind::kEval,
++                       v8::CompiledScriptOutcome::kSyntaxError, "var = 2;");
++  CHECK_EQ(caller_id, indirect_failure.creator_script_id);
++  CHECK_GE(indirect_failure.creator_position,
++           static_cast<int>(caller.find("(0, eval)")));
++  CHECK_LT(indirect_failure.creator_position, static_cast<int>(caller.size()));
++  const RebCompiledScriptRecord& constructed_failure =
++      RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                       v8::CompiledScriptOutcome::kSyntaxError, "a b");
++  CHECK_EQ(caller_id, constructed_failure.creator_script_id);
++  CHECK_GE(constructed_failure.creator_position, 0);
++  CHECK_LT(constructed_failure.creator_position,
++           static_cast<int>(caller.size()));
++  reb_compiled_scripts.clear();
 +  CompileRun("try { eval('var = 1;'); } catch (e) {}");
 +  RebFailedCompile(v8::CompiledScriptKind::kEval,
 +                   v8::CompiledScriptOutcome::kSyntaxError, "var = 1;");
-+  CompileRun("try { new Function('a b'); } catch (e) {}");
-+  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
-+                   v8::CompiledScriptOutcome::kSyntaxError, "a b");
 +  // The same text again is a second attempt, not a cached success.
 +  size_t before = reb_compiled_scripts.size();
 +  CompileRun("try { eval('var = 1;'); } catch (e) {}");
@@ -895,11 +972,19 @@ index 08b08c4..b90b5c9 100644
 +  // The context's own switch, which a Content-Security-Policy without
 +  // unsafe-eval uses.
 +  env->AllowCodeGenerationFromStrings(false);
-+  CompileRun("try { eval('40 + 2'); } catch (e) {}");
++  const std::string blocked_caller = "try { eval('40 + 2'); } catch (e) {}";
++  CompileRun(blocked_caller.c_str());
++  const int blocked_caller_id =
++      RebCompiledScriptWithSource(blocked_caller).script_id;
++  CHECK_NE(0, blocked_caller_id);
 +  const RebCompiledScriptRecord& direct =
 +      RebFailedCompile(v8::CompiledScriptKind::kEval,
 +                       v8::CompiledScriptOutcome::kBlocked, "40 + 2");
 +  CHECK_EQ(std::string("40 + 2"), direct.source);
++  // The refused call is joined to the script that made it, at the call.
++  CHECK_EQ(blocked_caller_id, direct.creator_script_id);
++  CHECK_EQ(static_cast<int>(blocked_caller.find("eval")),
++           direct.creator_position);
 +  CompileRun("try { (0, eval)('41 + 1'); } catch (e) {}");
 +  RebFailedCompile(v8::CompiledScriptKind::kEval,
 +                   v8::CompiledScriptOutcome::kBlocked, "41 + 1");

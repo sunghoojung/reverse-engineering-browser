@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <string>
 #include <string_view>
 
 #include "base/component_export.h"
@@ -50,6 +51,27 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeCompiledScriptScope final {
   NativeCompiledScriptOriginInfo previous_;
   bool active_;
 };
+
+// Puts what the scope names on the record a compile callback is building. The
+// callback runs before the compiling call returns, on the compiling thread, so
+// the scope is the one Blink set for this text. The attribute name is copied
+// into `attribute_storage`, which the record's view refers to: it must outlive
+// the record's use.
+inline void NativeApplyCompiledScriptOrigin(NativeCompiledScript& script,
+                                            const NativeCompiledScriptOriginInfo& info,
+                                            std::string& attribute_storage) {
+  script.origin = info.origin;
+  script.fetch_request_id = info.fetch_request_id;
+  script.handler_flags = info.handler_flags;
+  attribute_storage.clear();
+  for (const std::uint8_t byte : info.handler_attribute) {
+    if (byte == 0) {
+      break;
+    }
+    attribute_storage.push_back(static_cast<char>(byte));
+  }
+  script.handler_attribute = attribute_storage;
+}
 
 }  // namespace reb
 

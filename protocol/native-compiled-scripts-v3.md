@@ -169,11 +169,20 @@ call in the creator's source, read through `Script::GetEvalPosition`. For direct
 one function. A creator of 0 means no JavaScript was running. A chain of nested
 `eval`s is followed by repeating the join on each creator ID.
 
+A failed or refused `eval` or `Function` has a creator too, though it made no
+script: V8 reads the topmost JavaScript frame, which is the caller even when the
+call is the `Function` builtin's own frame. A direct `eval`, failed or refused,
+carries the call's source position that V8 passes the compiler; a frame's
+bytecode offset cannot give it, because V8 resolves a direct `eval` before it
+records the call position. An indirect `eval` and the `Function` constructor
+take the frame's position, as a compiled one does.
+
 In version 3 a script of kinds 1 to 3 compiled while JavaScript is on the stack
 (an inserted `<script>`, `setTimeout(string)`, a handler compiled when
-`dispatchEvent` runs) has the top frame's script and position as its creator.
-Compiles with no JavaScript running (the parser, a fetched script's first
-run) have none. Versions 1 and 2 recorded no creator for them.
+`dispatchEvent` runs) has the top frame's script and position as its creator,
+whether it compiled or failed. Compiles with no JavaScript running (the parser,
+a fetched script's first run) have none. Versions 1 and 2 recorded no creator
+for them.
 
 For `new Function` the source is V8's synthesized text,
 `(function anonymous(a\n) {\nbody\n})`, so offsets match V8's script and not the

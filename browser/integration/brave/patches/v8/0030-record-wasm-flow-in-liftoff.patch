@@ -10404,10 +10404,10 @@ index 0000000..f998382
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..190f5db
+index 0000000..7012c0f
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1596 @@
+@@ -0,0 +1,1611 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -10913,6 +10913,13 @@ index 0000000..190f5db
 +      isolate()->CancelTerminateExecution();
 +      return false;
 +    }
++    if (try_catch.HasCaught()) {
++      // A trap or a throw that the scenario expects; said so that a scenario
++      // that stops early shows why.
++      v8::String::Utf8Value message(isolate(), try_catch.Exception());
++      fprintf(stderr, "reb-wasm-flow: %s ended with an exception: %s\n",
++              name.c_str(), *message != nullptr ? *message : "?");
++    }
 +    return true;
 +  }
 +
@@ -11033,6 +11040,14 @@ index 0000000..190f5db
 +  void Settle(size_t k, bool reject) {
 +    v8::Isolate* isolate = session_.isolate();
 +    v8::HandleScope scope(isolate);
++    if (k >= pending_.size()) {
++      fprintf(stderr,
++              "reb-wasm-flow: promise %zu was never returned; V8 wrote:", k);
++      for (const std::string& item : session_.Items()) {
++        fprintf(stderr, " %s", item.c_str());
++      }
++      fprintf(stderr, "\n");
++    }
 +    CHECK_LT(k, pending_.size());
 +    v8::Local<v8::Promise::Resolver> resolver = pending_[k].Get(isolate);
 +    if (reject) {

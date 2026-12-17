@@ -16,7 +16,8 @@
         color: var(--faint);
         font: 10px var(--mono);
       }
-      /* Four slots: connection, request count, the gap chip and local only.
+      /* Five slots: connection, request count, the gap chip, an ended
+         session's completeness chip and local only.
          The chips are a little smaller than in a pane so the bar keeps its
          height. */
       .statusbar > span { flex: none; display: inline-flex; align-items: center; min-width: 0; }

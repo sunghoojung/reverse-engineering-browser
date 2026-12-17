@@ -826,6 +826,52 @@ browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
 are V8's own copies, there to compare with the stream's. Without the variable
 nothing is written.
 
+V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
+Wasm records of that contract (modules, instances, entries, callees, traps,
+landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`
+then implies `--liftoff-only` and turns off the native module cache, inlining of
+Wasm into JavaScript, deopts, growable stacks and deserialized code, so no Wasm
+function runs in a tier that records nothing. A function that Liftoff cannot
+compile, or a build that is not x64 or arm64, stops the process instead of
+running unrecorded. The inline append (x64 and arm64) uses the scratch
+registers and calls the recorder out of line only for a full word. The
+arm64 half is compiled and its cctests run in V8's arm64 simulator in the
+`standalone-runtime-arm64` job; no arm64 hardware has run it. The
+`test-reb-wasm-flow` cctests run in the native V8 CI jobs; their vectors come from the independent model in
+[`tools/wasm-flow`](../../../tools/wasm-flow/README.md), and `make
+wasm-flow-check` fails when the copy inside the patch drifts from the model.
+
+With `0029` and `0030` both present the stream holds the records of both, and
+the decoder of the `test-reb-js-recording` cctests follows both: it reads the
+module bytes of each `wasm_module` blob, keeps Wasm frames on the same stack as
+the JavaScript frames, and takes the decisions and return bits of each from the
+stream. `RebJsCrossesIntoWasmAndBack` runs one program that calls Wasm from
+JavaScript and JavaScript from Wasm, four levels deep and with exceptions across
+both, and the decoder must end with every word used and the `mark()` calls and
+stacks of the real run. `RebJsUncoveredClearsOnlyTheJavaScriptBit` shows that a
+recording isolate claims both coverage bits and that a `js_uncovered` takes back
+the JavaScript bit alone. The JavaScript runs of that file set the Wasm flags
+that `--reb-recording` implies, as they do for the JavaScript tiers.
+
+The Wasm cctests read their streams through that decoder too, because
+JavaScript runs in the same sessions and its decisions are in the same branch
+words. A decision with no JavaScript frame on the stack is Wasm's. Where a
+JavaScript frame called Wasm, its own return bit follows the last Wasm decision
+with no record between, and only the bytecode of both languages says where the
+Wasm ends; the cctest decoder does not run Wasm, so there it takes the model's
+number of Wasm decisions after each Wasm record, and the comparison with the
+model is made on what is left. For every scenario that a JavaScript function
+calls, and for the standalone JSPI and optimized-caller tests, the run
+also checks that the number is not a free parameter: a reader with no numbers
+refuses the stream, any number off by one in either direction is refused, and so
+is a stream with one JavaScript return removed or added. `site_loop_end_js` is the
+scenario in which the last Wasm decision and the return that follows are both 0.
+Every scenario, and every test that takes numbers from the model, is also written
+by `REB_WASM_FLOW_DUMP_DIR` (`<name>.words` and `<name>.module<i>.wasm`), so that
+a reader that has both bytecodes can read the same streams without the numbers.
+`tools/wasm-flow/decoder.py` cannot follow JavaScript frames, so it does not read
+these dumps; a reader that follows both languages does.
+
 With `REB_COMPLETE_RECORDING=1` the launcher starts the recorder, adds
 `--js-flags=--reb-recording` (refused before any window opens by a Brave whose
 V8 lacks the flag) and passes `--reb-complete-recording`,

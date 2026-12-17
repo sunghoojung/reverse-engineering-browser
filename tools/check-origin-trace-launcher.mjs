@@ -337,6 +337,10 @@ setInterval(() => {}, 1000);
     // A recorder that dies while Brave runs is started again, so its page
     // threads, which wait for it up to 10 seconds, find it back.
     {name: "complete-recording-restarts-a-crashed-recorder", stubborn: [], signal: "browser", code: 0, recording: true, crash: true},
+    // The capture deadline ends the session while Brave runs on (the browser
+    // ends its streams at the deadline and the broker leaves): the launcher
+    // stops Brave, and only then the recorder, as for any other end.
+    {name: "complete-recording-ends-after-browser-at-the-deadline", stubborn: [], signal: "deadline", code: 0, recording: true, deadline: true},
   ]) {
     const embedded = scenario.embedded ?? 1;
     const directory = join(temporary, scenario.name);
@@ -382,6 +386,9 @@ session_handshake=${quote(handshake)}
 embedded_session=${embedded}
 session_owner_pid=${process.pid}
 brave_log=${quote(join(directory, "brave.log"))}
+broker_log=${quote(join(directory, "broker.log"))}
+duration_limited=${scenario.deadline ? 1 : 0}
+duration_seconds=5
 vm_analyzer=${quote(worker)}
 ${failure}
 ${cleanup}
@@ -440,7 +447,13 @@ ${monitor}`);
         pids.recorder = Number((await readFile(join(directory, "recorder.pid"), "utf8")).trim());
       }
       const started = Date.now();
-      if (scenario.signal) process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      if (scenario.signal === "deadline") {
+        // What the broker logs when it leaves at the session's deadline.
+        await writeFile(join(directory, "broker.log"), "Capture session expired\n");
+        process.kill(pids.broker, "SIGTERM");
+      } else if (scenario.signal) {
+        process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      }
       // More signals at the coordinator, at times counted from the first.
       const repeats = (async () => {
         let waited = 0;
@@ -469,7 +482,10 @@ ${monitor}`);
       if (scenario.recording) {
         const restarted = scenario.crash ? "; the recorder had to be started again 1 time" : "";
         const verdict = `Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); 2 of 2 streams are whole${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
-        assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}. ${verdict}`]);
+        const cause = scenario.deadline
+          ? "This session reached its capture time limit of 5 seconds (REB_CAPTURE_DURATION_SECONDS), so capture stopped and the session closed."
+          : "Brave was closed, so the live session ended.";
+        assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: ${cause} Its evidence stays in ${directory}. ${verdict}`]);
         // Brave stops first. The recorder is asked to stop only once Brave is
         // gone, because a page thread that outlived it would wait for nothing.
         const braveEnded = Number(await readFile(join(directory, "browser.term"), "utf8"));

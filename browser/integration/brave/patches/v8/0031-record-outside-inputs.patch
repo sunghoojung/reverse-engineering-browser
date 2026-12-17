@@ -2186,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..bbb154f
+index 0000000..b302365
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1913 @@
+@@ -0,0 +1,1920 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2351,6 +2351,8 @@ index 0000000..bbb154f
 +                  .location();
 +}
 +
++// A handle that reads the global handle's slot. It names whatever table the
++// slot holds now, so it must not be used after the table has grown.
 +Handle<EphemeronHashTable> RebHostInputs::EntityTable() {
 +  return Handle<EphemeronHashTable>(weak_map_);
 +}
@@ -2446,12 +2448,17 @@ index 0000000..bbb154f
 +  Handle<EphemeronHashTable> grown =
 +      EphemeronHashTable::Put(isolate_, table, object, value, hash);
 +  if (*grown != *table) {
++    // `table` reads the global handle's slot, and the slot is freed and made
++    // again below, so the new slot can be the very one `table` reads. Name the
++    // old table by a handle of its own before that, or zapping it would zap
++    // the new table and every identity would be forgotten.
++    Handle<EphemeronHashTable> old_table = handle(*table, isolate_);
 +    // A global handle's slot is only ever replaced through the handles, so the
 +    // collector's list of young slots stays right.
 +    GlobalHandles::Destroy(weak_map_);
 +    weak_map_ = isolate_->global_handles()->Create(*grown).location();
 +    // Zap the old table: its entries were not recorded as slots.
-+    EphemeronHashTable::FillEntriesWithHoles(table);
++    EphemeronHashTable::FillEntriesWithHoles(old_table);
 +  }
 +  return identity;
 +}
@@ -5025,10 +5032,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..16ad8ae
+index 0000000..f7f83bd
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,3013 @@
+@@ -0,0 +1,3053 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5044,13 +5051,17 @@ index 0000000..16ad8ae
 +#include <atomic>
 +#include <chrono>
 +#include <cmath>
++#include <condition_variable>
 +#include <cstdint>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <iterator>
 +#include <map>
 +#include <memory>
++#include <mutex>
 +#include <string>
++#include <thread>
 +#include <vector>
 +
 +#include "include/v8-array-buffer.h"
@@ -5492,6 +5503,41 @@ index 0000000..16ad8ae
 +  return v8::String::NewFromUtf8(isolate, text).ToLocalChecked();
 +}
 +
++// A test that spins would hold the whole job for hours and say nothing. The
++// watchdog ends the process with a line, so the job log names the test that
++// was running.
++class Watchdog final {
++ public:
++  Watchdog() : thread_([this] { Wait(); }) {}
++  ~Watchdog() {
++    {
++      std::lock_guard<std::mutex> lock(mutex_);
++      done_ = true;
++    }
++    changed_.notify_all();
++    thread_.join();
++  }
++  Watchdog(const Watchdog&) = delete;
++  Watchdog& operator=(const Watchdog&) = delete;
++
++ private:
++  void Wait() {
++    std::unique_lock<std::mutex> lock(mutex_);
++    if (changed_.wait_for(lock, std::chrono::seconds(300),
++                          [this] { return done_; })) {
++      return;
++    }
++    std::fprintf(stderr, "reb host test: still running after 300 s\n");
++    std::fflush(stderr);
++    std::abort();
++  }
++
++  std::mutex mutex_;
++  std::condition_variable changed_;
++  bool done_ = false;
++  std::thread thread_;
++};
++
 +// One isolate that records, with a context whose global has the embedder's
 +// functions. Flags that keep the stream complete are set for its whole life.
 +class RebHost final {
@@ -5568,6 +5614,7 @@ index 0000000..16ad8ae
 +  int counter = 0;
 +
 + private:
++  Watchdog watchdog_;
 +  RebRing ring_;
 +  i::FlagScope<bool> recording_;
 +  i::FlagScope<bool> turbofan_;

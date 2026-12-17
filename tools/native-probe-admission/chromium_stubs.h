@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <iostream>
@@ -76,12 +77,33 @@ inline thread_local int test_thread_id = 1;
 struct TestThreadId {
   int raw() const { return test_thread_id; }
 };
+// A test may make sleeping virtual, so a wait the sink measures on its own clock
+// costs no wall time and a slow runner cannot change what it proves. The clock
+// still moves on by what was slept, `test_sleep_hook` runs on the sleeping
+// thread after each sleep (a test's way to do something "while the thread
+// waits", at a clock reading instead of a wall-clock one), and a thread that
+// sleeps the clock past `test_sleep_limit_ns` stops the run: a wait that never
+// ends fails the test instead of hanging it.
+inline std::atomic<bool> test_sleep_virtual{false};
+inline std::atomic<std::int64_t> test_sleep_limit_ns{0};
+inline std::function<void()> test_sleep_hook;
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
   // The test clock is fixed, so a sleeping thread moves it on by what it slept.
   static void Sleep(TimeDelta delay) {
-    std::this_thread::sleep_for(std::chrono::milliseconds(delay.InMilliseconds()));
-    test_now_ns.fetch_add(delay.InMilliseconds() * 1'000'000);
+    if (!test_sleep_virtual.load()) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(delay.InMilliseconds()));
+    }
+    const std::int64_t now = test_now_ns.fetch_add(delay.InMilliseconds() * 1'000'000) +
+                             delay.InMilliseconds() * 1'000'000;
+    const std::int64_t limit = test_sleep_limit_ns.load();
+    if (limit != 0 && now > limit) {
+      std::cerr << "a thread slept past the fake clock's limit: a wait that never ends\n";
+      std::abort();
+    }
+    if (test_sleep_hook) {
+      test_sleep_hook();
+    }
   }
 };
 class WritableSharedMemoryMapping {

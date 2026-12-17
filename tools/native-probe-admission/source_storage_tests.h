@@ -3,6 +3,8 @@
 #pragma once
 
 #include <chrono>
+#include <cstdlib>
+#include <functional>
 #include <thread>
 
 #include "compiled_script_tests.h"
@@ -10,8 +12,6 @@
 #include "wasm_module_record_tests.h"
 
 namespace {
-using SteadyClock = std::chrono::steady_clock;
-
 reb::CompiledScriptPayload LastScriptRecord() {
   for (auto event = compiled_events.rbegin(); event != compiled_events.rend(); ++event) {
     if (event->header.type == reb::NativeProbeType::kScriptCompiled) {
@@ -40,21 +40,62 @@ NativeCompiledScript CreditHog(std::uint32_t script_id) {
   script.source_length = bytes.size();
   return script;
 }
+// The sink ends a wait by the clock it reads, which here is the fake clock that
+// each sleep moves on, so a wait is measured on that clock and not on the wall
+// clock of a runner that may be slow. While a scope is open a sleep costs no
+// wall time, a hook may act at a reading of the clock (`at`, nanoseconds past
+// the scope's start), and a thread that sleeps the clock more than `limit` past
+// the start fails the run, so a wait that never ends cannot hang it.
+class VirtualSleepScope final {
+ public:
+  explicit VirtualSleepScope(std::chrono::milliseconds limit,
+                             std::function<void(std::int64_t)> hook = {})
+      : start_ns_(base::test_now_ns.load()), hook_(std::move(hook)) {
+    base::test_sleep_limit_ns.store(start_ns_ + std::chrono::nanoseconds(limit).count());
+    base::test_sleep_hook = [this] {
+      if (hook_) {
+        hook_(base::test_now_ns.load() - start_ns_);
+      }
+    };
+    base::test_sleep_virtual.store(true);
+  }
+  ~VirtualSleepScope() {
+    base::test_sleep_virtual.store(false);
+    base::test_sleep_hook = nullptr;
+    base::test_sleep_limit_ns.store(0);
+  }
+  VirtualSleepScope(const VirtualSleepScope&) = delete;
+  VirtualSleepScope& operator=(const VirtualSleepScope&) = delete;
+  // How far the sink's clock has moved since the scope opened.
+  std::chrono::milliseconds Elapsed() const {
+    return std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::nanoseconds(base::test_now_ns.load() - start_ns_));
+  }
+
+ private:
+  std::int64_t start_ns_;
+  std::function<void(std::int64_t)> hook_;
+};
 // Records one text on another thread, as a worker's compile does, and says how
-// long it took and what it was told.
+// long the sink waited on its own clock and what it was told.
 struct ThreadedRecord final {
   std::uint8_t retention = 0;
-  std::chrono::milliseconds took{0};
+  std::chrono::milliseconds waited{0};
 };
-ThreadedRecord RecordOnWorker(std::uint32_t script_id, std::span<const std::uint8_t> source) {
+// `limit` is the longest the thread may wait before the run is stopped; `hook`
+// runs on the worker after each of its sleeps with the nanoseconds waited so far.
+ThreadedRecord RecordOnWorker(std::uint32_t script_id,
+                              std::span<const std::uint8_t> source,
+                              std::function<void(std::int64_t)> hook = {},
+                              std::chrono::milliseconds limit = std::chrono::seconds(10)) {
   ThreadedRecord result;
+  VirtualSleepScope scope(limit, std::move(hook));
   std::thread worker([&] {
     base::test_thread_id = 2;
-    const auto start = SteadyClock::now();
     sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, script_id, source));
-    result.took = std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - start);
   });
   worker.join();
+  result.waited = scope.Elapsed();
   result.retention = RetentionOf(LastScriptRecord());
   return result;
 }
@@ -203,7 +244,10 @@ void SourceStoredTableNeverClaimsAnUnstoredDigest() {
 }
 
 // In a complete recording a thread that is allowed to wait waits for the browser
-// to return credit, and gets it, instead of dropping the text.
+// to return credit, and gets it, instead of dropping the text. The browser is
+// played at a reading of the sink's clock, not at a wall-clock time, so a slow
+// runner cannot return the credit before the thread started waiting or after
+// the wait ended.
 void SourceCompleteRecordingWaitsForCredit() {
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
@@ -211,21 +255,27 @@ void SourceCompleteRecordingWaitsForCredit() {
   // not copied it out yet does.
   sink.RecordCompiledScript(CreditHog(720));
   assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
-  std::thread releaser([] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(150));
-    sink.ReleaseArtifactCredit(kCredit);
-  });
+  constexpr std::int64_t kReturnsAfterNs = 50'000'000;
+  bool returned = false;
   const auto text = ScriptBytes(61, 1000);
-  const ThreadedRecord record = RecordOnWorker(721, text);
-  releaser.join();
+  const ThreadedRecord record = RecordOnWorker(721, text, [&](const std::int64_t waited_ns) {
+    if (!returned && waited_ns >= kReturnsAfterNs) {
+      returned = true;
+      sink.ReleaseArtifactCredit(kCredit);
+    }
+  });
+  assert(returned);
   assert(record.retention == Value(Retention::kQueued));
-  assert(record.took >= std::chrono::milliseconds(100));
+  // It waited until the credit came back, and no longer than that.
+  assert(record.waited >= std::chrono::milliseconds(50));
+  assert(record.waited < std::chrono::milliseconds(1000));
   assert(GapsNamed("compiled_script_source_backlog") == 0);
 }
 
 // The thread that handles the browser's answers is the one that returns credit,
 // so it never waits. A passive session never waits either, and a configuration
-// that ends the capture ends the wait.
+// that ends the capture ends the wait. Not waiting is "the sink's clock did not
+// move": the sink sleeps only to wait, so a thread that waited at all moves it.
 void SourceNoWaitWhereItCouldNotEnd() {
   const auto text = ScriptBytes(62, 1000);
   const auto backlog = Value(Retention::kTransferBacklog);
@@ -233,9 +283,11 @@ void SourceNoWaitWhereItCouldNotEnd() {
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
   sink.RecordCompiledScript(CreditHog(730));
-  auto start = SteadyClock::now();
-  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 731, text));
-  assert(SteadyClock::now() - start < std::chrono::milliseconds(500));
+  {
+    VirtualSleepScope scope(std::chrono::seconds(10));
+    sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 731, text));
+    assert(scope.Elapsed() == std::chrono::milliseconds(0));
+  }
   assert(RetentionOf(LastScriptRecord()) == backlog);
   assert(GapsNamed("compiled_script_source_backlog") == 1);
   // A worker in a passive session.
@@ -243,57 +295,69 @@ void SourceNoWaitWhereItCouldNotEnd() {
   answer_compiled_sources_stored = false;
   sink.RecordCompiledScript(CreditHog(732));
   ThreadedRecord record = RecordOnWorker(733, text);
-  assert(record.retention == backlog && record.took < std::chrono::milliseconds(500));
+  assert(record.retention == backlog && record.waited == std::chrono::milliseconds(0));
   // A worker when the receiver thread is not known.
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
   sink.SetCreditReceiverThread(0);
   sink.RecordCompiledScript(CreditHog(734));
   record = RecordOnWorker(735, text);
-  assert(record.retention == backlog && record.took < std::chrono::milliseconds(500));
+  assert(record.retention == backlog && record.waited == std::chrono::milliseconds(0));
   sink.SetCreditReceiverThread(1);
-  // A worker whose capture is replaced while it waits stops waiting.
+  // A worker whose capture is replaced while it waits stops waiting. The
+  // configuration is replaced at a reading of the sink's clock, on the waiting
+  // thread, so the thread is certainly waiting when it happens.
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
   sink.RecordCompiledScript(CreditHog(736));
-  std::thread replacer([] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    ReconfigureCompiledScripts(true, false);
+  bool replaced = false;
+  record = RecordOnWorker(737, text, [&](const std::int64_t waited_ns) {
+    if (!replaced && waited_ns >= 100'000'000) {
+      replaced = true;
+      ReconfigureCompiledScripts(true, false);
+    }
   });
-  record = RecordOnWorker(737, text);
-  replacer.join();
+  assert(replaced);
   // The record belongs to the capture that ended, so none is made for it; what
   // matters is that the thread was not held for the whole wait.
-  assert(record.took < std::chrono::milliseconds(2000));
+  assert(record.waited >= std::chrono::milliseconds(100));
+  assert(record.waited < std::chrono::milliseconds(1000));
 }
 
 // A browser that never returns the credit does not hold a thread forever, or
 // for every text: one wait runs out, the session is told, and no thread waits
-// again in that capture.
+// again in that capture. The wait is the sink's, on its own clock, so the test
+// asks for the whole of it and sets no wall-clock bound: a slow runner takes
+// longer to get there and still gets there.
 void SourceCreditWaitEndsAndSaysSo() {
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
   sink.RecordCompiledScript(CreditHog(740));
   const auto text = ScriptBytes(63, 1000);
+  const std::chrono::milliseconds wait(reb::kNativeCompleteRecordingCreditWaitNs / 1'000'000);
   ThreadedRecord record = RecordOnWorker(741, text);
   assert(record.retention == Value(Retention::kTransferBacklog));
-  assert(record.took >= std::chrono::milliseconds(2500) &&
-         record.took < std::chrono::milliseconds(6000));
+  // It waited the whole of the wait, and stopped at its end: the sink sleeps in
+  // steps of 1 ms, so the end is within a few steps of it.
+  assert(record.waited >= wait);
+  assert(record.waited < wait + std::chrono::milliseconds(10));
   assert(GapsNamed("complete_recording_credit_wait_expired") == 1);
   record = RecordOnWorker(742, text);
   assert(record.retention == Value(Retention::kTransferBacklog));
-  assert(record.took < std::chrono::milliseconds(500));
+  assert(record.waited == std::chrono::milliseconds(0));
   assert(GapsNamed("complete_recording_credit_wait_expired") == 1);
   // The next capture may wait again.
   ConfigureCompiledScripts(true, true);
   answer_compiled_sources_stored = false;
   sink.RecordCompiledScript(CreditHog(743));
-  std::thread releaser([] {
-    std::this_thread::sleep_for(std::chrono::milliseconds(100));
-    sink.ReleaseArtifactCredit(kCredit);
+  bool returned = false;
+  record = RecordOnWorker(744, text, [&](const std::int64_t waited_ns) {
+    if (!returned && waited_ns >= 100'000'000) {
+      returned = true;
+      sink.ReleaseArtifactCredit(kCredit);
+    }
   });
-  record = RecordOnWorker(744, text);
-  releaser.join();
+  assert(returned);
   assert(record.retention == Value(Retention::kQueued));
 }
 

@@ -47,6 +47,10 @@ class HostileCaseWatchdog final {
 // (protocol/native-stream-end-v1.md).
 inline constexpr unsigned kHostileYieldBudget = 4096;
 inline constexpr std::size_t kHostilePopLimit = 2 * reb::kNativeProbeQueueCapacity;
+// Namespace scope, not locals: a default argument of a lambda may not name a
+// local variable under GCC.
+inline constexpr std::uint32_t kHostileRenderer = 123;
+inline constexpr std::uint32_t kHostileBrowser = 42;
 
 void NativeProbeHostHostilePage() {
   record_corpus = false;
@@ -71,10 +75,8 @@ void NativeProbeHostHostilePage() {
   process.present = true;
   process.process_.pid = 123;
   process.frames.clear();
-  constexpr std::uint32_t kRenderer = 123;
-  constexpr std::uint32_t kBrowser = 42;
 
-  const auto make = [](std::uint64_t sequence, std::uint32_t pid = kRenderer) {
+  const auto make = [](std::uint64_t sequence, std::uint32_t pid = kHostileRenderer) {
     NativeProbeEvent record;
     record.header.category = reb::NativeProbeCategory::kVm;
     record.header.type = NativeProbeType::kApiCall;
@@ -235,7 +237,7 @@ void NativeProbeHostHostilePage() {
     events.clear();
     auto stream = start();
     Check(stream->queue->TryPush(make(stream->Take())), "The ring admits an honest record");
-    Check(stream->queue->TryPush(make(stream->Take(), kBrowser)),
+    Check(stream->queue->TryPush(make(stream->Take(), kHostileBrowser)),
           "A record names the browser's process");
     Check(stream->queue->TryPush(make(stream->Take(), 999)),
           "A record names another renderer's process");
@@ -246,7 +248,7 @@ void NativeProbeHostHostilePage() {
     Check(own == 1 && std::none_of(events.begin(), events.end(),
                                    [&](const auto& event) {
                                      return event.header.type == NativeProbeType::kApiCall &&
-                                            event.header.process_id != kRenderer;
+                                            event.header.process_id != kHostileRenderer;
                                    }),
           "Only the page's own record is emitted: none names another process");
     Check(IsStreamEnd(events.back(), reb::NativeStreamEndReason::kCleanStop, 1, 3, 0, 2, 0, 123),

@@ -189,9 +189,20 @@ authenticated connection. The broker independently applies the same category
 mask before sequence accounting or storage, and closes the session at its own
 monotonic deadline.
 When a renderer queue drops records, the browser emits a `gap` record after it
-drains the retained batch. Its UTF-8 decimal payload is the number of newly
-dropped records. The gap record repeats the last retained sequence number so it
-does not hide the missing sequence range from broker accounting.
+drains the retained batch, and on every pass after that, whether or not the
+pass popped anything: a full ring whose head slot is stuck pops nothing, and
+its refused pushes wake no one. Its UTF-8 decimal payload is the number of newly
+dropped records. The gap record repeats the last retained sequence number of
+that renderer's stream so it does not hide the missing sequence range from
+broker accounting; a stream with no retained record takes the browser's own next
+number. A slot a writer claimed and never published, found when the stream is
+closed, counts as one drop in the same record.
+When a renderer's stream ends, because the session stopped, a new configuration
+replaced it, or the process exited, the browser closes the renderer's queue,
+drains it, and writes one `capture_stream_end` record (event type 54) with the
+first and last sequence number the stream issued and the drops it counted. The
+layout is in `protocol/capture-completeness-v1.md`; what each native stream
+puts in it is in [`native-stream-end-v1.md`](native-stream-end-v1.md).
 The browser's own broker queue mixes every process's records, so its drops
 cannot be charged to one renderer stream. Its `gap` record is a browser record:
 it carries the browser process ID, takes the next browser sequence number, names

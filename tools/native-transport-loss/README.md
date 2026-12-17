@@ -32,3 +32,17 @@ check covers that state too.
 
 `make sanitize` runs it under address and undefined behaviour sanitizers, and
 again under the thread sanitizer.
+
+## What it printed
+
+One run on the development machine (numbers differ from run to run, as above):
+
+| writer threads | kills | left a stuck slot | before: stranded, none counted | after: recovered, slots counted |
+| --- | --- | --- | --- | --- |
+| 2 | 80 | 54 | 517 (9.6 per kill, worst 433) | all of them, 58 slots counted, 0 silent |
+| 4 | 80 | 62 | 245 (4.0 per kill, worst 63) | all of them, 75 slots counted, 0 silent |
+
+`tools/native-probe-admission` and `apps/reb-event-demo` check the other half of
+the contract on the same queue: the numbers a page process issues reach the
+queue's sequence words, and the words never move backwards.
+

@@ -52,6 +52,15 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   every refusal becomes a gap in the refused record's own sequence slot, module
   verdicts reach the renderer client, host records keep exact parents, and
   `Disable` publishes records the renderer already queued.
+- The same host closes a renderer's queue when its stream ends: the records
+  published behind a slot whose writer died are recovered, each slot claimed and
+  never published is a counted drop, drops are reported when the last pass
+  popped nothing, and one `capture_stream_end` record carries the numbers the
+  renderer published on its queue, accepted by the core's
+  `IsValidCaptureStreamEnd` (`probe_host_stream_end_test.h`,
+  `protocol/native-stream-end-v1.md`). A stream whose renderer never began
+  writes none. `emit_admission_test.h` compiles the session's admission
+  decision and refusal ledger.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the
   capture ends; a module accepted after its observations were flushed is
@@ -161,7 +170,13 @@ replay above does not:
   during a reconnect. It drives the broker writer through a refused session, an
   overflowing mixed queue whose drops must all be counted by browser-sequenced
   gaps, and a lost artifact channel, which must arrive as an
-  `artifact_channel_lost` gap.
+  `artifact_channel_lost` gap. Scenarios of their own, one process each because
+  the broker writer is single use, lose the broker with records in the ring and
+  the spill (the `REB_TRANSPORT_LOSS` line counts them by where they were held,
+  also with the spill bounded), quit with a stalled broker (sends everything, or
+  gives up at its bound and counts what it could not send), and quit past a
+  bounded spill (the browser stream's end record counts only the browser's own
+  refused records). `quit_loss_tests.h` holds them.
 
 Commit rollback and the receiver's failed-store state are covered in
 `tests/artifact_test.cpp` with injected `fsync` failures.

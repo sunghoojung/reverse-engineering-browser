@@ -326,15 +326,34 @@ browser-process queue keeps those socket writes off the capture paths: an
 8,192-record lock-free ring and, behind it, a spill for a burst the broker
 cannot take as fast as renderers produce it. The spill is mapped only while
 a burst outruns the writer and unmapped once sent. It keeps each thread's
-records in order and has no bound of its own: it holds what the broker has not
-taken yet while the system maps pages for it, and a record it has none for is a
-counted transport gap. Earlier browsers stopped it at 256 MiB, about 800,000
-records. The renderer queue holds 8,192 records. Full queues still drop rather than block
+records in order and is bounded at 1 GiB of 160 KiB chunks, about 6.5 million
+records, so a stalled broker cannot take the browser's memory with it: a record
+past the bound is a counted transport gap. Earlier browsers stopped it at
+256 MiB, about 800,000 records. The renderer queue holds 8,192 records. Full queues still drop rather than block
 the renderer; a dropped gap report carries the number of source records it
 represents into the next queue's drop counter. Queue-wide gap reports remain
 unattributed because both queues can mix tabs and frames. Sequence discontinuities
 and queue-drop reports may describe the same missing records and must not be
 added together.
+
+A broker connection that is lost, or a quit that cannot send everything, no
+longer ends with one log line. The browser counts what it did not deliver, by
+where it was held (the ring, the spill, the batch the writer was sending, and
+what arrived after the writer ended), and writes one `REB_TRANSPORT_LOSS` line
+to its log with those counts; the launcher reads it into the live session's end
+cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
+`0025-flush-native-capture-at-quit` calls
+`NativeProbeSocketClient::FlushAtQuit()` as the last statement of
+`ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
+run loop stops and before the browser's threads are shut down. It stops the
+session, which closes and drains every page process's queue and writes each
+stream's end record, then sends the ring and the spill, writes the browser
+stream's end record and closes the connection. It waits at most three seconds, by
+polling, because the main thread must not block on a lock or an event there; no
+page thread ever waits for it. The end records and the numbers they carry are in
+[`protocol/native-stream-end-v1.md`](../../../protocol/native-stream-end-v1.md).
+Only a Brave build can show that hook's timing and thread rules; the host
+checks compile the same code against stand-ins.
 
 Native quiet mode is an explicit launch-time option. Its V8 patch adds a
 disabled-by-default V8 flag that returns from the shared debugger-statement

@@ -758,7 +758,14 @@ snapshot made without the flag holds has no `TraceEnter`: it is dropped when
 the snapshot loads and compiles again with one, and a function met without it
 anyway puts a `js_uncovered` record in the stream, which clears the JavaScript
 coverage bit, instead of stopping the page. The patch has no per-architecture
-code, and CI compiles x64 only.
+code, and CI runs these tests on x64 and on the arm64 simulator.
+
+With `REB_JS_STREAM_DIR` set, each decoded run also writes what another reader
+needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
+chunk files, as the contract's stored layout), `<name>/marks.txt` (what
+`mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
+The stream carries its own bytecode table and function code, so nothing else
+registers them. Without the variable nothing is written.
 
 ## Native JavaScript invocation identity (opt-in)
 

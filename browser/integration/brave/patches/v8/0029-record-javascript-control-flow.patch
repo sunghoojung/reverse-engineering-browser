@@ -2170,10 +2170,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..3dd8b81
+index 0000000..0a49692
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,4513 @@
+@@ -0,0 +1,4617 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2198,9 +2198,11 @@ index 0000000..3dd8b81
 +#include <array>
 +#include <atomic>
 +#include <bit>
++#include <cctype>
 +#include <chrono>
 +#include <cstdint>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <map>
 +#include <memory>
@@ -2232,6 +2234,10 @@ index 0000000..3dd8b81
 +#include "src/objects/string-inl.h"
 +#include "test/cctest/cctest.h"
 +#include "test/common/flag-utils.h"
++
++#if V8_OS_POSIX
++#include <sys/stat.h>
++#endif
 +
 +namespace {
 +
@@ -4108,6 +4114,95 @@ index 0000000..3dd8b81
 +};
 +
 +// ---------------------------------------------------------------------------
++// Handing finished streams to another reader.
++
++namespace {
++
++#if V8_OS_POSIX
++
++// With REB_JS_STREAM_DIR set, a test that has run a program writes what a
++// reader needs to take the same stream apart again, under
++// $REB_JS_STREAM_DIR/<name>/:
++//   streams/1/0.rebr, 1.rebr, ...  the stream as chunk files (the stored-file
++//                                   layout of the contract), plain words;
++//   marks.txt                       what mark() was called with, one number
++//                                   per line, in order;
++//   scripts/<id>.js                 the source of each script, by script ID.
++// The stream holds its own bytecode table, function code and function numbers,
++// so nothing else registers code.
++constexpr uint64_t kDumpChunkWords = 2097152;
++
++void MakeDirectories(const std::string& path) {
++  for (size_t at = 1; at <= path.size(); ++at) {
++    if (at == path.size() || path[at] == '/') {
++      mkdir(path.substr(0, at).c_str(), 0700);
++    }
++  }
++}
++
++void WriteWholeFile(const std::string& path, const void* data, size_t size) {
++  FILE* file = std::fopen(path.c_str(), "wb");
++  CHECK_NOT_NULL(file);
++  CHECK_EQ(size, std::fwrite(data, 1, size, file));
++  CHECK_EQ(0, std::fclose(file));
++}
++
++void DumpStream(const std::string& name,
++                const RebJsRun& run,
++                const Capture& capture) {
++  const char* directory = std::getenv("REB_JS_STREAM_DIR");
++  if (directory == nullptr || *directory == '\0')
++    return;
++  std::string safe;
++  for (char c : name) {
++    safe += (std::isalnum(static_cast<unsigned char>(c)) != 0) ? c : '-';
++  }
++  const std::string base = std::string(directory) + "/" + safe;
++  MakeDirectories(base + "/streams/1");
++  MakeDirectories(base + "/scripts");
++  static_assert(std::endian::native == std::endian::little);
++  const std::vector<uint64_t>& words = capture.words;
++  uint64_t chunk = 0;
++  for (uint64_t first = 0; first < words.size() || chunk == 0;
++       first += kDumpChunkWords, ++chunk) {
++    const uint64_t count =
++        std::min<uint64_t>(kDumpChunkWords, words.size() - first);
++    // 64 bytes: the last 16 stay zero, as the contract's header table says.
++    uint64_t header[8] = {};
++    std::memcpy(header, "REBCHNK1", 8);
++    // version 1 and codec 0, one little-endian 32-bit integer each
++    header[1] = 1;
++    header[2] = 1;  // stream number
++    header[3] = chunk;
++    header[4] = first;
++    header[5] = count;
++    std::string bytes(reinterpret_cast<const char*>(header), sizeof(header));
++    bytes.append(reinterpret_cast<const char*>(words.data() + first),
++                 count * sizeof(uint64_t));
++    WriteWholeFile(base + "/streams/1/" + std::to_string(chunk) + ".rebr",
++                   bytes.data(), bytes.size());
++    if (words.empty())
++      break;
++  }
++  std::string marks;
++  for (int32_t mark : run.marks)
++    marks += std::to_string(mark) + "\n";
++  WriteWholeFile(base + "/marks.txt", marks.data(), marks.size());
++  for (const auto& source : capture.sources) {
++    WriteWholeFile(base + "/scripts/" + std::to_string(source.first) + ".js",
++                   source.second.data(), source.second.size());
++  }
++}
++
++#else
++
++void DumpStream(const std::string&, const RebJsRun&, const Capture&) {}
++
++#endif  // V8_OS_POSIX
++
++}  // namespace
++
++// ---------------------------------------------------------------------------
 +// Checking one run.
 +
 +std::string Join(const std::vector<int32_t>& numbers, size_t from, size_t to) {
@@ -5430,6 +5525,7 @@ index 0000000..3dd8b81
 +      problems += "  the program failed: " + outcome.error + "\n";
 +    }
 +    const Capture capture = run.Finish();
++    DumpStream(program.name, run, capture);
 +    const Verdict verdict = Verify(run, capture);
 +    problems += verdict.problems;
 +    if (run.marks.empty())
@@ -5497,6 +5593,7 @@ index 0000000..3dd8b81
 +  const RunResult outcome = run.Script(source);
 +  CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
 +  const Capture capture = run.Finish();
++  DumpStream("wide-operands", run, capture);
 +  const Verdict verdict = Verify(run, capture);
 +  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
 +  std::printf(
@@ -5530,6 +5627,7 @@ index 0000000..3dd8b81
 +    if (!outcome.ok)
 +      problems += "  the program failed: " + outcome.error + "\n";
 +    const Capture capture = run.Finish();
++    DumpStream("random-" + std::to_string(seed), run, capture);
 +    const Verdict verdict = Verify(run, capture);
 +    problems += verdict.problems;
 +    if (run.marks.size() < 3)
@@ -6044,6 +6142,7 @@ index 0000000..3dd8b81
 +  if (!outcome.ok)
 +    problems += "  the program failed: " + outcome.error + "\n";
 +  const Capture capture = run.Finish();
++  DumpStream("arms-" + name, run, capture);
 +  const Verdict verdict = Verify(run, capture);
 +  problems += verdict.problems;
 +  if (problems.empty())
@@ -6356,24 +6455,25 @@ index 0000000..3dd8b81
 +var wasm = new WebAssembly.Module(bytes);
 +function make(f) { return new WebAssembly.Instance(wasm, {env: {f: f}}); }
 +function B() { mark(1); throw new Error('b'); }
-+function A() {
-+  var inst = make(B);
-+  try { mark(2); inst.exports.run(); mark(3); } catch (e) { mark(4); }
-+  mark(5);
-+  var ok = make(function() { mark(6); });
-+  ok.exports.run();
-+  mark(7);
-+  var h = make(hostcall);
-+  hostTarget = function() { mark(8); };
-+  h.exports.run();
-+  mark(9);
++var throwing = make(B);
++var plain = make(function() { mark(6); });
++var viaHost = make(hostcall);
++// An entry from Wasm names no caller offset, so a reader of JavaScript records
++// alone puts it at the first call its frame reaches. Each function therefore
++// makes one call into Wasm, and nothing that calls comes before it.
++function A1() { try { throwing.exports.run(); } catch (e) { mark(4); } mark(5); }
++function A2() { plain.exports.run(); mark(7); }
++// The host function above the Wasm frame calls JavaScript, which names its
++// caller.
++function A3() { hostTarget = function() { mark(8); }; viaHost.exports.run(); mark(9); }
++function A4() {
 +  hostTarget = function() { mark(10); throw 1; };
-+  try { h.exports.run(); } catch (e) { mark(11); }
++  try { viaHost.exports.run(); } catch (e) { mark(11); }
 +  mark(12);
-+  for (var i = 0; i < 3; i++) { ok.exports.run(); }
-+  mark(13);
 +}
-+A();
++function A5() { for (var i = 0; i < 3; i++) { plain.exports.run(); } mark(13); }
++A1(); A2(); A3(); A4(); A5();
++mark(14);
 +)JS",
 +     false, false},
 +};
@@ -6416,6 +6516,7 @@ index 0000000..3dd8b81
 +    if (!outcome.ok)
 +      problems += "  the program failed: " + outcome.error + "\n";
 +    const Capture capture = run.Finish();
++    DumpStream("random-extended-" + std::to_string(seed), run, capture);
 +    const Verdict verdict = Verify(run, capture);
 +    problems += verdict.problems;
 +    if (run.marks.size() < 3)
@@ -6653,6 +6754,9 @@ index 0000000..3dd8b81
 +  if (!driven.ok)
 +    problems += "  the program failed: " + driven.error + "\n";
 +  const Capture capture = run.Finish();
++  DumpStream(mode == Breaks::kEveryLocation ? "debugged-every-location"
++                                            : "debugged-every-jump",
++             run, capture);
 +  const Verdict verdict = Verify(run, capture);
 +  problems += verdict.problems;
 +  if (delegate.breaks < 2)

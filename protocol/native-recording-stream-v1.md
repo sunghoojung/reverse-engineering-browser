@@ -125,7 +125,7 @@ its first entry.
 | `0x11` | `js_entry_wide` | route | function number, caller's bytecode offset. Only for a function number of 2^28 or more |
 | `0x12` | `js_switch` | the table index taken, or 2^48 - 1 for none | none |
 | `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered (its offset is above 0), 2 frame restart, 4 not catchable |
-| `0x14` | `js_catch` | handler offset | function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32) |
+| `0x14` | `js_catch` | handler offset | one word: function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32). Function number 2^32 - 1 names a frame with no `TraceEnter`, which a `js_uncovered` of reason 4 has already said |
 | `0x15` | `js_realm` | the realm's name: its debug context ID, or 2^40 plus a number for a realm that has none | none |
 | `0x16` | `js_uncovered` | reason | none |
 
@@ -178,14 +178,43 @@ so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
 | 0 | a JavaScript frame, directly |
 | 1 | a JavaScript frame through a builtin, such as `map`, a getter, a proxy trap or a construct stub |
 | 2 | the host. The caller's offset is that of the nearest JavaScript frame below, or 2^32 - 1 when there is none |
-| 3 | Wasm. The caller's offset is 2^32 - 1; the Wasm frame stands at its import call |
+| 3 | Wasm. The caller's offset is 2^32 - 1, whether or not a JavaScript frame is below the Wasm frames |
 
 The route and the caller's offset must agree with the bytecode the caller is
 parked at, and a reader checks it: a direct entry (0) comes from a call
 bytecode (a name that starts with `Call` and is not `CallRuntime`,
-`CallJSRuntime` or `CallIntrinsic`), and an entry from Wasm (3) has no
-JavaScript caller offset, so the JavaScript frame below, if there is one, is
-parked at the call that went into Wasm.
+`CallJSRuntime` or `CallIntrinsic`). An entry from Wasm (3) names no caller
+offset: the stream names where the JavaScript frame below the Wasm frames is
+parked in the `wasm_enter` that began them, which a stream that covers Wasm
+(coverage bit 1) holds. A reader of JavaScript records alone knows only that the
+frame is the one on top of its stack.
+
+**Which frame called.** A return is not recorded. A reader takes a frame off its
+stack when the bytecode reaches `Return` or `SuspendGenerator`, or when a
+`js_unwind` removes it. An entry that names a caller offset *X* is then made by
+one of the two frames on top of the reader's stack, *T* and the frame *B*
+below it:
+
+- *T* made it if *T*'s bytecode, from where *T* stands, reaches the instruction
+  at *X* with no decision to take from the stream, and that instruction can
+  start JavaScript (it is no jump, switch or return).
+- *B* made it if *T* reaches its `Return` with no decision, so it has returned,
+  and *B* reaches *X* the same way.
+
+If one holds, the caller is certain. If neither holds, the stream is wrong. If
+both hold, the words fit two readings and a correct reader cannot always tell
+which is true: *T* made the call, or *T* returned (a call it made at *X*
+started no JavaScript, as a call of a built-in function does not) and *B* made
+it from the same offset. It takes a call at *X* that *T* and *B* both reach
+with no decision between, and no decision after *T*'s call: a function that
+calls itself and then, with nothing decided in between, calls another function
+is one. The words that follow may settle it, and may not. A reader that takes
+*T*, the nearer frame, must count the case and say so in its verdict.
+
+Every other caller is certain: an entry with offset 2^32 - 1 and route 1 or 2
+has no JavaScript frame below it, and a resumed generator, an `await` and a
+reaction job are entries like any other. All of this holds for a whole stream
+(see Complete): in one that is not, the reader's stack may lack frames.
 
 A caller's frame is parked at the bytecode the offset names, before that
 bytecode's own decision. Every bytecode offset in the stream is the one an

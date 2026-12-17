@@ -72,6 +72,8 @@ async fn evidence_polling_preserves_bytes_windows_and_file_changes() {
         ),
     )
     .await;
+    // Until the event index has read the whole store the tag can still move.
+    server.wait_for_summary().await;
     let response = server.get("/api/events?limit=2").await;
     let previous_etag = response.headers()["etag"].clone();
     drop(response);

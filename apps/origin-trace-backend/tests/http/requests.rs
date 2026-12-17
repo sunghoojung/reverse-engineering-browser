@@ -31,6 +31,10 @@ async fn signal_profiles_are_found_at_any_age_by_their_root() {
             "/api/request-signal-profile?session_id=1&request_id={request}&root_process_id=7&root_sequence_number={sequence}"
         )
     };
+    // 503 while the store of profiles is first indexed.
+    server
+        .wait_until(&route(1, 2), |profile| profile["request_id"] == "1")
+        .await;
     let response = server.get(&route(1, 2)).await;
     assert_eq!(response.status(), 200);
     let body: Value = response.json().await.unwrap();
@@ -414,6 +418,11 @@ async fn request_index_reaches_every_request_of_a_large_session() {
         5000,
         "the polling window still holds 2,500 requests"
     );
+    server
+        .wait_until("/api/requests?limit=1", |requests| {
+            requests["index"]["complete"] == true
+        })
+        .await;
     let first = server.get("/api/requests?limit=500").await;
     let etag = first.headers().get("etag").unwrap().clone();
     let first: Value = first.json().await.unwrap();

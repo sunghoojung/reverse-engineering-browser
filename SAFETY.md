@@ -303,8 +303,10 @@ it.
   limits are values, not records: a value is whole unless it passes a safety
   valve for what no machine could hold, and then the stream says so. Its files
   are user-only, `capture clear` removes them (and refuses, removing nothing,
-  while the recorder still holds the folder), evidence packages never contain
-  them, and it stops visibly at the artifact receiver's disk reserve. See
+  while the recorder still holds the folder) together with the index a reader
+  builds from them (`recording-index/`, user-only), evidence packages never
+  contain either, and it stops visibly at the artifact receiver's disk
+  reserve. See
   [Native recording stream](protocol/native-recording-stream-v1.md). The rules
   for turning it on are under
   [Observation and experiments](#observation-and-experiments).

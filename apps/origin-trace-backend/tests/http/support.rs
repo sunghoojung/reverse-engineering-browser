@@ -38,8 +38,15 @@ impl Server {
     pub(crate) async fn start_with_helper_canaries(helper_canaries: bool) -> Self {
         Self::start_with_options(&[], helper_canaries).await
     }
+    /// A backend whose session folder is `root`, for a test that must name a
+    /// path inside it before the backend starts.
+    pub(crate) async fn start_in(root: tempfile::TempDir, args: &[String]) -> Self {
+        Self::launch(root, args, false).await
+    }
     async fn start_with_options(args: &[String], helper_canaries: bool) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::launch(tempfile::tempdir().unwrap(), args, helper_canaries).await
+    }
+    async fn launch(root: tempfile::TempDir, args: &[String], helper_canaries: bool) -> Self {
         let endpoint = root.path().join("endpoint");
         let mut child = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
         child
@@ -119,6 +126,32 @@ impl Server {
             .send()
             .await
             .unwrap()
+    }
+    /// Reads `path` until `ready` accepts the answer. A read brings the
+    /// backend's indexes up to the store for a bounded time and then answers
+    /// from what is indexed, saying so, while the background indexer reads the
+    /// rest. A test of the final answer waits for it here instead of racing
+    /// that bound on a loaded machine.
+    pub(crate) async fn wait_until(&self, path: &str, ready: impl Fn(&Value) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let answer: Value = self.get(path).await.json().await.unwrap();
+            if ready(&answer) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{path} never got ready: {answer}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    /// Waits until the session summary counts the whole of both stores.
+    pub(crate) async fn wait_for_summary(&self) {
+        self.wait_until("/api/session/summary", |summary| {
+            summary["events"]["scope"] == "store" && summary["response_bodies"]["complete"] == true
+        })
+        .await;
     }
     pub(crate) async fn action(&self, path: &str, body: Value) -> reqwest::Response {
         self.client

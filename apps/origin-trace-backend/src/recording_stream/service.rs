@@ -1,0 +1,423 @@
+//! The recordings of the sessions this backend serves: one reader per stream,
+//! kept open, and one worker that indexes the streams a little at a time.
+//!
+//! A query never waits for an index to finish. It answers from what is
+//! indexed and says how much that is, and the worker goes on in the
+//! background, following a stream that is still written.
+use super::{
+    code_cache::CodeCache,
+    error::Result,
+    inputs::ByReason,
+    reader::{Progress, StreamReader},
+    source::Recording,
+    verify::Verdict,
+};
+use serde::Serialize;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+/// How long the worker spends on one stream before it turns to the next.
+const SLICE: Duration = Duration::from_millis(200);
+/// How long it waits when every stream is as indexed as it can be.
+const IDLE: Duration = Duration::from_millis(400);
+
+#[derive(Clone, Debug, Serialize)]
+pub struct StreamSummary {
+    pub stream: u64,
+    pub process_id: Option<u64>,
+    pub thread_id: Option<u64>,
+    pub thread_kind: Option<u32>,
+    /// The manifest's state: `writing`, `ended`, `producer_gone`, `gave_up`,
+    /// `disk_full`, or `unlisted`.
+    pub state: String,
+    pub manifest_words: Option<u64>,
+    pub verdict: Option<Verdict>,
+    pub progress: Option<Progress>,
+    /// Why the stream could not be opened, when it could not.
+    pub error: Option<String>,
+}
+
+/// What the recording as a whole is, as `reb-recording-verify` of the recorder
+/// says it and one more thing: its streams are whole in the decoder's sense
+/// too, which is condition 5 of "Complete". A recording is complete when its
+/// manifest is closed and lists no reason, no stream folder is unlisted, it
+/// holds a stream, and every stream is whole.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingSummary {
+    /// `complete`, `not_complete`, or `pending` while nothing failed yet and
+    /// something is not decided: a recorder still writing, an index still
+    /// being built.
+    pub verdict: &'static str,
+    pub complete: bool,
+    pub manifest_readable: bool,
+    pub manifest_error: Option<String>,
+    pub closed: bool,
+    /// The manifest's own reasons the recording is incomplete.
+    pub incomplete: Vec<String>,
+    /// Stream folders the manifest does not list.
+    pub unlisted_streams: Vec<u64>,
+    /// Streams the manifest lists, and how many of them are whole.
+    pub streams: u64,
+    pub whole_streams: u64,
+    pub reasons: Vec<String>,
+    /// Whether every outside input of the recording is held, told apart from
+    /// `complete`, which is the control flow: a recording can be complete while
+    /// some input values are marked as not held.
+    pub inputs: RecordingInputs,
+}
+
+/// The outside inputs of a whole recording.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingInputs {
+    /// `held`, `not_held`, or `pending` while nothing says they are not and
+    /// something is not decided.
+    pub state: &'static str,
+    pub held: bool,
+    /// Streams the manifest lists, and how many of them hold every input.
+    pub streams: u64,
+    pub streams_held: u64,
+    /// Values marked as not held in all streams, and by reason.
+    pub marked: u64,
+    pub marks_by_reason: ByReason,
+    pub reasons: Vec<String>,
+}
+
+/// The streams of a session and what the recording they make is.
+#[derive(Clone, Debug, Serialize)]
+pub struct Listing {
+    pub recording: RecordingSummary,
+    pub streams: Vec<StreamSummary>,
+}
+
+fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSummary {
+    let manifest = recording.manifest.as_ref();
+    let closed = manifest.is_some_and(|m| m.closed);
+    let incomplete = manifest.map_or_else(Vec::new, |m| m.incomplete.clone());
+    let unlisted = recording.unlisted();
+    let listed: Vec<&StreamSummary> = streams.iter().filter(|s| s.state != "unlisted").collect();
+    let whole = listed
+        .iter()
+        .filter(|s| s.verdict.as_ref().is_some_and(|v| v.whole))
+        .count() as u64;
+    let mut reasons = Vec::new();
+    let (mut failed, mut undecided) = (false, false);
+    match (manifest, &recording.manifest_error) {
+        (_, Some(error)) => {
+            failed = true;
+            reasons.push(format!("the manifest cannot be read: {error}"));
+        }
+        (None, None) => {
+            undecided = true;
+            reasons.push("the recorder has not written a manifest yet".to_string());
+        }
+        _ => {}
+    }
+    if manifest.is_some() && !closed {
+        undecided = true;
+        reasons.push("the manifest is not closed: the recorder has not stored every stream".into());
+    }
+    for reason in &incomplete {
+        failed = true;
+        reasons.push(format!("the recording says it is incomplete: {reason}"));
+    }
+    if !unlisted.is_empty() {
+        if closed {
+            failed = true;
+        } else {
+            undecided = true;
+        }
+        reasons.push(format!(
+            "stream folder {} is not in the manifest",
+            unlisted
+                .iter()
+                .map(u64::to_string)
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    if manifest.is_some_and(|m| m.streams.is_empty()) {
+        if closed {
+            failed = true;
+        }
+        reasons.push("it holds no stream, so nothing was recorded".into());
+    }
+    // Whatever failed in the manifest could have lost an input record, so the
+    // inputs cannot be held either; the streams add their own findings.
+    let (mut inputs_failed, mut inputs_undecided) = (failed, undecided);
+    let mut input_reasons = Vec::new();
+    let (mut marked, mut by_reason, mut streams_held) = (0u64, ByReason::default(), 0u64);
+    for stream in &listed {
+        match stream.verdict.as_ref().map(|v| (v.inputs.state, &v.inputs)) {
+            Some(("held", _)) => streams_held += 1,
+            Some((state, inputs)) => {
+                if state == "not_held" {
+                    inputs_failed = true;
+                } else {
+                    inputs_undecided = true;
+                }
+                marked = marked.saturating_add(inputs.marked);
+                by_reason = by_reason.plus(inputs.marks_by_reason);
+                for why in &inputs.reasons {
+                    input_reasons.push(format!("stream {}: {why}", stream.stream));
+                }
+            }
+            None => inputs_undecided = true,
+        }
+        match &stream.verdict {
+            Some(v) if v.whole => {}
+            Some(v) if v.verdict == "not_whole" => {
+                failed = true;
+                let why = v
+                    .first_failure
+                    .as_ref()
+                    .map_or_else(String::new, |f| format!(": {}", f.message));
+                reasons.push(format!("stream {} is not whole{why}", stream.stream));
+            }
+            _ => {
+                undecided = true;
+                reasons.push(format!("stream {} is not decided yet", stream.stream));
+            }
+        }
+    }
+    let complete = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
+    let has_streams = manifest.is_some_and(|m| !m.streams.is_empty());
+    if inputs_failed && input_reasons.is_empty() {
+        input_reasons.push(
+            "the recording is not complete, so an input record may be missing: see reasons".into(),
+        );
+    }
+    let inputs_state = if inputs_failed || (closed && !has_streams) {
+        "not_held"
+    } else if inputs_undecided || !has_streams {
+        "pending"
+    } else {
+        "held"
+    };
+    let inputs = RecordingInputs {
+        state: inputs_state,
+        held: inputs_state == "held",
+        streams: manifest.map_or(0, |m| m.streams.len() as u64),
+        streams_held,
+        marked,
+        marks_by_reason: by_reason,
+        reasons: input_reasons,
+    };
+    RecordingSummary {
+        verdict: if complete {
+            "complete"
+        } else if failed {
+            "not_complete"
+        } else {
+            "pending"
+        },
+        complete,
+        manifest_readable: manifest.is_some(),
+        manifest_error: recording.manifest_error.clone(),
+        closed,
+        incomplete,
+        unlisted_streams: unlisted,
+        streams: manifest.map_or(0, |m| m.streams.len() as u64),
+        whole_streams: whole,
+        reasons,
+        inputs,
+    }
+}
+
+struct Inner {
+    readers: Mutex<HashMap<(PathBuf, u64), Arc<StreamReader>>>,
+    codes: Arc<CodeCache>,
+    stop: AtomicBool,
+    worker: Mutex<bool>,
+    /// Held while a reader is opened (which makes its index folder) and while
+    /// an index is cleared, so a reader that a request opens as a clear goes
+    /// by cannot leave an index behind for a recording that is gone.
+    opening: Mutex<()>,
+}
+
+pub struct Service {
+    inner: Arc<Inner>,
+}
+
+impl Default for Service {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Service {
+    pub fn new() -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                readers: Mutex::new(HashMap::new()),
+                codes: Arc::new(CodeCache::new()),
+                stop: AtomicBool::new(false),
+                worker: Mutex::new(false),
+                opening: Mutex::new(()),
+            }),
+        }
+    }
+
+    /// The recording folder of a session, if it has one.
+    pub fn recording(&self, session: &Path) -> Result<Option<Recording>> {
+        Recording::open(session)
+    }
+
+    /// The reader of one stream, opened once and kept.
+    pub fn reader(&self, session: &Path, stream: u64) -> Result<Arc<StreamReader>> {
+        let key = (session.to_path_buf(), stream);
+        if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
+            return Ok(reader.clone());
+        }
+        let _opening = self.inner.opening.lock().unwrap();
+        if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
+            return Ok(reader.clone());
+        }
+        let recording = Recording::open(session)?.ok_or_else(|| {
+            super::error::StreamError::new(
+                super::error::Reason::Container,
+                "the session has no recording folder",
+            )
+        })?;
+        let reader = Arc::new(StreamReader::open(
+            &recording,
+            session,
+            stream,
+            self.inner.codes.clone(),
+        )?);
+        self.inner
+            .readers
+            .lock()
+            .unwrap()
+            .insert(key, reader.clone());
+        self.start_worker();
+        Ok(reader)
+    }
+
+    /// Every stream of a session with its verdict so far and how much of it
+    /// the index covers. `None` when the session has no recording.
+    pub fn list(&self, session: &Path) -> Result<Option<Listing>> {
+        let Some(recording) = Recording::open(session)? else {
+            return Ok(None);
+        };
+        let mut out = Vec::new();
+        for stream in recording.stream_numbers() {
+            let listed = recording.manifest.as_ref().and_then(|m| m.stream(stream));
+            let mut summary = StreamSummary {
+                stream,
+                process_id: listed.map(|e| e.process_id),
+                thread_id: listed.map(|e| e.thread_id),
+                thread_kind: listed.map(|e| e.thread_kind),
+                state: listed.map_or_else(|| "unlisted".into(), |e| e.state.clone()),
+                manifest_words: listed.map(|e| e.words),
+                verdict: None,
+                progress: None,
+                error: None,
+            };
+            match self.reader(session, stream).and_then(|reader| {
+                let verdict = reader.verdict(Some(Duration::ZERO))?;
+                Ok((verdict, reader.progress()?))
+            }) {
+                Ok((verdict, progress)) => {
+                    summary.verdict = Some(verdict);
+                    summary.progress = Some(progress);
+                }
+                Err(error) => summary.error = Some(error.to_string()),
+            }
+            out.push(summary);
+        }
+        Ok(Some(Listing {
+            recording: summarize(&recording, &out),
+            streams: out,
+        }))
+    }
+
+    fn start_worker(&self) {
+        let mut started = self.inner.worker.lock().unwrap();
+        if *started {
+            return;
+        }
+        *started = true;
+        let inner: Weak<Inner> = Arc::downgrade(&self.inner);
+        std::thread::Builder::new()
+            .name("recording-index".into())
+            .spawn(move || work(inner))
+            .ok();
+    }
+
+    /// Drops every reader of a session, so its files can be removed.
+    pub fn forget(&self, session: &Path) {
+        self.inner
+            .readers
+            .lock()
+            .unwrap()
+            .retain(|(path, _), _| path != session);
+    }
+
+    /// What `capture clear` does to the index of a session: the index folder
+    /// is removed and no reader keeps it. It holds what the recording held
+    /// (counts, outcomes, where each function and event stands), so it goes
+    /// as soon as the recording has, and the recording itself is not touched
+    /// here: its removal has checks of its own (`recording_clear`), and this
+    /// must never take away a folder that those checks refused. Clearing what
+    /// is not there is not an error, so a clear that stopped halfway can be
+    /// repeated. A link in the folder's place is removed, never followed.
+    pub fn clear_index(&self, session: &Path) -> std::io::Result<()> {
+        let _opening = self.inner.opening.lock().unwrap();
+        self.forget(session);
+        let path = session.join("recording-index");
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
+                std::fs::remove_file(&path)
+            }
+            Ok(_) => std::fs::remove_dir_all(&path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        self.inner.stop.store(true, Ordering::Relaxed);
+    }
+}
+
+/// The index worker: one slice per stream that is not as indexed as it can
+/// be, until the service goes.
+fn work(inner: Weak<Inner>) {
+    loop {
+        let Some(inner) = inner.upgrade() else {
+            return;
+        };
+        if inner.stop.load(Ordering::Relaxed) {
+            return;
+        }
+        let readers: Vec<_> = inner.readers.lock().unwrap().values().cloned().collect();
+        let mut worked = false;
+        for reader in readers {
+            if inner.stop.load(Ordering::Relaxed) {
+                return;
+            }
+            if let Ok(progress) = reader.progress()
+                && progress.complete
+                && reader.is_final()
+            {
+                continue;
+            }
+            if let Ok(report) = reader.build(Some(SLICE)) {
+                worked |= !report.reached_end && report.error.is_none();
+            }
+        }
+        drop(inner);
+        if !worked {
+            std::thread::sleep(IDLE);
+        }
+    }
+}

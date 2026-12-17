@@ -28,6 +28,7 @@ mod openapi_responses;
 mod origin_trace;
 mod owned_vm;
 mod polling;
+mod recording;
 mod requests;
 mod retired_cdp;
 mod session;

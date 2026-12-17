@@ -1722,6 +1722,165 @@ access, `--omit-content` keeps every field and, as for every result, replaces
 strings longer than the summary limit, such as `limitations` and a very long
 route template.
 
+## Recording streams
+
+A session started with `complete_recording` keeps `recording/` beside its event
+store ([contract](native-recording-stream-v1.md)). Five read-only operations
+(effect `analysis`, listed at every permission level) read it through the
+reader in `apps/origin-trace-backend/src/recording_stream/`. The answers carry
+no source, bytecode, module bytes or values. A Wasm function is named by its
+module's SHA-256 (`get_artifacts` filters on `sha256`), module number, function
+index and module offset; a JavaScript function by its number, script, literal
+and source range, a step by bytecode offset and source position. The stream
+keeps the values behind the content permission, and a step list never shows one.
+
+A request never waits for an index. The reader indexes each stream in the
+background (`recording-index/<stream>.sqlite` beside `recording/`, user-only)
+and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
+`checkpoints`, `complete`) so a caller sees how much of the stream the counts
+cover. A stream still being written is read up to the last word it holds.
+
+The stream is the only authority, so an index is never trusted for what it
+says about itself. On open the reader compares what the index recorded about its
+source with the stream now in that place: the manifest's name for the stream, a
+digest of the first words, a digest of the words before the last checkpoint, the
+digest of every closed chunk inside the indexed part, and that the stream has
+not got shorter. An index that is missing, from another version or fails any of
+them is thrown away and built again from the stream. A recording that was
+replaced in the same folder, longer or shorter, therefore never answers `whole`
+from the old one. Until the first checkpoint of a rebuilt index exists, a step,
+word or locate request that needs one answers 500 `the index holds no checkpoint
+yet; ask again when it has begun`; `index.checkpoints` says when it has.
+
+Steps follow the executor of the stream, not the Wasm text format: every
+instruction that runs is one step, the structure instructions included, as the
+[contract](native-recording-stream-v1.md) states under "What a step is". A tail
+call is one step whose callee takes the caller's place. The stand-in the stream
+keeps for a tail-called host function counts as no Wasm frame and owns nothing,
+so it is never in `frames`, `depth` or the frame count a trap or stop record
+must agree with.
+
+- `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
+  verdict of the recording as a whole, and `streams`, each stream with the
+  manifest state and the verdict of the five conditions of a whole stream, each
+  with its state and the first failing word and bit; coverage bits (JavaScript,
+  Wasm, outside inputs: whole needs the first two, and a `js_uncovered` record
+  clears the JavaScript bit from the first one on, which fails condition 3 at
+  that word); counts of outside input records, crossings left open and values
+  the recording did not keep, no value; and `inputs`, the verdict of the
+  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. A reason
+  a stream is not whole names the place. A kind or sub-kind of record this
+  reader does not decode is a failure of condition 5 ("this reader is older than
+  the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
+  `wasm_suspend` or `wasm_unwind` that does not match the stacks the stream has
+  built.
+  The recording verdict is `complete` only when the manifest reads and is
+  closed, lists no `incomplete` reason, lists every stream once with no unlisted
+  stream folder, and every stream is whole; `not_complete` as soon as one of them
+  fails (an unreadable manifest, an incomplete reason, a duplicate stream
+  number, an unlisted folder, a stream not whole), and `pending` while nothing
+  failed and something is undecided: a recorder still writing, a chunk whose
+  digest is `null` because the chunk is still open, an index still being built.
+  A closed recording with no stream is `not_complete` (it recorded nothing; an
+  open one is `pending`), never complete by having nothing to check. It answers
+  as `reb-recording-verify` of the recorder does for the same folder, plus
+  condition 5 for every stream, which the verifier does not check; the reader's
+  tests compare the two when `REB_RECORDING_VERIFY` names a built verifier.
+  The verdict names control flow and outside inputs apart, because control flow
+  can be whole while some input values are marked as not held. `whole` and
+  `complete` are the control flow. A stream's `inputs` has `state` `held`,
+  `not_held` or `pending`: all its inputs are held when the coverage has bit 2
+  and the stream has none of the five marks the contract lists (a `not kept`
+  cell of any reason, an entity with flag bit 6 for content of a kind the
+  contract does not describe, a `host_buffer` record of flag 2, a `host_read` of
+  kind 7 where shared memory became visible to a second agent, and a
+  `host_read` of kind 11 for crossings dropped while the recorder was writing),
+  and the stream is read to its end without a failure; `pending` while nothing
+  says they are not held and the stream is not read to its end. It counts the
+  marks by reason (`marks_by_reason`: too_large, too_deep, too_many, accessor,
+  proxy, unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
+  contract's `not kept` cell, and not_watched, the reason 10 only a
+  `host_buffer` record names), names the word and reason of the first mark, and
+  counts the entities not described, the shared buffers (`host_read` kind 7) and
+  the crossings dropped (`crossings_dropped`, the counts of the `host_read`
+  records of kind 11 added up). A `SharedArrayBuffer` that no second agent sees
+  is no mark. A record of more than 255 words is read in pieces, one `host_more`
+  at a time, so a crossing of any size costs the memory of one piece; the pieces
+  are joined by the contract's rules, and a `host_more` that follows no record
+  of its kind, or one whose words did not reach a multiple of 255, or a layout
+  that stops where it needs more, fails condition 4 at that word, never guessed.
+  A counted list that stops short is a mark of reason 3 at the word where the
+  rest should be, and a stream that ends inside a record is cut, as for any
+  record. The recording's
+  `inputs` is `held` when every listed stream holds all its inputs and nothing
+  in the manifest (an incomplete reason, an unlisted stream folder, an unreadable
+  manifest) could have lost an input record, with the marks of all streams
+  added up by reason; a stream is never held by not being read. An older
+  reader called a stream not whole for a value the recording did not keep; now
+  that is `inputs`, not condition 5, which keeps to records the reader cannot
+  read.
+- `GET /api/recording/functions` (`get_recording_functions`): the functions a
+  stream ran with entry and step counts, paged by `next_cursor`, filtered by
+  `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's
+  summary: every branch site with the count of each outcome (a loop's back edge
+  count is its iterations), callers and callees with counts. A JavaScript
+  function also has `text_location` from the `js_script` record of its script:
+  the blob number and SHA-256 of the whole source and of its name or URL, the
+  length in UTF-16 units and the lone surrogate flag (both checked against the
+  bytes of the blob), and `missing` for a script with flag 8, V8 had no source
+  for it, which fails condition 3 at that record, so the stream is not whole in
+  its JavaScript. The text itself is never in an answer. `line_offset` and
+  `column_offset` are the origin the embedder gave the script, raw, from the
+  fifth word of its record. The answer gives no file, line or column of any
+  source position and does not look for a `sourceURL` comment in the text, so a
+  consumer that shows a place the way V8 does applies the rules of the
+  contract's "Scripts" paragraph itself: the offsets are added (the column
+  offset only on line 0), and a `sourceURL` comment, found by scanning the
+  source as JavaScript, replaces the name and takes the offsets off again. A
+  `js_function` whose script (other than 0, which is no script) has no
+  `js_script` before it, a second `js_script` for one script, a `js_script` of
+  any count of words but five (a record of four, from a recorder that did not
+  write the origin yet, is refused as the contract says), a length or flag 4
+  that the blob does not bear out, and text that is not UTF-8 with a lone
+  surrogate in its three-byte form are streams the reader refuses; a flag it
+  does not know is shown as a record it does not understand.
+- `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
+  `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
+  `instruction`, with `next` (a step and how many of its items were returned)
+  to continue, or backward from `before_step` and `before_skip` with `previous`.
+  A start deep in a multi-gigabyte stream opens from the nearest checkpoint.
+  `limit` is 1 to 1000 and `budget_ms` 1 to 10000 (default 2000); a page the
+  budget cut short says `budget_exhausted` and `next` continues it.
+- `GET /api/recording/site` (`get_recording_site_executions`): every execution
+  of the instruction at one `offset` of one function (`kind`, `id`, `function`),
+  in order after `after_step`, with the decision a branch took. The index
+  says which stretches the function ran in; `exhausted` says every one was read,
+  otherwise `next_after_step` continues.
+- `GET /api/recording/locate` (`locate_recording_event`): the step, word and
+  frames at which the stream holds a copy of the event with `process_id` and
+  `sequence`. A Wasm frame whose function has returned to the embedder is not
+  shown, and neither is the stand-in of a tail-called host function; a
+  JavaScript frame shows as the last entry words leave it, because the stream
+  records no JavaScript return. A Wasm stack set aside by a JSPI suspend is not
+  on the stack of the event until its `wasm_resume`.
+
+Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
+404 for a session without a recording, a stream not in it, or a function, site
+or event it does not show; 422 for a stream the reader cannot decode (the
+message names the reason, word and bit); 500 when the recording or the index
+cannot be read (500 also answers a request that needs a checkpoint the index
+has not written yet, see above). A definition table is bounded at 256 MiB of
+heap (limit 422 `resource_limit`), because a stream can name up to 2^24
+definitions of a kind and the index stores about the size of a
+definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
+default checkpoint cadence of 65,536 words); the answer names the
+table and the limit. `capture clear` removes the recording first (with its own
+checks: it refuses, removing nothing, while the recorder holds the folder) and
+`recording-index/` right after it, before the events and every other step, so
+that no later failure leaves the index behind; a clear that cannot remove the
+index answers 500 and finishes when repeated. An evidence package never
+contains either.
+
 ## Cross-references
 
 `get_xrefs` (`GET /api/xrefs`) lists, for one selection, the evidence that points

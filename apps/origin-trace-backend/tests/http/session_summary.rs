@@ -16,6 +16,7 @@ async fn session_summary_counts_frames_and_explains_gaps() {
     ];
     events[1]["frame_id"] = json!("7");
     server.file("events.jsonl", &jsonl(&events));
+    server.wait_for_summary().await;
     let response = server.get("/api/session/summary").await;
     let etag = response.headers()["etag"].to_str().unwrap().to_owned();
     let bytes = assert_contract_response(response, "get", "/api/session/summary", 200).await;
@@ -158,6 +159,7 @@ async fn broker_refusals_are_counted_decoded_and_fill_their_place() {
         "reserved"
     );
 
+    server.wait_for_summary().await;
     let response = server.get("/api/session/summary").await;
     let bytes = assert_contract_response(response, "get", "/api/session/summary", 200).await;
     let summary: Value = serde_json::from_slice(&bytes).unwrap();
@@ -284,6 +286,11 @@ async fn session_summary_counts_a_long_store_whole_and_is_tagged_by_its_bytes() 
     store.extend_from_slice(&jsonl(&[window_event(1, "wasm", "module_compiled", "")]));
     server.file("events.jsonl", &store);
     drop(store);
+    server
+        .wait_until("/api/session/summary", |summary| {
+            summary["events"]["scope"] == "stopped"
+        })
+        .await;
     let (status, tag, body) = summary(None).await;
     let body = body.unwrap();
     assert_eq!(status, 200);
@@ -345,6 +352,7 @@ async fn session_summary_counts_every_capture_refusal_by_reason() {
         binary(11, "response_body", &|p| p[4] = 1),
     ];
     server.file("events.jsonl", &jsonl(&events));
+    server.wait_for_summary().await;
     let response = server.get("/api/session/summary").await;
     let bytes = assert_contract_response(response, "get", "/api/session/summary", 200).await;
     let summary: Value = serde_json::from_slice(&bytes).unwrap();

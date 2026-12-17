@@ -1,0 +1,997 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 28040e2..c1f4c00 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -3896,6 +3896,7 @@ v8_header_set("v8_headers") {
+     "include/v8-microtask-queue.h",
+     "include/v8-microtask.h",
+     "include/v8-native-console.h",
++    "include/v8-native-recording.h",
+     "include/v8-native-runtime-buffer.h",
+     "include/v8-native-stack.h",
+     "include/v8-object.h",
+@@ -4430,6 +4431,7 @@ v8_header_set("v8_internal_headers") {
+     "src/execution/pointer-authentication.h",
+     "src/execution/protectors-inl.h",
+     "src/execution/protectors.h",
++    "src/execution/reb-recorder.h",
+     "src/execution/simulator-base.h",
+     "src/execution/simulator.h",
+     "src/execution/stack-guard.h",
+@@ -6416,6 +6418,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "src/execution/messages.cc",
+     "src/execution/microtask-queue.cc",
+     "src/execution/protectors.cc",
++    "src/execution/reb-recorder.cc",
+     "src/execution/simulator-base.cc",
+     "src/execution/stack-guard.cc",
+     "src/execution/thread-id.cc",
+diff --git a/include/v8-internal.h b/include/v8-internal.h
+index 686e53c..e467dc5 100644
+--- a/include/v8-internal.h
++++ b/include/v8-internal.h
+@@ -1132,8 +1132,10 @@ class Internals {
+       kContinuationPreservedEmbedderDataOffset + kApiSystemPointerSize;
+   static const int kCurrentMicrotaskNativeContextOffset =
+       kCurrentMicrotaskQueueOffset + kApiSystemPointerSize;
+-  static const int kIsolateRootsOffset =
++  static const int kRebRecordingCursorOffset =
+       kCurrentMicrotaskNativeContextOffset + kApiSystemPointerSize;
++  static const int kIsolateRootsOffset =
++      kRebRecordingCursorOffset + 3 * kApiSystemPointerSize;
+ 
+ #if V8_TARGET_ARCH_PPC64
+   static constexpr int kFrameCPSlotCount = 1;
+diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
+new file mode 100644
+index 0000000..ad735c8
+--- /dev/null
++++ b/include/v8-native-recording.h
+@@ -0,0 +1,125 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef INCLUDE_V8_NATIVE_RECORDING_H_
++#define INCLUDE_V8_NATIVE_RECORDING_H_
++
++#include <stddef.h>
++#include <stdint.h>
++
++#include <atomic>
++
++#include "v8config.h"
++
++namespace v8 {
++
++class Isolate;
++
++// REB recording stream (protocol/native-recording-stream-v1.md): one ordered
++// sequence of 64-bit words per isolate that says what its thread executed.
++// Inactive unless V8 runs with --reb-recording (off by default).
++inline constexpr uint16_t kNativeRecordingVersion = 1;
++
++// Bits 61..56 of a record word. Bit 63 is set in every record word and bit 62
++// only in the one-word JavaScript function entry.
++enum class NativeRecordKind : uint8_t {
++  kStreamBegin = 0x01,
++  kTime = 0x02,
++  kEvent = 0x03,
++  kBlobBegin = 0x04,
++  kBlobData = 0x05,
++  kBlobEnd = 0x06,
++  kCheckpoint = 0x07,
++  kStreamEnd = 0x08,
++  kTaskBegin = 0x09,
++  kTaskEnd = 0x0a,
++  kJsFunction = 0x10,
++  kJsEntryWide = 0x11,
++  kJsSwitch = 0x12,
++  kJsUnwind = 0x13,
++  kJsCatch = 0x14,
++  kJsRealm = 0x15,
++  kWasmModule = 0x20,
++  kWasmInstance = 0x21,
++  kWasmEnter = 0x22,
++  kWasmCallee = 0x23,
++  kWasmCalleeHost = 0x24,
++  kWasmTrap = 0x25,
++  kWasmLand = 0x26,
++  kWasmUnwind = 0x27,
++  kWasmStop = 0x28,
++  kWasmGrow = 0x29,
++  kWasmSuspend = 0x2a,
++  kWasmResume = 0x2b,
++  // 0x30 to 0x3d belong to outside inputs; see the contract.
++  kHostFirst = 0x30,
++  kHostLast = 0x3d,
++};
++
++enum class NativeBlobKind : uint8_t {
++  kJsBytecodeTable = 1,
++  kJsFunctionCode = 2,
++  kWasmModuleBytes = 3,
++  kSourceText = 4,
++  kInputValue = 5,
++};
++
++// Writable words in order; empty when there is no room and never will be.
++struct NativeRecordingWords {
++  std::atomic<uint64_t>* begin = nullptr;
++  std::atomic<uint64_t>* end = nullptr;
++};
++
++// Where a stream's words go. Every method runs on the isolate thread, must not
++// call into V8 and must outlive the stream.
++class V8_EXPORT NativeRecordingSink {
++ public:
++  virtual ~NativeRecordingSink() = default;
++
++  // The cell V8 release-stores after each finished word: the count of words
++  // that will not change again. The word after them is readable too and holds
++  // the branch bits recorded since.
++  virtual std::atomic<uint64_t>* finished_words() = 0;
++
++  // Room for the words from absolute index |word| on. May wait for it: V8
++  // holds no lock and no heap state that another thread waits for. An empty
++  // answer ends the stream with exactly |word| words.
++  virtual NativeRecordingWords MoreWords(uint64_t word) = 0;
++};
++
++// A place in the stream: |bits| branch bits into the word at index |word|.
++struct NativeRecordingPosition {
++  uint64_t word = 0;
++  uint32_t bits = 0;
++};
++
++V8_EXPORT bool IsNativeRecordingEnabled();
++
++// Moves what the isolate recorded since its creation to |sink| and continues
++// there. False when nothing is recorded, a sink was installed before, or the
++// beginning was already lost. Null ends the stream. Isolate thread only, like
++// every function below.
++V8_EXPORT bool SetNativeRecordingSink(Isolate* isolate,
++                                      NativeRecordingSink* sink);
++
++// Whether the isolate still has a stream to write to.
++V8_EXPORT bool IsNativeRecording(Isolate* isolate);
++
++// Appends one record. |count| is at most 255 and |payload| at most 48 bits.
++V8_EXPORT void AppendNativeRecord(Isolate* isolate, NativeRecordKind kind,
++                                  uint64_t payload, const uint64_t* words,
++                                  size_t count);
++
++// Appends |size| bytes as one blob and returns its number in the stream, from
++// 1. 0 when nothing is recorded.
++V8_EXPORT uint64_t AppendNativeRecordingBlob(Isolate* isolate,
++                                             NativeBlobKind kind,
++                                             const uint8_t* bytes, size_t size);
++
++V8_EXPORT NativeRecordingPosition GetNativeRecordingPosition(Isolate* isolate);
++
++}  // namespace v8
++
++#endif  // INCLUDE_V8_NATIVE_RECORDING_H_
+diff --git a/src/codegen/external-reference.cc b/src/codegen/external-reference.cc
+index 5415ab0..d8fff83 100644
+--- a/src/codegen/external-reference.cc
++++ b/src/codegen/external-reference.cc
+@@ -533,6 +533,8 @@ FUNCTION_REFERENCE(allocate_and_initialize_young_external_pointer_table_entry,
+ 
+ FUNCTION_REFERENCE(get_date_field_function, JSDate::GetField)
+ 
++FUNCTION_REFERENCE(reb_recording_next_word, Isolate::RebRecordingNextWord)
++
+ // static
+ ExternalReference
+ ExternalReference::runtime_function_table_address_for_unittests(
+diff --git a/src/codegen/external-reference.h b/src/codegen/external-reference.h
+index a8960ba..60711ee 100644
+--- a/src/codegen/external-reference.h
++++ b/src/codegen/external-reference.h
+@@ -272,6 +272,7 @@ enum class IsolateFieldId : uint8_t;
+   IF_WASM(V, wasm_switch_wasmfx_stack, "wasm_switch_wasmfx_stack")             \
+   IF_WASM(V, wasm_return_jspi_stack, "wasm_return_jspi_stack")                 \
+   IF_WASM(V, wasm_return_wasmfx_stack, "wasm_return_wasmfx_stack")             \
++  V(reb_recording_next_word, "Isolate::RebRecordingNextWord")                  \
+   IF_WASM(V, wasm_retire_stack, "wasm_retire_stack")                           \
+   IF_WASM(V, wasmfx_set_wasm_code, "wasmfx_set_wasm_code")                     \
+   IF_WASM(V, wasm_cont_bind, "wasm_cont_bind")                                 \
+diff --git a/src/execution/isolate-data-fields.h b/src/execution/isolate-data-fields.h
+index 33056e3..abc34e5 100644
+--- a/src/execution/isolate-data-fields.h
++++ b/src/execution/isolate-data-fields.h
+@@ -79,6 +79,9 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
+   V(CurrentMicrotaskQueue, kSystemPointerSize, current_microtask_queue)        \
+   V(CurrentMicrotaskNativeContext, kSystemPointerSize,                         \
+     current_microtask_native_context)                                          \
++  /* Near the start: recording appends to it on every branch. */               \
++  V(RebRecordingCursor, RebRecordingCursor::kSizeInBytes,                      \
++    reb_recording_cursor)                                                      \
+   /* Full tables (arbitrary size, potentially slower access). */               \
+   V(RootsTable, RootsTable::kEntriesCount* kSystemPointerSize, roots_table)    \
+   V(ExternalReferenceTable, ExternalReferenceTable::kSizeInBytes,              \
+@@ -136,6 +139,14 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
+ #define ISOLATE_DATA_SUBFIELDS(V)                                              \
+   V(IsolateAddress, isolate_address, isolate_data, 0)                          \
+                                                                                \
++  /* RebRecordingCursor fields. */                                             \
++  V(RebRecordingSlot, reb_recording_slot, reb_recording_cursor,                \
++    offsetof(RebRecordingCursor, slot))                                        \
++  V(RebRecordingLimit, reb_recording_limit, reb_recording_cursor,              \
++    offsetof(RebRecordingCursor, limit))                                       \
++  V(RebRecordingFinished, reb_recording_finished, reb_recording_cursor,        \
++    offsetof(RebRecordingCursor, finished))                                    \
++                                                                               \
+   /* ThreadLocalTop fields. */                                                 \
+   V(Context, context, thread_local_top, offsetof(ThreadLocalTop, context_))    \
+   V(LastEnteredContext, last_entered_context, thread_local_top,                \
+diff --git a/src/execution/isolate-data.h b/src/execution/isolate-data.h
+index b27b940..9be2865 100644
+--- a/src/execution/isolate-data.h
++++ b/src/execution/isolate-data.h
+@@ -10,6 +10,7 @@
+ #include "src/codegen/constants-arch.h"
+ #include "src/codegen/external-reference-table.h"
+ #include "src/execution/isolate-data-fields.h"
++#include "src/execution/reb-recorder.h"
+ #include "src/execution/stack-guard.h"
+ #include "src/execution/thread-local-top.h"
+ #include "src/handles/handle-scope-implementer.h"
+@@ -436,6 +437,9 @@ class IsolateData final {
+   MicrotaskQueue* current_microtask_queue_ = nullptr;
+   Tagged<Object> current_microtask_native_context_ = Smi::zero();
+ 
++  // Where --reb-recording appends (src/execution/reb-recorder.h); null when off.
++  RebRecordingCursor reb_recording_cursor_;
++
+   RootsTable roots_table_;
+   ExternalReferenceTable external_reference_table_;
+ 
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index f202410..0ff0b7e 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -22,9 +22,11 @@
+ #include <utility>
+ 
+ #include "include/v8-callbacks.h"
++#include "include/v8-native-recording.h"
+ #include "include/v8-native-stack.h"
+ #include "include/v8-function.h"
+ #include "include/v8-template.h"
++#include "include/v8-version.h"
+ #include "src/api/api-arguments-inl.h"
+ #include "src/api/api-inl.h"
+ #include "src/ast/ast-value-factory.h"
+@@ -6445,6 +6447,16 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+ 
+   time_millis_at_init_ = heap_.MonotonicallyIncreasingTimeInMs();
+ 
++  // Before anything can compile or run. Building a snapshot records nothing.
++  if (V8_UNLIKELY(v8_flags.reb_recording) && !create_heap_objects) {
++    reb_recorder_.Start(
++        static_cast<uint64_t>(
++            base::TimeTicks::Now().since_origin().InNanoseconds()),
++        (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
++            (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
++        FlagList::Hash());
++  }
++
+   task_runner_ = V8::GetCurrentPlatform()->GetForegroundTaskRunner(
+       reinterpret_cast<v8::Isolate*>(this));
+ 
+@@ -9019,6 +9031,33 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
+                         callbacks);
+ }
+ 
++bool IsNativeRecordingEnabled() { return i::v8_flags.reb_recording; }
++
++bool SetNativeRecordingSink(Isolate* isolate, NativeRecordingSink* sink) {
++  return reinterpret_cast<i::Isolate*>(isolate)->reb_recorder().SetSink(sink);
++}
++
++bool IsNativeRecording(Isolate* isolate) {
++  return reinterpret_cast<i::Isolate*>(isolate)->reb_recorder().recording();
++}
++
++void AppendNativeRecord(Isolate* isolate, NativeRecordKind kind,
++                        uint64_t payload, const uint64_t* words, size_t count) {
++  i::RebRecorder& recorder =
++      reinterpret_cast<i::Isolate*>(isolate)->reb_recorder();
++  if (recorder.active()) recorder.AppendRecord(kind, payload, words, count);
++}
++
++uint64_t AppendNativeRecordingBlob(Isolate* isolate, NativeBlobKind kind,
++                                   const uint8_t* bytes, size_t size) {
++  return reinterpret_cast<i::Isolate*>(isolate)->reb_recorder().AppendBlob(
++      kind, bytes, size);
++}
++
++NativeRecordingPosition GetNativeRecordingPosition(Isolate* isolate) {
++  return reinterpret_cast<i::Isolate*>(isolate)->reb_recorder().position();
++}
++
+ bool IsNativePromiseStackCaptureEnabled() {
+   return internal::v8_flags.reb_promise_stacks;
+ }
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index c7e4b36..1941b72 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -2172,6 +2172,13 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+     return reb_js_invocation_;
+   }
+ 
++  // The isolate's recording stream (--reb-recording); isolate thread only.
++  RebRecorder& reb_recorder() { return reb_recorder_; }
++  // Called by generated code through reb_recording_next_word.
++  static void RebRecordingNextWord(Isolate* isolate) {
++    isolate->reb_recorder_.NextWord();
++  }
++
+   bool IsInCreationContext(Tagged<JSObject> object, uint32_t index);
+ 
+   void ClearKeptObjects();
+@@ -2932,6 +2939,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+   std::unique_ptr<LazyCompileDispatcher> lazy_compile_dispatcher_;
+   interpreter::RebJsDispatch reb_js_dispatch_;
+   interpreter::RebJsInvocation reb_js_invocation_;
++  RebRecorder reb_recorder_{&isolate_data_.reb_recording_cursor_};
+ #ifdef V8_ENABLE_SPARKPLUG
+   baseline::BaselineBatchCompiler* baseline_batch_compiler_ = nullptr;
+ #endif  // V8_ENABLE_SPARKPLUG
+diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
+new file mode 100644
+index 0000000..06d1343
+--- /dev/null
++++ b/src/execution/reb-recorder.cc
+@@ -0,0 +1,192 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/execution/reb-recorder.h"
++
++#include <algorithm>
++#include <bit>
++#include <cstring>
++#include <utility>
++
++#include "src/base/logging.h"
++
++namespace v8::internal {
++
++namespace {
++constexpr size_t kScratchWords = 4096;
++constexpr size_t kBlobBytesPerRecord =
++    RebRecorder::kMaxRecordWords * sizeof(uint64_t);
++}  // namespace
++
++void RebRecorder::Start(uint64_t monotonic_ns, uint64_t v8_version,
++                        uint64_t flag_hash) {
++  CHECK_EQ(state_, State::kOff);
++  state_ = State::kPrelude;
++  cursor_->finished = &own_finished_;
++  cursor_->slot = MoreWords(0);
++  cursor_->slot->store(kEmptyBits, std::memory_order_relaxed);
++  const uint64_t words[] = {monotonic_ns, v8_version, flag_hash};
++  AppendRecord(v8::NativeRecordKind::kStreamBegin, v8::kNativeRecordingVersion,
++               words, std::size(words));
++}
++
++bool RebRecorder::SetSink(v8::NativeRecordingSink* sink) {
++  if (sink == nullptr) {
++    if (!recording()) return false;
++    // The word in progress becomes part of the stream.
++    if (Load(cursor_->slot) != kEmptyBits) NextWord();
++    if (!recording()) return true;
++    const uint64_t index = Load(cursor_->finished);
++    cursor_->slot = End(index);
++    cursor_->slot->store(kEmptyBits, std::memory_order_relaxed);
++    return true;
++  }
++  if (state_ != State::kPrelude) return false;
++  const std::vector<Chunk> prelude = std::move(prelude_);
++  prelude_.clear();
++  const uint64_t count = Load(cursor_->finished);
++  const uint64_t bits = Load(cursor_->slot);
++  sink_ = sink;
++  state_ = State::kSink;
++  cursor_->finished = sink->finished_words();
++  cursor_->finished->store(0, std::memory_order_relaxed);
++  cursor_->slot = MoreWords(0);
++  cursor_->slot->store(kEmptyBits, std::memory_order_relaxed);
++  for (uint64_t i = 0; i < count && recording(); ++i) {
++    Put(Load(&prelude[i / kPreludeChunkWords][i % kPreludeChunkWords]));
++  }
++  if (!recording()) return false;
++  cursor_->slot->store(bits, std::memory_order_relaxed);
++  return true;
++}
++
++void RebRecorder::AppendBits(uint64_t value, int width) {
++  DCHECK(active());
++  DCHECK(width > 0 && width <= 64);
++  while (width > 0) {
++    uint64_t word = Load(cursor_->slot);
++    int room = kBitsPerWord - (63 - std::countl_zero(word));
++    if (room == 0) {
++      NextWord();
++      word = kEmptyBits;
++      room = kBitsPerWord;
++    }
++    const int taken = std::min(room, width);
++    width -= taken;
++    const uint64_t bits = (value >> width) & ((uint64_t{1} << taken) - 1);
++    cursor_->slot->store((word << taken) | bits, std::memory_order_relaxed);
++  }
++}
++
++void RebRecorder::AppendRecord(v8::NativeRecordKind kind, uint64_t payload,
++                               const uint64_t* words, size_t count) {
++  DCHECK(active());
++  CHECK_LE(count, kMaxRecordWords);
++  DCHECK_LE(payload, kMaxPayload);
++  if (Load(cursor_->slot) != kEmptyBits) NextWord();
++  // The header goes first, so a reader that finds fewer words than it names
++  // knows the writer died inside this record.
++  Put(Header(kind, payload & kMaxPayload, count));
++  for (size_t i = 0; i < count; ++i) Put(words[i]);
++}
++
++void RebRecorder::AppendJsEntry(uint32_t route, uint64_t function,
++                                uint32_t caller_offset) {
++  DCHECK(active());
++  DCHECK_LT(route, 4);
++  if (function > kMaxJsEntryFunction) {
++    const uint64_t words[] = {function, caller_offset};
++    AppendRecord(v8::NativeRecordKind::kJsEntryWide, route, words,
++                 std::size(words));
++    return;
++  }
++  if (Load(cursor_->slot) != kEmptyBits) NextWord();
++  Put(JsEntry(route, function, caller_offset));
++}
++
++uint64_t RebRecorder::AppendBlob(v8::NativeBlobKind kind, const uint8_t* bytes,
++                                 size_t size) {
++  if (!recording()) return 0;
++  const uint64_t id = next_blob_++;
++  const uint64_t begin[] = {id, size};
++  AppendRecord(v8::NativeRecordKind::kBlobBegin, static_cast<uint64_t>(kind),
++               begin, std::size(begin));
++  while (size > 0) {
++    const size_t taken = std::min(size, kBlobBytesPerRecord);
++    uint64_t words[kMaxRecordWords] = {};
++    std::memcpy(words, bytes, taken);
++    AppendRecord(v8::NativeRecordKind::kBlobData, taken, words,
++                 (taken + sizeof(uint64_t) - 1) / sizeof(uint64_t));
++    bytes += taken;
++    size -= taken;
++  }
++  AppendRecord(v8::NativeRecordKind::kBlobEnd, 0);
++  return id;
++}
++
++void RebRecorder::NextWord() {
++  const uint64_t index = Load(cursor_->finished) + 1;
++  Word* slot = cursor_->slot + 1;
++  if (slot == cursor_->limit) slot = MoreWords(index);
++  slot->store(kEmptyBits, std::memory_order_relaxed);
++  cursor_->slot = slot;
++  // A reader that sees the new count sees every word below it, and a valid
++  // branch word at it.
++  cursor_->finished->store(index, std::memory_order_release);
++}
++
++v8::NativeRecordingPosition RebRecorder::position() const {
++  if (!active()) return {};
++  return {Load(cursor_->finished),
++          static_cast<uint32_t>(63 - std::countl_zero(Load(cursor_->slot)))};
++}
++
++uint64_t RebRecorder::lost_words() const {
++  return state_ == State::kEnded ? Load(&own_finished_) - ended_at_ : 0;
++}
++
++void RebRecorder::Put(uint64_t word) {
++  cursor_->slot->store(word, std::memory_order_relaxed);
++  NextWord();
++}
++
++RebRecorder::Word* RebRecorder::MoreWords(uint64_t index) {
++  switch (state_) {
++    case State::kOff:
++      UNREACHABLE();
++    case State::kPrelude:
++      if (prelude_.size() == kPreludeChunkLimit) return End(index);
++      prelude_.push_back(std::make_unique<Word[]>(kPreludeChunkWords));
++      return Adopt(
++          {prelude_.back().get(), prelude_.back().get() + kPreludeChunkWords});
++    case State::kSink: {
++      const v8::NativeRecordingWords words = sink_->MoreWords(index);
++      return words.begin == words.end ? End(index) : Adopt(words);
++    }
++    case State::kEnded:
++      return Adopt({scratch_.get(), scratch_.get() + kScratchWords});
++  }
++}
++
++RebRecorder::Word* RebRecorder::End(uint64_t index) {
++  if (state_ == State::kSink) {
++    cursor_->finished->store(index, std::memory_order_release);
++  }
++  state_ = State::kEnded;
++  sink_ = nullptr;
++  prelude_.clear();
++  ended_at_ = index;
++  own_finished_.store(index, std::memory_order_relaxed);
++  cursor_->finished = &own_finished_;
++  scratch_ = std::make_unique<Word[]>(kScratchWords);
++  return Adopt({scratch_.get(), scratch_.get() + kScratchWords});
++}
++
++RebRecorder::Word* RebRecorder::Adopt(v8::NativeRecordingWords words) {
++  cursor_->limit = words.end;
++  return words.begin;
++}
++
++}  // namespace v8::internal
+diff --git a/src/execution/reb-recorder.h b/src/execution/reb-recorder.h
+new file mode 100644
+index 0000000..dda6c2c
+--- /dev/null
++++ b/src/execution/reb-recorder.h
+@@ -0,0 +1,134 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_EXECUTION_REB_RECORDER_H_
++#define V8_EXECUTION_REB_RECORDER_H_
++
++#include <atomic>
++#include <cstddef>
++#include <cstdint>
++#include <memory>
++#include <vector>
++
++#include "include/v8-native-recording.h"
++#include "src/base/macros.h"
++
++namespace v8::internal {
++
++// Where generated code appends to the recording stream. Lives in IsolateData,
++// so every field is one root-relative load away. All null while recording is
++// off.
++//
++// Between appends |slot| points to the word at index |*finished|. That word
++// holds branch bits below a leading 1 (kEmptyBits: none yet) and |slot| is
++// below |limit|.
++struct RebRecordingCursor {
++  static constexpr int kSizeInBytes = 3 * sizeof(void*);
++
++  std::atomic<uint64_t>* slot = nullptr;
++  std::atomic<uint64_t>* limit = nullptr;
++  std::atomic<uint64_t>* finished = nullptr;
++};
++static_assert(sizeof(RebRecordingCursor) == RebRecordingCursor::kSizeInBytes);
++static_assert(sizeof(std::atomic<uint64_t>) == sizeof(uint64_t) &&
++              std::atomic<uint64_t>::is_always_lock_free);
++
++// Writes one isolate's recording stream (--reb-recording). Isolate thread
++// only. Until the embedder installs a sink, words collect in memory this
++// object owns, so nothing the isolate does before that is missing.
++class V8_EXPORT_PRIVATE RebRecorder final {
++ public:
++  // A branch word: no bits yet, and how many bits fill it.
++  static constexpr uint64_t kEmptyBits = 1;
++  static constexpr int kBitsPerWord = 62;
++
++  static constexpr uint64_t kRecordBit = uint64_t{1} << 63;
++  static constexpr uint64_t kJsEntryBit = uint64_t{1} << 62;
++  static constexpr int kRecordKindShift = 56;
++  static constexpr int kRecordCountShift = 48;
++  static constexpr size_t kMaxRecordWords = 255;
++  static constexpr uint64_t kMaxPayload = (uint64_t{1} << 48) - 1;
++  static constexpr int kJsEntryRouteShift = 60;
++  static constexpr int kJsEntryFunctionShift = 32;
++  static constexpr uint64_t kMaxJsEntryFunction = (uint64_t{1} << 28) - 1;
++
++  // 512 KiB at a time, up to 64 MiB before the embedder installs a sink.
++  static constexpr size_t kPreludeChunkWords = 64 * 1024;
++  static constexpr size_t kPreludeChunkLimit = 128;
++
++  explicit RebRecorder(RebRecordingCursor* cursor) : cursor_(cursor) {}
++  RebRecorder(const RebRecorder&) = delete;
++  RebRecorder& operator=(const RebRecorder&) = delete;
++
++  static constexpr uint64_t Header(v8::NativeRecordKind kind, uint64_t payload,
++                                   size_t count) {
++    return kRecordBit | (static_cast<uint64_t>(kind) << kRecordKindShift) |
++           (static_cast<uint64_t>(count) << kRecordCountShift) | payload;
++  }
++  static constexpr uint64_t JsEntry(uint32_t route, uint64_t function,
++                                    uint32_t caller_offset) {
++    return kRecordBit | kJsEntryBit |
++           (static_cast<uint64_t>(route) << kJsEntryRouteShift) |
++           (function << kJsEntryFunctionShift) | caller_offset;
++  }
++
++  // Starts the stream with its kStreamBegin record.
++  void Start(uint64_t monotonic_ns, uint64_t v8_version, uint64_t flag_hash);
++
++  // Hooks append only while this is true. It stays true after a stream ended:
++  // the words then go nowhere and lost_words() counts them.
++  bool active() const { return state_ != State::kOff; }
++  bool recording() const {
++    return state_ == State::kPrelude || state_ == State::kSink;
++  }
++
++  bool SetSink(v8::NativeRecordingSink* sink);
++
++  // Appends the low |width| bits of |value|, the highest first.
++  void AppendBits(uint64_t value, int width);
++  void AppendRecord(v8::NativeRecordKind kind, uint64_t payload,
++                    const uint64_t* words = nullptr, size_t count = 0);
++  void AppendJsEntry(uint32_t route, uint64_t function, uint32_t caller_offset);
++  uint64_t AppendBlob(v8::NativeBlobKind kind, const uint8_t* bytes,
++                      size_t size);
++
++  // Finishes the word at the slot and makes the next one the slot, holding no
++  // bits. Generated code calls this when its word is full or the next word is
++  // past the limit.
++  void NextWord();
++
++  v8::NativeRecordingPosition position() const;
++  uint64_t lost_words() const;
++
++ private:
++  enum class State : uint8_t { kOff, kPrelude, kSink, kEnded };
++  using Word = std::atomic<uint64_t>;
++  using Chunk = std::unique_ptr<Word[]>;
++
++  static uint64_t Load(const Word* word) {
++    return word->load(std::memory_order_relaxed);
++  }
++  // Stores |word| at the slot and finishes it.
++  void Put(uint64_t word);
++  // The slot for word |index|, after a stretch of words was used up.
++  Word* MoreWords(uint64_t index);
++  Word* End(uint64_t index);
++  Word* Adopt(v8::NativeRecordingWords words);
++
++  RebRecordingCursor* const cursor_;
++  State state_ = State::kOff;
++  v8::NativeRecordingSink* sink_ = nullptr;
++  std::vector<Chunk> prelude_;
++  // Counts words while no sink does.
++  Word own_finished_{0};
++  // Reused for every word after the end.
++  Chunk scratch_;
++  uint64_t ended_at_ = 0;
++  uint64_t next_blob_ = 1;
++};
++
++}  // namespace v8::internal
++
++#endif  // V8_EXECUTION_REB_RECORDER_H_
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index f124e82..37a4484 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -3245,6 +3245,13 @@ DEFINE_BOOL(reb_js_invocation_capture, false,
+             "revisable while running (implies --reb-js-dispatch-capture)")
+ DEFINE_IMPLICATION(reb_js_invocation_capture, reb_js_dispatch_capture)
+ 
++// REB recording stream (include/v8-native-recording.h), a research mode that
++// is off by default. Every isolate keeps one ordered stream of what its thread
++// executes, and the thread may wait for room to write it.
++DEFINE_BOOL(reb_recording, false,
++            "record every isolate's execution as one ordered stream (research "
++            "mode, the page runs much slower and may wait for the writer)")
++
+ DEFINE_BOOL(cache_prototype_transitions, true, "cache prototype transitions")
+ 
+ // lazy-compile-dispatcher.cc
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 54acf33..cb53138 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -149,6 +149,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-profile-generator.cc",
+     "test-ptr-compr-cage.cc",
+     "test-random-number-generator.cc",
++    "test-reb-recording.cc",
+     "test-regexp.cc",
+     "test-sampler-api.cc",
+     "test-shared-strings.cc",
+diff --git a/test/cctest/test-reb-recording.cc b/test/cctest/test-reb-recording.cc
+new file mode 100644
+index 0000000..66f03e7
+--- /dev/null
++++ b/test/cctest/test-reb-recording.cc
+@@ -0,0 +1,279 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include <algorithm>
++#include <atomic>
++#include <bit>
++#include <cstdint>
++#include <cstring>
++#include <iterator>
++#include <string>
++#include <vector>
++
++#include "include/v8-isolate.h"
++#include "include/v8-native-recording.h"
++#include "src/execution/isolate.h"
++#include "src/execution/reb-recorder.h"
++#include "src/flags/flags.h"
++#include "test/cctest/cctest.h"
++
++namespace {
++
++using Recorder = i::RebRecorder;
++
++// A ring that a reader empties only when the writer asks for room, so every
++// word crosses a wrap and a wait sooner or later.
++class RebRing final : public v8::NativeRecordingSink {
++ public:
++  explicit RebRing(size_t words, uint64_t stop_at = ~uint64_t{0})
++      : ring_(words), stop_at_(stop_at) {}
++
++  std::atomic<uint64_t>* finished_words() override { return &finished_; }
++  v8::NativeRecordingWords MoreWords(uint64_t word) override {
++    if (word >= stop_at_) return {};
++    Read(word);
++    const size_t at = word % ring_.size();
++    const uint64_t room =
++        std::min<uint64_t>(ring_.size() - at, stop_at_ - word);
++    return {&ring_[at], &ring_[at] + room};
++  }
++
++  // The finished words, then the word in progress.
++  std::vector<uint64_t> Words() {
++    const uint64_t finished = finished_.load(std::memory_order_acquire);
++    Read(finished);
++    std::vector<uint64_t> words = words_;
++    if (finished < stop_at_) words.push_back(Load(finished));
++    return words;
++  }
++  uint64_t finished() const { return finished_.load(); }
++
++ private:
++  uint64_t Load(uint64_t word) const {
++    return ring_[word % ring_.size()].load(std::memory_order_relaxed);
++  }
++  void Read(uint64_t end) {
++    while (words_.size() < end) words_.push_back(Load(words_.size()));
++  }
++
++  std::vector<std::atomic<uint64_t>> ring_;
++  const uint64_t stop_at_;
++  std::atomic<uint64_t> finished_{0};
++  std::vector<uint64_t> words_;
++};
++
++// "1011" for each run of bits, "r<kind>:<payload>:<words>" for each record and
++// "e<route>:<function>:<offset>" for each function entry.
++std::vector<std::string> RebDecode(const std::vector<uint64_t>& words) {
++  std::vector<std::string> items;
++  bool run = false;
++  for (size_t i = 0; i < words.size(); ++i) {
++    const uint64_t word = words[i];
++    CHECK_NE(0, word);
++    if ((word & Recorder::kRecordBit) == 0) {
++      const int bits = 63 - std::countl_zero(word);
++      if (bits == 0) continue;
++      if (!run) items.emplace_back();
++      run = true;
++      for (int bit = bits - 1; bit >= 0; --bit) {
++        items.back() += ((word >> bit) & 1) != 0 ? '1' : '0';
++      }
++      continue;
++    }
++    run = false;
++    if ((word & Recorder::kJsEntryBit) != 0) {
++      items.push_back("e" + std::to_string((word >> 60) & 3) + ":" +
++                      std::to_string((word >> 32) & 0xfffffff) + ":" +
++                      std::to_string(word & 0xffffffff));
++      continue;
++    }
++    const size_t count = (word >> Recorder::kRecordCountShift) & 0xff;
++    CHECK_LT(i + count, words.size());
++    std::string item =
++        "r" + std::to_string((word >> Recorder::kRecordKindShift) & 0x3f) +
++        ":" + std::to_string(word & Recorder::kMaxPayload);
++    for (size_t j = 0; j < count; ++j) {
++      item += ":" + std::to_string(words[++i]);
++    }
++    items.push_back(item);
++  }
++  return items;
++}
++
++class RebRecordingIsolate final {
++ public:
++  explicit RebRecordingIsolate(bool recording)
++      : recording_(&i::v8_flags.reb_recording, recording) {
++    v8::Isolate::CreateParams params;
++    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    isolate_ = v8::Isolate::New(params);
++  }
++  ~RebRecordingIsolate() { isolate_->Dispose(); }
++
++  v8::Isolate* operator*() const { return isolate_; }
++  Recorder& recorder() const {
++    return reinterpret_cast<i::Isolate*>(isolate_)->reb_recorder();
++  }
++  const i::RebRecordingCursor& cursor() const {
++    // Through the offsets generated code uses.
++    return *reinterpret_cast<i::RebRecordingCursor*>(
++        reinterpret_cast<i::Isolate*>(isolate_)->isolate_root() +
++        i::IsolateData::reb_recording_cursor_offset());
++  }
++
++ private:
++  i::FlagScope<bool> recording_;
++  v8::Isolate* isolate_;
++};
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebRecordingIsOffByDefault) {
++  CHECK(!i::v8_flags.reb_recording);
++  RebRecordingIsolate isolate(false);
++  CHECK(!v8::IsNativeRecordingEnabled());
++  CHECK(!v8::IsNativeRecording(*isolate));
++  CHECK_NULL(isolate.cursor().slot);
++  CHECK_NULL(isolate.cursor().limit);
++  CHECK_NULL(isolate.cursor().finished);
++  RebRing ring(16);
++  CHECK(!v8::SetNativeRecordingSink(*isolate, &ring));
++  v8::AppendNativeRecord(*isolate, v8::NativeRecordKind::kTime, 7, nullptr, 0);
++  CHECK_EQ(0, v8::AppendNativeRecordingBlob(
++                  *isolate, v8::NativeBlobKind::kSourceText, nullptr, 0));
++  CHECK_EQ(0, v8::GetNativeRecordingPosition(*isolate).word);
++  CHECK_EQ(0, ring.finished());
++}
++
++UNINITIALIZED_TEST(RebRecordingKeepsWhatCameBeforeTheSink) {
++  RebRecordingIsolate isolate(true);
++  CHECK(v8::IsNativeRecording(*isolate));
++  Recorder& recorder = isolate.recorder();
++  recorder.AppendBits(0b101, 3);
++  recorder.AppendJsEntry(2, 9, 33);
++  recorder.AppendBits(1, 1);
++
++  RebRing ring(8);
++  CHECK(v8::SetNativeRecordingSink(*isolate, &ring));
++  CHECK(!v8::SetNativeRecordingSink(*isolate, &ring));
++  // The run the sink interrupted continues.
++  recorder.AppendBits(0, 1);
++  const uint64_t time[] = {1234};
++  v8::AppendNativeRecord(*isolate, v8::NativeRecordKind::kTime, 5, time, 1);
++  std::string run;
++  for (int bit = 0; bit < 1000; ++bit) {
++    recorder.AppendBits(bit % 3 == 0, 1);
++    run += bit % 3 == 0 ? '1' : '0';
++  }
++  std::vector<std::string> items = RebDecode(ring.Words());
++  CHECK_EQ(6, items.size());
++  CHECK_EQ(0, items[0].find("r1:1:"));
++  CHECK_EQ(std::string("101"), items[1]);
++  CHECK_EQ(std::string("e2:9:33"), items[2]);
++  CHECK_EQ(std::string("10"), items[3]);
++  CHECK_EQ(std::string("r2:5:1234"), items[4]);
++  CHECK_EQ(run, items[5]);
++  CHECK_EQ(0, recorder.lost_words());
++  const v8::NativeRecordingPosition position =
++      v8::GetNativeRecordingPosition(*isolate);
++  CHECK_EQ(ring.finished(), position.word);
++  CHECK_EQ(1000 % Recorder::kBitsPerWord, position.bits);
++}
++
++UNINITIALIZED_TEST(RebRecordingGeneratedCodeView) {
++  RebRecordingIsolate isolate(true);
++  RebRing ring(4);
++  CHECK(v8::SetNativeRecordingSink(*isolate, &ring));
++  const i::RebRecordingCursor& cursor = isolate.cursor();
++  CHECK_EQ(i::IsolateData::reb_recording_slot_offset(),
++           i::IsolateData::reb_recording_cursor_offset());
++  CHECK_EQ(i::IsolateData::reb_recording_limit_offset(),
++           i::IsolateData::reb_recording_cursor_offset() + 8);
++  CHECK_EQ(i::IsolateData::reb_recording_finished_offset(),
++           i::IsolateData::reb_recording_cursor_offset() + 16);
++  // What an instrumented branch does: shift its bit into the word at the slot,
++  // and take the next word once the leading 1 reaches bit 62.
++  std::string run;
++  for (int bit = 0; bit < 500; ++bit) {
++    uint64_t word = cursor.slot->load();
++    if ((word >> Recorder::kBitsPerWord) != 0) {
++      i::Isolate::RebRecordingNextWord(reinterpret_cast<i::Isolate*>(*isolate));
++      word = cursor.slot->load();
++      CHECK_EQ(Recorder::kEmptyBits, word);
++    }
++    cursor.slot->store((word << 1) | (bit % 5 == 0));
++    run += bit % 5 == 0 ? '1' : '0';
++    CHECK_LT(cursor.slot, cursor.limit);
++  }
++  const std::vector<std::string> items = RebDecode(ring.Words());
++  CHECK_EQ(2, items.size());
++  CHECK_EQ(run, items[1]);
++}
++
++UNINITIALIZED_TEST(RebRecordingBlobKeepsEveryByte) {
++  RebRecordingIsolate isolate(true);
++  RebRing ring(64);
++  CHECK(v8::SetNativeRecordingSink(*isolate, &ring));
++  std::vector<uint8_t> bytes(5003);
++  for (size_t i = 0; i < bytes.size(); ++i) {
++    bytes[i] = static_cast<uint8_t>(i * 31 + (i >> 8));
++  }
++  CHECK_EQ(1, v8::AppendNativeRecordingBlob(
++                  *isolate, v8::NativeBlobKind::kWasmModuleBytes, bytes.data(),
++                  bytes.size()));
++  CHECK_EQ(2, v8::AppendNativeRecordingBlob(
++                  *isolate, v8::NativeBlobKind::kSourceText, nullptr, 0));
++  const std::vector<uint64_t> words = ring.Words();
++  std::vector<uint8_t> read;
++  for (size_t i = 0; i + 1 < words.size();) {
++    const uint64_t header = words[i++];
++    const size_t count = (header >> Recorder::kRecordCountShift) & 0xff;
++    if (((header >> Recorder::kRecordKindShift) & 0x3f) ==
++        static_cast<uint8_t>(v8::NativeRecordKind::kBlobData)) {
++      const size_t size = header & Recorder::kMaxPayload;
++      CHECK_EQ(count, (size + 7) / 8);
++      const size_t at = read.size();
++      read.resize(at + size);
++      std::memcpy(&read[at], &words[i], size);
++    }
++    i += count;
++  }
++  CHECK(read == bytes);
++}
++
++UNINITIALIZED_TEST(RebRecordingEndsWhereTheSinkSays) {
++  RebRecordingIsolate isolate(true);
++  Recorder& recorder = isolate.recorder();
++  RebRing ring(8, 20);
++  CHECK(v8::SetNativeRecordingSink(*isolate, &ring));
++  for (uint32_t i = 0; i < 100; ++i) recorder.AppendJsEntry(0, 1, i);
++  CHECK(!v8::IsNativeRecording(*isolate));
++  CHECK_EQ(20, ring.finished());
++  CHECK_EQ(4 + 100 - 20, recorder.lost_words());
++  const std::vector<std::string> items = RebDecode(ring.Words());
++  CHECK_EQ(1 + 16, items.size());
++  CHECK_EQ(std::string("e0:1:15"), items.back());
++  // Hooks keep working and a stream never restarts.
++  for (int i = 0; i < 100000; ++i) recorder.AppendBits(i, 62);
++  RebRing other(8);
++  CHECK(!v8::SetNativeRecordingSink(*isolate, &other));
++  CHECK_EQ(20, ring.finished());
++}
++
++UNINITIALIZED_TEST(RebRecordingDetachKeepsTheLastBits) {
++  RebRecordingIsolate isolate(true);
++  RebRing ring(8);
++  CHECK(v8::SetNativeRecordingSink(*isolate, &ring));
++  isolate.recorder().AppendBits(0b1101, 4);
++  CHECK(v8::SetNativeRecordingSink(*isolate, nullptr));
++  CHECK(!v8::SetNativeRecordingSink(*isolate, nullptr));
++  isolate.recorder().AppendBits(1, 1);
++  CHECK_EQ(5, ring.finished());
++  std::vector<uint64_t> words = ring.Words();
++  words.resize(5);
++  const std::vector<std::string> items = RebDecode(words);
++  CHECK_EQ(2, items.size());
++  CHECK_EQ(std::string("1101"), items[1]);
++}

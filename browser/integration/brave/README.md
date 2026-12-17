@@ -711,6 +711,17 @@ on the tracked scripts. See the
 and gaps; `native_js_dispatch_sites_unittests` covers the site-file parser and
 needs the pinned Chromium build.
 
+## Native recording stream (opt-in, in progress)
+
+V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
+`include/v8-native-recording.h`. With it, every isolate owns one ordered stream
+of 64-bit words from its creation on. Until an embedder installs a sink the
+words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
+missing. Generated code appends through three `IsolateData` fields near the root
+register. Nothing appends branches and no embedder installs a sink yet. See the
+[stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
+The `test-reb-recording` cctests run in the native V8 CI job.
+
 ## Native JavaScript invocation identity (opt-in)
 
 Rebuilt browsers can give each call of every armed function (for example

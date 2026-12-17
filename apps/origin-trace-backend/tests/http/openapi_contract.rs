@@ -66,10 +66,19 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             assert!(ids.insert(id), "Duplicate operation ID: {id}");
         }
     }
-    assert_eq!(ids.len(), 78, "Review route coverage when the API changes");
+    assert_eq!(ids.len(), 83, "Review route coverage when the API changes");
     assert!(ids.contains("get_wasm_run_memory"));
     assert!(ids.contains("export_requests_har"));
     assert!(ids.contains("get_backend_map"));
+    for id in [
+        "list_recording_streams",
+        "get_recording_functions",
+        "get_recording_steps",
+        "get_recording_site_executions",
+        "locate_recording_event",
+    ] {
+        assert!(ids.contains(id), "{id}");
+    }
     assert!(
         ids.contains("get_browser_tabs")
             && ids.contains("get_browser_snapshot")
@@ -169,7 +178,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             operation_count += 1;
         }
     }
-    assert_eq!(operation_count, 78);
+    assert_eq!(operation_count, 83);
     let schemas = &spec["components"]["schemas"];
     let mut action_count = 0;
     for name in [

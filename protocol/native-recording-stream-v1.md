@@ -739,10 +739,13 @@ values from the network, so they are sensitive capture like retained request
 content: `capture clear` removes them once no recorder holds `recorder.lock`
 and refuses, without removing anything, while one does, or when the folder or a
 file in it is a link, another user's or readable by others; the answer says how
-many files and bytes went. Evidence packages never contain them, and the
-recorder stops with `disk_full` before it would leave less free disk than the
-artifact receiver's reserve. Over MCP, blobs and input values follow the
-content permission; counts, offsets and function numbers do not need it.
+many files and bytes went. The index a reader builds beside the folder
+(`recording-index/`, user-only) holds what the recording held, so the same clear
+removes it as soon as the recording has gone, and a clear that refuses leaves it
+with the recording. Evidence packages never contain either. The recorder stops
+with `disk_full` before it would leave less free disk than the artifact
+receiver's reserve. Over MCP, blobs and input values follow the content
+permission; counts, offsets and function numbers do not need it.
 
 While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of
 each stream the manifest does not yet list as sealed, which a recorder started
@@ -876,3 +879,36 @@ A whole stream still does not tell: the order of racing accesses to shared
 memory, how long the page would have taken unrecorded, and what ran between the
 last stored word and a kill. Between two decisions that last stretch is at most
 one straight piece of code.
+
+## What a step is
+
+The stream holds decisions, never steps, so a step is a count a reader makes
+while it runs the stored code against the decisions. The reader of the backend
+(`apps/origin-trace-backend/src/recording_stream/`) counts like this, and a
+step number it returns means this:
+
+- Every Wasm or JavaScript instruction that runs is one step, the structure
+  instructions included. A call is one step, and so is the return that leaves a
+  frame.
+- Wasm `block`, `loop` and a block's `end` are steps when control reaches them.
+  The `end` of the function is a step and leaves the frame.
+- An `else` is a step only when control falls into it from the end of the `then`
+  arm, and it goes past the `end` of the block, which does not run. A false `if`
+  goes to the instruction after its `else`, with no step for the `else`, or,
+  with no `else`, to the `end`, which then runs as a step.
+- A `br` is one step. It goes to what follows the `end` of a block (that `end`
+  does not run), or to the first instruction after the `loop` opcode and takes
+  the loop tick.
+- A legacy `try` is a step when control reaches it. A `catch` or `catch_all` is
+  a step only when control falls into it from the end of the body before it, and
+  it goes past the `end`, which does not run. A landing continues after the
+  `catch` or `catch_all` of the clause it takes, so that instruction does not
+  run. A `delegate` runs as an `end` does when its body finishes without an
+  exception; an exception it forwards never reaches it.
+- A tail call is one step. Its callee takes the caller's place, and the stand-in
+  frame that stays for a tail-called host function counts as no Wasm frame.
+- A trap is a step when the instruction ran and failed; a stop is not, because
+  the instruction did not run.
+
+A step does not appear in a frame count: a trap or stop record counts Wasm
+frames, never steps.

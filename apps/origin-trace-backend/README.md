@@ -78,7 +78,11 @@ it. A complete recording's launcher also passes `--recording-directory`
 (`session/recording`, only with `--session-complete-recording`): clear removes
 that folder first, with the same checks as the stores (this user's, private, no
 links) and reports `recording_removed`, and it refuses, removing nothing, while
-the recorder holds the folder's `recorder.lock`. `--demo-evidence` with `--socket`, and `--broker-pid` without `--socket`,
+the recorder holds the folder's `recorder.lock`. The reader's index beside the
+recording (`recording-index/`, which holds what the recording held) is removed
+right after the recording and before any other step, so no later failure leaves
+it behind; a clear that cannot remove it says so and finishes when repeated.
+`--demo-evidence` with `--socket`, and `--broker-pid` without `--socket`,
 are rejected at startup.
 
 Endpoint files keep their one-line format. The backend holds an exclusive lock
@@ -119,6 +123,57 @@ the iframe Console flow through `reb-api mcp` against the real C++ bridge and
 a synthetic browser peer. The
 recipes are in the [agent cookbook](../../docs/development/agent-cookbook.md)
 and the [`reb-api-workflow` skill](../../.agents/skills/reb-api-workflow/SKILL.md).
+
+## Recording streams
+
+`src/recording_stream/` reads `recording/` of a session
+([contract](../../protocol/native-recording-stream-v1.md)): the container
+(`source`, chunks of 2,097,152 words with bounded memory), the cursor and
+registry (`cursor`, `registry`), the walker that runs the stored Wasm and
+JavaScript against the stream (`walk*`, with `wasm_map` and `js_code` decoding
+the stored code), the outside input records (`inputs`; a record of more than 255 words is
+read one piece at a time, `inputs/tail.rs` keeping what the next `host_more` must hold, so a crossing of any size costs
+one piece of memory), the index
+(`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
+`recording-index/`), the verifier (`verify`) and the queries (`query`,
+`service`). `src/app/recording.rs` serves them; see
+[Recording streams](../../protocol/http-api.md). The stream stays the only
+authority: an index that is missing, damaged, from another version or built from
+other words (its source's name, first words, words before the last checkpoint,
+every closed chunk's digest, length) is rebuilt, and a stream is never changed.
+A `js_script` record has five words and the reader refuses any other count, as
+the contract says; a record of four, which a recorder wrote before the origin
+word existed, is refused too and is not read as a script with no origin. The
+queries give the origin raw (`line_offset`, `column_offset`) beside where the
+text is stored. They give no file, line or column of a position and do not scan
+the text for a `sourceURL` comment, so nothing here shows a place as V8 does.
+The definition tables of the registry are bounded in bytes (`registry.rs`), and
+the index of a definition-heavy stream weighs about as much as the stream, 1.03
+times at the default checkpoint cadence (`tests/definitions.rs` measures both). Tests carry their own stream writer and
+executors for Wasm and JavaScript (`src/recording_stream/tests/`) and share no
+code with the reader. `tests/vectors/` holds the golden streams of the Wasm flow
+lane and of an independent review generator with the steps each ran;
+`tests/dump.rs` opens a bare `<name>.words` file with its `<name>.module<i>.wasm`
+files (what `REB_WASM_FLOW_DUMP_DIR` receives) through the same reader, and with
+that variable set to a folder the V8 cctests wrote, checks every stream in it.
+`tests/js_folder.rs` does the same for what `REB_JS_STREAM_DIR` receives
+(`<case>/streams/1/<n>.rebr`, `marks.txt`, `scripts/<id>.js`, no manifest): it
+reads each stream to its `stream_end`, compares the text of every script with
+V8's own file, and replays the stream's decisions to compare the `mark(n)`
+calls it reaches, in order, with `marks.txt`, failing on any difference. Run it
+after the cctests with nothing but the folder and a cargo build:
+
+```sh
+REB_JS_STREAM_DIR=/path/to/dump cargo test --locked --lib \
+  --manifest-path apps/origin-trace-backend/Cargo.toml \
+  recording_stream::tests::js_folder -- --nocapture
+```
+
+It prints one line for each case; with the variable unset it does nothing, and
+set to a folder with no case it fails. A script V8 had already dropped has no
+file and is counted, not compared. V8's files are UTF-8 with each lone
+surrogate replaced, which a script marked as holding one is allowed; every other
+byte must match.
 
 ## Native Wasm observations
 

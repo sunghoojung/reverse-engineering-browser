@@ -26,8 +26,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-CANVAS, RUNTIME = 1, 12
-API_CALL, CAPTURE_STREAM_END = 1, 54
+CANVAS, NETWORK, RUNTIME = 1, 9, 12
+API_CALL, CAPTURE_EXCLUSION, CAPTURE_STREAM_END = 1, 36, 54
 SESSION, PROCESS = 7, 9
 CLEAN_STOP = 1
 VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
@@ -35,6 +35,9 @@ CONFIGURATION = {
     "schema": "reb-capture-configuration-v1", "complete_recording": False, "artifact_receiver": True,
     "category_mask": 4095, "category_mask_complete": True, "duration_limited": False,
     "duration_seconds": None, "captures": {"request_content": True},
+    "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "off",
+                "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
+                "js_invocation": "unknown"},
     "limits": {"wasm_samples_per_function": None, "wasm_samples_per_indirect_site": None,
                "wasm_function_allow": None, "wasm_function_deny": None,
                "wasm_module_allowlist_sha256": None, "js_invocation_sites_sha256": None,
@@ -60,21 +63,40 @@ def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, pa
     return bytes(data)
 
 
-def stream_end(sequence, first, last, *, drops=0, burned=0, refused=0, unpublished=0,
+def stream_end(sequence, first, last, *, drops=0, burned=0, refused=0, unpublished=0, excluded=0,
                reason=CLEAN_STOP, process=PROCESS):
-    payload = struct.pack("<HHHHIIQQQQQQ", 1, 64, reason, 0, process, 0, first, last, drops, burned,
-                          refused, unpublished)
+    payload = struct.pack("<HHHHIIQQQQQQ", 1, 64, reason, 0, process, excluded, first, last, drops,
+                          burned, refused, unpublished)
     assert len(payload) == 64
     return record(sequence, RUNTIME, CAPTURE_STREAM_END, process=process, payload=payload)
 
 
-def stream(first, last, *, skip=(), end=True, drops=0, burned=0, refused=0, reason=CLEAN_STOP):
+def stream(first, last, *, skip=(), end=True, drops=0, burned=0, refused=0, excluded=0,
+           reason=CLEAN_STOP):
     """Sequences first..last of process 9, without `skip`, then its end record."""
     records = [record(n) for n in range(first, last + 1) if n not in skip]
     if end:
         records.append(stream_end(last + 1, first, last, drops=drops, burned=burned, refused=refused,
-                                  reason=reason))
+                                  excluded=excluded, reason=reason))
     return b"".join(records)
+
+
+def exclusion_record(sequence, *, exclusion_class=65, count=2, process=1, initiator=PROCESS):
+    """A capture_exclusion record (protocol/native-network-v3.md): the browser's cumulative count
+    of requests it left out for renderer `initiator`, written in the browser's own stream."""
+    payload = struct.pack("<HHB3xQ", 1, 16, exclusion_class, count)
+    data = bytearray(320)
+    struct.pack_into("<HHHHIIQQQII", data, 0, 3, 144, NETWORK, CAPTURE_EXCLUSION, len(payload), 0,
+                     sequence, 1000 + sequence, SESSION, process, 0)
+    struct.pack_into("<I", data, 136, initiator)
+    data[144:144 + len(payload)] = payload
+    return bytes(data)
+
+
+def browser_exclusions(**arguments):
+    """The browser's own stream: one exclusion record and its end record."""
+    process = arguments.get("process", 1)
+    return exclusion_record(1, **arguments) + stream_end(2, 1, 1, process=process)
 
 
 class Session:
@@ -100,12 +122,12 @@ class Session:
                              check=False)
         return run.returncode
 
-    def receiver(self):
+    def receiver(self, *arguments):
         """A receiver that reads the artifact producer's streams to their end."""
         produced = subprocess.run([self.tools.artifact_producer], capture_output=True, timeout=30,
                                   check=True).stdout
-        run = subprocess.run([self.tools.receiver, "--store", str(self.artifacts)], input=produced,
-                             capture_output=True, timeout=30, check=False)
+        run = subprocess.run([self.tools.receiver, "--store", str(self.artifacts), *arguments],
+                             input=produced, capture_output=True, timeout=30, check=False)
         assert run.returncode == 0, run.stderr
         return produced
 
@@ -146,7 +168,7 @@ class Backend:
         return self
 
     def get(self, path):
-        with self.opener.open(self.base + path, timeout=60) as response:
+        with self.opener.open(self.base + path, timeout=90) as response:
             return json.load(response)
 
     def __exit__(self, *_):
@@ -159,18 +181,26 @@ def causes(verdict, certainty=None):
             if certainty is None or cause["certainty"] == certainty]
 
 
-def read(session):
+def read(session, *, verify=False):
+    """The verdict from the real backend. `verify` also reads every stored blob back."""
     with session.backend() as backend:
-        verdict = backend.get("/api/session/completeness")
+        verdict = backend.get("/api/session/completeness" + ("?verify=contents" if verify else ""))
         summary = backend.get("/api/session/summary")
     assert verdict["schema"] == "reb-capture-completeness-v1", verdict
-    assert summary["completeness"]["verdict"] == verdict["verdict"], (summary["completeness"], verdict)
+    # The summary never reads stored contents, so it may say less than a read that did.
+    if not verify:
+        assert summary["completeness"]["verdict"] == verdict["verdict"], (summary["completeness"], verdict)
+        assert summary["completeness"]["qualifier"] == verdict["qualifier"], (summary["completeness"], verdict)
     return verdict
 
 
-def faulty(session, code, *, state=None):
-    verdict = read(session)
-    assert verdict["verdict"] == "incomplete", verdict
+def faulty(session, code, *, state=None, verify=False):
+    """The verdict is not complete and names `code`: `incomplete` when some cause is a proven
+    loss, `unproven` when every cause only cannot be shown."""
+    verdict = read(session, verify=verify)
+    word = "incomplete" if causes(verdict, "loss") else "unproven"
+    assert verdict["verdict"] == word, verdict
+    assert verdict["qualifier"] is None, verdict
     assert code in causes(verdict), (code, verdict["causes"])
     if state:
         assert verdict["capture"] == state, verdict
@@ -191,6 +221,13 @@ def clean_stop(tools, folder):
     verdict = read(session)
     assert verdict["verdict"] == "complete", verdict
     assert verdict["capture"] == "ended_clean" and verdict["causes"] == [], verdict
+    # The stored files are there but were not read back, and the word says so.
+    assert verdict["qualifier"] == "stored files present, contents not checked", verdict
+    assert verdict["receiver"]["artifact_store"]["contents"]["state"] == "not_checked", verdict
+    assert verdict["receiver"]["artifact_store"]["manifest"]["entries"] == "3", verdict
+    verified = read(session, verify=True)
+    assert verified["verdict"] == "complete" and verified["qualifier"] is None, verified
+    assert verified["receiver"]["artifact_store"]["contents"] == {"state": "checked"}, verified
     span = verdict["streams"]["listed"][0]["spans"][0]
     assert (span["issued"], span["stored"], span["burned"], span["missing"]) == \
         ("24", "24", "0", "0"), span
@@ -199,9 +236,12 @@ def clean_stop(tools, folder):
     assert stop["stores"]["events_bytes"] == session.events.stat().st_size, stop
     assert stop["durability"]["synced"] is True and stop["counters"]["stream_ends"] == 1, stop
     assert stop["connection"] == {"authenticated": False, "records_received": 0}, stop
+    assert stop["browser_connected"] is False, stop
     assert stop["drain"]["partial_bytes"] == 0, stop
     receiver = session.stop_record("artifacts/receiver-stop-v1.json")
     assert (receiver["state"], receiver["clean"]) == ("stopped", True), receiver
+    assert receiver["artifacts"]["manifest_bytes"] == (session.artifacts / "manifest.jsonl").stat().st_size, \
+        receiver
     assert receiver["recovery"] == {"removed_stream_files": 0, "recovered_manifest_bytes": 0,
                                     "earlier_runs_killed": 0}, receiver
     validate(session.events)
@@ -571,6 +611,11 @@ def drain_after_a_burst(tools, folder):
         stop = session.stop_record("events.jsonl.broker-stop-v1.json")
         assert (stop["reason"], stop["clean"]) == ("stop_signal", True), stop
         assert stop["drain"]["attempted"] and stop["drain"]["completed"], stop
+        assert stop["browser_connected"] is True, stop
+        assert (stop["drain"]["kind"], stop["drain"]["browser_open"]) == ("session_end", False), stop
+        # Whether the burst was read before the signal or by the drain depends on timing; the
+        # drain never counts more end records than the broker accepted.
+        assert 0 <= stop["drain"]["stream_ends"] <= stop["counters"]["stream_ends"] == 1, stop
         assert stop["connection"] == {"authenticated": True, "records_received": 401}, stop
         session.receiver()
         verdict = read(session)
@@ -599,6 +644,8 @@ def end_record_after_the_signal(tools, folder):
         stop = session.stop_record("events.jsonl.broker-stop-v1.json")
         assert stop["drain"]["completed"] and stop["drain"]["records"] >= 1, stop
         assert stop["counters"]["stream_ends"] == 1, stop
+        # The end record came after the signal, so the drain itself read it.
+        assert (stop["drain"]["kind"], stop["drain"]["stream_ends"]) == ("session_end", 1), stop
         session.receiver()
         assert read(session)["verdict"] == "complete"
     finally:
@@ -686,6 +733,9 @@ def silent_browser_is_bounded_and_named(tools, folder):
         stop = session.stop_record("events.jsonl.broker-stop-v1.json")
         assert stop["drain"]["attempted"] and stop["drain"]["completed"] is False, stop
         assert "drain bound" in stop["detail"], stop
+        # The browser was connected, and the broker says it still was when it gave up.
+        assert stop["browser_connected"] is True and stop["connection"]["authenticated"] is True, stop
+        assert (stop["drain"]["kind"], stop["drain"]["browser_open"]) == ("session_end", True), stop
         session.receiver()
         verdict = faulty(session, "broker_drain_incomplete")
         assert causes(verdict, "loss") == [], verdict["causes"]
@@ -736,8 +786,10 @@ def stop_with_a_partial_record_buffered(tools, folder):
 
 
 def capture_stop_with_the_browser_running(tools, folder):
-    """SIGUSR1 stops capture while the browser carries on: it reads what was sent, does not
-    wait for a browser that is not going away, and says the drain did not complete."""
+    """SIGUSR1 stops capture while the browser carries on: the broker reads what was sent, does
+    not wait for a browser that is not going away, and the stop is named as what it is: a named
+    exclusion, never a loss and never a drain that failed. The streams the browser still has open
+    could not report, which is named too."""
     session, broker = socket_session(tools, folder)
     try:
         broker.connect()
@@ -749,8 +801,75 @@ def capture_stop_with_the_browser_running(tools, folder):
         assert lines(session) == 24
         stop = session.stop_record("events.jsonl.broker-stop-v1.json")
         assert stop["reason"] == "stop_signal" and stop["drain"]["completed"] is False, stop
+        assert stop["browser_connected"] is True, stop
+        assert (stop["drain"]["kind"], stop["drain"]["browser_open"]) == ("capture_stop", True), stop
         session.receiver()
-        faulty(session, "broker_drain_incomplete")
+        verdict = read(session)
+        assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+        assert set(causes(verdict, "exclusion")) >= {"browser_running_at_stop", "streams_open_at_stop"}, \
+            verdict["causes"]
+        assert causes(verdict, "loss") == [] and causes(verdict, "unproven") == [], verdict["causes"]
+    finally:
+        broker.cleanup()
+
+
+def deadline_reads_the_end_records_the_browser_writes_at_it(tools, folder):
+    """The browser knows the deadline too and ends its streams at it, then keeps the connection.
+    The broker waits for those end records, stops a moment after the last, and does not wait for
+    the browser to close. The stop is named and the stream is reported, so nothing is unproven."""
+    duration = 2
+    session, broker = socket_session(tools, folder, duration=duration)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24))
+        wake = broker.ready_ns + duration * 1_000_000_000 + 400_000_000
+        while broker_clock_ns() < wake:
+            time.sleep(0.005)
+        assert broker.child.poll() is None, "the broker stopped at the deadline without waiting"
+        broker.send(stream_end(25, 1, 24, reason=3))
+        code, elapsed = broker.finish(timeout=20)
+        assert code == 0, broker.child.stderr.read()
+        # The end record came a fraction of a second after the deadline, and the broker left
+        # within a second of it instead of waiting for the connection to close.
+        assert elapsed < 3, f"the broker took {elapsed:.1f} s after the end record"
+        assert lines(session) == 25, "the end record the browser wrote at the deadline was not stored"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "session_expired" and stop["clean"] is True, stop
+        assert (stop["drain"]["kind"], stop["drain"]["browser_open"]) == ("deadline", True), stop
+        assert stop["drain"]["stream_ends"] == 1 and stop["counters"]["stream_ends"] == 1, stop
+        session.receiver()
+        verdict = read(session)
+        assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+        assert causes(verdict) == ["browser_running_at_stop"], verdict["causes"]
+        assert verdict["streams"]["reported"] == "1" and verdict["streams"]["unreported"] == "0"
+        span = verdict["streams"]["listed"][0]["spans"][0]
+        assert span["reason"] == "session_expired" and span["missing"] == "0", span
+    finally:
+        broker.cleanup()
+
+
+def deadline_with_a_browser_that_writes_no_end_records(tools, folder):
+    """A browser that does not end its streams at the deadline (the half that is not written
+    yet) holds the broker for the bounded wait and no longer. The streams it left open are a
+    named exclusion, not a loss, and not an unproven drain."""
+    duration = 2
+    session, broker = socket_session(tools, folder, duration=duration)
+    try:
+        broker.connect()
+        broker.send(whole_stream(1, 24))
+        started = time.monotonic()
+        code, elapsed = broker.finish(timeout=30)
+        assert code == 0, broker.child.stderr.read()
+        waited = time.monotonic() - started - duration
+        assert 3.5 <= waited <= 10, f"the broker waited {waited:.1f} s past the deadline"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "session_expired", stop
+        assert (stop["drain"]["kind"], stop["drain"]["browser_open"], stop["drain"]["completed"]) == \
+            ("deadline", True, False), stop
+        session.receiver()
+        verdict = read(session)
+        assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+        assert set(causes(verdict)) == {"browser_running_at_stop", "streams_open_at_stop"}, verdict["causes"]
     finally:
         broker.cleanup()
 
@@ -986,6 +1105,116 @@ def killed_receivers_partial_streams_are_counted(tools, folder):
     assert next(c for c in verdict["causes"] if c["code"] == "artifact_streams_lost")["count"] == "3"
 
 
+def store_checked_against_the_receivers_record(tools, folder):
+    """The receiver's stop record is compared with the store it left: a manifest that is gone,
+    short or garbage, a blob that is gone or changed, and a stop record that names a manifest
+    length the file no longer has. None of them may read complete."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    manifest = session.artifacts / "manifest.jsonl"
+    original = manifest.read_bytes()
+    entries = original.splitlines(keepends=True)
+    assert len(entries) == 3, entries
+    # Three artifacts accepted and no manifest.
+    manifest.unlink()
+    verdict = faulty(session, "artifact_manifest_short")
+    found = next(c for c in verdict["causes"] if c["code"] == "artifact_manifest_short")
+    assert found["certainty"] == "loss" and found["count"] == "3", found
+    # Two of the three lines are left.
+    manifest.write_bytes(b"".join(entries[:2]))
+    verdict = faulty(session, "artifact_manifest_short")
+    found = next(c for c in verdict["causes"] if c["code"] == "artifact_manifest_short")
+    assert found["count"] == "1" and found["lines_found"] == "2", found
+    # Three lines of the same sizes that are not records: damaged, and never read as whole.
+    manifest.write_bytes(b"".join(b"x" * (len(entry) - 1) + b"\n" for entry in entries))
+    verdict = faulty(session, "artifact_manifest_damaged")
+    assert causes(verdict, "loss") == [], verdict["causes"]
+    # A line written after the receiver stopped.
+    manifest.write_bytes(original + entries[0])
+    faulty(session, "artifact_manifest_grown")
+    manifest.write_bytes(original)
+    assert read(session)["verdict"] == "complete"
+    # A blob that is gone.
+    first = session.artifacts / "blobs" / f"{json.loads(entries[0])['sha256']}.bin"
+    kept = first.read_bytes()
+    first.unlink()
+    verdict = faulty(session, "artifact_blobs_missing")
+    assert next(c for c in verdict["causes"] if c["code"] == "artifact_blobs_missing")["certainty"] == "loss"
+    # A blob of another size.
+    first.write_bytes(kept[:-1])
+    faulty(session, "artifact_blobs_changed")
+    # A blob of the same size and other bytes: only reading it back finds that.
+    first.write_bytes(bytes([kept[0] ^ 0xFF]) + kept[1:])
+    plain = read(session)
+    assert plain["verdict"] == "complete" and plain["qualifier"] == \
+        "stored files present, contents not checked", plain
+    verdict = faulty(session, "artifact_blobs_corrupt", verify=True)
+    assert next(c for c in verdict["causes"] if c["code"] == "artifact_blobs_corrupt")["count"] == "1"
+    first.write_bytes(kept)
+    verified = read(session, verify=True)
+    assert verified["verdict"] == "complete" and verified["qualifier"] is None, verified
+
+
+def receiver_disk_reserve_refuses_artifacts(tools, folder):
+    """A receiver that keeps more disk free than there is refuses the artifact that would leave
+    less, counts it as a disk reserve refusal and stops: nothing is stored, and the verdict says
+    the artifact was refused and that the receiver did not end cleanly."""
+    session = Session(tools, folder)
+    session.configure()
+    assert session.broker(stream(1, 24)) == 0
+    produced = subprocess.run([tools.artifact_producer], capture_output=True, timeout=30,
+                              check=True).stdout
+    run = subprocess.run([tools.receiver, "--store", str(session.artifacts), "--disk-reserve-bytes",
+                          str(1 << 60)], input=produced, capture_output=True, timeout=30, check=False)
+    assert run.returncode != 0, run.stderr
+    stop = session.stop_record("artifacts/receiver-stop-v1.json")
+    assert stop["state"] == "failed", (run.returncode, run.stderr, stop)
+    assert stop["refusals"]["disk_reserve"] == 1 and stop["artifacts"]["accepted"] == 0, stop
+    verdict = faulty(session, "artifacts_refused")
+    found = next(c for c in verdict["causes"] if c["code"] == "artifacts_refused")
+    assert found["certainty"] == "loss" and found["count"] == "1", found
+    assert "disk reserve 1" in found["message"], found
+    assert "receiver_stopped_unclean" in causes(verdict, "unproven"), verdict["causes"]
+
+
+def excluded_events_are_a_named_exclusion_only_with_a_record(tools, folder):
+    """The browser left numbers out by a session rule and counted them in its end record. With an
+    exclusion record for that process they are a named exclusion and the session reads
+    complete_with_named_exclusions; without one they are unproven. Either way the ledger closes."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3) + browser_exclusions())
+    verdict = read(session)
+    assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+    found = next(c for c in verdict["causes"] if c["code"] == "events_excluded")
+    assert found["certainty"] == "exclusion" and found["count"] == "3", found
+    assert "stream_records_missing" not in causes(verdict), verdict["causes"]
+    stream_9 = next(s for s in verdict["streams"]["listed"] if s["process_id"] == PROCESS)
+    span = stream_9["spans"][0]
+    assert (span["issued"], span["stored"], span["excluded"], span["missing"]) == \
+        ("24", "21", "3", "0"), span
+    # The same end record with no exclusion record for the process: unproven, never an exclusion.
+    with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
+        bare = Session(tools, other)
+        bare.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3))
+        verdict = faulty(bare, "events_excluded_unbacked")
+        assert "events_excluded" not in causes(verdict), verdict["causes"]
+        assert "stream_records_missing" not in causes(verdict), verdict["causes"]
+        # An exclusion record of another process backs nothing.
+        elsewhere = Session(tools, str(Path(other) / "elsewhere"))
+        elsewhere.root.mkdir()
+        elsewhere.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3)
+                                   + browser_exclusions(initiator=PROCESS + 1))
+        faulty(elsewhere, "events_excluded_unbacked")
+    # Excluded events do not hide numbers the store lacks beyond them.
+    with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
+        short = Session(tools, other)
+        short.complete_session(stream(1, 24, skip=(5, 6, 7, 8, 9), excluded=3) + browser_exclusions())
+        verdict = faulty(short, "stream_records_missing")
+        found = next(c for c in verdict["causes"] if c["code"] == "stream_records_missing")
+        assert found["count"] == "2", found
+        assert "events_excluded" in causes(verdict, "exclusion"), verdict["causes"]
+
+
 def payload_vectors():
     """The evidence store validator reads the same bytes as the C++ header and the backend."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1004,7 +1233,8 @@ def payload_vectors():
         if accepted:
             fields = vector["fields"]
             payload = bytes.fromhex(vector["hex"])
-            for name, offset, size in (("stream_process_id", 8, 4), ("first_sequence", 16, 8),
+            for name, offset, size in (("stream_process_id", 8, 4), ("excluded_events", 12, 4),
+                                       ("first_sequence", 16, 8),
                                        ("last_sequence", 24, 8), ("queue_drops", 32, 8),
                                        ("burned_sequences", 40, 8), ("refused_events", 48, 8),
                                        ("unpublished_events", 56, 8)):
@@ -1032,6 +1262,10 @@ def main() -> int:
                  silent_connection_does_not_hold_the_stop, silent_browser_is_bounded_and_named,
                  connection_ends_inside_a_record, stop_with_a_partial_record_buffered,
                  capture_stop_with_the_browser_running, running_capture_is_live,
+                 deadline_reads_the_end_records_the_browser_writes_at_it,
+                 deadline_with_a_browser_that_writes_no_end_records,
+                 store_checked_against_the_receivers_record, receiver_disk_reserve_refuses_artifacts,
+                 excluded_events_are_a_named_exclusion_only_with_a_record,
                  connection_that_delivered_nothing, deadline_judges_a_record_by_its_own_time,
                  restarted_receiver_keeps_what_an_earlier_run_lost,
                  killed_receivers_partial_streams_are_counted]

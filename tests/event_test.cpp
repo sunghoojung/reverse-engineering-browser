@@ -295,6 +295,7 @@ bool CheckCaptureStreamEndVectors() {
         {"size", decoded.size},
         {"reason", static_cast<std::uint64_t>(decoded.reason)},
         {"stream_process_id", decoded.stream_process_id},
+        {"excluded_events", decoded.excluded_events},
         {"first_sequence", decoded.first_sequence},
         {"last_sequence", decoded.last_sequence},
         {"queue_drops", decoded.queue_drops},
@@ -335,13 +336,14 @@ bool CheckCaptureStreamEnd() {
   good.burned_sequences = 1;
   good.refused_events = 3;
   good.unpublished_events = 4;
+  good.excluded_events = 5;
   const reb::EventRecord event = StreamEnd(good);
   reb::CaptureStreamEndPayload decoded;
   if (!reb::IsValidEvent(event) ||
       !reb::DecodeCaptureStreamEndPayload(reb::InlinePayload(event), decoded) ||
       decoded.last_sequence != 8 || decoded.queue_drops != 2 || decoded.burned_sequences != 1 ||
       decoded.refused_events != 3 || decoded.unpublished_events != 4 ||
-      decoded.stream_process_id != 41 ||
+      decoded.excluded_events != 5 || decoded.stream_process_id != 41 ||
       reb::EventTypeName(reb::EventType::kCaptureStreamEnd) != "capture_stream_end" ||
       static_cast<std::uint16_t>(reb::EventType::kCaptureStreamEnd) != 54) {
     std::cerr << "A well formed capture_stream_end was refused or decoded wrongly\n";
@@ -350,9 +352,10 @@ bool CheckCaptureStreamEnd() {
   // The documented byte offsets, so the browser's writer and this reader agree.
   const auto bytes = reb::EncodeCaptureStreamEndPayload(good);
   if (bytes.size() != 64 || bytes[0] != std::byte{1} || bytes[2] != std::byte{64} ||
-      bytes[4] != std::byte{1} || bytes[8] != std::byte{41} || bytes[16] != std::byte{1} ||
-      bytes[24] != std::byte{8} || bytes[32] != std::byte{2} || bytes[40] != std::byte{1} ||
-      bytes[48] != std::byte{3} || bytes[56] != std::byte{4}) {
+      bytes[4] != std::byte{1} || bytes[8] != std::byte{41} || bytes[12] != std::byte{5} ||
+      bytes[13] != std::byte{0} || bytes[16] != std::byte{1} || bytes[24] != std::byte{8} ||
+      bytes[32] != std::byte{2} || bytes[40] != std::byte{1} || bytes[48] != std::byte{3} ||
+      bytes[56] != std::byte{4}) {
     std::cerr << "capture_stream_end payload offsets moved\n";
     return false;
   }
@@ -360,6 +363,7 @@ bool CheckCaptureStreamEnd() {
   auto empty = good;
   empty.last_sequence = 0;
   empty.queue_drops = empty.burned_sequences = empty.refused_events = empty.unpublished_events = 0;
+  empty.excluded_events = 0;
   if (!reb::IsValidEvent(StreamEnd(empty))) {
     std::cerr << "An empty stream's end was refused\n";
     return false;
@@ -405,7 +409,7 @@ bool CheckCaptureStreamEnd() {
   auto wrong_category = event;
   wrong_category.header.category = reb::EventCategory::kNetwork;
   auto padded = event;
-  padded.inline_payload[13] = std::byte{1};
+  padded.inline_payload[6] = std::byte{1};
   auto flagged = event;
   flagged.header.flags = static_cast<std::uint16_t>(reb::EventFlag::kFromCache);
   auto short_payload = event;

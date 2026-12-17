@@ -10261,7 +10261,7 @@ index 0000000..d03433d
 +  CHECK(!(recorded.stream.records == replayed.stream.records));
 +}
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index e0743a2..6dbc137 100644
+index e0743a2..580832c 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -89,6 +89,19 @@ constexpr uint8_t kJsRealm = 0x15;
@@ -10361,11 +10361,11 @@ index e0743a2..6dbc137 100644
 +// checkpoint that has a task to run) that Script() runs are entries.
 +UNINITIALIZED_TEST(RebJsOutsideInputsDoNotDisturbTheControlFlow) {
 +  const std::string source = R"JS(
-+function f(x) { mark(x); return x + 1; }
++function f() { mark(1); return 1; }
 +var s = 0;
-+for (var i = 0; i < 20; i++) s += f(i);
-+mark(s);
-+try { throw new Error('x'); } catch (e) { mark(7); }
++for (var i = 0; i < 20; i++) s += f();
++mark(2);
++try { throw new Error('x'); } catch (e) { mark(3); }
 +)JS";
 +  RebJsRun run;
 +  CHECK(run.Script(source).ok);

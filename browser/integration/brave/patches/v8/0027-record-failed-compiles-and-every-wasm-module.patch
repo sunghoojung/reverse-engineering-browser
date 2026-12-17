@@ -1,0 +1,1441 @@
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index 47a2c6f..d09c005 100644
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -431,14 +431,29 @@ using WasmExecutionTrapCallback = void (*)(Local<Context>, const uint8_t*,
+                                            uint32_t module_byte_offset);
+ using WasmExecutionEnabledCallback = bool (*)();
+ 
++// How V8 came to hold a module object. The first three are the JavaScript API
++// calls that hand V8 the bytes. The others have no such call, so the module
++// reaches the callback when the module object is made, from every path V8
++// makes one on.
+ enum class WasmModuleBytesOrigin {
+   kCompile,
+   kModule,
+   kInstantiate,
+-};
+-
+-// Called synchronously after WebAssembly code generation is authorized and
+-// V8 has copied the caller-owned module bytes.
++  // compileStreaming and instantiateStreaming.
++  kStreaming,
++  // A compile the embedder started, such as an ES module import of a .wasm
++  // file or WasmModuleObject::Compile.
++  kEmbedderCompile,
++  // A module another isolate made, received through structured clone or
++  // IndexedDB and shared through the engine.
++  kImported,
++  // A module rebuilt from V8's code cache.
++  kDeserialized,
++};
++
++// Called synchronously once for each module object V8 makes for an isolate,
++// with the module's wire bytes, after code generation is authorized. The same
++// module in the same isolate is reported once, however it arrives again.
+ using WasmModuleBytesCallback = void (*)(Local<Context> context,
+                                          WasmModuleBytesOrigin origin,
+                                          const uint8_t* bytes,
+@@ -472,10 +487,25 @@ enum class CompiledScriptKind : uint8_t {
+   kFunctionConstructor = 5,
+ };
+ 
+-// One compile that succeeded. Handles are borrowed and valid only during the
+-// callback, which must not run JavaScript. This never enables Inspector.
++// What became of a compile. Only kCompiled has a script.
++enum class CompiledScriptOutcome : uint8_t {
++  kCompiled = 0,
++  // The parser rejected the text.
++  kSyntaxError = 1,
++  // The embedder refused code generation from strings, so the text never
++  // reached the parser (a Content-Security-Policy or Trusted Types refusal).
++  kBlocked = 2,
++  // Any other way a compile ends without a script, such as a stack overflow.
++  kFailed = 3,
++};
++
++// One compile, successful or not. Handles are borrowed and valid only during
++// the callback, which must not run JavaScript. This never enables Inspector.
++// A compile that did not succeed has script_id 0 and no creator position; its
++// source is empty when the text was not a string.
+ struct CompiledScript {
+   CompiledScriptKind kind = CompiledScriptKind::kScript;
++  CompiledScriptOutcome outcome = CompiledScriptOutcome::kCompiled;
+   int script_id = 0;
+   int line_offset = 0;
+   int column_offset = 0;
+diff --git a/src/api/api.cc b/src/api/api.cc
+index 7249852..bfdd7c3 100644
+--- a/src/api/api.cc
++++ b/src/api/api.cc
+@@ -2670,6 +2670,14 @@ i::ScriptDetails GetScriptDetails(
+   return script_details;
+ }
+ 
++// What a compile that failed reports as its name: the resource name the
++// embedder gave, or nothing.
++i::DirectHandle<i::Object> FailedCompileName(i::Isolate* i_isolate,
++                                             Local<Value> resource_name) {
++  if (resource_name.IsEmpty()) return i_isolate->factory()->undefined_value();
++  return Utils::OpenDirectHandle(*resource_name);
++}
++
+ }  // namespace
+ 
+ MaybeLocal<UnboundScript> ScriptCompiler::CompileUnboundInternal(
+@@ -2729,7 +2737,16 @@ MaybeLocal<UnboundScript> ScriptCompiler::CompileUnboundInternal(
+         i::NOT_NATIVES_CODE, &source->compilation_details);
+   }
+ 
+-  if (!maybe_function_info.ToHandle(&result)) return {};
++  if (!maybe_function_info.ToHandle(&result)) {
++    i::Compiler::ObserveFailedCompile(
++        i_isolate, str, FailedCompileName(i_isolate, source->resource_name),
++        source->resource_line_offset, source->resource_column_offset,
++        i_isolate->context(),
++        source->GetResourceOptions().IsModule() ? CompiledScriptKind::kModule
++                                                : CompiledScriptKind::kScript,
++        /*blocked=*/false);
++    return {};
++  }
+   DCHECK(!i::HeapLayout::InReadOnlySpace(*result));
+   i::Compiler::ObserveCompiledScript(i_isolate, result, i_isolate->context(),
+                                      source->GetResourceOptions().IsModule()
+@@ -2846,7 +2863,14 @@ V8_WARN_UNUSED_RESULT MaybeLocal<Function> ScriptCompiler::CompileFunction(
+   if (options & kConsumeCodeCache) {
+     source->cached_data->rejected = cached_data->rejected();
+   }
+-  if (has_exception) return {};
++  if (has_exception) {
++    i::Compiler::ObserveFailedCompile(
++        i_isolate, Utils::OpenDirectHandle(*source->source_string),
++        FailedCompileName(i_isolate, source->resource_name),
++        source->resource_line_offset, source->resource_column_offset, *context,
++        CompiledScriptKind::kFunction, /*blocked=*/false);
++    return {};
++  }
+   i::Compiler::ObserveCompiledScript(
+       i_isolate, i::direct_handle(result->shared(), i_isolate),
+       *context, CompiledScriptKind::kFunction);
+@@ -2947,11 +2971,17 @@ i::MaybeDirectHandle<i::SharedFunctionInfo> CompileStreamedSource(
+           i_isolate, str, script_details, data, &is_compiled_scope,
+           &v8_source->compilation_details());
+   i::DirectHandle<i::SharedFunctionInfo> result;
++  const CompiledScriptKind kind = origin.Options().IsModule()
++                                      ? CompiledScriptKind::kModule
++                                      : CompiledScriptKind::kScript;
+   if (maybe_result.ToHandle(&result)) {
+     i::Compiler::ObserveCompiledScript(i_isolate, result, i_isolate->context(),
+-                                       origin.Options().IsModule()
+-                                           ? CompiledScriptKind::kModule
+-                                           : CompiledScriptKind::kScript);
++                                       kind);
++  } else {
++    i::Compiler::ObserveFailedCompile(
++        i_isolate, str, FailedCompileName(i_isolate, origin.ResourceName()),
++        origin.LineOffset(), origin.ColumnOffset(), i_isolate->context(), kind,
++        /*blocked=*/false);
+   }
+   return maybe_result;
+ }
+diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
+index ac7ba07..0727da0 100644
+--- a/src/codegen/compiler.cc
++++ b/src/codegen/compiler.cc
+@@ -3419,6 +3419,71 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
+   callback(compiled);
+ }
+ 
++namespace {
++
++// Whether the exception pending after a compile is the realm's own
++// SyntaxError. A property lookup that could run script is never needed: the
++// parser makes its error from the realm's constructor, so the map names it.
++bool CompileExceptionIsSyntaxError(Isolate* isolate, Tagged<Context> realm,
++                                   DirectHandle<Object> exception) {
++  if (!IsJSError(*exception)) return false;
++  DirectHandle<JSFunction> constructor;
++  if (!JSReceiver::GetConstructor(isolate, Cast<JSReceiver>(exception))
++           .ToHandle(&constructor)) {
++    return false;
++  }
++  return *constructor == realm->native_context()->syntax_error_function();
++}
++
++}  // namespace
++
++// static
++void Compiler::ObserveFailedCompile(Isolate* isolate,
++                                    DirectHandle<Object> source,
++                                    DirectHandle<Object> name, int line_offset,
++                                    int column_offset, Tagged<Context> realm,
++                                    v8::CompiledScriptKind kind,
++                                    bool blocked) {
++  const v8::CompiledScriptCallback callback =
++      isolate->compiled_script_callback();
++  const v8::CompiledScriptEnabledCallback enabled =
++      isolate->compiled_script_enabled_callback();
++  if (callback == nullptr || enabled == nullptr || !enabled() ||
++      realm.is_null() || isolate->is_execution_terminating()) {
++    return;
++  }
++  HandleScope scope(isolate);
++  v8::CompiledScript failed;
++  failed.kind = kind;
++  failed.outcome = v8::CompiledScriptOutcome::kBlocked;
++  if (!blocked) {
++    failed.outcome = v8::CompiledScriptOutcome::kFailed;
++    if (isolate->has_exception() &&
++        CompileExceptionIsSyntaxError(
++            isolate, realm, direct_handle(isolate->exception(), isolate))) {
++      failed.outcome = v8::CompiledScriptOutcome::kSyntaxError;
++    }
++  }
++  failed.line_offset = line_offset;
++  failed.column_offset = column_offset;
++  failed.context =
++      Utils::ToLocal(direct_handle(realm->native_context(), isolate));
++  if (IsString(*source)) {
++    failed.source = Utils::ToLocal(direct_handle(Cast<String>(source), isolate));
++  }
++  if (IsString(*name)) {
++    failed.name = Utils::ToLocal(direct_handle(Cast<String>(name), isolate));
++  }
++  // The embedder may not run JavaScript here, but it may call the API, so the
++  // exception the compile left is held and put back as it was.
++  if (isolate->has_exception()) {
++    Isolate::ExceptionScope exception_scope(isolate);
++    callback(failed);
++  } else {
++    callback(failed);
++  }
++}
++
+ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+     Isolate* isolate, DirectHandle<String> source,
+     DirectHandle<SharedFunctionInfo> outer_info, DirectHandle<Context> context,
+@@ -3450,6 +3515,15 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+                               ? v8::CompiledScriptKind::kFunctionConstructor
+                               : v8::CompiledScriptKind::kEval);
+   };
++  const auto observe_failure = [&](DirectHandle<String> text) {
++    if (parsing_while_debugging == ParsingWhileDebugging::kYes) return;
++    ObserveFailedCompile(isolate, text, isolate->factory()->undefined_value(),
++                         0, 0, *context,
++                         restriction == ONLY_SINGLE_FUNCTION_LITERAL
++                             ? v8::CompiledScriptKind::kFunctionConstructor
++                             : v8::CompiledScriptKind::kEval,
++                         /*blocked=*/false);
++  };
+   CompilationCache* compilation_cache = isolate->compilation_cache();
+   // REB capture: an armed source never reuses or enters the eval cache, so
+   // each evaluation runs the generator with the current arming.
+@@ -3550,6 +3624,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+                                        maybe_outer_scope_info, isolate,
+                                        &is_compiled_scope)
+              .ToHandle(&shared_info)) {
++      observe_failure(source);
+       return MaybeDirectHandle<JSFunction>();
+     }
+     allow_eval_cache = parse_info.allow_eval_cache() && !reb_armed;
+@@ -3645,7 +3720,15 @@ std::pair<MaybeDirectHandle<String>, bool>
+ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+                                            DirectHandle<NativeContext> context,
+                                            Handle<i::Object> original_source,
+-                                           bool is_code_like) {
++                                           bool is_code_like,
++                                           v8::CompiledScriptKind blocked_kind) {
++  // A refusal is a compile that never reached the parser, so the embedder
++  // learns the text it refused. A non-string source reports no text.
++  const auto observe_blocked = [&]() {
++    ObserveFailedCompile(isolate, original_source,
++                         isolate->factory()->undefined_value(), 0, 0, *context,
++                         blocked_kind, /*blocked=*/true);
++  };
+   // Check if the context unconditionally allows code gen from strings.
+   // allow_code_gen_from_strings can be many things, so we'll always check
+   // against the 'false' literal, so that e.g. undefined and 'true' are treated
+@@ -3662,6 +3745,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+     Handle<i::Object> modified_source = original_source;
+     if (!ModifyCodeGenerationFromStrings(isolate, context, &modified_source,
+                                          is_code_like)) {
++      observe_blocked();
+       return {MaybeHandle<String>(), false};
+     }
+     if (!IsString(*modified_source)) {
+@@ -3681,6 +3765,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+ 
+   // If unconditional codegen was disabled, and no callback defined, we block
+   // strings and allow all other objects.
++  if (IsString(*original_source)) observe_blocked();
+   return {MaybeHandle<String>(), !IsString(*original_source)};
+ }
+ 
+@@ -3711,7 +3796,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromString(
+     Isolate* isolate, DirectHandle<NativeContext> context,
+     Handle<Object> source, int parameters_end_pos, bool is_code_like) {
+   MaybeDirectHandle<String> validated_source =
+-      ValidateDynamicCompilationSource(isolate, context, source, is_code_like)
++      ValidateDynamicCompilationSource(
++          isolate, context, source, is_code_like,
++          v8::CompiledScriptKind::kFunctionConstructor)
+           .first;
+   return GetFunctionFromValidatedString(isolate, context, validated_source,
+                                         ONLY_SINGLE_FUNCTION_LITERAL,
+diff --git a/src/codegen/compiler.h b/src/codegen/compiler.h
+index 5d32639..2f8d405 100644
+--- a/src/codegen/compiler.h
++++ b/src/codegen/compiler.h
+@@ -165,6 +165,18 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+                                     Tagged<Context> realm,
+                                     v8::CompiledScriptKind kind);
+ 
++  // Reports one compile that produced no script: the parser rejected the text
++  // (kSyntaxError or kFailed, from the exception pending on the isolate) or
++  // the embedder refused it before parsing (blocked). source and name are
++  // taken as they are, so a non-string source reports an empty one. realm may
++  // be null, which reports nothing, as does a terminating isolate. The pending
++  // exception is left as it was. Runs no JavaScript.
++  static void ObserveFailedCompile(Isolate* isolate,
++                                   DirectHandle<Object> source,
++                                   DirectHandle<Object> name, int line_offset,
++                                   int column_offset, Tagged<Context> realm,
++                                   v8::CompiledScriptKind kind, bool blocked);
++
+   // Create a (bound) function for a String source within a context for eval.
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
+   GetFunctionFromEval(Isolate* isolate, DirectHandle<String> source,
+@@ -196,7 +208,9 @@ class V8_EXPORT_PRIVATE Compiler : public AllStatic {
+   ValidateDynamicCompilationSource(Isolate* isolate,
+                                    DirectHandle<NativeContext> context,
+                                    Handle<i::Object> source_object,
+-                                   bool is_code_like = false);
++                                   bool is_code_like = false,
++                                   v8::CompiledScriptKind blocked_kind =
++                                       v8::CompiledScriptKind::kEval);
+   V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
+   GetFunctionFromValidatedString(Isolate* isolate,
+                                  DirectHandle<NativeContext> context,
+diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
+index cea84a1..5e6df76 100644
+--- a/src/wasm/module-compiler.cc
++++ b/src/wasm/module-compiler.cc
+@@ -2241,8 +2241,10 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
+ AsyncCompileJob::AsyncCompileJob(
+     WasmEnabledFeatures enabled_features, CompileTimeImports compile_imports,
+     base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
+-    std::shared_ptr<CompilationResultResolver> resolver, int compilation_id)
++    std::shared_ptr<CompilationResultResolver> resolver, int compilation_id,
++    v8::WasmModuleBytesOrigin bytes_origin)
+     : api_method_name_(api_method_name),
++      bytes_origin_(bytes_origin),
+       enabled_features_(enabled_features),
+       compile_imports_(std::move(compile_imports)),
+       start_time_(base::TimeTicks::IsHighResolution() ? base::TimeTicks::Now()
+@@ -2573,8 +2575,8 @@ void AsyncCompileJob::FinishCompile(
+     // Prepare runtime objects.
+     auto source_url =
+         stream_ ? base::VectorOf(stream_->url()) : base::Vector<const char>();
+-    auto script =
+-        GetWasmEngine()->GetOrCreateScript(isolate, native_module, source_url);
++    auto script = GetWasmEngine()->GetOrCreateScript(
++        isolate, native_module, source_url, bytes_origin_);
+     module_object = WasmModuleObject::New(isolate, script);
+   }
+ 
+diff --git a/src/wasm/module-compiler.h b/src/wasm/module-compiler.h
+index 09435d0..82ab12a 100644
+--- a/src/wasm/module-compiler.h
++++ b/src/wasm/module-compiler.h
+@@ -12,6 +12,7 @@
+ #include <atomic>
+ #include <memory>
+ 
++#include "include/v8-callbacks.h"
+ #include "include/v8-metrics.h"
+ #include "src/base/platform/time.h"
+ #include "src/base/unique-array.h"
+@@ -116,7 +117,7 @@ class AsyncCompileJob {
+                   base::UniqueArray<const uint8_t> bytes,
+                   const char* api_method_name,
+                   std::shared_ptr<CompilationResultResolver> resolver,
+-                  int compilation_id);
++                  int compilation_id, v8::WasmModuleBytesOrigin bytes_origin);
+   ~AsyncCompileJob();
+ 
+   void InitializeIsolateSpecificInfo(Isolate*);
+@@ -245,6 +246,8 @@ class AsyncCompileJob {
+   IsolateSpecificInfo isolate_specific_info_;
+ 
+   const char* const api_method_name_;
++  // How the module reaches the embedder's bytes callback when it is made.
++  const v8::WasmModuleBytesOrigin bytes_origin_;
+   const WasmEnabledFeatures enabled_features_;
+   WasmDetectedFeatures detected_features_;
+   const CompileTimeImports compile_imports_;
+diff --git a/src/wasm/wasm-engine.cc b/src/wasm/wasm-engine.cc
+index f639d93..9fd054e 100644
+--- a/src/wasm/wasm-engine.cc
++++ b/src/wasm/wasm-engine.cc
+@@ -7,6 +7,7 @@
+ #include <array>
+ #include <optional>
+ 
++#include "src/api/api-inl.h"
+ #include "src/base/hashing.h"
+ #include "src/base/platform/time.h"
+ #include "src/base/small-vector.h"
+@@ -650,8 +651,8 @@ bool WasmEngine::SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
+ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+     Isolate* isolate, WasmEnabledFeatures enabled_features,
+     CompileTimeImports compile_imports, ErrorThrower* thrower,
+-    base::UniqueArray<const uint8_t> bytes,
+-    base::Vector<const char> source_url) {
++    base::UniqueArray<const uint8_t> bytes, base::Vector<const char> source_url,
++    v8::WasmModuleBytesOrigin origin) {
+   int compilation_id = next_compilation_id_.fetch_add(1);
+   TRACE_EVENT("v8.wasm", "wasm.SyncCompile", "id", compilation_id);
+   if (V8_UNLIKELY(v8_flags.jitless || v8_flags.wasm_jitless)) {
+@@ -707,7 +708,7 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+ #endif
+ 
+   DirectHandle<Script> script =
+-      GetOrCreateScript(isolate, native_module, source_url);
++      GetOrCreateScript(isolate, native_module, source_url, origin);
+ 
+   native_module->LogWasmCodes(isolate, *script);
+ 
+@@ -772,7 +773,7 @@ void WasmEngine::AsyncCompile(
+     CompileTimeImports compile_imports,
+     std::shared_ptr<CompilationResultResolver> resolver,
+     base::UniqueArray<const uint8_t> bytes,
+-    const char* api_method_name_for_errors) {
++    const char* api_method_name_for_errors, v8::WasmModuleBytesOrigin origin) {
+   int compilation_id = next_compilation_id_.fetch_add(1);
+   TRACE_EVENT("v8.wasm", "wasm.AsyncCompile", "id", compilation_id);
+ 
+@@ -781,7 +782,7 @@ void WasmEngine::AsyncCompile(
+     ErrorThrower thrower(isolate, api_method_name_for_errors);
+     MaybeDirectHandle<WasmModuleObject> module_object;
+     module_object = SyncCompile(isolate, enabled, std::move(compile_imports),
+-                                &thrower, std::move(bytes));
++                                &thrower, std::move(bytes), {}, origin);
+     if (thrower.error()) {
+       resolver->OnCompilationFailed(thrower.Reify());
+       return;
+@@ -829,7 +830,7 @@ void WasmEngine::AsyncCompile(
+ 
+   AsyncCompileJob* job = CreateAsyncCompileJob(
+       enabled, std::move(compile_imports), std::move(bytes),
+-      api_method_name_for_errors, std::move(resolver), compilation_id);
++      api_method_name_for_errors, std::move(resolver), compilation_id, origin);
+   job->InitializeIsolateSpecificInfo(isolate);
+   job->StartAsyncDecoding();
+ }
+@@ -843,7 +844,8 @@ std::shared_ptr<StreamingDecoder> WasmEngine::StartStreamingCompilation(
+               compilation_id);
+   AsyncCompileJob* job = CreateAsyncCompileJob(
+       enabled, std::move(compile_imports), {}, api_method_name,
+-      std::move(resolver), compilation_id);
++      std::move(resolver), compilation_id,
++      v8::WasmModuleBytesOrigin::kStreaming);
+   return job->CreateStreamingDecoder();
+ }
+ 
+@@ -1057,11 +1059,13 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::ImportNativeModule(
+     ErrorThrower thrower(isolate, "WasmEngine::ImportNativeModule");
+     return SyncCompile(
+         isolate, native_module->enabled_features(), target_imports, &thrower,
+-        base::UniqueCopyOf(native_module->wire_bytes()), source_url);
++        base::UniqueCopyOf(native_module->wire_bytes()), source_url,
++        v8::WasmModuleBytesOrigin::kImported);
+   }
+   ModuleWireBytes wire_bytes(native_module->wire_bytes());
+-  DirectHandle<Script> script =
+-      GetOrCreateScript(isolate, shared_native_module, source_url);
++  DirectHandle<Script> script = GetOrCreateScript(
++      isolate, shared_native_module, source_url,
++      v8::WasmModuleBytesOrigin::kImported);
+   native_module->LogWasmCodes(isolate, *script);
+   DirectHandle<WasmModuleObject> module_object =
+       WasmModuleObject::New(isolate, script);
+@@ -1136,10 +1140,11 @@ CodeTracer* WasmEngine::GetCodeTracer() {
+ AsyncCompileJob* WasmEngine::CreateAsyncCompileJob(
+     WasmEnabledFeatures enabled, CompileTimeImports compile_imports,
+     base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
+-    std::shared_ptr<CompilationResultResolver> resolver, int compilation_id) {
+-  AsyncCompileJob* job =
+-      new AsyncCompileJob(enabled, std::move(compile_imports), std::move(bytes),
+-                          api_method_name, std::move(resolver), compilation_id);
++    std::shared_ptr<CompilationResultResolver> resolver, int compilation_id,
++    v8::WasmModuleBytesOrigin origin) {
++  AsyncCompileJob* job = new AsyncCompileJob(
++      enabled, std::move(compile_imports), std::move(bytes), api_method_name,
++      std::move(resolver), compilation_id, origin);
+   // Pass ownership to the unique_ptr in {async_compile_jobs_}.
+   base::MutexGuard guard(&mutex_);
+   async_compile_jobs_[job] = std::unique_ptr<AsyncCompileJob>(job);
+@@ -1925,9 +1930,32 @@ void WasmEngine::FreeDeadCodeLocked(
+   }
+ }
+ 
++namespace {
++
++// Hands a module's wire bytes to the embedder's bytes callback. The callback
++// is optional, so an isolate without one creates no handle and does no work.
++void ReportModuleBytes(Isolate* isolate, const NativeModule& native_module,
++                       v8::WasmModuleBytesOrigin origin) {
++  const v8::WasmModuleBytesCallback callback =
++      isolate->wasm_module_bytes_callback();
++  // The bytes belong to a context, which is the one running when the module
++  // object is made. None entered means there is nothing to attribute them to.
++  if (callback == nullptr || isolate->context().is_null()) return;
++  HandleScope scope(isolate);
++  const base::Vector<const uint8_t> bytes = native_module.wire_bytes();
++  callback(v8::Utils::ToLocal(
++               direct_handle(isolate->context()->native_context(), isolate)),
++           origin, bytes.data(), bytes.size());
++}
++
++}  // namespace
++
+ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+     Isolate* isolate, const std::shared_ptr<NativeModule>& native_module,
+-    base::Vector<const char> source_url) {
++    base::Vector<const char> source_url, v8::WasmModuleBytesOrigin origin) {
++  // A live script of this module in this isolate means a module object was
++  // made for it before, and the bytes went to the embedder then.
++  bool reported_to_isolate = false;
+   {
+     base::MutexGuard guard(&mutex_);
+     DCHECK(isolates_.contains(isolate));
+@@ -1950,6 +1978,7 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+         return false;
+       });
+       if (!matching_script.is_null()) return matching_script;
++      reported_to_isolate = !handles.empty();
+       if (handles.empty()) {
+         scripts.erase(it);
+       }
+@@ -1969,8 +1998,10 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+                                  handle.MatchesSourceUrl(source_url);
+                         }));
+     handles.emplace_back(script, isolate);
+-    return script;
+   }
++  // Outside the mutex: the embedder runs here.
++  if (!reported_to_isolate) ReportModuleBytes(isolate, *native_module, origin);
++  return script;
+ }
+ 
+ std::shared_ptr<OperationsBarrier>
+diff --git a/src/wasm/wasm-engine.h b/src/wasm/wasm-engine.h
+index 492a5eb..b961d3f 100644
+--- a/src/wasm/wasm-engine.h
++++ b/src/wasm/wasm-engine.h
+@@ -16,6 +16,7 @@
+ #include <unordered_map>
+ #include <unordered_set>
+ 
++#include "include/v8-callbacks.h"
+ #include "src/base/platform/condition-variable.h"
+ #include "src/base/platform/mutex.h"
+ #include "src/base/unique-array.h"
+@@ -197,7 +198,11 @@ class V8_EXPORT_PRIVATE WasmEngine {
+       base::UniqueArray<const uint8_t> bytes,
+       // Optional source URL; needed when recompiling on flags mismatch
+       // to preserve the original URL.
+-      base::Vector<const char> source_url = {});
++      base::Vector<const char> source_url = {},
++      // Which way the module reached V8, reported with its bytes when the
++      // module object is made (v8::WasmModuleBytesCallback).
++      v8::WasmModuleBytesOrigin origin =
++          v8::WasmModuleBytesOrigin::kEmbedderCompile);
+ 
+   // Synchronously instantiate the given Wasm module with the given imports.
+   MaybeDirectHandle<WasmInstanceObject> SyncInstantiate(
+@@ -211,7 +216,9 @@ class V8_EXPORT_PRIVATE WasmEngine {
+                     CompileTimeImports compile_imports,
+                     std::shared_ptr<CompilationResultResolver> resolver,
+                     base::UniqueArray<const uint8_t> bytes,
+-                    const char* api_method_name_for_errors);
++                    const char* api_method_name_for_errors,
++                    v8::WasmModuleBytesOrigin origin =
++                        v8::WasmModuleBytesOrigin::kEmbedderCompile);
+ 
+   // Begin an asynchronous instantiation of the given Wasm module.
+   void AsyncInstantiate(Isolate* isolate,
+@@ -400,9 +407,14 @@ class V8_EXPORT_PRIVATE WasmEngine {
+                           std::vector<WasmCode*>& import_wrappers,
+                           std::vector<WasmCode*>& stack_wrappers);
+ 
++  // The one place every module object of an isolate comes from. The first
++  // time an isolate holds a module (no live script of the module remains in
++  // it), the module's wire bytes go to the embedder's
++  // v8::WasmModuleBytesCallback with {origin}.
+   DirectHandle<Script> GetOrCreateScript(Isolate*,
+                                          const std::shared_ptr<NativeModule>&,
+-                                         base::Vector<const char> source_url);
++                                         base::Vector<const char> source_url,
++                                         v8::WasmModuleBytesOrigin origin);
+ 
+   // Returns a barrier allowing background compile operations if valid and
+   // preventing this object from being destroyed.
+@@ -462,7 +474,8 @@ class V8_EXPORT_PRIVATE WasmEngine {
+   AsyncCompileJob* CreateAsyncCompileJob(
+       WasmEnabledFeatures enabled, CompileTimeImports compile_imports,
+       base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
+-      std::shared_ptr<CompilationResultResolver> resolver, int compilation_id);
++      std::shared_ptr<CompilationResultResolver> resolver, int compilation_id,
++      v8::WasmModuleBytesOrigin origin);
+ 
+   void TriggerCodeGC_Locked(size_t dead_code_limit);
+   void TriggerGC(int8_t gc_sequence_index);
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index e930200..7fc4f8c 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -728,17 +728,6 @@ class WasmJSApiScope {
+   ErrorThrower thrower_;
+ };
+ 
+-void NotifyWasmModuleBytes(i::Isolate* isolate,
+-                           Local<Context> context,
+-                           const WasmModuleBytesOrigin origin,
+-                           const base::Vector<const uint8_t> bytes) {
+-  WasmModuleBytesCallback callback = isolate->wasm_module_bytes_callback();
+-  if (!callback) {
+-    return;
+-  }
+-  callback(context, origin, bytes.data(), bytes.size());
+-}
+-
+ }  // namespace
+ 
+ // WebAssembly.compile(bytes, options) -> Promise
+@@ -774,8 +763,6 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     resolver->OnCompilationFailed(thrower.Reify());
+     return;
+   }
+-  NotifyWasmModuleBytes(i_isolate, context, WasmModuleBytesOrigin::kCompile,
+-                        bytes.as_vector());
+   auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
+   CompileTimeImports compile_imports =
+       i::WasmJs::CompileTimeImportsFromArgument(
+@@ -790,7 +777,8 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   }
+   i::wasm::GetWasmEngine()->AsyncCompile(
+       i_isolate, enabled_features, std::move(compile_imports),
+-      std::move(resolver), std::move(bytes), js_api_scope.api_name());
++      std::move(resolver), std::move(bytes), js_api_scope.api_name(),
++      WasmModuleBytesOrigin::kCompile);
+ }
+ 
+ void WasmStreamingCallbackForTesting(
+@@ -1007,8 +995,6 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+ 
+   if (bytes.empty()) return js_api_scope.AssertException();
+ 
+-  NotifyWasmModuleBytes(i_isolate, isolate->GetCurrentContext(),
+-                        WasmModuleBytesOrigin::kModule, bytes.as_vector());
+   auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
+   CompileTimeImports compile_imports =
+       i::WasmJs::CompileTimeImportsFromArgument(
+@@ -1021,7 +1007,7 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+ 
+   maybe_module_obj = i::wasm::GetWasmEngine()->SyncCompile(
+       i_isolate, enabled_features, std::move(compile_imports), &thrower,
+-      std::move(bytes));
++      std::move(bytes), {}, WasmModuleBytesOrigin::kModule);
+ 
+   i::DirectHandle<i::WasmModuleObject> module_obj;
+   if (!maybe_module_obj.ToHandle(&module_obj)) return;
+@@ -1356,8 +1342,6 @@ void WebAssemblyInstantiateImpl(
+     compilation_resolver->OnCompilationFailed(thrower.Reify());
+     return;
+   }
+-  NotifyWasmModuleBytes(i_isolate, context, WasmModuleBytesOrigin::kInstantiate,
+-                        bytes.as_vector());
+ 
+   auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
+   CompileTimeImports compile_imports =
+@@ -1375,7 +1359,7 @@ void WebAssemblyInstantiateImpl(
+   i::wasm::GetWasmEngine()->AsyncCompile(
+       i_isolate, enabled_features, std::move(compile_imports),
+       std::move(compilation_resolver), std::move(bytes),
+-      js_api_scope.api_name());
++      js_api_scope.api_name(), WasmModuleBytesOrigin::kInstantiate);
+ }
+ 
+ namespace {
+diff --git a/src/wasm/wasm-serialization.cc b/src/wasm/wasm-serialization.cc
+index 3e995ec..bb26da9 100644
+--- a/src/wasm/wasm-serialization.cc
++++ b/src/wasm/wasm-serialization.cc
+@@ -1259,8 +1259,9 @@ MaybeDirectHandle<WasmModuleObject> DeserializeNativeModule(
+     PublishDetectedFeatures(detected_features, isolate, true);
+   }
+ 
+-  DirectHandle<Script> script =
+-      wasm_engine->GetOrCreateScript(isolate, shared_native_module, source_url);
++  DirectHandle<Script> script = wasm_engine->GetOrCreateScript(
++      isolate, shared_native_module, source_url,
++      v8::WasmModuleBytesOrigin::kDeserialized);
+   DirectHandle<WasmModuleObject> module_object =
+       WasmModuleObject::New(isolate, script);
+ 
+diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
+index 08b08c4..b90b5c9 100644
+--- a/test/cctest/test-api.cc
++++ b/test/cctest/test-api.cc
+@@ -34254,10 +34254,15 @@ namespace {
+ 
+ struct RebCompiledScriptRecord {
+   v8::CompiledScriptKind kind;
++  v8::CompiledScriptOutcome outcome;
+   int script_id;
+   int line_offset;
+   int column_offset;
+   std::string source;
++  // The code units the callback saw, which UTF-8 cannot keep for a lone
++  // surrogate.
++  std::u16string source_units;
++  bool source_empty;
+   std::string name;
+   int creator_script_id;
+   int creator_position;
+@@ -34265,6 +34270,7 @@ struct RebCompiledScriptRecord {
+ 
+ std::vector<RebCompiledScriptRecord> reb_compiled_scripts;
+ bool reb_compiled_scripts_enabled = false;
++int reb_compiled_scripts_enabled_checks = 0;
+ 
+ std::string RebUtf8(v8::Isolate* isolate, v8::Local<v8::String> value) {
+   if (value.IsEmpty()) return {};
+@@ -34272,12 +34278,21 @@ std::string RebUtf8(v8::Isolate* isolate, v8::Local<v8::String> value) {
+   return std::string(*utf8, utf8.length());
+ }
+ 
++std::u16string RebUnits(v8::Isolate* isolate, v8::Local<v8::String> value) {
++  if (value.IsEmpty()) return {};
++  v8::String::Value units(isolate, value);
++  return std::u16string(reinterpret_cast<const char16_t*>(*units),
++                        static_cast<size_t>(units.length()));
++}
++
+ void RebRecordCompiledScript(const v8::CompiledScript& script) {
+   v8::Isolate* isolate = v8::Isolate::GetCurrent();
+   reb_compiled_scripts.push_back(
+-      {script.kind, script.script_id, script.line_offset, script.column_offset,
+-       RebUtf8(isolate, script.source), RebUtf8(isolate, script.name),
+-       script.creator_script_id, script.creator_position});
++      {script.kind, script.outcome, script.script_id, script.line_offset,
++       script.column_offset, RebUtf8(isolate, script.source),
++       RebUnits(isolate, script.source), script.source.IsEmpty(),
++       RebUtf8(isolate, script.name), script.creator_script_id,
++       script.creator_position});
+ }
+ 
+ class RebCompiledScriptScope {
+@@ -34286,8 +34301,11 @@ class RebCompiledScriptScope {
+       : isolate_(isolate) {
+     reb_compiled_scripts.clear();
+     reb_compiled_scripts_enabled = enabled;
+-    isolate_->SetCompiledScriptCallback(
+-        RebRecordCompiledScript, [] { return reb_compiled_scripts_enabled; });
++    reb_compiled_scripts_enabled_checks = 0;
++    isolate_->SetCompiledScriptCallback(RebRecordCompiledScript, [] {
++      ++reb_compiled_scripts_enabled_checks;
++      return reb_compiled_scripts_enabled;
++    });
+   }
+   ~RebCompiledScriptScope() {
+     isolate_->SetCompiledScriptCallback(nullptr, nullptr);
+@@ -34462,6 +34480,485 @@ TEST(RebNativeCompiledScriptStreaming) {
+   CHECK_EQ(v8::CompiledScriptKind::kModule, module.kind);
+ }
+ 
++namespace {
++
++// The one record a compile that did not succeed left, found by its source.
++const RebCompiledScriptRecord& RebFailedCompile(
++    v8::CompiledScriptKind kind, v8::CompiledScriptOutcome outcome,
++    const std::string& source_part) {
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    if (record.kind == kind && record.outcome == outcome &&
++        record.source.find(source_part) != std::string::npos) {
++      CHECK_EQ(0, record.script_id);
++      CHECK_EQ(0, record.creator_script_id);
++      return record;
++    }
++  }
++  FATAL("No failed compile record has source part: %s", source_part.c_str());
++}
++
++}  // namespace
++
++TEST(RebNativeCompiledScriptSyntaxErrors) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebCompiledScriptScope capture(isolate);
++  {
++    // A script the parser rejects reports its text, name and offsets.
++    v8::ScriptOrigin origin(v8_str("https://example.test/bad.js"), 4, 2);
++    v8::ScriptCompiler::Source source(v8_str("var = ;"), origin);
++    v8::TryCatch try_catch(isolate);
++    CHECK(v8::ScriptCompiler::Compile(env.local(), &source).IsEmpty());
++    CHECK(try_catch.HasCaught());
++    CHECK_EQ(1u, reb_compiled_scripts.size());
++    const RebCompiledScriptRecord& record = reb_compiled_scripts[0];
++    CHECK(record.kind == v8::CompiledScriptKind::kScript);
++    CHECK(record.outcome == v8::CompiledScriptOutcome::kSyntaxError);
++    CHECK_EQ(0, record.script_id);
++    CHECK_EQ(std::string("var = ;"), record.source);
++    CHECK_EQ(std::string("https://example.test/bad.js"), record.name);
++    CHECK_EQ(4, record.line_offset);
++    CHECK_EQ(2, record.column_offset);
++    // The compile's exception is still what the embedder sees.
++    CHECK(try_catch.Exception()->IsNativeError());
++  }
++  reb_compiled_scripts.clear();
++  {
++    v8::ScriptOrigin origin(v8_str("https://example.test/bad.mjs"), 0, 0, false,
++                            -1, Local<v8::Value>(), false, false, true);
++    v8::ScriptCompiler::Source source(v8_str("export const = ;"), origin);
++    v8::TryCatch try_catch(isolate);
++    CHECK(v8::ScriptCompiler::CompileModule(isolate, &source).IsEmpty());
++    CHECK_EQ(1u, reb_compiled_scripts.size());
++    CHECK(reb_compiled_scripts[0].kind == v8::CompiledScriptKind::kModule);
++    CHECK(reb_compiled_scripts[0].outcome ==
++          v8::CompiledScriptOutcome::kSyntaxError);
++    CHECK_EQ(std::string("export const = ;"), reb_compiled_scripts[0].source);
++  }
++  reb_compiled_scripts.clear();
++  {
++    // The wrapped function an inline event handler becomes.
++    v8::ScriptCompiler::Source source(v8_str("return +;"));
++    v8::TryCatch try_catch(isolate);
++    CHECK(v8::ScriptCompiler::CompileFunction(env.local(), &source).IsEmpty());
++    CHECK_EQ(1u, reb_compiled_scripts.size());
++    CHECK(reb_compiled_scripts[0].kind == v8::CompiledScriptKind::kFunction);
++    CHECK(reb_compiled_scripts[0].outcome ==
++          v8::CompiledScriptOutcome::kSyntaxError);
++    CHECK_EQ(std::string("return +;"), reb_compiled_scripts[0].source);
++  }
++  reb_compiled_scripts.clear();
++  // eval and the Function constructor: the page catches the SyntaxError, and
++  // the text it supplied is still recorded.
++  CompileRun("try { eval('var = 1;'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kEval,
++                   v8::CompiledScriptOutcome::kSyntaxError, "var = 1;");
++  CompileRun("try { new Function('a b'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                   v8::CompiledScriptOutcome::kSyntaxError, "a b");
++  // The same text again is a second attempt, not a cached success.
++  size_t before = reb_compiled_scripts.size();
++  CompileRun("try { eval('var = 1;'); } catch (e) {}");
++  CHECK_EQ(before + 2, reb_compiled_scripts.size());
++  CHECK(reb_compiled_scripts.back().outcome ==
++        v8::CompiledScriptOutcome::kSyntaxError);
++  // A page whose eval succeeds reports a script id and no failure.
++  reb_compiled_scripts.clear();
++  CompileRun("eval('1 + 1');");
++  CHECK(RebCompiledScriptWithSource("1 + 1").outcome ==
++        v8::CompiledScriptOutcome::kCompiled);
++  CHECK_NE(0, RebCompiledScriptWithSource("1 + 1").script_id);
++}
++
++TEST(RebNativeCompiledScriptStreamingSyntaxError) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebCompiledScriptScope capture(isolate);
++  char chunk1[] =
++      "  // This will result in a parse error.\n"
++      "  var if else then foo";
++  char chunk2[] = "  13\n";
++  const char* chunks[] = {chunk1, chunk2, "globalThis.Result = foo();",
++                          nullptr};
++  RunStreamingTest(chunks, v8::ScriptCompiler::StreamedSource::ONE_BYTE, false);
++  // One failure for the classic script and one for the module.
++  CHECK_EQ(2u, reb_compiled_scripts.size());
++  const RebCompiledScriptRecord& classic =
++      RebFailedCompile(v8::CompiledScriptKind::kScript,
++                       v8::CompiledScriptOutcome::kSyntaxError, "var if else");
++  CHECK_NE(std::string::npos, classic.source.find("globalThis.Result"));
++  RebFailedCompile(v8::CompiledScriptKind::kModule,
++                   v8::CompiledScriptOutcome::kSyntaxError, "var if else");
++}
++
++namespace {
++
++// The shape of a Trusted Types or Content-Security-Policy check: strings are
++// refused, other objects pass through unmodified.
++v8::ModifyCodeGenerationFromStringsResult RebRefuseStrings(
++    Local<Context> context, Local<Value> source, bool is_code_like) {
++  if (!source->IsString()) {
++    return {/* codegen_allowed= */ true, v8::MaybeLocal<String>()};
++  }
++  return {false, {}};
++}
++
++v8::ModifyCodeGenerationFromStringsResult RebRefuseEverything(
++    Local<Context> context, Local<Value> source, bool is_code_like) {
++  return {false, {}};
++}
++
++}  // namespace
++
++TEST(RebNativeCompiledScriptBlockedByCodeGenerationPolicy) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebCompiledScriptScope capture(isolate);
++  // The context's own switch, which a Content-Security-Policy without
++  // unsafe-eval uses.
++  env->AllowCodeGenerationFromStrings(false);
++  CompileRun("try { eval('40 + 2'); } catch (e) {}");
++  const RebCompiledScriptRecord& direct =
++      RebFailedCompile(v8::CompiledScriptKind::kEval,
++                       v8::CompiledScriptOutcome::kBlocked, "40 + 2");
++  CHECK_EQ(std::string("40 + 2"), direct.source);
++  CompileRun("try { (0, eval)('41 + 1'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kEval,
++                   v8::CompiledScriptOutcome::kBlocked, "41 + 1");
++  CompileRun("try { new Function('a', 'return a * 3'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                   v8::CompiledScriptOutcome::kBlocked, "return a * 3");
++  // A refusal compiles nothing, so nothing here reported a script.
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    if (record.outcome != v8::CompiledScriptOutcome::kBlocked) {
++      CHECK(record.kind == v8::CompiledScriptKind::kScript);
++    }
++  }
++
++  // The embedder callback, which Trusted Types and a CSP report-only path use.
++  reb_compiled_scripts.clear();
++  env->AllowCodeGenerationFromStrings(true);
++  isolate->SetModifyCodeGenerationFromStringsCallback(&RebRefuseStrings);
++  CompileRun("try { eval('50 + 5'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kEval,
++                   v8::CompiledScriptOutcome::kBlocked, "50 + 5");
++  CompileRun("try { new Function('return 6'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                   v8::CompiledScriptOutcome::kBlocked, "return 6");
++  // An object that is not a string is not code, so eval returns it and no
++  // compile was refused.
++  reb_compiled_scripts.clear();
++  CompileRun("eval(7); eval({});");
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    CHECK(record.outcome != v8::CompiledScriptOutcome::kBlocked);
++  }
++  // A refused object that is not a string reports the refusal with no text.
++  reb_compiled_scripts.clear();
++  isolate->SetModifyCodeGenerationFromStringsCallback(&RebRefuseEverything);
++  CompileRun("try { eval({}); } catch (e) {}");
++  bool found_textless = false;
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    if (record.outcome != v8::CompiledScriptOutcome::kBlocked) continue;
++    CHECK(record.kind == v8::CompiledScriptKind::kEval);
++    CHECK(record.source_empty);
++    CHECK_EQ(0, record.script_id);
++    found_textless = true;
++  }
++  CHECK(found_textless);
++  isolate->SetModifyCodeGenerationFromStringsCallback(nullptr);
++}
++
++TEST(RebNativeCompiledScriptLoneSurrogateSource) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebCompiledScriptScope capture(isolate);
++  // A string literal holding a lone high surrogate compiles, and the callback
++  // sees the code unit exactly; only its UTF-8 form needs replacing.
++  const char16_t lone[] = u"var s = '\xD800';";
++  const int lone_length =
++      static_cast<int>(std::char_traits<char16_t>::length(lone));
++  v8::Local<v8::String> literal =
++      v8::String::NewFromTwoByte(isolate,
++                                 reinterpret_cast<const uint16_t*>(lone),
++                                 v8::NewStringType::kNormal, lone_length)
++          .ToLocalChecked();
++  v8::ScriptCompiler::Source ok(literal, v8::ScriptOrigin(v8_str("lone.js")));
++  CHECK(!v8::ScriptCompiler::Compile(env.local(), &ok).IsEmpty());
++  CHECK_EQ(1u, reb_compiled_scripts.size());
++  CHECK(reb_compiled_scripts[0].outcome == v8::CompiledScriptOutcome::kCompiled);
++  CHECK(std::u16string(lone) == reb_compiled_scripts[0].source_units);
++  CHECK_EQ(static_cast<size_t>(lone_length),
++           reb_compiled_scripts[0].source_units.size());
++  CHECK(reb_compiled_scripts[0].source_units[9] == 0xD800);
++
++  // The same unit in an identifier is a syntax error whose text is still
++  // reported whole.
++  reb_compiled_scripts.clear();
++  const char16_t bad_text[] = u"var \xD800 = 1;";
++  v8::Local<v8::String> bad =
++      v8::String::NewFromTwoByte(
++          isolate, reinterpret_cast<const uint16_t*>(bad_text),
++          v8::NewStringType::kNormal,
++          static_cast<int>(std::char_traits<char16_t>::length(bad_text)))
++          .ToLocalChecked();
++  v8::ScriptCompiler::Source failed(bad, v8::ScriptOrigin(v8_str("bad.js")));
++  v8::TryCatch try_catch(isolate);
++  CHECK(v8::ScriptCompiler::Compile(env.local(), &failed).IsEmpty());
++  CHECK_EQ(1u, reb_compiled_scripts.size());
++  CHECK(reb_compiled_scripts[0].outcome ==
++        v8::CompiledScriptOutcome::kSyntaxError);
++  CHECK(std::u16string(bad_text) == reb_compiled_scripts[0].source_units);
++}
++
++TEST(RebNativeCompiledScriptInlineModuleAndHandlerAttribute) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebCompiledScriptScope capture(isolate);
++  // An inline module has no resource of its own: its name is the document's
++  // URL, fragment included.
++  v8::ScriptOrigin module_origin(v8_str("https://example.test/page#section"), 11,
++                                 5, false, -1, Local<v8::Value>(), false, false,
++                                 true);
++  v8::ScriptCompiler::Source module_source(v8_str("export const inline = 1;"),
++                                           module_origin);
++  CHECK(!v8::ScriptCompiler::CompileModule(isolate, &module_source).IsEmpty());
++  CHECK_EQ(1u, reb_compiled_scripts.size());
++  CHECK(reb_compiled_scripts[0].kind == v8::CompiledScriptKind::kModule);
++  CHECK_EQ(std::string("https://example.test/page#section"),
++           reb_compiled_scripts[0].name);
++  CHECK_EQ(11, reb_compiled_scripts[0].line_offset);
++  CHECK_EQ(5, reb_compiled_scripts[0].column_offset);
++  CHECK_NE(0, reb_compiled_scripts[0].script_id);
++
++  // An attribute handler is a wrapped function named for its document.
++  reb_compiled_scripts.clear();
++  v8::ScriptOrigin handler_origin(v8_str("https://example.test/page"), 20, 9);
++  v8::ScriptCompiler::Source handler_source(v8_str("return event.type;"),
++                                            handler_origin);
++  v8::Local<v8::String> argument = v8_str("event");
++  CHECK(!v8::ScriptCompiler::CompileFunction(env.local(), &handler_source, 1,
++                                             &argument)
++             .IsEmpty());
++  CHECK_EQ(1u, reb_compiled_scripts.size());
++  CHECK(reb_compiled_scripts[0].kind == v8::CompiledScriptKind::kFunction);
++  CHECK(reb_compiled_scripts[0].outcome == v8::CompiledScriptOutcome::kCompiled);
++  CHECK_EQ(std::string("return event.type;"), reb_compiled_scripts[0].source);
++  CHECK_EQ(std::string("https://example.test/page"),
++           reb_compiled_scripts[0].name);
++}
++
++TEST(RebNativeCompiledScriptFailuresDisabledRunNothing) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  env->AllowCodeGenerationFromStrings(false);
++  const auto fail_three_ways = [&]() {
++    v8::TryCatch try_catch(isolate);
++    v8::ScriptCompiler::Source source(v8_str("var = ;"));
++    CHECK(v8::ScriptCompiler::Compile(env.local(), &source).IsEmpty());
++    CompileRun("try { eval('1'); } catch (e) {}");
++    CompileRun("try { new Function('return 1'); } catch (e) {}");
++  };
++  // No callback at all: failing compiles behave as they always did.
++  fail_three_ways();
++  // A callback that says no: asked once for each compile (the syntax error,
++  // the eval and the Function constructor, plus the two scripts that carry
++  // the try blocks) and never called.
++  {
++    RebCompiledScriptScope capture(isolate, false);
++    fail_three_ways();
++    CHECK(reb_compiled_scripts.empty());
++    CHECK_EQ(5, reb_compiled_scripts_enabled_checks);
++  }
++  // The exception a failed compile leaves is the page's, untouched by the
++  // report: the embedder's TryCatch still sees the SyntaxError.
++  RebCompiledScriptScope capture(isolate);
++  v8::TryCatch try_catch(isolate);
++  v8::ScriptCompiler::Source source(v8_str("var = ;"));
++  CHECK(v8::ScriptCompiler::Compile(env.local(), &source).IsEmpty());
++  CHECK(try_catch.HasCaught());
++  CHECK(try_catch.Exception()->IsNativeError());
++  v8::String::Utf8Value text(isolate, try_catch.Exception());
++  CHECK_NOT_NULL(strstr(*text, "SyntaxError"));
++  CHECK_EQ(1u, reb_compiled_scripts.size());
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++namespace {
++
++// What V8 reported for each module object it made (include/v8-callbacks.h,
++// WasmModuleBytesOrigin).
++struct RebWasmBytesRecord {
++  v8::WasmModuleBytesOrigin origin;
++  std::vector<uint8_t> bytes;
++  bool in_expected_context;
++};
++
++std::vector<RebWasmBytesRecord> reb_wasm_bytes;
++v8::Global<v8::Context> reb_wasm_bytes_context;
++
++void RebRecordWasmBytes(v8::Local<v8::Context> context,
++                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
++                        size_t size) {
++  v8::Isolate* isolate = context->GetIsolate();
++  reb_wasm_bytes.push_back(
++      {origin, std::vector<uint8_t>(bytes, bytes + size),
++       !reb_wasm_bytes_context.IsEmpty() &&
++           context == reb_wasm_bytes_context.Get(isolate)});
++}
++
++class RebWasmBytesScope {
++ public:
++  RebWasmBytesScope(v8::Isolate* isolate, v8::Local<v8::Context> context)
++      : isolate_(isolate) {
++    reb_wasm_bytes.clear();
++    reb_wasm_bytes_context.Reset(isolate, context);
++    isolate_->SetWasmModuleBytesCallback(RebRecordWasmBytes);
++  }
++  ~RebWasmBytesScope() {
++    isolate_->SetWasmModuleBytesCallback(nullptr);
++    reb_wasm_bytes_context.Reset();
++  }
++
++ private:
++  v8::Isolate* isolate_;
++};
++
++// A module that is valid and empty: the eight header bytes and a custom
++// section named for the test, so no two tests make the same module and the
++// engine's module cache cannot hand one test another's.
++std::vector<uint8_t> RebWasmModule(const std::string& name) {
++  std::vector<uint8_t> bytes = {0, 'a', 's', 'm', 1, 0, 0, 0};
++  bytes.push_back(0);  // Custom section.
++  bytes.push_back(static_cast<uint8_t>(name.size() + 1));
++  bytes.push_back(static_cast<uint8_t>(name.size()));
++  bytes.insert(bytes.end(), name.begin(), name.end());
++  return bytes;
++}
++
++void RebSetWasmBytes(LocalContext* env, const char* global,
++                     const std::vector<uint8_t>& bytes) {
++  v8::Isolate* isolate = (*env).isolate();
++  v8::Local<v8::ArrayBuffer> buffer =
++      v8::ArrayBuffer::New(isolate, bytes.size());
++  memcpy(buffer->Data(), bytes.data(), bytes.size());
++  CHECK((*env)
++            ->Global()
++            ->Set((*env).local(), v8_str(global),
++                  v8::Uint8Array::New(buffer, 0, bytes.size()))
++            .FromJust());
++}
++
++// Runs the platform's foreground tasks until the page's own condition holds.
++void RebPumpUntil(v8::Isolate* isolate, const char* condition) {
++  while (true) {
++    // A promise already settled by a microtask must not wait for a platform
++    // task that will never come.
++    isolate->PerformMicrotaskCheckpoint();
++    if (CompileRun(condition)->BooleanValue(isolate)) return;
++    v8::platform::PumpMessageLoop(
++        i::V8::GetCurrentPlatform(), isolate,
++        v8::platform::MessageLoopBehavior::kWaitForWork);
++  }
++}
++
++}  // namespace
++
++TEST(RebNativeWasmBytesJavaScriptApi) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++
++  // new WebAssembly.Module: a synchronous compile.
++  const std::vector<uint8_t> module = RebWasmModule("module-api");
++  RebSetWasmBytes(&env, "moduleBytes", module);
++  CompileRun("var first = new WebAssembly.Module(moduleBytes);");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kModule);
++  CHECK(reb_wasm_bytes[0].bytes == module);
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++
++  // The same module made again while the isolate still holds the first is
++  // one module, so its bytes are not sent a second time.
++  CompileRun("var second = new WebAssembly.Module(moduleBytes);");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++
++  // WebAssembly.compile: an asynchronous compile of different bytes.
++  const std::vector<uint8_t> compiled = RebWasmModule("compile-api");
++  RebSetWasmBytes(&env, "compileBytes", compiled);
++  CompileRun("var compiled; WebAssembly.compile(compileBytes).then(m => { compiled = m; });");
++  RebPumpUntil(isolate, "compiled !== undefined");
++  CHECK_EQ(2u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kCompile);
++  CHECK(reb_wasm_bytes[1].bytes == compiled);
++  CHECK(reb_wasm_bytes[1].in_expected_context);
++
++  // WebAssembly.instantiate with bytes compiles and instantiates in one call.
++  const std::vector<uint8_t> instantiated = RebWasmModule("instantiate-api");
++  RebSetWasmBytes(&env, "instantiateBytes", instantiated);
++  CompileRun("var result; WebAssembly.instantiate(instantiateBytes).then(r => { result = r; });");
++  RebPumpUntil(isolate, "result !== undefined");
++  CHECK_EQ(3u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[2].origin == v8::WasmModuleBytesOrigin::kInstantiate);
++  CHECK(reb_wasm_bytes[2].bytes == instantiated);
++  CHECK(reb_wasm_bytes[2].in_expected_context);
++
++  // Instantiating a module the page already holds makes no module object.
++  CompileRun("var again; WebAssembly.instantiate(first).then(r => { again = r; });");
++  RebPumpUntil(isolate, "again !== undefined");
++  CHECK_EQ(3u, reb_wasm_bytes.size());
++}
++
++TEST(RebNativeWasmBytesEmbedderCompile) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++  // The call an ES module import of a .wasm file makes: no JavaScript API
++  // call names it, and it does not check the code generation policy.
++  env->AllowCodeGenerationFromStrings(false);
++  const std::vector<uint8_t> module = RebWasmModule("embedder-compile");
++  v8::Local<v8::WasmModuleObject> compiled =
++      v8::WasmModuleObject::Compile(isolate, {module.data(), module.size()})
++          .ToLocalChecked();
++  CHECK(!compiled.IsEmpty());
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin ==
++        v8::WasmModuleBytesOrigin::kEmbedderCompile);
++  CHECK(reb_wasm_bytes[0].bytes == module);
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++  // The module's own bytes are what the embedder can read back, so the copy
++  // the callback saw is the module the page holds.
++  CHECK(compiled->GetCompiledModule().GetWireBytesRef().size() == module.size());
++}
++
++TEST(RebNativeWasmBytesNeedNoCallback) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  // With no callback set every module path still works and reports nothing.
++  reb_wasm_bytes.clear();
++  const std::vector<uint8_t> module = RebWasmModule("no-callback");
++  RebSetWasmBytes(&env, "noCallbackBytes", module);
++  CompileRun("var held = new WebAssembly.Module(noCallbackBytes);");
++  CompileRun("var asyncHeld; WebAssembly.compile(noCallbackBytes).then(m => { asyncHeld = m; });");
++  RebPumpUntil(isolate, "asyncHeld !== undefined");
++  CHECK(reb_wasm_bytes.empty());
++  // A callback that is set afterwards hears only about modules made after it.
++  {
++    RebWasmBytesScope capture(isolate, env.local());
++    CompileRun("var held2 = new WebAssembly.Module(noCallbackBytes);");
++    CHECK(reb_wasm_bytes.empty());
++  }
++}
++#endif  // V8_ENABLE_WEBASSEMBLY
++
+ TEST(RebNativeCompiledScriptDisabledRunsNothing) {
+   LocalContext env;
+   v8::Isolate* isolate = env.isolate();
+diff --git a/test/cctest/wasm/test-streaming-compilation.cc b/test/cctest/wasm/test-streaming-compilation.cc
+index f7f19c5..008f142 100644
+--- a/test/cctest/wasm/test-streaming-compilation.cc
++++ b/test/cctest/wasm/test-streaming-compilation.cc
+@@ -383,6 +383,55 @@ ZoneBuffer GetValidCompiledModuleBytes(v8::Isolate* isolate, Zone* zone,
+   return result;
+ }
+ 
++namespace {
++
++struct RebWasmBytesRecord {
++  v8::WasmModuleBytesOrigin origin;
++  std::vector<uint8_t> bytes;
++};
++std::vector<RebWasmBytesRecord> reb_wasm_bytes;
++
++void RebRecordWasmBytes(v8::Local<v8::Context> context,
++                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
++                        size_t size) {
++  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++}
++
++}  // namespace
++
++// compileStreaming and instantiateStreaming hand V8 the module in pieces, so
++// there is no call that holds the whole of it. The module is reported when it
++// is made, once, with every byte, however the stream was cut.
++TEST_WITH_PLATFORM(RebNativeWasmBytesStreaming, MockPlatform) {
++  if (i::v8_flags.memory_balancer) return;
++  v8::Isolate* isolate = CcTest::isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = v8::Context::New(isolate);
++  v8::Context::Scope context_scope(context);
++  isolate->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++  reb_wasm_bytes.clear();
++  {
++    StreamTester tester(isolate);
++    ZoneBuffer buffer = GetValidModuleBytes(tester.zone());
++    // Cut in three, so no one chunk is the module.
++    const size_t size = buffer.end() - buffer.begin();
++    CHECK_LT(3u, size);
++    tester.OnBytesReceived(buffer.begin(), size / 3);
++    tester.OnBytesReceived(buffer.begin() + size / 3, size / 3);
++    tester.OnBytesReceived(buffer.begin() + 2 * (size / 3),
++                           size - 2 * (size / 3));
++    tester.FinishStream();
++    tester.RunCompilerTasks();
++    CHECK(tester.IsPromiseFulfilled());
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kStreaming);
++    CHECK_EQ(size, reb_wasm_bytes[0].bytes.size());
++    CHECK_EQ(0, memcmp(buffer.begin(), reb_wasm_bytes[0].bytes.data(), size));
++  }
++  isolate->SetWasmModuleBytesCallback(nullptr);
++  reb_wasm_bytes.clear();
++}
++
+ // Test that all bytes arrive before doing any compilation. FinishStream is
+ // called immediately.
+ STREAM_TEST(TestAllBytesArriveImmediatelyStreamFinishesFirst) {
+diff --git a/test/cctest/wasm/test-wasm-serialization.cc b/test/cctest/wasm/test-wasm-serialization.cc
+index 4ded28d..cc914af 100644
+--- a/test/cctest/wasm/test-wasm-serialization.cc
++++ b/test/cctest/wasm/test-wasm-serialization.cc
+@@ -6,6 +6,7 @@
+ #include <string.h>
+ 
+ #include <span>
++#include <vector>
+ 
+ #include "include/v8-wasm.h"
+ #include "src/api/api-inl.h"
+@@ -228,6 +229,49 @@ TEST(DeserializeValidModule) {
+   test.CollectGarbage();
+ }
+ 
++namespace {
++
++struct RebWasmBytesRecord {
++  v8::WasmModuleBytesOrigin origin;
++  std::vector<uint8_t> bytes;
++};
++std::vector<RebWasmBytesRecord> reb_wasm_bytes;
++
++void RebRecordWasmBytes(v8::Local<v8::Context> context,
++                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
++                        size_t size) {
++  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++}
++
++}  // namespace
++
++// A module rebuilt from V8's code cache has no JavaScript call that names its
++// bytes either. It is reported with the wire bytes the cache carried, once.
++TEST(RebNativeWasmBytesDeserialized) {
++  WasmSerializationTest test;
++  {
++    HandleScope scope(CcTest::i_isolate());
++    CcTest::isolate()->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++    reb_wasm_bytes.clear();
++    DirectHandle<WasmModuleObject> module_object;
++    CHECK(test.Deserialize().ToHandle(&module_object));
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin ==
++          v8::WasmModuleBytesOrigin::kDeserialized);
++    CHECK_EQ(test.wire_bytes().size(), reb_wasm_bytes[0].bytes.size());
++    CHECK_EQ(0, memcmp(test.wire_bytes().data(), reb_wasm_bytes[0].bytes.data(),
++                       test.wire_bytes().size()));
++    // The same module deserialized again while the isolate holds the first is
++    // not a second module.
++    DirectHandle<WasmModuleObject> again;
++    CHECK(test.Deserialize().ToHandle(&again));
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CcTest::isolate()->SetWasmModuleBytesCallback(nullptr);
++  }
++  reb_wasm_bytes.clear();
++  test.CollectGarbage();
++}
++
+ TEST(DeserializeWithSourceUrl) {
+   WasmSerializationTest test;
+   {
+diff --git a/test/cctest/wasm/test-wasm-shared-engine.cc b/test/cctest/wasm/test-wasm-shared-engine.cc
+index 33e2a8c..619748c 100644
+--- a/test/cctest/wasm/test-wasm-shared-engine.cc
++++ b/test/cctest/wasm/test-wasm-shared-engine.cc
+@@ -3,6 +3,7 @@
+ // found in the LICENSE file.
+ 
+ #include <memory>
++#include <vector>
+ 
+ #include "src/base/fpu.h"
+ #include "src/base/unique-array.h"
+@@ -210,6 +211,67 @@ TEST(RunImported) {
+   }
+ }
+ 
++namespace {
++
++// What V8 reported to the bytes callback of each isolate, in order.
++struct RebWasmBytesRecord {
++  v8::WasmModuleBytesOrigin origin;
++  std::vector<uint8_t> bytes;
++};
++std::vector<RebWasmBytesRecord> reb_wasm_bytes;
++
++void RebRecordWasmBytes(v8::Local<v8::Context> context,
++                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
++                        size_t size) {
++  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++}
++
++}  // namespace
++
++// A module another isolate made reaches this one through the engine, with no
++// JavaScript call that names its bytes. It is reported once, with its origin.
++TEST(RebNativeWasmBytesImported) {
++  SharedModule module;
++  std::vector<uint8_t> wire_bytes;
++  {
++    NewIsolateScope isolate;
++    HandleScope scope(isolate.isolate());
++    isolate.v8_isolate()->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++    reb_wasm_bytes.clear();
++    ZoneBuffer* buffer = BuildReturnConstantModule(isolate.zone(), 23);
++    DirectHandle<WasmInstanceObject> instance =
++        isolate.CompileAndInstantiate(buffer);
++    module = isolate.ExportInstance(instance);
++    // The isolate that compiled it reports it as its own compile.
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin ==
++          v8::WasmModuleBytesOrigin::kEmbedderCompile);
++    wire_bytes.assign(module->wire_bytes().begin(), module->wire_bytes().end());
++    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
++    // Importing a module the isolate already holds makes no new module.
++    reb_wasm_bytes.clear();
++    DirectHandle<WasmInstanceObject> same = isolate.ImportInstance(module);
++    CHECK_EQ(23, isolate.Run(same));
++    CHECK(reb_wasm_bytes.empty());
++  }
++  {
++    NewIsolateScope isolate;
++    HandleScope scope(isolate.isolate());
++    isolate.v8_isolate()->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++    reb_wasm_bytes.clear();
++    DirectHandle<WasmInstanceObject> instance = isolate.ImportInstance(module);
++    CHECK_EQ(23, isolate.Run(instance));
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kImported);
++    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
++    // Imported again while the isolate holds it: still one.
++    reb_wasm_bytes.clear();
++    isolate.ImportInstance(module);
++    CHECK(reb_wasm_bytes.empty());
++  }
++  reb_wasm_bytes.clear();
++}
++
+ TEST(RunThreadedBuildingSync) {
+   ThreadWithNewIsolate thread1([](NewIsolateScope* isolate) {
+     HandleScope scope(isolate->isolate());

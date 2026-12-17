@@ -55,6 +55,9 @@ enum class ArtifactKind : std::uint16_t {
   kCookieList = 12,
   // Request initiator stack frames, protocol/native-network-v3.md.
   kStack = 13,
+  // The text of the error V8 gave for a WebAssembly module it refused, kept
+  // beside the module's bytes (protocol/native-compiled-scripts-v3.md).
+  kWasmError = 14,
 };
 
 enum class ArtifactCaptureOrigin : std::uint16_t {
@@ -82,6 +85,8 @@ enum class ArtifactCaptureOrigin : std::uint16_t {
   kWebAssemblyEmbedderCompile = 16,
   kWebAssemblyImported = 17,
   kWebAssemblyDeserialized = 18,
+  // The bytes passed to WebAssembly.validate, which makes no module.
+  kWebAssemblyValidate = 19,
 };
 
 struct ArtifactHeader final {

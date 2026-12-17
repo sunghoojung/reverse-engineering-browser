@@ -1464,14 +1464,18 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
         (kind == NativeArtifactKind::kJavaScript &&
          capture_origin == NativeArtifactCaptureOrigin::kStackScript)) &&
        creator_event_id != 0) ||
-      (kind == NativeArtifactKind::kWasm &&
+      // The module's bytes, and the text of the error V8 gave for a module it
+      // refused, which names the compiled script record it explains.
+      ((kind == NativeArtifactKind::kWasm ||
+        (kind == NativeArtifactKind::kWasmError && creator_event_id != 0)) &&
        (capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyCompile ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyModule ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyInstantiate ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyStreaming ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
         capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyImported ||
-        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyDeserialized)) ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyDeserialized ||
+        capture_origin == NativeArtifactCaptureOrigin::kWebAssemblyValidate)) ||
       (kind == NativeArtifactKind::kCanvasDataUrl &&
        capture_origin == NativeArtifactCaptureOrigin::kCanvasToDataUrl && creator_event_id != 0 &&
        execution_context_id == 0) ||

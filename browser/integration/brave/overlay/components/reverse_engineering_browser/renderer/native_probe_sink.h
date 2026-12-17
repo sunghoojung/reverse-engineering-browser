@@ -658,6 +658,14 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   [[nodiscard]] bool EnableWasmBrTableSampling(const PageGuestSamplePolicy& policy) noexcept;
   void DisablePageGuestSampling() noexcept;
   void ObserveCapturedJavaScriptSwitchProgram(std::span<const std::uint8_t> program) noexcept;
+  // Whether a module V8 is handed is of interest at all: its bytes are
+  // recorded while capture is armed and sampled while br_table sampling is.
+  // V8 asks before it reads, copies or builds anything for a report, so a
+  // session that records nothing pays two atomic loads per module.
+  [[nodiscard]] bool IsWasmModuleObservationEnabled() const noexcept {
+    return wasm_br_table_sampling_.load(std::memory_order_acquire) != 0 ||
+           IsArtifactCaptureEnabled();
+  }
   // Per Wasm compile and instantiation; one atomic load until the br_table
   // shape is enabled.
   void ObserveCapturedWasmModule(const std::span<const std::uint8_t> module) noexcept {

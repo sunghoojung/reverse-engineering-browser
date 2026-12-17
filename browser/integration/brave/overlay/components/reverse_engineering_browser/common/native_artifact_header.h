@@ -55,6 +55,8 @@ enum class NativeArtifactKind : std::uint16_t {
   kResponseHeaders = 11,
   kCookieList = 12,
   kStack = 13,
+  // The text of V8's error for a Wasm module it refused, beside the bytes.
+  kWasmError = 14,
 };
 
 enum class NativeArtifactCaptureOrigin : std::uint16_t {
@@ -81,6 +83,8 @@ enum class NativeArtifactCaptureOrigin : std::uint16_t {
   kWebAssemblyEmbedderCompile = 16,
   kWebAssemblyImported = 17,
   kWebAssemblyDeserialized = 18,
+  // The bytes passed to WebAssembly.validate, which makes no module.
+  kWebAssemblyValidate = 19,
 };
 
 // Transient views: emitters must copy before returning. The script identity is

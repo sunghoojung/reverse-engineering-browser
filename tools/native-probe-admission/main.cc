@@ -2610,9 +2610,11 @@ void NativeWasmExecutionOutcomes() {
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
 #include "network_scope_tests.h"
+#include "refused_compile_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "wasm_backlog_tests.h"
+#include "wasm_module_record_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
 // thread state: nothing is allocated on a thread that never saw capture.
@@ -2742,6 +2744,20 @@ int main() {
   Run<&CompiledScriptRecordsOriginWorldAndFlags>();
   Run<&CompiledScriptReportsLoneSurrogates>();
   Run<&CompiledScriptRecordsFailedCompiles>();
+  Run<&RefusedCompileEveryRepeatIsARecord>();
+  Run<&RefusedCompileCreatorIsInTheIdentity>();
+  Run<&RefusedCompileCompleteRecordingSendsEveryText>();
+  Run<&RefusedCompileHashesInChunksAndCopiesOnce>();
+  Run<&RefusedCompileTextsThatDifferOnlyInTheTailAreNotEqual>();
+  Run<&RefusedCompileEncodesExactTextAcrossChunks>();
+  Run<&WasmModuleRecordsEveryOutcomeWithItsBytes>();
+  Run<&WasmModuleRecordsAValidatedModule>();
+  Run<&WasmModuleSecondLoadIsAnotherRecord>();
+  Run<&WasmModuleRefusedBytesAreOfferedAgain>();
+  Run<&WasmModuleBytesNeedNoContentCapture>();
+  Run<&WasmModuleErrorTextBacklogIsVisible>();
+  Run<&WasmModuleOriginsFitOnlyModules>();
+  Run<&WasmModuleReportWhileDisabledRecordsNothing>();
   Run<&CompiledScriptUndeliveredTextIsMarkedAndSentAgain>();
   Run<&CompiledScriptScopeNamesTheOrigin>();
   Run<&CompiledScriptCallbackCopiesTheScope>();

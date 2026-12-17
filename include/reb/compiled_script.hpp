@@ -27,6 +27,8 @@ enum class CompiledScriptKind : std::uint8_t {
   kFunction = 3,
   kEval = 4,
   kFunctionConstructor = 5,
+  // A WebAssembly module V8 loaded or refused. Its bytes are the "source".
+  kWasmModule = 6,
 };
 
 enum class CompiledScriptRetention : std::uint8_t {
@@ -55,6 +57,9 @@ enum class CompiledScriptOutcome : std::uint8_t {
   kBlocked = 2,
   // Anything else that threw during the compile, such as a stack overflow.
   kFailed = 3,
+  // A Wasm module only: WebAssembly.validate accepted the bytes and made no
+  // module.
+  kValidated = 4,
 };
 
 // Version 3: which feature handed the source to the compiler. Zero for eval
@@ -73,6 +78,15 @@ enum class CompiledScriptOrigin : std::uint8_t {
   // Blink's own or the embedder's script: extensions, injected scripts,
   // the inspector.
   kEmbedder = 6,
+  // A Wasm module's origin is how V8 came by its bytes. Only a module has one.
+  kWasmCompile = 7,
+  kWasmModule = 8,
+  kWasmInstantiate = 9,
+  kWasmStreaming = 10,
+  kWasmEmbedderCompile = 11,
+  kWasmImported = 12,
+  kWasmDeserialized = 13,
+  kWasmValidate = 14,
 };
 
 // Version 3 flag bits.
@@ -86,9 +100,14 @@ inline constexpr std::uint32_t kCompiledScriptFlagHandlerSvgAlias = 1U << 3;
 // A window onerror handler: event, source, lineno, colno and error.
 inline constexpr std::uint32_t kCompiledScriptFlagHandlerOnerrorSignature = 1U << 4;
 inline constexpr std::uint32_t kCompiledScriptFlagHandlerNameTruncated = 1U << 5;
-inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 6) - 1U;
+// A Wasm module's record only: V8 gave an error text for the outcome, which is
+// the artifact of kind wasm_error whose creator event is the record.
+inline constexpr std::uint32_t kCompiledScriptFlagErrorText = 1U << 6;
+inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 7) - 1U;
 inline constexpr std::uint32_t kCompiledScriptHandlerFlags =
-    kCompiledScriptKnownFlags & ~kCompiledScriptFlagLoneSurrogates;
+    ((1U << 6) - 1U) & ~kCompiledScriptFlagLoneSurrogates;
+// Blink's world IDs are never negative; a larger value is not a world.
+inline constexpr std::uint32_t kCompiledScriptMaxWorld = 0x7FFFFFFFU;
 
 struct CompiledScriptPayload final {
   std::uint16_t protocol_version = kCompiledScriptPayloadVersion;
@@ -212,20 +231,23 @@ struct CompiledScriptPayload final {
       : unavailable ? digest_is_zero
                     : source_is_hashed;
   if (!(value.protocol_version >= 1 && value.protocol_version <= kCompiledScriptPayloadVersion) ||
-      value.payload_size != 128 || value.kind < 1 || value.kind > 5 || !retention_known ||
+      value.payload_size != 128 || value.kind < 1 ||
+      value.kind > static_cast<std::uint8_t>(CompiledScriptKind::kWasmModule) || !retention_known ||
       !source_valid || value.execution_context_id == 0) {
     return false;
   }
   if (!v3) {
     // Versions 1 and 2 recorded only compiles that succeeded, and only eval and
     // Function text had a creator.
-    return value.outcome == 0 && value.origin == 0 && value.script_id != 0 &&
+    return value.kind <= static_cast<std::uint8_t>(CompiledScriptKind::kFunctionConstructor) &&
+           value.outcome == 0 && value.origin == 0 && value.script_id != 0 &&
            (generated || (value.creator_script_id == 0 && value.creator_position == 0)) &&
            (value.creator_script_id != 0 || value.creator_position == 0) && value.world_id == 0 &&
            value.fetch_request_id == 0 && value.flags == 0 && value.lone_surrogate_count == 0 &&
            value.first_lone_surrogate_index == 0 &&
            std::all_of(value.handler_attribute.begin(), value.handler_attribute.end(), zero);
   }
+  const bool wasm = value.kind == static_cast<std::uint8_t>(CompiledScriptKind::kWasmModule);
   const auto origin = static_cast<CompiledScriptOrigin>(value.origin);
   const bool handler = origin == CompiledScriptOrigin::kHandlerAttribute;
   const std::size_t name_length = CompiledScriptHandlerNameLength(value.handler_attribute);
@@ -252,10 +274,39 @@ struct CompiledScriptPayload final {
     case CompiledScriptOrigin::kEmbedder:
       origin_matches_kind = value.kind >= 1 && value.kind <= 3;
       break;
+    case CompiledScriptOrigin::kWasmCompile:
+    case CompiledScriptOrigin::kWasmModule:
+    case CompiledScriptOrigin::kWasmInstantiate:
+    case CompiledScriptOrigin::kWasmStreaming:
+    case CompiledScriptOrigin::kWasmEmbedderCompile:
+    case CompiledScriptOrigin::kWasmImported:
+    case CompiledScriptOrigin::kWasmDeserialized:
+    case CompiledScriptOrigin::kWasmValidate:
+      origin_matches_kind = wasm;
+      break;
   }
-  return value.outcome <= static_cast<std::uint8_t>(CompiledScriptOutcome::kFailed) &&
-         value.origin <= static_cast<std::uint8_t>(CompiledScriptOrigin::kEmbedder) &&
-         origin_matches_kind && (!generated || value.origin == 0) &&
+  // A module has an origin of its own, and a script never has one.
+  if (wasm != (value.origin >= static_cast<std::uint8_t>(CompiledScriptOrigin::kWasmCompile))) {
+    return false;
+  }
+  const bool error_text = (value.flags & kCompiledScriptFlagErrorText) != 0;
+  // The lone surrogates of a text are three bytes each, so they and the
+  // units before the first fit inside the text.
+  const bool surrogates_fit =
+      !surrogates || (static_cast<std::uint64_t>(value.first_lone_surrogate_index) +
+                          3ULL * value.lone_surrogate_count <=
+                      value.source_length);
+  const bool world_known =
+      value.world_id == kCompiledScriptUnknownWorld || value.world_id <= kCompiledScriptMaxWorld;
+  return value.outcome <= static_cast<std::uint8_t>(wasm ? CompiledScriptOutcome::kValidated
+                                                         : CompiledScriptOutcome::kFailed) &&
+         value.origin <= static_cast<std::uint8_t>(CompiledScriptOrigin::kWasmValidate) &&
+         origin_matches_kind && (!generated || value.origin == 0) && surrogates_fit &&
+         world_known &&
+         // A module's text is bytes and has no lone surrogates; its error text
+         // belongs to an outcome that has one.
+         (!wasm || !surrogates) &&
+         (!error_text || (wasm && value.outcome >= 1 && value.outcome <= 3)) &&
          // Only a compile that produced a script has a V8 script ID.
          ((value.outcome == 0) == (value.script_id != 0)) &&
          (value.creator_script_id != 0 || value.creator_position == 0) &&

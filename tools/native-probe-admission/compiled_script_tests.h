@@ -12,6 +12,7 @@ using reb::NativeCompiledScriptKind;
 using Retention = reb::CompiledScriptRetention;
 
 struct CapturedScriptSource final {
+  reb::NativeArtifactKind kind = reb::NativeArtifactKind::kUnknown;
   reb::NativeArtifactCaptureOrigin origin = reb::NativeArtifactCaptureOrigin::kUnknown;
   std::uint64_t creator_event_id = 0;
   std::uint64_t execution_context_id = 0;
@@ -49,13 +50,14 @@ bool CaptureCompiledSource(reb::NativeArtifactKind kind,
                            std::span<const std::uint8_t> content,
                            const reb::NativeRuntimeScript&,
                            std::uint64_t credit) noexcept {
-  assert(kind == reb::NativeArtifactKind::kJavaScript);
+  assert(kind == reb::NativeArtifactKind::kJavaScript || kind == reb::NativeArtifactKind::kWasm ||
+         kind == reb::NativeArtifactKind::kWasmError);
   if (refuse_compiled_sources) {
     sink.ReleaseArtifactCredit(credit);
     return false;
   }
   compiled_sources.push_back(
-      {origin, creator_event_id, execution_context_id, frame_id, std::string(url),
+      {kind, origin, creator_event_id, execution_context_id, frame_id, std::string(url),
        content.size() <= 4096 ? std::vector<std::uint8_t>(content.begin(), content.end())
                               : std::vector<std::uint8_t>(),
        content.size(), credit});
@@ -544,7 +546,7 @@ void CompiledScriptReportsLoneSurrogates() {
 }
 
 // A compile that produced no script is a record of its own: no script ID, the
-// text V8 refused, and one record for a repeat.
+// text V8 refused, and a record for every repeat (refused_compile_tests.h).
 void CompiledScriptRecordsFailedCompiles() {
   ConfigureCompiledScripts(true);
   const auto source = ScriptBytes(9);
@@ -557,16 +559,15 @@ void CompiledScriptRecordsFailedCompiles() {
   assert(payload.origin == static_cast<std::uint8_t>(NativeCompiledScriptOrigin::kFetched));
   assert(RetentionOf(payload) == Value(Retention::kNetworkFetched));
   assert(compiled_sources.empty());
-  // The same failure again is one record. A different position, outcome or
-  // text is another.
-  sink.RecordCompiledScript(failed);
-  assert(compiled_events.size() == 1);
-  failed.start_line = 13;
+  // The same failure again is a record again: V8 refused it again.
   sink.RecordCompiledScript(failed);
   assert(compiled_events.size() == 2);
+  failed.start_line = 13;
+  sink.RecordCompiledScript(failed);
+  assert(compiled_events.size() == 3);
   failed.outcome = NativeCompiledScriptOutcome::kFailed;
   sink.RecordCompiledScript(failed);
-  assert(compiled_events.size() == 3 && LastCompiledScript().outcome == 3);
+  assert(compiled_events.size() == 4 && LastCompiledScript().outcome == 3);
   // A failed compile never takes the slot of a script ID.
   assert(sink.CompiledScriptNeedsRecord(kCompiledContext, 1));
 

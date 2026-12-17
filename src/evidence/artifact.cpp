@@ -140,10 +140,16 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
        header.creator_event_id == 0)) {
     return false;
   }
+  // The error text of a refused module belongs to the compiled script record
+  // that names it.
+  if (header.kind == ArtifactKind::kWasmError && header.creator_event_id == 0) {
+    return false;
+  }
   const bool valid_kind =
       header.kind == ArtifactKind::kJavaScript || header.kind == ArtifactKind::kWasm ||
-      header.kind == ArtifactKind::kSourceMap || header.kind == ArtifactKind::kResponseBody ||
-      header.kind == ArtifactKind::kCanvasDataUrl || header.kind == ArtifactKind::kBytecodeBuffer ||
+      header.kind == ArtifactKind::kWasmError || header.kind == ArtifactKind::kSourceMap ||
+      header.kind == ArtifactKind::kResponseBody || header.kind == ArtifactKind::kCanvasDataUrl ||
+      header.kind == ArtifactKind::kBytecodeBuffer ||
       header.kind == ArtifactKind::kWasmGuestAdapter || IsNetworkRequestArtifact(header.kind) ||
       header.kind == ArtifactKind::kStack;
   const bool valid_origin =
@@ -164,7 +170,8 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyStreaming ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
       header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
-      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized;
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized ||
+      header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyValidate;
   const bool compatible_origin =
       header.capture_origin == ArtifactCaptureOrigin::kNetworkRequest ||
       header.capture_origin == ArtifactCaptureOrigin::kUnknown ||
@@ -176,14 +183,15 @@ bool IsValidArtifactHeader(const ArtifactHeader& stream_header) noexcept {
         header.capture_origin == ArtifactCaptureOrigin::kCompiledScript)) ||
       (header.kind == ArtifactKind::kStack &&
        header.capture_origin == ArtifactCaptureOrigin::kRequestStack) ||
-      (header.kind == ArtifactKind::kWasm &&
+      ((header.kind == ArtifactKind::kWasm || header.kind == ArtifactKind::kWasmError) &&
        (header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyCompile ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyModule ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyInstantiate ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyStreaming ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile ||
         header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyImported ||
-        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized)) ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyDeserialized ||
+        header.capture_origin == ArtifactCaptureOrigin::kWebAssemblyValidate)) ||
       (header.kind == ArtifactKind::kCanvasDataUrl &&
        header.capture_origin == ArtifactCaptureOrigin::kCanvasToDataUrl) ||
       (header.kind == ArtifactKind::kBytecodeBuffer &&
@@ -228,6 +236,8 @@ const char* ArtifactKindName(const ArtifactKind kind) noexcept {
       return "cookie_list";
     case ArtifactKind::kStack:
       return "stack";
+    case ArtifactKind::kWasmError:
+      return "wasm_error";
     case ArtifactKind::kUnknown:
       return "unknown";
   }
@@ -270,6 +280,8 @@ const char* ArtifactCaptureOriginName(const ArtifactCaptureOrigin origin) noexce
       return "webassembly_imported";
     case ArtifactCaptureOrigin::kWebAssemblyDeserialized:
       return "webassembly_deserialized";
+    case ArtifactCaptureOrigin::kWebAssemblyValidate:
+      return "webassembly_validate";
     case ArtifactCaptureOrigin::kUnknown:
       return "unknown";
   }

@@ -115,7 +115,8 @@ bool ParseManifestRecord(const std::string_view line,
         capture_origin != "stack_script" && capture_origin != "compiled_script" &&
         capture_origin != "webassembly_streaming" &&
         capture_origin != "webassembly_embedder_compile" &&
-        capture_origin != "webassembly_imported" && capture_origin != "webassembly_deserialized") {
+        capture_origin != "webassembly_imported" && capture_origin != "webassembly_deserialized" &&
+        capture_origin != "webassembly_validate") {
       return false;
     }
     position = origin_end + std::string_view("\",\"kind\":\"").size();
@@ -131,7 +132,8 @@ bool ParseManifestRecord(const std::string_view line,
   if (kind != "javascript" && kind != "wasm" && kind != "source_map" && kind != "response_body" &&
       kind != "canvas_data_url" && kind != "bytecode_buffer" && kind != "wasm_guest_adapter" &&
       kind != "request_body" && kind != "request_target" && kind != "request_headers" &&
-      kind != "response_headers" && kind != "cookie_list" && kind != "stack") {
+      kind != "response_headers" && kind != "cookie_list" && kind != "stack" &&
+      kind != "wasm_error") {
     return false;
   }
   // Request content and header blocks are created by one browser network record
@@ -152,7 +154,9 @@ bool ParseManifestRecord(const std::string_view line,
       ((kind == "stack") != (capture_origin == "request_stack")) ||
       ((capture_origin == "request_stack" || capture_origin == "stack_script") &&
        !creator_event_id) ||
-      (capture_origin.starts_with("webassembly_") && kind != "wasm") ||
+      (capture_origin.starts_with("webassembly_") && kind != "wasm" && kind != "wasm_error") ||
+      (kind == "wasm_error" &&
+       (!capture_origin.starts_with("webassembly_") || !creator_event_id)) ||
       (capture_origin == "canvas_to_data_url" && kind != "canvas_data_url") ||
       (capture_origin == "runtime_typed_array" && kind != "bytecode_buffer") ||
       (capture_origin == "native_wasm_guest" && kind != "bytecode_buffer" &&

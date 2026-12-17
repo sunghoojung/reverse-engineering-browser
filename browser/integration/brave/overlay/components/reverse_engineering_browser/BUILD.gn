@@ -116,6 +116,7 @@ component("renderer_sink") {
     "common/native_probe_event.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
+    "common/native_script_source.h",
     "common/native_tab_link.h",
     "common/native_vm_dispatch_emit.h",
     "common/native_worker_source.cc",

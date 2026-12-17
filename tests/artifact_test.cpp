@@ -571,5 +571,58 @@ int main() {
     if (reb::IsValidArtifactHeader(header))
       return 1;
   }
+  // A module V8 loaded or refused, and the error text it gave: every module
+  // origin carries the bytes, the error text names the record it explains,
+  // and WebAssembly.validate has an origin of its own.
+  reb::ArtifactHeader module;
+  module.kind = reb::ArtifactKind::kWasm;
+  module.session_id = 1;
+  module.artifact_id = 2;
+  module.content_size = 8;
+  module.url_size = 24;
+  module.mime_type_size = 24;
+  module.execution_context_id = 3;
+  module.creator_event_id = 9;
+  for (const auto origin : {reb::ArtifactCaptureOrigin::kWebAssemblyCompile,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyModule,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyInstantiate,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyStreaming,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyEmbedderCompile,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyImported,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyDeserialized,
+                            reb::ArtifactCaptureOrigin::kWebAssemblyValidate}) {
+    module.capture_origin = origin;
+    for (const auto kind : {reb::ArtifactKind::kWasm, reb::ArtifactKind::kWasmError}) {
+      module.kind = kind;
+      if (!reb::IsValidArtifactHeader(module)) {
+        std::cerr << "Wasm module artifact rejected\n";
+        return 1;
+      }
+    }
+    module.kind = reb::ArtifactKind::kJavaScript;
+    if (reb::IsValidArtifactHeader(module)) {
+      std::cerr << "JavaScript artifact accepted with a Wasm origin\n";
+      return 1;
+    }
+  }
+  module.capture_origin = reb::ArtifactCaptureOrigin::kWebAssemblyValidate;
+  module.kind = reb::ArtifactKind::kWasmError;
+  if (std::string_view(reb::ArtifactKindName(module.kind)) != "wasm_error" ||
+      std::string_view(reb::ArtifactCaptureOriginName(module.capture_origin)) !=
+          "webassembly_validate") {
+    std::cerr << "Wasm error artifact names changed\n";
+    return 1;
+  }
+  module.creator_event_id = 0;
+  if (reb::IsValidArtifactHeader(module)) {
+    std::cerr << "Wasm error text accepted without its record\n";
+    return 1;
+  }
+  module.creator_event_id = 9;
+  module.capture_origin = reb::ArtifactCaptureOrigin::kCompiledScript;
+  if (reb::IsValidArtifactHeader(module)) {
+    std::cerr << "Wasm error text accepted with a script origin\n";
+    return 1;
+  }
   return 0;
 }

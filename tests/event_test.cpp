@@ -260,6 +260,111 @@ bool CheckScriptCompiledVersion3() {
   return ok;
 }
 
+// A WebAssembly module's record pairs a module origin with the module kind,
+// has the outcome "validated" for no module made, and has no lone surrogates.
+bool CheckScriptCompiledWasmModule() {
+  using Origin = reb::CompiledScriptOrigin;
+  using Outcome = reb::CompiledScriptOutcome;
+  const auto accepted = [](const reb::CompiledScriptPayload& payload) {
+    return reb::IsValidEvent(ScriptCompiledRecord(payload));
+  };
+  const auto module = [] {
+    auto p = QueuedEvalPayload();
+    p.kind = static_cast<std::uint8_t>(reb::CompiledScriptKind::kWasmModule);
+    p.creator_script_id = 0;
+    p.creator_position = 0;
+    p.origin = static_cast<std::uint8_t>(Origin::kWasmCompile);
+    p.world_id = 0;
+    return p;
+  };
+  const auto refused = [&](auto mutate) {
+    auto bad = module();
+    mutate(bad);
+    return !accepted(bad);
+  };
+  bool ok = accepted(module());
+  for (std::uint8_t origin = 7; origin <= 14; ++origin) {
+    auto p = module();
+    p.origin = origin;
+    ok = ok && accepted(p);
+  }
+  ok = ok && refused([](auto& p) { p.origin = 15; });
+  // A module has an origin of its own, and a script has none of them.
+  ok = ok && refused([](auto& p) { p.origin = 0; });
+  ok = ok && refused([](auto& p) { p.origin = static_cast<std::uint8_t>(Origin::kFetched); });
+  ok = ok && refused([](auto& p) {
+         p.kind = static_cast<std::uint8_t>(reb::CompiledScriptKind::kScript);
+       });
+  // Bytes V8 refused have no script, and WebAssembly.validate says yes with
+  // outcome 4. A script has no such outcome.
+  for (std::uint8_t outcome = 1; outcome <= 4; ++outcome) {
+    auto p = module();
+    p.outcome = outcome;
+    p.script_id = 0;
+    ok = ok && accepted(p);
+    p.script_id = 3;
+    ok = ok && !accepted(p);
+  }
+  ok = ok && refused([](auto& p) {
+         p.outcome = 5;
+         p.script_id = 0;
+       });
+  auto classic = QueuedEvalPayload();
+  classic.kind = static_cast<std::uint8_t>(reb::CompiledScriptKind::kScript);
+  classic.creator_script_id = 0;
+  classic.creator_position = 0;
+  classic.outcome = static_cast<std::uint8_t>(Outcome::kValidated);
+  classic.script_id = 0;
+  ok = ok && !accepted(classic);
+  // The error text goes with a refusal that has one.
+  for (std::uint8_t outcome = 0; outcome <= 4; ++outcome) {
+    auto p = module();
+    p.outcome = outcome;
+    p.script_id = outcome == 0 ? 3 : 0;
+    p.flags = reb::kCompiledScriptFlagErrorText;
+    ok = ok && (accepted(p) == (outcome >= 1 && outcome <= 3));
+  }
+  auto script_with_error = QueuedEvalPayload();
+  script_with_error.flags = reb::kCompiledScriptFlagErrorText;
+  ok = ok && !accepted(script_with_error);
+  // A module's bytes have no lone surrogates.
+  ok = ok && refused([](auto& p) {
+         p.flags = reb::kCompiledScriptFlagLoneSurrogates;
+         p.lone_surrogate_count = 1;
+       });
+  // Before version 3 there were no modules.
+  ok = ok && refused([](auto& p) {
+         p.protocol_version = 2;
+         p.origin = 0;
+       });
+  // The surrogates and the first index fit inside the text, and a world is a
+  // small number or unknown.
+  auto lone = classic;
+  lone.outcome = 0;
+  lone.script_id = 9;
+  lone.flags = reb::kCompiledScriptFlagLoneSurrogates;
+  lone.lone_surrogate_count = 10;
+  lone.first_lone_surrogate_index = 2;
+  ok = ok && accepted(lone);
+  lone.first_lone_surrogate_index = 3;
+  ok = ok && !accepted(lone);
+  lone.lone_surrogate_count = 0xFFFFFFFFU;
+  lone.first_lone_surrogate_index = 0;
+  ok = ok && !accepted(lone);
+  auto world = classic;
+  world.outcome = 0;
+  world.script_id = 9;
+  world.world_id = reb::kCompiledScriptMaxWorld;
+  ok = ok && accepted(world);
+  world.world_id = reb::kCompiledScriptMaxWorld + 1;
+  ok = ok && !accepted(world);
+  world.world_id = reb::kCompiledScriptUnknownWorld;
+  ok = ok && accepted(world);
+  if (!ok)
+    std::cerr << "script_compiled Wasm module validation rejected or accepted the wrong record\n";
+  return ok;
+}
+
 bool CheckJsonReuse() {
   reb::EventRecord event =
       reb::MakeEvent(reb::EventCategory::kCanvas, reb::EventType::kApiCall, 1, 2, 3);
@@ -366,6 +471,8 @@ int main() {
     std::cerr << "VM dispatch event type contract failed\n";
     return 1;
   }
-  return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckScriptCompiledVersion3() ? 0
-                                                                                              : 1;
+  return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckScriptCompiledVersion3() &&
+                 CheckScriptCompiledWasmModule()
+             ? 0
+             : 1;
 }

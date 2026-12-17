@@ -280,6 +280,15 @@ it.
   `REB_NATIVE_JS_INVOCATION_DIGESTS=0` opts out in Content mode. A Brave
   without invocation capture starts without the saved sites, so it records
   no digests either.
+- A complete recording (`REB_COMPLETE_RECORDING=1`, off by default, only beside
+  request content) is sensitive capture: it holds page source, Wasm module
+  bytes, event copies and every step the page's code took. It also slows the
+  page and lets its threads wait for the recorder, which a page can notice, so
+  use it only on owned or explicitly authorized targets, never for passive
+  observation of a public site. Its files are user-only, `capture clear` removes
+  them, evidence packages never contain them, and it stops visibly at the
+  artifact receiver's disk reserve. See
+  [Native recording stream](protocol/native-recording-stream-v1.md).
 - Enable sensitive capture only when the authorization for that session
   specifically covers the data being collected. Keep the capture bounded, audit
   the action, and document new capture paths, their limits and explicit export-copy checks.

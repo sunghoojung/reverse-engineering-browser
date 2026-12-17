@@ -73,6 +73,34 @@ pub fn scripted() -> Vec<u64> {
     w.finish().0
 }
 
+/// As `scripted`, with the scripts of the two functions written with a fifth
+/// word that says where their text starts in its resource (`None`: a record
+/// of four words).
+pub fn scripted_at(origins: [Option<(i32, i32)>; 2]) -> Vec<u64> {
+    use super::{
+        js_ref::{JI::*, func, i},
+        reference::NO_CALLER,
+    };
+    let mut w = World::new();
+    let fns = w.define_js_at(
+        vec![
+            func(vec![i(Ldar(0)), i(Return)]),
+            func(vec![i(Ldar(0)), i(Return)]),
+        ],
+        |number| origins[number as usize].map(origin_word),
+    );
+    for f in fns {
+        let _ = w.js_call(f, 2, NO_CALLER, 5);
+    }
+    w.finish().0
+}
+
+/// The fifth word of a `js_script`: the line offset in bits 31..0 and the
+/// column offset in bits 63..32, each a 32-bit two's complement number.
+pub fn origin_word((line, column): (i32, i32)) -> u64 {
+    line as u32 as u64 | (column as u32 as u64) << 32
+}
+
 pub fn open(disk: &Disk, stream: u64) -> StreamReader {
     let recording = Recording::open(disk.session()).unwrap().unwrap();
     let reader = StreamReader::open(

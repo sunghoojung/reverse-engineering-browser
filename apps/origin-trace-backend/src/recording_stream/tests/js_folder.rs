@@ -527,7 +527,17 @@ fn check_stream(
         ) {
             Text::Same => {}
             Text::Lossy => s.report.lossy += 1,
-            Text::Differs(what) => s.problem(format!("script {}: {what}", script.id)),
+            Text::Differs(what) => s.problem(format!(
+                "script {} ({}): {what}",
+                script.id,
+                match script.origin {
+                    Some(o) => format!(
+                        "starts at line offset {}, column offset {}",
+                        o.line_offset, o.column_offset
+                    ),
+                    None => "origin not recorded".to_string(),
+                }
+            )),
         }
     }
     let unseen = fs::read_dir(case.join("scripts"))

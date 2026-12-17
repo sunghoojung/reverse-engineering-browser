@@ -349,6 +349,16 @@ impl World {
     /// Stores the bytecode table and then each function; returns their
     /// numbers.
     pub fn define_js(&mut self, fns: Vec<JsFn>) -> Vec<u32> {
+        self.define_js_at(fns, |_| None)
+    }
+
+    /// As `define_js`, with a `js_script` of five words for each function
+    /// number `origin` gives a fifth word to.
+    pub fn define_js_at(
+        &mut self,
+        fns: Vec<JsFn>,
+        origin: impl Fn(u32) -> Option<u64>,
+    ) -> Vec<u32> {
         self.w.blob(1, table_json().as_bytes());
         fns.into_iter()
             .map(|f| {
@@ -357,11 +367,12 @@ impl World {
                 let number = self.js.fns.len() as u32;
                 // Script ID 0 is no script, so the scripts count from 1.
                 let script = number as u64 + 1;
-                self.w.script(
+                self.w.script_at(
                     script,
                     &format!("function f{number}(a) {{ return a + {number}; }}"),
                     Some(&format!("https://example.test/f{number}.js")),
                     0,
+                    origin(number),
                 );
                 self.w
                     .record(0x10, number as u64, &[script | 1 << 32, 100 << 32, blob, 0]);

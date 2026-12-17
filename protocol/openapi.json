@@ -28656,7 +28656,7 @@
       },
       "RecordingTextLocation": {
         "type": "object",
-        "description": "Where the source text of a JavaScript function's script is stored in the stream, from its js_script record: the blob that holds it and the SHA-256 of that blob, never the text. get_recording_functions reads say it; steps do not. The length was checked by the reader against the bytes of the blob. A script with flag 8 (V8 had no source for it) has missing true and no blob; the stream is then not whole in its JavaScript.",
+        "description": "Where the source text of a JavaScript function's script is stored in the stream, from its js_script record: the blob that holds it and the SHA-256 of that blob, never the text. get_recording_functions reads say it; steps do not. The length was checked by the reader against the bytes of the blob. A script with flag 8 (V8 had no source for it) has missing true and no blob; the stream is then not whole in its JavaScript. line_offset and column_offset say where the text starts in the resource the embedder took it from (the lines before it, and the columns before it on its first line), and a line and column made from a source position of the script must add them. A js_script record of four words (a recorder with the JavaScript patch alone) holds no offsets: origin_recorded is then false and both offsets are null, which is not 0.",
         "additionalProperties": false,
         "required": [
           "script_id",
@@ -28666,7 +28666,10 @@
           "name_blob",
           "name_sha256",
           "flags",
-          "missing"
+          "missing",
+          "origin_recorded",
+          "line_offset",
+          "column_offset"
         ],
         "properties": {
           "script_id": {
@@ -28727,6 +28730,33 @@
           },
           "missing": {
             "type": "boolean"
+          },
+          "origin_recorded": {
+            "type": "boolean"
+          },
+          "line_offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "column_offset": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },

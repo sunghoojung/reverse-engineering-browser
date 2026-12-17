@@ -88,6 +88,15 @@ pub struct TextLocation {
     /// V8 had no text for the script, so the stream is not whole in its
     /// JavaScript.
     pub missing: bool,
+    /// The record said where the text starts in its resource. False for a
+    /// record of four words (a recorder of patch 0029 alone): the offsets are
+    /// then not recorded, which is not 0.
+    pub origin_recorded: bool,
+    /// Lines before the text in its resource (a 32-bit two's complement
+    /// number, so possibly negative); `None` when not recorded.
+    pub line_offset: Option<i32>,
+    /// Columns before the text on its first line; `None` when not recorded.
+    pub column_offset: Option<i32>,
 }
 
 /// `describe` for a function read, which adds where its script's text is.
@@ -104,6 +113,9 @@ pub fn describe_with_text(reg: &Registry, key: FuncKey) -> FnDesc {
             name_sha256: sha(script.name_blob),
             flags: script.flags,
             missing: script.flags & script_flag::NO_SOURCE != 0,
+            origin_recorded: script.origin.is_some(),
+            line_offset: script.origin.map(|o| o.line_offset),
+            column_offset: script.origin.map(|o| o.column_offset),
         });
     }
     desc

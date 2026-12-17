@@ -6,7 +6,7 @@
 use super::{
     files::{Disk, StreamSpec},
     js_ref::{JI::*, encode, func, i, table_json},
-    reader::open,
+    reader::{open, origin_word, scripted_at},
     reference::{NO_CALLER, World},
 };
 use crate::recording_stream::{build::BuildReport, error::Reason, verify::Verdict, walk::FuncKey};
@@ -258,7 +258,8 @@ fn a_script_names_text_that_is_there_and_is_text() {
     assert_eq!(refused(finish(w)).0, Reason::BadWord);
     let (mut w, _) = base();
     let text = w.w.blob(4, b"x");
-    w.w.record(0x17, 1, &[text, 1, 0, 0, 0]);
+    // (Five words are the record with its origin; six are too many.)
+    w.w.record(0x17, 1, &[text, 1, 0, 0, 0, 0]);
     assert_eq!(refused(finish(w)).0, Reason::BadWord);
 }
 
@@ -445,4 +446,125 @@ fn the_index_keeps_the_scripts() {
         "the blob's length is what the index holds"
     );
     assert!(!registry.blob(one.blob).unwrap().lone_surrogate);
+}
+
+/// The text locations the function read gives for the two functions of
+/// `scripted_at`, as the answer would show them.
+fn locations(words: Vec<u64>) -> Vec<serde_json::Value> {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    let reader = open(&disk, 1);
+    reader.build(None).unwrap();
+    let rows = reader.functions(Some(false), None, None, 10).unwrap();
+    rows.iter()
+        .map(|(row, _, _)| serde_json::to_value(row.text_location.as_ref().unwrap()).unwrap())
+        .collect()
+}
+
+#[test]
+fn the_fifth_word_holds_the_line_offset_low_and_the_column_offset_high() {
+    // Each half is a 32-bit two's complement number. The reader's own halves
+    // are checked against literal words, not against the test writer's.
+    use crate::recording_stream::registry::ScriptOrigin;
+    let at = |line_offset, column_offset| ScriptOrigin {
+        line_offset,
+        column_offset,
+    };
+    assert_eq!(ScriptOrigin::from_word(7 << 32 | 3), at(3, 7));
+    assert_eq!(ScriptOrigin::from_word(0xffff_fffe_ffff_ffff), at(-1, -2));
+    assert_eq!(
+        ScriptOrigin::from_word(0x8000_0000_7fff_ffff),
+        at(i32::MAX, i32::MIN)
+    );
+    assert_eq!(ScriptOrigin::from_word(0), at(0, 0));
+    for word in [
+        0u64,
+        1,
+        1 << 32,
+        7 << 32 | 3,
+        u64::MAX,
+        0x8000_0000_7fff_ffff,
+    ] {
+        assert_eq!(ScriptOrigin::from_word(word).to_word(), word);
+    }
+    assert_eq!(origin_word((3, 7)), 7 << 32 | 3);
+    assert_eq!(origin_word((-1, -2)), 0xffff_fffe_ffff_ffff);
+}
+
+#[test]
+fn a_script_of_five_words_says_where_its_text_starts_in_its_resource() {
+    for (first, second) in [
+        ((0, 0), (3, 7)),
+        ((-1, -2), (i32::MIN, i32::MAX)),
+        ((i32::MAX, i32::MIN), (1, -1)),
+        ((7, 3), (0, 1)),
+    ] {
+        let at = locations(scripted_at([Some(first), Some(second)]));
+        for (location, (line, column)) in at.iter().zip([first, second]) {
+            assert_eq!(location["origin_recorded"], true, "{location:#}");
+            assert_eq!(location["line_offset"], line, "{location:#}");
+            assert_eq!(location["column_offset"], column, "{location:#}");
+        }
+    }
+}
+
+#[test]
+fn a_script_of_four_words_has_no_origin_recorded_which_is_not_0() {
+    // A recorder of the JavaScript patch alone writes four words, and a stream
+    // may hold both kinds of record.
+    for origins in [[None, None], [None, Some((0, 0))], [Some((0, 0)), None]] {
+        let at = locations(scripted_at(origins));
+        for (location, origin) in at.iter().zip(origins) {
+            match origin {
+                None => {
+                    assert_eq!(location["origin_recorded"], false, "{location:#}");
+                    assert!(location["line_offset"].is_null(), "{location:#}");
+                    assert!(location["column_offset"].is_null(), "{location:#}");
+                }
+                Some(_) => {
+                    assert_eq!(location["origin_recorded"], true, "{location:#}");
+                    assert_eq!(location["line_offset"], 0, "{location:#}");
+                    assert_eq!(location["column_offset"], 0, "{location:#}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_script_record_of_another_length_is_refused() {
+    for words in [vec![0, 0, 0], vec![0, 0, 0, 8, 0, 0], vec![]] {
+        let (mut w, _) = base();
+        w.w.record(0x17, 3, &words);
+        let (reason, word, message) = refused(finish(w));
+        assert_eq!(reason, Reason::BadWord, "{} words", words.len());
+        assert!(message.contains("4 or 5 words"), "{message}");
+        assert!(word > 0);
+    }
+    // Five words, with flag 8 (no source) and any origin, are whole.
+    let (mut w, _) = base();
+    w.w.script_record_five(9, [0, 0, 0, NO_SOURCE, origin_word((4, -4))]);
+    let (verdict, report) = read(finish(w));
+    assert!(report.error.is_none(), "{:?}", report.error);
+    // The script has no text, so condition 3 fails, as it does with four words.
+    assert!(!verdict.whole);
+}
+
+#[test]
+fn the_index_keeps_the_origin_of_a_script() {
+    let words = scripted_at([Some((-5, 9)), None]);
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    open(&disk, 1).build(None).unwrap();
+    // Another reader of the same folder answers from the stored index.
+    let again = open(&disk, 1);
+    let registry = again.registry().unwrap();
+    assert_eq!(
+        registry.script(1).unwrap().origin,
+        Some(crate::recording_stream::registry::ScriptOrigin {
+            line_offset: -5,
+            column_offset: 9
+        })
+    );
+    assert_eq!(registry.script(2).unwrap().origin, None);
 }

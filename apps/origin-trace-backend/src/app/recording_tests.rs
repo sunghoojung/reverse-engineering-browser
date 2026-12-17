@@ -6,7 +6,7 @@
 use super::*;
 use crate::recording_stream::tests::{
     files::{Disk, StreamSpec},
-    reader::{looped, scripted},
+    reader::{looped, scripted, scripted_at},
 };
 use crate::validation;
 use clap::Parser;
@@ -164,6 +164,40 @@ async fn a_javascript_function_says_where_the_text_of_its_script_is() {
             .all(|item| item["function"].get("text_location").is_none()),
         "{steps:#}"
     );
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn where_a_scripts_text_starts_is_in_the_answer_and_fits_the_schema() {
+    // One script of five words (negative offsets) and one of four: the first
+    // says where its text starts, the second says it was not recorded.
+    let disk = Disk::new();
+    disk.write(
+        &[StreamSpec::new(
+            1,
+            scripted_at([Some((-5, 9)), None]),
+            "ended",
+        )],
+        true,
+    );
+    let app = app_in(disk.session()).await;
+    let reader = app.recordings.reader(disk.session(), 1).unwrap();
+    reader.set_checkpoint_interval(8);
+    reader.build(None).unwrap();
+    let listed = ask(&app, "functions", "stream=1&kind=js").await.unwrap();
+    let rows = listed["functions"].as_array().unwrap();
+    let location = |n: usize| &rows[n]["function"]["text_location"];
+    assert_eq!(location(0)["origin_recorded"], true, "{listed:#}");
+    assert_eq!(location(0)["line_offset"], -5);
+    assert_eq!(location(0)["column_offset"], 9);
+    assert_eq!(location(1)["origin_recorded"], false, "{listed:#}");
+    assert!(location(1)["line_offset"].is_null());
+    assert!(location(1)["column_offset"].is_null());
+    // One function's summary says the same.
+    let one = ask(&app, "functions", "stream=1&kind=js&id=0")
+        .await
+        .unwrap();
+    assert_eq!(one["summary"]["function"]["text_location"], *location(0));
     app.stop().await;
 }
 

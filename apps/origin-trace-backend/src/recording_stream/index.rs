@@ -14,7 +14,10 @@
 use super::{
     error::{Reason, Result, StreamError},
     inputs::{Group, Inputs, More, Open, Tail},
-    registry::{Begin, BlobInfo, Import, InstanceInfo, JsFunction, JsScript, ModuleInfo, Registry},
+    registry::{
+        Begin, BlobInfo, Import, InstanceInfo, JsFunction, JsScript, ModuleInfo, Registry,
+        ScriptOrigin,
+    },
     stats::{Bloom, EventRow, FnStat, Stats},
     walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
     words::Pos,
@@ -33,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 7;
+const VERSION: i64 = 8;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -49,7 +52,8 @@ CREATE TABLE blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
   units INTEGER, lone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
   blob INTEGER NOT NULL, units INTEGER NOT NULL, name_blob INTEGER NOT NULL,
-  flags INTEGER NOT NULL, word INTEGER NOT NULL);
+  flags INTEGER NOT NULL, word INTEGER NOT NULL,
+  origin INTEGER);
 CREATE TABLE module(number INTEGER PRIMARY KEY, sha BLOB NOT NULL,
   len INTEGER NOT NULL, blob INTEGER NOT NULL);
 CREATE TABLE instance(number INTEGER PRIMARY KEY, module INTEGER NOT NULL,
@@ -428,7 +432,9 @@ impl Index {
         }
         let mut stmt = self
             .conn
-            .prepare("SELECT id, blob, units, name_blob, flags, word FROM jsscript ORDER BY ord")
+            .prepare(
+                "SELECT id, blob, units, name_blob, flags, word, origin FROM jsscript ORDER BY ord",
+            )
             .map_err(sql)?;
         let rows = stmt
             .query_map([], |r| {
@@ -439,6 +445,9 @@ impl Index {
                     name_blob: r.get::<_, i64>(3)? as u64,
                     flags: r.get::<_, i64>(4)? as u64,
                     word: r.get::<_, i64>(5)? as u64,
+                    origin: r
+                        .get::<_, Option<i64>>(6)?
+                        .map(|word| ScriptOrigin::from_word(word as u64)),
                 })
             })
             .map_err(sql)?;
@@ -481,7 +490,7 @@ impl Index {
         let from = self.stored.scripts.min(reg.scripts.len());
         for (at, script) in reg.scripts.iter().enumerate().skip(from) {
             tx.execute(
-                "INSERT OR REPLACE INTO jsscript VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT OR REPLACE INTO jsscript VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 params![
                     at as i64,
                     script.id as i64,
@@ -489,7 +498,8 @@ impl Index {
                     script.units as i64,
                     script.name_blob as i64,
                     script.flags as i64,
-                    script.word as i64
+                    script.word as i64,
+                    script.origin.map(|o| o.to_word() as i64)
                 ],
             )
             .map_err(sql)?;

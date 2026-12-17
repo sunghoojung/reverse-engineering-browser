@@ -94,6 +94,34 @@ pub mod script_flag {
     pub const KNOWN: u64 = 1 | 2 | 4 | 8 | 16;
 }
 
+/// Where a script's text starts in the resource it came from, as the embedder
+/// gave it: the lines and columns before it (a script inside an HTML page
+/// starts below the page's first line and to the right of its first column).
+/// Each is a 32-bit two's complement number, so a negative offset is possible.
+/// A line and column made from a source position of the script must add them;
+/// this reader turns no position into a line and column, and only reports the
+/// offsets, beside the script, for a consumer that does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ScriptOrigin {
+    pub line_offset: i32,
+    pub column_offset: i32,
+}
+
+impl ScriptOrigin {
+    /// The fifth word of a `js_script`: the line offset in bits 31..0, the
+    /// column offset in bits 63..32.
+    pub fn from_word(word: u64) -> Self {
+        Self {
+            line_offset: word as u32 as i32,
+            column_offset: (word >> 32) as u32 as i32,
+        }
+    }
+
+    pub fn to_word(self) -> u64 {
+        self.line_offset as u32 as u64 | (self.column_offset as u32 as u64) << 32
+    }
+}
+
 /// What a `js_script` record says: where the text of one script is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsScript {
@@ -106,6 +134,10 @@ pub struct JsScript {
     /// The blob number of the name or URL, 0 for none.
     pub name_blob: u64,
     pub flags: u64,
+    /// Where the text starts in its resource. `None` when the record had four
+    /// words (a recorder of patch 0029 alone): the offsets were not recorded,
+    /// which is not the same as 0.
+    pub origin: Option<ScriptOrigin>,
     /// Index of the `js_script` record.
     pub word: u64,
 }
@@ -638,9 +670,16 @@ impl Registry {
     /// and stream, before the first function that names it.
     fn apply_script(&mut self, record: &Record) -> Result<()> {
         let w = record.words();
-        if w.len() != 4 {
-            return Err(bad(Reason::BadWord, record, "js_script names 4 words"));
+        // Four words: the record of the JavaScript recorder alone. Five: the
+        // fifth is where the text starts in its resource (`ScriptOrigin`).
+        if !matches!(w.len(), 4 | 5) {
+            return Err(bad(
+                Reason::BadWord,
+                record,
+                format!("js_script names 4 or 5 words, not {}", w.len()),
+            ));
         }
+        let origin = w.get(4).copied().map(ScriptOrigin::from_word);
         let id = u32::try_from(record.header.payload).map_err(|_| {
             bad(
                 Reason::BadWord,
@@ -743,6 +782,7 @@ impl Registry {
             units,
             name_blob,
             flags,
+            origin,
             word: record.index,
         });
         Ok(())

@@ -103,6 +103,9 @@ impl ReportedStream {
 pub struct UnreportedStream {
     pub session: u64,
     pub process: u32,
+    /// The lowest and the highest sequence number the store holds for it.
+    pub low: u64,
+    pub high: u64,
     /// Sequence numbers absent inside the stored ones, which a producer that
     /// burns numbers for something other than events also leaves.
     pub holes: u64,
@@ -360,6 +363,8 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
             Ok(UnreportedStream {
                 session: row.get::<_, i64>(0)? as u64,
                 process: row.get::<_, i64>(1)? as u32,
+                low,
+                high,
                 // `seen` distinct sequences lie in [low, high].
                 holes: high.saturating_sub(low).saturating_sub(seen.saturating_sub(1)),
             })

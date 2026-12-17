@@ -809,8 +809,41 @@ def capture_stop_with_the_browser_running(tools, folder):
         assert set(causes(verdict, "exclusion")) >= {"browser_running_at_stop", "streams_open_at_stop"}, \
             verdict["causes"]
         assert causes(verdict, "loss") == [] and causes(verdict, "unproven") == [], verdict["causes"]
+        # The exclusion says what is proven: the stream is whole from 1 up to its highest number.
+        open_streams = next(c for c in verdict["causes"] if c["code"] == "streams_open_at_stop")
+        assert open_streams["streams"][0]["recorded_whole_up_to"] == "24", open_streams
+        assert "up to number 24" in open_streams["message"], open_streams
     finally:
         broker.cleanup()
+
+
+def capture_stop_over_a_stream_that_cannot_be_shown_whole(tools, folder):
+    """The same stop is not an excuse for a stream the store cannot show whole: one with a missing
+    sequence number, or one that does not start at 1, may have lost records before the stop, and
+    reads unproven (browser_end_missing), never an exclusion."""
+    for name, numbers in (("a hole", [n for n in range(1, 25) if n != 12]),
+                          ("a start after 1", list(range(2, 25))),
+                          ("a hole and a late start", [n for n in range(3, 25) if n != 12])):
+        attempt_folder = Path(folder) / name.replace(" ", "-")
+        attempt_folder.mkdir()
+        session, broker = socket_session(tools, attempt_folder)
+        try:
+            broker.connect()
+            broker.send(b"".join(record(n) for n in numbers))
+            time.sleep(0.2)
+            broker.signal(signal.SIGUSR1)
+            code, elapsed = broker.finish()
+            assert code == 0 and elapsed < 10, (name, code, elapsed)
+            assert lines(session) == len(numbers), name
+            session.receiver()
+            verdict = read(session)
+            assert verdict["verdict"] == "unproven", (name, verdict)
+            assert "streams_open_at_stop" not in causes(verdict), (name, verdict["causes"])
+            assert "browser_end_missing" in causes(verdict, "unproven"), (name, verdict["causes"])
+            assert causes(verdict, "loss") == [], (name, verdict["causes"])
+            assert "browser_running_at_stop" in causes(verdict, "exclusion"), (name, verdict["causes"])
+        finally:
+            broker.cleanup()
 
 
 def deadline_reads_the_end_records_the_browser_writes_at_it(tools, folder):
@@ -870,6 +903,8 @@ def deadline_with_a_browser_that_writes_no_end_records(tools, folder):
         verdict = read(session)
         assert verdict["verdict"] == "complete_with_named_exclusions", verdict
         assert set(causes(verdict)) == {"browser_running_at_stop", "streams_open_at_stop"}, verdict["causes"]
+        open_streams = next(c for c in verdict["causes"] if c["code"] == "streams_open_at_stop")
+        assert open_streams["streams"][0]["recorded_whole_up_to"] == "24", open_streams
     finally:
         broker.cleanup()
 
@@ -1261,7 +1296,8 @@ def main() -> int:
                  sender_continues_after_the_signal, stop_before_the_connection_is_accepted,
                  silent_connection_does_not_hold_the_stop, silent_browser_is_bounded_and_named,
                  connection_ends_inside_a_record, stop_with_a_partial_record_buffered,
-                 capture_stop_with_the_browser_running, running_capture_is_live,
+                 capture_stop_with_the_browser_running, capture_stop_over_a_stream_that_cannot_be_shown_whole,
+                 running_capture_is_live,
                  deadline_reads_the_end_records_the_browser_writes_at_it,
                  deadline_with_a_browser_that_writes_no_end_records,
                  store_checked_against_the_receivers_record, receiver_disk_reserve_refuses_artifacts,

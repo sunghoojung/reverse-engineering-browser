@@ -221,14 +221,14 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
                 "browser_running_at_stop",
                 Certainty::Exclusion,
                 format!(
-                    "{} while the browser kept running, so nothing it sent afterwards is in this session{}. This is a named exclusion, not a loss.",
+                    "{} while the browser kept running, so nothing it sent afterwards is in this session, and a process that stored nothing is not listed anywhere in this answer{}. This is a named exclusion, not a loss.",
                     if deadline {
                         "The session's deadline passed and the broker stopped"
                     } else {
                         "Capture was stopped"
                     },
                     if deadline {
-                        ", and the streams it left open did not report their final counts"
+                        "; the streams it left open did not report their final counts"
                     } else {
                         ""
                     }

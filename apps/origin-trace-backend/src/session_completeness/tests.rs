@@ -441,6 +441,8 @@ fn nothing_faulty_ever_reads_complete() {
                     unreported: vec![UnreportedStream {
                         session: 7,
                         process: 10,
+                        low: 1,
+                        high: 13,
                         holes: 3,
                     }],
                     end_records: 0,
@@ -654,6 +656,8 @@ fn holes_alone_are_not_loss_but_an_unreported_stream_is_unproven() {
         unreported: vec![UnreportedStream {
             session: 7,
             process: 10,
+            low: 1,
+            high: 22,
             holes: 12,
         }],
         end_records: 0,

@@ -247,10 +247,17 @@ goes with it:
   Both leave the browser connected, because it can still send what the broker
   no longer reads, and `drain.completed` is false. That is what the session
   asked for, not a lost record, so it is a named exclusion
-  (`browser_running_at_stop`) when nothing was cut short, and the streams that
-  did not report an end are named by `streams_open_at_stop` (exclusion)
-  instead of `browser_end_missing`: the browser could not have ended them
-  before the broker stopped reading. A record cut short
+  (`browser_running_at_stop`) when nothing was cut short. What the store can
+  prove without an end record is narrower: a stream whose lowest stored
+  number is 1 and that has no sequence hole is whole from 1 up to its highest
+  stored number N, and only that is named, by `streams_open_at_stop`
+  (exclusion, with N in `recorded_whole_up_to` and in the message): "recorded
+  whole up to N, and the capture stopped while the browser ran on". A stream
+  with a hole, or one that does not start at 1, is `browser_end_missing`
+  (unproven) as without the stop, because records may have been lost before
+  the stop and the store cannot say. Records the stop cut away leave no
+  stream in the store; they are covered by `browser_running_at_stop`, and a
+  process that stored nothing is not listed anywhere in the answer. A record cut short
   (`drain.partial_bytes` above 0) is `broker_drain_incomplete` (unproven) as
   before. The browser half of the deadline contract, writing
   `session_expired` end records at its deadline, belongs to the browser
@@ -450,8 +457,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `broker_stopped_unclean` | unproven | The broker stopped abnormally. |
 | `broker_stop_invalid`, `receiver_stop_invalid` | unproven | The stop record lacks a group or field, holds the wrong type or names an unknown state. |
 | `broker_sync_failed`, `broker_drain_incomplete` | unproven | The final sync was not confirmed, or the drain ended with a record cut short or, at a session end, with the browser still connected. |
-| `browser_running_at_stop` | exclusion | The capture was stopped (SIGUSR1) or reached its deadline while the browser kept running, and nothing was cut short. |
-| `streams_open_at_stop` | exclusion | Streams that reported no end because the capture stopped under a running browser, in place of `browser_end_missing`. |
+| `browser_running_at_stop` | exclusion | The capture was stopped (SIGUSR1) or reached its deadline while the browser kept running, and nothing was cut short. What it sent afterwards is not in the session, and a process that stored nothing is not listed. |
+| `streams_open_at_stop` | exclusion | Streams with no end record that start at 1 and have no sequence hole, stopped under a running browser: each is whole up to `recorded_whole_up_to`. A stream with a hole or a later start is `browser_end_missing`. |
 | `broker_records_unaccounted` | loss | The broker read more records from its socket than it accepted, refused, rejected or expired. |
 | `broker_counters_exceed_records` | unproven | The broker's counters add up to more than it read. |
 | `stop_record_other_session`, `stop_records_disagree_on_session` | unproven | A stop record is for another session than the store's streams, or the receiver's and the broker's disagree. |

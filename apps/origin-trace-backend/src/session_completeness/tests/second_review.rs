@@ -326,6 +326,8 @@ fn a_stop_record_for_another_session_proves_nothing_about_this_store() {
     case.ends.unreported = vec![UnreportedStream {
         session: 8,
         process: 11,
+        low: 1,
+        high: 10,
         holes: 0,
     }];
     assert!(has(&case.verdict(), "stop_record_other_session"));
@@ -386,14 +388,145 @@ fn a_stop_that_left_the_browser_running_is_a_named_exclusion_not_a_loss() {
         unreported: vec![UnreportedStream {
             session: 7,
             process: 10,
+            low: 1,
+            high: 10,
             holes: 0,
         }],
         end_records: 0,
     };
     let verdict = case.verdict();
     assert_eq!(certainty(&verdict, "streams_open_at_stop"), "exclusion");
+    assert_eq!(
+        cause(&verdict, "streams_open_at_stop")["streams"][0]["recorded_whole_up_to"],
+        "10"
+    );
     assert!(!has(&verdict, "browser_end_missing"));
     assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
+}
+
+/// A stop that left the browser running, over streams that never reported.
+fn stopped_over(kind: &str, streams: Vec<UnreportedStream>) -> Case {
+    let mut case = Case::complete();
+    let mut stop = drained(kind, true, 0);
+    stop["counters"]["stream_ends"] = json!(0);
+    case.files.broker_stop = Record::Present(stop);
+    case.ends = Ends {
+        reported: Vec::new(),
+        unreported: streams,
+        end_records: 0,
+    };
+    case
+}
+
+fn unreported(process: u32, low: u64, high: u64, holes: u64) -> UnreportedStream {
+    UnreportedStream {
+        session: 7,
+        process,
+        low,
+        high,
+        holes,
+    }
+}
+
+#[test]
+fn a_stream_proven_whole_up_to_its_highest_number_is_named_with_that_number() {
+    for kind in ["capture_stop", "deadline"] {
+        let case = stopped_over(kind, vec![unreported(10, 1, 4_200, 0)]);
+        let verdict = case.verdict();
+        assert_eq!(
+            verdict["verdict"], "complete_with_named_exclusions",
+            "{kind}"
+        );
+        let found = cause(&verdict, "streams_open_at_stop");
+        assert_eq!(found["certainty"], "exclusion");
+        assert_eq!(found["streams"][0]["recorded_whole_up_to"], "4200");
+        let message = found["message"].as_str().unwrap();
+        assert!(message.contains("up to number 4200"), "{message}");
+        assert!(!has(&verdict, "browser_end_missing"));
+        // The records the stop cut away, and a process that stored nothing,
+        // are named once, by the stop, and say they are not listed.
+        let stop = cause(&verdict, "browser_running_at_stop")["message"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        assert!(stop.contains("stored nothing is not listed"), "{stop}");
+    }
+}
+
+#[test]
+fn a_stream_with_a_hole_or_a_later_start_is_unproven_under_a_stop_too() {
+    for kind in ["capture_stop", "deadline"] {
+        for (what, stream) in [
+            ("a hole", unreported(10, 1, 4_200, 1)),
+            ("many holes", unreported(10, 1, 4_200, 3_000)),
+            ("a start after 1", unreported(10, 2, 4_200, 0)),
+            ("a start far after 1", unreported(10, 900, 4_200, 0)),
+        ] {
+            let verdict = stopped_over(kind, vec![stream]).verdict();
+            assert_eq!(verdict["verdict"], "unproven", "{kind} {what}: {verdict:#}");
+            assert_eq!(certainty(&verdict, "browser_end_missing"), "unproven");
+            assert!(
+                !has(&verdict, "streams_open_at_stop"),
+                "{kind} {what}: {verdict:#}"
+            );
+            assert!(codes(&verdict, "loss").is_empty(), "{what}");
+            let found = cause(&verdict, "browser_end_missing");
+            assert_eq!(found["streams"][0]["process_id"], 10);
+            assert_eq!(found["streams"][0]["highest_sequence"], "4200");
+            let message = found["message"].as_str().unwrap();
+            assert!(message.contains("cannot be shown whole"), "{message}");
+            assert!(message.contains("not named an exclusion"), "{message}");
+        }
+    }
+}
+
+#[test]
+fn whole_and_unprovable_streams_under_one_stop_are_split_between_the_two_causes() {
+    let verdict = stopped_over(
+        "capture_stop",
+        vec![
+            unreported(10, 1, 50, 0),
+            unreported(11, 1, 90, 2),
+            unreported(12, 1, 70, 0),
+            unreported(13, 5, 70, 0),
+        ],
+    )
+    .verdict();
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    let whole = cause(&verdict, "streams_open_at_stop");
+    assert_eq!(whole["count"], "2");
+    let named: Vec<_> = whole["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stream| {
+            (
+                stream["process_id"].as_u64().unwrap(),
+                stream["recorded_whole_up_to"].as_str().unwrap().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(named, [(10, "50".to_owned()), (12, "70".to_owned())]);
+    let missing = cause(&verdict, "browser_end_missing");
+    assert_eq!(missing["count"], "2");
+    let ids: Vec<_> = missing["streams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|stream| stream["process_id"].as_u64().unwrap())
+        .collect();
+    assert_eq!(ids, [11, 13]);
+    // Without the stop on purpose, even a whole stream stays unproven.
+    let mut case = Case::complete();
+    case.ends = Ends {
+        reported: Vec::new(),
+        unreported: vec![unreported(10, 1, 50, 0)],
+        end_records: 0,
+    };
+    case.broker_counts_ends(0);
+    let verdict = case.verdict();
+    assert!(!has(&verdict, "streams_open_at_stop"));
+    assert_eq!(certainty(&verdict, "browser_end_missing"), "unproven");
 }
 
 #[test]
@@ -427,6 +560,8 @@ fn only_a_stop_that_leaves_the_browser_running_is_named_every_other_drain_is_not
         unreported: vec![UnreportedStream {
             session: 7,
             process: 10,
+            low: 1,
+            high: 10,
             holes: 0,
         }],
         end_records: 0,

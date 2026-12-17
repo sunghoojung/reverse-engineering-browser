@@ -418,46 +418,80 @@ pub(super) fn assess(inputs: &Inputs<'_>, broker: &BrokerView, causes: &mut Vec<
     }
 
     if unreported > 0 {
-        let (processes, omitted) = listed(
-            ends.unreported
-                .iter()
-                .map(|stream| {
-                    json!({"session_id": text(stream.session), "process_id": stream.process,
-                    "sequence_holes": text(stream.holes)})
-                })
-                .collect(),
-        );
-        // Capture stopped while the browser went on, as it was asked to: its
-        // open streams could not report, and that is the stop, not a fault.
-        let (code, certainty, why) = if broker.left_running {
-            (
-                "streams_open_at_stop",
-                Certainty::Exclusion,
-                " Capture was stopped while the browser kept running, so they could not report. This is a named exclusion, not a loss.",
-            )
-        } else if broker.browser_connected_at_stop {
-            (
-                "browser_end_missing",
-                Certainty::Unproven,
-                " The browser was still connected when the broker stopped, so it could not send them.",
-            )
-        } else {
-            ("browser_end_missing", Certainty::Unproven, "")
-        };
-        causes.push(
-            Cause::new(
-                code,
-                certainty,
-                format!(
-                    "The browser did not report its final counts for {}, so loss at the start or end of {} cannot be ruled out.{why} Sequence holes inside them are not counted as loss: browsers through v0.6.0 skip one number for each request body they read.",
-                    plural(unreported, "stream", "streams"),
-                    if unreported == 1 { "it" } else { "them" }
-                ),
-            )
-            .count(unreported)
-            .with("streams", processes)
-            .with("streams_omitted", json!(text(omitted))),
-        );
+        // Without an end record, a stream is proven whole only up to its
+        // highest stored number, and only when it starts at 1 and has no hole:
+        // then every number from the first to the highest is a stored record.
+        // A stream with a hole or a later start may have lost records, and the
+        // store cannot say. Only a stop made on purpose under a running
+        // browser, as it was asked to, can name the whole ones an exclusion.
+        let (whole, unknown): (Vec<_>, Vec<_>) = ends
+            .unreported
+            .iter()
+            .partition(|stream| broker.left_running && stream.low == 1 && stream.holes == 0);
+        if !whole.is_empty() {
+            let count = whole.len() as u64;
+            let up_to = (count == 1).then(|| whole[0].high);
+            let (processes, omitted) = listed(
+                whole
+                    .iter()
+                    .map(|stream| {
+                        json!({"session_id": text(stream.session), "process_id": stream.process,
+                            "recorded_whole_up_to": text(stream.high)})
+                    })
+                    .collect(),
+            );
+            causes.push(
+                Cause::new(
+                    "streams_open_at_stop",
+                    Certainty::Exclusion,
+                    format!(
+                        "{} recorded whole from number 1 up to {} (no sequence number is missing), and capture was stopped while the browser kept running, so what the browser sent after that is not here. This is a named exclusion, not a loss.",
+                        plural(count, "stream", "streams"),
+                        up_to.map_or_else(
+                            || "its highest stored number (listed for each)".to_owned(),
+                            |high| format!("number {high}")
+                        )
+                    ),
+                )
+                .count(count)
+                .with("streams", processes)
+                .with("streams_omitted", json!(text(omitted))),
+            );
+        }
+        if !unknown.is_empty() {
+            let count = unknown.len() as u64;
+            let (processes, omitted) = listed(
+                unknown
+                    .iter()
+                    .map(|stream| {
+                        json!({"session_id": text(stream.session), "process_id": stream.process,
+                            "sequence_holes": text(stream.holes),
+                            "lowest_sequence": text(stream.low), "highest_sequence": text(stream.high)})
+                    })
+                    .collect(),
+            );
+            let why = if broker.left_running {
+                " Capture was stopped while the browser kept running, but a stream that has a missing sequence number or does not start at 1 cannot be shown whole, so this is not named an exclusion."
+            } else if broker.browser_connected_at_stop {
+                " The browser was still connected when the broker stopped, so it could not send them."
+            } else {
+                ""
+            };
+            causes.push(
+                Cause::new(
+                    "browser_end_missing",
+                    Certainty::Unproven,
+                    format!(
+                        "The browser did not report its final counts for {}, so loss at the start or end of {} cannot be ruled out.{why} Sequence holes inside them are not counted as loss: browsers through v0.6.0 skip one number for each request body they read.",
+                        plural(count, "stream", "streams"),
+                        if count == 1 { "it" } else { "them" }
+                    ),
+                )
+                .count(count)
+                .with("streams", processes)
+                .with("streams_omitted", json!(text(omitted))),
+            );
+        }
     }
     if reported == 0 && unreported == 0 {
         causes.push(Cause::new(

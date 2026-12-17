@@ -1,0 +1,326 @@
+"""Runs real Wasm module bytes with values and writes the stream the V8 hooks write.
+
+The executor is the truth the decoder is checked against: it records every
+instruction it executes in `World.truth`. Its comments name the hook that does
+the same job in the V8 patch (liftoff-compiler.cc unless a file is named).
+"""
+# ruff: noqa: F403, F405  (opcode and record-kind constants are star-imported on purpose)
+import hashlib
+import struct
+
+from stream import *
+from wasmmod import *
+
+PROLOGUE = 0xFFFFFFFF      # module offset of a function's prologue
+NO_CALLER = 0xFFFFFFFF     # wasm_enter: the caller is not JavaScript
+REASON_TERMINATION, REASON_OVERFLOW = 1, 2
+TRAP_OOB, TRAP_UNREACHABLE, TRAP_DIV0, TRAP_TABLE_OOB, TRAP_NULL = 2, 1, 6, 4, 5
+
+# Ablation switches used by cases.py to show that each element is needed.
+ABL = set()
+
+
+class InFlight(Exception):
+    """An exception in flight. `kind`: trap, overflow, term, wasm or host.
+
+    trap and overflow are not catchable by Wasm; term is catchable by nobody;
+    wasm and host are. `n` counts the Wasm frames of the current unbroken run
+    that the search has removed so far.
+    """
+
+    def __init__(s, kind, tag=None):
+        s.kind, s.tag, s.n = kind, tag, 0
+
+
+class Instance:
+    def __init__(s, no, mod, bind):
+        s.no, s.mod, s.bind = no, mod, bind
+        s.mem = bytearray(65536)
+        s.table = list(mod.table)
+
+
+class World:
+    def __init__(s, fuel=10 ** 9, max_depth=40):
+        s.st = Stream()
+        s.truth = []
+        s.fuel, s.max_depth, s.depth = fuel, max_depth, 0
+        s.insts = []
+        s.module_numbers = {}
+        s.mark = 0          # words before this are registrations
+
+    # -- registration: module bytes once per stream, instances with imports
+    def instantiate(s, mod, bind):
+        """bind[i]: ('host', fn) or ('wasm', instance, function index)."""
+        assert len(bind) == mod.nimports
+        digest = hashlib.sha256(mod.bytes).digest()
+        if digest not in s.module_numbers:
+            blob = s.st.blob(BLOB_WASM_MODULE_BYTES, mod.bytes)
+            s.module_numbers[digest] = len(s.module_numbers) + 1
+            s.st.record(KIND_WASM_MODULE, s.module_numbers[digest],
+                        list(struct.unpack('<4Q', digest)) + [len(mod.bytes), blob])
+        inst = Instance(len(s.insts) + 1, mod, bind)
+        s.insts.append(inst)
+        imports = [1 << 63 | funcref(b[1].no, b[2]) if b[0] == 'wasm' else 0 for b in bind]
+        for i in range(0, max(1, len(imports)), 254):
+            s.st.record(KIND_WASM_INSTANCE, inst.no, [s.module_numbers[digest]] + imports[i:i + 254])
+        s.mark = len(s.st.words)
+        return inst
+
+    def call_export(s, inst, fi, caller=None):
+        """JavaScript calls an export. `caller` is its bytecode offset, or None."""
+        run_function(s, inst, fi, True, caller)
+
+    def rec(s, kind, payload, *words):
+        s.st.record(kind, payload, words)
+
+
+def frames(w):
+    return 0 if 'depth' in ABL else w.depth
+
+
+def stack_check(w, inst, fi, off):
+    """The stack guard: termination arrives here (Runtime_WasmStackGuard)."""
+    w.fuel -= 1
+    if w.fuel < 0:
+        w.rec(KIND_WASM_STOP, funcref(inst.no, fi), off | REASON_TERMINATION << 32, frames(w))
+        raise InFlight('term')
+
+
+def run_function(w, inst, fi, host_flag, caller):
+    """One Wasm frame. A tail call replaces it, so the loop stands for the frame."""
+    while True:
+        f = inst.mod.funcs[fi - inst.mod.nimports]
+        ref = funcref(inst.no, fi)
+        if host_flag:    # prologue pre-check: the caller's frame is not a Wasm frame
+            w.rec(KIND_WASM_ENTER, ref, NO_CALLER if caller is None else caller)
+        w.depth += 1
+        if 'tick_entry' not in ABL:
+            w.st.bit(1)  # prologue decision, before the stack check
+        tail_host = None
+        try:
+            if w.depth > w.max_depth:   # Runtime_ThrowWasmStackOverflow / WasmStackGuard
+                w.rec(KIND_WASM_STOP, ref, PROLOGUE | REASON_OVERFLOW << 32, frames(w))
+                raise InFlight('overflow')
+            stack_check(w, inst, fi, PROLOGUE)
+            nxt = exec_body(w, inst, fi, f)
+            if nxt is not None and nxt[0] == 'host':
+                tail_host = nxt
+        except InFlight as e:
+            e.n += 1
+            if host_flag:       # the run ends at the frame JavaScript called
+                w.rec(KIND_WASM_UNWIND, 0 if 'unwind_n' in ABL else e.n)
+                e.n = 0
+            raise
+        finally:
+            w.depth -= 1
+        if nxt is None:
+            return
+        if tail_host:           # the frame is gone before the host function runs
+            tail_host[1](w, tail_host[2], tail_host[3])
+            return
+        inst, fi = nxt
+
+
+def deliver_in_frame(w, inst, fi, f, site, e):
+    """Wasm exceptions reaching a call site: Isolate::UnwindAndFindHandler lands in
+    the innermost try_table around `site`; its code tests the clauses."""
+    st = w.st
+    if e.kind in ('wasm', 'host'):
+        for t in enclosing_tries(f, site):
+            st.record(KIND_WASM_LAND, funcref(inst.no, fi), [t.start, 0 if 'unwind_n' in ABL else e.n])
+            e.n = 0
+            k = None
+            for i, c in enumerate(t.clauses):
+                if c[0] == 'catch_all' or (e.kind == 'wasm' and e.tag == (inst.no, c[1])):
+                    k = i
+                    break
+            st.bits(k if k is not None else len(t.clauses), landing_width(len(t.clauses)))
+            if k is not None:
+                tgt, cc = label_pc(f.ctl_at[t.start], t.clauses[k][2])
+                if cc.kind == 'loop':       # Liftoff Loop: the stack check follows the label
+                    stack_check(w, inst, fi, cc.start)
+                return tgt
+            site = t.start      # no clause matched: rethrown into the next try
+    raise e
+
+
+def exec_body(w, inst, fi, f):
+    """Returns None, or the tail-call target: (inst, fi) or ('host', fn, inst, pc)."""
+    st = w.st
+    mem = inst.mem
+    L = [0] * 8
+    stk = []
+    pc = f.first
+    ref = funcref(inst.no, fi)
+
+    def trap(reason, at):
+        w.rec(KIND_WASM_TRAP, ref, at | reason << 32, frames(w))
+        return InFlight('trap')
+
+    def import_call(callee, tail, indirect, pc):
+        """A call to an import. Returns a tail target or None."""
+        b = inst.bind[callee]
+        if b[0] == 'wasm':
+            if indirect:
+                w.rec(KIND_WASM_CALLEE, funcref(b[1].no, b[2]))
+            if tail:
+                return (b[1], b[2])
+            run_function(w, b[1], b[2], False, pc)
+        else:
+            if indirect:
+                w.rec(KIND_WASM_CALLEE_HOST, 0)
+            if tail:
+                return ('host', b[1], inst, pc)
+            b[1](w, inst, pc)
+        if 'sep' not in ABL:
+            st.bit(0)   # return bit: after a call returns
+        return None
+
+    while True:
+        op = f.ops[pc]
+        c = op.code
+        w.truth.append((inst.no, fi, pc))
+        cur = pc
+        try:
+            if c == UNREACHABLE:
+                raise trap(TRAP_UNREACHABLE, pc)
+            if c in (NOP, TRY_TABLE):
+                pc = op.next
+                continue
+            if c in (BLOCK, LOOP):
+                pc = op.next
+                if c == LOOP:
+                    stack_check(w, inst, fi, cur)
+                continue
+            if c == IF:
+                cond = stk.pop()
+                st.bit(1 if cond else 0)
+                pc = op.next if cond else if_false_pc(op.a)
+                continue
+            if c == ELSE:
+                pc = f.ctl_at[pc][-1].end + 1
+                continue
+            if c == END:
+                if is_func_end(f, pc):
+                    return None
+                pc = op.next
+                continue
+            if c in (BR, BR_IF, BR_TABLE):
+                if c == BR_IF:
+                    cond = stk.pop()
+                    st.bit(1 if cond else 0)    # taken or not
+                    if not cond:
+                        pc = op.next
+                        continue
+                    d = op.a
+                elif c == BR_TABLE:
+                    v = stk.pop()
+                    n = len(op.a)
+                    idx = v if v < n else n
+                    d = op.a[idx] if idx < n else op.b
+                    st.bits(idx, (n.bit_length() if 'bt1' in ABL else table_width(n)))
+                else:
+                    d = op.a
+                tgt, cc = label_pc(f.ctl_at[pc], d)
+                if c == BR and cc.kind == 'loop' and 'tick_br' not in ABL:
+                    st.bit(1)       # the back edge of an unconditional loop
+                if tgt == RET:
+                    return None
+                pc = tgt
+                if cc.kind == 'loop':
+                    stack_check(w, inst, fi, cc.start)
+                continue
+            if c == RETURN:
+                return None
+            if c in (CALL, RETURN_CALL, CALL_INDIRECT, RETURN_CALL_INDIRECT):
+                tail = c in (RETURN_CALL, RETURN_CALL_INDIRECT)
+                indirect = c in (CALL_INDIRECT, RETURN_CALL_INDIRECT)
+                if indirect:
+                    idx = stk.pop()
+                    if idx >= len(inst.table):
+                        raise trap(TRAP_TABLE_OOB, pc)
+                    callee = inst.table[idx]
+                    if callee is None:
+                        raise trap(TRAP_NULL, pc)
+                else:
+                    callee = op.a
+                if callee < inst.mod.nimports:
+                    r = import_call(callee, tail, indirect, pc)
+                    if r is not None:
+                        return r
+                else:
+                    if indirect:
+                        w.rec(KIND_WASM_CALLEE, funcref(inst.no, callee))
+                    if tail:
+                        return (inst, callee)
+                    run_function(w, inst, callee, False, pc)
+                    if 'sep' not in ABL:
+                        st.bit(0)
+                pc = op.next
+                continue
+            if c == THROW:
+                raise InFlight('wasm', (inst.no, op.a))
+            if c == I32_CONST:
+                stk.append(op.a & 0xFFFFFFFF)
+            elif c == 0x20:
+                stk.append(L[op.a])
+            elif c == 0x21:
+                L[op.a] = stk.pop()
+            elif c == 0x22:
+                L[op.a] = stk[-1]
+            elif c == 0x1A:
+                stk.pop()
+            elif c == 0x1B:
+                cnd = stk.pop()
+                b2 = stk.pop()
+                a2 = stk.pop()
+                stk.append(a2 if cnd else b2)
+            elif c == 0x28:
+                a = stk.pop() + op.a
+                if a + 4 > len(mem):
+                    raise trap(TRAP_OOB, pc)
+                stk.append(struct.unpack_from('<I', mem, a)[0])
+            elif c == 0x36:
+                v = stk.pop()
+                a = stk.pop() + op.a
+                if a + 4 > len(mem):
+                    raise trap(TRAP_OOB, pc)
+                struct.pack_into('<I', mem, a, v)
+            elif c == 0x45:
+                stk.append(1 if stk.pop() == 0 else 0)
+            else:
+                b2 = stk.pop()
+                a2 = stk.pop()
+                if c == 0x46:
+                    r = int(a2 == b2)
+                elif c == 0x47:
+                    r = int(a2 != b2)
+                elif c == 0x49:
+                    r = int(a2 < b2)
+                elif c == 0x4B:
+                    r = int(a2 > b2)
+                elif c == 0x6A:
+                    r = (a2 + b2) & 0xFFFFFFFF
+                elif c == 0x6B:
+                    r = (a2 - b2) & 0xFFFFFFFF
+                elif c == 0x6C:
+                    r = (a2 * b2) & 0xFFFFFFFF
+                elif c in (0x6E, 0x70):
+                    if b2 == 0:
+                        raise trap(TRAP_DIV0, pc)
+                    r = a2 // b2 if c == 0x6E else a2 % b2
+                elif c == 0x71:
+                    r = a2 & b2
+                elif c == 0x73:
+                    r = a2 ^ b2
+                elif c == 0x76:
+                    r = a2 >> (b2 & 31)
+                else:
+                    raise ValueError(hex(c))
+                stk.append(r)
+            pc = op.next
+        except InFlight as e:
+            pc = deliver_in_frame(w, inst, fi, f, cur, e)
+            if pc == RET:
+                return None
+            stk = []

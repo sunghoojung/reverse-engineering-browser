@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -78,6 +78,13 @@ wasm-readable-values-check:
 	mkdir -p "$(dir $(WASM_READABLE_VALUES))"
 	$(call ignored-rust-test,--lib,wasm_pseudocode::tests::write_value_corpus,REB_WASM_READABLE_VALUES_OUTPUT="$(WASM_READABLE_VALUES)")
 	node tools/check-wasm-readable-values.mjs "$(WASM_READABLE_VALUES)"
+
+# The Wasm flow model: stream writer, hand cases and a fixed-seed fuzz run, all
+# decoded from the words alone. The V8 patch 0030 must write what the model
+# writes. Long run: python3 tools/wasm-flow/check.py --cases 30000 --seed 1000.
+.PHONY: wasm-flow-check
+wasm-flow-check:
+	python3 -I tools/wasm-flow/check.py
 
 # Rebuild the checked-in .wasm fixtures after editing a .wat source.
 dispatch-shape-fixtures:

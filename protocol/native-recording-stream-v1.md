@@ -247,6 +247,7 @@ record:
 | V8 asks the embedder (code generation from strings, dynamic import, `import.meta`, stack trace formatting, feature switches) | `host_callback` |
 | V8 asks the machine (clock, random seed, `Atomics.wait`, stack and memory limits, locale, time zone) | `host_read` |
 | the embedder changes a buffer page code can read | `host_buffer` |
+| the embedder changes an object that crossed before, or reads one that did not | `host_write`, `host_get` |
 
 A crossing is written by the thread that crosses, at the place it happens. A
 nested crossing stands between the records of the one that holds it, so the
@@ -286,7 +287,7 @@ stands in for a value that was kept:
 | Reason | Measure |
 | --- | --- |
 | 1 too large | its size in bytes, or its items for an array |
-| 2 too deep | the depth |
+| 2 too deep | the depth; never written, kept for a reader that meets an older stream |
 | 3 too many | the count of properties or elements |
 | 4 accessor: reading it would run page code | 0 |
 | 5 proxy: reading it would run page code | 0 |
@@ -295,9 +296,13 @@ stands in for a value that was kept:
 | 8 budget: the crossing used up its budget of items | items left |
 | 9 unreadable: a detached or inaccessible buffer | 0 |
 
-The limits are V8 flags, `--reb-recording-max-value-bytes` (default 32 MiB),
-`--reb-recording-max-depth` (16) and `--reb-recording-max-items` (65536 per
-crossing). They apply to what is written, not to what the page can do.
+There is no limit in the design: values are walked with a worklist and written
+in pieces, so depth and size cost time and disk, not a cut. Two V8 flags are
+safety valves for a value no machine could hold, `--reb-recording-max-value-bytes`
+(default 2 GiB) and `--reb-recording-max-items` (default 2^32 per crossing).
+Reasons 1, 2, 3 and 8 are reachable only through them or a failed allocation;
+a site that shows one of them is a defect of the recording and the reader
+reports the stream as incomplete.
 
 ### Entities
 
@@ -357,14 +362,18 @@ page** (a result, a settled value, an argument of an entry). An entity that
 crosses first from the page (an argument of a call) has flag bit 3 and no
 content: the page made it and the page replays it.
 
-A buffer's bytes are `host_buffer` records. Page code, other agents or the
-embedder may change them later, so the stream compares each buffer it tracks
-with the bytes it last wrote at every crossing and writes what changed. A
-buffer that first crosses towards the page is tracked and written whole. A
-buffer that first crosses from the page is tracked only after the call that
-carried it returns. Tracking is bounded by `--reb-recording-max-tracked-bytes`
-(default 64 MiB in at most 64 buffers); a buffer beyond it is a `host_buffer`
-that says so.
+A buffer's bytes are `host_buffer` records. A buffer is an `ArrayBuffer`, a
+`SharedArrayBuffer` or the memory of a Wasm instance; a view stands for its
+buffer. The stream *watches* a buffer when something other than page code can
+write it now: it is the receiver or an argument of a call that just ended, or
+another holder owns its backing store (the embedder, or another agent for shared
+memory). A buffer that first crosses towards the page is written whole. The
+stream compares a watched buffer with what it last knew in blocks of 64 KiB at
+the moments the other party may have written: when a call ends (its receiver
+and arguments), and when the embedder enters page code or a call begins (the
+buffers with another holder). It writes each block that changed, the whole
+block. For a buffer that first crosses from the page nothing is written at the
+start, because the page made its content.
 
 ### Crossings
 
@@ -379,6 +388,8 @@ that says so.
 | `0x38` | `host_callback` | bits 15..0 callback kind | see below |
 | `0x39` | `host_read` | bits 7..0 read kind, 15..8 flags | see below |
 | `0x3a` | `host_label` | bits 7..0 label kind | name cell |
+| `0x3b` | `host_write` | bits 7..0 write kind | see below |
+| `0x3c` | `host_get` | bits 7..0 read kind | holder cell; key cell; result cell |
 
 A record that names more cells than fit in 255 words ends with one `not kept`
 cell of reason 3 whose measure is the number of cells left out; its count word
@@ -451,9 +462,34 @@ own.
 | 5 | a memory limit refused page code | 1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow; then the size asked for |
 | 6 | configuration, at the start of the stream and again when the embedder tells V8 it changed | flags bit 8 set for a change. Locale name, time zone name, ICU version, time zone data version: string cells, `undefined` when V8 has none; then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 
+| 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it |
+| 8 | `Temporal.Now` | the nanoseconds since the epoch, as a signed 64-bit integer |
+| 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |
+
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
 they stay the same in a replay, so there is nothing to record per call.
+
+**`host_write`.** The embedder changed an entity through the V8 API, after the
+entity crossed. Write kinds and their words, every cell after the target a
+first crossing towards the page: 1 set a property (target, key, value), 2 create
+a data property (target, key, value), 3 define a property (target, key, value,
+getter, setter, and an `int` cell of flags: bit 0 has value, 1 has getter, 2 has
+setter, 3 writable, 4 enumerable, 5 configurable, 6 has writable, 7 has
+enumerable, 8 has configurable), 4 delete (target, key), 5 set the prototype
+(target, prototype), 6 seal or freeze (target, 1 or 2 as an `int` cell), 7 set a
+private property (target, key, value), 8 map set (target, key, value), 9 map
+delete (target, key), 10 map clear (target), 11 set add (target, value), 12 set
+delete (target, value), 13 set clear (target). A key is a string, an `int` or a
+symbol. Writes to an object that has not crossed are not records: its content
+is written when it first crosses. An array's elements written by index are kind
+1 with an `int` key.
+
+**`host_get`.** The embedder read a property of an entity through the V8 API and
+got an object that is not an entity yet. The object becomes one now, as a first
+crossing from the page, so that the embedder can give it back later as the same
+entity. Read kinds: 1 get by key, 2 get by index (the key is an `int` cell), 3
+get a private property, 4 get the prototype (the key is `undefined`).
 
 **`host_label`.** Names what the embedder says it is doing, for the reader of the
 stream. A label stands directly before the `host_enter` or `host_settle` it
@@ -463,29 +499,40 @@ API (the API's name).
 
 ### Coverage and what is not recorded
 
-Coverage bit 2 says every crossing in the first table goes through a place
-where V8 records it: V8 runs without TurboFan, Maglev and fast API calls, and
-every callback the embedder can register is wrapped. It does not say every value
-was kept: a value that was not is a `not kept` cell. Three kinds of input are
-not recorded, and no flag changes that:
+Coverage bit 2 says every crossing in the first table is recorded: V8 runs
+without TurboFan, Maglev and fast API calls, the observers sit where V8 calls the
+embedder or the machine, and every callback the embedder can register is
+wrapped. A value that was not kept is a `not kept` cell, not a silence. What
+page code can still be told without a record of its own is limited to the
+following, and the stream says when each happens:
 
 1. **The order of racing accesses to shared memory.** Two agents that read and
    write the same `SharedArrayBuffer` or shared Wasm memory without a call
-   between them leave no crossing to put a record at. Writes that arrive
-   between two crossings are recorded at the next one, not where they happened.
-2. **Changes the embedder makes to an object it still holds** after it handed
-   the object over. The content of an object is written at its first crossing
-   towards the page. Buffers are compared at every crossing; other objects are
-   not.
-3. **Objects the embedder read from the page and gives back.** The embedder
-   learned them by calling V8, which is no crossing; when it hands one to page
-   code a replay has a copy, not the page's own object.
+   between them leave no crossing to put a record at. A `host_read` of kind 7
+   stands where such a buffer first becomes visible to a second agent, so a
+   stream without one has no such race. Writes by other agents are written at
+   the next crossing that compares the buffer, not where they happened.
+2. **The embedder's writes through a V8 API function that has no write kind**
+   (writes through templates, `v8::Object::SetInternalField`, `SetAccessor*`,
+   array and typed-array element setters other than `Set`, `Array::New` filled
+   from a list, `Map::AsArray` and the like). The writes in `host_write` are those
+   of `Object::Set`, `CreateDataProperty`, `DefineOwnProperty`, `DefineProperty`,
+   `Delete`, `SetPrototype`, `SetIntegrityLevel`, `SetPrivate`, and `Map` and
+   `Set` methods.
+3. **Reads by the embedder of page state that bring an object back.** Reads by
+   `Object::Get`, `GetRealNamedProperty`, `GetPrivate` and `GetPrototype` make an
+   entity (`host_get`). An object the embedder reached by another API read
+   (`GetOwnPropertyDescriptor`, `Array` and `Map` lookups, `Context::Global`,
+   `Function::GetBoundFunction`, `Promise::Result`, and so on) has no entity
+   until it crosses; when the embedder then hands it to page code, a replay has
+   a copy.
 
-And these stay unrecorded in this version, each by a reason of its own: what a
-timer's delay or a callback's duration was (only the order is recorded), `Temporal.Now`, the
-text of `Error.stack` of an error the embedder made (the formatting callback
-answers, kind 9, when the page reads it), an exception V8 creates itself and
-the embedder never sees, and any `Atomics.waitAsync` resolution.
+Each item above is a place a *replay* would differ, not a place the page
+learned something unrecorded. What page code learns from outside is always one
+of the crossings in the first table. The text of `Error.stack` of an error the
+embedder made is formatted by the stack trace callback (kind 9), which is a
+record; what a timer's delay or a callback's duration was is not recorded, only
+the order.
 
 ### Example
 

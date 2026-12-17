@@ -1280,10 +1280,10 @@ index a79a8c4..d730cd4 100644
    V(kHeaderPaddingOffset, POINTER_SIZE_PADDING(kHeaderPaddingOffset))     \
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 new file mode 100644
-index 0000000..03bd471
+index 0000000..d33cfdc
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.cc
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,437 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1306,6 +1306,7 @@ index 0000000..03bd471
 +#include "src/wasm/wasm-code-manager.h"
 +#include "src/wasm/wasm-code-pointer-table-inl.h"
 +#include "src/wasm/wasm-engine.h"
++#include "src/wasm/wasm-module.h"
 +#include "src/wasm/wasm-objects-inl.h"
 +
 +namespace v8::internal::wasm::reb {
@@ -1351,9 +1352,15 @@ index 0000000..03bd471
 +  return FunctionReference(number, static_cast<uint32_t>(code->index()));
 +}
 +
++// Liftoff records positions relative to the function's start, and gives the
++// stack check of the prologue position 0, which no instruction has. WasmFrame
++// adds the start, so the prologue is the position that equals the start.
 +uint64_t ModuleOffset(WasmFrame* frame) {
 +  const int position = frame->position();
-+  return position <= 0 ? kPrologue : static_cast<uint32_t>(position);
++  const int function_start = GetWasmFunctionOffset(
++      frame->trusted_instance_data()->module(), frame->wasm_code()->index());
++  return position <= function_start ? kPrologue
++                                    : static_cast<uint32_t>(position);
 +}
 +
 +constexpr uint32_t kSha256K[64] = {
@@ -1686,8 +1693,11 @@ index 0000000..03bd471
 +  const SourcePosition position =
 +      frame->wasm_code()->GetSourcePositionBefore(handler_pc_offset + 1);
 +  CHECK(position.IsKnown());
-+  const uint64_t words[] = {static_cast<uint32_t>(position.ScriptOffset()),
-+                            run_};
++  const uint64_t words[] = {
++      static_cast<uint32_t>(GetSourcePosition(
++          frame->trusted_instance_data()->module(), frame->wasm_code()->index(),
++          position.ScriptOffset())),
++      run_};
 +  isolate_->reb_recorder().AppendRecord(NativeRecordKind::kWasmLand,
 +                                        FrameReference(frame), words,
 +                                        std::size(words));
@@ -1886,7 +1896,7 @@ index cb53138..65d74d8 100644
        "wasm/test-run-wasm-atomics64.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
-index 0000000..98d3b9a
+index 0000000..dcb7c79
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow-data.h
 @@ -0,0 +1,6095 @@
@@ -4371,13 +4381,13 @@ index 0000000..98d3b9a
 +    "module#1:sha=225c19fa1afebdaeaf6fab00560dccf6f925d0370d7bb02a64930d9259d5110b:len=148",
 +    "inst#1:mod=1:imports=",
 +    "enter:1.1:caller=none",
-+    "b:111",
++    "b:1110",
 +    "enter:1.2:caller=none",
-+    "b:110",
++    "b:1100",
 +    "enter:1.4:caller=none",
-+    "b:110",
++    "b:1100",
 +    "enter:1.5:caller=none",
-+    "b:111",
++    "b:1110",
 +};
 +const uint8_t khand_multi_value_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x10, 0x03, 0x60, 0x00, 0x00, 0x60, 0x00,
@@ -4433,7 +4443,7 @@ index 0000000..98d3b9a
 +    "enter:1.5:caller=none",
 +    "b:11",
 +    "enter:1.6:caller=none",
-+    "b:11",
++    "b:110",
 +};
 +const uint8_t kfuzz_0_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x02, 0x16,

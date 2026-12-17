@@ -415,7 +415,8 @@ def hand_built_scenarios():
         'enter:1.2:caller=none', 'b:11', 'enter:1.3:caller=none', 'b:10']
     out.append(Scenario('hand_br_on_null', [raw], [('new', 0, [])] + calls(1, 0, 1, 2, 3), items=items))
 
-    # br_on_cast and br_on_cast_fail from anyref to (ref i31), with a taken and a not taken branch each.
+    # br_on_cast and br_on_cast_fail from anyref to (ref i31), with a taken and a not taken branch each;
+    # the entry calls the cast function, so a return bit follows its bits.
     m = Mod2()
     t0 = m.type()
     t1 = m.type(bytes([ANYREF]))
@@ -429,8 +430,8 @@ def hand_built_scenarios():
     m.func(t0, bytes([0xD0, 0x6E, 0x10, 3]))
     raw = m.build()
     items = registered(raw) + [
-        'enter:1.1:caller=none', 'b:111', 'enter:1.2:caller=none', 'b:110',
-        'enter:1.4:caller=none', 'b:110', 'enter:1.5:caller=none', 'b:111']
+        'enter:1.1:caller=none', 'b:1110', 'enter:1.2:caller=none', 'b:1100',
+        'enter:1.4:caller=none', 'b:1100', 'enter:1.5:caller=none', 'b:1110']
     out.append(Scenario('hand_br_on_cast', [raw], [('new', 0, [])] + calls(1, 1, 2, 4, 5), items=items))
 
     # Blocks that take and give two values: br_if, if, br_table and a call that returns two values.
@@ -453,7 +454,7 @@ def hand_built_scenarios():
         'enter:1.0:caller=none', 'b:11', 'enter:1.1:caller=none', 'b:10',
         'enter:1.2:caller=none', 'b:11', 'enter:1.3:caller=none', 'b:10',
         'enter:1.4:caller=none', 'b:10', 'enter:1.5:caller=none', 'b:11',
-        'enter:1.6:caller=none', 'b:11']
+        'enter:1.6:caller=none', 'b:110']
     out.append(Scenario('hand_multi_value', [raw], [('new', 0, [])] + calls(1, 0, 1, 2, 3, 4, 5, 6), items=items))
     return out
 

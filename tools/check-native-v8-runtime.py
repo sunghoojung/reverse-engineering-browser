@@ -98,6 +98,12 @@ TEST_NAMES = [
     "test-reb-recording/RebRecordingBlobKeepsEveryByte",
     "test-reb-recording/RebRecordingEndsWhereTheSinkSays",
     "test-reb-recording/RebRecordingDetachKeepsTheLastBits",
+    "test-reb-recording/RebRecordingCountsABeginningThatFoundNoRoom",
+    "test-reb-recording/RebRecordingCountsABeginningWithoutASink",
+    "test-reb-recording/RebRecordingNamesItsOwnPlace",
+    "test-reb-recording/RebRecordingWideFunctionNumber",
+    "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
+    "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
 ]
 
 

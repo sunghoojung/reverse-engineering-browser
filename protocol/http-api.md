@@ -1682,7 +1682,8 @@ must agree with.
   Wasm, outside inputs: whole needs the first two, and a `js_uncovered` record
   clears the JavaScript bit from the first one on, which fails condition 3 at
   that word); counts of outside input records, crossings left open and values
-  lost, no value. `recorded: false` for a session without a recording. A reason
+  the recording did not keep, no value; and `inputs`, the verdict of the
+  outside inputs, apart from `whole` (below). `recorded: false` for a session without a recording. A reason
   a stream is not whole names the place. A kind or sub-kind of record this
   reader does not decode is a failure of condition 5 ("this reader is older than
   the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
@@ -1700,6 +1701,25 @@ must agree with.
   as `reb-recording-verify` of the recorder does for the same folder, plus
   condition 5 for every stream, which the verifier does not check; the reader's
   tests compare the two when `REB_RECORDING_VERIFY` names a built verifier.
+  The verdict names control flow and outside inputs apart, because control flow
+  can be whole while some input values are marked as not held. `whole` and
+  `complete` are the control flow. A stream's `inputs` has `state` `held`,
+  `not_held` or `pending`: all its inputs are held when the coverage has bit 2,
+  no cell names a reason, no entity has flag bit 6 (content of a kind the
+  contract does not describe) and no buffer is shared with a second agent, and
+  the stream is read to its end without a failure; `pending` while nothing says
+  they are not held and the stream is not read to its end. It counts the marks
+  by reason (`marks_by_reason`: too_large, too_deep, too_many, accessor, proxy,
+  unsupported, internal, budget, unreadable, the reasons 1 to 9 of the
+  contract's `not kept` cell), names the word and reason of the first mark, and
+  counts the entities not described and the shared buffers. The recording's
+  `inputs` is `held` when every listed stream holds all its inputs and nothing
+  in the manifest (an incomplete reason, an unlisted stream folder, an unreadable
+  manifest) could have lost an input record, with the marks of all streams
+  added up by reason; a stream is never held by not being read. An older
+  reader called a stream not whole for a value the recording did not keep; now
+  that is `inputs`, not condition 5, which keeps to records the reader cannot
+  read.
 - `GET /api/recording/functions` (`get_recording_functions`): the functions a
   stream ran with entry and step counts, paged by `next_cursor`, filtered by
   `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's

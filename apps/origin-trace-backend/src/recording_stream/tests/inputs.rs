@@ -108,6 +108,21 @@ impl S {
     }
 }
 
+/// A stream with the coverage `bits`, one call across the boundary, and one
+/// `not kept` cell for each reason in `marks`.
+pub(super) fn stream_with_marks(bits: u64, marks: &[u8]) -> Vec<u64> {
+    let mut s = S::new();
+    s.w.words[4] = bits;
+    s.entity(12, 0, short(b"cb"), &[int(2)]);
+    let cells: Vec<u64> = [UNDEF, UNDEF, marks.len() as u64]
+        .into_iter()
+        .chain(marks.iter().map(|r| not_kept(*r, 1)))
+        .collect();
+    s.call(2, 1, &[&cells]);
+    s.ret(0, 1, &[&[UNDEF]]);
+    s.words()
+}
+
 fn read(words: Vec<u64>) -> (Verdict, BuildReport) {
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, words, "ended")], true);
@@ -724,11 +739,11 @@ fn an_unknown_sub_kind_is_visible_and_decoding_goes_on() {
     }
 }
 
-/// A `not kept` cell is the recording's way of saying a value was left out.
-/// Four reasons are defects of the recording; the rest say what the page
-/// held that no copy could.
+/// A `not kept` cell is the recording's way of saying a value was not held.
+/// The verdict names it apart from the control flow: the stream stays whole,
+/// the inputs are not held, and the marks are counted by their reason.
 #[test]
-fn values_the_recording_lost_make_the_stream_incomplete() {
+fn values_not_held_are_counted_by_reason_and_leave_the_control_flow_whole() {
     for reason in 1..=9u8 {
         let mut s = S::new();
         s.entity(12, 0, short(b"cb"), &[int(2)]);
@@ -741,32 +756,74 @@ fn values_the_recording_lost_make_the_stream_incomplete() {
             "reason {reason}: {:?}",
             report.error
         );
-        if matches!(reason, 1 | 2 | 3 | 8) {
-            assert!(!v.whole, "reason {reason}");
-            let failure = v.first_failure.as_ref().unwrap();
-            assert_eq!((failure.condition, failure.word), (5, Some(at + 5)));
-            assert_eq!(v.outside_inputs.values_lost, 1);
-            assert!(failure.message.contains(&format!("reason {reason}")));
-        } else {
-            assert!(v.whole, "reason {reason}: {v:#?}");
-            assert_eq!(v.outside_inputs.values_lost, 0);
-        }
+        assert!(v.whole, "reason {reason}: {v:#?}");
+        let i = &v.inputs;
+        assert_eq!((i.state, i.held), ("not_held", false), "reason {reason}");
+        assert_eq!(i.marked, 1, "reason {reason}");
+        let mut counts = [0u64; 9];
+        counts[usize::from(reason) - 1] = 1;
+        assert_eq!(i.marks_by_reason.to_array(), counts, "reason {reason}");
+        assert_eq!(i.first_mark, Some((at + 5, reason)), "reason {reason}");
+        assert!(i.reasons.iter().any(|r| r.contains("not held")), "{i:#?}");
+        // The old count stays: reasons 1, 2, 3 and 8 name a value the
+        // recording could have kept.
+        let lost = u64::from(matches!(reason, 1 | 2 | 3 | 8));
+        assert_eq!(v.outside_inputs.values_lost, lost, "reason {reason}");
     }
-    // A buffer block that was not kept says it in its flags.
+    // A buffer block that was not kept says it in its flags, and counts too.
     for reason in 1..=9u64 {
         let mut s = S::new();
         let buffer = s.entity(6, 0, UNDEF, &[]);
         s.rec(0x36, 2 << 42 | buffer, &[&[0, 65536, reason]]);
         let (v, _) = read(s.words());
-        assert_eq!(v.whole, !matches!(reason, 1 | 2 | 3 | 8), "reason {reason}");
+        assert!(v.whole, "reason {reason}: {v:#?}");
+        let mut counts = [0u64; 9];
+        counts[reason as usize - 1] = 1;
+        assert_eq!(
+            v.inputs.marks_by_reason.to_array(),
+            counts,
+            "buffer reason {reason}"
+        );
+        assert_eq!(v.inputs.state, "not_held", "buffer reason {reason}");
     }
+}
+
+/// Every mark is counted under its own reason, and the first one is named by
+/// word.
+#[test]
+fn marks_are_counted_by_reason_across_the_stream() {
+    let mut s = S::new();
+    s.entity(12, 0, short(b"cb"), &[int(2)]);
+    let mut first = 0;
+    for (n, reason) in [4u8, 4, 1, 9, 4, 7, 7, 2].into_iter().enumerate() {
+        let at = s.w.next_index();
+        if n == 0 {
+            first = at + 5;
+        }
+        s.call(2, 1, &[&[UNDEF, UNDEF, 2, int(1), not_kept(reason, 3)]]);
+        s.ret(0, 1, &[&[UNDEF]]);
+    }
+    let (v, _) = read(s.words());
+    assert!(v.whole, "{v:#?}");
+    assert_eq!(
+        v.inputs.marks_by_reason.to_array(),
+        [1, 1, 0, 3, 0, 0, 2, 0, 1]
+    );
+    assert_eq!(v.inputs.marked, 8);
+    assert_eq!(v.inputs.first_mark, Some((first, 4)));
+    assert!(
+        v.inputs.reasons[0].contains("3 accessor") && v.inputs.reasons[0].contains("2 internal"),
+        "{:?}",
+        v.inputs.reasons
+    );
 }
 
 /// A record that holds fewer cells than it counts is a defect of the recording
 /// (a cut record names the words left out in its last cell), not damage: the
-/// stream decodes, says so, and is not whole.
+/// stream decodes and its control flow is whole. The inputs are not held, and
+/// the cut is a mark of reason 3.
 #[test]
-fn a_record_cut_before_its_count_is_incomplete_and_not_damaged() {
+fn a_record_cut_before_its_count_is_whole_in_control_flow_and_not_held_in_inputs() {
     for (name, cells) in [
         // The words ran out with no marker.
         ("no marker", vec![UNDEF, UNDEF, 3, int(1)]),
@@ -783,18 +840,111 @@ fn a_record_cut_before_its_count_is_incomplete_and_not_damaged() {
         s.ret(0, 1, &[&[UNDEF]]);
         let (v, report) = read(s.words());
         assert!(report.error.is_none(), "{name}: {:?}", report.error);
-        assert!(!v.whole, "{name}: {v:#?}");
-        let failure = v.first_failure.as_ref().unwrap();
-        assert_eq!(failure.condition, 5, "{name}");
-        assert!(failure.word.unwrap() >= at, "{name}: {failure:?}");
+        assert!(v.whole, "{name}: {v:#?}");
+        assert_eq!(v.inputs.state, "not_held", "{name}");
+        assert_eq!(v.inputs.marks_by_reason.too_many, 1, "{name}");
+        assert_eq!(v.inputs.marked, 1, "{name}");
+        assert!(v.inputs.first_mark.unwrap().0 >= at, "{name}");
         assert_eq!(v.outside_inputs.values_lost, 1, "{name}");
     }
-    // Holding exactly the cells it counts, with no cut, is whole.
+    // Holding exactly the cells it counts, with no cut, is whole and held.
     let mut s = S::new();
     s.entity(12, 0, short(b"cb"), &[int(2)]);
     s.call(2, 1, &[&[UNDEF, UNDEF, 1, int(1)]]);
     s.ret(0, 1, &[&[UNDEF]]);
-    whole_verdict(s.words());
+    let v = whole_verdict(s.words());
+    assert_eq!((v.inputs.state, v.inputs.held), ("held", true));
+}
+
+/// A stream whose coverage lacks bit 2 can have crossed values unrecorded, so
+/// its inputs are not held although its control flow is whole.
+#[test]
+fn inputs_are_not_held_without_coverage_bit_2() {
+    for bits in [0u64, 1, 2, 3, 4, 5, 6, 7] {
+        let mut s = S::new();
+        s.w.words[4] = bits;
+        let (v, _) = read(s.words());
+        let covered = bits & 4 != 0;
+        assert_eq!(v.inputs.covered, Some(covered), "bits {bits}");
+        assert_eq!(v.inputs.held, covered, "bits {bits}: {:#?}", v.inputs);
+        if covered {
+            assert_eq!(v.inputs.state, "held");
+        } else {
+            assert_eq!(v.inputs.state, "not_held");
+            assert!(
+                v.inputs.reasons[0].contains("coverage bit 2"),
+                "{:?}",
+                v.inputs.reasons
+            );
+        }
+        // Control flow is named apart: it needs bits 0 and 1 only.
+        assert_eq!(v.whole, bits & 3 == 3, "bits {bits}: {v:#?}");
+    }
+}
+
+/// An entity with content of a kind the contract does not describe (flag bit
+/// 6), and a buffer shared with a second agent, are inputs the reader cannot
+/// hold.
+#[test]
+fn undescribed_entities_and_shared_buffers_are_not_held() {
+    let mut s = S::new();
+    s.entity(5, 0x40, UNDEF, &[]);
+    let (v, report) = read(s.words());
+    assert!(report.error.is_none(), "{:?}", report.error);
+    assert!(v.whole, "{v:#?}");
+    assert_eq!(v.inputs.state, "not_held");
+    assert_eq!(
+        (v.inputs.entities_not_described, v.inputs.shared_buffers),
+        (1, 0)
+    );
+    assert_eq!(v.inputs.marked, 0);
+    assert!(v.inputs.reasons[0].contains("flag bit 6"), "{:?}", v.inputs);
+
+    // A shared buffer is kind 6 with flag bit 0; another kind with bit 0 is
+    // only a shared entity.
+    let mut s = S::new();
+    s.entity(6, 1, UNDEF, &[]);
+    s.entity(3, 1, UNDEF, &[]);
+    let (v, _) = read(s.words());
+    assert!(v.whole, "{v:#?}");
+    assert_eq!(v.inputs.state, "not_held");
+    assert_eq!(
+        (v.inputs.entities_not_described, v.inputs.shared_buffers),
+        (0, 1)
+    );
+    assert!(
+        v.inputs.reasons[0].contains("shared with a second agent"),
+        "{:?}",
+        v.inputs
+    );
+
+    // A buffer that is not shared and has no flag 6 holds.
+    let mut s = S::new();
+    s.entity(6, 0x10, UNDEF, &[]);
+    s.entity(3, 0, UNDEF, &[]);
+    assert_eq!(whole_verdict(s.words()).inputs.state, "held");
+}
+
+/// Held is not told of a stream nobody read to its end, and a stream that
+/// cannot be read is not held.
+#[test]
+fn inputs_are_pending_until_the_stream_is_read_to_its_end() {
+    let mut s = S::new();
+    let cb = s.entity(12, 0, short(b"cb"), &[int(2)]);
+    for _ in 0..40 {
+        s.call(2, cb, &[&[UNDEF, UNDEF, 0]]);
+        s.ret(0, cb, &[&[UNDEF]]);
+    }
+    let words = s.words();
+    let (_disk, reader) = whole(words);
+    let report = reader.build(Some(Duration::ZERO)).unwrap();
+    assert!(!report.reached_end);
+    let before = reader.verdict(Some(Duration::ZERO)).unwrap();
+    assert_eq!(before.inputs.state, "pending", "{:#?}", before.inputs);
+    assert!(!before.inputs.held);
+    reader.build(None).unwrap();
+    let after = reader.verdict(None).unwrap();
+    assert_eq!((after.inputs.state, after.inputs.held), ("held", true));
 }
 
 /// The crossings stand between the instructions of the frames that make
@@ -838,6 +988,24 @@ fn crossings_inside_a_host_call_of_wasm_leave_the_walk_alone() {
 fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     let mut s = S::new();
     let cb = s.entity(12, 0, short(b"cb"), &[int(2)]);
+    // Marks and entities the verdict of the inputs counts, early, so that every
+    // later checkpoint has to carry them.
+    s.entity(5, 0x40, UNDEF, &[]);
+    s.entity(6, 1, UNDEF, &[]);
+    let marks_at = s.w.next_index();
+    s.call(
+        2,
+        cb,
+        &[&[
+            UNDEF,
+            UNDEF,
+            3,
+            not_kept(5, 1),
+            not_kept(5, 2),
+            not_kept(9, 3),
+        ]],
+    );
+    s.ret(0, cb, &[&[UNDEF]]);
     for round in 0..40u64 {
         let a = s.entity(3, 0, UNDEF, &[]);
         let b = s.entity(3, 0, UNDEF, &[]);
@@ -873,7 +1041,19 @@ fn an_index_in_slices_keeps_what_it_knows_of_the_inputs() {
     assert!(calls > 30, "{calls} slices");
     let got = sliced.verdict(None).unwrap();
     assert_eq!(got.outside_inputs, wanted.outside_inputs);
-    assert_eq!(got.outside_inputs.entities, 81);
+    assert_eq!(got.outside_inputs.entities, 83);
+    // What the verdict of the inputs counts is the same after any number of
+    // slices, and it is what was written.
+    assert_eq!(got.inputs, wanted.inputs);
+    assert_eq!(
+        got.inputs.marks_by_reason.to_array(),
+        [0, 0, 0, 0, 2, 0, 0, 0, 1]
+    );
+    assert_eq!(got.inputs.first_mark, Some((marks_at + 4, 5)));
+    assert_eq!(
+        (got.inputs.entities_not_described, got.inputs.shared_buffers),
+        (1, 1)
+    );
     assert_eq!(got.outside_inputs.open_crossings, 0);
     drop((disk_one, disk_two));
 }

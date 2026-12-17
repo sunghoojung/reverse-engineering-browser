@@ -3,6 +3,7 @@
 //! being written.
 use super::{
     files::{Disk, StreamSpec},
+    inputs::stream_with_marks,
     reader::looped,
 };
 use crate::recording_stream::service::{RecordingSummary, Service};
@@ -208,4 +209,87 @@ fn a_chunk_without_a_digest_is_pending_while_the_recorder_writes_and_a_failure_a
     let disk = Disk::new();
     disk.write(&[whole_stream(1)], true);
     assert!(summary(&disk).complete);
+}
+
+/// The control flow of a recording and its outside inputs are told apart: a
+/// recording whose streams are all whole is complete, and whether it holds
+/// every input is the `inputs` verdict, with the marks counted by reason.
+#[test]
+fn a_complete_recording_can_hold_not_all_of_its_inputs() {
+    let disk = Disk::new();
+    let spec = |stream, bits, marks: &[u8]| {
+        StreamSpec::new(stream, stream_with_marks(bits, marks), "ended")
+    };
+    // Every input held: coverage with bit 2, no mark.
+    disk.write(&[spec(1, 7, &[]), spec(2, 7, &[])], true);
+    let s = summary(&disk);
+    assert!(s.complete, "{s:#?}");
+    assert_eq!(s.inputs.state, "held", "{:#?}", s.inputs);
+    assert!(s.inputs.held && s.inputs.reasons.is_empty());
+    assert_eq!((s.inputs.streams, s.inputs.streams_held), (2, 2));
+
+    // One stream marks values: the control flow is whole, the inputs are not,
+    // and the counts of the streams add up by reason.
+    disk.write(&[spec(1, 7, &[4, 1]), spec(2, 7, &[4, 9, 5])], true);
+    let s = summary(&disk);
+    assert!(s.complete && s.verdict == "complete", "{s:#?}");
+    assert_eq!(s.inputs.state, "not_held");
+    assert!(!s.inputs.held);
+    assert_eq!(s.inputs.marked, 5);
+    assert_eq!(
+        s.inputs.marks_by_reason.to_array(),
+        [1, 0, 0, 2, 1, 0, 0, 0, 1]
+    );
+    assert_eq!((s.inputs.streams, s.inputs.streams_held), (2, 0));
+    assert!(
+        s.inputs.reasons.iter().any(|r| r.starts_with("stream 2: ")),
+        "{:?}",
+        s.inputs.reasons
+    );
+
+    // A stream without coverage bit 2 is not held either, and has no marks.
+    disk.write(&[spec(1, 7, &[]), spec(2, 3, &[])], true);
+    let s = summary(&disk);
+    assert!(s.complete, "{s:#?}");
+    assert_eq!(s.inputs.state, "not_held");
+    assert_eq!((s.inputs.marked, s.inputs.streams_held), (0, 1));
+}
+
+/// Nothing is held that nothing says: a closed recording of no stream, a
+/// recording still being written and a recording the manifest calls incomplete.
+#[test]
+fn inputs_of_a_recording_are_not_held_by_default() {
+    let disk = Disk::new();
+    disk.write(&[], true);
+    let s = summary(&disk);
+    assert_eq!(s.inputs.state, "not_held", "{s:#?}");
+    disk.write(&[], false);
+    assert_eq!(summary(&disk).inputs.state, "pending");
+    // Open, with a stream that holds everything: the recorder may still add
+    // a stream or a record, so it is not decided.
+    disk.write(
+        &[StreamSpec::new(1, stream_with_marks(7, &[]), "ended")],
+        false,
+    );
+    let s = summary(&disk);
+    assert_eq!(s.inputs.state, "pending", "{s:#?}");
+    assert!(!s.inputs.held);
+    // A reason the manifest lists could have lost an input record.
+    let disk = Disk::new();
+    let streams = serde_json::Value::Array(vec![disk.write_stream(&StreamSpec::new(
+        1,
+        stream_with_marks(7, &[]),
+        "ended",
+    ))]);
+    disk.write_manifest_incomplete(streams, true, &["a producer gave up"]);
+    let s = summary(&disk);
+    assert_eq!(s.inputs.state, "not_held", "{s:#?}");
+    assert!(
+        s.inputs
+            .reasons
+            .iter()
+            .any(|r| r.contains("may be missing")),
+        "{:?}",
+        s.inputs.reasons
+    );
 }

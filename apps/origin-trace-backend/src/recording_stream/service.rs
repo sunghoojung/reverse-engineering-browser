@@ -7,6 +7,7 @@
 use super::{
     code_cache::CodeCache,
     error::Result,
+    inputs::ByReason,
     reader::{Progress, StreamReader},
     source::Recording,
     verify::Verdict,
@@ -65,6 +66,26 @@ pub struct RecordingSummary {
     /// Streams the manifest lists, and how many of them are whole.
     pub streams: u64,
     pub whole_streams: u64,
+    pub reasons: Vec<String>,
+    /// Whether every outside input of the recording is held, told apart from
+    /// `complete`, which is the control flow: a recording can be complete while
+    /// some input values are marked as not held.
+    pub inputs: RecordingInputs,
+}
+
+/// The outside inputs of a whole recording.
+#[derive(Clone, Debug, Serialize)]
+pub struct RecordingInputs {
+    /// `held`, `not_held`, or `pending` while nothing says they are not and
+    /// something is not decided.
+    pub state: &'static str,
+    pub held: bool,
+    /// Streams the manifest lists, and how many of them hold every input.
+    pub streams: u64,
+    pub streams_held: u64,
+    /// Values marked as not held in all streams, and by reason.
+    pub marked: u64,
+    pub marks_by_reason: ByReason,
     pub reasons: Vec<String>,
 }
 
@@ -127,7 +148,28 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         }
         reasons.push("it holds no stream, so nothing was recorded".into());
     }
+    // Whatever failed in the manifest could have lost an input record, so the
+    // inputs cannot be held either; the streams add their own findings.
+    let (mut inputs_failed, mut inputs_undecided) = (failed, undecided);
+    let mut input_reasons = Vec::new();
+    let (mut marked, mut by_reason, mut streams_held) = (0u64, ByReason::default(), 0u64);
     for stream in &listed {
+        match stream.verdict.as_ref().map(|v| (v.inputs.state, &v.inputs)) {
+            Some(("held", _)) => streams_held += 1,
+            Some((state, inputs)) => {
+                if state == "not_held" {
+                    inputs_failed = true;
+                } else {
+                    inputs_undecided = true;
+                }
+                marked = marked.saturating_add(inputs.marked);
+                by_reason = by_reason.plus(inputs.marks_by_reason);
+                for why in &inputs.reasons {
+                    input_reasons.push(format!("stream {}: {why}", stream.stream));
+                }
+            }
+            None => inputs_undecided = true,
+        }
         match &stream.verdict {
             Some(v) if v.whole => {}
             Some(v) if v.verdict == "not_whole" => {
@@ -145,6 +187,28 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         }
     }
     let complete = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
+    let has_streams = manifest.is_some_and(|m| !m.streams.is_empty());
+    if inputs_failed && input_reasons.is_empty() {
+        input_reasons.push(
+            "the recording is not complete, so an input record may be missing: see reasons".into(),
+        );
+    }
+    let inputs_state = if inputs_failed || (closed && !has_streams) {
+        "not_held"
+    } else if inputs_undecided || !has_streams {
+        "pending"
+    } else {
+        "held"
+    };
+    let inputs = RecordingInputs {
+        state: inputs_state,
+        held: inputs_state == "held",
+        streams: manifest.map_or(0, |m| m.streams.len() as u64),
+        streams_held,
+        marked,
+        marks_by_reason: by_reason,
+        reasons: input_reasons,
+    };
     RecordingSummary {
         verdict: if complete {
             "complete"
@@ -162,6 +226,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         streams: manifest.map_or(0, |m| m.streams.len() as u64),
         whole_streams: whole,
         reasons,
+        inputs,
     }
 }
 

@@ -3383,7 +3383,7 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
         "tags": [
           "recording"
         ],
@@ -28651,7 +28651,8 @@
           "cut_at",
           "ended_at",
           "unknown_records",
-          "outside_inputs"
+          "outside_inputs",
+          "inputs"
         ],
         "properties": {
           "stream": {
@@ -28906,6 +28907,144 @@
                 ]
               }
             }
+          },
+          "inputs": {
+            "$ref": "#/components/schemas/RecordingInputsVerdict"
+          }
+        }
+      },
+      "RecordingMarksByReason": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "too_large",
+          "too_deep",
+          "too_many",
+          "accessor",
+          "proxy",
+          "unsupported",
+          "internal",
+          "budget",
+          "unreadable"
+        ],
+        "properties": {
+          "too_large": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "too_deep": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "too_many": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "accessor": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proxy": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unsupported": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "internal": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "budget": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unreadable": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "description": "How many values are marked as not held, by the reason of the contract's `not kept` cell: 1 too_large, 2 too_deep, 3 too_many (a defect of the recorder), 4 accessor, 5 proxy, 6 unsupported, 7 internal, 8 budget, 9 unreadable."
+      },
+      "RecordingInputsVerdict": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "state",
+          "held",
+          "covered",
+          "marked",
+          "marks_by_reason",
+          "first_mark",
+          "entities_not_described",
+          "shared_buffers",
+          "reasons"
+        ],
+        "description": "Whether every outside input of one stream is held, told apart from `whole`, which is the control flow. All inputs are held when stream_begin's coverage has bit 2, no cell names a reason, no entity has flag bit 6 (content of a kind the contract does not describe) and no buffer is shared with a second agent, and the stream is read to its end. Control flow can be whole while inputs are not. No value is in here.",
+        "properties": {
+          "state": {
+            "enum": [
+              "held",
+              "not_held",
+              "pending"
+            ]
+          },
+          "held": {
+            "type": "boolean"
+          },
+          "covered": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "marked": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "marks_by_reason": {
+            "$ref": "#/components/schemas/RecordingMarksByReason"
+          },
+          "first_mark": {
+            "anyOf": [
+              {
+                "type": "array",
+                "prefixItems": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                ],
+                "items": false,
+                "minItems": 2
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "entities_not_described": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "shared_buffers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reasons": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -28922,7 +29061,8 @@
           "unlisted_streams",
           "streams",
           "whole_streams",
-          "reasons"
+          "reasons",
+          "inputs"
         ],
         "properties": {
           "verdict": {
@@ -28976,6 +29116,53 @@
             "type": "array",
             "items": {
               "type": "string"
+            }
+          },
+          "inputs": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "held",
+              "streams",
+              "streams_held",
+              "marked",
+              "marks_by_reason",
+              "reasons"
+            ],
+            "description": "Whether every outside input of the recording is held: every listed stream holds all of its inputs and nothing the manifest says could have lost an input record. `complete` is the control flow; a recording can be complete while some input values are marked as not held.",
+            "properties": {
+              "state": {
+                "enum": [
+                  "held",
+                  "not_held",
+                  "pending"
+                ]
+              },
+              "held": {
+                "type": "boolean"
+              },
+              "streams": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "streams_held": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "marked": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "marks_by_reason": {
+                "$ref": "#/components/schemas/RecordingMarksByReason"
+              },
+              "reasons": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              }
             }
           }
         }

@@ -33,7 +33,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 5;
+const VERSION: i64 = 6;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -926,6 +926,19 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
         }
         None => out.push(0),
     }
+    for v in i.marks {
+        put(&mut out, v);
+    }
+    match i.first_mark {
+        Some((word, reason)) => {
+            out.push(1);
+            put(&mut out, word);
+            out.push(reason);
+        }
+        None => out.push(0),
+    }
+    put(&mut out, i.undescribed);
+    put(&mut out, i.shared_buffers);
     match i.group {
         Some(g) => {
             out.push(1);
@@ -1057,6 +1070,15 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         let word = u64_(take(8)?);
         inputs.first_lost = Some((word, take(1)?[0]));
     }
+    for mark in &mut inputs.marks {
+        *mark = u64_(take(8)?);
+    }
+    if take(1)?[0] != 0 {
+        let word = u64_(take(8)?);
+        inputs.first_mark = Some((word, take(1)?[0]));
+    }
+    inputs.undescribed = u64_(take(8)?);
+    inputs.shared_buffers = u64_(take(8)?);
     if take(1)?[0] != 0 {
         let entity = u64_(take(8)?);
         let kind = take(1)?[0];

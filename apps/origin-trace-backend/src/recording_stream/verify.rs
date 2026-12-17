@@ -10,7 +10,7 @@ use super::{
     build::BuildReport,
     error::{Reason, StreamError},
     index::Index,
-    inputs::InputSummary,
+    inputs::{ByReason, InputSummary},
     source::{CHUNK_HEADER_BYTES, CHUNK_WORDS, ChunkMeta, Manifest, ManifestStream},
 };
 use serde::Serialize;
@@ -127,6 +127,98 @@ pub struct Verdict {
     pub unknown_records: u64,
     /// Outside input records, by count: no value is in here.
     pub outside_inputs: InputSummary,
+    /// Whether every outside input was held, apart from the control flow
+    /// `whole` speaks of.
+    pub inputs: InputsVerdict,
+}
+
+/// The verdict of the outside inputs of one stream. `whole` says the control
+/// flow is whole; control flow can be whole while some input values are marked
+/// as not held, so the two are told apart. All inputs are held when the
+/// coverage has bit 2, no cell names a reason, no entity has content of a kind
+/// the contract does not describe (flag bit 6) and no buffer is shared with a
+/// second agent.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct InputsVerdict {
+    /// `held`, `not_held`, or `pending` while nothing says they are not and
+    /// the stream is not read to its end.
+    pub state: &'static str,
+    pub held: bool,
+    /// Whether `stream_begin` says the outside inputs are covered (bit 2).
+    pub covered: Option<bool>,
+    /// The `not kept` cells and buffer reasons, all together and by reason.
+    pub marked: u64,
+    pub marks_by_reason: ByReason,
+    /// The word of the first mark and its reason.
+    pub first_mark: Option<(u64, u8)>,
+    /// Entities with content of a kind the contract does not describe.
+    pub entities_not_described: u64,
+    /// Buffers shared with a second agent.
+    pub shared_buffers: u64,
+    /// Why they are not held, one line each.
+    pub reasons: Vec<String>,
+}
+
+/// Judges the outside inputs from what the walk counted. `walk_ok` is whether
+/// the walk read the stream to its end without a failure, `walk_failed` that
+/// it could not.
+fn inputs_verdict(
+    summary: Option<&InputSummary>,
+    coverage: Option<&CoverageBits>,
+    walk_ok: bool,
+    walk_failed: bool,
+) -> InputsVerdict {
+    let summary = summary.copied().unwrap_or_default();
+    let mut reasons = Vec::new();
+    if let Some(c) = coverage
+        && !c.outside_inputs
+    {
+        reasons.push(
+            "stream_begin has no coverage bit 2: the browser could cross values unrecorded"
+                .to_owned(),
+        );
+    }
+    let marked = summary.by_reason.total();
+    if marked > 0 {
+        let (word, reason) = summary.first_mark.unwrap_or((0, 0));
+        reasons.push(format!(
+            "{marked} values are marked as not held ({}); the first, reason {reason}, is at word {word}",
+            summary.by_reason.describe()
+        ));
+    }
+    if summary.undescribed > 0 {
+        reasons.push(format!(
+            "{} entities have content of a kind the contract does not describe (flag bit 6)",
+            summary.undescribed
+        ));
+    }
+    if summary.shared_buffers > 0 {
+        reasons.push(format!(
+            "{} buffers are shared with a second agent, whose writes the stream cannot see",
+            summary.shared_buffers
+        ));
+    }
+    let state = if !reasons.is_empty() {
+        "not_held"
+    } else if walk_failed {
+        reasons.push("the stream cannot be read to its end, so what it holds is not known".into());
+        "not_held"
+    } else if walk_ok && coverage.is_some() {
+        "held"
+    } else {
+        "pending"
+    };
+    InputsVerdict {
+        state,
+        held: state == "held",
+        covered: coverage.map(|c| c.outside_inputs),
+        marked,
+        marks_by_reason: summary.by_reason,
+        first_mark: summary.first_mark,
+        entities_not_described: summary.undescribed,
+        shared_buffers: summary.shared_buffers,
+        reasons,
+    }
 }
 
 /// What a state of the manifest means for whether the stream is whole.
@@ -491,20 +583,9 @@ pub fn check_walk(
                 ),
             )
         });
-        let lost = report.inputs.first_lost.map(|(word, reason)| {
-            (
-                word,
-                format!(
-                    "a value was not kept (reason {reason}) and no limit of the design explains it ({} such values): the recording is incomplete",
-                    report.inputs.values_lost
-                ),
-            )
-        });
-        let first = match (skipped, lost) {
-            (Some(a), Some(b)) => Some(if a.0 <= b.0 { a } else { b }),
-            (a, b) => a.or(b),
-        };
-        five = Some(if let Some((word, message)) = first {
+        // Values the recording did not keep are the verdict of the inputs
+        // (`InputsVerdict`), not a fault of the control flow.
+        five = Some(if let Some((word, message)) = skipped {
             Condition::fail(5, message, Some((word, 0)))
         } else if walked && report.drained {
             Condition::pass(5)
@@ -549,6 +630,16 @@ pub fn assemble(
         message: c.message.clone().unwrap_or_default(),
     });
     let whole = conditions.iter().all(|c| c.state == "pass");
+    let walk_ok = conditions.iter().all(|c| c.number < 5 || c.state == "pass");
+    let walk_failed = conditions
+        .iter()
+        .any(|c| c.number >= 4 && c.state == "fail");
+    let inputs = inputs_verdict(
+        report.map(|r| &r.inputs),
+        coverage.as_ref(),
+        walk_ok,
+        walk_failed,
+    );
     Verdict {
         stream,
         verdict: if whole {
@@ -570,5 +661,6 @@ pub fn assemble(
         ended_at: report.and_then(|r| r.ended),
         unknown_records: report.map_or(0, |r| r.skipped_records),
         outside_inputs: report.map_or_else(InputSummary::default, |r| r.inputs),
+        inputs,
     }
 }

@@ -70,9 +70,96 @@ pub struct Inputs {
     pub lost: u64,
     /// The first of them: the word it stands in and its reason.
     pub first_lost: Option<(u64, u8)>,
+    /// Every `not kept` cell and every reason word of a buffer, by reason 1 to
+    /// 9 (index 0 to 8).
+    pub marks: [u64; 9],
+    /// The first mark of any reason: its word and reason.
+    pub first_mark: Option<(u64, u8)>,
+    /// Entities whose content is of a kind the contract does not describe
+    /// (descriptor flag bit 6).
+    pub undescribed: u64,
+    /// `ArrayBuffer`s shared with a second agent (kind 6, flag bit 0), whose
+    /// writes by that agent the stream cannot see.
+    pub shared_buffers: u64,
     pub group: Option<Group>,
     /// Crossings opened and not closed yet, the innermost last.
     pub open: Vec<Open>,
+}
+
+/// How many `not kept` marks stand for each reason of the contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct ByReason {
+    pub too_large: u64,
+    pub too_deep: u64,
+    pub too_many: u64,
+    pub accessor: u64,
+    pub proxy: u64,
+    pub unsupported: u64,
+    pub internal: u64,
+    pub budget: u64,
+    pub unreadable: u64,
+}
+
+impl ByReason {
+    pub fn from_array(n: [u64; 9]) -> Self {
+        Self {
+            too_large: n[0],
+            too_deep: n[1],
+            too_many: n[2],
+            accessor: n[3],
+            proxy: n[4],
+            unsupported: n[5],
+            internal: n[6],
+            budget: n[7],
+            unreadable: n[8],
+        }
+    }
+
+    pub fn to_array(self) -> [u64; 9] {
+        [
+            self.too_large,
+            self.too_deep,
+            self.too_many,
+            self.accessor,
+            self.proxy,
+            self.unsupported,
+            self.internal,
+            self.budget,
+            self.unreadable,
+        ]
+    }
+
+    pub fn total(self) -> u64 {
+        self.to_array().iter().sum()
+    }
+
+    /// The counts of two streams together.
+    pub fn plus(self, other: Self) -> Self {
+        let (a, b) = (self.to_array(), other.to_array());
+        Self::from_array(std::array::from_fn(|i| a[i].saturating_add(b[i])))
+    }
+
+    /// The marks that are there, as `3 too_large, 1 budget`.
+    pub fn describe(self) -> String {
+        const NAMES: [&str; 9] = [
+            "too_large",
+            "too_deep",
+            "too_many",
+            "accessor",
+            "proxy",
+            "unsupported",
+            "internal",
+            "budget",
+            "unreadable",
+        ];
+        self.to_array()
+            .iter()
+            .zip(NAMES)
+            .filter(|(n, _)| **n > 0)
+            .map(|(n, name)| format!("{n} {name}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
 }
 
 /// What the verdict says of the outside inputs, without any value.
@@ -88,14 +175,33 @@ pub struct InputSummary {
     pub values_lost: u64,
     /// The word of the first of them and its reason.
     pub first_lost: Option<(u64, u8)>,
+    /// Marks by reason, and the first of any reason: what `inputs` of the
+    /// verdict reports.
+    #[serde(skip)]
+    pub by_reason: ByReason,
+    #[serde(skip)]
+    pub first_mark: Option<(u64, u8)>,
+    #[serde(skip)]
+    pub undescribed: u64,
+    #[serde(skip)]
+    pub shared_buffers: u64,
 }
 
 impl InputSummary {
     pub fn to_text(self) -> String {
         let (word, reason) = self.first_lost.map_or((-1, 0), |(w, r)| (w as i64, r));
+        let (mark_word, mark_reason) = self.first_mark.map_or((-1, 0), |(w, r)| (w as i64, r));
+        let marks: Vec<String> = self.by_reason.to_array().map(|n| n.to_string()).to_vec();
         format!(
-            "{},{},{},{},{},{word},{reason}",
-            self.records, self.entities, self.crossings, self.open_crossings, self.values_lost
+            "{},{},{},{},{},{word},{reason},{mark_word},{mark_reason},{},{},{}",
+            self.records,
+            self.entities,
+            self.crossings,
+            self.open_crossings,
+            self.values_lost,
+            self.undescribed,
+            self.shared_buffers,
+            marks.join(",")
         )
     }
 
@@ -104,9 +210,22 @@ impl InputSummary {
             .split(',')
             .map(|p| p.parse().ok())
             .collect::<Option<_>>()?;
-        let [records, entities, crossings, open, lost, word, reason] = n[..] else {
-            return None;
-        };
+        let (head, marks) = n.split_at_checked(11)?;
+        let head: [i64; 11] = head.try_into().ok()?;
+        let marks: [i64; 9] = marks.try_into().ok()?;
+        let [
+            records,
+            entities,
+            crossings,
+            open,
+            lost,
+            word,
+            reason,
+            mark_word,
+            mark_reason,
+            undescribed,
+            shared,
+        ] = head;
         Some(Self {
             records: records as u64,
             entities: entities as u64,
@@ -114,6 +233,10 @@ impl InputSummary {
             open_crossings: open as u64,
             values_lost: lost as u64,
             first_lost: (word >= 0).then_some((word as u64, reason as u8)),
+            by_reason: ByReason::from_array(marks.map(|n| n as u64)),
+            first_mark: (mark_word >= 0).then_some((mark_word as u64, mark_reason as u8)),
+            undescribed: undescribed as u64,
+            shared_buffers: shared as u64,
         })
     }
 }
@@ -127,11 +250,16 @@ impl Inputs {
             open_crossings: self.open.len() as u64,
             values_lost: self.lost,
             first_lost: self.first_lost,
+            by_reason: ByReason::from_array(self.marks),
+            first_mark: self.first_mark,
+            undescribed: self.undescribed,
+            shared_buffers: self.shared_buffers,
         }
     }
 }
 
 const ENTITY_KINDS: std::ops::RangeInclusive<u8> = 1..=12;
+const ENTITY_BUFFER: u8 = 6;
 const ENTITY_VIEW: u8 = 7;
 const ENTITY_SYMBOL: u8 = 11;
 const ENTITY_FUNCTION: u8 = 2;
@@ -185,6 +313,8 @@ struct Reader<'a> {
     reach: u64,
     lost: u64,
     first_lost: Option<(u64, u8)>,
+    marks: [u64; 9],
+    first_mark: Option<(u64, u8)>,
     /// The last cell read.
     last: Option<Cell>,
 }
@@ -198,6 +328,8 @@ impl<'a> Reader<'a> {
             reach: 0,
             lost: 0,
             first_lost: None,
+            marks: [0; 9],
+            first_mark: None,
             last: None,
         }
     }
@@ -302,7 +434,7 @@ impl<'a> Reader<'a> {
                 if !NOT_KEPT_REASONS.contains(&reason) {
                     return Err(self.bad("a not kept cell names an unknown reason"));
                 }
-                self.note_lost(reason);
+                self.note_mark(reason);
                 Ok(Cell::NotKept(reason))
             }
             0x10..=0x17 => {
@@ -316,8 +448,12 @@ impl<'a> Reader<'a> {
         }
     }
 
-    /// Counts a value the recording could have kept and did not.
-    fn note_lost(&mut self, reason: u8) {
+    /// Counts a mark of one reason, and, for the reasons that name a value the
+    /// recording could have kept and did not, a loss.
+    fn note_mark(&mut self, reason: u8) {
+        let word = self.rec.index + self.at as u64;
+        self.marks[usize::from(reason) - 1] += 1;
+        self.first_mark.get_or_insert((word, reason));
         if lost_reason(reason) {
             self.lost += 1;
             self.first_lost
@@ -392,7 +528,7 @@ impl<'a> Reader<'a> {
     /// cell is the marker that says why (and was noted when it was read).
     fn short(&mut self, held: u64, count: u64) {
         if held < count && self.last != Some(Cell::NotKept(3)) {
-            self.note_lost(3);
+            self.note_mark(3);
         }
     }
 }
@@ -464,6 +600,12 @@ impl Inputs {
         if let Some(first) = r.first_lost {
             self.first_lost.get_or_insert(first);
         }
+        for (all, one) in self.marks.iter_mut().zip(r.marks) {
+            *all += one;
+        }
+        if let Some(first) = r.first_mark {
+            self.first_mark.get_or_insert(first);
+        }
         match &mut self.group {
             Some(group) => group.reach = group.reach.max(r.reach),
             None if r.reach > self.entities => {
@@ -498,6 +640,15 @@ impl Inputs {
         let (entity_kind, flags) = ((descriptor >> 56) as u8, (descriptor >> 48) as u8);
         if !ENTITY_KINDS.contains(&entity_kind) || flags & !0x7f != 0 {
             return Err(r.bad("an entity descriptor names an unknown kind or flag"));
+        }
+        // Content the contract does not describe, and a buffer another agent
+        // writes, are what a reader cannot hold: the verdict of the inputs
+        // counts them.
+        if flags & 0x40 != 0 {
+            self.undescribed += 1;
+        }
+        if entity_kind == ENTITY_BUFFER && flags & 1 != 0 {
+            self.shared_buffers += 1;
         }
         r.string_or_undefined()?;
         match entity_kind {
@@ -617,7 +768,7 @@ impl Inputs {
                 if !(1..=9).contains(&reason) {
                     return Err(r.bad("host_buffer names an unknown reason"));
                 }
-                r.note_lost(reason as u8);
+                r.note_mark(reason as u8);
             }
         }
         Ok(None)

@@ -101,6 +101,13 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
     assert_eq!(stream["verdict"]["verdict"], "whole", "{stream:#}");
     assert_eq!(stream["verdict"]["coverage"]["javascript"], true);
     assert_eq!(stream["verdict"]["coverage"]["wasm"], true);
+    // The control flow is whole; the outside inputs have a verdict of their
+    // own, counted by reason, and so has the recording.
+    let inputs = &stream["verdict"]["inputs"];
+    assert_eq!(inputs["marked"], 0, "{inputs:#}");
+    assert_eq!(inputs["marks_by_reason"]["too_many"], 0, "{inputs:#}");
+    assert_eq!(answer["recording"]["inputs"]["streams"], 1);
+    assert!(["held", "not_held"].contains(&inputs["state"].as_str().unwrap()));
     // A step page of a stream with no step is empty and at its end.
     let response = server
         .get("/api/recording/steps?stream=1&detail=instruction")

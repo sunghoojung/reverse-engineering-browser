@@ -2501,10 +2501,10 @@ index 0000000..bdaedd0
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..f058207
+index 0000000..08b8e2c
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,2462 @@
+@@ -0,0 +1,2466 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3451,8 +3451,10 @@ index 0000000..f058207
 +  const int used = table->UsedCapacity();
 +  for (int i = 0; i < used; ++i) {
 +    HandleScope scope(isolate_);
-+    Tagged<Object> key;
-+    if (!table->ToKey(ReadOnlyRoots(isolate_), InternalIndex(i), &key)) continue;
++    // A deleted entry holds the hash table hole, which ToKey does not tell from
++    // a key (it tests for the other hole, `the_hole`).
++    Tagged<Object> key = table->KeyAt(InternalIndex(i));
++    if (IsHashTableHole(key) || IsTheHole(key)) continue;
 +    Words item;
 +    AddCell(handle(key, isolate_), Direction::kTowardsPage, &item);
 +    AddCell(handle(table->ValueAt(InternalIndex(i)), isolate_),
@@ -3467,8 +3469,10 @@ index 0000000..f058207
 +  const int used = table->UsedCapacity();
 +  for (int i = 0; i < used; ++i) {
 +    HandleScope scope(isolate_);
-+    Tagged<Object> key;
-+    if (!table->ToKey(ReadOnlyRoots(isolate_), InternalIndex(i), &key)) continue;
++    // A deleted entry holds the hash table hole, which ToKey does not tell from
++    // a key (it tests for the other hole, `the_hole`).
++    Tagged<Object> key = table->KeyAt(InternalIndex(i));
++    if (IsHashTableHole(key) || IsTheHole(key)) continue;
 +    Words item;
 +    AddCell(handle(key, isolate_), Direction::kTowardsPage, &item);
 +    slots.Add(item);

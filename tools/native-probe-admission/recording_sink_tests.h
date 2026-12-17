@@ -352,6 +352,38 @@ void RecordingRingsGoToTheirThreads() {
                "a thread with none is counted and the browser asked once\n";
 }
 
+// A ring the recorder retired (its process ID is 0xFFFFFFFF, set by the recorder
+// when it freed a ring nobody had claimed) is not free, whatever else it holds:
+// a thread that would take it finds none, is counted, and the ring is left as the
+// recorder set it.
+void RecordingRetiredRingIsNotClaimed() {
+  reb_test::SetRecordingFlag(true);
+  NativeProbeQueue queue;
+  ConfigureRecording(queue);
+  RingFile retired(4096, 30);
+  RingFile free_ring(2048, 31);
+  retired.header().process_id.store(rec::kProcessRetired);
+  Grant({&retired, &free_ring});
+  const std::uint32_t unserved_before = first_claimed_ring->header().unserved_threads.load();
+  const auto stats = NativeRecording::Get().stats();
+  // The retired ring is the larger one, which the main thread would take first: it
+  // gets the other, and the worker after it finds none.
+  v8::Isolate* const main_isolate = reb_test::NewIsolate(true);
+  NativeRecording::Get().AttachIsolate(main_isolate, NativeRecordingThreadKind::kMain);
+  assert(free_ring.header().process_id.load() != 0);
+  NativeRecording::Get().DetachIsolate(main_isolate);
+  reb_test::DeleteIsolate(main_isolate);
+  OnThread(NativeRecordingThreadKind::kDedicatedWorker, [](v8::Isolate*) {});
+  assert(retired.header().process_id.load() == rec::kProcessRetired);
+  assert(retired.header().producer_state.load() == rec::kProducerFree);
+  assert(retired.header().finished.load() == 0);
+  assert(NativeRecording::Get().stats().unserved == stats.unserved + 1);
+  assert(first_claimed_ring->header().unserved_threads.load() == unserved_before + 1);
+  transport.Disable();
+  std::cout << "PASS recording retired ring: a ring the recorder retired is never claimed, "
+               "and a thread that finds only that is counted\n";
+}
+
 // A page waits for the recorder only while the session is a complete
 // recording: a thread blocked for room gives up within a wait slice when the
 // configuration ends, V8 counts what it could not store, and the ring says so.

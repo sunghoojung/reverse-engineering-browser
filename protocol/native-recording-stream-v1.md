@@ -341,8 +341,10 @@ recorder can say that the thread had no stream.
    a message in either direction.
 2. A thread claims a free ring with the compare-and-swap above as soon as its
    isolate exists (`V8Initializer::InitializeV8Common`). The main thread takes
-   the largest free ring and a worker the smallest. The main isolate exists
-   before the first grant arrives and attaches when it does.
+   the largest free ring and a worker the smallest. A ring whose process ID is
+   not 0 is not free: another thread claimed it, or the recorder retired it
+   (`0xFFFFFFFF`). The main isolate exists before the first grant arrives and
+   attaches when it does.
 3. The thread's kind is set when its global scope is known: a dedicated, shared
    or service worker, a worklet or an audio worklet. It replaces the kind the
    claim stored.

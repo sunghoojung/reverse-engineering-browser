@@ -572,8 +572,9 @@ them reads `complete_with_named_exclusions`, never `complete`, and the cause
 lists which limits applied. `artifact_disk_reserve_mib` is a safety margin for
 the receiver and not a limit on what is recorded. A configuration whose schema,
 `captures`, `limits`, `category_mask_complete` or `duration_limited` is missing
-or of the wrong type is `configuration_unreadable`. `complete_recording` is
-recorded as set; the recording mode's own guarantees are not judged here.
+or of the wrong type is `configuration_unreadable`. `complete_recording` set
+makes the recording part of the verdict
+([the complete recording](#the-complete-recording)).
 `artifact_receiver: false` tells the reader not to expect a receiver record,
 unless the session folder holds a receiver's stop record or manifest, which
 contradicts it (`configuration_contradicts_store`, unproven) and keeps the
@@ -598,6 +599,92 @@ problem in words. The required keys are, for `captures`,
 switched off" would read a session whose configuration was cut short as
 `complete`, which is why an unreadable configuration is unproven and never a
 clean one.
+
+## The complete recording
+
+A session started with `complete_recording` (`REB_COMPLETE_RECORDING=1`) stores
+every step its pages' scripts took in `recording/`
+([native-recording-stream-v1.md](native-recording-stream-v1.md)). The verdict
+never reads those streams. When the session ends, the launcher stops the
+recorder and runs `reb-recording-verify`, which checks conditions 1 to 4 of
+"Complete" in that contract from the recording's files alone, and stores its
+JSON report in the session folder, beside `recording/`, as
+`recording-verification.json` (`reb-recording-verification-v1`). The report
+already holds the browser's own counts of what it could not tell the recorder
+(`--browser-status`) and the recorder's reasons. The verdict judges that report
+and the browser's own gap events, and only when the capture configuration says
+`complete_recording` is true:
+
+| What the files say | Cause |
+| --- | --- |
+| The report says the recording is complete and is the report of this session's recording on disk. | None. The verdict can be `complete`, with the qualifier `recording checked by conditions 1 to 4 of its contract, not by the decoder`. |
+| The report says it is not complete, or its manifest lists no stream. | `recording_incomplete` (loss): the verifier's reasons in its own words, how many streams are whole, and the first streams that are not, with the first condition each fails. |
+| The browser wrote `recording_rings_unavailable`, `recording_ring_limit_reached` or `recording_process_without_probe` (category `artifact`): a renderer ran with no ring or no probe. | `recording_incomplete` (loss), the same cause, with the events and their counts under `events`. |
+| The session or its recorder is still running. | `recording_not_judged_yet` (unproven). |
+| The session has ended and there is no report. | `recording_report_missing` (unproven). |
+| The report is not valid JSON, is not `reb-recording-verification-v1`, lacks a field, holds one of the wrong type, or contradicts itself (it says complete while a stream is not whole, or counts whole streams wrongly). | `recording_report_unreadable` (unproven); the cause lists each problem. |
+| The report's session, the manifest's and the broker's stop record's are not one session. | `recording_of_another_session` (unproven). |
+| The report is older than the manifest, counts another number of streams than the manifest lists, read a manifest the folder no longer holds, or found none where the folder holds one. | `recording_report_stale` (unproven). |
+| The browser counted renderer processes of its own pages (`webui_renderer` exclusion records). | `recording_renderers_excluded` (exclusion). |
+
+A report that says the recording is not complete is a loss whatever its
+reason: the manifest was not closed, a stream was not whole, a thread found no
+ring, the browser could not reach the recorder. The cause lists the verifier's
+reasons verbatim (at most 16, with how many were left out). Its `count` is the
+larger of the streams that are not whole and the reasons the verifier gave.
+
+**The same loss is not told twice.** The three gap events are also stored
+records of category `artifact` with a reason, which the verdict otherwise
+counts as `named_gap`. When `complete_recording` is true they are part of
+`recording_incomplete` and not `named_gap` as well, so one cause lists both
+sources: what the verifier found in the recording's files (`reasons`,
+`streams_not_whole`) and what the browser said in its own timeline (`events`).
+A gap event stands whatever the report says, also while the recording is not
+judged yet and when the report is complete: it is the browser's own account.
+The same reasons in another category, and every other named gap, stay
+`named_gap`.
+
+**Not judged yet is not a loss.** While the broker is connected or holds its
+lock, or a recorder holds `recording/recorder.lock`, the report does not exist
+yet and a report that does is not read: the verdict says
+`recording_not_judged_yet`, beside `capture_running`. After the session has
+ended, a report that is missing says `recording_report_missing`: the verifier
+may still be checking the files (the launcher stops it after 15 minutes), may
+have been killed, or the launcher may have died, or the session ended before a
+recorder was ready. Neither is ever `complete`, and neither is read as a loss.
+
+**A report must be about this recording.** The verifier writes it once, after
+the recorder has closed the recording, so it is never older than the manifest
+it read. A report that is older than the manifest was made of a recording that
+was written again; one that counts another number of streams than the manifest
+lists, or that read a manifest the folder no longer holds, is of another
+recording. Each is `recording_report_stale` and nothing is judged from it. A
+session id that differs between the report, the manifest and the broker's stop
+record (when the broker's record names one) is `recording_of_another_session`.
+The report's own sentences are never taken as a judgement of another session's
+recording.
+
+**What is left out on purpose is named.** The browser's own pages (WebUI) run
+no code of the target and get no ring; the browser counts each renderer process
+of them in a `capture_exclusion` record, and the verdict names that count
+(`recording_renderers_excluded`) as an exclusion, never a loss. The recording
+contract names one more limit, renderers of a browser context the session does
+not own; nothing the browser writes names them today, so the verdict cannot
+list them, and says so under "What it cannot see".
+
+**Nothing changes without `complete_recording`.** A configuration that says
+false, or that does not say, adds no recording cause, and the three gap events
+are `named_gap` as before. A `recording/` folder or a report in the folder of
+a session whose configuration says there was no complete recording contradicts
+the configuration, and is `configuration_contradicts_store` (unproven), as a
+receiver's record does beside `artifact_receiver: false`.
+
+The answer's `recording` object gives the state (`judged`, `not_judged_yet`,
+`report_missing`, `report_unreadable`, `of_another_session`, `report_stale`),
+what the report says, its counts of streams, whole streams and words, the
+conditions it checked, the gap events and the excluded renderers, and
+`sources.recording_report` says whether the report is present, absent or
+unreadable.
 
 ## The clear journal
 
@@ -679,7 +766,14 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
-| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest. |
+| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or says no complete recording and the folder holds a `recording/` folder or its report. |
+| `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
+| `recording_not_judged_yet` | unproven | A complete recording while the session or its recorder runs. |
+| `recording_report_missing` | unproven | A complete recording of an ended session with no verification report. |
+| `recording_report_unreadable` | unproven | The report is not valid, not what the verifier writes, or contradicts itself. |
+| `recording_of_another_session` | unproven | The report, the manifest and the broker's record do not name one session. |
+| `recording_report_stale` | unproven | The report is older than the manifest or counts another number of streams. |
+| `recording_renderers_excluded` | exclusion | Renderer processes of the browser's own pages, which get no ring. |
 | `no_event_store` | unproven | There is no event store. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
 | `captures_unsupported` | exclusion | Captures asked for from a browser that does not have them. |
@@ -699,8 +793,10 @@ against the store; the end records accepted against the end records stored;
 every span's issued numbers against what is stored and counted; the receiver's
 accepted artifacts, manifest bytes and blobs against the manifest and the files;
 the artifact ids the events name against the manifest; the broker's stop
-record against the bytes of the store; and the configuration's captures and
-limits against the support the browser reported. These pairs are left out on
+record against the bytes of the store; the configuration's captures and
+limits against the support the browser reported; and, for a complete
+recording, the verification report against the manifest it read (session,
+number of streams, age) and against the broker's session. These pairs are left out on
 purpose, each with the reason:
 
 | Pair | Why it is not compared |
@@ -713,6 +809,8 @@ purpose, each with the reason:
 | `drain.records` and `drain.stream_ends` against `counters` | One record's own numbers, and `connection.records_received` is already compared with what the broker handled. |
 | A manifest entry no event names | An artifact an analyzer wrote or one whose event was refused is still stored, so an entry nothing names is not a loss. |
 | An artifact's byte size or SHA-256 in an event against the manifest's | The events that carry them are the receiver's acknowledgment of the same store the manifest holds; `verify=contents` hashes the blobs against the manifest. |
+| The report's words against the events' counts | A recording's words are V8's, and an event is the browser's: different units, with no fixed ratio. The report decides what the recording holds, the events decide what the browser said, and they meet in one cause without being subtracted. |
+| The recording's streams against the event store's streams | A stream of the recording is a thread (workers included), a stream of the event store a process; the two do not map one to one. |
 | Wall-clock times (the broker's against the browser's) | They are different clock domains (the browser's steady clock against the broker's time ticks), so a difference is not evidence of anything. |
 
 A pair that stays out must not change a verdict by omission: where a number is
@@ -753,6 +851,16 @@ so it can show only what those records and the store agree on:
 - A power loss can still cost the last second of events that the broker had not
   synced; a broker that stops cleanly syncs them, and one that is killed is
   reported as killed.
+- A complete recording is judged by the verifier's report, which checks
+  conditions 1 to 4 of its contract and not the decoder (condition 5: it
+  consumes every word and finds every function, module and blob). The verdict
+  says so in its qualifier and does not read the recording's streams. The
+  report is the verifier's word: a stream rewritten after the report with the
+  manifest left untouched is not seen.
+- Renderers of a browser context the session does not own have no ring and no
+  record in the event timeline, so a recording cannot be shown to lack them or
+  to have them. Only the browser's own pages are named
+  (`recording_renderers_excluded`).
 - A burned number cannot be shown to be a burned number, so the verdict is
   never complete when an end record names one (`unproven`, or `incomplete`
   with a loss beside it).

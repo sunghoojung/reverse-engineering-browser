@@ -22,6 +22,7 @@ pub mod artifact_store;
 mod broker;
 pub mod files;
 mod receiver;
+pub mod recording;
 mod stop_schema;
 mod streams;
 #[cfg(test)]
@@ -398,7 +399,13 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .with("streams_omitted", json!(text(omitted))),
         );
     }
+    // A complete recording's own gap events are one cause with its report's
+    // reasons (recording::assess), not a second loss under another name.
+    let in_recording = recording::complete_recording(inputs.files) == Some(true);
     for gap in &totals.named_gaps {
+        if in_recording && recording::is_recording_gap(gap) {
+            continue;
+        }
         causes.push(
             Cause::new(
                 "named_gap",
@@ -453,6 +460,7 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     stored_losses(inputs, &mut causes);
     let streams = streams::assess(inputs, &broker, &mut causes);
     let receiver = receiver::assess(inputs, &mut causes);
+    let (recorded, recording_qualifier) = recording::assess(inputs, &broker, &mut causes);
     exclusions(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
     causes.sort_by_key(|cause| (cause.certainty, cause.code));
@@ -477,7 +485,13 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     // A verdict that holds while the stored files were only looked at, not
     // read back, says so beside the word.
     let qualifier = matches!(verdict, "complete" | "complete_with_named_exclusions")
-        .then(|| inputs.files.artifact_store.qualifier())
+        .then(|| {
+            let held: Vec<&str> = [inputs.files.artifact_store.qualifier(), recording_qualifier]
+                .into_iter()
+                .flatten()
+                .collect();
+            (!held.is_empty()).then(|| held.join("; "))
+        })
         .flatten();
     json!({
         "protocol_version": 1,
@@ -494,6 +508,7 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
         "streams": streams,
         "broker": broker.json(),
         "receiver": receiver,
+        "recording": recorded,
         "sources": sources(inputs.files),
     })
 }
@@ -534,6 +549,7 @@ fn sources(files: &Files) -> Value {
         "broker_stop": source(&files.broker_stop),
         "receiver_stop": source(&files.receiver_stop),
         "configuration": source(&files.configuration),
+        "recording_report": recording::source(&files.recording.report),
         "clear_journal": match &files.clears {
             None => json!({"state": "absent"}),
             Some(clears) => json!({"state": "present", "clears": text(clears.clears),

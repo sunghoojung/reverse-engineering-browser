@@ -179,6 +179,48 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   pass('the panel lists losses before what is not shown before exclusions, by label and tone, counts exact, text only, qualifier named');
 }
 
+// A complete recording's causes (protocol/capture-completeness-v1.md, "The complete recording") need no
+// code of their own in the page: a lost recording is one row of losses with the verifier's own words, a
+// recording that is not judged is never worded as a loss, and the browser's own pages are left out on
+// purpose, in no warning tone. A whole recording adds only the note that the decoder was not run.
+{
+  const verifier = 'The complete recording lost page execution: the verifier reports: the manifest is not closed, so the recorder had not stored every stream; 1 of 3 streams are not whole (first: stream 2, main thread of process 502, gave_up: condition 1); the browser reported 2 gap events that a renderer ran without a ring or a probe (recording_rings_unavailable 2). Nothing a missing renderer or stream ran is in it.';
+  const t = harness();
+  t.state.sessionEnded = true;
+  t.api.renderStatusCompleteness();
+  t.reply(t.requests[0], answer('incomplete', [
+    cause('recording_renderers_excluded', 'exclusion', '2 renderer processes have no recording stream, on purpose.', '2'),
+    cause('recording_report_stale', 'unproven', 'The recording\'s verification report is not the report of the recording on disk.'),
+    cause('recording_incomplete', 'loss', verifier, '2')
+  ]));
+  await t.settle();
+  t.chip().click();
+  const rows = [...t.panel().querySelectorAll('.ev-panel-row')];
+  assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent),
+    ['Lost: recording incomplete', 'Not shown: recording report stale', 'Left out: recording renderers excluded']);
+  assert.deepEqual(rows.map(row => row.dataset.tone ?? ''), ['loss', 'limit', '']);
+  assert.equal(rows[0].querySelector('.ev-panel-detail').textContent, verifier, 'the verifier\'s reasons and the events are in the one row');
+  assert.equal(rows[0].querySelector('.ev-panel-count').textContent, '2');
+  const pending = harness();
+  pending.state.sessionEnded = true;
+  pending.api.renderStatusCompleteness();
+  pending.reply(pending.requests[0], answer('unproven', [
+    cause('recording_not_judged_yet', 'unproven', 'The recording is not judged yet: the session or its recorder is still running.')]));
+  await pending.settle();
+  assert.equal(pending.chip().dataset.tone, 'limit', 'a recording not judged yet is not shown as a loss');
+  assert.equal(pending.chip().textContent, 'Not proven complete');
+  const whole = harness();
+  whole.state.sessionEnded = true;
+  whole.api.renderStatusCompleteness();
+  whole.reply(whole.requests[0], answer('complete', [], 'recording checked by conditions 1 to 4 of its contract, not by the decoder'));
+  await whole.settle();
+  whole.chip().click();
+  assert.equal(whole.chip().dataset.tone, 'ok');
+  assert.equal(whole.panel().querySelectorAll('.ev-panel-row').length, 0, 'a whole recording adds no row');
+  assert.equal(whole.panel().querySelector('.ev-panel-note').textContent, 'Recording checked by conditions 1 to 4 of its contract, not by the decoder.');
+  pass('the causes of a complete recording read as a loss, as not shown, as left out on purpose or as whole with the decoder\'s limit named, in the page\'s existing rows');
+}
+
 // A long list is bounded and says how many are left.
 {
   const t = harness();

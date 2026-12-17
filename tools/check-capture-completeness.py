@@ -26,8 +26,8 @@ import time
 import urllib.request
 from pathlib import Path
 
-CANVAS, NETWORK, RUNTIME = 1, 9, 12
-API_CALL, CAPTURE_EXCLUSION, CAPTURE_STREAM_END = 1, 36, 54
+CANVAS, NETWORK, ARTIFACT, RUNTIME = 1, 9, 11, 12
+API_CALL, GAP, CAPTURE_EXCLUSION, CAPTURE_STREAM_END = 1, 7, 36, 54
 SESSION, PROCESS = 7, 9
 CLEAN_STOP = 1
 VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
@@ -1487,6 +1487,165 @@ def a_configuration_that_is_not_whole_is_unreadable(tools, folder):
     faulty(session, "configuration_contradicts_store")
 
 
+RECORDING_QUALIFIER = "recording checked by conditions 1 to 4 of its contract, not by the decoder"
+
+
+def real_recording(tools, session):
+    """A recording the real recorder made of real producers (tests/recording_throughput.cpp keeps it
+    in the session folder, closed), or why there is none: that tool declines a disk with less than
+    1 GiB to spare."""
+    run = subprocess.run([tools.recording_throughput, "--producers", "2", "--seconds", "1",
+                          "--words-per-producer", "20000", "--recording-directory",
+                          str(session.root / "recording")],
+                         capture_output=True, text=True, timeout=180, check=False)
+    assert run.returncode == 0, run.stdout + run.stderr
+    if not (session.root / "recording" / "manifest.json").exists():
+        return run.stdout.strip() or "the recorder made no recording"
+    return None
+
+
+def verify_recording(tools, session, *, browser_status=None):
+    """What scripts/live-session/cleanup.sh does when the session ends: the real verifier writes its
+    JSON report beside recording/, from the files and the browser's own status file. Returns its
+    exit status: 0 only for a complete recording."""
+    command = [tools.recording_verify, "--json-out", str(session.root / "recording-verification.json")]
+    if browser_status is not None:
+        command += ["--browser-status", str(browser_status)]
+    run = subprocess.run(command + [str(session.root / "recording")], capture_output=True, text=True,
+                         timeout=60, check=False)
+    assert run.returncode in (0, 1), run.stdout + run.stderr
+    return run.returncode
+
+
+def browser_status(session, *, announces_failed=0):
+    """The file the browser writes of its dealings with the recorder (`<recorder socket>.browser-status`)."""
+    path = session.root / "browser-status.json"
+    path.write_text(json.dumps({"schema": "reb-recording-browser-status-v1",
+                                "announces_failed": announces_failed, "grants_failed": 0,
+                                "grants_short": 0}))
+    return path
+
+
+def cause_of(verdict, code):
+    return next(c for c in verdict["causes"] if c["code"] == code)
+
+
+def a_complete_recording_is_judged_by_the_verifiers_report(tools, folder):
+    """A session started with complete_recording is complete only when its recording is: the real
+    recorder's recording, checked by the real verifier the way the launcher does, decides."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    session.configure(complete_recording=True)
+    # The session has ended and there is no report: the launcher died, or the verifier was killed.
+    faulty(session, "recording_report_missing")
+    skipped = real_recording(tools, session)
+    if skipped:
+        return skipped
+    faulty(session, "recording_report_missing")
+    assert verify_recording(tools, session) == 0
+    verdict = read(session)
+    assert verdict["verdict"] == "complete" and verdict["causes"] == [], verdict
+    assert verdict["qualifier"] == f"stored files present, contents not checked; {RECORDING_QUALIFIER}", verdict
+    recording = verdict["recording"]
+    assert (recording["state"], recording["complete"], recording["streams"],
+            recording["whole_streams"], recording["conditions_checked"]) == \
+        ("judged", True, "2", "2", "1 to 4"), recording
+    assert verdict["sources"]["recording_report"] == {"state": "present"}, verdict
+    assert read(session, verify=True)["qualifier"] == RECORDING_QUALIFIER
+
+    # The browser says it could not tell the recorder about two renderers: the same files are lost.
+    assert verify_recording(tools, session, browser_status=browser_status(session, announces_failed=2)) == 1
+    verdict = faulty(session, "recording_incomplete")
+    found = cause_of(verdict, "recording_incomplete")
+    assert found["certainty"] == "loss" and "could not tell the recorder about 2" in found["message"], found
+    assert (found["streams"], found["whole_streams"]) == ("2", "2"), found
+    # Verified again without it, the recording is whole again.
+    assert verify_recording(tools, session) == 0
+    assert read(session)["verdict"] == "complete"
+
+    # A stream the recorder wrote and the manifest lost: the report names it.
+    stream_folder = session.root / "recording" / "streams" / "9"
+    shutil.copytree(session.root / "recording" / "streams" / "1", stream_folder)
+    assert verify_recording(tools, session) == 1
+    found = cause_of(faulty(session, "recording_incomplete"), "recording_incomplete")
+    assert "the folder of stream 9 is not in the manifest" in found["message"], found
+    shutil.rmtree(stream_folder)
+    assert verify_recording(tools, session) == 0
+
+    # The recording was written again after the verifier ran: its report is not about it.
+    manifest = session.root / "recording" / "manifest.json"
+    report = session.root / "recording-verification.json"
+    newer = report.stat().st_mtime + 30
+    os.utime(manifest, (newer, newer))
+    faulty(session, "recording_report_stale")
+    assert verify_recording(tools, session) == 0
+    # A manifest of another number of streams that is not newer than the report (a copied folder).
+    old = report.stat().st_mtime - 30
+    os.utime(manifest, (old, old))
+    assert read(session)["verdict"] == "complete"
+    written = manifest.read_text()
+    document = json.loads(written)
+    document["streams"].pop()
+    manifest.write_text(json.dumps(document))
+    os.utime(manifest, (old, old))
+    stale = cause_of(faulty(session, "recording_report_stale"), "recording_report_stale")
+    assert "counts 2 streams but the manifest lists 1 stream" in stale["message"], stale
+    manifest.write_text(written)
+    os.utime(manifest, (old, old))
+    assert read(session)["verdict"] == "complete"
+    # A verifier that was killed while it wrote.
+    report.write_bytes(report.read_bytes()[:40])
+    faulty(session, "recording_report_unreadable")
+    # A report that says complete beside a stream it calls not whole disagrees with itself.
+    assert verify_recording(tools, session) == 0
+    document = json.loads(report.read_text())
+    document["streams"][0]["whole"] = False
+    report.write_text(json.dumps(document))
+    faulty(session, "recording_report_unreadable")
+    assert verify_recording(tools, session) == 0
+    # And the same folder under a configuration that says there was no complete recording.
+    session.configure(complete_recording=False)
+    faulty(session, "configuration_contradicts_store")
+
+
+def recording_gap_events_are_one_loss_with_the_verifiers_reasons(tools, folder):
+    """The browser's own events about a renderer it could not record are a loss of the recording,
+    in the same cause as the verifier's reasons, and not a second loss under another name."""
+    session = Session(tools, folder)
+    data = b"".join(record(n, ARTIFACT, GAP, payload=b"recording_rings_unavailable") if n == 5
+                    else record(n) for n in range(1, 25)) + stream_end(25, 1, 24)
+    session.complete_session(data)
+    # Without a complete recording it is the named gap it always was.
+    verdict = faulty(session, "named_gap")
+    assert "recording_incomplete" not in causes(verdict), verdict
+    assert verdict["recording"] == {"complete_recording": False}, verdict
+    session.configure(complete_recording=True)
+    verdict = faulty(session, "recording_incomplete")
+    assert "named_gap" not in causes(verdict), verdict
+    found = cause_of(verdict, "recording_incomplete")
+    assert found["events"] == [{"reason": "recording_rings_unavailable", "count": "1"}], found
+    assert "recording_report_missing" in causes(verdict, "unproven"), verdict
+    skipped = real_recording(tools, session)
+    if skipped:
+        return skipped
+    # The verifier finds the recording whole; the browser's event still stands.
+    assert verify_recording(tools, session) == 0
+    verdict = faulty(session, "recording_incomplete")
+    found = cause_of(verdict, "recording_incomplete")
+    assert found["events"] == [{"reason": "recording_rings_unavailable", "count": "1"}], found
+    assert "the browser reported 1 gap event" in found["message"], found
+    assert verdict["recording"]["state"] == "judged" and verdict["recording"]["complete"] is True, verdict
+    assert "named_gap" not in causes(verdict), verdict
+    # With the verifier's own reasons too, it is still one cause that lists both.
+    assert verify_recording(tools, session, browser_status=browser_status(session, announces_failed=2)) == 1
+    verdict = faulty(session, "recording_incomplete")
+    assert [c["code"] for c in verdict["causes"]].count("recording_incomplete") == 1, verdict
+    found = cause_of(verdict, "recording_incomplete")
+    assert found["events"] == [{"reason": "recording_rings_unavailable", "count": "1"}], found
+    assert any("could not tell the recorder about 2" in reason for reason in found["reasons"]), found
+    assert "the verifier reports" in found["message"] and "the browser reported 1 gap event" in found["message"], found
+
+
 def payload_vectors():
     """The evidence store validator reads the same bytes as the C++ header and the backend."""
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -1521,7 +1680,8 @@ def payload_vectors():
 def main() -> int:
     payload_vectors()
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("broker", "receiver", "artifact-producer", "backend"):
+    for name in ("broker", "receiver", "artifact-producer", "backend", "recording-throughput",
+                 "recording-verify"):
         parser.add_argument(f"--{name}", required=True)
     tools = parser.parse_args()
     skipped = {}
@@ -1546,7 +1706,9 @@ def main() -> int:
                  killed_receivers_partial_streams_are_counted,
                  artifact_ids_the_events_name_are_in_the_manifest, lines_and_identities_agree,
                  a_stream_that_starts_above_one_is_not_whole,
-                 a_configuration_that_is_not_whole_is_unreadable]
+                 a_configuration_that_is_not_whole_is_unreadable,
+                 a_complete_recording_is_judged_by_the_verifiers_report,
+                 recording_gap_events_are_one_loss_with_the_verifiers_reasons]
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="reb-completeness-") as folder:
             outcome = scenario(tools, folder)

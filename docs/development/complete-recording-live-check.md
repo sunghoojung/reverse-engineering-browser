@@ -145,6 +145,14 @@ PY
    session, only slower. A tab that hangs or a gap that says a thread gave up
    (`gave_up`) is a finding about the waiting rule, whatever else is true.
 
+`get_session_completeness` reads this same report, so it is a second check of the pass:
+the answer's `recording.state` is `judged` and `recording.complete` is true, there is
+no `recording_incomplete` cause, and its qualifier says the decoder was not run. A
+`recording_incomplete` cause lists the verifier's own reasons and any
+`recording_rings_unavailable`, `recording_ring_limit_reached` or
+`recording_process_without_probe` events the browser wrote; while the session runs the
+cause is `recording_not_judged_yet`, which is no finding.
+
 The verifier checks conditions 1 to 4 of "Complete" in the contract. Condition 5,
 that the decoder consumes every word and finds every function, module and blob,
 is not checked and the report says so; `complete` is never a claim that

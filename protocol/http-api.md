@@ -847,7 +847,9 @@ is tagged by its bytes, so `If-None-Match` answers 304 when nothing changed.
 is proven missing, and something cannot be proven present) or `incomplete`
 (something is proven missing). `qualifier` is `stored files present, contents
 not checked` when a `complete` answer rests on stored artifact files whose
-contents were not read back, and null otherwise. `capture` is `live`,
+contents were not read back, `recording checked by conditions 1 to 4 of its
+contract, not by the decoder` when a complete recording is judged complete
+(joined to the first by a semicolon), and null otherwise. `capture` is `live`,
 `ended_clean`, `ended_unclean` or `unknown`.
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
@@ -864,9 +866,19 @@ stored nor explained) and how many are `overclaimed` (explained beyond what the
 span issued), and whether a later record `restated` it. The ledger of each span
 must close exactly. `broker` and `receiver` carry the stop records as the
 verdict read them, and `sources` says for each record (`broker_stop`,
-`receiver_stop`, `configuration`, `clear_journal`) whether it was `present`,
-`absent` or `unreadable`. `receiver.artifact_store` says what the manifest and
-blobs the receiver left held when they were compared with its record.
+`receiver_stop`, `configuration`, `recording_report`, `clear_journal`) whether it
+was `present`, `absent` or `unreadable`. `receiver.artifact_store` says what the
+manifest and blobs the receiver left held when they were compared with its record.
+`recording` says what the verdict judged of a complete recording: `complete_recording`
+as the configuration says it (true, false or null), and, when true, its `state`
+(`judged`, `not_judged_yet`, `report_missing`, `report_unreadable`,
+`of_another_session`, `report_stale`), `complete` as the verifier's report says
+it, the report's `streams`, `whole_streams` and `words`, the `conditions_checked`
+(`1 to 4`: the verifier does not run the decoder), the `gap_events` the browser wrote
+about renderers it could not record, and the `excluded_renderers` it counted. The
+verifier's report (`recording-verification.json`, beside `recording/`) is read, never
+the recording's streams; the rules are in
+[the complete recording](capture-completeness-v1.md#the-complete-recording).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
 `capture`, the `qualifier`, the cause codes by certainty (`losses`, `unproven`,

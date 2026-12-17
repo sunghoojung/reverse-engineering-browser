@@ -52,6 +52,14 @@ class FaultGuard final {
   }
 
   // Runs `work`. False when it was cut short by a fault on a mapped ring.
+  //
+  // Nothing here changes between the setjmp and a jump back to it, so GCC's
+  // warning that a local "might be clobbered" is wrong for it; it is silenced
+  // for this one function.
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wclobbered"
+#endif
   template <typename Work>
   static bool Run(Work&& work) noexcept {
     sigjmp_buf environment;
@@ -65,6 +73,9 @@ class FaultGuard final {
     active_ = outer;
     return false;
   }
+#if defined(__GNUC__) && !defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
 
  private:
   static void OnFault(const int signal_number, siginfo_t*, void*) noexcept {

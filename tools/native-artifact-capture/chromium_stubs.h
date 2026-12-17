@@ -651,6 +651,7 @@ class NativeProbeSession {
   bool capture_request_content() const { return request_content; }
   bool capture_browser_internal() const { return browser_internal; }
   bool capture_extension_traffic() const { return extension_traffic; }
+  bool complete_recording() const { return recording; }
   void NoteWebUiRendererExcluded() { ++webui_excluded; }
   void EmitNamedGap(NativeProbeCategory category, std::string_view reason) {
     named_gaps.emplace_back(category, std::string(reason));
@@ -676,6 +677,7 @@ class NativeProbeSession {
   // Content capture by default, so script text no response body carried is
   // accepted unless a test opts the session out.
   bool request_content = true, browser_internal = false, extension_traffic = false;
+  bool recording = false;
   unsigned webui_excluded = 0;
   struct Exclusion {
     std::uint32_t process;
@@ -835,6 +837,7 @@ class NativeProbeClient {
                          const std::string&,
                          const std::vector<std::uint8_t>&,
                          std::optional<mojo_base::BigBuffer>,
+                         bool,
                          bool,
                          bool,
                          bool) = 0;

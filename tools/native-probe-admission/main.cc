@@ -2710,6 +2710,7 @@ int main() {
   Run<&ConfigurationRaces>();
   Run<&DisabledExpiredAndMalformed>();
   Run<&RequestInitiatedFrameAttribution>();
+  Run<&CompleteRecordingSwitch>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
   Run<&RendererFetchOwners>();

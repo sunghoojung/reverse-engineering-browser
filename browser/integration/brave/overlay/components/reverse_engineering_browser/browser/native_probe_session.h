@@ -110,6 +110,8 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   // --reb-capture-browser-internal: admit WebUI renderers and record internal
   // schemes instead of counting them.
   [[nodiscard]] bool capture_browser_internal() const noexcept;
+  // --reb-complete-recording in a session that also keeps request content.
+  [[nodiscard]] bool complete_recording() const noexcept;
   // --reb-capture-extension-traffic: record extension worker traffic under its
   // extension id instead of counting it.
   [[nodiscard]] bool capture_extension_traffic() const noexcept;
@@ -174,6 +176,7 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::atomic<bool> capture_canvas_images_{false};
   std::atomic<bool> capture_request_content_{false};
   std::atomic<bool> capture_browser_internal_{false};
+  std::atomic<bool> complete_recording_{false};
   std::atomic<bool> capture_extension_traffic_{false};
   std::uint64_t webui_renderers_excluded_ = 0;
   std::map<std::uint8_t, std::uint64_t> browser_requests_excluded_;

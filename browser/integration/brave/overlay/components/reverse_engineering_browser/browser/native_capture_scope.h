@@ -13,6 +13,8 @@ namespace reb {
 
 inline constexpr char kNativeCaptureBrowserInternalSwitch[] = "reb-capture-browser-internal";
 inline constexpr char kNativeCaptureExtensionTrafficSwitch[] = "reb-capture-extension-traffic";
+// Keep everything and let the page wait for room. Needs request content.
+inline constexpr char kNativeCompleteRecordingSwitch[] = "reb-complete-recording";
 
 // WebUI bindings, or a process lock to a browser-internal scheme (Chromium patch 0035).
 [[nodiscard]] inline bool IsNativeBrowserInternalProcess(const int child_id) {

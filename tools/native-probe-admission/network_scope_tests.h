@@ -22,6 +22,23 @@ void ConfigureScope(NativeProbeQueue& queue, bool content, bool internal, std::u
                       {&queue, sizeof(queue)}, 0, {}, {}, {}, false, content, internal);
 }
 
+// Off by default, only beside request content, and gone with its session.
+void CompleteRecordingSwitch() {
+  NativeProbeQueue queue;
+  const auto configure = [&queue](const bool content, const bool recording) {
+    transport.Configure(50, reb::kAllNativeProbeCategoryMask, kForever, false,
+                        {&queue, sizeof(queue)}, 0, {}, {}, {}, false, content, false, recording);
+  };
+  configure(true, false);
+  assert(sink.IsContentCaptureEnabled() && !sink.IsCompleteRecording());
+  configure(false, true);
+  assert(!sink.IsCompleteRecording());
+  configure(true, true);
+  assert(sink.IsCompleteRecording());
+  transport.Disable();
+  assert(!sink.IsCompleteRecording());
+}
+
 reb::EventRecord Core(const NativeProbeEvent& event) {
   const auto record = std::bit_cast<reb::EventRecord>(event);
   assert(reb::IsValidEvent(record));

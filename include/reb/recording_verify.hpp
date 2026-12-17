@@ -42,6 +42,9 @@ struct VerifyReport final {
   std::vector<std::string> incomplete;
   // Stream folders on disk that the manifest does not list.
   std::vector<std::string> unlisted_streams;
+  // What the browser's own status file says went wrong (BrowserStatus), or that
+  // the file is damaged. Empty when it says nothing did, or when there is none.
+  std::vector<std::string> browser_reasons;
   std::vector<StreamVerdict> streams;
   std::uint64_t words = 0;
 
@@ -50,7 +53,11 @@ struct VerifyReport final {
   [[nodiscard]] bool complete() const noexcept;
 };
 
-[[nodiscard]] VerifyReport VerifyRecording(const std::string& directory);
+// `browser_status_path` is the file the browser writes (BrowserStatus), or empty.
+// A file that does not exist says the browser reported nothing wrong; one that
+// exists and cannot be read makes the recording not complete.
+[[nodiscard]] VerifyReport VerifyRecording(const std::string& directory,
+                                           const std::string& browser_status_path = {});
 [[nodiscard]] std::string FormatReport(const VerifyReport& report);
 [[nodiscard]] std::string ReportToJson(const VerifyReport& report);
 

@@ -118,6 +118,7 @@ finish_recording() {
   fi
   local verifier_pid
   "${recording_verify_binary}" --json-out "${recording_verification_json}" \
+    --browser-status "${recording_browser_status}" \
     "${recording_directory}" >"${recording_verification_text}" 2>&1 &
   verifier_pid=$!
   deadline="$(grace_deadline 900)"
@@ -131,6 +132,8 @@ finish_recording() {
     return
   fi
   wait "${verifier_pid}" 2>/dev/null || true
+  # Its content is in the report now.
+  rm -f "${recording_browser_status}"
   local verdict whole
   verdict="$(sed -n 's/^  result: //p' "${recording_verification_text}" | tail -n 1)"
   whole="$(sed -n 's/^  \(.* streams are whole\)$/\1/p' "${recording_verification_text}" | tail -n 1)"

@@ -542,12 +542,49 @@ bool VerifyReport::complete() const noexcept {
   // A recording that holds no stream holds nothing: all of no streams being
   // whole is not a whole recording.
   return manifest_readable && closed && incomplete.empty() && unlisted_streams.empty() &&
-         !streams.empty() && whole_streams() == streams.size();
+         browser_reasons.empty() && !streams.empty() && whole_streams() == streams.size();
 }
 
-VerifyReport VerifyRecording(const std::string& directory) {
+namespace {
+
+// What the browser says went wrong, as reasons a person can read.
+std::vector<std::string> BrowserReasons(const std::string& path) {
+  std::vector<std::string> reasons;
+  struct stat info {};
+  if (path.empty() || (stat(path.c_str(), &info) != 0 && errno == ENOENT)) {
+    return reasons;
+  }
+  std::string error;
+  const std::string text = ReadWholeFile(path, error);
+  BrowserStatus status;
+  if (!error.empty() || !ParseBrowserStatus(text, status, error)) {
+    reasons.push_back("the file in which the browser says how it fared with the recorder is " +
+                      std::string(error.empty() ? "unreadable" : "damaged: " + error));
+    return reasons;
+  }
+  if (status.announces_failed != 0) {
+    reasons.push_back("the browser could not tell the recorder about " +
+                      std::to_string(status.announces_failed) +
+                      " page process(es), so they may run without a ring");
+  }
+  if (status.grants_failed != 0) {
+    reasons.push_back("the recorder did not answer " + std::to_string(status.grants_failed) +
+                      " request(s) of the browser for rings, so those page processes may run "
+                      "without a ring");
+  }
+  if (status.grants_short != 0) {
+    reasons.push_back("the recorder granted fewer rings than the browser asked for " +
+                      std::to_string(status.grants_short) + " time(s)");
+  }
+  return reasons;
+}
+
+}  // namespace
+
+VerifyReport VerifyRecording(const std::string& directory, const std::string& browser_status_path) {
   VerifyReport report;
   report.directory = directory;
+  report.browser_reasons = BrowserReasons(browser_status_path);
   std::string error;
   const std::string text = ReadWholeFile(ManifestPath(directory), error);
   Manifest manifest;
@@ -578,6 +615,9 @@ VerifyReport VerifyRecording(const std::string& directory) {
 
 std::string FormatReport(const VerifyReport& report) {
   std::string out = "Recording " + report.directory + "\n";
+  for (const std::string& reason : report.browser_reasons) {
+    out += "  recording is incomplete: " + reason + "\n";
+  }
   if (!report.manifest_readable) {
     out += "  manifest: " + report.manifest_error + "\n";
     out += "  nothing can be said to be whole without a manifest\n";
@@ -628,8 +668,11 @@ std::string FormatReport(const VerifyReport& report) {
 
 std::string ReportToJson(const VerifyReport& report) {
   std::string out = "{\"schema\":\"reb-recording-verification-v1\",\"directory\":\"" +
-                    Escape(report.directory) +
-                    "\",\"manifest_readable\":" + (report.manifest_readable ? "true" : "false");
+                    Escape(report.directory) + "\",\"browser_reasons\":[";
+  for (std::size_t index = 0; index < report.browser_reasons.size(); ++index) {
+    out += (index == 0 ? "\"" : ",\"") + Escape(report.browser_reasons[index]) + "\"";
+  }
+  out += "],\"manifest_readable\":" + std::string(report.manifest_readable ? "true" : "false");
   if (!report.manifest_readable) {
     out += ",\"manifest_error\":\"" + Escape(report.manifest_error) + "\"";
   } else {

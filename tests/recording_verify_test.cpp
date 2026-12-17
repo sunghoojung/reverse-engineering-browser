@@ -506,6 +506,83 @@ void TestWhatIsNotComplete() {
   }
 }
 
+// What the browser says about its own dealings with the recorder is a second
+// path to "did every page process get its rings": a recorder that was never
+// reached cannot say, and a recording whose browser says it was not reached is
+// not complete, whatever the recorder's files look like.
+void TestBrowserStatus() {
+  const TempDirectory directory("verify-browser");
+  WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, WithEnd(Begin())}});
+  const std::string status_path = directory.path() + "/browser-status.json";
+  Check(VerifyRecording(directory.path()).complete(),
+        "a whole recording, asked nothing of the browser");
+  Check(VerifyRecording(directory.path(), status_path).complete(),
+        "a status file that does not exist says the browser reported nothing wrong");
+  BrowserStatus status;
+  WriteFile(status_path, BrowserStatusToJson(status));
+  Check(VerifyRecording(directory.path(), status_path).complete(),
+        "a status file that counts nothing wrong changes nothing");
+  struct Case {
+    const char* name;
+    BrowserStatus status;
+    const char* said;
+  };
+  BrowserStatus announce;
+  announce.announces_failed = 2;
+  BrowserStatus grant;
+  grant.grants_failed = 3;
+  BrowserStatus shortfall;
+  shortfall.grants_short = 1;
+  for (const Case& failure : {Case{"an announce that failed", announce, "2 page process"},
+                              Case{"a grant nobody answered", grant, "3 request"},
+                              Case{"a grant that was short", shortfall, "1 time"}}) {
+    WriteFile(status_path, BrowserStatusToJson(failure.status));
+    const VerifyReport report = VerifyRecording(directory.path(), status_path);
+    Check(!report.complete() && report.manifest_readable && report.closed &&
+              report.streams[0].whole(),
+          std::string(failure.name) +
+              " makes the recording not complete, though its files are whole");
+    Check(FormatReport(report).find(failure.said) != std::string::npos,
+          std::string(failure.name) + " is said in the report");
+    Check(ReportToJson(report).find("\"complete\":false") != std::string::npos,
+          std::string(failure.name) + " is in the JSON's verdict");
+  }
+  for (const char* damaged : {"", "{", "[]", "{\"schema\": \"other\"}",
+                              "{\"schema\": \"reb-recording-browser-status-v1\"}"}) {
+    WriteFile(status_path, damaged);
+    const VerifyReport report = VerifyRecording(directory.path(), status_path);
+    Check(!report.complete() && FormatReport(report).find("damaged") != std::string::npos,
+          std::string("a damaged status file (") + damaged + ") is not taken for a good one");
+  }
+  // Even a recording whose manifest cannot be read says what the browser said.
+  std::filesystem::remove(ManifestPath(directory.path()));
+  BrowserStatus lost;
+  lost.grants_failed = 1;
+  WriteFile(status_path, BrowserStatusToJson(lost));
+  const VerifyReport nothing = VerifyRecording(directory.path(), status_path);
+  Check(!nothing.complete() && FormatReport(nothing).find("1 request") != std::string::npos,
+        "a recording with no manifest still reports the browser's account");
+  // The manifest lists processes, and one that is listed twice is refused.
+  Manifest manifest;
+  manifest.session_id = 4242;
+  manifest.closed = true;
+  manifest.processes = {{5, 500, 3}, {6, 0, 0}};
+  Manifest again;
+  std::string error;
+  Check(ParseManifest(ManifestToJson(manifest), again, error) && again.processes.size() == 2 &&
+            again.processes[1].owner == 6 && again.processes[0].rings == 3,
+        "the processes of a manifest survive a round trip: " + error);
+  manifest.processes.push_back({5, 501, 1});
+  Check(!ParseManifest(ManifestToJson(manifest), again, error) &&
+            error.find("more than once") != std::string::npos,
+        "a process listed twice is refused");
+  Check(ParseManifest("{\"schema\": \"reb-recording-manifest-v1\", \"session_id\": \"1\", "
+                      "\"closed\": true, \"incomplete\": [], \"streams\": []}",
+                      again, error) &&
+            again.processes.empty(),
+        "a manifest of a recorder that listed no processes is still read");
+}
+
 // -- A recording the real recorder made -----------------------------------------
 
 struct Baseline {
@@ -840,6 +917,7 @@ int main(const int, char* argv[]) {
   TestRecordRules();
   TestSessionRules();
   TestWhatIsNotComplete();
+  TestBrowserStatus();
   TestDamageMatrix();
   std::cout << "verifier checks took " << (NowMs() - started) << " ms\n";
   if (failures != 0) {

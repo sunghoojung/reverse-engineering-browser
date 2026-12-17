@@ -33,6 +33,14 @@ using detail::Stream;
 using detail::SyncFile;
 
 constexpr std::uint64_t kReserveFileBytes = 2 * 1024 * 1024;
+// Page processes the manifest lists. A session has a handful at a time and some
+// hundreds over a long one; more than this is a browser that has lost count.
+constexpr std::size_t kMaxProcesses = 1 << 16;
+// What every reason about a process without a ring ends with. A manifest holds
+// these as reasons, but they are worked out again from the list of processes,
+// since a process that is granted rings later stops being one.
+constexpr char kNoRingReasonEnd[] =
+    " was announced for recording and was granted no ring, so its threads have no stream";
 // A file system gives back the blocks of a removed file when a later transaction
 // commits, not at the unlink. APFS took up to three seconds for it in a test that
 // removed a 2 MiB file from a full 48 MiB volume, and a manifest written at once
@@ -170,7 +178,12 @@ bool Recorder::Start(std::string& error) {
                 "), so streams it sealed may be missing");
     } else {
       for (const std::string& reason : manifest.incomplete) {
-        reasons_.insert(reason);
+        if (!reason.ends_with(kNoRingReasonEnd)) {
+          reasons_.insert(reason);
+        }
+      }
+      for (const ProcessRecord& process : manifest.processes) {
+        processes_[process.owner] = process;
       }
       for (StreamRecord& record : manifest.streams) {
         highest = std::max(highest, record.stream);
@@ -442,6 +455,14 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
     }
     rings_granted_.fetch_add(1);
   }
+  {
+    // The process is listed even when it got no ring: that is the reason.
+    const std::lock_guard<std::mutex> lock(mutex_);
+    ProcessRecord& process = processes_[owner];
+    process.owner = owner;
+    process.rings += granted.size();
+  }
+  manifest_dirty_.store(true, std::memory_order_relaxed);
   if (!reason.empty()) {
     AddReason(reason);
     // Rings that were made are still good; the caller learns how many.
@@ -476,6 +497,33 @@ bool Recorder::RetireIfFree(Stream& stream) {
     stream.retired.store(true);
   }
   return retired;
+}
+
+RecorderStatus Recorder::Announce(const std::uint64_t owner, const std::uint32_t process_id) {
+  if (owner == 0) {
+    return RecorderStatus::kInvalid;
+  }
+  if (ending_.load()) {
+    return RecorderStatus::kStopped;
+  }
+  {
+    const std::lock_guard<std::mutex> lock(mutex_);
+    const auto found = processes_.find(owner);
+    if (found == processes_.end() && processes_.size() >= kMaxProcesses) {
+      // The browser is the only one that announces, and it has no reason to name
+      // this many: say so, and let the manifest say it too.
+      reasons_.insert("the recorder was told of more than " + std::to_string(kMaxProcesses) +
+                      " page processes and lists no more");
+      return RecorderStatus::kLimit;
+    }
+    ProcessRecord& process = processes_[owner];
+    process.owner = owner;
+    if (process_id != 0) {
+      process.process_id = process_id;
+    }
+  }
+  manifest_dirty_.store(true, std::memory_order_relaxed);
+  return RecorderStatus::kOk;
 }
 
 void Recorder::Release(const std::uint64_t owner) {
@@ -634,6 +682,10 @@ Manifest Recorder::BuildManifest(const bool closed,
   for (std::string& reason : UnservedReasons()) {
     manifest.incomplete.push_back(std::move(reason));
   }
+  manifest.processes = ProcessRecords();
+  for (std::string& reason : ProcessReasons(manifest.processes)) {
+    manifest.incomplete.push_back(std::move(reason));
+  }
   std::sort(manifest.incomplete.begin(), manifest.incomplete.end());
   manifest.incomplete.erase(std::unique(manifest.incomplete.begin(), manifest.incomplete.end()),
                             manifest.incomplete.end());
@@ -681,6 +733,30 @@ Manifest Recorder::BuildManifest(const bool closed,
               return left.stream < right.stream;
             });
   return manifest;
+}
+
+std::vector<ProcessRecord> Recorder::ProcessRecords() const {
+  const std::lock_guard<std::mutex> lock(mutex_);
+  std::vector<ProcessRecord> records;
+  records.reserve(processes_.size());
+  for (const auto& [owner, process] : processes_) {
+    records.push_back(process);
+  }
+  return records;
+}
+
+std::vector<std::string> Recorder::ProcessReasons(const std::vector<ProcessRecord>& processes) {
+  std::vector<std::string> reasons;
+  for (const ProcessRecord& process : processes) {
+    if (process.rings == 0) {
+      reasons.push_back("page process " +
+                        (process.process_id != 0 ? std::to_string(process.process_id)
+                                                 : std::string("(not known yet)")) +
+                        " (the browser's owner " + std::to_string(process.owner) + ")" +
+                        kNoRingReasonEnd);
+    }
+  }
+  return reasons;
 }
 
 std::vector<std::string> Recorder::UnservedReasons() const {

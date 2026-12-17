@@ -432,6 +432,77 @@ void TestRecorderProcessGrantsAndEnds() {
         "a ring no thread claimed is removed when its process is released");
 }
 
+// The browser announces each page process before it asks for its rings. One that
+// is never granted a ring is the trace of a renderer whose grant was lost on the
+// way: the recording lists it, and does not read as complete. A release is sent
+// and not answered, and the connection stays in step.
+void TestAnnouncedProcessWithoutRingsIsNamed() {
+  const TempDirectory directory("announce");
+  const std::string recording = directory.path() + "/recording";
+  RecorderProcess recorder(recording, directory.path());
+  RecorderClient client;
+  Check(recorder.Connect(client), "the browser connects");
+  std::string error;
+  RecorderStatus status = RecorderStatus::kInvalid;
+  Check(client.Announce(91, 4100, status, error) && status == RecorderStatus::kOk,
+        "the first process is announced: " + error);
+  Check(client.Announce(92, 4200, status, error) && status == RecorderStatus::kOk,
+        "the second process is announced: " + error);
+  std::vector<ReceivedRing> rings;
+  Check(client.Grant(91, 1, 0, status, rings, error) && rings.size() == 1,
+        "only the first process gets its ring: " + error);
+  const std::string progress_path = directory.path() + "/progress";
+  const ProgressFile progress(progress_path, true);
+  const pid_t pid = SpawnProducer(rings[0].descriptor, 41, progress_path, "finish", 20000);
+  Check(pid > 0 && Reap(pid) == 0, "its thread writes a stream and ends");
+  Check(client.Release(91, error) && client.Release(92, error), "both are released: " + error);
+  RecorderReply reply;
+  Check(client.Status(reply, error) && reply.counters[0] == 1,
+        "a release has no reply, so the answer to the next request is its own: " + error);
+  close(rings[0].descriptor);
+  const int code = recorder.Stop();
+  Check(code == 0, "the recorder closes the recording, status " + std::to_string(code));
+  const VerifyReport report = VerifyRecording(recording);
+  Check(report.manifest_readable && report.closed && report.streams.size() == 1 &&
+            report.streams[0].whole(),
+        "the one stream is whole" + Describe(report));
+  Check(!report.complete(), "and the recording is not complete");
+  const Manifest manifest = ReadManifestFile(recording);
+  Check(manifest.processes.size() == 2 && manifest.processes[0].owner == 91 &&
+            manifest.processes[0].process_id == 4100 && manifest.processes[0].rings == 1 &&
+            manifest.processes[1].owner == 92 && manifest.processes[1].process_id == 4200 &&
+            manifest.processes[1].rings == 0,
+        "the manifest lists both processes and what each was granted");
+  bool named = false;
+  for (const std::string& reason : report.incomplete) {
+    named = named || (reason.find("4200") != std::string::npos &&
+                      reason.find("no ring") != std::string::npos);
+  }
+  Check(named && report.incomplete.size() == 1,
+        "the reason names the process that got none and no other" + Describe(report));
+}
+
+// A reply that does not agree with itself is not acted on: the descriptors that
+// came with it would be taken for rings that are not theirs.
+void TestReplyIsWholeOnlyWhenItAgreesWithItsDescriptors() {
+  RecorderReply reply;
+  reply.ring_count = 2;
+  Check(ReplyIsWhole(reply, 2), "a reply with as many descriptors as rings is whole");
+  Check(!ReplyIsWhole(reply, 1), "fewer descriptors than rings is not");
+  Check(!ReplyIsWhole(reply, 3), "more descriptors than rings is not");
+  reply.ring_count = 0;
+  Check(ReplyIsWhole(reply, 0), "a reply of no rings and no descriptors is whole");
+  Check(!ReplyIsWhole(reply, 1), "a descriptor that no ring explains is not");
+  reply.ring_count = kMaxRingsPerGrant + 1;
+  Check(!ReplyIsWhole(reply, kMaxRingsPerGrant + 1), "more rings than a grant carries is not");
+  reply.ring_count = 1;
+  reply.magic ^= 1;
+  Check(!ReplyIsWhole(reply, 1), "a wrong magic is not");
+  reply.magic ^= 1;
+  reply.version = static_cast<std::uint16_t>(kRecorderProtocolVersion + 1);
+  Check(!ReplyIsWhole(reply, 1), "a wrong version is not");
+}
+
 // The launcher is killed while the recorder runs. Nothing is left to stop the
 // recorder, so it has to end by itself, after it has stored what its producers
 // wrote and closed the manifest. Here the recorder is the child of a middle
@@ -923,6 +994,8 @@ int main(const int argc, char* argv[]) {
       {"many streams", TestManyStreams},
       {"recorder process grants and ends", TestRecorderProcessGrantsAndEnds},
       {"recorder refuses a wrong token", TestRecorderRefusesWrongToken},
+      {"announced process without rings", TestAnnouncedProcessWithoutRingsIsNamed},
+      {"reply check", TestReplyIsWholeOnlyWhenItAgreesWithItsDescriptors},
       {"recorder ends with its parent", TestRecorderEndsWhenItsParentIsKilled},
       {"browser death keeps draining", TestBrowserDeathKeepsDraining},
       {"stalled recorder", TestStalledRecorder},

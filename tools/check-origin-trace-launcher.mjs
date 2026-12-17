@@ -318,7 +318,8 @@ setInterval(() => {}, 1000);
     // verifier writes the report the launcher reads the verdict from.
     const verifier = join(directory, "verifier");
     await writeFile(verifier, `#!/bin/sh
-case "$1" in --json-out) printf '{}\\n' > "$2"; shift 2;; esac
+printf '%s\\n' "$*" > "$0.arguments"
+while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
 printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
 `, {mode: 0o700});
     const recordingSetup = scenario.recording ? `complete_recording=1
@@ -328,7 +329,8 @@ recording_verify_binary=${quote(verifier)}
 recording_directory=${quote(join(directory, "recording"))}
 recorder_log=${quote(join(directory, "recorder.log"))}
 recording_verification_text=${quote(join(directory, "recording-verification.txt"))}
-recording_verification_json=${quote(join(directory, "recording-verification.json"))}` : "complete_recording=0";
+recording_verification_json=${quote(join(directory, "recording-verification.json"))}
+recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "complete_recording=0";
     const handshake = join(directory, "handshake");
     const launch = role => `${quote(process.execPath)} ${quote(helper)} ${role}`;
     const script = join(directory, "coordinator.sh");
@@ -433,6 +435,9 @@ ${monitor}`);
         const recorderAsked = Number(await readFile(join(directory, "recorder.term"), "utf8"));
         assert(recorderAsked >= braveEnded, "the recorder was stopped before the browser");
         assert.match(await readFile(join(directory, "recording-verification.txt"), "utf8"), /result: COMPLETE/);
+        // The browser's own account of the recording is passed to the verifier.
+        assert.match(await readFile(join(directory, "verifier.arguments"), "utf8"),
+          new RegExp(`--browser-status ${join(directory, "recording-browser-status.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
         await access(join(directory, "recording-verification.json"));
       } else if (scenario.signal === "browser") {
         assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}.`]);

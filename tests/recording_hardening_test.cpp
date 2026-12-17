@@ -935,6 +935,50 @@ void ForgetReasons(const std::string& recording) {
   file << ManifestToJson(manifest);
 }
 
+// The processes the browser announced are the recorder's memory of who was
+// configured, so a recorder started over the same folder keeps them, and a
+// process still without a ring is still named.
+void TestAdoptionKeepsAnnouncedProcesses() {
+  const TempDirectory directory("hard-processes");
+  const std::string recording = directory.path() + "/recording";
+  {
+    const std::unique_ptr<Recorder> first = StartRecorder(Options(recording));
+    Check(first->Announce(7, 700) == RecorderStatus::kOk &&
+              first->Announce(8, 800) == RecorderStatus::kOk,
+          "two processes are announced");
+    std::vector<GrantedRing> granted;
+    Check(first->Grant(7, 0, 1, granted) == RecorderStatus::kOk && granted.size() == 1,
+          "the first gets a ring");
+    for (const GrantedRing& ring : granted) {
+      close(ring.descriptor);
+    }
+    const RecorderResult result = first->Finish();
+    Check(Mentions(result.incomplete, "800") && !Mentions(result.incomplete, "700"),
+          "the process without a ring is named, the other is not");
+  }
+  {
+    const std::unique_ptr<Recorder> second = StartRecorder(Options(recording));
+    const RecorderResult result = second->Finish();
+    const Manifest manifest = ReadManifestFile(recording);
+    Check(manifest.processes.size() == 2 && manifest.processes[0].process_id == 700 &&
+              manifest.processes[0].rings == 1 && manifest.processes[1].process_id == 800 &&
+              manifest.processes[1].rings == 0,
+          "a recorder that adopts the folder lists the same processes with the same rings");
+    Check(Mentions(result.incomplete, "800"), "and still names the one that got no ring");
+  }
+  {
+    const std::unique_ptr<Recorder> third = StartRecorder(Options(recording));
+    std::vector<GrantedRing> granted;
+    Check(third->Grant(8, 0, 1, granted) == RecorderStatus::kOk && granted.size() == 1,
+          "the process that had none is granted a ring later");
+    for (const GrantedRing& ring : granted) {
+      close(ring.descriptor);
+    }
+    const RecorderResult result = third->Finish();
+    Check(!Mentions(result.incomplete, "800"), "and is no longer named");
+  }
+}
+
 void TestAdoptionDropsATornWord() {
   const TempDirectory directory("hard-torn");
   const std::string recording = directory.path() + "/recording";
@@ -1286,6 +1330,7 @@ int main(const int, char* argv[]) {
       {"manifest retry deadline", TestManifestRetryEndsAtItsDeadline},
       {"grant sum", TestGrantSumDoesNotWrap},
       {"adoption frees", TestAdoptionFreesWhatWasStored},
+      {"adoption processes", TestAdoptionKeepsAnnouncedProcesses},
       {"adoption torn word", TestAdoptionDropsATornWord},
       {"adoption digests", TestAdoptionComparesSealedChunks},
       {"live producer at the end", TestLiveProducerAtTheEnd},

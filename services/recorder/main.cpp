@@ -240,6 +240,14 @@ rec::RecorderReply Handle(rec::Recorder& recorder,
       recorder.Release(request.owner);
       owners.erase(request.owner);
       break;
+    case rec::RecorderRequestKind::kAnnounce:
+      reply.status = recorder.Announce(request.owner, request.process_id);
+      // A connection that announced an owner releases it when it closes, like
+      // one that was granted rings.
+      if (reply.status == rec::RecorderStatus::kOk) {
+        owners.insert(request.owner);
+      }
+      break;
     case rec::RecorderRequestKind::kStatus: {
       const rec::RecorderCounters counters = recorder.Counters();
       reply.counters[0] = counters.rings_granted;
@@ -278,6 +286,9 @@ void ServeConnection(const int raw_descriptor, rec::Recorder& recorder) {
     }
     DescriptorList descriptors;
     const rec::RecorderReply reply = Handle(recorder, request, owners, descriptors);
+    if (request.kind == rec::RecorderRequestKind::kRelease) {
+      continue;  // the browser thread that sent it does not wait for an answer
+    }
     if (!rec::SendReply(connection.get(), reply, descriptors.get(), error)) {
       std::cerr << "Unable to answer the browser: " << error << '\n';
       break;

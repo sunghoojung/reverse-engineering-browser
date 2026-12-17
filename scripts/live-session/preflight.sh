@@ -29,6 +29,11 @@ readonly recording_directory="${session_directory}/recording"
 readonly recorder_log="${session_directory}/recorder.log"
 readonly recording_verification_text="${session_directory}/recording-verification.txt"
 readonly recording_verification_json="${session_directory}/recording-verification.json"
+# What the browser says of its own dealings with the recorder, for the requests
+# the recorder never saw. The browser writes it beside the recorder's socket,
+# whose name it is given; the verifier reads it, so a recording whose browser
+# could not reach the recorder is not reported complete on the recorder's word.
+readonly recording_browser_status="${recorder_socket_path}.browser-status"
 readonly broker_log="${session_directory}/broker.log"
 readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
 readonly ui_log="${session_directory}/research-ui.log"

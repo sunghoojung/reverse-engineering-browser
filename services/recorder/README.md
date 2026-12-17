@@ -66,7 +66,19 @@ therefore ends with that shell.
   (up to 16 per request, [protocol header](../../browser/integration/brave/overlay/components/reverse_engineering_browser/common/native_recording_protocol.h)).
   A thread claims a ring with one compare-and-swap in the ring itself, so no
   message is sent when a worker starts. Rings no thread claimed are removed when
-  their process is released or the recording ends.
+  their process is released or the recording ends. A release is sent and not
+  answered, so the browser thread that sends it waits for nothing.
+- **Is told of every page process.** Before it asks for a process's rings the
+  browser announces the process (`kAnnounce`: its owner number and its
+  operating system id). The manifest lists each announced process with the
+  rings it was granted in all, and one that was announced and never granted a
+  ring is a reason in `incomplete`: a renderer whose request was lost on the way
+  leaves no ring and so no stream, and this is the only trace it has. The list
+  survives a recorder that is started again, and a process granted rings later
+  stops being named. The browser also writes how it fared with the recorder (an
+  announce that failed, a request nobody answered) to `<recorder socket>.browser-status`,
+  which `reb-recording-verify --browser-status` reads; a recorder that cannot be
+  reached cannot say so itself.
 - **Drains rings.** One thread stores every finished word into the stream's
   chunk files, then frees the ring. The producer's `finished` count orders it:
   a word is read only after it is counted. The ring header, the producer side
@@ -169,7 +181,9 @@ recording and puts its verdict into the line that says why the session ended.
   `1` stands); 64 streams at once; the recorder as a process with the real
   socket, token and descriptors; a stalled, a killed, a restarted recorder; a
   full disk by the reserve and a real full volume (APFS image, macOS only); a
-  recorder whose parent is killed, which ends by itself with the manifest closed.
+  recorder whose parent is killed, which ends by itself with the manifest closed;
+  a process announced and never granted a ring, which is named, and a release
+  that is not answered.
 - `tests/recording_verify_test.cpp`: every kind of file damage is found by the
   condition it breaks and none is reported whole; the rules for the word in
   progress, coverage and record shapes; what is not complete (no stream, an
@@ -184,7 +198,8 @@ recording and puts its verdict into the line that says why the session ended.
   clamped; Ctrl-C with SIGINT ignored; the order of the manifest, the syncs and
   the ring unlink, and the blocks a removed ring gives back; a grant sum that overflows; a recorder adopting a ring and a
   torn word; chunks that changed while no recorder ran; a producer still
-  running at the end; a disk reserve measured against another writer; a last
+  running at the end; the processes the browser announced, kept across a
+  restart, and the reply check; a disk reserve measured against another writer; a last
   manifest that a volume refuses for room, tried until one deadline and then
   given up with the recording open.
 

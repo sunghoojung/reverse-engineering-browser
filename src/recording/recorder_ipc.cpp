@@ -180,9 +180,24 @@ bool RecorderClient::Release(const std::uint64_t owner, std::string& error) {
   RecorderRequest request;
   request.kind = RecorderRequestKind::kRelease;
   request.owner = owner;
+  return SendRequest(socket_, request, error);
+}
+
+bool RecorderClient::Announce(const std::uint64_t owner,
+                              const std::uint32_t process_id,
+                              RecorderStatus& status,
+                              std::string& error) {
+  RecorderRequest request;
+  request.kind = RecorderRequestKind::kAnnounce;
+  request.owner = owner;
+  request.process_id = process_id;
   RecorderReply reply;
   std::vector<int> descriptors;
-  return SendRequest(socket_, request, error) && ReceiveReply(socket_, reply, descriptors, error);
+  if (!SendRequest(socket_, request, error) || !ReceiveReply(socket_, reply, descriptors, error)) {
+    return false;
+  }
+  status = reply.status;
+  return true;
 }
 
 bool RecorderClient::Status(RecorderReply& reply, std::string& error) {

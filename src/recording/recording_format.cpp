@@ -368,6 +368,16 @@ std::string ManifestToJson(const Manifest& manifest) {
     }
     AppendString(out, manifest.incomplete[index]);
   }
+  out += "],\n \"processes\": [";
+  for (std::size_t index = 0; index < manifest.processes.size(); ++index) {
+    const ProcessRecord& process = manifest.processes[index];
+    if (index != 0) {
+      out += ", ";
+    }
+    out += "{\"owner\": " + std::to_string(process.owner) +
+           ", \"process_id\": " + std::to_string(process.process_id) +
+           ", \"rings\": " + std::to_string(process.rings) + "}";
+  }
   out += "],\n \"streams\": [";
   for (std::size_t index = 0; index < manifest.streams.size(); ++index) {
     const StreamRecord& stream = manifest.streams[index];
@@ -441,6 +451,28 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
     }
     parsed.incomplete.push_back(reason.text);
   }
+  // Absent in a manifest of a recorder that did not list processes.
+  if (const Json* processes = root.Find("processes")) {
+    if (processes->type != Json::Type::kArray) {
+      error = "the key \"processes\" is not a list";
+      return false;
+    }
+    std::set<std::uint64_t> announced;
+    for (const Json& entry : processes->items) {
+      ProcessRecord process;
+      if (entry.type != Json::Type::kObject || !ReadNumber(entry, "owner", process.owner, error) ||
+          !ReadNumber32(entry, "process_id", process.process_id, error) ||
+          !ReadNumber(entry, "rings", process.rings, error)) {
+        error = "process entry: " + error;
+        return false;
+      }
+      if (!announced.insert(process.owner).second) {
+        error = "process owner " + std::to_string(process.owner) + " is listed more than once";
+        return false;
+      }
+      parsed.processes.push_back(process);
+    }
+  }
   const Json* streams = root.Find("streams");
   if (streams == nullptr || streams->type != Json::Type::kArray) {
     error = "the key \"streams\" is missing or not a list";
@@ -498,6 +530,35 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
     parsed.streams.push_back(std::move(stream));
   }
   manifest = std::move(parsed);
+  return true;
+}
+
+std::string BrowserStatusToJson(const BrowserStatus& status) {
+  return std::string("{\"schema\": \"") + kBrowserStatusSchema +
+         "\", \"announces_failed\": " + std::to_string(status.announces_failed) +
+         ", \"grants_failed\": " + std::to_string(status.grants_failed) +
+         ", \"grants_short\": " + std::to_string(status.grants_short) + "}\n";
+}
+
+bool ParseBrowserStatus(const std::string_view text, BrowserStatus& status, std::string& error) {
+  Json root;
+  JsonReader reader(text);
+  if (!reader.Parse(root, error)) {
+    return false;
+  }
+  const Json* schema = root.type == Json::Type::kObject ? root.Find("schema") : nullptr;
+  if (schema == nullptr || schema->type != Json::Type::kString ||
+      schema->text != kBrowserStatusSchema) {
+    error = std::string("the schema is not ") + kBrowserStatusSchema;
+    return false;
+  }
+  BrowserStatus parsed;
+  if (!ReadNumber(root, "announces_failed", parsed.announces_failed, error) ||
+      !ReadNumber(root, "grants_failed", parsed.grants_failed, error) ||
+      !ReadNumber(root, "grants_short", parsed.grants_short, error)) {
+    return false;
+  }
+  status = parsed;
   return true;
 }
 

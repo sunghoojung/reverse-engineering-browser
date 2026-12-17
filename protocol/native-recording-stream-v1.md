@@ -398,6 +398,7 @@ chunks but the last hold 2,097,152 words (16 MiB).
 ```json
 {"schema": "reb-recording-manifest-v1", "session_id": "42", "closed": true,
  "incomplete": [],
+ "processes": [{"owner": 3, "process_id": 501, "rings": 16}],
  "streams": [{"stream": 1, "process_id": 501, "thread_id": 7, "thread_kind": 1,
    "state": "ended", "words": 2100000, "discarded_words": 0,
    "chunks": [{"words": 2097152, "sha256": "..."},
@@ -412,7 +413,18 @@ or `lost` (a chunk file of the stream could not be written, closed or found, so
 the stream is only what the manifest lists). `sha256` covers a chunk's words.
 `closed` becomes true when the recorder has stored every stream of the session
 and synced the files to the drive. `incomplete` lists reasons that concern the
-whole session.
+whole session. `processes` lists the page processes the browser announced to the
+recorder before they could run a script, each with the number of rings it was
+granted in all (`rings`); a process with 0 is a reason in `incomplete`, since
+its threads have no stream. A manifest without the key lists none.
+
+The browser process also says how it fared with the recorder in a file of its
+own, `<recorder socket>.browser-status` (`reb-recording-browser-status-v1`:
+`announces_failed`, `grants_failed`, `grants_short`), written at the moment one
+of them first happens and after each. It is a second path to the same question
+as `processes`, for the requests the recorder never saw, and a verifier given it
+reports a recording complete only when all three are 0. A file that does not
+exist says nothing went wrong; one that cannot be read is a reason.
 
 ## Complete
 

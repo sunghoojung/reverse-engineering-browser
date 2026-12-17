@@ -117,6 +117,37 @@ The shared renderer sink uses only its injected emitter callback, which reports
 admitted, policy-rejected or queue-full status. The sink never links back into
 the renderer transport; queue-full status keeps dispatch loss accounting from
 counting a ring rejection twice.
+The renderer queue is closed when its stream ends (version 5 of the queue
+adds the closed bit, the sequence words and the counts of takes a closed queue
+refused, in the former header padding, so the size is unchanged). The browser then recovers the records published behind a
+slot whose writer died, counts each slot claimed and never published, and
+writes the stream's `capture_stream_end` record
+([`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)).
+The live consumer is unchanged while the queue is open, because a slot can be
+unpublished for a moment. `common/native_sequence_counter.h` is the page
+process's one sequence counter: every number comes from a word in the queue's
+shared memory, taken with one `fetch_add` and never waiting, so the browser
+knows the last number of a stream whose process died (the number `Close()`
+returns is the only exact one; a take refused after it still moves the word) and
+what became of each number (stored, refused by a full ring, turned away at
+admission, sent over Mojo, or never published). The browser reads every other
+word and slot a page can write as a claim with a bound that no page value can
+move (the table in
+[`protocol/native-stream-end-v1.md`](../../../../../../protocol/native-stream-end-v1.md)),
+refuses a popped record that names another process, and ends every stream with a
+`session_expired` record when the session's deadline timer
+(`common/native_session_expiry.h`, started by `NativeProbeSession::StartSession`)
+runs before the broker stops reading. `common/native_stream_ledger.h` turns those words and
+what the browser itself counted into the end record's figures, treating every
+page-written word as a claim. `common/native_emit_admission.h` is what the
+session does with a record it is asked to emit, and counts the records it turns
+away for their own stream. At a clean quit
+`NativeProbeSocketClient::FlushAtQuit` (Brave patch `0025-flush-native-capture-at-quit`)
+stops the session, drains every ring, sends the queue and the spill, writes the
+browser stream's own end record last and closes the connection, polling for at
+most three seconds. `tools/check-native-transport-loss.sh` kills writers at every
+step of taking a number, writing and publishing against the real queue; the
+numbers it prints are in `tools/native-transport-loss/README.md`.
 Both event queues reuse 8,192 slots (3,146,048 bytes per queue); that capacity is
 an in-flight bound, not a lifetime limit on captured events. A full queue drops
 without blocking and preserves visible, saturating drop accounting. The larger
@@ -200,7 +231,8 @@ recorded http(s) starts indexed by the request ID's low 10 bits. Chromium patch
 `0040-record-memory-cache-reuse` records each
 `ResourceFetcher::DidLoadResourceFromMemoryCache` in an ordinary page as a
 `memory_cache_reuse` record once the sink admits it, every one, with those of
-pages that are not ordinary counted in the queue (version 4) as class 71.
+pages that are not ordinary counted in the queue as class 71 (queue version 4
+added that counter).
 Chromium patch `0062-name-memory-cache-reuse-sources` passes the reused
 resource's `ResourceResponse::RequestId()`, the renderer request that loaded
 it, which the record (payload version 2) names through its initiator fields.

@@ -52,6 +52,28 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   every refusal becomes a gap in the refused record's own sequence slot, module
   verdicts reach the renderer client, host records keep exact parents, and
   `Disable` publishes records the renderer already queued.
+- The same host closes a renderer's queue when its stream ends: the records
+  published behind a slot whose writer died are recovered, each slot claimed and
+  never published is counted, drops are reported when the last pass popped
+  nothing, and one `capture_stream_end` record carries the numbers the renderer
+  took from its queue's shared sequence word and what became of each one: the
+  figures close `issued = stored + drops + refused + unpublished` exactly after
+  a producer is killed at each step of taking a number, writing and publishing,
+  and a lying word can only make a stream read incomplete. The record is checked
+  against the core's `IsValidCaptureStreamEnd` and reproduces every valid byte
+  vector of `protocol/capture-stream-end-v1.vectors.json`, and the ten refused
+  ones are refused in the overlay's envelope (`probe_host_stream_end_test.h`,
+  `stream_end_vectors_test.h`, `protocol/native-stream-end-v1.md`). A stream
+  whose renderer never began writes none. `probe_host_hostile_test.h` writes the
+  words of a hostile page (positions of 2^62, words moved between two reads, a
+  queue it keeps full, records that name the browser or another renderer, a
+  number of 2^64-1, a counter lowered after a drain pass) through the queue's
+  test hooks and requires that the drain ends within its stated bounds, that
+  nothing a page writes makes a loss read as none, that records left out on
+  purpose go in `excluded_events` beside an exclusion record for the same
+  process, and that the takes a closed queue refused are reported once; a
+  watchdog ends the process with the case's name if a case does not finish. `emit_admission_test.h` compiles the
+  session's admission decision and refusal ledger.
 - The same host's part in a complete recording runs against a fake of the
   browser's recorder relay (`probe_host_recording_test.h`): no rings outside the
   mode, the renderer announced before its first ask, sixteen with `Configure`,
@@ -169,7 +191,13 @@ replay above does not:
   during a reconnect. It drives the broker writer through a refused session, an
   overflowing mixed queue whose drops must all be counted by browser-sequenced
   gaps, and a lost artifact channel, which must arrive as an
-  `artifact_channel_lost` gap.
+  `artifact_channel_lost` gap. Scenarios of their own, one process each because
+  the broker writer is single use, lose the broker with records in the ring and
+  the spill (the `REB_TRANSPORT_LOSS` line counts them by where they were held,
+  also with the spill bounded), quit with a stalled broker (sends everything, or
+  gives up at its bound and counts what it could not send), and quit past a
+  bounded spill (the browser stream's end record counts only the browser's own
+  refused records). `quit_loss_tests.h` holds them.
 
 Commit rollback and the receiver's failed-store state are covered in
 `tests/artifact_test.cpp` with injected `fsync` failures.

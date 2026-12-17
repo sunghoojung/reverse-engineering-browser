@@ -189,9 +189,25 @@ authenticated connection. The broker independently applies the same category
 mask before sequence accounting or storage, and closes the session at its own
 monotonic deadline.
 When a renderer queue drops records, the browser emits a `gap` record after it
-drains the retained batch. Its UTF-8 decimal payload is the number of newly
-dropped records. The gap record repeats the last retained sequence number so it
-does not hide the missing sequence range from broker accounting.
+drains the retained batch, and on every pass after that, whether or not the
+pass popped anything: a full ring whose head slot is stuck pops nothing, and
+its refused pushes wake no one. Its UTF-8 decimal payload is the number of newly
+dropped records. The gap record repeats the last retained sequence number of
+that renderer's stream so it does not hide the missing sequence range from
+broker accounting; a stream with no retained record takes the browser's own next
+number. A slot a writer claimed and never published, found when the stream is
+closed, is counted as `unpublished_events` in the stream's end record.
+When a renderer's stream ends, because the session stopped, a new configuration
+replaced it, or the process exited, the browser closes the renderer's queue,
+drains it, and writes one `capture_stream_end` record (event type 54) with the
+first and last sequence number the stream issued and what became of every
+number between them. The renderer takes its numbers from a counter in the
+queue's shared memory, so the last one is exact even when the process was
+killed. The layout is in `protocol/capture-completeness-v1.md`; what each native
+stream puts in it, what the browser reads from the shared queue and the bound on
+each value a page can write there, how a session's deadline ends its streams, and
+which records the browser leaves out on purpose (`excluded_events`) is in
+[`native-stream-end-v1.md`](native-stream-end-v1.md).
 The browser's own broker queue mixes every process's records, so its drops
 cannot be charged to one renderer stream. Its `gap` record is a browser record:
 it carries the browser process ID, takes the next browser sequence number, names
@@ -218,6 +234,12 @@ complete. Browser capture reports `artifact_captured` after an accepted
 acknowledgment and `artifact_capture_failed` for every other local or receiver
 outcome. These event types use the `artifact` category in the normal event
 stream, so a missing artifact is explicit evidence rather than silent loss.
+A capture that ends (a stop, a deadline or a new configuration) names each
+transfer the receiver has not yet answered with `artifact_capture_failed` and the
+detail `capture_ended_before_acknowledgment`, while the session can still record
+it. That record says the verdict had not arrived, not that the artifact is lost:
+the receiver may still store it, and then the artifact store, not this record,
+says it is there. The late verdict settles nothing a second time.
 A rejection whose header was valid keeps the connection open, and the browser
 reconnects after a connection failure. If it cannot reconnect, it emits one
 `gap` record with the payload `artifact_channel_lost` in the `artifact`
@@ -448,7 +470,8 @@ by script text key and UTF-16 anchor, with activation and parent activation.
 
 The [native recording stream](native-recording-stream-v1.md) is the one ordered,
 lossless record of what a page thread executed in a complete recording session:
-every branch, call, script, module and event. Its V8 writer exists, and the
+every branch, call, script, module and event. Its V8 writer exists, and
+JavaScript control flow records into it (V8 patch `0029`). The
 [recorder service](../services/recorder/README.md) and the verifier that carry
 and check its files exist; no renderer installs a sink yet.
 

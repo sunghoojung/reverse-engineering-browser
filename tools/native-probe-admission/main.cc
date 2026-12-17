@@ -15,6 +15,7 @@
 #include <cstring>
 #include <iostream>
 #include <limits>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -60,11 +61,22 @@ constexpr auto kForever = std::numeric_limits<std::uint64_t>::max();
 auto& sink = reb::NativeProbeSink::Get();
 auto& transport = reb::NativeProbeTransport::Get();
 
+// The browser makes a new queue for every configuration, and ending a
+// configuration ends its queue's numbering; a test that configures the same
+// object again begins its numbering again and keeps what the ring holds.
+void RenewQueue(NativeProbeQueue& queue) {
+  transport.Disable();
+  if (queue.SequencesRetired()) {
+    queue.ReopenSequencesForTesting();
+  }
+}
+
 void Configure(NativeProbeQueue& queue,
                std::uint64_t session = 42,
                std::uint64_t expires = kForever,
                std::uint64_t mask = reb::kAllNativeProbeCategoryMask,
                const bool capture_content = true) {
+  RenewQueue(queue);
   transport.Configure(session, mask, expires, false, {&queue, sizeof(queue)}, 0, {}, {}, {}, false,
                       capture_content);
 }
@@ -125,6 +137,7 @@ void QueueMappingAndCanvasBurst() {
   static_assert(reb::kNativeProbeQueueCapacity == 8192);
   assert(queue.IsValid());
   for (const std::size_t bytes : {kOldQueueBytes, sizeof(queue) - 1, sizeof(queue) + 64}) {
+    RenewQueue(queue);
     transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false, {&queue, bytes});
     sink.RecordApiCall(reb::NativeProbeCategory::kCanvas, "canvas.getImageData");
     assert(Drain(queue) == 0 && queue.DroppedCount() == 0);
@@ -301,6 +314,7 @@ void ConfigurationRaces() {
 
 void CanvasCreatorAdmission() {
   NativeProbeQueue queue;
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, true,
                       {&queue, sizeof(queue)});
   Fill(queue);
@@ -2137,6 +2151,7 @@ void NativeWasmRecordBatches() {
   reb::NativeWasmSampleBudgetPolicy policy;
   policy.every_record = true;
   sink.SetNativeWasmSampleBudgetPolicy(policy);
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 7, {}, {}, {}, false, true);
   const auto record = [&] { sink.RecordNativeWasmDispatch(7, 8, url, module, 0, 8, 0, 2, 9, 10); };
@@ -2618,6 +2633,7 @@ void NativeWasmExecutionOutcomes() {
 #include "recording_sink_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
+#include "sequence_publish_tests.h"
 #include "wasm_backlog_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
@@ -2656,11 +2672,24 @@ void InactiveHooksAllocateNothing() {
   std::puts("PASS inactive hooks on a fresh thread allocate nothing and make no thread state");
 }
 
+// One counter for every test: a template's static is one per test.
+std::uint64_t NextTestNumberBase() {
+  static std::uint64_t first_number = 1;
+  first_number += 1'000'000'000'000;
+  return first_number;
+}
+
 // Each test keeps a multi-megabyte ring on its own stack. Inlining every test
 // into main can exceed the default 8 MiB main-thread stack, so each runs in
 // its own frame.
 template <auto Test>
 [[gnu::noinline]] void Run() {
+  // The earlier test's queue lived in this frame and is gone; a queue that
+  // replaces it can sit at the same address. Production queues stay mapped.
+  // Tests that set emitters without a transport number from a process-local
+  // word; each test's numbers stay above every earlier test's, by more than
+  // any offset a test adds to a module token it reasons about.
+  sink.ResetSequencesForTesting(NextTestNumberBase());
   Test();
 }
 
@@ -2745,6 +2774,7 @@ int main() {
   Run<&DisabledExpiredAndMalformed>();
   Run<&RequestInitiatedFrameAttribution>();
   Run<&CompleteRecordingSwitch>();
+  Run<&SequenceWordsFollowIssuedNumbers>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
   Run<&RendererFetchOwners>();

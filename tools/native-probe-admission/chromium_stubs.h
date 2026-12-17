@@ -2,16 +2,26 @@
 // are compiled from the real overlay sources, without replacing their logic.
 #pragma once
 
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/uio.h>
+#include <unistd.h>
+
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <functional>
+#include <iostream>
 #include <memory>
 #include <mutex>
 #include <new>
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -32,11 +42,16 @@ struct TestDelta {
   std::int64_t InNanoseconds() const { return test_now_ns.load(); }
 };
 struct TimeTicks {
+  // Milliseconds past a clock that stands still, for the relay's retry gate.
+  std::int64_t milliseconds = 0;
   static TimeTicks Now() {
     ++test_clock_reads;
     return {};
   }
   TestDelta since_origin() const { return {}; }
+  friend bool operator<(const TimeTicks& left, const TimeTicks& right) {
+    return left.milliseconds < right.milliseconds;
+  }
 };
 inline int GetCurrentProcId() {
   return 1;
@@ -87,6 +102,179 @@ class ThreadLocalOwnedPointer {
  private:
   inline static thread_local std::unique_ptr<T> value_;
 };
+// What the recording relay and its local IPC client take from Chromium.
+#define BUILDFLAG(flag) (BUILDFLAG_INTERNAL_##flag())
+#define BUILDFLAG_INTERNAL_IS_POSIX() (1)
+#define LOG(severity) std::cerr
+class ScopedFD final {
+ public:
+  ScopedFD() = default;
+  explicit ScopedFD(const int descriptor) : descriptor_(descriptor) {}
+  ScopedFD(ScopedFD&& other) noexcept : descriptor_(std::exchange(other.descriptor_, -1)) {}
+  ScopedFD& operator=(ScopedFD&& other) noexcept {
+    if (this != &other) {
+      reset();
+      descriptor_ = std::exchange(other.descriptor_, -1);
+    }
+    return *this;
+  }
+  ~ScopedFD() { reset(); }
+  int get() const { return descriptor_; }
+  int release() { return std::exchange(descriptor_, -1); }
+  void reset() {
+    if (descriptor_ >= 0) {
+      ::close(descriptor_);
+      descriptor_ = -1;
+    }
+  }
+
+ private:
+  int descriptor_ = -1;
+};
+using std::span;
+template <class T>
+std::span<const std::uint8_t> byte_span_from_ref(const T& value) {
+  return {reinterpret_cast<const std::uint8_t*>(&value), sizeof(T)};
+}
+template <class T>
+std::span<std::uint8_t> byte_span_from_ref(T& value) {
+  return {reinterpret_cast<std::uint8_t*>(&value), sizeof(T)};
+}
+class FilePath {
+ public:
+  FilePath() = default;
+  explicit FilePath(std::string value) : value_(std::move(value)) {}
+  const std::string& value() const { return value_; }
+
+ private:
+  std::string value_;
+};
+// The switches of the browser process, set by the test.
+class CommandLine {
+ public:
+  static CommandLine* ForCurrentProcess() {
+    static CommandLine line;
+    return &line;
+  }
+  void Set(std::vector<std::pair<std::string, std::string>> switches) {
+    switches_ = std::move(switches);
+  }
+  bool HasSwitch(const std::string_view name) const {
+    for (const auto& entry : switches_) {
+      if (entry.first == name) {
+        return true;
+      }
+    }
+    return false;
+  }
+  std::string GetSwitchValueASCII(const std::string_view name) const {
+    for (const auto& entry : switches_) {
+      if (entry.first == name) {
+        return entry.second;
+      }
+    }
+    return {};
+  }
+  FilePath GetSwitchValuePath(const std::string_view name) const {
+    return FilePath(GetSwitchValueASCII(name));
+  }
+
+ private:
+  std::vector<std::pair<std::string, std::string>> switches_;
+};
+// Receives into `buffer` and appends the descriptors that came with it.
+struct UnixDomainSocket {
+  static ::ssize_t RecvMsg(const int descriptor,
+                           std::span<std::uint8_t> buffer,
+                           std::vector<ScopedFD>* fds) {
+    ::iovec vector{buffer.data(), buffer.size()};
+    alignas(::cmsghdr) char control[CMSG_SPACE(sizeof(int) * 16)];
+    ::msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    message.msg_control = control;
+    message.msg_controllen = sizeof(control);
+    const ::ssize_t count = ::recvmsg(descriptor, &message, 0);
+    if (count < 0) {
+      return count;
+    }
+    for (::cmsghdr* header = CMSG_FIRSTHDR(&message); header != nullptr;
+         header = CMSG_NXTHDR(&message, header)) {
+      if (header->cmsg_level == SOL_SOCKET && header->cmsg_type == SCM_RIGHTS) {
+        const std::size_t bytes = header->cmsg_len - CMSG_LEN(0);
+        for (std::size_t offset = 0; offset + sizeof(int) <= bytes; offset += sizeof(int)) {
+          int received = -1;
+          std::memcpy(&received, CMSG_DATA(header) + offset, sizeof(int));
+          fds->emplace_back(received);
+        }
+      }
+    }
+    return count;
+  }
+};
+// A file descriptor and its mapping, as Chromium's base::File and
+// base::MemoryMappedFile give them to the recording sink: the descriptor
+// arrives over Mojo, is mapped read and write and shared with the recorder.
+class File {
+ public:
+  File() = default;
+  explicit File(const int descriptor) : descriptor_(descriptor) {}
+  explicit File(ScopedFD descriptor) : descriptor_(descriptor.release()) {}
+  File(File&& other) noexcept : descriptor_(std::exchange(other.descriptor_, -1)) {}
+  File& operator=(File&& other) noexcept {
+    if (this != &other) {
+      Close();
+      descriptor_ = std::exchange(other.descriptor_, -1);
+    }
+    return *this;
+  }
+  ~File() { Close(); }
+  bool IsValid() const { return descriptor_ >= 0; }
+  int GetPlatformFile() const { return descriptor_; }
+
+ private:
+  void Close() {
+    if (descriptor_ >= 0) {
+      ::close(descriptor_);
+      descriptor_ = -1;
+    }
+  }
+  int descriptor_ = -1;
+};
+class MemoryMappedFile {
+ public:
+  enum Access { READ_ONLY, READ_WRITE };
+  MemoryMappedFile() = default;
+  MemoryMappedFile(const MemoryMappedFile&) = delete;
+  MemoryMappedFile& operator=(const MemoryMappedFile&) = delete;
+  ~MemoryMappedFile() {
+    if (data_ != nullptr) {
+      ::munmap(data_, length_);
+    }
+  }
+  bool Initialize(File file, const Access access) {
+    struct stat info {};
+    if (!file.IsValid() || ::fstat(file.GetPlatformFile(), &info) != 0 || info.st_size <= 0) {
+      return false;
+    }
+    void* const base = ::mmap(nullptr, static_cast<std::size_t>(info.st_size),
+                              access == READ_WRITE ? PROT_READ | PROT_WRITE : PROT_READ, MAP_SHARED,
+                              file.GetPlatformFile(), 0);
+    if (base == MAP_FAILED) {
+      return false;
+    }
+    data_ = static_cast<std::uint8_t*>(base);
+    length_ = static_cast<std::size_t>(info.st_size);
+    return true;
+  }
+  bool IsValid() const { return data_ != nullptr; }
+  std::uint8_t* data() { return data_; }
+  std::size_t length() const { return length_; }
+
+ private:
+  std::uint8_t* data_ = nullptr;
+  std::size_t length_ = 0;
+};
 struct Location {};
 #define FROM_HERE ::base::Location()
 using OnceClosure = std::function<void()>;
@@ -116,6 +304,13 @@ struct TimeDelta {
 };
 constexpr TimeDelta Milliseconds(const std::int64_t value) {
   return {value};
+}
+constexpr TimeDelta Seconds(const std::int64_t value) {
+  return {value * 1000};
+}
+inline TimeTicks operator+(TimeTicks ticks, const TimeDelta delta) {
+  ticks.milliseconds += delta.milliseconds;
+  return ticks;
 }
 // The process's IO thread: its delayed tasks wait until the test runs them, on
 // the thread that runs them, whatever the posting thread is doing.
@@ -236,6 +431,7 @@ struct NativeProbeClient {
   virtual void NativeGuestModuleStatus(std::uint64_t, std::uint64_t, bool) = 0;
   virtual void NativeStackArtifactRefused(std::uint64_t) = 0;
   virtual void ReleaseArtifactCredit(std::uint64_t) = 0;
+  virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
 struct NativeProbeHost {
   inline static std::atomic<unsigned> notifications{0};
@@ -245,6 +441,13 @@ struct NativeProbeHost {
   inline static std::mutex sent_lock;
   inline static std::vector<std::vector<std::uint64_t>> sent;
   void EventsAvailable() { ++notifications; }
+  // How many rings each request asked for, in order.
+  inline static std::mutex ring_request_lock;
+  inline static std::vector<std::uint32_t> ring_requests;
+  void RequestRecordingRings(const std::uint32_t count) {
+    const std::lock_guard<std::mutex> hold(ring_request_lock);
+    ring_requests.push_back(count);
+  }
   void CaptureWasmRecords(std::uint64_t, std::vector<NativeWasmRecordPtr> records) {
     std::vector<std::uint64_t> batch;
     for (auto& record : records) {

@@ -2609,6 +2609,8 @@ void NativeWasmExecutionOutcomes() {
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
 #include "network_scope_tests.h"
+#include "recording_relay_tests.h"
+#include "recording_sink_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
 #include "wasm_backlog_tests.h"
@@ -2737,5 +2739,14 @@ int main() {
   Run<&CompiledScriptLargerThanTheCredit>();
   Run<&CompiledScriptRefusedRecordKeepsNothing>();
   Run<&CompiledScriptDisabledRecordsNothing>();
+  Run<&recording_tests::RecordingRingsAreRefusedUnlessWhole>();
+  Run<&recording_tests::RecordingStreamReachesItsRing>();
+  Run<&recording_tests::RecordingRingsGoToTheirThreads>();
+  Run<&recording_tests::RecordingWaitEndsWithTheRecording>();
+  Run<&recording_tests::RecordingCopiesEventsBeforeTheQueue>();
+  Run<&recording_tests::RecordingRefusalsAreVisible>();
+  Run<&recording_tests::RecordingRelayNeedsItsSwitches>();
+  Run<&recording_tests::RecordingRelayDoesNotWaitForeverForAStalledRecorder>();
+  Run<&recording_tests::RecordingChainReachesTheDisk>();
   std::cout << "Renderer ring admission only; no full Chromium/Mojo/runtime validation.\n";
 }

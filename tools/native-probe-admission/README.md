@@ -88,3 +88,23 @@ This is component evidence only. It does not validate Chromium declarations,
 real Mojo wakeups, OS shared-memory lifetime, native browser execution, or
 end-to-end delivery. Renderer admission can still be followed by downstream
 loss. Mapping reclamation and browser drain fairness are separate concerns.
+
+Recording cases (`recording_sink_tests.h`, `recording_relay_tests.h`) check the
+renderer and browser halves of the complete recording
+([contract](../../protocol/native-recording-stream-v1.md)). The real
+`renderer/native_recording_sink.cc`, `browser/native_recording_relay.cc`,
+`browser/native_local_ipc_client.cc` and the transport hooks are compiled
+against these stubs together with V8's own stream writer, which the script
+extracts from V8 patch `0028` (`recording_v8_shim.cc` gives it the isolate and
+the `v8::` functions around it), the recorder and verifier sources, and the
+recorder program (`REB_RECORDER_BINARY`, built by `make recorder`). They cover:
+rings refused outside a complete recording and when another session's, not a
+ring, cut short or missing; the main thread taking the largest ring and workers
+the smallest; V8's stream and the events a thread emits reaching its ring in
+order, ended by `stream_end`; a thread with no ring counted once and the
+browser asked once for more; a thread that waits for room giving up within a
+wait slice when the configuration ends; event copies surviving a full queue;
+V8 refusing a stream; the relay with no switch, with no recorder and with a
+recorder that never answers; and the whole chain, from the relay's request to
+a recording the verifier finds whole. Only what Chromium itself does (sandbox,
+Mojo handle passing, threads and teardown order) is left to a Brave build.

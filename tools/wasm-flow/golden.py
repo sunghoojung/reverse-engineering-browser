@@ -36,10 +36,11 @@ import fuzz
 from decoder import decode
 from executor import InFlight, World
 from stream import MASK48, decisions_of, header, is_record
-from wasmmod import Asm, build_module, name, parse_module, section, uleb, vec
+from wasmmod import (BT_EQREF, BT_EXNREF, BT_LOOP_EQ, BT_LOOP_FUNC, BT_LOOP_I31, BT_REF_FUNC0, BT_REF_I31, H_EQ,
+                     H_EXN, H_I31, H_NONE, H_STRUCT, Asm, build_module, name, parse_module, section, sleb, uleb, vec)
 
 TRAP_NAMES = {1: 'Unreachable', 2: 'MemOutOfBounds', 4: 'TableOutOfBounds', 5: 'NullFunc',
-              6: 'DivByZero', 7: 'RemByZero'}
+              6: 'DivByZero', 7: 'RemByZero', 8: 'NullDeref', 9: 'RethrowNull'}
 REASON = {1: 'term', 2: 'ovf'}
 WASM_KINDS = range(0x20, 0x2C)
 
@@ -104,22 +105,25 @@ def items_of(words):
     return items
 
 
-CHECK_ITEMS, CHECK_OVERFLOW, CHECK_MEASURE = 0, 1, 2
+CHECK_ITEMS, CHECK_OVERFLOW, CHECK_MEASURE, CHECK_OVERFLOW_LARGE = 0, 1, 2, 3
 
 
 class Scenario:
-    def __init__(self, name, modules, steps, tape=(), items=None, check=CHECK_ITEMS):
+    def __init__(self, name, modules, steps, tape=(), items=None, check=CHECK_ITEMS, nimports=None):
         """steps: ('new', module index, [('host',) or ('wasm', instance number, function index)]) and
         ('call', instance number, function index). tape: one list of actions per host call, in the
         order the calls begin: ('mem', a, b), ('reenter', instance, function, propagate), ('throw',),
         ('terminate',). `items` are written by hand for what the model does not run; without them the
         model runs the scenario and writes them. `check` CHECK_OVERFLOW: the run ends in a stack overflow
         whose depth is the machine's, so the cctest checks the shape of the items and not the items.
+        CHECK_OVERFLOW_LARGE: the same with frames so large that only a few fit.
         CHECK_MEASURE: the model runs it for its counts of instructions and decisions only; the cctest
-        measures the cost of recording on it and compares the decisions."""
+        measures the cost of recording on it and compares the decisions. `nimports`: the imports of each
+        module that the model does not run (by hand), which the model cannot count."""
         self.name, self.modules, self.steps, self.tape = name, list(modules), list(steps), list(tape)
         self.items = items
-        self.by_hand = items is not None or check == CHECK_OVERFLOW
+        self.by_hand = items is not None or check in (CHECK_OVERFLOW, CHECK_OVERFLOW_LARGE)
+        self.nimports = nimports
         self.check = check
         self.stats = None
 
@@ -176,9 +180,9 @@ def finish(sc):
     return w
 
 
-def module(nimports, bodies, table=(), ntags=2):
+def module(nimports, bodies, table=(), ntags=2, start=None, memory_max=None):
     return build_module([('h', 'x%d' % i) for i in range(nimports)], [bytes(b.b) for b in bodies],
-                        list(table), ntags)
+                        list(table), ntags, start, memory_max)
 
 
 HOST = ('host',)
@@ -311,10 +315,17 @@ class Mod2:
     cannot run. Function i exports as f<i>, the memory as mem; the funcref table has table_size entries
     and `elem` fills it from index 0. `offsets[i]` is the module offset of function i's first instruction."""
 
-    def __init__(self, table_size=1):
+    def __init__(self, table_size=1, memory=(1, None, False)):
+        """memory: (pages, maximum or None, shared)."""
         self.types, self.funcs, self.tags, self.elem = [], [], [], []
+        self.imports = []       # type index of each import, named h.x<i>; they come first in the index space
         self.table_size = table_size
+        self.memory = memory
         self.offsets = []
+
+    def import_func(self, type_index):
+        self.imports.append(type_index)
+        return len(self.imports) - 1
 
     def type(self, params=b'', results=b''):
         """Each of params and results is one byte per value type."""
@@ -322,18 +333,24 @@ class Mod2:
         return len(self.types) - 1
 
     def func(self, type_index, body, locals_vector=b'\x00'):
+        """Returns the function's index, imports included."""
         self.funcs.append((type_index, locals_vector, bytes(body)))
-        return len(self.funcs) - 1
+        return len(self.imports) + len(self.funcs) - 1
 
     def build(self):
         sec = section(1, vec(self.types))
+        if self.imports:
+            sec += section(2, vec([name('h') + name('x%d' % i) + bytes([0]) + uleb(t)
+                                   for i, t in enumerate(self.imports)]))
         sec += section(3, vec([uleb(t) for t, _, _ in self.funcs]))
         sec += section(4, vec([bytes([0x70, 0]) + uleb(self.table_size)]))
-        sec += section(5, vec([bytes([0]) + uleb(1)]))
+        pages, maximum, shared = self.memory
+        limits = bytes([0]) + uleb(pages) if maximum is None else bytes([3 if shared else 1]) + uleb(pages) + uleb(maximum)
+        sec += section(5, vec([limits]))
         if self.tags:
             sec += section(13, vec([bytes([0]) + uleb(t) for t in self.tags]))
-        sec += section(7, vec([name('f%d' % i) + bytes([0]) + uleb(i) for i in range(len(self.funcs))] +
-                              [name('mem') + bytes([2, 0])]))
+        sec += section(7, vec([name('f%d' % i) + bytes([0]) + uleb(len(self.imports) + i)
+                               for i in range(len(self.funcs))] + [name('mem') + bytes([2, 0])]))
         if self.elem:
             sec += section(9, vec([bytes([0, 0x41, 0, 0x0B]) + vec([uleb(x) for x in self.elem])]))
         prefix = b'\0asm\1\0\0\0' + sec
@@ -348,9 +365,10 @@ class Mod2:
         return prefix + section(10, content)
 
 
-def registered(raw):
-    """The items that creating the module's first instance writes."""
-    return ['module#1:sha=%s:len=%d' % (hashlib.sha256(raw).hexdigest(), len(raw)), 'inst#1:mod=1:imports=']
+def registered(raw, imports=0):
+    """The items that creating the module's first instance writes; `imports` host functions."""
+    return ['module#1:sha=%s:len=%d' % (hashlib.sha256(raw).hexdigest(), len(raw)),
+            'inst#1:mod=1:imports=' + ','.join(['h'] * imports)]
 
 
 I32, ANYREF = 0x7F, 0x6E
@@ -456,6 +474,108 @@ def hand_built_scenarios():
         'enter:1.4:caller=none', 'b:10', 'enter:1.5:caller=none', 'b:11',
         'enter:1.6:caller=none', 'b:110']
     out.append(Scenario('hand_multi_value', [raw], [('new', 0, [])] + calls(1, 0, 1, 2, 3, 4, 5, 6), items=items))
+
+    # A legacy exception through nested tries. Each landing is named by the try that the throwing instruction
+    # sits in (the innermost one whose body, not its handler, holds it); a delegate forwards the exception and
+    # lands nowhere; a rethrow in a catch body lands in the try around it.
+    m = Mod2()
+    t0 = m.type()
+    m.tags = [t0, t0]
+    TRY, CATCH, THROW, RETHROW, DELEGATE, CATCH_ALL, END, EMPTY = 0x06, 0x07, 0x08, 0x09, 0x18, 0x19, 0x0B, 0x40
+    # try (try (try throw 0 delegate 1) catch 1 end) catch 0 end: the delegate skips the middle try.
+    skipping = bytes([TRY, EMPTY, TRY, EMPTY, TRY, EMPTY, THROW, 0, DELEGATE, 1, CATCH, 1, END, CATCH, 0, END])
+    # try (try (try throw 0 catch 0 rethrow 0 end) catch 1 end) catch_all end: the rethrow misses the
+    # middle try's only clause, which rethrows it into the outer try.
+    rethrowing = bytes([TRY, EMPTY, TRY, EMPTY, TRY, EMPTY, THROW, 0, CATCH, 0, RETHROW, 0, END,
+                        CATCH, 1, 0x01, END, CATCH_ALL, END])
+    # try throw 0 delegate 0: the exception is forwarded to the caller of the function.
+    to_caller = bytes([TRY, EMPTY, THROW, 0, DELEGATE, 0])
+    for body in (skipping, rethrowing, to_caller):
+        m.func(t0, body)
+    raw = m.build()
+    o = m.offsets
+    items = registered(raw) + [
+        'enter:1.0:caller=none', 'b:1', 'land:1.0:handler=%d:above=0' % (o[0] + 4), 'b:0',
+        'enter:1.1:caller=none', 'b:1', 'land:1.1:handler=%d:above=0' % (o[1] + 4), 'b:0',
+        'land:1.1:handler=%d:above=0' % (o[1] + 2), 'b:1', 'land:1.1:handler=%d:above=0' % o[1], 'b:0',
+        'enter:1.2:caller=none', 'b:1', 'land:1.2:handler=%d:above=0' % o[2], 'unwind:1']
+    out.append(Scenario('hand_legacy_nest', [raw], [('new', 0, [])] + calls(1, 0, 1, 2), items=items))
+
+    # Values of every width that stay live across a call_indirect to a Wasm function and to a host function:
+    # the code that names the callee must give every register back. A value that comes back changed ends in
+    # `unreachable`, which is a trap record the expected items do not have.
+    F64, F32, V128, I64 = 0x7C, 0x7D, 0x7B, 0x7E
+    m = Mod2(table_size=2)
+    t0 = m.type()
+    host = m.import_func(t0)
+    m.elem = [1, host]
+    v128_a, v128_b = bytes(range(1, 17)), bytes(0xF0 - i for i in range(16))
+    def f64(x):
+        return bytes([0x44]) + struct.pack('<d', x)
+
+    def f32(x):
+        return bytes([0x43]) + struct.pack('<f', x)
+
+    def v128(x):
+        return bytes([0xFD, 0x0C]) + x
+
+    def i64(x):
+        return bytes([0x42]) + sleb(x)
+    callee = (f64(100.0) + f64(3.0) + bytes([0xA0, DROP]) + f32(1.0) + f32(2.0) + bytes([0x92, DROP]) +
+              i64(5) + i64(6) + bytes([0x7C, DROP]) + v128(v128_a) + v128(v128_b) + bytes([0xFD, 0xAE, 0x01, DROP]))
+    m.func(t0, callee)
+    values = [(F64, f64(1.5), 0x61), (F64, f64(-2.25e10), 0x61), (F32, f32(3.5), 0x5B), (F32, f32(-7.125), 0x5B),
+              (V128, v128(v128_a), None), (V128, v128(v128_b), None),
+              (I64, i64(0x0123456789ABCDEF), 0x51), (I64, i64(-1), 0x51), (I64, i64(-2 ** 63), 0x51)]
+    locals_vector = vec([uleb(2) + bytes([F64]), uleb(2) + bytes([F32]), uleb(2) + bytes([V128]),
+                         uleb(3) + bytes([I64])])
+    for index in (0, 1):
+        body = b''
+        for i, (_, const, _) in enumerate(values):
+            body += const + bytes([0x21, i])
+        for i in range(len(values)):
+            body += bytes([0x20, i])
+        body += bytes([0x41, index, 0x11, t0, 0])
+        for i in reversed(range(len(values))):
+            _, _, eq = values[i]
+            compare = bytes([eq]) if eq else bytes([0xFD, 0x23, 0xFD, 0x63])
+            body += bytes([0x20, i]) + compare + bytes([0x45, 0x04, 0x40, 0x00, 0x0B])
+        m.func(t0, body, locals_vector)
+    raw = m.build()
+    zeros = '0' * (1 + len(values))     # the call's return bit and one bit for each check
+    items = registered(raw, 1) + [
+        'enter:1.2:caller=none', 'b:1', 'callee:1.1', 'b:1' + zeros,
+        'enter:1.3:caller=none', 'b:1', 'callee_host', 'b:' + zeros]
+    out.append(Scenario('hand_live_values_across_calls', [raw], [('new', 0, [HOST])] + calls(1, 2, 3),
+                        items=items, nimports=[1]))
+
+    # memory.grow that the maximum refuses: the record says so, and the code goes on.
+    m = Mod2(memory=(1, 2, False))
+    t0 = m.type()
+    m.func(t0, bytes([0x41, 1, 0x40, 0, DROP]) * 2)
+    raw = m.build()
+    items = registered(raw) + ['enter:1.0:caller=none', 'b:1', 'grow:0:1:2', 'grow:0:2:refused']
+    out.append(Scenario('hand_memory_grow_refused', [raw], [('new', 0, [])] + calls(1, 0), items=items))
+
+    # memory.atomic.wait32 that never gets its wake-up: termination ends the wait. Here the host asks for it
+    # before the wait, which the wait notices when it starts; the cctest also ends a blocked wait from
+    # another thread and compares with these same items. The stop is at the wait instruction.
+    m = Mod2(memory=(1, 1, True))
+    t0 = m.type()
+    m.import_func(t0)
+    m.func(t0, bytes([0x10, 0, 0x41, 0, 0x41, 0, 0x42, 0x7F, 0xFE, 0x01, 0x02, 0x00, DROP]))
+    raw = m.build()
+    items = registered(raw, 1) + [
+        'enter:1.1:caller=none', 'b:10', 'stop:1.1:term@%d:frames=1' % (m.offsets[0] + 8), 'unwind:1']
+    out.append(Scenario('hand_atomic_wait_terminated', [raw], [('new', 0, [HOST])] + calls(1, 1),
+                        [[('terminate',)]], items=items, nimports=[1]))
+
+    # A recursion whose frames are so large that a few fill the stack: the stop is in a prologue.
+    m = Mod2()
+    t0 = m.type()
+    m.func(t0, bytes([0x10, 0]), vec([uleb(20000) + bytes([I64])]))
+    out.append(Scenario('site_big_frames', [m.build()], [('new', 0, []), ('call', 1, 0)], items=[],
+                        check=CHECK_OVERFLOW_LARGE))
     return out
 
 
@@ -492,6 +612,8 @@ def model_scenarios():
     m = module(0, bodies)
     out.append(Scenario('site_landing_widths', [m], [('new', 0, [])] + calls(1, *range(len(bodies)))))
 
+    out += reference_scenarios()
+
     # A loop for the cctest to time, with the model's counts of what it executed.
     work = Asm().const(1).if_().end()
     spin = (Asm().loop().lget(0).const(1).raw(0x6A).lset(0).lget(0).const(1).raw(0x71).if_().end().call(0)
@@ -502,6 +624,127 @@ def model_scenarios():
     # Stack overflow: the depth is the machine's, so the cctest checks the shape of the stream.
     m = module(0, [Asm().call(0)])
     out.append(Scenario('site_stack_overflow', [m], [('new', 0, []), ('call', 1, 0)], check=CHECK_OVERFLOW))
+    return out
+
+
+DROP = 0x1A
+
+
+def reference_scenarios():
+    """What the model runs of reference instructions, and of branches that name a label no block holds.
+    Every br_on_* appends one decision however V8 decides it, and a loop that is left only by a
+    counter would never end if a static br_on_* appended none."""
+    out = []
+
+    # br_table with an index whose top bit is set, or that is all ones: no target, so the default.
+    picks = [(0, -2 ** 31), (0, -1), (1, -2 ** 31), (1, -1), (3, -2 ** 31), (3, -1), (3, 0x7FFFFFFF), (3, 3)]
+    m = module(0, [Asm().block().const(v).br_table([0] * n, 0).end() for n, v in picks])
+    out.append(Scenario('site_br_table_extreme_index', [m], [('new', 0, [])] + calls(1, *range(len(picks)))))
+
+    # br_if and br_table to the label of the function itself, taken and not taken.
+    m = module(0, [Asm().const(1).br_if(0), Asm().const(0).br_if(0), Asm().const(0).br_table([], 0),
+                   Asm().const(1).br_table([0, 0], 0), Asm().const(7).br_table([0, 0], 0),
+                   Asm().block().const(1).br_if(1).end(), Asm().block().const(0).br_table([1], 1).end()])
+    out.append(Scenario('site_function_label', [m], [('new', 0, [])] + calls(1, *range(7))))
+
+    # The reference branches, each decided by the data at run time.
+    def casts(local_is_i31):
+        bodies = []
+        for flags in (1, 3):
+            for to in (H_I31, H_STRUCT, H_NONE, H_EQ):
+                for fail in (False, True):
+                    a = Asm()
+                    if local_is_i31:
+                        a.const(5).ref_i31().lset(5)
+                    a.block(BT_EQREF).lget(5)
+                    if fail:
+                        a.br_on_cast_fail(0, flags, H_EQ, to)
+                    else:
+                        a.br_on_cast(0, flags, H_EQ, to).raw(DROP).ref_null(H_EQ)
+                    a.end().raw(DROP)
+                    bodies.append(a)
+        return bodies
+    bodies = [Asm().block().lget(4).br_on_null(0).raw(DROP).end(),
+              Asm().ref_func(0).lset(4).block().lget(4).br_on_null(0).raw(DROP).end(),
+              Asm().ref_func(0).lset(4).block(BT_REF_FUNC0).lget(4).br_on_non_null(0).ref_func(0).end().raw(DROP),
+              Asm().block(BT_REF_FUNC0).lget(4).br_on_non_null(0).ref_func(0).end().raw(DROP)]
+    bodies += casts(True) + casts(False)
+    m = module(0, bodies)
+    out.append(Scenario('site_ref_branches', [m], [('new', 0, [])] + calls(1, *range(len(bodies)))))
+
+    # The reference branches that V8 decides while it compiles: the type of the operand says the answer.
+    v = 7
+    bodies = [
+        Asm().block(BT_EQREF).const(v).ref_i31().br_on_cast(0, 1, H_EQ, H_STRUCT).end().raw(DROP),
+        Asm().block(BT_REF_I31).const(v).ref_i31().br_on_cast(0, 0, H_I31, H_I31).raw(DROP)
+        .const(v).ref_i31().end().raw(DROP),
+        Asm().block(BT_REF_I31).const(v).ref_i31().br_on_cast(0, 1, H_EQ, H_I31).raw(DROP)
+        .const(v).ref_i31().end().raw(DROP),
+        Asm().block(BT_EQREF).const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_STRUCT).raw(DROP)
+        .ref_null(H_EQ).end().raw(DROP),
+        Asm().block(BT_EQREF).const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_I31).end().raw(DROP),
+        Asm().block(BT_REF_FUNC0).ref_func(0).br_on_non_null(0).ref_func(0).end().raw(DROP),
+        Asm().block().ref_func(0).br_on_null(0).raw(DROP).end()]
+    for flags in (1, 3):
+        bodies.append(Asm().block(BT_EQREF).ref_null(H_NONE).br_on_cast(0, flags, H_EQ, H_I31).raw(DROP)
+                      .ref_null(H_EQ).end().raw(DROP))
+        bodies.append(Asm().block(BT_EQREF).ref_null(H_NONE).br_on_cast_fail(0, flags, H_EQ, H_I31).raw(DROP)
+                      .ref_null(H_EQ).end().raw(DROP))
+    m = module(0, bodies)
+    out.append(Scenario('site_ref_static_branches', [m], [('new', 0, [])] + calls(1, *range(len(bodies)))))
+
+    # A loop whose back edge is a br_on_* that V8 decides while it compiles, left by a counter.
+    def static_loop(kind, n):
+        a = Asm().const(n).lset(3).block()
+
+        def count_down():
+            return a.lget(3).const(1).raw(0x6B).lset(3).lget(3).raw(0x45).br_if(1)
+        if kind == 0:
+            a.ref_func(0).loop(BT_LOOP_FUNC).raw(DROP)
+            count_down()
+            a.ref_func(0).br_on_non_null(0)
+        elif kind == 1:
+            a.const(v).ref_i31().loop(BT_LOOP_I31).raw(DROP)
+            count_down()
+            a.const(v).ref_i31().br_on_cast(0, 0, H_I31, H_I31).raw(DROP)
+        else:
+            a.ref_null(H_EQ).loop(BT_LOOP_EQ).raw(DROP)
+            count_down()
+            a.const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_STRUCT).raw(DROP)
+        return a.end().end()
+    bodies = [static_loop(k, n) for k in range(3) for n in (2, 5)]
+    m = module(0, bodies)
+    out.append(Scenario('site_ref_static_loops', [m], [('new', 0, [])] + calls(1, *range(len(bodies)))))
+
+    # call_ref and return_call_ref: a function, a host import and null (a trap).
+    m = module(1, [Asm().const(1).if_().end(),
+                   Asm().ref_func(1).call_ref(0), Asm().ref_func(0).call_ref(0), Asm().lget(4).call_ref(0),
+                   Asm().ref_func(1).return_call_ref(0), Asm().ref_func(0).return_call_ref(0),
+                   Asm().lget(4).return_call_ref(0), Asm().ref_func(2).lset(4).lget(4).call_ref(0)])
+    out.append(Scenario('site_call_ref', [m], [('new', 0, [HOST])] + calls(1, *range(2, 9))))
+
+    # catch_ref and catch_all_ref keep the exception, throw_ref throws it again; null is a trap.
+    def keep(clauses, throw_tag):
+        return (Asm().block(BT_EXNREF).try_table(clauses).throw(throw_tag).end().ref_null(H_EXN).end().lset(6))
+    bodies = [keep([('catch_ref', 0, 0)], 0).lget(6).throw_ref(),
+              keep([('catch_ref', 1, 0), ('catch_all_ref', 0)], 0).lget(6).throw_ref(),
+              Asm().block().try_table([('catch_all', 0)]).raw(0x02, 0x40).end()   # placeholder removed below
+              ]
+    bodies[2] = (Asm().block().try_table([('catch_all', 0)]).block(BT_EXNREF).try_table([('catch_all_ref', 0)])
+                 .throw(1).end().ref_null(H_EXN).end().lset(6).lget(6).throw_ref().end().end())
+    bodies += [Asm().lget(6).throw_ref(),
+               keep([('catch_ref', 1, 0)], 0).lget(6).throw_ref(),
+               Asm().block(BT_EXNREF).try_table([('catch_ref', 0, 0)]).end().ref_null(H_EXN).end().raw(DROP)]
+    m = module(0, bodies)
+    out.append(Scenario('site_catch_ref_throw_ref', [m], [('new', 0, [])] + calls(1, *range(len(bodies)))))
+
+    # A start function whose import enters an instance made before it, while the new instance is still
+    # being made; the same function then runs as an export.
+    callee = module(0, [Asm().const(1).if_().end()])
+    starter = module(1, [Asm().call(0)], start=1)
+    out.append(Scenario('site_start_reenters', [callee, starter],
+                        [('new', 0, []), ('new', 1, [HOST]), ('call', 2, 1)],
+                        [[('reenter', 1, 0, False)], []]))
     return out
 
 
@@ -659,7 +902,8 @@ struct Scenario {
   size_t tape_count;
   const char* const* items;
   size_t item_count;
-  int check;  // 0: the items are the stream; 1: a stack overflow, whose depth is the machine's; 2: measure
+  int check;  // 0: the items are the stream; 1: a stack overflow, whose depth is the machine's; 2: measure;
+              // 3: a stack overflow with frames so large that few fit
   uint64_t instructions;  // what the reference interpreter executed, for check 2
   uint64_t decisions;     // and the decisions it wrote
 };
@@ -673,6 +917,7 @@ constexpr int kCall = 1;
 constexpr int kCheckItems = 0;
 constexpr int kCheckOverflow = 1;
 constexpr int kCheckMeasure = 2;
+constexpr int kCheckOverflowLarge = 3;
 ''')
 
     def array(ctype, name, values, per_line=16, fmt='0x%02x'):
@@ -704,7 +949,8 @@ constexpr int kCheckMeasure = 2;
                 out.append(array('uint8_t', 'k%s_m%d_%d' % (n, i, j), list(data)))
             out.append('const Segment k%s_m%d[] = {\n%s\n};\n' % (n, i, '\n'.join(
                 '    {k%s_m%d_%d, %d, %d},' % (n, i, j, len(data), repeat) for j, (data, repeat) in enumerate(segs))))
-            mods.append('    {k%s_m%d, %d, %d},' % (n, i, len(segs), 0 if sc.by_hand else parse_module(b).nimports))
+            count = sc.nimports[i] if sc.nimports else (0 if sc.by_hand else parse_module(b).nimports)
+            mods.append('    {k%s_m%d, %d, %d},' % (n, i, len(segs), count))
         out.append('const Module k%s_modules[] = {\n%s\n};\n' % (n, '\n'.join(mods)))
         imports, steps = [], []
         for st in sc.steps:

@@ -6,14 +6,14 @@ checker that the V8 patch `0030` is held to.
 
 | File | Role |
 | --- | --- |
-| `wasmmod.py` | Builds and parses a small Wasm subset: i32, one memory, one table, `block`, `loop`, `if`, `br*`, calls, tail calls, `try_table`, `throw`. |
+| `wasmmod.py` | Builds and parses a small Wasm subset: i32 and reference values (`ref.null`, `ref.func`, `ref.i31`, `ref.is_null`), one memory, one table, `block`, `loop` and `if` with reference types, `br*`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail`, calls and tail calls (`call_indirect`, `call_ref`), `try_table` with all four clause kinds, `throw`, `throw_ref`, and a start function. |
 | `stream.py` | Writes the stream words exactly as `RebRecorder` does, and reads them back. |
-| `executor.py` | Runs real module bytes with values and writes the stream at the places the V8 hooks write it. Its instruction list is the truth. |
-| `decoder.py` | Rebuilds the executed instruction list from stream words alone: module bytes from `wasm_module_bytes` blobs (SHA-256 checked), imports from `wasm_instance`. It never evaluates a value. |
+| `executor.py` | Runs real module bytes with values and writes the stream at the places the V8 hooks write it. Its instruction list is the truth, and it keeps every `wasm_enter` caller word so that the decoder is held to them too. A `br_on_*` writes its bit from the actual outcome and never from types. |
+| `decoder.py` | Rebuilds the executed instruction list from stream words alone: module bytes from `wasm_module_bytes` blobs (SHA-256 checked, padding checked to be zero), imports from `wasm_instance`, the Wasm coverage bit of `stream_begin`. It never evaluates a value. |
 | `cases.py` | Hand cases, and the ablations: remove one element of the stream and two different executions leave the same words. |
-| `fuzz.py` | Random worlds with two modules, several instances, hosts that re-enter, throw and change what the code branches on. |
-| `golden.py` | The vectors of the V8 cctests: runs named scenarios (one per emission site, wide `br_table`, word boundaries, landing widths, stack overflow, an overhead loop, and random worlds) through the executor and the decoder, and writes the C++ header `test/cctest/wasm/test-reb-wasm-flow-data.h` that holds the module bytes, the host tape and the expected items. Scenarios that the Python subset cannot express (legacy exceptions, `call_ref`, `br_on_null`, `br_on_cast`, multi-value) carry hand-derived items instead. |
-| `check.py` | The entry point. It also regenerates the golden header and compares it with the copy inside the `0030` patch, so the vectors cannot drift from what CI runs. |
+| `fuzz.py` | Random worlds with two modules, several instances, hosts that re-enter, throw and change what the code branches on, with reference idioms (dynamic and static `br_on_*`, loops whose back edge is a static `br_on_*`, `call_ref`, `catch_ref`, `catch_all_ref`, `throw_ref`). A run must execute every reference instruction and clause kind, or `check.py` fails. |
+| `golden.py` | The vectors of the V8 cctests: runs named scenarios (one per emission site, wide `br_table`, word boundaries, landing widths, stack overflow, an overhead loop, and random worlds) through the executor and the decoder, and writes the C++ header `test/cctest/wasm/test-reb-wasm-flow-data.h` that holds the module bytes, the host tape and the expected items. Scenarios that the Python subset cannot express (legacy exceptions and their nests, values of every width across a call, `memory.grow`, an atomic wait, multi-value, a recursion of huge frames) carry hand-derived items instead. |
+| `check.py` | The entry point. It also regenerates the golden header and compares it with the copy inside the `0030` patch, so the vectors cannot drift from what CI runs. It breaks the writer in three ways the instruction sequence does not show (a wrong `wasm_enter` caller word, blob padding that is not zero, `stream_begin` without the Wasm coverage bit) and fails unless each is noticed. |
 
 `make wasm-flow-check` runs the short form (300 worlds, seed 0, then the golden
 scenarios; about 10 seconds).

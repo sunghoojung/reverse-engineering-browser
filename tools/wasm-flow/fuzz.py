@@ -113,8 +113,149 @@ class Gen:
             a.raw(0x00) if r.random() < .3 else a.raw(0x01)
         elif k < 0.79:
             a.raw(0x0F)
+        elif k < 0.93:
+            s.ref_stmt(a, nest, loops, fidx, budget)
         else:
             a.raw(0x01)
+
+    # -- reference values: local 4 is (ref null 0), local 5 eqref, local 6 exnref. Every idiom
+    # leaves the operand stack as it found it, so a branch of the others never carries a value.
+    def any_func(s):
+        return s.r.randint(0, s.nimp + s.nfun - 1)
+
+    def set_funcref(s, a):
+        if s.r.random() < .25:
+            a.ref_null(0)
+        else:
+            a.ref_func(s.any_func())
+        a.lset(4)
+
+    def set_eqref(s, a):
+        if s.r.random() < .25:
+            a.ref_null(H_EQ)
+        else:
+            rand_value(a)
+            a.ref_i31()
+        a.lset(5)
+
+    def exit_when_counted_out(s, a):
+        """Counts local 3 down and leaves the loop (depth 1: the block around it) at zero."""
+        a.lget(3).const(1).raw(0x6B).lset(3).lget(3).raw(0x45).br_if(1)
+
+    def ref_stmt(s, a, nest, loops, fidx, budget):
+        r = s.r
+        k = r.randrange(16)
+        if k == 0:
+            s.set_funcref(a)
+        elif k == 1:
+            s.set_eqref(a)
+        elif k == 2:        # br_on_null to an enclosing construct, decided by the data
+            if r.random() < .6:
+                s.set_funcref(a)
+            a.block()
+            s.stmts(a, nest + 1, loops, fidx, budget)
+            a.lget(4).br_on_null(r.randint(0, nest)).raw(0x1A)
+            s.stmts(a, nest + 1, loops, fidx, budget)
+            a.end()
+        elif k == 3:        # br_on_non_null carries the reference to the end of its block
+            if r.random() < .6:
+                s.set_funcref(a)
+            a.block(BT_REF_FUNC0).lget(4).br_on_non_null(0).ref_func(s.any_func()).end().raw(0x1A)
+        elif k in (4, 5):   # br_on_cast and br_on_cast_fail on the eqref, to a type chosen at random
+            if r.random() < .6:
+                s.set_eqref(a)
+            to = r.choice([H_I31, H_STRUCT, H_NONE, H_EQ])
+            flags = r.choice([1, 3])        # the source is nullable; the target is or is not
+            a.block(BT_EQREF).lget(5)
+            if k == 4:
+                a.br_on_cast(0, flags, H_EQ, to).raw(0x1A).ref_null(H_EQ)
+            else:
+                a.br_on_cast_fail(0, flags, H_EQ, to)
+            a.end().raw(0x1A)
+        elif k == 6:        # casts that V8 settles while it compiles: the stack type says the answer
+            s.static_cast(a)
+        elif k == 7:        # a loop whose back edge is a br_on_* V8 settles while it compiles
+            s.static_loop(a)
+        elif k in (8, 9):   # call_ref: a function, an import, or null (a trap)
+            if r.random() < .6:
+                s.set_funcref(a)
+            a.lget(4).call_ref(0)
+        elif k in (10, 11):  # catch_ref and catch_all_ref, and throw_ref of what they caught
+            cl = []
+            for _ in range(r.randint(1, 3)):
+                if r.random() < .6:
+                    cl.append(('catch_ref', r.randint(0, s.ntags - 1), 0))
+                else:
+                    cl.append(('catch_all_ref', 0))
+            a.block(BT_EXNREF).try_table(cl)
+            s.stmts(a, 0, loops, fidx, budget)      # nest 0: nothing in it may branch out of the wrapper
+            if r.random() < .7:
+                a.throw(r.randint(0, s.ntags - 1))
+            a.end().ref_null(H_EXN).end().lset(6)
+            if r.random() < .6:
+                a.lget(6).throw_ref()
+        elif k == 12:       # a rethrow of what an earlier catch kept, or of nothing: a trap
+            a.lget(6).throw_ref()
+        elif k in (13, 14):
+            if r.random() < .6:
+                s.set_funcref(a)
+            a.lget(4).raw(REF_IS_NULL).if_()
+            s.stmts(a, nest + 1, loops, fidx, budget)
+            a.else_()
+            s.stmts(a, nest + 1, loops, fidx, budget)
+            a.end()
+        else:
+            a.lget(5).raw(REF_IS_NULL).raw(0x1A)
+
+    def static_cast(s, a):
+        r = s.r
+        v = r.randint(0, 99)
+        k = r.randrange(8)
+        if k == 0:          # br_on_cast of an i31 to struct: never taken
+            a.block(BT_EQREF).const(v).ref_i31().br_on_cast(0, 1, H_EQ, H_STRUCT).end().raw(0x1A)
+        elif k == 1:        # br_on_cast of an i31 to i31: always taken
+            a.block(BT_REF_I31).const(v).ref_i31()
+            if r.random() < .5:
+                a.br_on_cast(0, 0, H_I31, H_I31)
+            else:
+                a.br_on_cast(0, 1, H_EQ, H_I31)
+            a.raw(0x1A).const(v).ref_i31().end().raw(0x1A)
+        elif k == 2:        # br_on_cast_fail of an i31 to struct: always taken
+            a.block(BT_EQREF).const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_STRUCT).raw(0x1A).ref_null(H_EQ)
+            a.end().raw(0x1A)
+        elif k == 3:        # br_on_cast_fail of an i31 to i31: never taken
+            a.block(BT_EQREF).const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_I31).end().raw(0x1A)
+        elif k == 4:        # br_on_non_null of a function: always taken
+            a.block(BT_REF_FUNC0).ref_func(s.any_func()).br_on_non_null(0).ref_func(s.any_func())
+            a.end().raw(0x1A)
+        elif k == 5:        # br_on_null of a function: never taken
+            a.block().ref_func(s.any_func()).br_on_null(0).raw(0x1A).end()
+        elif k == 6:        # a null of a type that only null has: the answer depends on the target alone
+            a.block(BT_EQREF).ref_null(H_NONE).br_on_cast(0, 1 | r.choice([0, 2]), H_EQ, H_I31)
+            a.raw(0x1A).ref_null(H_EQ).end().raw(0x1A)
+        else:
+            a.block(BT_EQREF).ref_null(H_NONE).br_on_cast_fail(0, 1 | r.choice([0, 2]), H_EQ, H_I31)
+            a.raw(0x1A).ref_null(H_EQ).end().raw(0x1A)
+
+    def static_loop(s, a):
+        r = s.r
+        v = r.randint(0, 99)
+        a.const(r.randint(2, 4)).lset(3)
+        a.block()
+        k = r.randrange(3)
+        if k == 0:
+            a.ref_func(s.any_func()).loop(BT_LOOP_FUNC).raw(0x1A)
+            s.exit_when_counted_out(a)
+            a.ref_func(s.any_func()).br_on_non_null(0)
+        elif k == 1:
+            a.const(v).ref_i31().loop(BT_LOOP_I31).raw(0x1A)
+            s.exit_when_counted_out(a)
+            a.const(v).ref_i31().br_on_cast(0, 0, H_I31, H_I31).raw(0x1A)
+        else:
+            a.ref_null(H_EQ).loop(BT_LOOP_EQ).raw(0x1A)
+            s.exit_when_counted_out(a)
+            a.const(v).ref_i31().br_on_cast_fail(0, 1, H_EQ, H_STRUCT).raw(0x1A)
+        a.end().end()
 
     def func(s, fidx):
         a = Asm()
@@ -126,6 +267,16 @@ class Gen:
             rand_value(a)
             a.const(s.tsize + 1).raw(0x70)
             a.return_call_indirect()
+        elif s.r.random() < .08:
+            # A function after this one, an import or null, so that no tail call loop runs until the fuel is gone.
+            roll = s.r.random()
+            if roll < .15:
+                a.ref_null(0)
+            elif roll < .35 or fidx + 1 >= s.nfun:
+                a.ref_func(s.r.randint(0, s.nimp - 1))
+            else:
+                a.ref_func(s.nimp + s.r.randint(fidx + 1, s.nfun - 1))
+            a.lset(4).lget(4).return_call_ref(0)
         return bytes(a.b)
 
 
@@ -227,7 +378,7 @@ def run_case(seed, fuel):
 def fuzz(n, first=0, verbose=True):
     """Returns (failures, totals). Prints at most five mismatches."""
     bad = 0
-    tot = dict(worlds=0, instr=0, decisions=0, records=0, words=0, stops=0, traps=0, kinds={})
+    tot = dict(worlds=0, instr=0, decisions=0, records=0, words=0, stops=0, traps=0, kinds={}, ops={})
 
     def onalarm(*a):
         raise TimeoutError()
@@ -246,7 +397,7 @@ def fuzz(n, first=0, verbose=True):
         finally:
             if hasattr(signal, 'alarm'):
                 signal.alarm(0)
-        ok = seq == w.truth and status == 'ok'
+        ok = seq == w.truth and status == 'ok' and seq.enters == w.enters
         if not ok:
             bad += 1
             if bad <= 5 and verbose:
@@ -260,6 +411,12 @@ def fuzz(n, first=0, verbose=True):
         tot['records'] += w.st.records
         tot['words'] += len(words)
         tot['stops'] += stopped
+        for inst_no, fi, pc in w.truth:
+            mod = w.insts[inst_no - 1].mod
+            code = mod.funcs[fi - mod.nimports].ops[pc].code
+            tot['ops'][code] = tot['ops'].get(code, 0) + 1
+        for clause_kind, n in w.hits.items():
+            tot['ops'][clause_kind] = tot['ops'].get(clause_kind, 0) + n
         for x in words:
             if is_record(x):
                 kind = header(x)[0]
@@ -267,9 +424,29 @@ def fuzz(n, first=0, verbose=True):
     return bad, tot
 
 
+# Opcodes that a run of the fuzzer must have executed, so that a change to the generator cannot
+# silently stop covering them.
+REQUIRED_OPS = {REF_NULL: 'ref.null', REF_FUNC: 'ref.func', REF_I31: 'ref.i31', REF_IS_NULL: 'ref.is_null',
+                BR_ON_NULL: 'br_on_null', BR_ON_NON_NULL: 'br_on_non_null', BR_ON_CAST: 'br_on_cast',
+                BR_ON_CAST_FAIL: 'br_on_cast_fail', CALL_REF: 'call_ref', RETURN_CALL_REF: 'return_call_ref',
+                THROW_REF: 'throw_ref'}
+
+
+REQUIRED_CLAUSES = ('catch', 'catch_ref', 'catch_all', 'catch_all_ref')
+
+
+def missing_coverage(tot):
+    """Names of the reference instructions and clause kinds that no world of the run executed."""
+    out = [name for code, name in REQUIRED_OPS.items() if not tot['ops'].get(code)]
+    return out + [k for k in REQUIRED_CLAUSES if not tot['ops'].get(k)]
+
+
 def report(tot):
     """Prints the measurement: stream bytes per executed instruction (not asserted)."""
     instr = max(1, tot['instr'])
+    ref_ops = ', '.join('%s %d' % (name, tot['ops'].get(code, 0)) for code, name in REQUIRED_OPS.items())
+    print('executed: %s' % ref_ops)
+    print('landings by clause: %s' % ', '.join('%s %d' % (k, tot['ops'].get(k, 0)) for k in REQUIRED_CLAUSES))
     print('worlds %d, executed instructions %d, decisions %d, records %d, clean terminations %d' %
           (tot['worlds'], tot['instr'], tot['decisions'], tot['records'], tot['stops']))
     print('stream words %d = %d bytes: %.3f bytes per executed instruction (%.3f decisions per instruction)' %

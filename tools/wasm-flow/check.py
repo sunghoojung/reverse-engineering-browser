@@ -17,8 +17,10 @@ import sys
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 import cases
+import executor
 import fuzz
 import golden
+import stream
 from stream import Stream, decisions_of, is_record
 
 
@@ -57,6 +59,74 @@ def check_writer():
     print('writer: word layout, boundaries at 62 decisions for widths 1 to 24: ok')
 
 
+def check_mutants():
+    """The checks must notice a writer that is wrong in a way the instruction sequence does not show.
+
+    Each mutant is a change to the model's writer; a run of the fuzzer or a decode must fail. If one
+    of these passed, the check would not be looking at the thing it names."""
+    failures = []
+
+    def fuzz_finds_difference(seeds=range(0, 12)):
+        for seed in seeds:
+            w, seq, status, _ = fuzz.run_case(seed, 5000)
+            if status != 'ok' or seq != w.truth or seq.enters != w.enters:
+                return True
+        return False
+
+    assert not fuzz_finds_difference(), 'the unmutated model must pass'
+
+    # 1. wasm_enter names the wrong bytecode offset of its caller.
+    real_rec = executor.World.rec
+
+    def wrong_caller(self, kind, payload, *words):
+        if kind == stream.KIND_WASM_ENTER:
+            words = (words[0] ^ 1,)
+        real_rec(self, kind, payload, *words)
+    executor.World.rec = wrong_caller
+    try:
+        if not fuzz_finds_difference():
+            failures.append('a wrong wasm_enter caller offset')
+    finally:
+        executor.World.rec = real_rec
+
+    # 2. a blob whose last word is padded with something other than zeros.
+    real_blob = Stream.blob
+
+    def padded_with_ones(self, kind, data):
+        self.blobs += 1
+        self.record(stream.KIND_BLOB_BEGIN, kind, [self.blobs, len(data)])
+        for i in range(0, len(data), stream.BLOB_DATA_MAX):
+            chunk = data[i:i + stream.BLOB_DATA_MAX]
+            padded = chunk + b'\xff' * (-len(chunk) % 8)
+            self.record(stream.KIND_BLOB_DATA, len(chunk),
+                        list(stream.struct.unpack('<%dQ' % (len(padded) // 8), padded)))
+        self.record(stream.KIND_BLOB_END, 0)
+        return self.blobs
+    Stream.blob = padded_with_ones
+    try:
+        w, seq, status, _ = fuzz.run_case(0, 5000)
+        if not status.startswith('decode error'):
+            failures.append('blob padding that is not zero')
+    finally:
+        Stream.blob = real_blob
+
+    # 3. stream_begin that leaves out the bit that says Wasm is covered.
+    real_covers = stream.COVERS_WASM
+    stream.COVERS_WASM = 0
+    try:
+        w, seq, status, _ = fuzz.run_case(0, 5000)
+        if not status.startswith('decode error'):
+            failures.append('a stream_begin without the Wasm coverage bit')
+    finally:
+        stream.COVERS_WASM = real_covers
+
+    if failures:
+        print('mutants: NOT noticed: %s' % ', '.join(failures))
+        return False
+    print('mutants: a wrong wasm_enter caller, blob padding that is not zero and a missing Wasm coverage bit are noticed')
+    return True
+
+
 def check_patch_copy():
     """The cctest data in the V8 patch is what golden.py writes now."""
     root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
@@ -84,9 +154,14 @@ def main(argv):
     args = ap.parse_args(argv)
     check_writer()
     ok = cases.all_cases()
+    ok &= check_mutants()
     bad, tot = fuzz.fuzz(args.cases, args.seed)
     print('fuzz: %d worlds from seed %d, %d mismatches' % (args.cases, args.seed, bad))
     fuzz.report(tot)
+    missing = fuzz.missing_coverage(tot) if args.cases >= 300 else []
+    if missing:
+        print('fuzz: no world executed %s; the generator no longer covers them' % ', '.join(missing))
+        ok = False
     hand, fuzzed = golden.all_scenarios()
     print('golden: %d hand scenarios and %d random worlds for the V8 cctests: decoder and interpreter agree'
           % (len(hand), len(fuzzed)))

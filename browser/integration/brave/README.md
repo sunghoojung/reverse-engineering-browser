@@ -743,8 +743,9 @@ function runs in a tier that records nothing. A function that Liftoff cannot
 compile, or a build that is not x64 or arm64, stops the process instead of
 running unrecorded. The inline append (x64 and arm64) uses the scratch
 registers and calls the recorder out of line only for a full word. The
-arm64 half has not been compiled by anyone yet. The `test-reb-wasm-flow` cctests
-run in the native V8 CI job; their vectors come from the independent model in
+arm64 half is compiled and its cctests run in V8's arm64 simulator in the
+`standalone-runtime-arm64` job; no arm64 hardware has run it. The
+`test-reb-wasm-flow` cctests run in the native V8 CI jobs; their vectors come from the independent model in
 [`tools/wasm-flow`](../../../tools/wasm-flow/README.md), and `make
 wasm-flow-check` fails when the copy inside the patch drifts from the model.
 

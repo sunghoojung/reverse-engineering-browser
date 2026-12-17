@@ -15,6 +15,7 @@ PROLOGUE = 0xFFFFFFFF      # module offset of a function's prologue
 NO_CALLER = 0xFFFFFFFF     # wasm_enter: the caller is not JavaScript
 REASON_TERMINATION, REASON_OVERFLOW = 1, 2
 TRAP_OOB, TRAP_UNREACHABLE, TRAP_DIV0, TRAP_TABLE_OOB, TRAP_NULL, TRAP_REM0 = 2, 1, 6, 4, 5, 7
+TRAP_NULL_DEREF, TRAP_RETHROW_NULL = 8, 9
 
 # Ablation switches used by cases.py to show that each element is needed.
 ABL = set()
@@ -43,6 +44,8 @@ class World:
     def __init__(s, fuel=10 ** 9, max_depth=40):
         s.st = Stream()
         s.truth = []
+        s.enters = []       # (instance, function index, caller word) of every wasm_enter written
+        s.hits = {}         # clause kind -> landings that took a clause of that kind, for the fuzzer's coverage
         s.fuel, s.max_depth, s.depth = fuel, max_depth, 0
         s.insts = []
         s.module_numbers = {}
@@ -64,6 +67,8 @@ class World:
         for i in range(0, max(1, len(imports)), 254):
             s.st.record(KIND_WASM_INSTANCE, inst.no, [s.module_numbers[digest]] + imports[i:i + 254])
         s.mark = len(s.st.words)
+        if mod.start is not None:       # the start function runs once the instance is registered
+            run_function(s, inst, mod.start, True, None)
         return inst
 
     def call_export(s, inst, fi, caller=None):
@@ -92,7 +97,9 @@ def run_function(w, inst, fi, host_flag, caller):
         f = inst.mod.funcs[fi - inst.mod.nimports]
         ref = funcref(inst.no, fi)
         if host_flag:    # prologue pre-check: the caller's frame is not a Wasm frame
-            w.rec(KIND_WASM_ENTER, ref, NO_CALLER if caller is None else caller)
+            word = NO_CALLER if caller is None else caller
+            w.rec(KIND_WASM_ENTER, ref, word)
+            w.enters.append((inst.no, fi, word))
         w.depth += 1
         if 'tick_entry' not in ABL:
             w.st.bit(1)  # prologue decision, before the stack check
@@ -128,10 +135,11 @@ def deliver_in_frame(w, inst, fi, f, site, e):
     if e.kind in ('wasm', 'host'):
         for t in enclosing_tries(f, site):
             st.record(KIND_WASM_LAND, funcref(inst.no, fi), [t.start, 0 if 'unwind_n' in ABL else e.n])
-            e.n = 0
+            held = e
+            e = InFlight(held.kind, held.tag)       # what a catch_ref clause keeps is not the one in flight
             k = None
             for i, c in enumerate(t.clauses):
-                if c[0] == 'catch_all' or (e.kind == 'wasm' and e.tag == (inst.no, c[1])):
+                if clause_is_catch_all(c[0]) or (e.kind == 'wasm' and e.tag == (inst.no, c[1])):
                     k = i
                     break
             st.bits(k if k is not None else len(t.clauses), landing_width(len(t.clauses)))
@@ -139,17 +147,33 @@ def deliver_in_frame(w, inst, fi, f, site, e):
                 tgt, cc = label_pc(f.ctl_at[t.start], t.clauses[k][2])
                 if cc.kind == 'loop':       # Liftoff Loop: the stack check follows the label
                     stack_check(w, inst, fi, cc.start)
-                return tgt
+                w.hits[t.clauses[k][0]] = w.hits.get(t.clauses[k][0], 0) + 1
+                pushed = [('exn', e)] if clause_pushes_exnref(t.clauses[k][0]) else []
+                return tgt, cc, pushed
             site = t.start      # no clause matched: rethrown into the next try
     raise e
+
+
+def cast_ok(value, heap_type, nullable):
+    """Whether a reference passes a cast to `heap_type`. The model's values are null, a function,
+    an i31 and an exception, so a few lines say it all (V8's lattice is never needed to read the
+    stream: the decision is one bit whatever decided it)."""
+    if value is None:
+        return nullable
+    if value[0] == 'i':
+        return heap_type in (H_ANY, H_EQ, H_I31)
+    if value[0] == 'f':
+        return heap_type == H_FUNC
+    return heap_type == H_EXN
 
 
 def exec_body(w, inst, fi, f):
     """Returns None, or the tail-call target: (inst, fi) or ('host', fn, inst, pc)."""
     st = w.st
     mem = inst.mem
-    L = [0] * 8
+    L = [0, 0, 0, 0, None, None, None, 0]    # i32 locals, (ref null 0), eqref, exnref
     stk = []
+    heights = {}        # construct offset -> operand stack height below its parameters
     pc = f.first
     ref = funcref(inst.no, fi)
 
@@ -176,6 +200,22 @@ def exec_body(w, inst, fi, f):
             st.bit(0)   # return bit: after a call returns
         return None
 
+    def branch(d, at, loop_bit=False):
+        """A branch that is taken: the values it carries move to the construct's height, then
+        the stack check of a loop head. Returns the next pc, or RET when the function returns."""
+        tgt, cc = label_pc(f.ctl_at[at], d)
+        if loop_bit and cc.kind == 'loop' and 'tick_br' not in ABL:
+            st.bit(1)       # the back edge of an unconditional loop
+        if tgt == RET:
+            return RET
+        k = cc.params if cc.kind == 'loop' else cc.results
+        vals = stk[len(stk) - k:] if k else []
+        del stk[heights[cc.start]:]
+        stk.extend(vals)
+        if cc.kind == 'loop':
+            stack_check(w, inst, fi, cc.start)
+        return tgt
+
     while True:
         op = f.ops[pc]
         c = op.code
@@ -184,16 +224,19 @@ def exec_body(w, inst, fi, f):
         try:
             if c == UNREACHABLE:
                 raise trap(TRAP_UNREACHABLE, pc)
-            if c in (NOP, TRY_TABLE):
-                pc = op.next
-                continue
-            if c in (BLOCK, LOOP):
+            if c in (BLOCK, LOOP, TRY_TABLE):
+                ctl = op.a
+                heights[cur] = len(stk) - ctl.params
                 pc = op.next
                 if c == LOOP:
                     stack_check(w, inst, fi, cur)
                 continue
+            if c == NOP:
+                pc = op.next
+                continue
             if c == IF:
                 cond = stk.pop()
+                heights[cur] = len(stk)
                 st.bit(1 if cond else 0)
                 pc = op.next if cond else if_false_pc(op.a)
                 continue
@@ -221,21 +264,45 @@ def exec_body(w, inst, fi, f):
                     st.bits(idx, (n.bit_length() if 'bt1' in ABL else table_width(n)))
                 else:
                     d = op.a
-                tgt, cc = label_pc(f.ctl_at[pc], d)
-                if c == BR and cc.kind == 'loop' and 'tick_br' not in ABL:
-                    st.bit(1)       # the back edge of an unconditional loop
-                if tgt == RET:
+                pc = branch(d, pc, loop_bit=(c == BR))
+                if pc == RET:
                     return None
-                pc = tgt
-                if cc.kind == 'loop':
-                    stack_check(w, inst, fi, cc.start)
+                continue
+            if c in (BR_ON_NULL, BR_ON_NON_NULL, BR_ON_CAST, BR_ON_CAST_FAIL):
+                # One decision for each of these, taken or not, whether V8 settled it while it
+                # compiled or settles it at run time: 1 when the branch is taken.
+                value = stk[-1]
+                if c == BR_ON_NULL:
+                    taken = value is None
+                elif c == BR_ON_NON_NULL:
+                    taken = value is not None
+                else:
+                    flags, _, to = op.b
+                    ok = cast_ok(value, to, bool(flags & 2))
+                    taken = ok if c == BR_ON_CAST else not ok
+                st.bit(1 if taken else 0)
+                if c == BR_ON_NULL and taken:
+                    stk.pop()           # the null is not carried
+                elif c == BR_ON_NON_NULL and not taken:
+                    stk.pop()           # the null is dropped
+                if taken:
+                    pc = branch(op.a, pc)
+                    if pc == RET:
+                        return None
+                else:
+                    pc = op.next
                 continue
             if c == RETURN:
                 return None
-            if c in (CALL, RETURN_CALL, CALL_INDIRECT, RETURN_CALL_INDIRECT):
-                tail = c in (RETURN_CALL, RETURN_CALL_INDIRECT)
-                indirect = c in (CALL_INDIRECT, RETURN_CALL_INDIRECT)
-                if indirect:
+            if c in (CALL, RETURN_CALL, CALL_INDIRECT, RETURN_CALL_INDIRECT, CALL_REF, RETURN_CALL_REF):
+                tail = c in (RETURN_CALL, RETURN_CALL_INDIRECT, RETURN_CALL_REF)
+                indirect = c in (CALL_INDIRECT, RETURN_CALL_INDIRECT, CALL_REF, RETURN_CALL_REF)
+                if c in (CALL_REF, RETURN_CALL_REF):
+                    target = stk.pop()
+                    if target is None:
+                        raise trap(TRAP_NULL_DEREF, pc)
+                    callee = target[2]      # a function of this instance, an import included
+                elif indirect:
                     idx = stk.pop()
                     if idx >= len(inst.table):
                         raise trap(TRAP_TABLE_OOB, pc)
@@ -260,8 +327,21 @@ def exec_body(w, inst, fi, f):
                 continue
             if c == THROW:
                 raise InFlight('wasm', (inst.no, op.a))
+            if c == THROW_REF:
+                value = stk.pop()
+                if value is None:
+                    raise trap(TRAP_RETHROW_NULL, pc)
+                raise InFlight(value[1].kind, value[1].tag)
             if c == I32_CONST:
                 stk.append(op.a & 0xFFFFFFFF)
+            elif c == REF_NULL:
+                stk.append(None)
+            elif c == REF_FUNC:
+                stk.append(('f', inst.no, op.a))
+            elif c == REF_I31:
+                stk.append(('i', stk.pop() & 0x7FFFFFFF))
+            elif c == REF_IS_NULL:
+                stk.append(1 if stk.pop() is None else 0)
             elif c == 0x20:
                 stk.append(L[op.a])
             elif c == 0x21:
@@ -320,7 +400,8 @@ def exec_body(w, inst, fi, f):
                 stk.append(r)
             pc = op.next
         except InFlight as e:
-            pc = deliver_in_frame(w, inst, fi, f, cur, e)
+            pc, cc, pushed = deliver_in_frame(w, inst, fi, f, cur, e)
             if pc == RET:
                 return None
-            stk = []
+            del stk[heights.get(cc.start, 0):]
+            stk.extend(pushed)

@@ -25,6 +25,15 @@ class DecodeError(Exception):
     pass
 
 
+class Run(list):
+    """The decoded instruction sequence, with what else the stream said that the sequence does not
+    show: `enters`, one (instance, function index, caller word) for each wasm_enter."""
+
+    def __init__(s, *a):
+        super().__init__(*a)
+        s.enters = []
+
+
 class Partial(Exception):
     """The stream ends where the next decision or record is due."""
 
@@ -55,18 +64,25 @@ def decode(words):
     """
     r = Reader(words)
     blobs, cur_blob, modules, insts, notes = {}, [None], {}, {}, {}
-    out, stk = [], []
+    out, stk = Run(), []
 
     def note(k):
         notes[k] = notes.get(k, 0) + 1
 
     def absorb(kind, payload, body):
-        if kind == KIND_BLOB_BEGIN:
+        if kind == KIND_STREAM_BEGIN:
+            if len(body) < 4 or not body[3] & COVERS_WASM:
+                raise DecodeError('stream_begin does not say that Wasm is covered')
+            note(kind)
+        elif kind == KIND_BLOB_BEGIN:
             cur_blob[0] = [body[0], payload, body[1], bytearray()]
         elif kind == KIND_BLOB_DATA:
             if cur_blob[0] is None:
                 raise DecodeError('blob data outside a blob')
-            cur_blob[0][3] += struct.pack('<%dQ' % len(body), *body)[:payload]
+            packed = struct.pack('<%dQ' % len(body), *body)
+            if payload > len(packed) or len(packed) - payload >= 8 or any(packed[payload:]):
+                raise DecodeError('blob data is not its bytes padded with zeros to a word')
+            cur_blob[0][3] += packed[:payload]
         elif kind == KIND_BLOB_END:
             b = cur_blob[0]
             if b is None or len(b[3]) != b[2]:
@@ -193,6 +209,7 @@ def decode(words):
                 r.skip()
                 if kind == KIND_WASM_ENTER:
                     stk.append(Frame(insts, payload, True))
+                    out.enters.append((payload >> 20, payload & 0xFFFFF, body[0]))
                     state = 'run'
                 elif kind == KIND_WASM_UNWIND:
                     state = unwind(payload)
@@ -263,11 +280,22 @@ def decode(words):
                     state = ret()
                 else:
                     fr.pc = tgt
+            elif c in (BR_ON_NULL, BR_ON_NON_NULL, BR_ON_CAST, BR_ON_CAST_FAIL):
+                # One decision, 1 when the branch is taken, however V8 settled it. The reader
+                # never needs V8's type lattice.
+                if take(1):
+                    tgt, _ = label_pc(f.ctl_at[cur], op.a)
+                    if tgt == RET:
+                        state = ret()
+                    else:
+                        fr.pc = tgt
+                else:
+                    fr.pc = op.next
             elif c == RETURN:
                 state = ret()
-            elif c in (CALL, RETURN_CALL, CALL_INDIRECT, RETURN_CALL_INDIRECT):
-                tail = c in (RETURN_CALL, RETURN_CALL_INDIRECT)
-                if c in (CALL_INDIRECT, RETURN_CALL_INDIRECT):
+            elif c in (CALL, RETURN_CALL, CALL_INDIRECT, RETURN_CALL_INDIRECT, CALL_REF, RETURN_CALL_REF):
+                tail = c in (RETURN_CALL, RETURN_CALL_INDIRECT, RETURN_CALL_REF)
+                if c in (CALL_INDIRECT, RETURN_CALL_INDIRECT, CALL_REF, RETURN_CALL_REF):
                     m = want((KIND_WASM_CALLEE, KIND_WASM_CALLEE_HOST))
                     if m is None:
                         raise DecodeError('indirect call at %#x without a callee record' % cur)
@@ -291,10 +319,11 @@ def decode(words):
                         if m is None or m[1] != target:
                             raise DecodeError('tail call from a host-entered frame without wasm_enter')
                         r.skip()
+                        out.enters.append((target >> 20, target & 0xFFFFF, m[2][0]))
                     stk.append(Frame(insts, target, host))
                 else:
                     stk.append(Frame(insts, target, False))
-            elif c == THROW:
+            elif c in (THROW, THROW_REF):
                 state = 'flight'
             elif c == UNREACHABLE:
                 raise DecodeError('unreachable without a trap record')

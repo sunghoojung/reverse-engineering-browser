@@ -197,7 +197,7 @@ function index (bits 19..0).
 | `0x25` | `wasm_trap` | function reference | module offset of the instruction (low 32 bits), trap reason (high 32): the `MessageTemplate` value of the V8 named in `stream_begin`; Wasm frames on the stack |
 | `0x26` | `wasm_land` | function reference | module offset of the `try` or `try_table` opcode that owns the handler, Wasm frames removed above it. A legacy `delegate` forwards the exception and appends no landing of its own |
 | `0x27` | `wasm_unwind` | Wasm frames removed | none |
-| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode |
+| `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode, one in an atomic wait that termination ends the offset of that instruction. A stop is written before the exception that follows it is created |
 | `0x29` | `wasm_grow` | memory index | old pages, new pages or 2^64 - 1 for a refusal. Only the `memory.grow` instruction writes it; `WebAssembly.Memory.grow` from JavaScript does not |
 | `0x2a` | `wasm_suspend` | stack number: the suspended stack, numbered from 1 in the order the isolate first used them | none |
 | `0x2b` | `wasm_resume` | stack number | none |
@@ -214,9 +214,9 @@ function that overflows the stack in its own prologue counts too.
 | Where | Bits |
 | --- | --- |
 | function prologue, before the stack check | 1, always 1 |
-| `if`, `br_if`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail` | 1; 1 when the block is entered or the branch is taken. A `br_on_*` that Liftoff decides while compiling appends nothing |
+| `if`, `br_if`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail` | 1; 1 when the block is entered or the branch is taken. A `br_on_*` appends its bit also when Liftoff settles it while compiling, because the operand's type says the answer, so a reader never needs V8's type lattice |
 | `br_table` with *n* targets besides the default | the smallest width that holds 0..n, at least 1; the clamped index, so *n* is the default |
-| `br` to a loop | 1, always 1 |
+| `br` to a loop | 1, always 1. A `br_if`, `br_table` or `br_on_*` that names a loop appends its own decision and nothing more |
 | after any call that is not a tail call returns | 1, always 0 |
 | at a landing, for a handler with *n* clauses | the smallest width that holds 0..n; the clause taken, or *n* for none |
 
@@ -234,7 +234,9 @@ same words.
 
 **Exceptions.** A search for a handler walks the stack from the innermost frame.
 Each unbroken run of Wasm frames it removes appends one `wasm_unwind`; each
-JavaScript frame appends one `js_unwind`. The search ends in `wasm_land` (its
+JavaScript frame appends one `js_unwind`. The boundary of a suspendable (JSPI)
+stack also ends a run, whether the exception is a trap, a throw or a rejection
+resumed into the suspended frame. The search ends in `wasm_land` (its
 count is the run directly above the handler, which then has no `wasm_unwind`),
 in `js_catch`, or at a host frame with neither.
 

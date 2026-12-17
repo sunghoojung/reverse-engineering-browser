@@ -4,6 +4,12 @@
 This independent system-Clang profile does not fetch Chromium's binary
 toolchains or hermetic Python. Authored C++ patches are unchanged and
 Brave-specific GN wiring is omitted.
+
+With --v8-target-cpu arm64 the same x64 host builds V8 for arm64 and runs the
+tests in V8's arm64 simulator. Generated code, Liftoff's arm64 macro assembler
+and the arm64 builtins are then the ones an Apple Silicon browser uses. The C++
+code around them is still x64, so the simulator says nothing about memory
+ordering between threads, pointer signing or a macOS build.
 """
 
 import argparse
@@ -23,6 +29,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 DEPOT_REV = "94e89b10b92cc9d6e58fc8d1b6474b7d29e8a114"
 PUBLIC_TEST = "test-run-wasm/RebNativePublicQuickJSGuestState"
+V8_TARGET_CPUS = ("x64", "arm64")
 TEST_NAMES = [
     "RebNativeBrTableRuntimeDispatch",
     "RebNativeBrTableAdmissionPredicate",
@@ -105,6 +112,47 @@ TEST_NAMES = [
     "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
     "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
 ]
+
+
+def gn_arguments(v8_target_cpu, clang_base):
+    """GN arguments of the standalone profile for one generated-code target.
+
+    Temporal alone pulls Rust into this standalone build; guest capture and
+    the public QuickJS fixture do not use the Temporal API. V8 15.7 generates
+    instance types with metagen, which needs the prebuilt libclang GCS package
+    this job never fetches; V8 keeps the Torque path behind
+    v8_use_metagen=false for its transition. Brave builds with metagen, so
+    this profile differs there.
+    """
+    if v8_target_cpu not in V8_TARGET_CPUS:
+        raise ValueError("Unsupported V8 target: " + v8_target_cpu)
+    return " ".join((
+        'is_debug=false', 'is_component_build=false', 'symbol_level=0',
+        'is_clang=true', 'use_lld=true',
+        'clang_use_chrome_plugins=false', 'clang_version="23"',
+        'clang_base_path=' + json.dumps(str(clang_base)), 'use_custom_libcxx=true', 'use_sysroot=false',
+        'use_custom_libcxx_for_host=true', 'v8_enable_sandbox=true',
+        'enable_rust=false', 'v8_enable_temporal_support=false', 'v8_use_metagen=false',
+        'use_remoteexec=false', 'treat_warnings_as_errors=true',
+        # A V8 target other than the x64 host is what selects the simulator.
+        'target_cpu="x64"', 'v8_target_cpu=' + json.dumps(v8_target_cpu), 'v8_enable_i18n_support=false',
+        'v8_use_external_startup_data=false', 'v8_dcheck_always_on=true',
+    ))
+
+
+def run_tests(tests, run_one, record):
+    """Run every test, so one job reports all that fail and not only the first."""
+    failed = []
+    for test in tests:
+        try:
+            run_one(test)
+        except subprocess.CalledProcessError:
+            failed.append(test)
+            record(test, "failed")
+        else:
+            record(test, "passed")
+    if failed:
+        raise RuntimeError("Failed tests: " + ", ".join(failed))
 
 
 def cctest_name(name):
@@ -206,7 +254,42 @@ def create_clang_toolchain_view(destination, system_base, resource_dir, builtins
     return destination
 
 
+def check_run_tests():
+    """A failing test never hides the tests after it, and never passes."""
+    outcomes, ran = {}, []
+
+    def run_one(test):
+        ran.append(test)
+        if test.startswith("bad"):
+            raise subprocess.CalledProcessError(1, test)
+
+    run_tests(["good"], run_one, outcomes.__setitem__)
+    try:
+        run_tests(["bad-1", "good", "bad-2"], run_one, outcomes.__setitem__)
+    except RuntimeError as error:
+        assert str(error) == "Failed tests: bad-1, bad-2"
+    else:
+        raise AssertionError("Failing tests were reported as passed")
+    assert ran == ["good", "bad-1", "good", "bad-2"]
+    assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
+
+
+def check_gn_arguments():
+    """Only the generated-code target differs between the two jobs."""
+    x64, arm64 = (gn_arguments(cpu, Path("/clang")).split(" ") for cpu in V8_TARGET_CPUS)
+    assert 'target_cpu="x64"' in x64 and 'target_cpu="x64"' in arm64
+    assert [pair for pair in zip(x64, arm64) if pair[0] != pair[1]] == [
+        ('v8_target_cpu="x64"', 'v8_target_cpu="arm64"')]
+    try:
+        gn_arguments("arm", Path("/clang"))
+    except ValueError:
+        return
+    raise AssertionError("An unknown V8 target was accepted")
+
+
 def self_test():
+    check_run_tests()
+    check_gn_arguments()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches
     for patch in patches:
@@ -426,6 +509,8 @@ def main():
     # (4 cores and 16 GiB on the hosted Linux runner) and the default stays low.
     parser.add_argument("--jobs", type=int, default=2, help="Parallel compile and fetch jobs (1 to 64)")
     parser.add_argument("--ccache-dir", type=Path, help="Optional isolated compiler-object cache")
+    parser.add_argument("--v8-target-cpu", choices=V8_TARGET_CPUS, default="x64",
+                        help="Processor V8 generates code for; arm64 runs in V8's simulator")
     parser.add_argument("--gn-cache-dir", type=Path,
                         help="Optional cache of the GN binary built for V8's pinned GN revision")
     args = parser.parse_args()
@@ -440,6 +525,7 @@ def main():
     work = args.work_dir.resolve()
     receipt = {
         "status": "running", "profile": "standalone-system-clang23-hardened-libcxx-not-Brave",
+        "v8_target_cpu": args.v8_target_cpu, "simulator": args.v8_target_cpu != "x64",
         "tests": {}, "patches": [], "brave_validated": False,
         "public_native_hook_validated": False,
     }
@@ -599,22 +685,7 @@ def main():
                     run(["git", "apply", str(temporary)], v8)
             receipt["patches"].append(entry)
         save_receipt()
-        # Temporal alone pulls Rust into this standalone build; guest capture
-        # and the public QuickJS fixture do not use the Temporal API. V8 15.7
-        # generates instance types with metagen, which needs the prebuilt
-        # libclang GCS package this job never fetches; V8 keeps the Torque
-        # path behind v8_use_metagen=false for its transition. Brave builds
-        # with metagen, so this profile differs there.
-        gn_args = " ".join((
-            'is_debug=false', 'is_component_build=false', 'symbol_level=0',
-            'is_clang=true', 'use_lld=true',
-            'clang_use_chrome_plugins=false', 'clang_version="23"', 'clang_base_path=' + json.dumps(str(clang_base)), 'use_custom_libcxx=true', 'use_sysroot=false',
-            'use_custom_libcxx_for_host=true', 'v8_enable_sandbox=true',
-            'enable_rust=false', 'v8_enable_temporal_support=false', 'v8_use_metagen=false',
-            'use_remoteexec=false', 'treat_warnings_as_errors=true',
-            'target_cpu="x64"', 'v8_target_cpu="x64"', 'v8_enable_i18n_support=false',
-            'v8_use_external_startup_data=false', 'v8_dcheck_always_on=true',
-        ))
+        gn_args = gn_arguments(args.v8_target_cpu, clang_base)
         if args.ccache_dir is not None:
             gn_args += ' cc_wrapper="ccache"'
             receipt["compiler_cache"]["version"] = run(["ccache", "--version"], capture=True).splitlines()[0]
@@ -640,13 +711,16 @@ def main():
         run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest"], v8)
         binary = v8 / "out/native-runtime/cctest"
         listed = run([str(binary), "--list"], v8, True)
-        for name in TEST_NAMES:
-            test = cctest_name(name)
-            if test not in listed.split():
-                raise RuntimeError("Expected compiled test missing: " + test)
-            run([str(binary), test], v8)
-            receipt["tests"][test] = "passed"
+        tests = [cctest_name(name) for name in TEST_NAMES]
+        missing = [test for test in tests if test not in listed.split()]
+        if missing:
+            raise RuntimeError("Expected compiled tests missing: " + ", ".join(missing))
+
+        def record(test, outcome):
+            receipt["tests"][test] = outcome
             save_receipt()
+
+        run_tests(tests, lambda test: run([str(binary), test], v8), record)
         if PUBLIC_TEST not in listed.split():
             raise RuntimeError("Expected public native test missing: " + PUBLIC_TEST)
         env["REB_PUBLIC_QUICKJS_WASM"] = str(public_inputs / "quickjs.wasm")
@@ -674,6 +748,8 @@ def main():
         receipt["tests"][PUBLIC_TEST] = "passed"
         receipt["status"] = "passed"
         receipt["limits"] = ["No Brave/Blink build or browser execution"]
+        if receipt["simulator"]:
+            receipt["limits"].append("Generated arm64 code ran in V8's simulator, not on an arm64 processor")
     except Exception as error:
         receipt["status"] = "failed"
         receipt["error"] = str(error)

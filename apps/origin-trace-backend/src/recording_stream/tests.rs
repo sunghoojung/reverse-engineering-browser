@@ -11,6 +11,8 @@ mod golden;
 mod inputs;
 mod inputs_more;
 mod js_cases;
+mod js_folder;
+mod js_folder_cases;
 mod js_fuzz;
 mod js_ref;
 mod jspi;

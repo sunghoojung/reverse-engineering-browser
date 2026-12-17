@@ -142,6 +142,24 @@ lane and of an independent review generator with the steps each ran;
 `tests/dump.rs` opens a bare `<name>.words` file with its `<name>.module<i>.wasm`
 files (what `REB_WASM_FLOW_DUMP_DIR` receives) through the same reader, and with
 that variable set to a folder the V8 cctests wrote, checks every stream in it.
+`tests/js_folder.rs` does the same for what `REB_JS_STREAM_DIR` receives
+(`<case>/streams/1/<n>.rebr`, `marks.txt`, `scripts/<id>.js`, no manifest): it
+reads each stream to its `stream_end`, compares the text of every script with
+V8's own file, and replays the stream's decisions to compare the `mark(n)`
+calls it reaches, in order, with `marks.txt`, failing on any difference. Run it
+after the cctests with nothing but the folder and a cargo build:
+
+```sh
+REB_JS_STREAM_DIR=/path/to/dump cargo test --locked --lib \
+  --manifest-path apps/origin-trace-backend/Cargo.toml \
+  recording_stream::tests::js_folder -- --nocapture
+```
+
+It prints one line for each case; with the variable unset it does nothing, and
+set to a folder with no case it fails. A script V8 had already dropped has no
+file and is counted, not compared. V8's files are UTF-8 with each lone
+surrogate replaced, which a script marked as holding one is allowed; every other
+byte must match.
 
 ## Native Wasm observations
 

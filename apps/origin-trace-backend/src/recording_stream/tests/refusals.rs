@@ -206,6 +206,41 @@ fn a_task_kind_after_the_tenth_is_a_reader_older_than_the_recording() {
 }
 
 #[test]
+fn every_js_uncovered_reason_ends_the_claim_and_the_first_is_the_one_named() {
+    // Reasons 1 to 5 are the contract's; a reason a later edition adds still
+    // says that the stream does not describe all the JavaScript that ran.
+    for reason in [1u64, 2, 3, 4, 5, 6] {
+        let mut w = World::new();
+        let fns = w.define_js(vec![func(vec![i(Smi(1)), i(Return)])]);
+        let _ = w.js_call(fns[0], 2, NO_CALLER, 0);
+        w.w.record(0x16, reason, &[]);
+        let first = w.w.next_index() - 1;
+        // A second record, of another reason, changes nothing: the first one
+        // is where the claim ended.
+        w.w.record(0x16, 7 - reason, &[]);
+        let (words, _) = w.finish();
+        let v = verdict(words);
+        assert!(!v.whole, "reason {reason}: {v:#?}");
+        let failure = v.first_failure.as_ref().unwrap();
+        assert_eq!(failure.condition, 3, "reason {reason}: {v:#?}");
+        assert_eq!(failure.word, Some(first), "reason {reason}: {v:#?}");
+        assert!(
+            failure.message.contains(&format!("reason {reason})")),
+            "reason {reason}: {failure:?}"
+        );
+        let coverage = v.coverage.as_ref().unwrap();
+        assert!(!coverage.javascript, "reason {reason}");
+        assert!(coverage.wasm, "reason {reason}");
+        // The control flow itself is still read to its end: conditions 4 and
+        // 5 pass, so the decisions and entries before the record decoded.
+        for number in [4, 5] {
+            let c = v.conditions.iter().find(|c| c.number == number).unwrap();
+            assert_eq!(c.state, "pass", "reason {reason}: {v:#?}");
+        }
+    }
+}
+
+#[test]
 fn js_uncovered_ends_the_claim_that_the_stream_holds_all_the_javascript() {
     // A stream whose `stream_begin` claims JavaScript and Wasm, and says at
     // its start that it does not describe all the JavaScript.

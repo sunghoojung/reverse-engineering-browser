@@ -41,7 +41,7 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..0c4ae0e 100644
+index 386d9fa..2b19f1f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -32,6 +32,7 @@
@@ -52,15 +52,15 @@ index 386d9fa..0c4ae0e 100644
  #include <string>
  #include <string_view>
  #include <utility>
-@@ -49,6 +50,8 @@
+@@ -48,6 +49,8 @@
+ #include "base/task/single_thread_task_runner.h"
  #include "base/task/thread_pool.h"
  #include "base/time/time.h"
- #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 +#include "brave/components/reverse_engineering_browser/renderer/native_compile_report.h"
 +#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
+ #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
- #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
 @@ -247,6 +250,10 @@ bool NativeCompiledScriptCaptureEnabled() {
    return reb::NativeProbeSink::Get().IsArtifactCaptureEnabled();
  }

@@ -365,9 +365,11 @@ class RingProducer final {
     return true;
   }
 
-  // A thread that found no free ring says so in a ring its process holds.
-  static void RecordUnserved(const RingView& claimed_ring) noexcept {
-    claimed_ring.header().unserved_threads.fetch_add(1, std::memory_order_release);
+  // Threads that found no free ring say so in a ring their process holds.
+  // `count` is more than one when threads were counted before the process held
+  // a ring at all.
+  static void RecordUnserved(const RingView& claimed_ring, const std::uint32_t count = 1) noexcept {
+    claimed_ring.header().unserved_threads.fetch_add(count, std::memory_order_release);
   }
 
   // Starts producing into a ring this thread claimed.

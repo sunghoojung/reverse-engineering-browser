@@ -922,7 +922,15 @@ class NativeRecordingRelay final {
     static NativeRecordingRelay value;
     return value;
   }
+  // What the browser tells the recorder of a renderer before its first ask. The
+  // test sets `announce_ok` false to stand for a recorder that did not list it.
+  bool AnnounceProcess(std::uint64_t owner, std::uint32_t process_id) {
+    events.push_back("announce:" + std::to_string(owner));
+    announced.push_back({owner, process_id});
+    return announce_ok;
+  }
   Grant GrantRings(std::uint64_t owner, std::uint32_t main_rings, std::uint32_t worker_rings) {
+    events.push_back("grant:" + std::to_string(owner));
     calls.push_back({owner, main_rings, worker_rings});
     Grant grant;
     grant.requested = main_rings + worker_rings;
@@ -932,14 +940,24 @@ class NativeRecordingRelay final {
     }
     return grant;
   }
-  void ReleaseRings(std::uint64_t owner) { released.push_back(owner); }
+  void ReleaseRings(std::uint64_t owner) {
+    events.push_back("release:" + std::to_string(owner));
+    released.push_back(owner);
+  }
   void Reset(std::uint32_t pool) {
     calls.clear();
     released.clear();
+    announced.clear();
+    events.clear();
+    announce_ok = true;
     available = pool;
   }
   std::vector<Call> calls;
   std::vector<std::uint64_t> released;
+  std::vector<std::pair<std::uint64_t, std::uint32_t>> announced;
+  // Every call in the order it was made.
+  std::vector<std::string> events;
+  bool announce_ok = true;
   std::uint32_t available = 0;
 
  private:

@@ -201,6 +201,27 @@ bool WaitUntil(Predicate done, const std::chrono::milliseconds limit = std::chro
 // their count there.
 std::unique_ptr<RingFile> first_claimed_ring;
 
+// A renderer whose V8 is not recording holds none of the sink's state: it is a
+// pool of a thousand pointers, and every renderer would carry it. The first
+// event, a worker that starts, and a thread that ends make none of it.
+void RecordingStateIsNotMadeWhereNothingRecords() {
+  reb_test::SetRecordingFlag(false);
+  assert(!NativeRecording::HasState());
+  NativeProbeQueue queue;
+  ConfigureRecording(queue, /*recording=*/false);
+  NativeRecording::NoteEvent(EventNumber(1));
+  NativeRecording::Get().NoteThreadKind(NativeRecordingThreadKind::kMain);
+  OnThread(NativeRecordingThreadKind::kDedicatedWorker, [](v8::Isolate*) {});
+  OnThread(NativeRecordingThreadKind::kMain, [](v8::Isolate*) {});
+  const auto stats = NativeRecording::Get().stats();
+  assert(stats.rings == 0 && stats.claimed == 0 && stats.unserved == 0 && stats.refused == 0);
+  assert(!NativeRecording::HasState());
+  transport.Disable();
+  reb_test::SetRecordingFlag(true);
+  std::cout << "PASS recording state: a renderer whose V8 does not record makes none of the "
+               "sink's state\n";
+}
+
 // Rings reach the sink only in a configuration that keeps a complete
 // recording, and a ring that is not this session's, not a ring or not whole is
 // refused and counted, never mapped as one.
@@ -247,9 +268,17 @@ void RecordingStreamReachesItsRing() {
   reb_test::SetRecordingFlag(true);
   NativeProbeQueue queue;
   ConfigureRecording(queue);
+  // A worker that starts before the browser's first grant arrives finds no ring,
+  // and no thread of the process holds one to say so in. Its count waits, and is
+  // written into the first ring a thread claims.
+  const auto before_any_ring = NativeRecording::Get().stats();
+  assert(before_any_ring.rings == 0 && before_any_ring.claimed == 0);
+  OnThread(NativeRecordingThreadKind::kDedicatedWorker, [](v8::Isolate*) {});
+  assert(NativeRecording::Get().stats().unserved == before_any_ring.unserved + 1);
   first_claimed_ring = std::make_unique<RingFile>(16384, 10);
   RingFile& big = *first_claimed_ring;
   Grant({&big});
+  assert(big.header().unserved_threads.load() == 0);  // granted, not yet claimed by a thread
   const auto stats_before = NativeRecording::Get().stats();
   assert(stats_before.rings >= 1);
 
@@ -262,6 +291,7 @@ void RecordingStreamReachesItsRing() {
   assert(big.header().thread_kind.load() == static_cast<std::uint32_t>(rec::kThreadMain));
   assert(big.header().producer_state.load() == rec::kProducerWriting);
   assert(v8::IsNativeRecording(isolate));
+  assert(big.header().unserved_threads.load() == 1);  // the worker that came first
 
   // The events a thread emits are copied into its stream, in order among the
   // decisions it recorded.
@@ -382,6 +412,46 @@ void RecordingRetiredRingIsNotClaimed() {
   transport.Disable();
   std::cout << "PASS recording retired ring: a ring the recorder retired is never claimed, "
                "and a thread that finds only that is counted\n";
+}
+
+// One stream is one isolate. A second isolate on a thread that already has a
+// stream cannot have one of its own, so it is counted like a thread that found
+// no ring, and the first isolate's stream is left alone.
+void RecordingSecondIsolateOnAThreadIsCounted() {
+  reb_test::SetRecordingFlag(true);
+  NativeProbeQueue queue;
+  ConfigureRecording(queue);
+  RingFile ring(4096, 35);
+  Grant({&ring});
+  const std::uint32_t unserved_before = first_claimed_ring->header().unserved_threads.load();
+  const auto stats = NativeRecording::Get().stats();
+  OnThread(NativeRecordingThreadKind::kDedicatedWorker, [&](v8::Isolate* first) {
+    assert(ring.header().process_id.load() != 0 && v8::IsNativeRecording(first));
+    v8::Isolate* const second = reb_test::NewIsolate(true);
+    NativeRecording::Get().AttachIsolate(second, NativeRecordingThreadKind::kDedicatedWorker);
+    assert(!v8::IsNativeRecording(second));
+    assert(NativeRecording::Get().stats().unserved == stats.unserved + 1);
+    assert(first_claimed_ring->header().unserved_threads.load() == unserved_before + 1);
+    // The same isolate again is nothing, and the second one going away does not
+    // end the first one's stream.
+    NativeRecording::Get().AttachIsolate(first, NativeRecordingThreadKind::kDedicatedWorker);
+    assert(NativeRecording::Get().stats().unserved == stats.unserved + 1);
+    NativeRecording::Get().DetachIsolate(second);
+    reb_test::DeleteIsolate(second);
+    assert(ring.header().producer_state.load() == rec::kProducerWriting &&
+           v8::IsNativeRecording(first));
+    const std::uint64_t entry[] = {5};
+    v8::AppendNativeRecord(first, v8::NativeRecordKind::kJsFunction, 3, entry, 1);
+  });
+  assert(ring.header().producer_state.load() == rec::kProducerEnded);
+  bool recorded = false;
+  for (const StreamRecord& record : Records(ring.Finished())) {
+    recorded = recorded || (record.kind == kJsFunctionRecord && record.payload == 3);
+  }
+  assert(recorded);
+  transport.Disable();
+  std::cout << "PASS recording second isolate: a thread's second isolate is counted as one that "
+               "has no stream, and the first isolate's stream is untouched\n";
 }
 
 // A page waits for the recorder only while the session is a complete

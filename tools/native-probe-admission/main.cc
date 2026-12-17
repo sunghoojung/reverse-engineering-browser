@@ -2739,13 +2739,17 @@ int main() {
   Run<&CompiledScriptLargerThanTheCredit>();
   Run<&CompiledScriptRefusedRecordKeepsNothing>();
   Run<&CompiledScriptDisabledRecordsNothing>();
+  Run<&recording_tests::RecordingStateIsNotMadeWhereNothingRecords>();
   Run<&recording_tests::RecordingRingsAreRefusedUnlessWhole>();
   Run<&recording_tests::RecordingStreamReachesItsRing>();
   Run<&recording_tests::RecordingRingsGoToTheirThreads>();
   Run<&recording_tests::RecordingRetiredRingIsNotClaimed>();
+  Run<&recording_tests::RecordingSecondIsolateOnAThreadIsCounted>();
   Run<&recording_tests::RecordingWaitEndsWithTheRecording>();
   Run<&recording_tests::RecordingCopiesEventsBeforeTheQueue>();
   Run<&recording_tests::RecordingRefusalsAreVisible>();
+  Run<&recording_tests::RecordingRelayAnnouncesAndSaysWhenItCannot>();
+  Run<&recording_tests::RecordingRelayRefusesAReplyThatDisagreesWithItself>();
   Run<&recording_tests::RecordingRelayNeedsItsSwitches>();
   Run<&recording_tests::RecordingRelayDoesNotWaitForeverForAStalledRecorder>();
   Run<&recording_tests::RecordingChainReachesTheDisk>();

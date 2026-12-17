@@ -16,10 +16,15 @@
 #include <cerrno>
 #include <utility>
 
+#include <string>
+
 #include "base/command_line.h"
 #include "base/containers/span.h"
+#include "base/files/important_file_writer.h"
+#include "base/functional/bind.h"
 #include "base/logging.h"
 #include "base/posix/unix_domain_socket.h"
+#include "base/task/thread_pool.h"
 #include "brave/components/reverse_engineering_browser/browser/native_local_ipc_client.h"
 
 namespace reb {
@@ -34,10 +39,15 @@ constexpr char kBrokerTokenFileSwitch[] = "reb-broker-token-file";
 // so a longer silence means it is gone or stalled; the renderer then runs
 // without rings and says so.
 constexpr int kReplyTimeoutMs = 5000;
-// A release is not worth a wait: the answer is read only to keep the stream in
-// step, and a recorder that is slow to give it is closed on, not waited for.
-constexpr int kReleaseTimeoutMs = 250;
 constexpr base::TimeDelta kRetryAfterFailure = base::Seconds(10);
+
+// Runs on a task that may block, in the order the counts were taken, so a file
+// never holds an older count than one written before it.
+void WriteStatusFile(const base::FilePath& path, const std::string& text) {
+  if (!base::ImportantFileWriter::WriteFileAtomically(path, text, "RebRecordingBrowserStatus")) {
+    LOG(ERROR) << "The recording status file could not be written";
+  }
+}
 
 }  // namespace
 
@@ -63,6 +73,9 @@ bool NativeRecordingRelay::StartSession(const std::uint64_t session_id) {
   token_path_ = command_line.GetSwitchValuePath(kBrokerTokenFileSwitch);
   session_id_ = session_id;
   no_attempt_before_ = base::TimeTicks();
+  status_path_ = base::FilePath(socket_path_ + recording::kBrowserStatusFileSuffix);
+  status_runner_ = base::ThreadPool::CreateSequencedTaskRunner(
+      {base::MayBlock(), base::TaskShutdownBehavior::BLOCK_SHUTDOWN});
   active_ = true;
   return true;
 }
@@ -83,6 +96,39 @@ NativeRecordingRelay::Counters NativeRecordingRelay::counters() const {
   return counters_;
 }
 
+bool NativeRecordingRelay::AnnounceProcess(const std::uint64_t owner,
+                                           const std::uint32_t process_id) {
+  base::AutoLock lock(lock_);
+  if (!active_ || base::TimeTicks::Now() < no_attempt_before_ || !EnsureConnectedLocked()) {
+    ++counters_.announces_failed;
+    PublishStatusLocked();
+    return false;
+  }
+  recording::RecorderRequest request;
+  request.kind = recording::RecorderRequestKind::kAnnounce;
+  request.owner = owner;
+  request.process_id = process_id;
+  recording::RecorderReply reply;
+  std::vector<base::ScopedFD> descriptors;
+  if (SendRequestLocked(request, /*wait=*/true) != SendResult::kSent ||
+      !ReceiveReplyLocked(reply, descriptors, kReplyTimeoutMs) ||
+      !recording::ReplyIsWhole(reply, descriptors.size()) || reply.ring_count != 0) {
+    BreakConnectionLocked();
+    ++counters_.announces_failed;
+    PublishStatusLocked();
+    return false;
+  }
+  if (reply.status != recording::RecorderStatus::kOk) {
+    // The recorder answered and did not list the process (it is ending, or it
+    // lists no more): it has its own reason for that, and this is the browser's.
+    ++counters_.announces_failed;
+    PublishStatusLocked();
+    return false;
+  }
+  ++counters_.announces;
+  return true;
+}
+
 NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t owner,
                                                              const std::uint32_t main_rings,
                                                              const std::uint32_t worker_rings) {
@@ -95,6 +141,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
   base::AutoLock lock(lock_);
   if (!active_ || base::TimeTicks::Now() < no_attempt_before_ || !EnsureConnectedLocked()) {
     ++counters_.grants_failed;
+    PublishStatusLocked();
     return grant;
   }
   recording::RecorderRequest request;
@@ -104,14 +151,14 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
   request.worker_rings = worker_rings;
   recording::RecorderReply reply;
   std::vector<base::ScopedFD> descriptors;
-  if (!SendRequestLocked(request) || !ReceiveReplyLocked(reply, descriptors, kReplyTimeoutMs) ||
-      reply.magic != recording::kRecorderMagic ||
-      reply.version != recording::kRecorderProtocolVersion ||
-      reply.ring_count > recording::kMaxRingsPerGrant || reply.ring_count != descriptors.size()) {
-    // Whatever arrived, the stream is no longer in step: start again later.
-    CloseLocked();
-    no_attempt_before_ = base::TimeTicks::Now() + kRetryAfterFailure;
+  if (SendRequestLocked(request, /*wait=*/true) != SendResult::kSent ||
+      !ReceiveReplyLocked(reply, descriptors, kReplyTimeoutMs) ||
+      !recording::ReplyIsWhole(reply, descriptors.size())) {
+    // Whatever arrived, the stream is no longer in step: start again later. The
+    // descriptors that came with a reply that is not whole are closed with it.
+    BreakConnectionLocked();
     ++counters_.grants_failed;
+    PublishStatusLocked();
     return grant;
   }
   grant.status = reply.status;
@@ -122,6 +169,7 @@ NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(const std::uint64_t
   counters_.rings_granted += grant.rings.size();
   if (grant.rings.size() < grant.requested) {
     ++counters_.grants_short;
+    PublishStatusLocked();
   }
   return grant;
 }
@@ -134,11 +182,37 @@ void NativeRecordingRelay::ReleaseRings(const std::uint64_t owner) {
   recording::RecorderRequest request;
   request.kind = recording::RecorderRequestKind::kRelease;
   request.owner = owner;
-  recording::RecorderReply reply;
-  std::vector<base::ScopedFD> descriptors;
-  if (!SendRequestLocked(request) || !ReceiveReplyLocked(reply, descriptors, kReleaseTimeoutMs)) {
-    CloseLocked();
+  // The recorder sends no answer, so nothing is waited for. A connection too
+  // full to take it now keeps its place for the requests that follow: the
+  // recorder releases every owner of a connection that ends, and seals the rings
+  // a thread claimed from the rings themselves.
+  switch (SendRequestLocked(request, /*wait=*/false)) {
+    case SendResult::kSent:
+      break;
+    case SendResult::kWouldBlock:
+      ++counters_.releases_failed;
+      break;
+    case SendResult::kBroken:
+      CloseLocked();
+      ++counters_.releases_failed;
+      break;
   }
+}
+
+void NativeRecordingRelay::BreakConnectionLocked() {
+  CloseLocked();
+  no_attempt_before_ = base::TimeTicks::Now() + kRetryAfterFailure;
+}
+
+void NativeRecordingRelay::PublishStatusLocked() {
+  if (!status_runner_) {
+    return;
+  }
+  status_runner_->PostTask(FROM_HERE,
+                           base::BindOnce(&WriteStatusFile, status_path_,
+                                          recording::BrowserStatusJson(counters_.announces_failed,
+                                                                       counters_.grants_failed,
+                                                                       counters_.grants_short)));
 }
 
 bool NativeRecordingRelay::EnsureConnectedLocked() {
@@ -156,23 +230,34 @@ void NativeRecordingRelay::CloseLocked() {
   }
 }
 
-bool NativeRecordingRelay::SendRequestLocked(const recording::RecorderRequest& request) {
-  base::span<const uint8_t> bytes = base::byte_span_from_ref(request);
-  while (!bytes.empty()) {
+NativeRecordingRelay::SendResult NativeRecordingRelay::SendRequestLocked(
+    const recording::RecorderRequest& request,
+    const bool wait) {
+  int flags = wait ? 0 : MSG_DONTWAIT;
 #if defined(MSG_NOSIGNAL)
-    const ssize_t count = send(descriptor_, bytes.data(), bytes.size(), MSG_NOSIGNAL);
-#else
-    const ssize_t count = send(descriptor_, bytes.data(), bytes.size(), 0);
+  flags |= MSG_NOSIGNAL;
 #endif
+  base::span<const uint8_t> bytes = base::byte_span_from_ref(request);
+  const std::size_t whole = bytes.size();
+  while (!bytes.empty()) {
+    const ssize_t count = send(descriptor_, bytes.data(), bytes.size(), flags);
     if (count < 0 && errno == EINTR) {
       continue;
     }
+    if (count < 0 && !wait && (errno == EAGAIN || errno == EWOULDBLOCK) && bytes.size() == whole) {
+      return SendResult::kWouldBlock;
+    }
     if (count <= 0) {
-      return false;
+      // Part of a request went out, or the other end is gone: either way the
+      // stream cannot be used again.
+      return SendResult::kBroken;
+    }
+    if (!wait && static_cast<std::size_t>(count) < bytes.size()) {
+      return SendResult::kBroken;
     }
     bytes = bytes.subspan(static_cast<std::size_t>(count));
   }
-  return true;
+  return SendResult::kSent;
 }
 
 bool NativeRecordingRelay::ReceiveReplyLocked(recording::RecorderReply& reply,
@@ -228,6 +313,9 @@ bool NativeRecordingRelay::active() const {
 }
 NativeRecordingRelay::Counters NativeRecordingRelay::counters() const {
   return {};
+}
+bool NativeRecordingRelay::AnnounceProcess(std::uint64_t, std::uint32_t) {
+  return false;
 }
 NativeRecordingRelay::Grant NativeRecordingRelay::GrantRings(std::uint64_t,
                                                              std::uint32_t,

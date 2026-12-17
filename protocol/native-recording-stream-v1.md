@@ -303,6 +303,42 @@ rings and go on without a loss. Every thread that runs scripts waits by the same
 rule, an audio worklet too: its sound breaks up instead of its stream. The
 browser's IO thread never waits.
 
+A producer also gives up when its embedder withdraws the permission to wait.
+The renderer asks `NativeProbeSink::IsCompleteRecording()` before each wait
+slice, so a thread that waits for the recorder stops within one slice when the
+session's configuration ends or changes, and a page cannot be held by a mode it
+is no longer in. A stream V8 refuses (an isolate that recorded nothing, or whose
+beginning was already lost) leaves its ring in state 3 with no word, so the
+recorder can say that the thread had no stream.
+
+### How a renderer thread gets its ring
+
+1. The browser asks the recorder for rings (`--reb-recorder-socket`, the
+   session's token) as it configures a renderer, and sends the descriptors in
+   `NativeProbeClient.GrantRecordingRings` on the same connection right after
+   the configuration, ahead of any navigation commit. One ring is large, for
+   the main thread; the others are small, for workers. No page thread waits for
+   a message in either direction.
+2. A thread claims a free ring with the compare-and-swap above as soon as its
+   isolate exists (`V8Initializer::InitializeV8Common`). The main thread takes
+   the largest free ring and a worker the smallest. The main isolate exists
+   before the first grant arrives and attaches when it does.
+3. The thread's kind is set when its global scope is known: a dedicated, shared
+   or service worker, a worklet or an audio worklet. It replaces the kind the
+   claim stored.
+4. The sink V8 writes through is the ring. Every native event the thread emits
+   is also appended as an `event` record before the shared queue takes it, so
+   the copy exists when the queue is full. A Wasm batch record is appended as
+   its header only: the Wasm records of the stream hold the rest.
+5. When the isolate is destroyed the thread appends `stream_end` with reason 1,
+   detaches the sink, stores what V8 discarded since the stream ended or gave up
+   in the header's `discarded` field, and stores state 2 (a stream that gave up
+   stays in state 3).
+6. A thread that finds no free ring adds 1 at offset 200 of a ring its process
+   holds and, once, asks the browser for more with
+   `NativeProbeHost.RequestRecordingRings`. The same request is made when four
+   or fewer free rings remain, and not again until new rings arrive.
+
 ## Stored files
 
 The recorder writes `recording/` in the session folder:

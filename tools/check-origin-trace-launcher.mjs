@@ -267,7 +267,7 @@ async function checkLiveSessionCleanup() {
   const helper = join(temporary, "helper.cjs");
   const worker = join(temporary, "analyzer");
   await writeFile(helper, `
-const {writeFileSync} = require("node:fs");
+const {writeFileSync, existsSync} = require("node:fs");
 const {join} = require("node:path");
 const role = process.argv[2];
 const root = process.env.REB_CLEANUP_TEST_ROOT;
@@ -286,6 +286,12 @@ process.on("SIGUSR1", () => {
   process.exit(0);
 });
 writeFileSync(join(root, role + ".pid"), String(process.pid));
+// A recorder that crashes the first time it runs, as one killed from outside
+// does, and stays up when it is started again.
+if (role === "recorder" && process.env.REB_CLEANUP_TEST_RECORDER_CRASH && !existsSync(join(root, "recorder.crashed"))) {
+  writeFileSync(join(root, "recorder.crashed"), String(Date.now()));
+  setTimeout(() => process.kill(process.pid, "SIGKILL"), 700);
+}
 // A Brave that hands its launch to another instance exits 0 on its own.
 if (role === "browser" && process.env.REB_CLEANUP_TEST_BROWSER_EXIT) setTimeout(() => process.exit(0), 500);
 setInterval(() => {}, 1000);
@@ -325,10 +331,37 @@ setInterval(() => {}, 1000);
     {name: "stubborn-browser-is-killed-first", stubborn: [], signal: "coordinator", code: 143,
       browserStubborn: true, grace: 1, browserFirst: "killed", longest: 9000},
     {name: "browser-exits-without-connecting", stubborn: [], signal: null, code: 1, embedded: 0, longest: 12500},
+    // The recorder of a complete recording ends after the browser, and the
+    // verdict on its files is part of why the session ended.
+    {name: "complete-recording-ends-after-browser", stubborn: [], signal: "browser", code: 0, recording: true},
+    // A recorder that dies while Brave runs is started again, so its page
+    // threads, which wait for it up to 10 seconds, find it back.
+    {name: "complete-recording-restarts-a-crashed-recorder", stubborn: [], signal: "browser", code: 0, recording: true, crash: true},
+    // The capture deadline ends the session while Brave runs on (the browser
+    // ends its streams at the deadline and the broker leaves): the launcher
+    // stops Brave, and only then the recorder, as for any other end.
+    {name: "complete-recording-ends-after-browser-at-the-deadline", stubborn: [], signal: "deadline", code: 0, recording: true, deadline: true},
   ]) {
     const embedded = scenario.embedded ?? 1;
     const directory = join(temporary, scenario.name);
     await mkdir(directory);
+    // Stand-ins for the recorder and the verifier of a complete recording. The
+    // verifier writes the report the launcher reads the verdict from.
+    const verifier = join(directory, "verifier");
+    await writeFile(verifier, `#!/bin/sh
+printf '%s\\n' "$*" > "$0.arguments"
+while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
+printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
+`, {mode: 0o700});
+    const recordingSetup = scenario.recording ? `complete_recording=1
+session_id=7
+recorder_binary=${quote(verifier)}
+recording_verify_binary=${quote(verifier)}
+recording_directory=${quote(join(directory, "recording"))}
+recorder_log=${quote(join(directory, "recorder.log"))}
+recording_verification_text=${quote(join(directory, "recording-verification.txt"))}
+recording_verification_json=${quote(join(directory, "recording-verification.json"))}
+recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "complete_recording=0";
     const handshake = join(directory, "handshake");
     if (scenario.log) await writeFile(join(directory, "brave.log"), scenario.log);
     const launch = role => `${quote(process.execPath)} ${quote(helper)} ${role}`;
@@ -340,10 +373,22 @@ artifact_store_path=${quote(directory)}
 store_path=${quote(join(directory, "events"))}
 socket_path=${quote(join(directory, "socket"))}
 artifact_socket_path=${quote(join(directory, "artifact-socket"))}
+recorder_socket_path=${quote(join(directory, "recorder-socket"))}
+${recordingSetup}
+# start_recorder is helpers.sh's. This one starts the stand-in the same way.
+recorder_start_error=""
+start_recorder() {
+  ${launch("recorder")} &
+  recorder_pid=$!
+  recording_started=1
+}
 session_handshake=${quote(handshake)}
 embedded_session=${embedded}
 session_owner_pid=${process.pid}
 brave_log=${quote(join(directory, "brave.log"))}
+broker_log=${quote(join(directory, "broker.log"))}
+duration_limited=${scenario.deadline ? 1 : 0}
+duration_seconds=5
 vm_analyzer=${quote(worker)}
 ${failure}
 ${cleanup}
@@ -351,6 +396,7 @@ ${launch("broker")} & broker_pid=$!
 ${launch("receiver")} & artifact_receiver_pid=$!
 ${analyzer}
 ${launch("ui")} & ui_pid=$!
+${scenario.recording ? `${launch("recorder")} & recorder_pid=$!; recording_started=1` : ""}
 ${launch("browser")} & brave_pid=$!
 printf '%s\\n' "\${analyzer_pid}" > ${quote(join(directory, "analyzer-shell.pid"))}
 touch "\${session_handshake}"
@@ -361,6 +407,7 @@ ${monitor}`);
         REB_CLEANUP_TEST_STUBBORN: [...scenario.stubborn, ...(scenario.browserStubborn ? ["browser"] : [])].join(","),
         REB_CLEANUP_TEST_BROWSER_EXIT: embedded ? "" : "1",
         REB_CLEANUP_TEST_BROWSER_SLOW_MS: String(scenario.slowBrowser ?? 0),
+        REB_CLEANUP_TEST_RECORDER_CRASH: scenario.crash ? "1" : "",
         REB_BROWSER_STOP_GRACE_SECONDS: scenario.grace ? String(scenario.grace) : ""},
     });
     let output = "";
@@ -376,7 +423,7 @@ ${monitor}`);
       while (true) {
         try {
           await access(handshake);
-          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", "analyzer-shell"]) {
+          for (const role of ["broker", "receiver", "ui", "browser", "analyzer", "analyzer-shell", ...(scenario.recording ? ["recorder"] : [])]) {
             const pid = Number((await readFile(join(directory, `${role}.pid`), "utf8")).trim());
             assert(Number.isSafeInteger(pid) && pid > 0);
             pids[role] = pid;
@@ -387,8 +434,26 @@ ${monitor}`);
           await pause(20);
         }
       }
+      if (scenario.crash) {
+        // The recorder crashes, and the launcher's poll starts another: its pid
+        // file names a different process.
+        const restartDeadline = Date.now() + 8000;
+        while (Number((await readFile(join(directory, "recorder.pid"), "utf8")).trim()) === pids.recorder) {
+          assert(Date.now() < restartDeadline && child.exitCode === null, `the crashed recorder was not started again\n${output}`);
+          await pause(50);
+        }
+        assert.match(output, /the recorder was stopped by signal KILL; starting it again \(restart 1 of 3\)/);
+        assert.equal(alive(pids.recorder), false, "the crashed recorder is gone");
+        pids.recorder = Number((await readFile(join(directory, "recorder.pid"), "utf8")).trim());
+      }
       const started = Date.now();
-      if (scenario.signal) process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      if (scenario.signal === "deadline") {
+        // What the broker logs when it leaves at the session's deadline.
+        await writeFile(join(directory, "broker.log"), "Capture session expired\n");
+        process.kill(pids.broker, "SIGTERM");
+      } else if (scenario.signal) {
+        process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      }
       // More signals at the coordinator, at times counted from the first.
       const repeats = (async () => {
         let waited = 0;
@@ -414,7 +479,24 @@ ${monitor}`);
       assert.match(output, /Live session cleanup started:/);
       assert.match(output, /Live session cleanup complete\./);
       const markedFailures = output.split("\n").filter(line => line.startsWith("REB_LIVE_SESSION_FAILURE: "));
-      if (scenario.signal === "browser") {
+      if (scenario.recording) {
+        const restarted = scenario.crash ? "; the recorder had to be started again 1 time" : "";
+        const verdict = `Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); 2 of 2 streams are whole${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
+        const cause = scenario.deadline
+          ? "This session reached its capture time limit of 5 seconds (REB_CAPTURE_DURATION_SECONDS), so capture stopped and the session closed."
+          : "Brave was closed, so the live session ended.";
+        assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: ${cause} Its evidence stays in ${directory}. ${verdict}`]);
+        // Brave stops first. The recorder is asked to stop only once Brave is
+        // gone, because a page thread that outlived it would wait for nothing.
+        const braveEnded = Number(await readFile(join(directory, "browser.term"), "utf8"));
+        const recorderAsked = Number(await readFile(join(directory, "recorder.term"), "utf8"));
+        assert(recorderAsked >= braveEnded, "the recorder was stopped before the browser");
+        assert.match(await readFile(join(directory, "recording-verification.txt"), "utf8"), /result: COMPLETE/);
+        // The browser's own account of the recording is passed to the verifier.
+        assert.match(await readFile(join(directory, "verifier.arguments"), "utf8"),
+          new RegExp(`--browser-status ${join(directory, "recording-browser-status.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
+        await access(join(directory, "recording-verification.json"));
+      } else if (scenario.signal === "browser") {
         assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}.${scenario.note ?? ""}`]);
         assert(output.indexOf(markedFailures[0]) < output.indexOf("Live session cleanup started:"),
           "The actionable cause must be recorded before teardown diagnostics");

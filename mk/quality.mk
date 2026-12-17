@@ -197,6 +197,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
 	node tools/check-native-only-launch.mjs
+	node tools/check-recorder-launch.mjs
 	python3 tools/native-js-invocation-site.py --self-test
 
 owned-vm-helper-check: $(NATIVE_VM_FIXTURE_BINARY) $(OWNED_VM_FIXTURE_TEST)
@@ -209,8 +210,8 @@ native-vm-recorder-check: $(NATIVE_VM_FIXTURE_BINARY) $(BROKER_BINARY)
 
 native-probe-compile: $(NATIVE_PROBE_QUEUE_OBJECT)
 
-native-probe-admission-check:
-	CXX="$(CXX)" ./tools/check-native-probe-admission.sh
+native-probe-admission-check: $(RECORDER_BINARY)
+	CXX="$(CXX)" REB_RECORDER_BINARY="$(abspath $(RECORDER_BINARY))" ./tools/check-native-probe-admission.sh
 
 native-recorder-check:
 	CXX="$(CXX)" ./tools/check-native-recorder.sh

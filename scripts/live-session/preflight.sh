@@ -24,6 +24,16 @@ fi
 
 readonly socket_path="/tmp/origin-trace-${UID}-${session_id}.sock"
 readonly artifact_socket_path="/tmp/origin-trace-${UID}-${session_id}-artifacts.sock"
+readonly recorder_socket_path="/tmp/origin-trace-${UID}-${session_id}-recorder.sock"
+readonly recording_directory="${session_directory}/recording"
+readonly recorder_log="${session_directory}/recorder.log"
+readonly recording_verification_text="${session_directory}/recording-verification.txt"
+readonly recording_verification_json="${session_directory}/recording-verification.json"
+# What the browser says of its own dealings with the recorder, for the requests
+# the recorder never saw. The browser writes it beside the recorder's socket,
+# whose name it is given; the verifier reads it, so a recording whose browser
+# could not reach the recorder is not reported complete on the recorder's word.
+readonly recording_browser_status="${recorder_socket_path}.browser-status"
 readonly broker_log="${session_directory}/broker.log"
 readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
 readonly ui_log="${session_directory}/research-ui.log"
@@ -54,6 +64,12 @@ if [[ ! -x "${broker_binary}" ]]; then
 fi
 if [[ ! -x "${artifact_receiver_binary}" ]]; then
   fail_live_session 1 "Artifact receiver is missing. Run: make artifact-receiver"
+fi
+if [[ "${complete_recording}" == 1 && ! -x "${recorder_binary}" ]]; then
+  fail_live_session 1 "Recorder is missing. Run: make recorder"
+fi
+if [[ "${complete_recording}" == 1 && ! -x "${recording_verify_binary}" ]]; then
+  fail_live_session 1 "Recording verifier is missing. Run: make recording-verify"
 fi
 if [[ ! -x "${heap_snapshot_binary}" ]]; then
   fail_live_session 1 "Heap snapshot helper is missing. Run: make heap-snapshot"
@@ -192,6 +208,13 @@ fi
 if [[ -n "${native_js_dispatch_sites:-}" ]]; then
   add_native_js_flag --reb-js-dispatch-capture \
     REB_NATIVE_JS_DISPATCH_SITES "unset REB_NATIVE_JS_DISPATCH_SITES"
+fi
+# A complete recording needs V8's own stream writer in every isolate. The flag
+# is off in a normal session, where V8 allocates and writes nothing for it, and
+# a build without it is refused here instead of recording nothing.
+if [[ "${complete_recording:-0}" == 1 ]]; then
+  add_native_js_flag --reb-recording \
+    REB_COMPLETE_RECORDING=1 REB_COMPLETE_RECORDING=0
 fi
 
 # Print the one file that holds the V8 flag table Brave will load.

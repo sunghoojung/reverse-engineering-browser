@@ -10,6 +10,8 @@
 
 readonly broker_binary="${REB_BROKER_BINARY:-${repository_root}/build/reb-event-broker}"
 readonly artifact_receiver_binary="${REB_ARTIFACT_RECEIVER_BINARY:-${repository_root}/build/reb-artifact-receiver}"
+readonly recorder_binary="${REB_RECORDER_BINARY:-${repository_root}/build/reb-recorder}"
+readonly recording_verify_binary="${REB_RECORDING_VERIFY_BINARY:-${repository_root}/build/reb-recording-verify}"
 readonly heap_snapshot_binary="${REB_HEAP_SNAPSHOT_BINARY:-${repository_root}/build/reb-heap-snapshot}"
 readonly decoder_binary="${REB_DECODER_BINARY:-${repository_root}/build/reb-decoder}"
 readonly research_ui_server="${REB_ORIGIN_TRACE_BACKEND:-${repository_root}/apps/origin-trace-backend/target/debug/origin-trace-backend}"
@@ -89,7 +91,11 @@ readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 # script can notice that, and a busy page can fill the disk. Off unless a
 # session names it, only for a target the researcher owns or is authorized to
 # test, and never for passive observation. Brave gets --reb-complete-recording
-# only after preflight finds that this Brave has a recorder.
+# only after preflight finds that this Brave has a recorder. A recorder service
+# (protocol/native-recording-stream-v1.md) then stores every page thread's stream.
+# What bounds it is free disk: the recorder stops cleanly, and says so, before
+# storing more would leave less free than the artifact receiver's reserve
+# (artifact_disk_reserve_mib above), so one reserve covers both.
 readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).

@@ -96,7 +96,7 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 | 1 | `js_bytecode_table`, see [JavaScript](#javascript) |
 | 2 | `js_function_code`, see [JavaScript](#javascript) |
 | 3 | `wasm_module_bytes`, the module's wire bytes |
-| 4 | `source_text`, UTF-8 with a lone surrogate as its three-byte form |
+| 4 | `source_text`, UTF-8 with a lone surrogate as its three-byte form: the text of a script, or its name, see `js_script` |
 | 5 | `input_value`, reserved for outside inputs |
 
 | Task kind | Started by |
@@ -117,7 +117,8 @@ computes a blob's SHA-256; the stream carries no digest of its own.
 While recording, JavaScript runs in the Ignition interpreter only, and no
 bytecode comes from a code cache, so every function that runs was generated with
 its `TraceEnter` bytecode at offset 0 and has one `js_function` record before
-its first entry.
+its first entry, and the script it belongs to has one `js_script` record before
+that `js_function`.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
@@ -128,6 +129,7 @@ its first entry.
 | `0x14` | `js_catch` | handler offset | one word: function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32). Function number 2^32 - 1 names a frame with no `TraceEnter`, which a `js_uncovered` of reason 4 has already said |
 | `0x15` | `js_realm` | the realm's name: its debug context ID, or 2^40 plus a number for a realm that has none | none |
 | `0x16` | `js_uncovered` | reason | none |
+| `0x17` | `js_script` | script ID (32 bits) | blob number of the script's whole source (0 for none); the source's length in UTF-16 units; blob number of its name or URL (0 for none); flags |
 
 Function numbers count from 0 in each stream, in the order functions first ran.
 A function's `TraceEnter` operand holds 2^32 - 1 until then, so every
@@ -139,6 +141,37 @@ in that trampoline's stack check, is numbered by that unwind. Its `js_unwind`
 has flag 1 clear and offset 0 (V8 marks a frame there with -1). `js_function`
 flags: bits 7..0 V8's `FunctionKind`, bit 8 top-level code, bit 9 class member
 or static initializer. Its positions are the `SharedFunctionInfo`'s.
+
+**Scripts.** `js_script` is written once for each script in a stream, before the
+first `js_function` that names the script, and a reader must refuse a
+`js_function` whose script ID (other than 0, which is no script) has no
+`js_script` before it, and a second `js_script` for the same ID. A script ID
+names one script for the life of the stream, so a script that runs in several
+realms is written once. The record follows its blobs: first the source, then
+the name, each a `source_text` blob of its own.
+
+- The source blob holds the whole text with no cap, as UTF-8 in which a lone
+  surrogate keeps its three-byte form (`ED A0..BF 80..BF`) and a surrogate pair
+  is one four-byte form. Writing a pair as two three-byte forms is wrong and a
+  reader refuses it. The length word counts UTF-16 units, which is what the
+  source positions of `js_function` and `js_function_code` count, so a reader
+  turns the bytes back into units before it uses a position. NUL is a byte like
+  any other, and an empty source is a blob of no bytes, not blob 0.
+- The name is the name the embedder gave the script, which is the URL for a
+  script from a page. Blob 0 means there is none: an eval, a Function
+  constructor script, or a script compiled with no name.
+- Flags: 1 compiled by eval (direct or indirect), 2 a module, 4 the source has a
+  lone surrogate, 8 V8 has no source for the script, 16 compiled by the Function
+  constructor. With flag 8 the source blob and the length are 0. The record is
+  then written all the same, so a script whose text is gone is told apart from
+  one the stream never saw. Flag 4 lets a reader that cannot hold a lone
+  surrogate (a UTF-8 string, say) know before it decodes.
+- The caller of an eval is not in the record: the first function of the eval
+  script has an entry whose caller is the frame that called `eval`.
+- The blobs wait for room like every other word, so a source is never cut to fit
+  and a stream that is full loses it whole and visibly, in the lost words. V8
+  reads the text through a small window, twice (once for the size, once for the
+  bytes), and makes no copy of it.
 
 **Uncovered.** `js_uncovered` says that, from this record on, the stream does
 not describe all the JavaScript that ran, whatever `stream_begin` claimed. **A

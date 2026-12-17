@@ -135,6 +135,13 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsReturnsMakeTheCallerOfEveryEntryKnown",
     "test-reb-js-recording/RebJsRandomCallsKeepTheirOrder",
     "test-reb-js-recording/RebJsStackComparisonCatchesAWrongCaller",
+    "test-reb-js-recording/RebJsScriptReferenceEncoderIsRight",
+    "test-reb-js-recording/RebJsScriptSourceIsInTheStream",
+    "test-reb-js-recording/RebJsEvalScriptsAreWrittenOnceEach",
+    "test-reb-js-recording/RebJsScriptOfTwoRealmsIsWrittenOnce",
+    "test-reb-js-recording/RebJsScriptRecordMistakesAreRefused",
+    "test-reb-js-recording/RebJsScriptWithoutSourceSaysSo",
+    "test-reb-js-recording/RebJsScriptCostIsPrinted",
 ]
 
 

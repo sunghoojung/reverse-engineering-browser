@@ -19,18 +19,19 @@ index c1f4c00..4bf3e97 100644
      "src/json/json-stringifier.cc",
      "src/libsampler/sampler.cc",
 diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
-index 0cd1ae6..bb25e93 100644
+index 0cd1ae6..55b9cd6 100644
 --- a/include/v8-native-recording.h
 +++ b/include/v8-native-recording.h
-@@ -41,6 +41,7 @@ enum class NativeRecordKind : uint8_t {
+@@ -41,6 +41,8 @@ enum class NativeRecordKind : uint8_t {
    kJsUnwind = 0x13,
    kJsCatch = 0x14,
    kJsRealm = 0x15,
 +  kJsUncovered = 0x16,
++  kJsScript = 0x17,
    kWasmModule = 0x20,
    kWasmInstance = 0x21,
    kWasmEnter = 0x22,
-@@ -86,6 +87,13 @@ class V8_EXPORT NativeRecordingSink {
+@@ -86,6 +88,13 @@ class V8_EXPORT NativeRecordingSink {
    // Room for the words from absolute index |word| on. May wait for it: V8
    // holds no lock and no heap state that another thread waits for. An empty
    // answer ends the stream with exactly |word| words.
@@ -398,7 +399,7 @@ index dec3a45..87dd4a0 100644
    delete setup_delegate_;
    setup_delegate_ = nullptr;
 diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
-index f081125..86286a8 100644
+index f081125..e707c86 100644
 --- a/src/execution/reb-recorder.cc
 +++ b/src/execution/reb-recorder.cc
 @@ -11,6 +11,7 @@
@@ -417,6 +418,61 @@ index f081125..86286a8 100644
    // Each change that records one kind of execution sets its bit here, from the
    // flag values in force, not from --reb-recording alone.
    return coverage;
+@@ -124,19 +126,28 @@ void RebRecorder::AppendJsEntry(uint32_t route, uint64_t function,
+ 
+ uint64_t RebRecorder::AppendBlob(v8::NativeBlobKind kind, const uint8_t* bytes,
+                                  size_t size) {
++  return AppendBlobFrom(
++      kind, size,
++      [](void* context, uint8_t* out, size_t offset, size_t count) {
++        std::memcpy(out, static_cast<const uint8_t*>(context) + offset, count);
++      },
++      const_cast<uint8_t*>(bytes));
++}
++
++uint64_t RebRecorder::AppendBlobFrom(v8::NativeBlobKind kind, size_t size,
++                                     BlobFill fill, void* context) {
+   if (!recording()) return 0;
+   const uint64_t id = next_blob_++;
+   const uint64_t begin[] = {id, size};
+   AppendRecord(v8::NativeRecordKind::kBlobBegin, static_cast<uint64_t>(kind),
+                begin, std::size(begin));
+-  while (size > 0) {
+-    const size_t taken = std::min(size, kBlobBytesPerRecord);
++  for (size_t offset = 0; offset < size;) {
++    const size_t taken = std::min(size - offset, kBlobBytesPerRecord);
+     uint64_t words[kMaxRecordWords] = {};
+-    std::memcpy(words, bytes, taken);
++    fill(context, reinterpret_cast<uint8_t*>(words), offset, taken);
+     AppendRecord(v8::NativeRecordKind::kBlobData, taken, words,
+                  (taken + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+-    bytes += taken;
+-    size -= taken;
++    offset += taken;
+   }
+   AppendRecord(v8::NativeRecordKind::kBlobEnd, 0);
+   return id;
+diff --git a/src/execution/reb-recorder.h b/src/execution/reb-recorder.h
+index bb50f91..5bceaee 100644
+--- a/src/execution/reb-recorder.h
++++ b/src/execution/reb-recorder.h
+@@ -104,6 +104,16 @@ class V8_EXPORT_PRIVATE RebRecorder final {
+   void AppendJsEntry(uint32_t route, uint64_t function, uint32_t caller_offset);
+   uint64_t AppendBlob(v8::NativeBlobKind kind, const uint8_t* bytes,
+                       size_t size);
++  // Appends a blob of |size| bytes that the caller has no contiguous copy of.
++  // |fill| is called in order, once per record, to write the |count| bytes at
++  // |offset| of the blob to |out|; it must write all of them. It runs between
++  // records, so whatever it reads must not move while this runs, and it must
++  // not append to the stream. Waiting for room, and the end of the stream,
++  // behave as in AppendBlob.
++  using BlobFill = void (*)(void* context, uint8_t* out, size_t offset,
++                            size_t count);
++  uint64_t AppendBlobFrom(v8::NativeBlobKind kind, size_t size, BlobFill fill,
++                          void* context);
+ 
+   // Finishes the word at the slot and makes the next one the slot, holding no
+   // bits. Generated code calls this when its word is full or the next word is
 diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
 index 37a4484..51e2697 100644
 --- a/src/flags/flag-definitions.h
@@ -925,10 +981,10 @@ index 94908f6..9ba66e8 100644
           isolate->reb_js_invocation().HoldsArmed(isolate, script);
 diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
 new file mode 100644
-index 0000000..ea569a0
+index 0000000..bbf1cc9
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.cc
-@@ -0,0 +1,828 @@
+@@ -0,0 +1,1019 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -937,6 +993,7 @@ index 0000000..ea569a0
 +#include "src/interpreter/reb-js-recording.h"
 +
 +#include <algorithm>
++#include <array>
 +#include <cstring>
 +#include <string>
 +
@@ -1076,6 +1133,148 @@ index 0000000..ea569a0
 +  return true;
 +}
 +
++// The UTF-16 units of a string through a small window, so that a source of any
++// length and any representation (flat, cons, sliced, external) is read without
++// a copy of the whole of it. The string must not move while this is read.
++class Utf16Window {
++ public:
++  explicit Utf16Window(Tagged<String> string)
++      : string_(string), length_(string->length()) {}
++
++  uint32_t length() const { return length_; }
++
++  // The unit at |index|, which must be below length().
++  uint16_t At(uint32_t index) {
++    DCHECK_LT(index, length_);
++    // Unsigned: an index below the window wraps to a large number.
++    if (index - begin_ >= count_)
++      Load(index);
++    return window_[index - begin_];
++  }
++
++ private:
++  static constexpr uint32_t kUnits = 512;
++
++  void Load(uint32_t index) {
++    begin_ = index;
++    count_ = std::min(kUnits, length_ - index);
++    String::WriteToFlat(string_, window_.data(), begin_, count_);
++  }
++
++  Tagged<String> string_;
++  const uint32_t length_;
++  uint32_t begin_ = 0;
++  uint32_t count_ = 0;
++  std::array<uint16_t, kUnits> window_;
++};
++
++// A string as UTF-8, one code point at a time, with a lone surrogate in its
++// three-byte form (the contract's source_text).
++class Utf8Reader {
++ public:
++  explicit Utf8Reader(Tagged<String> string) : units_(string) {}
++
++  // Writes the bytes of the next code point to |out| and returns how many (1
++  // to 4), or 0 at the end. |lone_surrogate| says whether it was one.
++  int Next(std::array<uint8_t, 4>* out, bool* lone_surrogate) {
++    *lone_surrogate = false;
++    if (next_ >= units_.length())
++      return 0;
++    uint32_t code_point = units_.At(next_++);
++    if (code_point >= 0xD800 && code_point <= 0xDBFF &&
++        next_ < units_.length()) {
++      const uint32_t low = units_.At(next_);
++      if (low >= 0xDC00 && low <= 0xDFFF) {
++        code_point = 0x10000 + ((code_point - 0xD800) << 10) + (low - 0xDC00);
++        ++next_;
++      }
++    }
++    *lone_surrogate = code_point >= 0xD800 && code_point <= 0xDFFF;
++    std::array<uint8_t, 4>& bytes = *out;
++    if (code_point < 0x80) {
++      bytes[0] = static_cast<uint8_t>(code_point);
++      return 1;
++    }
++    if (code_point < 0x800) {
++      bytes[0] = static_cast<uint8_t>(0xC0 | (code_point >> 6));
++      bytes[1] = static_cast<uint8_t>(0x80 | (code_point & 0x3F));
++      return 2;
++    }
++    if (code_point < 0x10000) {
++      bytes[0] = static_cast<uint8_t>(0xE0 | (code_point >> 12));
++      bytes[1] = static_cast<uint8_t>(0x80 | ((code_point >> 6) & 0x3F));
++      bytes[2] = static_cast<uint8_t>(0x80 | (code_point & 0x3F));
++      return 3;
++    }
++    bytes[0] = static_cast<uint8_t>(0xF0 | (code_point >> 18));
++    bytes[1] = static_cast<uint8_t>(0x80 | ((code_point >> 12) & 0x3F));
++    bytes[2] = static_cast<uint8_t>(0x80 | ((code_point >> 6) & 0x3F));
++    bytes[3] = static_cast<uint8_t>(0x80 | (code_point & 0x3F));
++    return 4;
++  }
++
++ private:
++  Utf16Window units_;
++  uint32_t next_ = 0;
++};
++
++// What the recorder's piecewise blob asks of a string: its bytes, in order.
++struct TextFill {
++  explicit TextFill(Tagged<String> string) : reader(string) {}
++  Utf8Reader reader;
++  std::array<uint8_t, 4> pending;
++  size_t pending_size = 0;
++  size_t pending_at = 0;
++  size_t written = 0;
++};
++
++void FillText(void* context, uint8_t* out, size_t offset, size_t count) {
++  TextFill* fill = static_cast<TextFill*>(context);
++  CHECK_EQ(offset, fill->written);
++  size_t done = 0;
++  while (done < count) {
++    if (fill->pending_at == fill->pending_size) {
++      bool lone_surrogate;
++      fill->pending_size = static_cast<size_t>(
++          fill->reader.Next(&fill->pending, &lone_surrogate));
++      fill->pending_at = 0;
++      // The size was counted from the same reader: the text cannot end early.
++      CHECK_GT(fill->pending_size, size_t{0});
++    }
++    const size_t taken =
++        std::min(count - done, fill->pending_size - fill->pending_at);
++    std::memcpy(out + done, fill->pending.data() + fill->pending_at, taken);
++    fill->pending_at += taken;
++    done += taken;
++  }
++  fill->written += count;
++}
++
++// Appends |text| as a source_text blob without a copy of the whole of it, and
++// returns its number (0 when nothing is recorded). |lone_surrogates| is set
++// when the text holds one. The blob's size is counted first, so the text is
++// read twice, through a small window. Under no GC: nothing the stream's sink
++// does between records may allocate in the heap.
++uint64_t AppendText(RebRecorder& recorder,
++                    Tagged<String> text,
++                    const DisallowGarbageCollection&,
++                    bool* lone_surrogates) {
++  if (!recorder.recording())
++    return 0;
++  size_t size = 0;
++  {
++    Utf8Reader counter(text);
++    std::array<uint8_t, 4> bytes;
++    bool lone;
++    while (int taken = counter.Next(&bytes, &lone)) {
++      size += static_cast<size_t>(taken);
++      *lone_surrogates |= lone;
++    }
++  }
++  TextFill fill(text);
++  return recorder.AppendBlobFrom(BlobKind::kSourceText, size, &FillText, &fill);
++}
++
 +const char* OperandTypeName(OperandType type) {
 +  switch (type) {
 +#define CASE(Name, ...)      \
@@ -1203,6 +1402,51 @@ index 0000000..ea569a0
 +      reinterpret_cast<const uint8_t*>(table.data()), table.size());
 +}
 +
++void RebJsRecording::AnnounceScript(Tagged<Script> script) {
++  const int id = script->id();
++  if (!announced_scripts_.insert(id).second)
++    return;
++  DisallowGarbageCollection no_gc;
++  RebRecorder& recorder = isolate_->reb_recorder();
++
++  uint64_t flags = 0;
++  if (script->is_eval())
++    flags |= kRebScriptEval;
++  if (script->compilation_kind() ==
++      Script::CompilationKind::kFunctionConstructor)
++    flags |= kRebScriptFunctionConstructor;
++  if (script->origin_options().IsModule())
++    flags |= kRebScriptModule;
++
++  bool lone_surrogates = false;
++  uint64_t source_blob = 0;
++  uint64_t length = 0;
++  if (IsString(script->source())) {
++    Tagged<String> text = Cast<String>(script->source());
++    length = text->length();
++    source_blob = AppendText(recorder, text, no_gc, &lone_surrogates);
++  } else {
++    flags |= kRebScriptNoSource;
++  }
++  if (lone_surrogates)
++    flags |= kRebScriptLoneSurrogates;
++
++  // The name V8 was given, which is the URL for a script from a page. An eval
++  // or Function constructor script has none.
++  uint64_t name_blob = 0;
++  Tagged<Object> name = script->name();
++  if (IsString(name) && Cast<String>(name)->length() > 0) {
++    bool name_has_lone_surrogates = false;
++    name_blob = AppendText(recorder, Cast<String>(name), no_gc,
++                           &name_has_lone_surrogates);
++  }
++
++  const uint64_t words[] = {source_blob, length, name_blob, flags};
++  recorder.AppendRecord(RecordKind::kJsScript,
++                        static_cast<uint64_t>(static_cast<uint32_t>(id)), words,
++                        std::size(words));
++}
++
 +void RebJsRecording::Define(InterpretedFrame* frame, uint32_t number) {
 +  DisallowGarbageCollection no_gc;
 +  RebRecorder& recorder = isolate_->reb_recorder();
@@ -1224,6 +1468,9 @@ index 0000000..ea569a0
 +
 +  if (!table_written_)
 +    AppendBytecodeTable();
++  // The script comes before the first function that names it.
++  if (IsScript(shared->script()))
++    AnnounceScript(Cast<Script>(shared->script()));
 +
 +  // Handlers, positions and constants are counted first: the header comes
 +  // before them.
@@ -1759,10 +2006,10 @@ index 0000000..ea569a0
 +}  // namespace v8::internal::interpreter
 diff --git a/src/interpreter/reb-js-recording.h b/src/interpreter/reb-js-recording.h
 new file mode 100644
-index 0000000..11d77d6
+index 0000000..cf2f7ed
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.h
-@@ -0,0 +1,267 @@
+@@ -0,0 +1,289 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1774,6 +2021,7 @@ index 0000000..11d77d6
 +#include <cstddef>
 +#include <cstdint>
 +#include <memory>
++#include <unordered_set>
 +#include <vector>
 +
 +#include "src/base/macros.h"
@@ -1788,6 +2036,7 @@ index 0000000..11d77d6
 +class Isolate;
 +class JSFunction;
 +class NativeContext;
++class Script;
 +class SharedFunctionInfo;
 +class StackFrame;
 +
@@ -1856,6 +2105,20 @@ index 0000000..11d77d6
 +// context IDs are 32-bit integers.
 +constexpr uint64_t kRebSyntheticRealmBase = uint64_t{1} << 40;
 +
++// js_script flags: what V8 knows about a script cheaply.
++// Compiled by eval, direct or indirect.
++constexpr uint64_t kRebScriptEval = 1;
++// A module.
++constexpr uint64_t kRebScriptModule = 2;
++// The source holds a lone surrogate, which the blob keeps in its three-byte
++// form.
++constexpr uint64_t kRebScriptLoneSurrogates = 4;
++// V8 has no source for the script (released, or never had one): the source
++// blob is 0 and the length is 0.
++constexpr uint64_t kRebScriptNoSource = 8;
++// Compiled by the Function constructor.
++constexpr uint64_t kRebScriptFunctionConstructor = 16;
++
 +// js_unwind flags.
 +constexpr uint32_t kRebUnwindEntered = 1;
 +constexpr uint32_t kRebUnwindRestart = 2;
@@ -1907,6 +2170,9 @@ index 0000000..11d77d6
 +  uint32_t FunctionNumber(InterpretedFrame* frame);
 +  void Define(InterpretedFrame* frame, uint32_t number);
 +  void AppendBytecodeTable();
++  // Appends js_script for |script| with its source and name, the first time
++  // this stream sees the script. Called before the js_function that names it.
++  void AnnounceScript(Tagged<Script> script);
 +  void AnnounceRealm(InterpretedFrame* frame);
 +
 +  // A realm that has no debug context ID: a weak global handle to its native
@@ -1932,6 +2198,9 @@ index 0000000..11d77d6
 +  std::vector<std::unique_ptr<UnnamedRealm>> unnamed_realms_;
 +  uint64_t next_unnamed_realm_ = 1;
 +  uint32_t uncovered_reasons_ = 0;
++  // The IDs of the scripts js_script was written for. A script ID names one
++  // script for the life of the isolate.
++  std::unordered_set<int> announced_scripts_;
 +  std::vector<RebTaskKind> tasks_;
 +};
 +
@@ -2229,10 +2498,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..a18a4ac
+index 0000000..1555e06
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,5308 @@
+@@ -0,0 +1,6357 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2263,6 +2532,7 @@ index 0000000..a18a4ac
 +#include <cstdio>
 +#include <cstdlib>
 +#include <cstring>
++#include <functional>
 +#include <map>
 +#include <memory>
 +#include <set>
@@ -2291,6 +2561,7 @@ index 0000000..a18a4ac
 +#include "src/objects/script-inl.h"
 +#include "src/objects/shared-function-info-inl.h"
 +#include "src/objects/string-inl.h"
++#include "src/roots/roots-inl.h"
 +#include "test/cctest/cctest.h"
 +#include "test/common/flag-utils.h"
 +
@@ -2320,9 +2591,18 @@ index 0000000..a18a4ac
 +constexpr uint8_t kJsCatch = 0x14;
 +constexpr uint8_t kJsRealm = 0x15;
 +constexpr uint8_t kJsUncovered = 0x16;
++constexpr uint8_t kJsScript = 0x17;
 +
 +constexpr uint8_t kBlobBytecodeTable = 1;
 +constexpr uint8_t kBlobFunctionCode = 2;
++constexpr uint8_t kBlobSourceText = 4;
++
++// js_script flags of the contract.
++constexpr uint64_t kScriptEval = 1;
++constexpr uint64_t kScriptModule = 2;
++constexpr uint64_t kScriptLoneSurrogates = 4;
++constexpr uint64_t kScriptNoSource = 8;
++constexpr uint64_t kScriptFunctionConstructor = 16;
 +
 +// ---------------------------------------------------------------------------
 +// The sink: keeps every word, in chunks that never move.
@@ -2406,10 +2686,118 @@ index 0000000..a18a4ac
 +  std::vector<uint8_t> bytes;
 +};
 +
++struct ScriptDef {
++  uint32_t id = 0;
++  uint64_t source_blob = 0;
++  uint64_t length = 0;
++  uint64_t name_blob = 0;
++  uint64_t flags = 0;
++};
++
++// The UTF-16 units of UTF-8 in which a lone surrogate has its three-byte form
++// (WTF-8). Strict: an overlong form, a code point above U+10FFFF, a stray or
++// missing continuation byte, and a surrogate pair written as two three-byte
++// forms (which a writer must write as one four-byte form) are all refused.
++// |lone_surrogates| says whether a lone surrogate was met.
++bool DecodeWtf8(const std::vector<uint8_t>& bytes,
++                std::u16string* units,
++                bool* lone_surrogates,
++                std::string* why) {
++  units->clear();
++  *lone_surrogates = false;
++  bool last_was_lone_high = false;
++  size_t at = 0;
++  const auto fail = [&](const char* text) {
++    *why = std::string(text) + " at byte " + std::to_string(at);
++    return false;
++  };
++  while (at < bytes.size()) {
++    const uint8_t lead = bytes[at];
++    size_t extra;
++    uint32_t code_point;
++    if (lead < 0x80) {
++      extra = 0;
++      code_point = lead;
++    } else if (lead >= 0xC2 && lead <= 0xDF) {
++      extra = 1;
++      code_point = lead & 0x1F;
++    } else if (lead >= 0xE0 && lead <= 0xEF) {
++      extra = 2;
++      code_point = lead & 0x0F;
++    } else if (lead >= 0xF0 && lead <= 0xF4) {
++      extra = 3;
++      code_point = lead & 0x07;
++    } else {
++      return fail("a byte that starts no code point");
++    }
++    if (at + extra >= bytes.size())
++      return fail("a code point cut short");
++    for (size_t k = 1; k <= extra; ++k) {
++      const uint8_t next = bytes[at + k];
++      if ((next & 0xC0) != 0x80)
++        return fail("a missing continuation byte");
++      code_point = (code_point << 6) | (next & 0x3F);
++    }
++    if ((extra == 2 && code_point < 0x800) ||
++        (extra == 3 && (code_point < 0x10000 || code_point > 0x10FFFF))) {
++      return fail("an overlong or out of range form");
++    }
++    const bool lone =
++        extra == 2 && code_point >= 0xD800 && code_point <= 0xDFFF;
++    if (lone) {
++      *lone_surrogates = true;
++      if (last_was_lone_high && code_point >= 0xDC00)
++        return fail("a surrogate pair written as two three-byte forms");
++    }
++    last_was_lone_high = lone && code_point <= 0xDBFF;
++    if (code_point >= 0x10000) {
++      const uint32_t reduced = code_point - 0x10000;
++      units->push_back(static_cast<char16_t>(0xD800 + (reduced >> 10)));
++      units->push_back(static_cast<char16_t>(0xDC00 + (reduced & 0x3FF)));
++    } else {
++      units->push_back(static_cast<char16_t>(code_point));
++    }
++    at += extra + 1;
++  }
++  return true;
++}
++
++// The same bytes, written the plain way, for the tests to compare with.
++std::vector<uint8_t> EncodeWtf8(const std::u16string& units) {
++  std::vector<uint8_t> out;
++  for (size_t at = 0; at < units.size(); ++at) {
++    uint32_t code_point = units[at];
++    if (code_point >= 0xD800 && code_point <= 0xDBFF && at + 1 < units.size() &&
++        units[at + 1] >= 0xDC00 && units[at + 1] <= 0xDFFF) {
++      code_point =
++          0x10000 + ((code_point - 0xD800) << 10) + (units[at + 1] - 0xDC00);
++      ++at;
++    }
++    if (code_point < 0x80) {
++      out.push_back(static_cast<uint8_t>(code_point));
++    } else if (code_point < 0x800) {
++      out.push_back(static_cast<uint8_t>(0xC0 | (code_point >> 6)));
++      out.push_back(static_cast<uint8_t>(0x80 | (code_point & 0x3F)));
++    } else if (code_point < 0x10000) {
++      out.push_back(static_cast<uint8_t>(0xE0 | (code_point >> 12)));
++      out.push_back(static_cast<uint8_t>(0x80 | ((code_point >> 6) & 0x3F)));
++      out.push_back(static_cast<uint8_t>(0x80 | (code_point & 0x3F)));
++    } else {
++      out.push_back(static_cast<uint8_t>(0xF0 | (code_point >> 18)));
++      out.push_back(static_cast<uint8_t>(0x80 | ((code_point >> 12) & 0x3F)));
++      out.push_back(static_cast<uint8_t>(0x80 | ((code_point >> 6) & 0x3F)));
++      out.push_back(static_cast<uint8_t>(0x80 | (code_point & 0x3F)));
++    }
++  }
++  return out;
++}
++
 +struct StreamData {
 +  std::vector<Token> tokens;
 +  std::map<uint32_t, FunctionDef> functions;
 +  std::map<uint64_t, Blob> blobs;
++  // js_script records by script ID, in the order the stream wrote them.
++  std::map<uint32_t, ScriptDef> scripts;
 +  uint64_t version = 0;
 +  uint64_t flag_hash = 0;
 +  uint64_t coverage = 0;
@@ -2563,10 +2951,75 @@ index 0000000..a18a4ac
 +        def.flags = body[3];
 +        if (out.blobs.count(def.blob) == 0)
 +          problem("js_function names no blob");
++        // Script ID 0 is no script. Any other must have been written, with its
++        // source, before the first function that names it.
++        if (def.script_id != 0 &&
++            out.scripts.count(static_cast<uint32_t>(def.script_id)) == 0) {
++          problem("js_function " + std::to_string(def.number) +
++                  " names script " + std::to_string(def.script_id) +
++                  ", which has no js_script before it");
++        }
 +        out.functions[def.number] = def;
 +        token.kind = Tok::kFunction;
 +        token.function = def.number;
 +        out.tokens.push_back(token);
++        break;
++      }
++      case kJsScript: {
++        if (count != 4) {
++          problem("js_script shape");
++          break;
++        }
++        ScriptDef def;
++        def.id = static_cast<uint32_t>(payload);
++        def.source_blob = body[0];
++        def.length = body[1];
++        def.name_blob = body[2];
++        def.flags = body[3];
++        if (payload > 0xffffffffu)
++          problem("js_script ID above 32 bits");
++        if (out.scripts.count(def.id) != 0) {
++          problem("js_script for script " + std::to_string(def.id) +
++                  " is written twice");
++        }
++        if ((def.flags & kScriptNoSource) != 0) {
++          if (def.source_blob != 0 || def.length != 0) {
++            problem("js_script says it has no source and names one");
++          }
++        } else {
++          const auto blob = out.blobs.find(def.source_blob);
++          if (blob == out.blobs.end() || blob->second.kind != kBlobSourceText) {
++            problem("js_script " + std::to_string(def.id) +
++                    " names no source_text blob");
++          } else {
++            std::u16string units;
++            bool lone = false;
++            std::string why;
++            if (!DecodeWtf8(blob->second.bytes, &units, &lone, &why)) {
++              problem("the source of script " + std::to_string(def.id) +
++                      " is not UTF-8: " + why);
++            } else {
++              if (units.size() != def.length) {
++                problem("the source of script " + std::to_string(def.id) +
++                        " has " + std::to_string(units.size()) +
++                        " UTF-16 units, js_script says " +
++                        std::to_string(def.length));
++              }
++              if (lone != ((def.flags & kScriptLoneSurrogates) != 0)) {
++                problem("the lone surrogate flag of script " +
++                        std::to_string(def.id) + " is wrong");
++              }
++            }
++          }
++        }
++        if (def.name_blob != 0) {
++          const auto blob = out.blobs.find(def.name_blob);
++          if (blob == out.blobs.end() || blob->second.kind != kBlobSourceText) {
++            problem("js_script " + std::to_string(def.id) +
++                    " names no source_text blob as its name");
++          }
++        }
++        out.scripts[def.id] = def;
 +        break;
 +      }
 +      case kJsEntryWide:
@@ -3923,6 +4376,8 @@ index 0000000..a18a4ac
 +struct Capture {
 +  std::vector<uint64_t> words;
 +  std::map<int32_t, std::string> sources;
++  // The UTF-16 units of every source V8 still had, read one unit at a time.
++  std::map<int32_t, std::u16string> units;
 +  // Garbage collections during the run: a script nothing holds loses its
 +  // source before the end, and the decoder cannot see the mark() calls in it.
 +  unsigned gcs = 0;
@@ -4040,6 +4495,106 @@ index 0000000..a18a4ac
 +  }
 +  RunResult Module(const std::string& source, size_t context_index = 0) {
 +    return Execute(source, context_index, true);
++  }
++
++  // How a test builds the string a script is compiled from.
++  enum class TextKind {
++    // NewFromTwoByte: V8 makes a one-byte string of it when it can.
++    kTwoByte,
++    // NewFromOneByte: Latin-1 bytes, which must all be below 0x100.
++    kOneByte,
++    // The concatenation of the two halves, a cons string while it stays one.
++    kCons,
++    // A string whose characters V8 does not hold.
++    kExternalTwoByte,
++  };
++
++  // Compiles and runs |text| as a classic script named |name| (none when
++  // null).
++  RunResult ScriptText(const std::u16string& text,
++                       TextKind kind,
++                       const char* name = nullptr,
++                       size_t context_index = 0) {
++    return ExecuteText([this, &text, kind] { return MakeString(text, kind); },
++                       context_index, false, name);
++  }
++
++  // The ID of the latest classic script that ran.
++  int LastScriptId() {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    return scripts_.back().Get(isolate_)->GetId();
++  }
++  int LastModuleScriptId() {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    return modules_.back().Get(isolate_)->ScriptId();
++  }
++
++  // Compiles |source| once and runs that one script in each realm of
++  // |contexts|, in order. Sets |script_id|.
++  RunResult ScriptInRealms(const std::string& source,
++                           const std::vector<size_t>& contexts,
++                           int* script_id) {
++    RunResult result;
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    v8::Local<v8::UnboundScript> unbound;
++    {
++      v8::Context::Scope context_scope(contexts_[contexts[0]].Get(isolate_));
++      v8::ScriptCompiler::Source compiler_source(ToV8String(isolate_, source));
++      if (!v8::ScriptCompiler::CompileUnboundScript(isolate_, &compiler_source)
++               .ToLocal(&unbound)) {
++        result.error = "the script did not compile";
++        return result;
++      }
++    }
++    scripts_.emplace_back(isolate_, unbound);
++    *script_id = unbound->GetId();
++    for (const size_t index : contexts) {
++      v8::Local<v8::Context> context = contexts_[index].Get(isolate_);
++      v8::Context::Scope context_scope(context);
++      v8::TryCatch try_catch(isolate_);
++      if (unbound->BindToCurrentContext()->Run(context).IsEmpty()) {
++        result.error = "the script threw";
++        return result;
++      }
++    }
++    result.ok = true;
++    return result;
++  }
++
++  // Compiles |source|, makes V8 forget its source, then runs it: a script whose
++  // text V8 no longer has when its first function runs. |source| must not
++  // contain a function, which would have to compile lazily from the text.
++  RunResult ScriptWithoutSource(const std::string& source, int* script_id) {
++    RunResult result;
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handles(isolate_);
++    v8::Local<v8::Context> context = contexts_[0].Get(isolate_);
++    v8::Context::Scope context_scope(context);
++    v8::Local<v8::Script> script;
++    if (!v8::Script::Compile(context, ToV8String(isolate_, source))
++             .ToLocal(&script)) {
++      result.error = "the script did not compile";
++      return result;
++    }
++    scripts_.emplace_back(isolate_, script->GetUnboundScript());
++    *script_id = script->GetUnboundScript()->GetId();
++    {
++      i::Isolate* internal_isolate = internal();
++      i::DisallowGarbageCollection no_gc;
++      i::Script::Iterator scripts(internal_isolate);
++      for (i::Tagged<i::Script> found = scripts.Next(); !found.is_null();
++           found = scripts.Next()) {
++        if (found->id() == *script_id) {
++          found->set_source(
++              i::ReadOnlyRoots(internal_isolate).undefined_value());
++        }
++      }
++    }
++    result.ok = !script->Run(context).IsEmpty();
++    return result;
 +  }
 +
 +  // Stores a copy of every script's source and the block counters V8 kept,
@@ -4257,6 +4812,16 @@ index 0000000..a18a4ac
 +  RunResult Execute(const std::string& source,
 +                    size_t context_index,
 +                    bool is_module) {
++    return ExecuteText([this, &source] { return ToV8String(isolate_, source); },
++                       context_index, is_module, nullptr);
++  }
++
++  // Runs the source |text| makes, inside the scopes of the run, as a classic
++  // script named |name| (none when null) or a module.
++  RunResult ExecuteText(const std::function<v8::Local<v8::String>()>& text,
++                        size_t context_index,
++                        bool is_module,
++                        const char* name) {
 +    RunResult result;
 +    v8::Isolate::Scope isolate_scope(isolate_);
 +    v8::HandleScope handles(isolate_);
@@ -4267,8 +4832,7 @@ index 0000000..a18a4ac
 +    if (is_module) {
 +      v8::ScriptOrigin origin(v8_str(isolate_, "module.js"), 0, 0, false, -1,
 +                              v8::Local<v8::Value>(), false, false, true);
-+      v8::ScriptCompiler::Source compiler_source(ToV8String(isolate_, source),
-+                                                 origin);
++      v8::ScriptCompiler::Source compiler_source(text(), origin);
 +      v8::Local<v8::Module> compiled;
 +      if (v8::ScriptCompiler::CompileModule(isolate_, &compiler_source)
 +              .ToLocal(&compiled) &&
@@ -4278,8 +4842,16 @@ index 0000000..a18a4ac
 +      }
 +    } else {
 +      v8::Local<v8::Script> script;
-+      if (v8::Script::Compile(context, ToV8String(isolate_, source))
-+              .ToLocal(&script)) {
++      bool compiled;
++      if (name != nullptr) {
++        v8::ScriptOrigin origin(v8_str(isolate_, name));
++        v8::ScriptCompiler::Source compiler_source(text(), origin);
++        compiled = v8::ScriptCompiler::Compile(context, &compiler_source)
++                       .ToLocal(&script);
++      } else {
++        compiled = v8::Script::Compile(context, text()).ToLocal(&script);
++      }
++      if (compiled) {
 +        scripts_.emplace_back(isolate_, script->GetUnboundScript());
 +        ran = !script->Run(context).IsEmpty();
 +      }
@@ -4300,6 +4872,53 @@ index 0000000..a18a4ac
 +      }
 +    }
 +    return result;
++  }
++
++  // A two-byte string whose characters are held outside the heap.
++  class ExternalText final : public v8::String::ExternalStringResource {
++   public:
++    explicit ExternalText(const std::u16string& text) : text_(text) {}
++    const uint16_t* data() const override {
++      return reinterpret_cast<const uint16_t*>(text_.data());
++    }
++    size_t length() const override { return text_.size(); }
++
++   private:
++    std::u16string text_;
++  };
++
++  v8::Local<v8::String> MakeString(const std::u16string& text, TextKind kind) {
++    const auto two_byte = [this](const char16_t* data, size_t length) {
++      return v8::String::NewFromTwoByte(
++                 isolate_, reinterpret_cast<const uint16_t*>(data),
++                 v8::NewStringType::kNormal, static_cast<int>(length))
++          .ToLocalChecked();
++    };
++    switch (kind) {
++      case TextKind::kTwoByte:
++        return two_byte(text.data(), text.size());
++      case TextKind::kOneByte: {
++        std::string bytes;
++        for (const char16_t unit : text) {
++          CHECK(unit < 0x100);
++          bytes.push_back(static_cast<char>(unit));
++        }
++        return v8::String::NewFromOneByte(
++                   isolate_, reinterpret_cast<const uint8_t*>(bytes.data()),
++                   v8::NewStringType::kNormal, static_cast<int>(bytes.size()))
++            .ToLocalChecked();
++      }
++      case TextKind::kCons: {
++        const size_t half = text.size() / 2;
++        return v8::String::Concat(
++            isolate_, two_byte(text.data(), half),
++            two_byte(text.data() + half, text.size() - half));
++      }
++      case TextKind::kExternalTwoByte:
++        return v8::String::NewExternalTwoByte(isolate_, new ExternalText(text))
++            .ToLocalChecked();
++    }
++    UNREACHABLE();
 +  }
 +
 +  static v8::MaybeLocal<v8::Module> NoImports(v8::Local<v8::Context>,
@@ -4373,6 +4992,13 @@ index 0000000..a18a4ac
 +      const int32_t id = script->id();
 +      capture->sources[id] =
 +          i::Cast<i::String>(script->source())->ToStdString();
++      {
++        i::Tagged<i::String> text = i::Cast<i::String>(script->source());
++        std::u16string& units = capture->units[id];
++        units.reserve(text->length());
++        for (uint32_t at = 0; at < text->length(); ++at)
++          units.push_back(static_cast<char16_t>(text->Get(at)));
++      }
 +      i::SharedFunctionInfo::ScriptIterator functions(i_isolate, script);
 +      for (i::Tagged<i::SharedFunctionInfo> shared = functions.Next();
 +           !shared.is_null(); shared = functions.Next()) {
@@ -4678,6 +5304,96 @@ index 0000000..a18a4ac
 +  return "";
 +}
 +
++// What the script records of this process hold, for the cost that is printed.
++struct ScriptStats {
++  uint64_t scripts = 0;
++  uint64_t source_units = 0;
++  uint64_t source_bytes = 0;
++  uint64_t name_bytes = 0;
++  uint64_t words = 0;
++  uint64_t no_source = 0;
++  uint64_t eval = 0;
++};
++ScriptStats g_script_stats;
++
++// The words of a blob of |bytes| bytes: blob_begin, a blob_data record for each
++// 2040 bytes (a header and the bytes padded to words) and blob_end.
++uint64_t BlobWords(uint64_t bytes) {
++  const uint64_t full = bytes / 2040;
++  const uint64_t rest = bytes % 2040;
++  return 3 + full * (1 + 255) + (rest != 0 ? 1 + (rest + 7) / 8 : 0) + 1;
++}
++
++void PrintScriptStats(const char* label) {
++  std::printf(
++      "REB_JS_SCRIPTS %s scripts=%llu eval=%llu no_source=%llu "
++      "source_units=%llu source_bytes=%llu name_bytes=%llu words=%llu\n",
++      label, static_cast<unsigned long long>(g_script_stats.scripts),
++      static_cast<unsigned long long>(g_script_stats.eval),
++      static_cast<unsigned long long>(g_script_stats.no_source),
++      static_cast<unsigned long long>(g_script_stats.source_units),
++      static_cast<unsigned long long>(g_script_stats.source_bytes),
++      static_cast<unsigned long long>(g_script_stats.name_bytes),
++      static_cast<unsigned long long>(g_script_stats.words));
++  std::fflush(stdout);
++}
++
++// Every js_script must hold the text V8 still holds for that script, unit for
++// unit. V8's own text is read one unit at a time, not through the code that
++// wrote the blob. Scripts V8 dropped (nothing held them) are not compared.
++std::string CompareScripts(const Capture& capture, const StreamData& stream) {
++  std::string problems;
++  for (const auto& [id, def] : stream.scripts) {
++    ++g_script_stats.scripts;
++    g_script_stats.words += 5;
++    if ((def.flags & kScriptEval) != 0)
++      ++g_script_stats.eval;
++    if ((def.flags & kScriptNoSource) != 0)
++      ++g_script_stats.no_source;
++    g_script_stats.source_units += def.length;
++    const auto source = stream.blobs.find(def.source_blob);
++    if (source != stream.blobs.end()) {
++      g_script_stats.source_bytes += source->second.bytes.size();
++      g_script_stats.words += BlobWords(source->second.bytes.size());
++    }
++    const auto name = stream.blobs.find(def.name_blob);
++    if (def.name_blob != 0 && name != stream.blobs.end()) {
++      g_script_stats.name_bytes += name->second.bytes.size();
++      g_script_stats.words += BlobWords(name->second.bytes.size());
++    }
++    const auto real = capture.units.find(static_cast<int32_t>(id));
++    if (real == capture.units.end()) {
++      continue;
++    }
++    if ((def.flags & kScriptNoSource) != 0) {
++      problems += "  script " + std::to_string(id) +
++                  " is written as having no source, and V8 still has it\n";
++      continue;
++    }
++    std::u16string units;
++    bool lone = false;
++    std::string why;
++    if (source == stream.blobs.end() ||
++        !DecodeWtf8(source->second.bytes, &units, &lone, &why)) {
++      problems += "  the source of script " + std::to_string(id) +
++                  " cannot be read back\n";
++    } else if (units != real->second) {
++      size_t at = 0;
++      while (at < units.size() && at < real->second.size() &&
++             units[at] == real->second[at]) {
++        ++at;
++      }
++      problems += "  the source of script " + std::to_string(id) +
++                  " differs from V8's: first difference at unit " +
++                  std::to_string(at) + " (" + std::to_string(units.size()) +
++                  " against " + std::to_string(real->second.size()) + ")\n";
++    }
++    if (problems.size() > 4000)
++      return problems + "  ...\n";
++  }
++  return problems;
++}
++
 +// Decodes the capture of |run| and compares it with what really happened.
 +Verdict Verify(const RebJsRun& run, const Capture& capture) {
 +  Verdict verdict;
@@ -4706,8 +5422,28 @@ index 0000000..a18a4ac
 +  const std::string tasks = CheckTasks(stream, &verdict.tasks);
 +  if (!tasks.empty())
 +    verdict.problems += "  " + tasks + "\n";
++  verdict.problems += CompareScripts(capture, stream);
 +
-+  Decoder decoder(stream, capture.sources);
++  // The decoder reads the text of each script from the stream, as a reader of
++  // the stream alone does. One character stands for each UTF-16 unit, so that
++  // source positions, which count units, index it: a unit above 0x7f becomes
++  // 0x01.
++  std::map<int32_t, std::string> stream_sources;
++  for (const auto& [id, def] : stream.scripts) {
++    const auto blob = stream.blobs.find(def.source_blob);
++    if (blob == stream.blobs.end())
++      continue;
++    std::u16string units;
++    bool lone = false;
++    std::string why;
++    if (!DecodeWtf8(blob->second.bytes, &units, &lone, &why))
++      continue;
++    std::string& text = stream_sources[static_cast<int32_t>(id)];
++    text.reserve(units.size());
++    for (const char16_t unit : units)
++      text.push_back(unit < 0x80 ? static_cast<char>(unit) : '\x01');
++  }
++  Decoder decoder(stream, stream_sources);
 +  verdict.decoded = decoder.Run();
 +  const DecodeResult& decoded = verdict.decoded;
 +  if (!decoded.ok) {
@@ -5933,6 +6669,7 @@ index 0000000..a18a4ac
 +      static_cast<unsigned long long>(total.entries_from_wasm),
 +      static_cast<unsigned long long>(total.max_depth));
 +  PrintStackStats(label);
++  PrintScriptStats(label);
 +  std::fflush(stdout);
 +}
 +
@@ -7539,5 +8276,586 @@ index 0000000..a18a4ac
 +      static_cast<unsigned long long>(total.instructions));
 +  PrintStackStats("random_calls");
 +  std::fflush(stdout);
++  FailIfAny(failures);
++}
++
++// ---------------------------------------------------------------------------
++// js_script: the text of every script, in the stream.
++
++namespace {
++
++// Whether |units| holds a surrogate that is not half of a pair.
++bool HasLoneSurrogate(const std::u16string& units) {
++  for (size_t at = 0; at < units.size(); ++at) {
++    const char16_t unit = units[at];
++    if (unit >= 0xD800 && unit <= 0xDBFF) {
++      if (at + 1 < units.size() && units[at + 1] >= 0xDC00 &&
++          units[at + 1] <= 0xDFFF) {
++        ++at;
++        continue;
++      }
++      return true;
++    }
++    if (unit >= 0xDC00 && unit <= 0xDFFF)
++      return true;
++  }
++  return false;
++}
++
++// |count| units of |pattern|, repeated and cut. Used inside a block comment, so
++// it holds no asterisk.
++std::u16string Repeat(const std::u16string& pattern, size_t count) {
++  std::u16string out;
++  out.reserve(count);
++  while (out.size() + pattern.size() <= count)
++    out += pattern;
++  out += pattern.substr(0, count - out.size());
++  return out;
++}
++
++std::string ShowBytes(const std::vector<uint8_t>& bytes) {
++  std::string out;
++  for (size_t at = 0; at < bytes.size() && at < 8; ++at) {
++    char text[4];
++    std::snprintf(text, sizeof(text), "%02x ", bytes[at]);
++    out += text;
++  }
++  return out;
++}
++
++// The index of the |nth| record of |kind| in |words| (a blob_begin only when
++// its payload is |payload|), or the size of |words|.
++size_t FindRecord(const std::vector<uint64_t>& words,
++                  uint8_t kind,
++                  size_t nth = 0,
++                  uint64_t payload = ~uint64_t{0}) {
++  size_t at = 0;
++  while (at < words.size()) {
++    const uint64_t word = words[at];
++    if ((word & Recorder::kRecordBit) == 0 ||
++        (word & Recorder::kJsEntryBit) != 0) {
++      ++at;
++      continue;
++    }
++    if (static_cast<uint8_t>((word >> 56) & 0x3f) == kind &&
++        (payload == ~uint64_t{0} ||
++         (word & Recorder::kMaxPayload) == payload) &&
++        nth-- == 0) {
++      return at;
++    }
++    at += 1 + static_cast<size_t>((word >> 48) & 0xff);
++  }
++  return words.size();
++}
++
++size_t CountRecords(const std::vector<uint64_t>& words, uint8_t kind) {
++  size_t count = 0;
++  while (FindRecord(words, kind, count) != words.size())
++    ++count;
++  return count;
++}
++
++struct ScriptCase {
++  std::string name;
++  std::u16string text;
++  RebJsRun::TextKind kind;
++  // The URL the script is given, or empty.
++  std::string url;
++  std::u16string url_units;
++};
++
++}  // namespace
++
++// The reference encoder is checked against bytes written out by hand before it
++// is used to check anything, and the strict decoder against forms a writer must
++// never write.
++UNINITIALIZED_TEST(RebJsScriptReferenceEncoderIsRight) {
++  struct Known {
++    std::u16string units;
++    std::vector<uint8_t> bytes;
++  };
++  const Known known[] = {
++      {u"", {}},
++      {std::u16string(1, char16_t{0}), {0x00}},
++      {u"a", {0x61}},
++      {u"é", {0xC3, 0xA9}},
++      {u"߿", {0xDF, 0xBF}},
++      {u"ࠀ", {0xE0, 0xA0, 0x80}},
++      {u"€", {0xE2, 0x82, 0xAC}},
++      {u"￿", {0xEF, 0xBF, 0xBF}},
++      {u"\xD800", {0xED, 0xA0, 0x80}},
++      {u"\xDBFF", {0xED, 0xAF, 0xBF}},
++      {u"\xDC00", {0xED, 0xB0, 0x80}},
++      {u"\xDFFF", {0xED, 0xBF, 0xBF}},
++      {u"\xD800\xDC00", {0xF0, 0x90, 0x80, 0x80}},
++      {u"\xD83D\xDE00", {0xF0, 0x9F, 0x98, 0x80}},
++      {u"\xDBFF\xDFFF", {0xF4, 0x8F, 0xBF, 0xBF}},
++      // Reversed, or three in a row: the first, or the last, is alone.
++      {u"\xDC00\xD800", {0xED, 0xB0, 0x80, 0xED, 0xA0, 0x80}},
++      {u"\xD800\xD83D\xDE00", {0xED, 0xA0, 0x80, 0xF0, 0x9F, 0x98, 0x80}},
++  };
++  std::string problems;
++  for (const Known& entry : known) {
++    if (EncodeWtf8(entry.units) != entry.bytes) {
++      problems += "  encoding " + std::to_string(entry.units.size()) +
++                  " units gives " + ShowBytes(EncodeWtf8(entry.units)) +
++                  ", not " + ShowBytes(entry.bytes) + "\n";
++    }
++    std::u16string back;
++    bool lone;
++    std::string why;
++    if (!DecodeWtf8(entry.bytes, &back, &lone, &why) || back != entry.units ||
++        lone != HasLoneSurrogate(entry.units)) {
++      problems += "  the strict decoder misreads " + ShowBytes(entry.bytes) +
++                  why + "\n";
++    }
++  }
++  const std::vector<uint8_t> refused[] = {
++      {0xC0, 0x80},                          // overlong NUL
++      {0xE0, 0x80, 0x80},                    // overlong
++      {0xF0, 0x80, 0x80, 0x80},              // overlong
++      {0xF4, 0x90, 0x80, 0x80},              // above U+10FFFF
++      {0x80},                                // a stray continuation
++      {0xE2, 0x82},                          // cut short
++      {0xED, 0xA0, 0x80, 0xED, 0xB0, 0x80},  // a pair as two three-byte forms
++  };
++  for (const std::vector<uint8_t>& bytes : refused) {
++    std::u16string back;
++    bool lone;
++    std::string why;
++    if (DecodeWtf8(bytes, &back, &lone, &why))
++      problems += "  the strict decoder took " + ShowBytes(bytes) + "\n";
++  }
++  std::string failures;
++  Report("reference encoder", problems, &failures);
++  FailIfAny(failures);
++}
++
++// The bytes of the source blob of each script are the original's, for the
++// texts a source can be made of.
++UNINITIALIZED_TEST(RebJsScriptSourceIsInTheStream) {
++  using Kind = RebJsRun::TextKind;
++  std::vector<ScriptCase> cases;
++  const auto add = [&cases](const std::string& name, const std::u16string& text,
++                            Kind kind, const std::string& url = "",
++                            const std::u16string& url_units = u"") {
++    cases.push_back({name, text, kind, url, url_units});
++  };
++  const std::u16string tail = u" */ mark(1);";
++  add("empty", u"", Kind::kTwoByte);
++  add("one-byte", u"mark(1);", Kind::kOneByte);
++  add("latin-1", u"/* éÿ\x80 " + tail, Kind::kOneByte);
++  add("two-byte", u"/* α€中￿߿ࠀ" + tail, Kind::kTwoByte);
++  add("surrogate pairs", u"/* \xD83D\xDE00\xD800\xDC00\xDBFF\xDFFF" + tail,
++      Kind::kTwoByte);
++  add("a lone high surrogate",
++      u"/* a\xD800"
++      u"b" +
++          tail,
++      Kind::kTwoByte);
++  add("a lone low surrogate",
++      u"/* a\xDC00"
++      u"b" +
++          tail,
++      Kind::kTwoByte);
++  add("a lone high surrogate before the end of the comment",
++      u"/* a\xD83D" + tail, Kind::kTwoByte);
++  add("a lone low surrogate at the start of a comment", u"/*\xDC00 */ mark(1);",
++      Kind::kTwoByte);
++  add("a lone high surrogate at the end of the source", u"mark(1);\n//\xD800",
++      Kind::kTwoByte);
++  add("a low and a high surrogate", u"/* \xDC00\xD800" + tail, Kind::kTwoByte);
++  add("a lone high then a pair", u"/* \xD800\xD83D\xDE00" + tail,
++      Kind::kTwoByte);
++  add("a pair then a lone low", u"/* \xD83D\xDE00\xDE00" + tail,
++      Kind::kTwoByte);
++  {
++    std::u16string nul = u"/* a";
++    nul.push_back(char16_t{0});
++    nul += u"b" + tail;
++    add("a NUL", nul, Kind::kTwoByte);
++  }
++  add("a cons string", u"/* " + Repeat(u"abé\xD83D\xDE00\xD800z", 400) + tail,
++      Kind::kCons);
++  add("an external string",
++      u"/* " + Repeat(u"中\xDC00q\xD83D\xDE00", 5000) + tail,
++      Kind::kExternalTwoByte);
++  add("a named script", u"mark(1);", Kind::kOneByte,
++      "https://example.test/dir/a.js", u"https://example.test/dir/a.js");
++  add("a name with other characters", u"mark(1);", Kind::kOneByte,
++      "https://\xE4\xBE\x8B.test/\xC3\xA9.js", u"https://例.test/é.js");
++  // Several million units, with pairs and lone surrogates that fall on every
++  // record boundary of the blob (2040 bytes) and on the reader's window.
++  add("five million one-byte units",
++      u"/*" + Repeat(u"abcdefg hijéÿ", 5000000) + tail, Kind::kOneByte);
++  add("three million two-byte units",
++      u"/*" + Repeat(u"aα€\xD83D\xDE00\xD800z\xDC00\xD83D\xDC00中", 3000000) +
++          tail,
++      Kind::kTwoByte);
++  add("four million units as a cons string",
++      u"/*" + Repeat(u"x\xD83D\xDE00\xDBFFyé", 4000000) + tail, Kind::kCons);
++
++  RebJsRun run;
++  std::vector<int> ids;
++  std::string problems;
++  for (const ScriptCase& test : cases) {
++    const RunResult outcome = run.ScriptText(
++        test.text, test.kind, test.url.empty() ? nullptr : test.url.c_str());
++    if (!outcome.ok) {
++      problems +=
++          "  " + test.name + ": the script failed: " + outcome.error + "\n";
++    }
++    ids.push_back(run.LastScriptId());
++  }
++  const Capture capture = run.Finish();
++  DumpStream("script-source", run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  const StreamData& stream = verdict.stream;
++  for (size_t at = 0; at < cases.size(); ++at) {
++    const ScriptCase& test = cases[at];
++    const auto script = stream.scripts.find(static_cast<uint32_t>(ids[at]));
++    if (script == stream.scripts.end()) {
++      problems += "  " + test.name + ": no js_script\n";
++      continue;
++    }
++    const ScriptDef& def = script->second;
++    const auto source = stream.blobs.find(def.source_blob);
++    if (source == stream.blobs.end() ||
++        source->second.kind != kBlobSourceText) {
++      problems += "  " + test.name + ": no source_text blob\n";
++      continue;
++    }
++    const std::vector<uint8_t> expected = EncodeWtf8(test.text);
++    if (source->second.bytes != expected) {
++      problems += "  " + test.name + ": the source bytes differ from the " +
++                  "original (" + std::to_string(source->second.bytes.size()) +
++                  " bytes against " + std::to_string(expected.size()) + ")\n";
++    }
++    if (def.length != test.text.size()) {
++      problems += "  " + test.name + ": the length is " +
++                  std::to_string(def.length) + ", not " +
++                  std::to_string(test.text.size()) + "\n";
++    }
++    if (((def.flags & kScriptLoneSurrogates) != 0) !=
++        HasLoneSurrogate(test.text)) {
++      problems += "  " + test.name + ": the lone surrogate flag is wrong\n";
++    }
++    if ((def.flags & (kScriptEval | kScriptModule | kScriptNoSource |
++                      kScriptFunctionConstructor)) != 0) {
++      problems += "  " + test.name + ": flags " + std::to_string(def.flags) +
++                  " on a plain script\n";
++    }
++    if (test.url.empty()) {
++      if (def.name_blob != 0)
++        problems += "  " + test.name + ": a name for a script with none\n";
++    } else {
++      const auto name = stream.blobs.find(def.name_blob);
++      if (name == stream.blobs.end() ||
++          name->second.bytes != EncodeWtf8(test.url_units)) {
++        problems += "  " + test.name + ": the name differs\n";
++      }
++    }
++  }
++  uint64_t source_bytes = 0;
++  for (const ScriptCase& test : cases)
++    source_bytes += EncodeWtf8(test.text).size();
++  std::printf("REB_JS_SCRIPT_SOURCES cases=%zu source_bytes=%llu words=%llu\n",
++              cases.size(), static_cast<unsigned long long>(source_bytes),
++              static_cast<unsigned long long>(capture.words.size()));
++  PrintScriptStats("source_cases");
++  std::string failures;
++  Report("script source", problems, &failures);
++  FailIfAny(failures);
++}
++
++// Every eval of a loop has a text of its own, so every one is a script of its
++// own, written once, with the eval flag. The Function constructor has its own
++// flag.
++UNINITIALIZED_TEST(RebJsEvalScriptsAreWrittenOnceEach) {
++  constexpr int kEvals = 1000;
++  RebJsRun run;
++  const RunResult outcome = run.Script(R"JS(
++var total = 0;
++for (var i = 0; i < 1000; i++) {
++  total += eval('var v' + i + ' = ' + i + '; /* e' + i + ' */ v' + i);
++}
++var indirect = (0, eval)('1 + 1 /* indirect */');
++var made = new Function('a', 'return a + 1 /* made */');
++made(1);
++mark(1);
++)JS");
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  DumpStream("script-evals", run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  std::map<std::u16string, int> evals;
++  int function_constructors = 0;
++  for (const auto& [id, def] : verdict.stream.scripts) {
++    std::u16string units;
++    bool lone;
++    std::string why;
++    const auto blob = verdict.stream.blobs.find(def.source_blob);
++    if (blob == verdict.stream.blobs.end() ||
++        !DecodeWtf8(blob->second.bytes, &units, &lone, &why)) {
++      continue;
++    }
++    if ((def.flags & kScriptEval) != 0) {
++      ++evals[units];
++      if (def.name_blob != 0)
++        problems += "  an eval has a name\n";
++    }
++    if ((def.flags & kScriptFunctionConstructor) != 0) {
++      ++function_constructors;
++      if (units.find(u"made") == std::u16string::npos)
++        problems += "  the Function constructor script is another\n";
++    }
++  }
++  for (int i = 0; i < kEvals; ++i) {
++    const std::string text = "var v" + std::to_string(i) + " = " +
++                             std::to_string(i) + "; /* e" + std::to_string(i) +
++                             " */ v" + std::to_string(i);
++    const auto found = evals.find(std::u16string(text.begin(), text.end()));
++    if (found == evals.end()) {
++      problems += "  eval " + std::to_string(i) + " has no script\n";
++    } else if (found->second != 1) {
++      problems += "  eval " + std::to_string(i) + " has " +
++                  std::to_string(found->second) + " scripts\n";
++    }
++  }
++  const std::string indirect = "1 + 1 /* indirect */";
++  if (evals.count(std::u16string(indirect.begin(), indirect.end())) != 1)
++    problems += "  the indirect eval has no script\n";
++  if (evals.size() != static_cast<size_t>(kEvals) + 1) {
++    problems += "  " + std::to_string(evals.size()) + " eval scripts, not " +
++                std::to_string(kEvals + 1) + "\n";
++  }
++  if (function_constructors != 1)
++    problems += "  the Function constructor has no script\n";
++  std::printf("REB_JS_SCRIPT_EVALS evals=%zu function_constructors=%d\n",
++              evals.size(), function_constructors);
++  PrintScriptStats("evals");
++  std::string failures;
++  Report("eval scripts", problems, &failures);
++  FailIfAny(failures);
++}
++
++// One script compiled once and run in three realms is one js_script, and the
++// functions that run in two realms are one js_function each.
++UNINITIALIZED_TEST(RebJsScriptOfTwoRealmsIsWrittenOnce) {
++  RebJsRun run;
++  const size_t second = run.CreateContext(0);
++  const size_t third = run.CreateContext(7);
++  int id = 0;
++  const RunResult outcome = run.ScriptInRealms(
++      "function f() { mark(2); } f(); mark(1); /* the same text */",
++      {0, second, third, 0}, &id);
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the script failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  DumpStream("script-two-realms", run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  const StreamData& stream = verdict.stream;
++  const size_t records = CountRecords(capture.words, kJsScript);
++  if (records != 1) {
++    problems += "  " + std::to_string(records) +
++                " js_script records for a script that ran in four realm "
++                "visits\n";
++  }
++  if (stream.scripts.count(static_cast<uint32_t>(id)) != 1)
++    problems += "  the script has no js_script\n";
++  std::set<uint64_t> realms;
++  size_t functions_of_script = 0;
++  for (const Token& token : stream.tokens) {
++    if (token.kind == Tok::kRealm)
++      realms.insert(token.value);
++  }
++  for (const auto& [number, def] : stream.functions) {
++    if (def.script_id == id)
++      ++functions_of_script;
++  }
++  if (realms.size() < 3)
++    problems += "  the script did not run in three realms\n";
++  if (functions_of_script != 2) {
++    problems += "  " + std::to_string(functions_of_script) +
++                " js_function records for the script's two functions\n";
++  }
++  if (run.marks != std::vector<int32_t>{2, 1, 2, 1, 2, 1, 2, 1})
++    problems += "  the marks are not those of four runs\n";
++  PrintScriptStats("two_realms");
++  std::string failures;
++  Report("two realms", problems, &failures);
++  FailIfAny(failures);
++}
++
++// The decoder refuses a stream whose scripts are wrong: a function with no
++// script before it, a script twice, a length or a lone surrogate flag that the
++// bytes do not bear out, and a source that is no UTF-8.
++UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
++  RebJsRun run;
++  const RunResult outcome =
++      run.ScriptText(u"/* \xD800 */ function f() { mark(2); } f(); mark(1);",
++                     RebJsRun::TextKind::kTwoByte, "main.js");
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  const std::vector<uint64_t> good = capture.words;
++  const StreamData clean = ParseStream(good);
++  if (!clean.problem.empty())
++    problems += "  the unmutated stream is malformed: " + clean.problem + "\n";
++  const size_t script_at = FindRecord(good, kJsScript);
++  if (script_at == good.size()) {
++    problems += "  no js_script to mutate\n";
++  } else {
++    const auto refused = [&problems](const char* what,
++                                     const std::vector<uint64_t>& words,
++                                     const char* expected) {
++      const StreamData data = ParseStream(words);
++      if (data.problem.find(expected) == std::string::npos) {
++        problems += std::string("  ") + what + ": the stream's problem is \"" +
++                    data.problem + "\", not one that holds \"" + expected +
++                    "\"\n";
++      }
++    };
++    {
++      // The record becomes a time record, which the decoder ignores: the
++      // function that names the script has none before it.
++      std::vector<uint64_t> words = good;
++      words[script_at] =
++          (words[script_at] & ~(uint64_t{0x3f} << 56)) | (uint64_t{0x02} << 56);
++      refused("no js_script", words, "which has no js_script before it");
++    }
++    {
++      std::vector<uint64_t> words = good;
++      words.insert(words.begin() + script_at + 5, good.begin() + script_at,
++                   good.begin() + script_at + 5);
++      refused("a js_script twice", words, "is written twice");
++    }
++    {
++      std::vector<uint64_t> words = good;
++      words[script_at + 2] += 1;
++      refused("a wrong length", words, "UTF-16 units");
++    }
++    {
++      std::vector<uint64_t> words = good;
++      words[script_at + 4] ^= kScriptLoneSurrogates;
++      refused("a wrong lone surrogate flag", words, "lone surrogate flag");
++    }
++    {
++      std::vector<uint64_t> words = good;
++      words[script_at + 1] = 0;
++      refused("no source blob", words, "names no source_text blob");
++    }
++    {
++      // The first byte of the source becomes a continuation byte. The source is
++      // the first source_text blob: blob_begin, its two words, then the first
++      // blob_data record's header and its first word.
++      std::vector<uint64_t> words = good;
++      const size_t begin_at = FindRecord(words, kBlobBegin, 0, kBlobSourceText);
++      if (begin_at + 4 >= words.size()) {
++        problems += "  no source blob to corrupt\n";
++      } else {
++        words[begin_at + 4] =
++            (words[begin_at + 4] & ~uint64_t{0xff}) | uint64_t{0x80};
++        refused("a source that is no UTF-8", words, "is not UTF-8");
++      }
++    }
++  }
++  std::string failures;
++  Report("script mistakes", problems, &failures);
++  FailIfAny(failures);
++}
++
++// A script whose text V8 no longer has gets blob 0 and a flag, not silence.
++UNINITIALIZED_TEST(RebJsScriptWithoutSourceSaysSo) {
++  RebJsRun run;
++  int id = 0;
++  const RunResult outcome = run.ScriptWithoutSource("mark(1);", &id);
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the script failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  const StreamData stream = ParseStream(capture.words);
++  if (!stream.problem.empty())
++    problems += "  malformed stream: " + stream.problem + "\n";
++  const auto script = stream.scripts.find(static_cast<uint32_t>(id));
++  if (script == stream.scripts.end()) {
++    problems += "  no js_script for a script without a source\n";
++  } else {
++    const ScriptDef& def = script->second;
++    if ((def.flags & kScriptNoSource) == 0)
++      problems += "  the no source flag is clear\n";
++    if (def.source_blob != 0 || def.length != 0)
++      problems += "  a source blob or a length for no source\n";
++  }
++  PrintScriptStats("no_source");
++  std::string failures;
++  Report("no source", problems, &failures);
++  FailIfAny(failures);
++}
++
++// What the scripts cost: the stream's words for sources against the sizes of
++// the sources, and the time of compiling and running a large source with
++// recording and without. Printed, never asserted.
++UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
++  struct Sample {
++    const char* name;
++    std::u16string text;
++    RebJsRun::TextKind kind;
++  };
++  const std::u16string tail = u" */ mark(1);";
++  const Sample samples[] = {
++      {"one-byte-1M", u"/*" + Repeat(u"abcdefg hijéÿ", 1000000) + tail,
++       RebJsRun::TextKind::kOneByte},
++      {"two-byte-3M",
++       u"/*" + Repeat(u"aα€\xD83D\xDE00\xD800z\xDC00\xD83D\xDC00中", 3000000) +
++           tail,
++       RebJsRun::TextKind::kTwoByte},
++  };
++  std::string problems;
++  for (const Sample& sample : samples) {
++    double milliseconds[2] = {0, 0};
++    uint64_t words = 0;
++    uint64_t blob_bytes = 0;
++    for (int recording = 0; recording < 2; ++recording) {
++      RunOptions options;
++      options.recording = recording != 0;
++      RebJsRun run(options);
++      const auto start = std::chrono::steady_clock::now();
++      const RunResult outcome =
++          run.ScriptText(sample.text, sample.kind, nullptr);
++      milliseconds[recording] = std::chrono::duration<double, std::milli>(
++                                    std::chrono::steady_clock::now() - start)
++                                    .count();
++      if (!outcome.ok)
++        problems += std::string("  ") + sample.name + " failed\n";
++      if (recording != 0) {
++        const Capture capture = run.Finish();
++        words = capture.words.size();
++        const StreamData stream = ParseStream(capture.words);
++        for (const auto& [id, def] : stream.scripts) {
++          const auto blob = stream.blobs.find(def.source_blob);
++          if (blob != stream.blobs.end())
++            blob_bytes += blob->second.bytes.size();
++        }
++      }
++    }
++    std::printf(
++        "REB_JS_SCRIPT_COST %s units=%zu source_bytes=%llu stream_words=%llu "
++        "stock_ms=%.1f recording_ms=%.1f\n",
++        sample.name, sample.text.size(),
++        static_cast<unsigned long long>(blob_bytes),
++        static_cast<unsigned long long>(words), milliseconds[0],
++        milliseconds[1]);
++    std::fflush(stdout);
++  }
++  std::string failures;
++  Report("script cost", problems, &failures);
 +  FailIfAny(failures);
 +}

@@ -247,7 +247,7 @@ record:
 | V8 asks the embedder (code generation from strings, dynamic import, `import.meta`, stack trace formatting, feature switches) | `host_callback` |
 | V8 asks the machine (clock, random seed, `Atomics.wait`, stack and memory limits, locale, time zone) | `host_read` |
 | the embedder changes a buffer page code can read | `host_buffer` |
-| the embedder changes an object that crossed before, or reads one that did not | `host_write`, `host_get` |
+| the embedder changes an object that crossed before, puts work in the queue of microtasks or feeds a streaming compilation, or reads an object that did not cross | `host_write`, `host_get` |
 
 A crossing is written by the thread that crosses, at the place it happens. A
 nested crossing stands between the records of the one that holds it, so the
@@ -336,7 +336,10 @@ later in the group, for a cycle.
 The descriptor is bits 63..56 kind, 55..48 flags, 47..0 size. Flags: bit 0
 shared, bit 1 the object has embedder fields, bit 2 detached, bit 3 content not
 recorded, bit 4 resizable, bit 5 the array has own properties besides its
-elements, which are not recorded. The name cell is a string cell: the
+elements, which are not recorded, bit 6 the content is of a kind this contract
+does not describe (a map, a set, a regular expression, a weak collection and the
+like; the size is then V8's instance type, and the object's entries are reached
+through `host_write` kinds 8 to 13 and `host_get` kind 5). The name cell is a string cell: the
 constructor name of kinds 1, 3 and 10, the name of an error's class, the name of
 a function, the description of a symbol (`undefined` for none), the name of a
 callback; `undefined` otherwise. The extra words are, for a function, one word,
@@ -347,11 +350,12 @@ cell, its byte offset and its type as `int` cells (1 `Int8Array`, 2
 `Int32Array`, 7 `Uint32Array`, 8 `Float32Array`, 9 `Float64Array`, 10
 `BigInt64Array`, 11 `BigUint64Array`, 12 `DataView`, 13 `Float16Array`); for a
 callback, one `int` cell, the kind of call it serves (the table of `host_call`);
-none for anything else.
+for a `Date` (kind 10), the time value as a `double` cell; none for anything
+else.
 
 The size is the array's length, the buffer's or view's byte length, the number
-of properties of kinds 1, 3, 5 and 10 that `host_slots` carries, and for a
-callback the same call kind. `host_slots` carries items in order, each record
+of properties of kinds 3 and 5 that `host_slots` carries, and for a callback
+the same call kind. `host_slots` carries items in order, each record
 saying the index of its first one: the elements of an array, one cell each, or
 for any other object the properties as pairs of a key cell and a value cell,
 with an `attributes` cell before the key when any attribute is set. A key is a
@@ -360,7 +364,11 @@ properties are read; an accessor is a pair whose value is `not kept` for
 reason 4. **Content is recorded the first time an entity crosses towards the
 page** (a result, a settled value, an argument of an entry). An entity that
 crosses first from the page (an argument of a call) has flag bit 3 and no
-content: the page made it and the page replays it.
+content: the page made it and the page replays it. Flag bit 3 is also set
+whatever way they cross for a host object (the embedder made it and replays
+it), a function (it is its script or its callback), a view (it is its buffer
+and a range), a symbol (it is its description), a promise and a proxy (the page
+made them).
 
 A buffer's bytes are `host_buffer` records. A buffer is an `ArrayBuffer`, a
 `SharedArrayBuffer` or the memory of a Wasm instance; a view stands for its
@@ -399,12 +407,21 @@ still counts the cells present.
 call), 3 attribute get, 4 attribute set, 5 indexed query, 6 indexed getter, 7
 indexed descriptor, 8 indexed setter, 9 indexed definer, 10 indexed deleter, 11
 named query, 12 named getter, 13 named descriptor, 14 named setter, 15 named
-definer, 16 named deleter, 17 named enumerator. The receiver is `this`. The key
+definer, 16 named deleter, 17 named enumerator. The interceptor fast paths that
+V8 would take instead, `--fast-api-indexof` and `--fast-api-iterable-to-list`,
+have kinds 18 (indexed index-of: the value, the start and the end index as
+arguments) and 19 (indexed iterable-to-list, no arguments); coverage needs both
+flags off, so a recording that covers has none. The receiver is `this`. The key
 is the property name for a named kind, an `int` for an indexed kind, the new
 target for a constructor, `undefined` otherwise. The arguments are those of an
 operation or constructor, and for a setter, definer or interceptor setter the
-value; nothing for the others. A `host_call` is followed by every record the
-call causes, then by its `host_return`, which names the same callback.
+value; nothing for the others. A definer has the value, the getter and the
+setter as cells, `undefined` for none, and an `int` cell of descriptor flags (as
+for `host_write` kind 3). A `host_call` is followed by every record the call
+causes, then by its `host_return`, which names the same callback. A callback
+that V8 installed itself, such as the accessors of its own objects and the
+functions of the `WebAssembly` namespace, is the page's own business and is not
+a crossing; the embedder's callbacks that V8 reaches through them are.
 
 `host_return` flags: bit 0 the callback threw and the cell is the exception; bit
 1 the embedder terminated execution; bit 2 an interceptor declined (V8 goes on
@@ -434,7 +451,7 @@ itself is not a crossing.
 | --- | --- | --- |
 | 1 | code generation from strings (`eval`, `Function`) | the source cell; 1 or 0 as an `int` cell for allowed; the source cell V8 compiles instead, `undefined` when it keeps the source |
 | 2 | WebAssembly code generation | the source cell; allowed |
-| 3 | dynamic `import()` | the name of the importing script, the specifier, the phase as an `int` cell (0 evaluation, 1 source), the count of attributes as one word, the attribute keys and values as string cells, then the promise it returned as an `object` cell, or `undefined` when it returned nothing |
+| 3 | dynamic `import()` | the name of the importing script, the specifier, the phase as an `int` cell (0 evaluation, 1 source, 2 defer), the count of attributes as one word, the attribute keys and values as string cells, then the promise it returned as an `object` cell, or `undefined` when it returned nothing |
 | 4 | `import.meta` | the object the callback filled, as an `object` cell: the first crossing of that object towards the page, after the callback returned |
 | 5 | `SharedArrayBuffer` constructor enabled | enabled |
 | 6 | WebAssembly module constructor override | handled; the return value cell |
@@ -445,6 +462,8 @@ itself is not a crossing.
 | 11 | WebAssembly source map | the module name as a string cell; the string it returned, `undefined` for none |
 | 12 | ShadowRealm context | the object it returned, as an `object` cell, the first crossing of its global towards the page |
 | 13 | `Error.isError` of an embedder object | the object as an `object` cell; the answer |
+| 14 | resolution of a module request while a module is instantiated | the script ID of the module that asks as an `int` cell (-1 for a synthetic module); the index of the request in it; the phase as an `int` cell (0 evaluation, 1 source, 2 defer); the specifier as a string cell; the count of cells of the attributes array as one word, then those cells; the answer: the script ID of the module the callback returned as an `int` cell (-1 for a synthetic module), or for phase 1 the object it returned as an `object` cell |
+| 15 | evaluation steps of a synthetic module | the module's name as a string cell; the promise the steps returned as an `object` cell, `undefined` for none |
 
 Callbacks of the embedder that only listen (messages, promise rejections,
 exception propagation, uncaught exception aborts) answer nothing page code can
@@ -461,10 +480,10 @@ own.
 | 4 | stack overflow thrown | the bytes of stack used, the stack limit in bytes |
 | 5 | a memory limit refused page code | 1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow; then the size asked for |
 | 6 | configuration, at the start of the stream and again when the embedder tells V8 it changed | flags bit 8 set for a change. Locale name, time zone name, ICU version, time zone data version: string cells, `undefined` when V8 has none; then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
-
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it |
 | 8 | `Temporal.Now` | the nanoseconds since the epoch, as a signed 64-bit integer |
 | 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |
+| 10 | the operating system was asked about local time (`Date` and `Temporal` in a time zone) | flags bits 9..8 which question (0 the offset of local time from UTC, 1 the daylight saving offset, 2 the name of the time zone), bit 10 set when the time asked about is on the UTC clock; the time in milliseconds as the 64 bits of a double; then the answer as the 64 bits of a double, or for question 2 a string cell |
 
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
@@ -480,16 +499,57 @@ enumerable, 8 has configurable), 4 delete (target, key), 5 set the prototype
 (target, prototype), 6 seal or freeze (target, 1 or 2 as an `int` cell), 7 set a
 private property (target, key, value), 8 map set (target, key, value), 9 map
 delete (target, key), 10 map clear (target), 11 set add (target, value), 12 set
-delete (target, value), 13 set clear (target). A key is a string, an `int` or a
-symbol. Writes to an object that has not crossed are not records: its content
-is written when it first crosses. An array's elements written by index are kind
-1 with an `int` key.
+delete (target, value), 13 set clear (target), 14 any other V8 API function that
+changes the page (the name of the function as a string cell, `Class::Method`;
+then the target; then up to two cells; see below), 15 set an accessor property
+(target, key, getter, setter, attributes as an `int` cell), 16 set a native data
+property and 17 set a lazy data property (target, key, attributes as an `int`
+cell, then the entities of the getter and the setter as `int` cells, 0 for none:
+they are callbacks of call kind 3 and 4, which page code reaches as `host_call`).
+A key is a string, an `int` or a symbol. Writes to an object that has not
+crossed are not records: its content is written when it first crosses. An
+array's elements written by index are kind 1 with an `int` key. Objects an
+embedder template instantiates onto a global that crossed (`Context::New` and
+`FromSnapshot` over that global) are kind 14 with the global as target.
+
+Kind 14 names, with the cells after the target: `Function::SetName` (the name),
+`Promise::Then` and `Promise::Catch` (the reaction functions), `Proxy::Revoke`,
+`Module::SetSyntheticModuleExport` (the target is the module's name as a string
+cell; the export name; the value), `ArrayBuffer::SetDetachKey` (the key), and
+the writes of a context to its global: `Context::SetSecurityToken` (the token),
+`UseDefaultSecurityToken`, `DetachGlobal`, `DeepFreeze`,
+`AllowCodeGenerationFromStrings` (the flag), `SetErrorMessageForCodeGenerationFromStrings`
+and `SetErrorMessageForWasmCodeGeneration` (the message). Two inputs of the page
+that no object of it receives have `undefined` for the target. The first,
+`MicrotaskQueue::EnqueueMicrotask`, puts work in the queue: a function as a
+cell, or the entity of the embedder's callback as an `int` cell, followed by the
+data as a cell when the callback has data. What a callback does when it runs is
+recorded where it does it, on the embedder's side, as an entry or a write. The
+second is the calls into a streaming compilation, which start with an `int`
+cell, a number that ties the calls of one compilation together:
+`WasmStreaming::OnBytesReceived` (then the bytes as one string cell, a code unit
+per byte), `Finish`, `Abort` (then the exception as a cell, none when the
+page's promise stays pending), `SetUrl` (then the URL as a string cell) and
+`SetHasCompiledModuleBytes`. `WasmModuleCompilation::Finish` has no number and
+no cells: its bytes had no isolate until then and are in the record of the
+module.
 
 **`host_get`.** The embedder read a property of an entity through the V8 API and
 got an object that is not an entity yet. The object becomes one now, as a first
 crossing from the page, so that the embedder can give it back later as the same
 entity. Read kinds: 1 get by key, 2 get by index (the key is an `int` cell), 3
-get a private property, 4 get the prototype (the key is `undefined`).
+get a private property, 4 get the prototype (the key is `undefined`), 5 any other
+V8 API function that returns an object (the name of the function as a string cell,
+`Class::Method`; the holder; the result). Kind 5 covers `Object::GetOwnPropertyDescriptor`
+(the descriptor object), the element of the array `Object::GetPropertyNames`,
+`GetOwnPropertyNames` and `PreviewEntries` return that is a symbol, the
+elements of `Array::Iterate` (kind 2 with the index), of `Map::AsArray` and of
+`Set::AsArray`, `Map::Get`, `Object::FindInstanceInPrototypeChain`,
+`GetRealNamedProperty`, `GetRealNamedPropertyInPrototypeChain`,
+`Context::Global`, `Context::GetSecurityToken`, `Function::GetBoundFunction`,
+`Promise::Result`, `Proxy::GetTarget`, `Proxy::GetHandler` and
+`ArrayBufferView::Buffer`. A symbol the page made has an entity too, so the
+embedder can give it back as itself.
 
 **`host_label`.** Names what the embedder says it is doing, for the reader of the
 stream. A label stands directly before the `host_enter` or `host_settle` it
@@ -497,42 +557,89 @@ describes, and never changes what the page sees. Kinds: 1 the task (its name),
 2 an event (its type), 3 a timer, 4 a message, 5 a promise settled by a web
 API (the API's name).
 
+### Answering from a stream
+
+A test or a replay installs a `v8::NativeInputSource` (`v8::SetNativeInputSource`).
+Where V8 reads the machine (the clock, the random seed, how an `Atomics.wait`
+ends, the local time offset and daylight saving offset, `Temporal.Now`) the
+source may give the answer and V8 records it as it records a machine answer.
+Everything else a replay answers by itself: it plays the embedder's calls and
+writes from the stream at the places the stream has them, and answers the
+page's calls, V8's questions and the callbacks the stream names with the
+recorded result. The name of the time zone is recorded (`host_read` kind 10,
+question 2) and cannot be given by a source.
+
+`v8::AppendNativeHostLabel` writes a `host_label`. A label is for the reader of
+the stream and changes nothing the page sees.
+
 ### Coverage and what is not recorded
 
-Coverage bit 2 says every crossing in the first table is recorded: V8 runs
-without TurboFan, Maglev and fast API calls, the observers sit where V8 calls the
-embedder or the machine, and every callback the embedder can register is
-wrapped. A value that was not kept is a `not kept` cell, not a silence. What
-page code can still be told without a record of its own is limited to the
-following, and the stream says when each happens:
+Coverage bit 2 says every crossing in the first table is recorded. It is set
+only when the flags in force keep it true: `--reb-recording` on, and TurboFan,
+Maglev, `--turbo-fast-api-calls`, `--fast-api-indexof`,
+`--fast-api-iterable-to-list` and the Wasm fast API off, since a compiled call
+to the embedder would not pass the observers. The observers sit where V8 calls
+the embedder or the machine. The embedder's side is tracked: a function V8
+implements itself is on the page's side, and the callbacks V8 calls directly
+(message listeners, the promise rejection callback, microtask callbacks, the
+callbacks run when microtasks complete and when a call completes) run on the
+embedder's side, so what they do to the page is a crossing.
+
+The embedder reaches the page only through the public V8 API.
+`tools/check-native-api-classification.py` reads the pinned headers of `Object`,
+`Array`, `Map`, `Set`, `Function`, `Promise` and its resolver, `Proxy`,
+`Context`, `ArrayBuffer`, `SharedArrayBuffer`, `ArrayBufferView`, `DataView` and
+`TypedArray` in the native V8 job, and fails on any public method that is not
+one of these three:
+
+- *recorded*: a hook named `Class::Method` in `src/api/api.cc` (the writes and
+  reads above), an entry (`host_enter`), memory compared at each crossing, or a
+  settle;
+- *unobservable by page code*: a bool, a number, a string, a pointer, or a slot
+  only the embedder can write. `SetInternalField` and the aligned pointer
+  functions are here: page code has no way to reach an internal field. A method
+  that returns an object of the page may not be here;
+- *a new object*: made by the embedder and not held by the page, such as
+  `Array::New`. Its content is recorded when it first crosses.
+
+The script also checks that each hook it relies on is still in the source, so
+a patch that renames one fails the job. Classes outside the list (templates,
+`Value`, `Isolate`, `Script`, `Module`) are not read by the script; each
+function of them that changes the page or returns an object of it was reviewed
+by hand, and the ones that did are recorded: `Isolate::EnqueueMicrotask`, the
+calls into a streaming compilation, `Module::SetSyntheticModuleExport`, module
+resolution, a template instantiated over a global that crossed.
+
+A value that was not kept is a `not kept` cell, not a silence. What page code
+can still be told without a record of its own is limited to the following.
 
 1. **The order of racing accesses to shared memory.** Two agents that read and
    write the same `SharedArrayBuffer` or shared Wasm memory without a call
    between them leave no crossing to put a record at. A `host_read` of kind 7
    stands where such a buffer first becomes visible to a second agent, so a
    stream without one has no such race. Writes by other agents are written at
-   the next crossing that compares the buffer, not where they happened.
-2. **The embedder's writes through a V8 API function that has no write kind**
-   (writes through templates, `v8::Object::SetInternalField`, `SetAccessor*`,
-   array and typed-array element setters other than `Set`, `Array::New` filled
-   from a list, `Map::AsArray` and the like). The writes in `host_write` are those
-   of `Object::Set`, `CreateDataProperty`, `DefineOwnProperty`, `DefineProperty`,
-   `Delete`, `SetPrototype`, `SetIntegrityLevel`, `SetPrivate`, and `Map` and
-   `Set` methods.
-3. **Reads by the embedder of page state that bring an object back.** Reads by
-   `Object::Get`, `GetRealNamedProperty`, `GetPrivate` and `GetPrototype` make an
-   entity (`host_get`). An object the embedder reached by another API read
-   (`GetOwnPropertyDescriptor`, `Array` and `Map` lookups, `Context::Global`,
-   `Function::GetBoundFunction`, `Promise::Result`, and so on) has no entity
-   until it crosses; when the embedder then hands it to page code, a replay has
-   a copy.
+   the next crossing that compares the buffer, not where they happened. This
+   can never be recorded without recording every access of every agent.
+2. **Content of an object of a kind this contract does not describe**, which
+   crosses towards the page: a map, a set, a regular expression and the like
+   (flag bit 6, with V8's instance type), an accessor property (reason 4) and a
+   proxy (reason 5). A later version can describe more kinds.
+3. **The own data properties of a host object or of a function the embedder
+   made, at its first crossing.** Flag bit 3 says no content was recorded. The
+   accessors and interceptors of a host object are the embedder's and answer as
+   `host_call`; a data property the embedder gave the object with `Object::Set`
+   before it crossed is not in the stream.
+4. **The bytes of a `WasmModuleCompilation` before `Finish`**, which has no
+   isolate until then. They are in the record of the module.
+5. **How long** a callback, a task or a timer took. Only the order is recorded.
 
-Each item above is a place a *replay* would differ, not a place the page
-learned something unrecorded. What page code learns from outside is always one
-of the crossings in the first table. The text of `Error.stack` of an error the
-embedder made is formatted by the stack trace callback (kind 9), which is a
-record; what a timer's delay or a callback's duration was is not recorded, only
-the order.
+Through the first the page can learn something that no record holds, and the
+stream cannot say where. Through the second and third it learns content that
+the stream marks where it happens and does not hold. The fourth loses nothing
+the page can read, and the fifth is not something the page can read. Nothing
+else the page learns from outside is missing: it is one of the crossings in the
+first table. The text of `Error.stack` of an error the embedder made is
+formatted by the stack trace callback (kind 9), which is a record.
 
 ### Example
 

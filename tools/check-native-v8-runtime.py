@@ -104,6 +104,34 @@ TEST_NAMES = [
     "test-reb-recording/RebRecordingWideFunctionNumber",
     "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
     "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
+    "test-reb-host-inputs/RebHostInputsAreOffByDefault",
+    "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
+    "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",
+    "test-reb-host-inputs/RebHostEveryKindOfCell",
+    "test-reb-host-inputs/RebHostLongStringsAreWholeAndTheLimitIsAValve",
+    "test-reb-host-inputs/RebHostResultCarriesItsContent",
+    "test-reb-host-inputs/RebHostObjectsThatCrossFromThePageHaveNoContent",
+    "test-reb-host-inputs/RebHostNestedEntriesAreTheCallTree",
+    "test-reb-host-inputs/RebHostThrowingCallbackAndThrowingEntry",
+    "test-reb-host-inputs/RebHostBufferChangedInPlaceIsWrittenWhereItChanged",
+    "test-reb-host-inputs/RebHostNewBufferCrossesWithItsBytes",
+    "test-reb-host-inputs/RebHostClockAndSeedAreTheSourcesAndAreRecorded",
+    "test-reb-host-inputs/RebHostEmbedderSettlesAPromise",
+    "test-reb-host-inputs/RebHostRejectingIsAlsoASettle",
+    "test-reb-host-inputs/RebHostFunctionTheEmbedderMadeCrossesAsAFunction",
+    "test-reb-host-inputs/RebHostWhatTheEmbedderQueuesForThePageIsRecorded",
+    "test-reb-host-inputs/RebHostWritesOfTheEmbedderThroughTheApi",
+    "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
+    "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
+    "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
+    "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",
+    "test-reb-host-inputs/RebHostModuleResolutionAndImportMetaAreAsked",
+    "test-reb-host-inputs/RebHostReadsOfTheMachineAreRecordedAndAnswerable",
+    "test-reb-host-inputs/RebHostWasmImportThatReentersThePage",
+    "test-reb-host-inputs/RebHostCostOfACrossing",
+    "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
+    "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
+    "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
 ]
 
 
@@ -292,6 +320,8 @@ def self_test():
             raise AssertionError("Invalid builtins must fail closed")
     check_claim(claim_work_directory, WORK_MARKER, ("running", "failed"), "passed")
     check_gn_cache()
+    subprocess.check_call(["python3", str(ROOT / "tools/check-native-api-classification.py"), "--self-test"])
+    subprocess.check_call(["python3", str(ROOT / "tools/check-native-host-label.py"), "--self-test"])
     print("PASS standalone adapter preserves every production C++ hunk and excludes only embedder GN wiring")
 
 
@@ -598,6 +628,14 @@ def main():
                     run(["git", "apply", "--check", str(temporary)], v8)
                     run(["git", "apply", str(temporary)], v8)
             receipt["patches"].append(entry)
+        # Before the long compile: every public method that touches the page's
+        # objects must be recorded, unobservable or a new object.
+        run(["python3", str(ROOT / "tools/check-native-api-classification.py"), "--v8", str(v8)], ROOT)
+        receipt["api_classification"] = "passed"
+        # The browser-side label header compiles against the patched public
+        # header it calls into (Chromium patch 0071 uses it).
+        run(["python3", str(ROOT / "tools/check-native-host-label.py"), "--v8", str(v8)], ROOT)
+        receipt["host_label_header"] = "passed"
         save_receipt()
         # Temporal alone pulls Rust into this standalone build; guest capture
         # and the public QuickJS fixture do not use the Temporal API. V8 15.7

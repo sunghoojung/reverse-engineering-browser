@@ -287,7 +287,17 @@ it.
   use it only on owned or explicitly authorized targets, never for passive
   observation of a public site. Its files are user-only, `capture clear` removes
   them, evidence packages never contain them, and it stops visibly at the
-  artifact receiver's disk reserve. See
+  artifact receiver's disk reserve. It also holds every value that crosses
+  between the page's code and the browser or the machine: what the page's
+  code passes to the browser's functions and what they return (cookies, form
+  and storage values, request and response data the page handled), what the
+  browser writes into the page's objects and queues for it, the bytes it feeds
+  a streaming compile, the clock, the random seed and local time. These values
+  exist only in the recording, are never copied into logs, the event store,
+  evidence packages or MCP results below the content permission, and are as
+  sensitive as the request bodies beside them. The limits are values, not
+  records: a value is whole unless it passes a safety valve for what no machine
+  could hold, and then the stream says so. See
   [Native recording stream](protocol/native-recording-stream-v1.md).
 - Enable sensitive capture only when the authorization for that session
   specifically covers the data being collected. Keep the capture bounded, audit

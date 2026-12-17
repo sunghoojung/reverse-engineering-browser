@@ -295,7 +295,7 @@ index d94d60b..1dda4d0 100644
    template <bool is_construct, typename ArgT>
      requires(std::is_same_v<ArgT, DirectHandle<Object>> ||
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 7249852..cd6c556 100644
+index 7249852..aa649aa 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
 @@ -69,6 +69,9 @@
@@ -419,7 +419,7 @@ index 7249852..cd6c556 100644
                                     RCCId::kAPI_Module_SetSyntheticModuleExport};
 +  // The value a page's code reads from the module later comes from the
 +  // embedder: a write (kind 14), named by the module's name.
-+  RebApiScope reb_scope(i_isolate, "Module::SetSyntheticModuleExport");
++  i::RebApiScope reb_scope(i_isolate, "Module::SetSyntheticModuleExport");
 +  reb_scope.WriteOther(
 +      i::direct_handle(i::Cast<i::SyntheticModule>(self)->name(), i_isolate),
 +      i_export_name, i_export_value);
@@ -543,7 +543,20 @@ index 7249852..cd6c556 100644
  }
  
  MaybeLocal<Value> v8::Object::GetPrivate(Local<Context> context,
-@@ -5055,7 +5191,13 @@ Local<Value> v8::Object::GetPrototype() {
+@@ -5043,7 +5179,11 @@ MaybeLocal<Value> v8::Object::GetOwnPropertyDescriptor(Local<Context> context,
+   if (!found.FromJust()) {
+     return v8::Undefined(reinterpret_cast<v8::Isolate*>(i_isolate));
+   }
+-  return api_scope.Escape(Utils::ToLocal(desc.ToObject(i_isolate)));
++  i::RebApiScope reb_scope(i_isolate, "Object::GetOwnPropertyDescriptor");
++  return RebNoteGetOther(
++      reb_scope, obj,
++      api_scope.EscapeMaybe(MaybeLocal<Value>(
++          Utils::ToLocal(desc.ToObject(i_isolate)))));
+ }
+ 
+ Local<Value> v8::Object::GetPrototype() {
+@@ -5055,7 +5195,13 @@ Local<Value> v8::Object::GetPrototype() {
      iter.Advance();
    }
    DCHECK(!i::IsJSGlobalObject(*i::PrototypeIterator::GetCurrent(iter)));
@@ -558,7 +571,7 @@ index 7249852..cd6c556 100644
  }
  
  namespace {
-@@ -5103,6 +5245,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
+@@ -5103,6 +5249,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
  Maybe<bool> v8::Object::SetPrototype(Local<Context> context,
                                       Local<Value> value) {
    static constexpr bool from_javascript = true;
@@ -568,7 +581,7 @@ index 7249852..cd6c556 100644
    return SetPrototypeImpl(this, context, value, from_javascript);
  }
  
-@@ -5116,8 +5261,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
+@@ -5116,8 +5265,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
         !iter.IsAtEnd(); iter.Advance()) {
      if (IsJSObject(iter.GetCurrent()) &&
          tmpl_info->IsTemplateFor(iter.GetCurrent<i::JSObject>())) {
@@ -583,7 +596,19 @@ index 7249852..cd6c556 100644
      }
    }
    return {};
-@@ -5196,6 +5346,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
+@@ -5150,7 +5304,10 @@ MaybeLocal<Array> v8::Object::GetPropertyNames(
+          self->map()->EnumLength() == 0 ||
+          self->map()->instance_descriptors()->enum_cache()->keys() != *value);
+   auto result = i_isolate->factory()->NewJSArrayWithElements(value);
+-  return api_scope.Escape(Utils::ToLocal(result));
++  Local<Array> names = api_scope.Escape(Utils::ToLocal(result));
++  i::RebApiScope reb_scope(i_isolate, "Object::GetPropertyNames");
++  RebNoteArrayElements(reb_scope, self, names);
++  return names;
+ }
+ 
+ MaybeLocal<Array> v8::Object::GetOwnPropertyNames(Local<Context> context) {
+@@ -5196,6 +5353,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
    auto self = Utils::OpenDirectHandle(this);
    i::JSReceiver::IntegrityLevel i_level =
        level == IntegrityLevel::kFrozen ? i::FROZEN : i::SEALED;
@@ -595,7 +620,7 @@ index 7249852..cd6c556 100644
    return i::JSReceiver::SetIntegrityLevel(i_isolate, self, i_level,
                                            i::kThrowOnError);
  }
-@@ -5204,6 +5359,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
+@@ -5204,6 +5366,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
    auto i_isolate = i::Isolate::Current();
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -604,7 +629,7 @@ index 7249852..cd6c556 100644
    if (i::IsJSProxy(*self)) {
      EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
      return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
-@@ -5228,6 +5385,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
+@@ -5228,6 +5392,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
                                     RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -613,7 +638,7 @@ index 7249852..cd6c556 100644
    return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
                                            i::LanguageMode::kSloppy);
  }
-@@ -5258,6 +5417,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
+@@ -5258,6 +5424,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
    auto i_isolate = i::Isolate::Current();
    EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
@@ -622,7 +647,7 @@ index 7249852..cd6c556 100644
    return i::JSReceiver::DeleteElement(i_isolate, self, index);
  }
  
-@@ -5323,6 +5484,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
+@@ -5323,6 +5491,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
    desc.set_set(setter_i);
  
    auto name_i = v8::Utils::OpenDirectHandle(*name);
@@ -632,7 +657,7 @@ index 7249852..cd6c556 100644
    // DefineOwnProperty might still throw if the receiver is a JSProxy and it
    // might fail if the receiver is non-extensible or already has this property
    // as non-configurable.
-@@ -5337,6 +5501,13 @@ Maybe<bool> Object::SetNativeDataProperty(
+@@ -5337,6 +5508,13 @@ Maybe<bool> Object::SetNativeDataProperty(
      v8::Local<Value> data, PropertyAttribute attributes,
      SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
@@ -646,7 +671,7 @@ index 7249852..cd6c556 100644
    return ObjectSetAccessor(context, this, name, getter, setter, data,
                             attributes, false, getter_side_effect_type,
                             setter_side_effect_type);
-@@ -5347,6 +5518,12 @@ Maybe<bool> Object::SetLazyDataProperty(
+@@ -5347,6 +5525,12 @@ Maybe<bool> Object::SetLazyDataProperty(
      AccessorNameGetterCallback getter, v8::Local<Value> data,
      PropertyAttribute attributes, SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
@@ -659,7 +684,7 @@ index 7249852..cd6c556 100644
    return ObjectSetAccessor(context, this, name, getter,
                             static_cast<AccessorNameSetterCallbackV2>(nullptr),
                             data, attributes, true, getter_side_effect_type,
-@@ -5435,7 +5612,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
+@@ -5435,7 +5619,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
@@ -670,7 +695,7 @@ index 7249852..cd6c556 100644
  }
  
  Maybe<PropertyAttribute>
-@@ -5475,7 +5654,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
+@@ -5475,7 +5661,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
@@ -680,7 +705,7 @@ index 7249852..cd6c556 100644
  }
  
  Maybe<PropertyAttribute> v8::Object::GetRealNamedPropertyAttributes(
-@@ -5787,6 +5967,8 @@ void Function::SetName(v8::Local<v8::String> name) {
+@@ -5787,6 +5974,8 @@ void Function::SetName(v8::Local<v8::String> name) {
    auto self = Utils::OpenDirectHandle(this);
    if (!IsJSFunction(*self)) return;
    auto func = i::Cast<i::JSFunction>(self);
@@ -689,7 +714,7 @@ index 7249852..cd6c556 100644
    i::DisallowJavascriptExecutionDebugOnly no_execution;
    i::DisallowExceptionsDebugOnly no_exceptions;
    func->shared()->SetName(*Utils::OpenDirectHandle(*name));
-@@ -5922,6 +6104,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
+@@ -5922,6 +6111,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
      auto bound_function = i::Cast<i::JSBoundFunction>(self);
      auto bound_target_function = i::direct_handle(
          bound_function->bound_target_function(), i::Isolate::Current());
@@ -698,7 +723,7 @@ index 7249852..cd6c556 100644
      return Utils::CallableToLocal(bound_target_function);
    }
    return v8::Undefined(reinterpret_cast<v8::Isolate*>(i::Isolate::Current()));
-@@ -6910,6 +7094,7 @@ Local<Context> v8::Context::New(
+@@ -6910,6 +7101,7 @@ Local<Context> v8::Context::New(
      v8::MicrotaskQueue* microtask_queue,
      v8::DeserializeContextDataCallback context_callback_deserializer,
      v8::DeserializeAPIWrapperCallback api_wrapper_deserializer) {
@@ -706,7 +731,7 @@ index 7249852..cd6c556 100644
    return NewContext(
        external_isolate, extensions, global_template, global_object, 0,
        i::DeserializeEmbedderFieldsCallback(internal_fields_deserializer,
-@@ -6931,6 +7116,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
+@@ -6931,6 +7123,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
            index_including_default_context)) {
      return {};
    }
@@ -714,7 +739,7 @@ index 7249852..cd6c556 100644
    return NewContext(
        external_isolate, extensions, MaybeLocal<ObjectTemplate>(), global_object,
        index_including_default_context,
-@@ -6973,11 +7159,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
+@@ -6973,11 +7166,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
  void v8::Context::SetSecurityToken(Local<Value> token) {
    auto env = Utils::OpenDirectHandle(this);
    auto token_handle = Utils::OpenDirectHandle(*token);
@@ -728,7 +753,28 @@ index 7249852..cd6c556 100644
    env->set_security_token(env->global_object());
  }
  
-@@ -7338,6 +7526,8 @@ v8::Local<v8::Object> Context::Global() {
+@@ -6985,7 +7180,11 @@ Local<Value> v8::Context::GetSecurityToken() {
+   auto env = Utils::OpenDirectHandle(this);
+   i::Isolate* i_isolate = i::Isolate::Current();
+   i::Tagged<i::Object> security_token = env->security_token();
+-  return Utils::ToLocal(i::direct_handle(security_token, i_isolate));
++  i::DirectHandle<i::Object> token = i::direct_handle(security_token, i_isolate);
++  // The default token is the global object, which the embedder reaches here.
++  i::RebApiScope reb_scope(i_isolate, "Context::GetSecurityToken");
++  reb_scope.GetOther(i::direct_handle(env->global_proxy(), i_isolate), token);
++  return Utils::ToLocal(token);
+ }
+ 
+ namespace {
+@@ -7298,6 +7497,7 @@ Maybe<void> Context::DeepFreeze(DeepFreezeDelegate* delegate) {
+   Local<Context> context = Utils::ToLocal(env);
+   EnterV8NoScriptScope<> api_scope{i_isolate, context,
+                                    RCCId::kAPI_Context_DeepFreeze};
++  RebNoteContextWrite("Context::DeepFreeze", env);
+   ObjectVisitorDeepFreezer vfreezer(i_isolate, delegate);
+   if (!vfreezer.DeepFreeze(env)) return {};
+   return JustVoid();
+@@ -7338,6 +7538,8 @@ v8::Local<v8::Object> Context::Global() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    i::DirectHandle<i::JSObject> global(context->global_proxy(), i_isolate);
@@ -737,7 +783,7 @@ index 7249852..cd6c556 100644
    return Utils::ToLocal(global);
  }
  
-@@ -7345,6 +7535,7 @@ void Context::DetachGlobal() {
+@@ -7345,6 +7547,7 @@ void Context::DetachGlobal() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -745,7 +791,7 @@ index 7249852..cd6c556 100644
    i_isolate->DetachGlobal(context);
  }
  
-@@ -7359,6 +7550,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
+@@ -7359,6 +7562,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -754,7 +800,7 @@ index 7249852..cd6c556 100644
    context->set_allow_code_gen_from_strings(
        i::ReadOnlyRoots(i_isolate).boolean_value(allow));
  }
-@@ -7371,12 +7564,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
+@@ -7371,12 +7576,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
  void Context::SetErrorMessageForCodeGenerationFromStrings(Local<String> error) {
    auto context = Utils::OpenDirectHandle(this);
    auto error_handle = Utils::OpenDirectHandle(*error);
@@ -771,7 +817,7 @@ index 7249852..cd6c556 100644
    context->set_error_message_for_wasm_code_gen(*error_handle);
  }
  
-@@ -8509,6 +8706,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
+@@ -8509,6 +8718,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
                                 void* callback_data) {
    auto array = Utils::OpenDirectHandle(this);
    i::Isolate* isolate = i::Isolate::Current();
@@ -784,7 +830,7 @@ index 7249852..cd6c556 100644
    i::FastIterateResult fast_result =
        i::FastIterateArray(array, isolate, callback, callback_data);
    if (fast_result == i::FastIterateResult::kException) return {};
-@@ -8586,6 +8789,8 @@ void Map::Clear() {
+@@ -8586,6 +8801,8 @@ void Map::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -793,7 +839,21 @@ index 7249852..cd6c556 100644
    i::JSMap::Clear(i_isolate, self);
  }
  
-@@ -8605,6 +8810,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
+@@ -8594,8 +8811,11 @@ MaybeLocal<Value> Map::Get(Local<Context> context, Local<Value> key) {
+   i::Isolate* i_isolate = api_scope.i_isolate();
+   auto self = Utils::OpenDirectHandle(this);
+   i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
+-  return api_scope.EscapeMaybe(i::Execution::CallBuiltin(
+-      i_isolate, i_isolate->map_get(), self, base::VectorOf(args)));
++  i::RebApiScope reb_scope(i_isolate, "Map::Get");
++  return RebNoteGetOther(
++      reb_scope, self,
++      api_scope.EscapeMaybe(i::Execution::CallBuiltin(
++          i_isolate, i_isolate->map_get(), self, base::VectorOf(args))));
+ }
+ 
+ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
+@@ -8605,6 +8825,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key),
                                         Utils::OpenDirectHandle(*value)};
@@ -802,7 +862,7 @@ index 7249852..cd6c556 100644
    return api_scope.EscapeMaybe(i::Cast<i::JSMap>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->map_set(), self, base::VectorOf(args))));
  }
-@@ -8629,6 +8836,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
+@@ -8629,6 +8851,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -811,7 +871,7 @@ index 7249852..cd6c556 100644
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->map_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8691,8 +8900,11 @@ Local<Array> Map::AsArray() const {
+@@ -8691,8 +8915,11 @@ Local<Array> Map::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -824,7 +884,7 @@ index 7249852..cd6c556 100644
  }
  
  Local<v8::Set> v8::Set::New(Isolate* v8_isolate) {
-@@ -8713,6 +8925,8 @@ void Set::Clear() {
+@@ -8713,6 +8940,8 @@ void Set::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -833,7 +893,7 @@ index 7249852..cd6c556 100644
    i::JSSet::Clear(i_isolate, self);
  }
  
-@@ -8721,6 +8935,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
+@@ -8721,6 +8950,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -842,7 +902,7 @@ index 7249852..cd6c556 100644
    return api_scope.EscapeMaybe(i::Cast<i::JSSet>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->set_add(), self, base::VectorOf(args))));
  }
-@@ -8745,6 +8961,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
+@@ -8745,6 +8976,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -851,7 +911,7 @@ index 7249852..cd6c556 100644
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->set_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8792,8 +9010,11 @@ Local<Array> Set::AsArray() const {
+@@ -8792,8 +9025,11 @@ Local<Array> Set::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -864,7 +924,7 @@ index 7249852..cd6c556 100644
  }
  
  MaybeLocal<Promise::Resolver> Promise::Resolver::New(Local<Context> context) {
-@@ -8834,6 +9055,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
+@@ -8834,6 +9070,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -876,7 +936,7 @@ index 7249852..cd6c556 100644
  
    // TODO(434637746): Drop this CHECK when the bug is fixed.
    CHECK(!value.IsEmpty());
-@@ -8865,6 +9091,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
+@@ -8865,6 +9106,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -888,7 +948,7 @@ index 7249852..cd6c556 100644
  
    if (i::JSPromise::Reject(promise, Utils::OpenDirectHandle(*value))
            .is_null()) {
-@@ -8883,6 +9114,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
+@@ -8883,6 +9129,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {i_isolate->factory()->undefined_value(),
                                         Utils::OpenDirectHandle(*handler),
                                         return_promise};
@@ -897,7 +957,7 @@ index 7249852..cd6c556 100644
    // Do not call the built-in Promise.prototype.catch!
    // v8::Promise should not call out to a monkeypatched Promise.prototype.then
    // as the implementation of Promise.prototype.catch does.
-@@ -8903,6 +9136,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8903,6 +9151,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*handler),
                                         i_isolate->factory()->undefined_value(),
                                         return_promise};
@@ -906,7 +966,7 @@ index 7249852..cd6c556 100644
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8924,6 +9159,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8924,6 +9174,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*on_fulfilled),
                                         Utils::OpenDirectHandle(*on_rejected),
                                         return_promise};
@@ -915,7 +975,7 @@ index 7249852..cd6c556 100644
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8951,7 +9188,10 @@ Local<Value> Promise::Result() {
+@@ -8951,7 +9203,10 @@ Local<Value> Promise::Result() {
    auto js_promise = i::Cast<i::JSPromise>(promise);
    Utils::ApiCheck(js_promise->status() != kPending, "v8_Promise_Result",
                    "Promise is still pending");
@@ -927,7 +987,7 @@ index 7249852..cd6c556 100644
  }
  
  Promise::PromiseState Promise::State() {
-@@ -8980,13 +9220,19 @@ void Promise::MarkAsSilent() {
+@@ -8980,13 +9235,19 @@ void Promise::MarkAsSilent() {
  Local<Value> Proxy::GetTarget() {
    auto self = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
@@ -949,7 +1009,7 @@ index 7249852..cd6c556 100644
  }
  
  bool Proxy::IsRevoked() const {
-@@ -8995,6 +9241,8 @@ bool Proxy::IsRevoked() const {
+@@ -8995,6 +9256,8 @@ bool Proxy::IsRevoked() const {
  
  void Proxy::Revoke() {
    auto self = Utils::OpenDirectHandle(this);
@@ -958,7 +1018,48 @@ index 7249852..cd6c556 100644
    i::JSProxy::Revoke(self);
  }
  
-@@ -11438,6 +11686,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
+@@ -9268,6 +9531,8 @@ void v8::ArrayBuffer::SetDetachKey(v8::Local<v8::Value> key) {
+   i::HandleScope scope(i_isolate);
+   auto obj = Utils::OpenDirectHandle(this);
+   auto i_key = Utils::OpenDirectHandle(*key);
++  i::RebApiScope reb_scope(i_isolate, "ArrayBuffer::SetDetachKey");
++  reb_scope.WriteOther(obj, i_key);
+   i::JSArrayBuffer::SetDetachKey(obj, i_key, i_isolate);
+ }
+ 
+@@ -9458,22 +9723,28 @@ std::unique_ptr<BackingStore> v8::ArrayBuffer::NewResizableBackingStore(
+ Local<ArrayBuffer> v8::ArrayBufferView::Buffer() {
+   auto obj = Utils::OpenDirectHandle(this);
+   i::Isolate* i_isolate = i::Isolate::Current();
++  Local<ArrayBuffer> buffer;
+   if (i::IsJSDataView(*obj)) {
+     i::DirectHandle<i::JSDataView> data_view(i::Cast<i::JSDataView>(*obj),
+                                              i_isolate);
+     DCHECK(IsJSArrayBuffer(data_view->buffer()));
+-    return Utils::ToLocal(i::direct_handle(
++    buffer = Utils::ToLocal(i::direct_handle(
+         i::Cast<i::JSArrayBuffer>(data_view->buffer()), i_isolate));
+   } else if (i::IsJSRabGsabDataView(*obj)) {
+     i::DirectHandle<i::JSRabGsabDataView> data_view(
+         i::Cast<i::JSRabGsabDataView>(*obj), i_isolate);
+     DCHECK(IsJSArrayBuffer(data_view->buffer()));
+-    return Utils::ToLocal(i::direct_handle(
++    buffer = Utils::ToLocal(i::direct_handle(
+         i::Cast<i::JSArrayBuffer>(data_view->buffer()), i_isolate));
+   } else {
+     DCHECK(IsJSTypedArray(*obj));
+-    return Utils::ToLocal(i::Cast<i::JSTypedArray>(*obj)->GetBuffer(i_isolate));
++    buffer = Utils::ToLocal(i::Cast<i::JSTypedArray>(*obj)->GetBuffer(i_isolate));
+   }
++  // The buffer of a view is a page object the embedder reached; an on-heap
++  // typed array has none until this call makes it.
++  i::RebApiScope reb_scope(i_isolate, "ArrayBufferView::Buffer");
++  reb_scope.GetOther(obj, Utils::OpenDirectHandle(*buffer));
++  return buffer;
+ }
+ 
+ size_t v8::ArrayBufferView::CopyContents(void* dest, size_t byte_length) {
+@@ -11438,6 +11709,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
    i_isolate->clear_cached_icu_object(
        i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForDate);
  #endif  // V8_INTL_SUPPORT
@@ -968,7 +1069,7 @@ index 7249852..cd6c556 100644
  }
  
  void v8::Isolate::LocaleConfigurationChangeNotification() {
-@@ -11449,6 +11700,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
+@@ -11449,6 +11723,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
  #ifdef V8_INTL_SUPPORT
    i_isolate->ResetDefaultLocale();
  #endif  // V8_INTL_SUPPORT
@@ -978,7 +1079,7 @@ index 7249852..cd6c556 100644
  }
  
  std::string Isolate::GetDefaultLocale() {
-@@ -11537,6 +11791,7 @@ MicrotasksScope::~MicrotasksScope() {
+@@ -11537,6 +11814,7 @@ MicrotasksScope::~MicrotasksScope() {
      microtask_queue_->DecrementMicrotasksScopeDepth();
      if (MicrotasksPolicy::kScoped == microtask_queue_->microtasks_policy() &&
          !i_isolate_->has_exception()) {
@@ -986,7 +1087,46 @@ index 7249852..cd6c556 100644
        microtask_queue_->PerformCheckpoint(
            reinterpret_cast<Isolate*>(i_isolate_));
        DCHECK_IMPLIES(i_isolate_->has_exception(),
-@@ -12597,6 +12852,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
+@@ -11750,8 +12028,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+   EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
+   if (i::IsJSWeakCollection(*object)) {
+     *is_key_value = IsJSWeakMap(*object);
+-    return Utils::ToLocal(i::JSWeakCollection::GetEntries(
++    Local<Array> entries = Utils::ToLocal(i::JSWeakCollection::GetEntries(
+         i::Cast<i::JSWeakCollection>(object), 0));
++    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebNoteArrayElements(reb_scope, object, entries);
++    return entries;
+   }
+   if (i::IsJSMapIterator(*object)) {
+     auto it = i::Cast<i::JSMapIterator>(object);
+@@ -11759,8 +12040,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+         static_cast<MapAsArrayKind>(it->map()->instance_type());
+     *is_key_value = kind == MapAsArrayKind::kEntries;
+     if (!it->HasMore()) return v8::Array::New(v8_isolate);
+-    return Utils::ToLocal(
++    Local<Array> entries = Utils::ToLocal(
+         MapAsArray(i_isolate, it->table(), i::Smi::ToInt(it->index()), kind));
++    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebNoteArrayElements(reb_scope, object, entries);
++    return entries;
+   }
+   if (i::IsJSSetIterator(*object)) {
+     auto it = i::Cast<i::JSSetIterator>(object);
+@@ -11768,8 +12052,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+         static_cast<SetAsArrayKind>(it->map()->instance_type());
+     *is_key_value = kind == SetAsArrayKind::kEntries;
+     if (!it->HasMore()) return v8::Array::New(v8_isolate);
+-    return Utils::ToLocal(
++    Local<Array> entries = Utils::ToLocal(
+         SetAsArray(i_isolate, it->table(), i::Smi::ToInt(it->index()), kind));
++    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebNoteArrayElements(reb_scope, object, entries);
++    return entries;
+   }
+   return {};
+ }
+@@ -12597,6 +12884,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(getter),
                                     v8::ExceptionContext::kNamedGetter, &info);
    v8::Intercepted intercepted = getter(property, info);
@@ -995,7 +1135,7 @@ index 7249852..cd6c556 100644
    return intercepted;
  }
  
-@@ -12622,7 +12879,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
+@@ -12622,7 +12911,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
    }
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(setter),
                                     v8::ExceptionContext::kNamedSetter, &info);
@@ -1146,18 +1286,18 @@ index d10e4c5..fd21225 100644
  }
  
 diff --git a/src/execution/execution.cc b/src/execution/execution.cc
-index e031b5d..ff83cbf 100644
+index e031b5d..c5ff287 100644
 --- a/src/execution/execution.cc
 +++ b/src/execution/execution.cc
-@@ -9,6 +9,8 @@
+@@ -7,6 +7,8 @@
+ #include "include/cppgc/macros.h"
+ #include "src/api/api-inl.h"
  #include "src/debug/debug.h"
- #include "src/execution/frames.h"
- #include "src/execution/isolate-inl.h"
 +#include "src/execution/reb-host-call.h"
 +#include "src/execution/reb-recorder.h"
+ #include "src/execution/frames.h"
+ #include "src/execution/isolate-inl.h"
  #include "src/execution/vm-state-inl.h"
- #include "src/logging/runtime-call-stats-scope.h"
- 
 @@ -302,8 +304,8 @@ MaybeDirectHandle<Context> NewScriptContext(
    return result;
  }
@@ -1259,7 +1399,7 @@ index e30542e..bd7f74e 100644
          JSPromise::Resolve(promise, result_string);
      DCHECK(!resolve_result.is_null());
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..560d3b7 100644
+index dec3a45..609c181 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -3,6 +3,8 @@
@@ -1381,7 +1521,7 @@ index dec3a45..560d3b7 100644
    initialized_ = true;
  
    return true;
-@@ -7491,7 +7543,10 @@ void Isolate::FireCallCompletedCallbackInternal(
+@@ -7491,12 +7543,16 @@ void Isolate::FireCallCompletedCallbackInternal(
        !is_execution_terminating();
  
    v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(this);
@@ -1393,7 +1533,13 @@ index dec3a45..560d3b7 100644
  
    if (call_completed_callbacks_.empty()) return;
    // Fire callbacks.  Increase call depth to prevent recursive callbacks.
-@@ -7620,6 +7675,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+   v8::Isolate::SuppressMicrotaskExecutionScope suppress(isolate);
+   std::vector<CallCompletedCallback> callbacks(call_completed_callbacks_);
++  RebHostSideScope reb_side(this);
+   for (auto& callback : callbacks) {
+     callback(reinterpret_cast<v8::Isolate*>(this));
+   }
+@@ -7620,6 +7676,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
      resource_name = direct_handle(referrer->name(), this);
    }
  
@@ -1415,7 +1561,7 @@ index dec3a45..560d3b7 100644
    switch (phase) {
      case ModuleImportPhase::kEvaluation:
        // TODO(42204365): Deprecate HostImportModuleDynamicallyCallback once
-@@ -7661,6 +7731,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+@@ -7661,6 +7732,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
        UNREACHABLE();
    }
  
@@ -1425,7 +1571,7 @@ index dec3a45..560d3b7 100644
    return v8::Utils::OpenDirectHandle(*promise);
  }
  
-@@ -7780,9 +7853,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
+@@ -7780,9 +7854,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
    Handle<JSObject> import_meta = factory()->NewJSObjectWithNullProto();
    if (host_initialize_import_meta_object_callback_ != nullptr) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
@@ -1437,7 +1583,7 @@ index dec3a45..560d3b7 100644
      if (has_exception()) return {};
    }
    return import_meta;
-@@ -7809,12 +7884,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
+@@ -7809,12 +7885,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
  
    v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
    v8::Local<v8::Context> shadow_realm_context;
@@ -1456,7 +1602,7 @@ index dec3a45..560d3b7 100644
    DCHECK(IsNativeContext(*shadow_realm_context_handle));
    shadow_realm_context_handle->set_scope_info(
        ReadOnlyRoots(this).shadow_realm_scope_info());
-@@ -7827,18 +7908,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
+@@ -7827,18 +7909,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
    v8::Local<v8::Context> api_context = Utils::ToLocal(context);
  
    v8::Local<v8::Value> stack;
@@ -1486,7 +1632,15 @@ index dec3a45..560d3b7 100644
  }
  
  int Isolate::LookupOrAddExternallyCompiledFilename(const char* filename) {
-@@ -9034,6 +9123,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
+@@ -8187,6 +8277,7 @@ void Isolate::ReportPromiseReject(DirectHandle<JSPromise> promise,
+                                   DirectHandle<Object> value,
+                                   v8::PromiseRejectEvent event) {
+   if (promise_reject_callback_ == nullptr) return;
++  RebHostSideScope reb_side(this);
+   promise_reject_callback_(v8::PromiseRejectMessage(
+       v8::Utils::ToLocal(promise), event, v8::Utils::ToLocal(value)));
+ }
+@@ -9034,6 +9125,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
  
  bool IsNativeRecordingEnabled() { return i::v8_flags.reb_recording; }
  
@@ -1548,12 +1702,85 @@ index 1941b72..48039b3 100644
  #ifdef V8_ENABLE_SPARKPLUG
    baseline::BaselineBatchCompiler* baseline_batch_compiler_ = nullptr;
  #endif  // V8_ENABLE_SPARKPLUG
+diff --git a/src/execution/messages.cc b/src/execution/messages.cc
+index e5f9140..90199c3 100644
+--- a/src/execution/messages.cc
++++ b/src/execution/messages.cc
+@@ -14,6 +14,7 @@
+ #include "src/execution/frames.h"
+ #include "src/execution/isolate-inl.h"
+ #include "src/execution/isolate.h"
++#include "src/execution/reb-host-call.h"
+ #include "src/handles/maybe-handles.h"
+ #include "src/logging/runtime-call-stats-scope.h"
+ #include "src/objects/call-site-info-inl.h"
+@@ -175,6 +176,9 @@ void MessageHandler::ReportMessageNoExceptions(
+       DirectHandle<Object> callback_data(listener->get(1), isolate);
+       {
+         RCS_SCOPE(isolate, RuntimeCallCounterId::kMessageListenerCallback);
++        // The listener is the embedder's code: what it does to the page, such
++        // as running an onerror handler, is a crossing.
++        RebHostSideScope reb_side(isolate);
+         // Do not allow exceptions to propagate.
+         v8::TryCatch try_catch(reinterpret_cast<v8::Isolate*>(isolate));
+         callback(api_message_obj, IsUndefined(*callback_data)
+diff --git a/src/execution/microtask-queue.cc b/src/execution/microtask-queue.cc
+index 10bbafe..c852ccf 100644
+--- a/src/execution/microtask-queue.cc
++++ b/src/execution/microtask-queue.cc
+@@ -14,6 +14,7 @@
+ #include "src/api/api-inl.h"
+ #include "src/base/logging.h"
+ #include "src/execution/isolate-inl.h"
++#include "src/execution/reb-host-call.h"
+ #include "src/handles/handle-scope-implementer-inl.h"
+ #include "src/handles/handles-inl.h"
+ #include "src/heap/heap-inl.h"
+@@ -86,6 +87,9 @@ void MicrotaskQueue::EnqueueMicrotask(v8::Isolate* v8_isolate,
+                                       v8::Local<Function> function) {
+   Isolate* isolate = reinterpret_cast<Isolate*>(v8_isolate);
+   HandleScope scope(isolate);
++  // The embedder puts work into the page's queue: an input of the page.
++  RebApiScope reb_scope(isolate, "MicrotaskQueue::EnqueueMicrotask");
++  reb_scope.WriteInput(-1, kNullAddress, Utils::OpenDirectHandle(*function));
+   DirectHandle<CallableTask> microtask = isolate->factory()->NewCallableTask(
+       Utils::OpenDirectHandle(*function), isolate->native_context());
+   EnqueueMicrotask(*microtask);
+@@ -96,6 +100,10 @@ void MicrotaskQueue::EnqueueMicrotask(v8::Isolate* v8_isolate,
+                                       void* data) {
+   Isolate* isolate = reinterpret_cast<Isolate*>(v8_isolate);
+   HandleScope scope(isolate);
++  // The callback is the embedder's own code: the queue gets its entity, and
++  // what it does when it runs is recorded where it does it.
++  RebApiScope reb_scope(isolate, "MicrotaskQueue::EnqueueMicrotask");
++  reb_scope.WriteInput(-1, reinterpret_cast<Address>(callback));
+   DirectHandle<CallbackTask> microtask = isolate->factory()->NewCallbackTask(
+       isolate->factory()->NewForeign<kMicrotaskCallbackTag>(
+           reinterpret_cast<Address>(callback)),
+@@ -109,6 +117,9 @@ void MicrotaskQueue::EnqueueMicrotask(v8::Isolate* v8_isolate,
+                                       v8::Local<v8::Data> data) {
+   Isolate* isolate = reinterpret_cast<Isolate*>(v8_isolate);
+   HandleScope scope(isolate);
++  RebApiScope reb_scope(isolate, "MicrotaskQueue::EnqueueMicrotask");
++  reb_scope.WriteInput(-1, reinterpret_cast<Address>(callback),
++                       Utils::OpenDirectHandle(*data));
+   DirectHandle<CallbackTask> microtask = isolate->factory()->NewCallbackTask(
+       isolate->factory()->NewForeign<kMicrotaskCallbackTag>(
+           reinterpret_cast<Address>(callback)),
+@@ -339,6 +350,7 @@ void MicrotaskQueue::OnCompleted(Isolate* isolate) {
+   }
+ 
+   is_running_completed_callbacks_ = true;
++  RebHostSideScope reb_side(isolate);
+   for (auto& callback : microtasks_completed_callbacks_) {
+     callback.first(reinterpret_cast<v8::Isolate*>(isolate), callback.second);
+   }
 diff --git a/src/execution/reb-host-call.h b/src/execution/reb-host-call.h
 new file mode 100644
-index 0000000..39eaeee
+index 0000000..0d450c2
 --- /dev/null
 +++ b/src/execution/reb-host-call.h
-@@ -0,0 +1,209 @@
+@@ -0,0 +1,217 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1726,6 +1953,14 @@ index 0000000..39eaeee
 +  void WriteOther(DirectHandle<Object> target,
 +                  DirectHandle<Object> a = DirectHandle<Object>(),
 +                  DirectHandle<Object> b = DirectHandle<Object>());
++  // A write whose target is no object of the page (the queue of microtasks, a
++  // streaming compilation): the name, then |number| as an `int` cell when it is
++  // not below 0, the entity of |callback| as an `int` cell when there is one,
++  // the cells |a| and |b|, and |bytes| as one string cell.
++  void WriteInput(int64_t number = -1, Address callback = kNullAddress,
++                  DirectHandle<Object> a = DirectHandle<Object>(),
++                  DirectHandle<Object> b = DirectHandle<Object>(),
++                  const uint8_t* bytes = nullptr, size_t length = 0);
 +  // A read of |holder| that returned |result| (the kinds of host_get).
 +  void Get(uint32_t kind, DirectHandle<Object> holder, DirectHandle<Object> key,
 +           DirectHandle<Object> result);
@@ -1951,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..9df3be9
+index 0000000..f8ad4a5
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1847 @@
+@@ -0,0 +1,1896 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2011,7 +2246,7 @@ index 0000000..9df3be9
 +constexpr size_t kSlotsRecordWords = 200;
 +
 +uint64_t Int(int64_t value) { return reb_input::IntCell(value); }
-+uint64_t Undefined() { return reb_input::MakeCell(Tag::kUndefined); }
++uint64_t UndefinedCell() { return reb_input::MakeCell(Tag::kUndefined); }
 +uint64_t NotKept(NotKeptReason reason, uint64_t measure) {
 +  return reb_input::NotKeptCell(reason, measure);
 +}
@@ -2046,13 +2281,15 @@ index 0000000..9df3be9
 +}
 +
 +namespace {
++// Never destroyed: V8's build forbids statics with exit-time destructors.
 +base::Mutex& V8CallbacksMutex() {
-+  static base::Mutex mutex;
-+  return mutex;
++  static base::Mutex* const mutex = new base::Mutex();
++  return *mutex;
 +}
 +std::unordered_set<Address>& V8Callbacks() {
-+  static std::unordered_set<Address> callbacks;
-+  return callbacks;
++  static std::unordered_set<Address>* const callbacks =
++      new std::unordered_set<Address>();
++  return *callbacks;
 +}
 +}  // namespace
 +
@@ -2264,7 +2501,7 @@ index 0000000..9df3be9
 +  }
 +  if (IsOddball(heap_object)) {
 +    if (IsUndefined(heap_object)) {
-+      cells->push_back(Undefined());
++      cells->push_back(UndefinedCell());
 +    } else if (IsNull(heap_object)) {
 +      cells->push_back(reb_input::MakeCell(Tag::kNull));
 +    } else if (IsTrue(heap_object)) {
@@ -2337,8 +2574,9 @@ index 0000000..9df3be9
 +    cells->push_back(NotKept(NotKeptReason::kTooLarge, size));
 +    return;
 +  }
-+  static_assert(V8_TARGET_LITTLE_ENDIAN_BOOL,
-+                "string2 blobs are UTF-16 little-endian");
++#if !V8_TARGET_LITTLE_ENDIAN
++#error "string2 blobs are UTF-16 little-endian"
++#endif
 +  cells->push_back(reb_input::BlobStringCell(
 +      true, Blob(reinterpret_cast<const uint8_t*>(units), size)));
 +}
@@ -2349,7 +2587,6 @@ index 0000000..9df3be9
 +  std::vector<uint64_t> words(count);
 +  int sign = 0;
 +  if (count > 0) value->ToWordsArray64(&sign, &count, words.data());
-+  sign = value->sign() ? 1 : 0;
 +  std::vector<uint8_t> bytes(1 + size_t{count} * 8);
 +  bytes[0] = static_cast<uint8_t>(sign);
 +  for (uint32_t i = 0; i < count; ++i) {
@@ -2412,7 +2649,7 @@ index 0000000..9df3be9
 +      if (IsString(description)) {
 +        AddString(handle(Cast<String>(description), isolate_), &name);
 +      } else {
-+        name.push_back(Undefined());
++        name.push_back(UndefinedCell());
 +      }
 +      flags |= reb_input::kEntityNoContent;
 +      break;
@@ -2436,7 +2673,7 @@ index 0000000..9df3be9
 +    }
 +    case EntityKind::kBuffer: {
 +      Handle<JSArrayBuffer> buffer = Cast<JSArrayBuffer>(object);
-+      name.push_back(Undefined());
++      name.push_back(UndefinedCell());
 +      size = buffer->GetByteLength();
 +      if (buffer->is_shared().value()) {
 +        flags |= reb_input::kEntityShared;
@@ -2450,11 +2687,11 @@ index 0000000..9df3be9
 +    }
 +    case EntityKind::kView: {
 +      Handle<JSArrayBufferView> view = Cast<JSArrayBufferView>(object);
-+      name.push_back(Undefined());
++      name.push_back(UndefinedCell());
 +      size = view->byte_length();
 +      Words cells;
-+      AddCell(handle(view->buffer(), isolate_), item.content ? Direction::kTowardsPage
-+                                                              : Direction::kFromPage,
++      AddCell(BufferOfView(view),
++              item.content ? Direction::kTowardsPage : Direction::kFromPage,
 +              &cells);
 +      extra = cells;
 +      extra.push_back(Int(static_cast<int64_t>(view->byte_offset())));
@@ -2474,7 +2711,7 @@ index 0000000..9df3be9
 +                                  isolate_),
 +                  &name);
 +      } else {
-+        name.push_back(Undefined());
++        name.push_back(UndefinedCell());
 +      }
 +      if (item.kind == EntityKind::kHostObject) {
 +        if (IsJSObject(*receiver) &&
@@ -2509,7 +2746,7 @@ index 0000000..9df3be9
 +    }
 +    default:
 +      // Kinds that carry nothing: promises, proxies.
-+      name.push_back(Undefined());
++      name.push_back(UndefinedCell());
 +      flags |= reb_input::kEntityNoContent;
 +      break;
 +  }
@@ -2566,7 +2803,7 @@ index 0000000..9df3be9
 +           .ToHandle(&keys)) {
 +    isolate_->clear_exception();
 +    Words item;
-+    item.push_back(Undefined());
++    item.push_back(UndefinedCell());
 +    item.push_back(NotKept(NotKeptReason::kUnreadable, 0));
 +    slots.Add(item);
 +    return;
@@ -2649,11 +2886,23 @@ index 0000000..9df3be9
 +  return ViewTypeNumber(view);
 +}
 +
++// A typed array of up to 64 bytes keeps its elements in the heap and has no
++// buffer of its own until something asks for it. The embedder asks through
++// ArrayBufferView::Buffer() before it writes, so the stream asks the same way
++// first: watching a placeholder would lose the writes.
++Handle<JSArrayBuffer> RebHostInputs::BufferOfView(
++    Handle<JSArrayBufferView> view) {
++  if (IsJSTypedArray(*view)) {
++    return Cast<JSTypedArray>(view)->GetBuffer(isolate_);
++  }
++  return handle(Cast<JSArrayBuffer>(view->buffer()), isolate_);
++}
++
 +MaybeHandle<JSArrayBuffer> RebHostInputs::BufferOf(Handle<Object> object) {
 +  if (IsSmi(*object)) return {};
 +  if (IsJSArrayBuffer(*object)) return Cast<JSArrayBuffer>(object);
 +  if (IsJSArrayBufferView(*object)) {
-+    return handle(Cast<JSArrayBufferView>(*object)->buffer(), isolate_);
++    return BufferOfView(Cast<JSArrayBufferView>(object));
 +  }
 +#if V8_ENABLE_WEBASSEMBLY
 +  if (IsWasmMemoryObject(*object)) {
@@ -2846,7 +3095,7 @@ index 0000000..9df3be9
 +  Words record;
 +  record.push_back(reb_input::Descriptor(EntityKind::kCallback, 0, kind));
 +  if (name.is_null()) {
-+    record.push_back(Undefined());
++    record.push_back(UndefinedCell());
 +  } else {
 +    AddCell(name, Direction::kFromPage, &record);
 +  }
@@ -2864,7 +3113,7 @@ index 0000000..9df3be9
 +  call->callback = CallbackEntity(view.callback, view.kind, Handle<Object>());
 +  AddCell(view.receiver, Direction::kFromPage, &words);
 +  if (view.key.is_null()) {
-+    words.push_back(Undefined());
++    words.push_back(UndefinedCell());
 +  } else {
 +    AddCell(view.key, Direction::kFromPage, &words);
 +  }
@@ -2964,7 +3213,7 @@ index 0000000..9df3be9
 +  CompareHeldBuffers();
 +  Words words;
 +  if (callee.is_null()) {
-+    words.push_back(Undefined());
++    words.push_back(UndefinedCell());
 +  } else {
 +    AddCell(callee, Direction::kTowardsPage, &words);
 +  }
@@ -3078,13 +3327,14 @@ index 0000000..9df3be9
 +void RebHostInputs::RecordGet(uint32_t kind, Handle<Object> holder,
 +                              Handle<Object> key, Handle<Object> result) {
 +  if (busy_ || !IsEntity(holder)) return;
-+  if (!IsJSReceiver(*result) || IsEntity(result)) return;
++  // Symbols have identity too: a name the page made comes back as itself.
++  if ((!IsJSReceiver(*result) && !IsSymbol(*result)) || IsEntity(result)) return;
 +  HandleScope scope(isolate_);
 +  busy_ = true;
 +  Words words;
 +  AddCell(holder, Direction::kFromPage, &words);
 +  if (key.is_null()) {
-+    words.push_back(Undefined());
++    words.push_back(UndefinedCell());
 +  } else {
 +    AddKey(key, &words);
 +  }
@@ -3272,13 +3522,16 @@ index 0000000..9df3be9
 +  // A write matters when the target crossed, a read when it brings back an
 +  // object that never did.
 +  if (write && (target.is_null() || !IsEntity(target))) return false;
-+  if (!write && (a.is_null() || !IsJSReceiver(*a) || IsEntity(a))) return false;
++  if (!write && (a.is_null() || (!IsJSReceiver(*a) && !IsSymbol(*a)) ||
++                 IsEntity(a))) {
++    return false;
++  }
 +  HandleScope scope(isolate_);
 +  busy_ = true;
 +  Words words;
 +  AddLatin1(reinterpret_cast<const uint8_t*>(name), std::strlen(name), &words);
 +  if (target.is_null()) {
-+    words.push_back(Undefined());
++    words.push_back(UndefinedCell());
 +  } else {
 +    AddCell(target, Direction::kFromPage, &words);
 +  }
@@ -3293,6 +3546,29 @@ index 0000000..9df3be9
 +         write ? 14 : 5, words);
 +  busy_ = false;
 +  return true;
++}
++
++void RebHostInputs::RecordInput(const char* name, Handle<Object> a,
++                                Handle<Object> b, int64_t number,
++                                Address callback, const uint8_t* bytes,
++                                size_t length) {
++  if (busy_) return;
++  HandleScope scope(isolate_);
++  busy_ = true;
++  Words words;
++  AddLatin1(reinterpret_cast<const uint8_t*>(name), std::strlen(name), &words);
++  words.push_back(UndefinedCell());
++  if (number >= 0) words.push_back(Int(number));
++  if (callback != kNullAddress) {
++    words.push_back(
++        Int(static_cast<int64_t>(CallbackEntity(callback, 2, Handle<Object>()))));
++  }
++  if (!a.is_null()) AddCell(a, Direction::kTowardsPage, &words);
++  if (!b.is_null()) AddCell(b, Direction::kTowardsPage, &words);
++  if (bytes != nullptr) AddLatin1(bytes, length, &words);
++  FlushGroup();
++  Append(reb_input::kRecordWrite, 14, words);
++  busy_ = false;
 +}
 +
 +// --- Call, entry and side scopes --------------------------------------------
@@ -3753,6 +4029,14 @@ index 0000000..9df3be9
 +  }
 +}
 +
++void RebApiScope::WriteInput(int64_t number, Address callback,
++                             DirectHandle<Object> a, DirectHandle<Object> b,
++                             const uint8_t* bytes, size_t length) {
++  if (inputs_ == nullptr) return;
++  inputs_->RecordInput(name_, Indirect(isolate_, a), Indirect(isolate_, b),
++                       number, callback, bytes, length);
++}
++
 +void RebApiScope::Get(uint32_t kind, DirectHandle<Object> holder,
 +                      DirectHandle<Object> key, DirectHandle<Object> result) {
 +  if (inputs_ == nullptr || result.is_null()) return;
@@ -3804,10 +4088,10 @@ index 0000000..9df3be9
 +}  // namespace v8::internal
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
 new file mode 100644
-index 0000000..62e729b
+index 0000000..b7b62f9
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.h
-@@ -0,0 +1,285 @@
+@@ -0,0 +1,292 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3988,6 +4272,12 @@ index 0000000..62e729b
 +  // name, then the entities it touched.
 +  bool RecordOtherApi(bool write, const char* name, Handle<Object> target,
 +                      Handle<Object> a, Handle<Object> b);
++  // An input of the page that no object of it receives: what the embedder puts
++  // in the queue of microtasks, the bytes it gives a streaming compilation.
++  // Host_write kind 14 with no target; the name says which words follow.
++  void RecordInput(const char* name, Handle<Object> a, Handle<Object> b,
++                   int64_t number, Address callback, const uint8_t* bytes,
++                   size_t length);
 +
 +  // Reads of the machine. Each takes the answer from the input source when
 +  // there is one, records what it answered and returns it.
@@ -4050,6 +4340,7 @@ index 0000000..62e729b
 +                         const uint8_t* bytes, bool group);
 +
 +  static int ViewType(Tagged<JSArrayBufferView> view);
++  Handle<JSArrayBuffer> BufferOfView(Handle<JSArrayBufferView> view);
 +  MaybeHandle<JSArrayBuffer> BufferOf(Handle<Object> object);
 +  bool HeldElsewhere(Handle<JSArrayBuffer> buffer);
 +  BufferState* StateFor(Handle<JSArrayBuffer> buffer, uint64_t number,
@@ -4459,6 +4750,28 @@ index ee2cd75..2509417 100644
  
  #if V8_ENABLE_WEBASSEMBLY
      // SharedArrayBuffers that are actually WebAssembly memories need special
+diff --git a/src/runtime/runtime-promise.cc b/src/runtime/runtime-promise.cc
+index 169d48b..363e188 100644
+--- a/src/runtime/runtime-promise.cc
++++ b/src/runtime/runtime-promise.cc
+@@ -6,6 +6,7 @@
+ #include "src/debug/debug.h"
+ #include "src/execution/arguments-inl.h"
+ #include "src/execution/microtask-queue.h"
++#include "src/execution/reb-host-call.h"
+ #include "src/objects/js-promise-inl.h"
+ 
+ namespace v8 {
+@@ -63,6 +64,9 @@ RUNTIME_FUNCTION(Runtime_PerformMicrotaskCheckpoint) {
+ RUNTIME_FUNCTION(Runtime_RunMicrotaskCallback) {
+   HandleScope scope(isolate);
+   DCHECK_EQ(2, args.length());
++  // The callback is the embedder's code; what it does to the page, such as
++  // delivering mutation records to a script, is a crossing.
++  RebHostSideScope reb_side(isolate);
+   Tagged<Object> microtask_callback = args[0];
+   Tagged<Object> microtask_data = args[1];
+   void* raw_callback = nullptr;
 diff --git a/src/wasm/wasm-code-manager.cc b/src/wasm/wasm-code-manager.cc
 index 500a7a7..a0a221c 100644
 --- a/src/wasm/wasm-code-manager.cc
@@ -4486,7 +4799,7 @@ index 500a7a7..a0a221c 100644
    native_module_->SetWasmSourceMapIfUnset(
        std::make_unique<WasmModuleSourceMap>(v8_isolate, source_map_str));
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index e930200..a9a38a9 100644
+index e930200..e0c28c7 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
 @@ -13,6 +13,7 @@
@@ -4506,7 +4819,78 @@ index e930200..a9a38a9 100644
  #include "src/flags/flags.h"
  #include "src/handles/handles.h"
  #include "src/heap/factory.h"
-@@ -986,7 +989,19 @@ bool TransferPrototype(i::Isolate* isolate,
+@@ -76,17 +79,37 @@ class WasmStreaming::WasmStreamingImpl {
+     streaming_decoder_->InitializeIsolateSpecificInfo(isolate);
+   }
+ 
++  // The embedder's calls into a streaming compilation are the inputs of the
++  // page's promise: each is a record, tied to this compilation by a number.
++  // Only the isolate's thread is recorded; the recording is not thread safe.
++  void Note(const char* name, i::DirectHandle<i::Object> a = {},
++            const uint8_t* bytes = nullptr, size_t length = 0) {
++    if (i_isolate_->thread_id() != i::ThreadId::Current()) return;
++    i::RebApiScope reb_scope(i_isolate_, name);
++    reb_scope.WriteInput(
++        static_cast<int64_t>(reinterpret_cast<uintptr_t>(this) &
++                             0xffffffffffffull),
++        i::kNullAddress, a, i::DirectHandle<i::Object>(), bytes, length);
++  }
++
+   void OnBytesReceived(const uint8_t* bytes, size_t size) {
++    Note("WasmStreaming::OnBytesReceived", {}, bytes, size);
+     streaming_decoder_->OnBytesReceived(base::VectorOf(bytes, size));
+   }
+   void Finish(const WasmStreaming::ModuleCachingCallback& caching_callback) {
+     // Finish can only be called on the main thread of the isolate.
+     CHECK_EQ(i_isolate_->thread_id(), i::ThreadId::Current());
++    Note("WasmStreaming::Finish");
+     streaming_decoder_->Finish(caching_callback);
+   }
+ 
+   void Abort(i::MaybeHandle<i::JSAny> exception) {
+     i::HandleScope scope(i_isolate_);
++    Note("WasmStreaming::Abort",
++         exception.is_null()
++             ? i::DirectHandle<i::Object>()
++             : i::DirectHandle<i::Object>(
++               i::direct_handle(*exception.ToHandleChecked(), i_isolate_)));
+     streaming_decoder_->Abort();
+ 
+     // If no exception value is provided, we do not reject the promise. This can
+@@ -108,10 +131,15 @@ class WasmStreaming::WasmStreamingImpl {
+   }
+ 
+   void SetHasCompiledModuleBytes() {
++    Note("WasmStreaming::SetHasCompiledModuleBytes");
+     streaming_decoder_->SetHasCompiledModuleBytes();
+   }
+ 
+-  void SetUrl(base::Vector<const char> url) { streaming_decoder_->SetUrl(url); }
++  void SetUrl(base::Vector<const char> url) {
++    Note("WasmStreaming::SetUrl", {},
++         reinterpret_cast<const uint8_t*>(url.begin()), url.size());
++    streaming_decoder_->SetUrl(url);
++  }
+ 
+  private:
+   i::Isolate* const i_isolate_;
+@@ -264,6 +292,15 @@ void WasmModuleCompilation::Finish(
+     const std::function<void(std::variant<Local<WasmModuleObject>, Local<Value>>
+                                  module_or_error)>& resolution_callback) {
+   TRACE_EVENT("v8.wasm", "wasm.FinishModuleCompilation");
++  // The compilation had no isolate until now, so its bytes are in the record
++  // of the module (the Wasm records); this says when the embedder finished it.
++  {
++    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
++    if (i_isolate->thread_id() == i::ThreadId::Current()) {
++      i::RebApiScope reb_scope(i_isolate, "WasmModuleCompilation::Finish");
++      reb_scope.WriteInput(-1);
++    }
++  }
+   impl_->Finish(isolate, caching_callback, resolution_callback);
+ }
+ 
+@@ -986,7 +1023,19 @@ bool TransferPrototype(i::Isolate* isolate,
  void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    WasmJSApiScope js_api_scope{info, "WebAssembly.Module()"};
    auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
@@ -4527,7 +4911,7 @@ index e930200..a9a38a9 100644
    RecordCompilationMethod(i_isolate, kSyncCompilation);
  
    if (!info.IsConstructCall()) {
-@@ -1105,7 +1120,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -1105,7 +1154,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    i_isolate->CountUsage(
        v8::Isolate::UseCounterFeature::kWebAssemblyInstantiation);
  
@@ -4548,7 +4932,7 @@ index e930200..a9a38a9 100644
  
    i::DirectHandle<i::JSObject> instance_obj;
    {
-@@ -3031,6 +3058,8 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
+@@ -3031,6 +3092,8 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
    Isolate* isolate = reinterpret_cast<Isolate*>(i_isolate);
    ConstructorBehavior behavior =
        has_prototype ? ConstructorBehavior::kAllow : ConstructorBehavior::kThrow;
@@ -4604,3 +4988,2999 @@ index fd10209..a8b1321 100644
      return -1;
    }
  
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index cb53138..62cbf4c 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -145,6 +145,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-js-weak-refs.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
++    "test-reb-host-inputs.cc",
+     "test-orderedhashtable.cc",
+     "test-profile-generator.cc",
+     "test-ptr-compr-cage.cc",
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+new file mode 100644
+index 0000000..19c47c1
+--- /dev/null
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -0,0 +1,2978 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Tests of the outside input records (kinds 0x30 to 0x3d,
++// protocol/native-recording-stream-v1.md, "Outside inputs"): what V8 writes
++// where page code and the embedder or the machine meet. The last tests replay
++// recordings: an isolate answers every embedder call and every read of the
++// machine from a stream, and must write the same stream again.
++
++#include <algorithm>
++#include <atomic>
++#include <chrono>
++#include <cmath>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <iterator>
++#include <map>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "include/v8-array-buffer.h"
++#include "include/v8-container.h"
++#include "include/v8-context.h"
++#include "include/v8-exception.h"
++#include "include/v8-function.h"
++#include "include/v8-isolate.h"
++#include "include/v8-local-handle.h"
++#include "include/v8-microtask-queue.h"
++#include "include/v8-native-recording.h"
++#include "include/v8-object.h"
++#include "include/v8-persistent-handle.h"
++#include "include/v8-primitive.h"
++#include "include/v8-promise.h"
++#include "include/v8-script.h"
++#include "include/v8-template.h"
++#include "include/v8-typed-array.h"
++#include "src/execution/isolate.h"
++#include "src/execution/reb-host-inputs-format.h"
++#include "src/execution/reb-recorder.h"
++#include "src/flags/flags.h"
++#include "test/cctest/cctest.h"
++#include "test/common/flag-utils.h"
++
++namespace {
++
++using Recorder = i::RebRecorder;
++namespace reb = i::reb_input;
++
++// --- The stream ----------------------------------------------------------------
++
++// A ring that keeps every word: the reader empties it whenever the writer asks.
++class RebRing final : public v8::NativeRecordingSink {
++ public:
++  explicit RebRing(size_t words) : ring_(words) {}
++
++  std::atomic<uint64_t>* finished_words() override { return &finished_; }
++  v8::NativeRecordingWords MoreWords(uint64_t word) override {
++    Read(word);
++    const size_t at = word % ring_.size();
++    const uint64_t room = ring_.size() - at;
++    return {&ring_[at], &ring_[at] + room};
++  }
++
++  // The finished words, then the word in progress.
++  std::vector<uint64_t> Words() {
++    const uint64_t finished = finished_.load(std::memory_order_acquire);
++    Read(finished);
++    std::vector<uint64_t> words = words_;
++    words.push_back(Load(finished));
++    return words;
++  }
++
++ private:
++  uint64_t Load(uint64_t word) const {
++    return ring_[word % ring_.size()].load(std::memory_order_relaxed);
++  }
++  void Read(uint64_t end) {
++    while (words_.size() < end) words_.push_back(Load(words_.size()));
++  }
++
++  std::vector<std::atomic<uint64_t>> ring_;
++  std::atomic<uint64_t> finished_{0};
++  std::vector<uint64_t> words_;
++};
++
++struct HostRecord {
++  uint8_t kind = 0;
++  uint64_t payload = 0;
++  std::vector<uint64_t> words;
++  bool operator==(const HostRecord& other) const {
++    return kind == other.kind && payload == other.payload &&
++           words == other.words;
++  }
++};
++
++struct Stream {
++  std::vector<HostRecord> records;  // kinds 0x30 to 0x3d, in order
++  std::vector<std::string> blobs;   // blob n is blobs[n - 1]
++  std::vector<uint64_t> begin;      // the words of the stream's first record
++};
++
++Stream DecodeStream(const std::vector<uint64_t>& words) {
++  Stream stream;
++  size_t at = 0;
++  while (at < words.size()) {
++    const uint64_t header = words[at];
++    if ((header & Recorder::kRecordBit) == 0 ||
++        (header & Recorder::kJsEntryBit) != 0) {
++      ++at;
++      continue;
++    }
++    const uint8_t kind = (header >> Recorder::kRecordKindShift) & 0x3f;
++    const size_t count = (header >> Recorder::kRecordCountShift) & 0xff;
++    if (at + count >= words.size()) break;
++    const uint64_t payload = header & Recorder::kMaxPayload;
++    std::vector<uint64_t> body(words.begin() + at + 1,
++                               words.begin() + at + 1 + count);
++    at += 1 + count;
++    if (kind == static_cast<uint8_t>(v8::NativeRecordKind::kStreamBegin)) {
++      stream.begin = body;
++    } else if (kind ==
++               static_cast<uint8_t>(v8::NativeRecordKind::kBlobBegin)) {
++      stream.blobs.emplace_back();
++    } else if (kind == static_cast<uint8_t>(v8::NativeRecordKind::kBlobData)) {
++      CHECK(!stream.blobs.empty());
++      CHECK_LE(payload, count * 8);
++      std::string bytes(payload, '\0');
++      if (payload != 0) std::memcpy(&bytes[0], body.data(), payload);
++      stream.blobs.back() += bytes;
++    } else if (kind >= static_cast<uint8_t>(v8::NativeRecordKind::kHostFirst) &&
++               kind <= static_cast<uint8_t>(v8::NativeRecordKind::kHostLast)) {
++      stream.records.push_back({kind, payload, std::move(body)});
++    }
++  }
++  return stream;
++}
++
++std::string Hex(uint64_t value, int digits) {
++  char text[24];
++  std::snprintf(text, sizeof(text), "%0*llx", digits,
++                static_cast<unsigned long long>(value));
++  return text;
++}
++
++// The text of one cell of a record: the cell's value, or for an object the
++// entity it names, as "o<kind>.<number>".
++class Reader {
++ public:
++  Reader(const Stream& stream, const std::vector<uint64_t>& words,
++         size_t at = 0)
++      : stream_(stream), words_(words), at_(at) {}
++
++  bool done() const { return at_ >= words_.size(); }
++  size_t at() const { return at_; }
++  uint64_t Word() {
++    CHECK_LT(at_, words_.size());
++    return words_[at_++];
++  }
++  uint64_t Peek() const {
++    CHECK_LT(at_, words_.size());
++    return words_[at_];
++  }
++
++  const std::string& Blob(uint64_t number) const {
++    CHECK_GE(number, 1);
++    CHECK_LE(number, stream_.blobs.size());
++    return stream_.blobs[number - 1];
++  }
++
++  std::string Cell() {
++    const uint64_t cell = Word();
++    switch (static_cast<reb::Tag>(reb::CellTag(cell))) {
++      case reb::Tag::kUndefined:
++        return "undefined";
++      case reb::Tag::kNull:
++        return "null";
++      case reb::Tag::kFalse:
++        return "false";
++      case reb::Tag::kTrue:
++        return "true";
++      case reb::Tag::kInt:
++        return std::to_string(reb::IntValue(cell));
++      case reb::Tag::kDouble: {
++        const double value = reb::BitsDouble(Word());
++        if (std::isnan(value)) return "NaN";
++        if (value == 0 && std::signbit(value)) return "-0";
++        char text[40];
++        std::snprintf(text, sizeof(text), "d%.17g", value);
++        return text;
++      }
++      case reb::Tag::kHole:
++        return "hole";
++      case reb::Tag::kAttributes:
++        return "@" + std::to_string(reb::CellData(cell));
++      case reb::Tag::kString1:
++        return "\"" + Latin1(Blob(reb::CellData(cell))) + "\"";
++      case reb::Tag::kString2:
++        return "u\"" + Utf16(Blob(reb::CellData(cell))) + "\"";
++      case reb::Tag::kBigInt: {
++        const std::string& blob = Blob(reb::CellData(cell));
++        CHECK(!blob.empty());
++        std::string text = blob[0] != 0 ? "n-0x" : "n+0x";
++        for (size_t i = blob.size(); i > 1; --i) {
++          text += Hex(static_cast<uint8_t>(blob[i - 1]), 2);
++        }
++        return text;
++      }
++      case reb::Tag::kObject:
++        return "o" +
++               std::to_string(static_cast<int>(reb::ObjectKind(cell))) + "." +
++               std::to_string(reb::ObjectNumber(cell));
++      case reb::Tag::kNotKept:
++        return "!" + std::to_string((reb::CellData(cell) >> 48) & 0xff) + ":" +
++               std::to_string(reb::CellData(cell) & ((uint64_t{1} << 48) - 1));
++      default:
++        break;
++    }
++    if (reb::IsShortString(cell)) {
++      std::string bytes;
++      for (size_t i = 0; i < reb::ShortStringLength(cell); ++i) {
++        bytes += static_cast<char>((cell >> (8 * i)) & 0xff);
++      }
++      return "\"" + Latin1(bytes) + "\"";
++    }
++    return "?" + Hex(cell, 16);
++  }
++
++ private:
++  static std::string Latin1(const std::string& bytes) {
++    std::string text;
++    for (unsigned char c : bytes) {
++      if (c >= 0x20 && c < 0x7f && c != '"' && c != '\\') {
++        text += static_cast<char>(c);
++      } else {
++        text += "\\x" + Hex(c, 2);
++      }
++    }
++    return text;
++  }
++  static std::string Utf16(const std::string& bytes) {
++    std::string text;
++    for (size_t i = 0; i + 1 < bytes.size(); i += 2) {
++      const unsigned unit = static_cast<unsigned char>(bytes[i]) |
++                            (static_cast<unsigned char>(bytes[i + 1]) << 8);
++      if (unit >= 0x20 && unit < 0x7f && unit != '"' && unit != '\\') {
++        text += static_cast<char>(unit);
++      } else {
++        text += "\\u" + Hex(unit, 4);
++      }
++    }
++    return text;
++  }
++
++  const Stream& stream_;
++  const std::vector<uint64_t>& words_;
++  size_t at_;
++};
++
++std::vector<std::string> Cells(const Stream& stream, const HostRecord& record,
++                               size_t from = 0) {
++  Reader reader(stream, record.words, from);
++  std::vector<std::string> cells;
++  while (!reader.done()) cells.push_back(reader.Cell());
++  return cells;
++}
++
++struct CallRecord {
++  uint32_t kind = 0;
++  uint64_t callback = 0;
++  std::string receiver;
++  std::string key;
++  std::vector<std::string> args;
++};
++
++CallRecord ParseCall(const Stream& stream, const HostRecord& record) {
++  CHECK_EQ(reb::kRecordCall, record.kind);
++  CallRecord call;
++  call.kind = static_cast<uint32_t>(record.payload >> 42);
++  call.callback = record.payload & ((uint64_t{1} << 42) - 1);
++  Reader reader(stream, record.words);
++  call.receiver = reader.Cell();
++  call.key = reader.Cell();
++  const uint64_t count = reader.Word();
++  for (uint64_t i = 0; i < count; ++i) call.args.push_back(reader.Cell());
++  CHECK(reader.done());
++  return call;
++}
++
++struct ReturnRecord {
++  uint32_t flags = 0;
++  uint64_t callback = 0;
++  std::string result;  // empty when the record has none
++};
++
++ReturnRecord ParseReturn(const Stream& stream, const HostRecord& record) {
++  CHECK_EQ(reb::kRecordReturn, record.kind);
++  ReturnRecord result;
++  result.flags = static_cast<uint32_t>(record.payload >> 42);
++  result.callback = record.payload & ((uint64_t{1} << 42) - 1);
++  Reader reader(stream, record.words);
++  if (!reader.done()) result.result = reader.Cell();
++  return result;
++}
++
++struct EnterRecord {
++  uint32_t kind = 0;
++  uint32_t flags = 0;
++  std::string callee;
++  std::string receiver;
++  std::vector<std::string> args;
++};
++
++EnterRecord ParseEnter(const Stream& stream, const HostRecord& record) {
++  CHECK_EQ(reb::kRecordEnter, record.kind);
++  EnterRecord enter;
++  enter.kind = static_cast<uint32_t>(record.payload & 0xff);
++  enter.flags = static_cast<uint32_t>((record.payload >> 8) & 0xff);
++  Reader reader(stream, record.words);
++  enter.callee = reader.Cell();
++  enter.receiver = reader.Cell();
++  const uint64_t count = reader.Word();
++  for (uint64_t i = 0; i < count; ++i) enter.args.push_back(reader.Cell());
++  CHECK(reader.done());
++  return enter;
++}
++
++struct EntityRecord {
++  uint64_t number = 0;
++  reb::EntityKind kind = reb::EntityKind::kOther;
++  uint32_t flags = 0;
++  uint64_t size = 0;
++  std::string name;
++  std::vector<std::string> extra;
++};
++
++EntityRecord ParseEntity(const Stream& stream, const HostRecord& record) {
++  CHECK_EQ(reb::kRecordEntity, record.kind);
++  EntityRecord entity;
++  entity.number = record.payload;
++  const uint64_t descriptor = record.words[0];
++  entity.kind = static_cast<reb::EntityKind>(descriptor >> 56);
++  entity.flags = static_cast<uint32_t>((descriptor >> 48) & 0xff);
++  entity.size = descriptor & ((uint64_t{1} << 48) - 1);
++  Reader reader(stream, record.words, 1);
++  entity.name = reader.Cell();
++  if (entity.kind == reb::EntityKind::kFunction) {
++    reader.Word();
++  } else {
++    while (!reader.done()) entity.extra.push_back(reader.Cell());
++  }
++  return entity;
++}
++
++const HostRecord* FindEntity(const Stream& stream, uint64_t number) {
++  for (const HostRecord& record : stream.records) {
++    if (record.kind == reb::kRecordEntity && record.payload == number) {
++      return &record;
++    }
++  }
++  return nullptr;
++}
++
++std::vector<const HostRecord*> OfKind(const Stream& stream, uint8_t kind) {
++  std::vector<const HostRecord*> found;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind == kind) found.push_back(&record);
++  }
++  return found;
++}
++
++// The records in order, as words: "enter3 call return exit". Entities and
++// slots stand where their group is, so they are left out, and so are the reads
++// of the configuration. The shape starts at the first record of kind
++// |from| when given, so what V8 does while it makes a context stays out.
++std::string Shape(const Stream& stream, const char* from = "enter3") {
++  std::string shape;
++  bool started = from == nullptr;
++  for (const HostRecord& record : stream.records) {
++    std::string word;
++    switch (record.kind) {
++      case reb::kRecordEntity:
++      case reb::kRecordSlots:
++        continue;
++      case reb::kRecordCall:
++        word = "call";
++        break;
++      case reb::kRecordReturn:
++        word = "return";
++        break;
++      case reb::kRecordEnter:
++        word = "enter" + std::to_string(record.payload & 0xff);
++        break;
++      case reb::kRecordExit:
++        word = "exit";
++        break;
++      case reb::kRecordBuffer:
++        word = "buffer";
++        break;
++      case reb::kRecordSettle:
++        word = "settle";
++        break;
++      case reb::kRecordCallback:
++        word = "callback" + std::to_string(record.payload & 0xffff);
++        break;
++      case reb::kRecordRead:
++        if ((record.payload & 0xff) == 6) continue;
++        word = "read" + std::to_string(record.payload & 0xff);
++        break;
++      case reb::kRecordLabel:
++        word = "label";
++        break;
++      case reb::kRecordWrite:
++        word = "write" + std::to_string(record.payload & 0xff);
++        break;
++      case reb::kRecordGet:
++        word = "get" + std::to_string(record.payload & 0xff);
++        break;
++      default:
++        word = "?";
++        break;
++    }
++    if (!started && word == from) started = true;
++    if (!started) continue;
++    if (!shape.empty()) shape += ' ';
++    shape += word;
++  }
++  return shape;
++}
++
++// Whether any word of the records is a `not kept` cell whose reason is one of
++// the limits: too large, too deep, too many, budget.
++bool HasLimitCell(const Stream& stream) {
++  for (const HostRecord& record : stream.records) {
++    for (size_t i = 0; i < record.words.size(); ++i) {
++      const uint64_t word = record.words[i];
++      if (reb::CellTag(word) != static_cast<uint8_t>(reb::Tag::kNotKept)) {
++        continue;
++      }
++      const uint64_t reason = (reb::CellData(word) >> 48) & 0xff;
++      if (reason == 1 || reason == 2 || reason == 3 || reason == 8) return true;
++    }
++  }
++  return false;
++}
++
++// --- The embedder --------------------------------------------------------------
++
++struct NamedCallback {
++  const char* name;
++  v8::FunctionCallback callback;
++};
++
++// What a test sets up before the context exists.
++using ExtraSetup = void (*)(v8::Isolate*, v8::Local<v8::ObjectTemplate>);
++
++v8::Local<v8::String> Str(v8::Isolate* isolate, const char* text) {
++  return v8::String::NewFromUtf8(isolate, text).ToLocalChecked();
++}
++
++// One isolate that records, with a context whose global has the embedder's
++// functions. Flags that keep the stream complete are set for its whole life.
++class RebHost final {
++ public:
++  explicit RebHost(bool recording = true, v8::NativeInputSource* source = nullptr,
++                   size_t ring_words = 1 << 12)
++      : ring_(ring_words),
++        recording_(&i::v8_flags.reb_recording, recording),
++        turbofan_(&i::v8_flags.turbofan, recording ? false : i::v8_flags.turbofan),
++        maglev_(&i::v8_flags.maglev, recording ? false : i::v8_flags.maglev),
++        fast_api_(&i::v8_flags.turbo_fast_api_calls, false),
++        indexof_(&i::v8_flags.fast_api_indexof, false),
++        iterable_(&i::v8_flags.fast_api_iterable_to_list, false) {
++    v8::Isolate::CreateParams params;
++    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    isolate_ = v8::Isolate::New(params);
++    if (source != nullptr) v8::SetNativeInputSource(isolate_, source);
++    if (recording) CHECK(v8::SetNativeRecordingSink(isolate_, &ring_));
++  }
++  ~RebHost() { Dispose(); }
++
++  void Dispose() {
++    if (isolate_ == nullptr) return;
++    context_.Reset();
++    resolver_.Reset();
++    isolate_->Dispose();
++    isolate_ = nullptr;
++  }
++
++  v8::Isolate* isolate() const { return isolate_; }
++  i::Isolate* internal() const { return reinterpret_cast<i::Isolate*>(isolate_); }
++
++  // The functions of the page's global, and the context.
++  void Open(const std::vector<NamedCallback>& functions,
++            ExtraSetup extra = nullptr) {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handle_scope(isolate_);
++    v8::Local<v8::ObjectTemplate> global = v8::ObjectTemplate::New(isolate_);
++    for (const NamedCallback& function : functions) {
++      global->Set(isolate_, function.name,
++                  v8::FunctionTemplate::New(isolate_, function.callback));
++    }
++    if (extra != nullptr) extra(isolate_, global);
++    context_.Reset(isolate_, v8::Context::New(isolate_, nullptr, global));
++  }
++
++  v8::Local<v8::Context> context() { return context_.Get(isolate_); }
++
++  // Runs |source|; the result as text, or "exception <text>".
++  std::string Run(const std::string& source) {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handle_scope(isolate_);
++    v8::Local<v8::Context> local = context();
++    v8::Context::Scope context_scope(local);
++    v8::TryCatch try_catch(isolate_);
++    v8::Local<v8::Script> script;
++    if (!v8::Script::Compile(local, Str(isolate_, source.c_str()))
++             .ToLocal(&script)) {
++      return "compile error";
++    }
++    v8::Local<v8::Value> value;
++    if (!script->Run(local).ToLocal(&value)) {
++      v8::String::Utf8Value message(isolate_, try_catch.Exception());
++      return std::string("exception ") + (*message != nullptr ? *message : "");
++    }
++    v8::String::Utf8Value text(isolate_, value);
++    return *text != nullptr ? *text : "";
++  }
++
++  Stream Decode() { return DecodeStream(ring_.Words()); }
++  std::vector<uint64_t> Words() { return ring_.Words(); }
++
++  v8::Global<v8::Promise::Resolver>& resolver() { return resolver_; }
++  int counter = 0;
++
++ private:
++  RebRing ring_;
++  i::FlagScope<bool> recording_;
++  i::FlagScope<bool> turbofan_;
++  i::FlagScope<bool> maglev_;
++  i::FlagScope<bool> fast_api_;
++  i::FlagScope<bool> indexof_;
++  i::FlagScope<bool> iterable_;
++  v8::Isolate* isolate_ = nullptr;
++  v8::Global<v8::Context> context_;
++  v8::Global<v8::Promise::Resolver> resolver_;
++};
++
++RebHost* g_host = nullptr;
++
++// Sets g_host for the life of one test.
++class CurrentHost final {
++ public:
++  explicit CurrentHost(RebHost* host) { g_host = host; }
++  ~CurrentHost() { g_host = nullptr; }
++};
++
++using Info = v8::FunctionCallbackInfo<v8::Value>;
++
++int32_t IntArg(const Info& info, int index) {
++  return info[index]
++      ->Int32Value(info.GetIsolate()->GetCurrentContext())
++      .FromMaybe(0);
++}
++
++double NumberArg(const Info& info, int index) {
++  return info[index]
++      ->NumberValue(info.GetIsolate()->GetCurrentContext())
++      .FromMaybe(0);
++}
++
++// --- Embedder functions the tests share ----------------------------------------
++
++void HostCount(const Info& info) {
++  info.GetReturnValue().Set(g_host->counter++);
++}
++
++void HostEcho(const Info& info) {
++  if (info.Length() > 0) info.GetReturnValue().Set(info[info.Length() - 1]);
++}
++
++void HostSum(const Info& info) {
++  info.GetReturnValue().Set(NumberArg(info, 0) + NumberArg(info, 1));
++}
++
++// A string of one of four kinds, by n % 4: one-byte, two-byte, with a lone
++// surrogate, empty.
++void HostText(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  const int32_t n = IntArg(info, 0);
++  std::vector<uint16_t> units;
++  switch (n & 3) {
++    case 0:
++      units.assign(static_cast<size_t>(n % 50) + 8, 'x');
++      break;
++    case 1:
++      units = {'a', 0x100, 'b', 0x20ac, 'c', 'd', 'e', 'f', 'g'};
++      break;
++    case 2:
++      units = {'o', 0xd83d, 'k', 0xde00, 0xd800};
++      break;
++    default:
++      break;
++  }
++  info.GetReturnValue().Set(
++      v8::String::NewFromTwoByte(isolate, units.data(),
++                                 v8::NewStringType::kNormal,
++                                 static_cast<int>(units.size()))
++          .ToLocalChecked());
++}
++
++// An object with strings, numbers, a nested array with a hole, a cycle.
++void HostObject(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  const int32_t n = IntArg(info, 0);
++  v8::Local<v8::Object> object = v8::Object::New(isolate);
++  object->Set(context, Str(isolate, "n"), v8::Integer::New(isolate, n)).Check();
++  object
++      ->Set(context, Str(isolate, "s"),
++            Str(isolate, ("str" + std::to_string(n)).c_str()))
++      .Check();
++  v8::Local<v8::Object> nested = v8::Object::New(isolate);
++  nested->Set(context, Str(isolate, "ok"), v8::True(isolate)).Check();
++  v8::Local<v8::Array> list = v8::Array::New(isolate, 4);
++  list->Set(context, 0u, v8::Number::New(isolate, 1)).Check();
++  list->Set(context, 1u, v8::Number::New(isolate, 2.5)).Check();
++  list->Set(context, 3u, Str(isolate, "z")).Check();
++  nested->Set(context, Str(isolate, "list"), list).Check();
++  object->Set(context, Str(isolate, "nested"), nested).Check();
++  object->Set(context, Str(isolate, "nothing"), v8::Null(isolate)).Check();
++  object->Set(context, Str(isolate, "self"), object).Check();
++  info.GetReturnValue().Set(object);
++}
++
++void HostBigInt(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  const int64_t n = IntArg(info, 0);
++  info.GetReturnValue().Set(
++      v8::BigInt::New(isolate, (n - 5) * 1000000007LL * 1000003LL));
++}
++
++void HostThrow(const Info& info) {
++  info.GetIsolate()->ThrowException(info[0]);
++}
++
++// Calls the page function given as the first argument with the second, and
++// answers what it returned, or "caught".
++void HostCall(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::TryCatch try_catch(isolate);
++  v8::Local<v8::Function> function = info[0].As<v8::Function>();
++  v8::Local<v8::Value> argument = info.Length() > 1
++                                      ? info[1]
++                                      : v8::Undefined(isolate).As<v8::Value>();
++  v8::Local<v8::Value> result;
++  if (function->Call(context, v8::Undefined(isolate), 1, &argument)
++          .ToLocal(&result)) {
++    info.GetReturnValue().Set(result);
++  } else {
++    info.GetReturnValue().Set(Str(isolate, "caught"));
++  }
++}
++
++// Writes bytes into the view it is given, in place.
++void HostFill(const Info& info) {
++  v8::Local<v8::Uint8Array> view = info[0].As<v8::Uint8Array>();
++  const int32_t seed = IntArg(info, 1);
++  uint8_t* bytes =
++      static_cast<uint8_t*>(view->Buffer()->Data()) + view->ByteOffset();
++  const size_t length = view->ByteLength();
++  for (size_t at = static_cast<size_t>(seed); at < length; at += 70001) {
++    bytes[at] = static_cast<uint8_t>(at * 7 + seed);
++  }
++}
++
++// A new buffer with a pattern, and a view of it.
++void HostBuffer(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  const size_t size = static_cast<size_t>(IntArg(info, 0));
++  v8::Local<v8::ArrayBuffer> buffer = v8::ArrayBuffer::New(isolate, size);
++  uint8_t* bytes = static_cast<uint8_t*>(buffer->Data());
++  for (size_t i = 0; i < size; ++i) bytes[i] = static_cast<uint8_t>(i * 13 + 1);
++  info.GetReturnValue().Set(v8::Uint8Array::New(buffer, 0, size));
++}
++
++void HostPromise(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(isolate->GetCurrentContext()).ToLocalChecked();
++  g_host->resolver().Reset(isolate, resolver);
++  info.GetReturnValue().Set(resolver->GetPromise());
++}
++
++void HostSettle(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Promise::Resolver> resolver = g_host->resolver().Get(isolate);
++  if (info[1]->BooleanValue(isolate)) {
++    resolver->Reject(context, info[0]).Check();
++  } else {
++    resolver->Resolve(context, info[0]).Check();
++  }
++}
++
++void HostConstant(const Info& info) { info.GetReturnValue().Set(77); }
++
++// A function the embedder made.
++void HostFunction(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Function> function =
++      v8::Function::New(isolate->GetCurrentContext(), HostConstant)
++          .ToLocalChecked();
++  function->SetName(Str(isolate, "made"));
++  info.GetReturnValue().Set(function);
++}
++
++void HostSet(const Info& info) {
++  v8::Local<v8::Context> context = info.GetIsolate()->GetCurrentContext();
++  info[0].As<v8::Object>()->Set(context, info[1], info[2]).Check();
++}
++
++// An object it reads from the page's: the first crossing of the child.
++void HostGetChild(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Value> child =
++      info[0].As<v8::Object>()->Get(context, Str(isolate, "child"))
++          .ToLocalChecked();
++  info.GetReturnValue().Set(child);
++}
++
++const std::vector<NamedCallback>& CommonFunctions() {
++  static const std::vector<NamedCallback> functions = {
++      {"hostCount", HostCount},     {"hostEcho", HostEcho},
++      {"hostSum", HostSum},         {"hostText", HostText},
++      {"hostObject", HostObject},   {"hostBigInt", HostBigInt},
++      {"hostThrow", HostThrow},     {"hostCall", HostCall},
++      {"hostFill", HostFill},       {"hostBuffer", HostBuffer},
++      {"hostPromise", HostPromise}, {"hostSettle", HostSettle},
++      {"hostFunction", HostFunction}, {"hostSet", HostSet},
++      {"hostGetChild", HostGetChild},
++  };
++  return functions;
++}
++
++// --- Flags of a test -------------------------------------------------------------
++
++constexpr uint64_t kCoversHostInputs = Recorder::kCoversHostInputs;
++
++}  // namespace
++
++// --- The tests -------------------------------------------------------------------
++
++UNINITIALIZED_TEST(RebHostInputsAreOffByDefault) {
++  CHECK(!i::v8_flags.reb_recording);
++  RebHost host(false);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("ab"), host.Run("hostEcho(1, 'ab')"));
++  CHECK_EQ(std::string("3"), host.Run("hostSum(1, 2)"));
++  CHECK_EQ(std::string("7"),
++           host.Run("hostCall(function(x) { return x + 1; }, 6)"));
++  CHECK(!v8::IsNativeRecording(host.isolate()));
++  CHECK_NULL(host.internal()->reb_host_inputs());
++  CHECK_EQ(0, host.Words().size() - 1);
++}
++
++namespace {
++
++// The coverage word a stream begins with, for the flags in force.
++uint64_t CoverageWith(bool turbofan, bool fast_api_calls) {
++  i::FlagScope<bool> recording(&i::v8_flags.reb_recording, true);
++  i::FlagScope<bool> turbofan_scope(&i::v8_flags.turbofan, turbofan);
++  i::FlagScope<bool> maglev(&i::v8_flags.maglev, false);
++  i::FlagScope<bool> fast_api(&i::v8_flags.turbo_fast_api_calls, fast_api_calls);
++  i::FlagScope<bool> indexof(&i::v8_flags.fast_api_indexof, false);
++  i::FlagScope<bool> iterable(&i::v8_flags.fast_api_iterable_to_list, false);
++  RebRing ring(1 << 10);
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  CHECK(v8::SetNativeRecordingSink(isolate, &ring));
++  const Stream stream = DecodeStream(ring.Words());
++  CHECK(!stream.begin.empty());
++  const uint64_t coverage = stream.begin.back();
++  isolate->Dispose();
++  return coverage;
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole) {
++  CHECK_NE(0, CoverageWith(false, false) & kCoversHostInputs);
++  // An optimizing compiler or a fast API call would reach the embedder
++  // through code the observers do not see.
++  CHECK_EQ(0, CoverageWith(true, false) & kCoversHostInputs);
++  CHECK_EQ(0, CoverageWith(false, true) & kCoversHostInputs);
++}
++
++UNINITIALIZED_TEST(RebHostCallRecordsArgumentsAndResult) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("ab"), host.Run("hostEcho(1, 'ab')"));
++  const Stream stream = host.Decode();
++  CHECK_EQ(std::string("enter3 call return exit"), Shape(stream));
++  const CallRecord call = ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
++  CHECK_EQ(2, call.kind);  // an operation
++  CHECK_EQ(std::string("undefined"), call.key);
++  CHECK_EQ(2, call.args.size());
++  CHECK_EQ(std::string("1"), call.args[0]);
++  CHECK_EQ(std::string("\"ab\""), call.args[1]);
++  const ReturnRecord result =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[0]);
++  CHECK_EQ(0, result.flags);
++  CHECK_EQ(call.callback, result.callback);
++  CHECK_EQ(std::string("\"ab\""), result.result);
++  // The callback is an entity of its own.
++  const HostRecord* callback = FindEntity(stream, call.callback);
++  CHECK_NOT_NULL(callback);
++  CHECK(ParseEntity(stream, *callback).kind == reb::EntityKind::kCallback);
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostEveryKindOfCell) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  host.Run(
++      "hostEcho(7, -3, 18014398509481984, 2 ** 60, 1.5, -0, NaN, Infinity,"
++      " '', 'abc', 'abcdefg', 'abcdefgh', 'a\\u0100', '\\ud800', 'x\\udc00y',"
++      " 12345678901234567890n, -5n, 0n, true, false, null, undefined)");
++  const Stream stream = host.Decode();
++  const CallRecord call = ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
++  const std::vector<std::string> expected = {
++      "7",
++      "-3",
++      "18014398509481984",
++      "d1.152921504606847e+18",
++      "d1.5",
++      "-0",
++      "NaN",
++      "dinf",
++      "\"\"",
++      "\"abc\"",
++      "\"abcdefg\"",
++      "\"abcdefgh\"",
++      "u\"a\\u0100\"",
++      "u\"\\ud800\"",
++      "u\"x\\udc00y\"",
++      "n+0xab54a98ceb1f0ad2",
++      "n-0x0000000000000005",
++      "n+0x",
++      "true",
++      "false",
++      "null",
++      "undefined",
++  };
++  CHECK_EQ(expected.size(), call.args.size());
++  for (size_t i = 0; i < expected.size(); ++i) {
++    CHECK_EQ(expected[i], call.args[i]);
++  }
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostLongStringsAreWholeAndTheLimitIsAValve) {
++  const std::string source =
++      "hostEcho(String.fromCharCode(0x41, 0xd800).repeat(2000000))";
++  {
++    RebHost host(true, nullptr, 1 << 16);
++    CurrentHost current(&host);
++    host.Open(CommonFunctions());
++    host.Run(source);
++    const Stream stream = host.Decode();
++    const CallRecord call =
++        ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
++    CHECK_EQ(1, call.args.size());
++    CHECK_EQ(std::string("u\""), call.args[0].substr(0, 2));
++    // 4 million code units, both of them in the blob, whole.
++    CHECK(!HasLimitCell(stream));
++    size_t largest = 0;
++    for (const std::string& blob : stream.blobs) {
++      largest = std::max(largest, blob.size());
++    }
++    CHECK_EQ(8000000, largest);
++  }
++  {
++    i::FlagScope<size_t> valve(&i::v8_flags.reb_recording_max_value_bytes, 1000);
++    RebHost host;
++    CurrentHost current(&host);
++    host.Open(CommonFunctions());
++    host.Run(source);
++    const Stream stream = host.Decode();
++    const CallRecord call =
++        ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
++    // Too large, 1 in bytes, never silent.
++    CHECK_EQ(std::string("!1:8000000"), call.args[0]);
++  }
++}
++
++UNINITIALIZED_TEST(RebHostResultCarriesItsContent) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("str3 2.5 1"),
++           host.Run("var o = hostObject(3); o.s + ' ' + o.nested.list[1] + ' '"
++                    " + (o.self === o ? 1 : 0)"));
++  const Stream stream = host.Decode();
++  const ReturnRecord result =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[0]);
++  CHECK_EQ(std::string("o3."), result.result.substr(0, 3));
++  const uint64_t number = std::stoull(result.result.substr(3));
++  const EntityRecord object = ParseEntity(stream, *FindEntity(stream, number));
++  CHECK(object.kind == reb::EntityKind::kObject);
++  CHECK_EQ(0, object.flags & reb::kEntityNoContent);
++  CHECK_EQ(std::string("\"Object\""), object.name);
++  // n, s, nested, nothing, self.
++  CHECK_EQ(5, object.size);
++  // Its slots, a pair of key and value for each, name the cycle as itself.
++  std::vector<std::string> pairs;
++  for (const HostRecord* slots : OfKind(stream, reb::kRecordSlots)) {
++    if (slots->payload != number) continue;
++    for (const std::string& cell : Cells(stream, *slots, 1)) {
++      pairs.push_back(cell);
++    }
++  }
++  CHECK_EQ(10, pairs.size());
++  CHECK_EQ(std::string("\"n\""), pairs[0]);
++  CHECK_EQ(std::string("3"), pairs[1]);
++  CHECK_EQ(std::string("\"s\""), pairs[2]);
++  CHECK_EQ(std::string("\"str3\""), pairs[3]);
++  CHECK_EQ(std::string("\"self\""), pairs[8]);
++  CHECK_EQ("o3." + std::to_string(number), pairs[9]);
++  // The nested array: 4 elements, a hole at 2.
++  bool saw_array = false;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordEntity) continue;
++    const EntityRecord entity = ParseEntity(stream, record);
++    if (entity.kind != reb::EntityKind::kArray) continue;
++    saw_array = true;
++    CHECK_EQ(4, entity.size);
++    std::vector<std::string> elements;
++    for (const HostRecord* slots : OfKind(stream, reb::kRecordSlots)) {
++      if (slots->payload == entity.number) {
++        elements = Cells(stream, *slots, 1);
++      }
++    }
++    CHECK_EQ(4, elements.size());
++    CHECK_EQ(std::string("1"), elements[0]);
++    CHECK_EQ(std::string("d2.5"), elements[1]);
++    CHECK_EQ(std::string("hole"), elements[2]);
++    CHECK_EQ(std::string("\"z\""), elements[3]);
++  }
++  CHECK(saw_array);
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostObjectsThatCrossFromThePageHaveNoContent) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  host.Run("hostEcho({a: 1}, [1, 2], function f() {}, Symbol('s'))");
++  const Stream stream = host.Decode();
++  const CallRecord call = ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
++  CHECK_EQ(4, call.args.size());
++  std::vector<reb::EntityKind> kinds;
++  for (const std::string& arg : call.args) {
++    CHECK_EQ('o', arg[0]);
++    const size_t dot = arg.find('.');
++    const uint64_t number = std::stoull(arg.substr(dot + 1));
++    const EntityRecord entity = ParseEntity(stream, *FindEntity(stream, number));
++    kinds.push_back(entity.kind);
++    // The page made it and the page replays it.
++    CHECK_NE(0, entity.flags & reb::kEntityNoContent);
++  }
++  CHECK(kinds[0] == reb::EntityKind::kObject);
++  CHECK(kinds[1] == reb::EntityKind::kArray);
++  CHECK(kinds[2] == reb::EntityKind::kFunction);
++  CHECK(kinds[3] == reb::EntityKind::kSymbol);
++  CHECK(OfKind(stream, reb::kRecordSlots).empty());
++}
++
++UNINITIALIZED_TEST(RebHostNestedEntriesAreTheCallTree) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("7"),
++           host.Run("function f(n) { return n == 0 ? 0 : 1 + hostCall(f, n - 1);"
++                    " }\n"
++                    "f(0) + hostCall(f, 7)"));
++  const Stream stream = host.Decode();
++  std::string expected = "enter3";
++  expected += " call";  // hostCall(f, 7)
++  for (int i = 0; i < 7; ++i) expected += " enter1 call";
++  expected += " enter1";  // f(0), the last
++  expected += " exit";
++  for (int i = 0; i < 7; ++i) expected += " return exit";
++  expected += " return exit";
++  CHECK_EQ(expected, Shape(stream));
++  // Every entry is a call of a function the page made, with undefined as its
++  // receiver.
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEnter)) {
++    const EnterRecord enter = ParseEnter(stream, *record);
++    if (enter.kind == 1) {
++      CHECK_EQ(std::string("undefined"), enter.receiver);
++      CHECK_EQ(1, enter.args.size());
++    }
++  }
++}
++
++UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("boom 9 caught"),
++           host.Run("var out = [];\n"
++                    "try { hostThrow('boom'); } catch (e) { out.push(e); }\n"
++                    "out.push(hostCall(function(x) { return x; }, 9));\n"
++                    "out.push(hostCall(function(x) { throw 5; }, 1));\n"
++                    "out.join(' ')"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  CHECK_EQ(3, returns.size());
++  // The callback threw: bit 0, and the cell is the exception.
++  const ReturnRecord thrown = ParseReturn(stream, *returns[0]);
++  CHECK_EQ(1, thrown.flags);
++  CHECK_EQ(std::string("\"boom\""), thrown.result);
++  // The entry that throws ends with exit flag bit 0 and the exception.
++  const std::vector<const HostRecord*> exits = OfKind(stream, reb::kRecordExit);
++  bool saw_exception = false;
++  for (const HostRecord* exit : exits) {
++    if ((exit->payload & 1) != 0) {
++      saw_exception = true;
++      Reader reader(stream, exit->words);
++      CHECK_EQ(std::string("5"), reader.Cell());
++    }
++  }
++  CHECK(saw_exception);
++}
++
++UNINITIALIZED_TEST(RebHostBufferChangedInPlaceIsWrittenWhereItChanged) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("200000"),
++           host.Run("var u = new Uint8Array(200000);\n"
++                    "hostFill(u, 70000);\n"
++                    "hostFill(u, 0);\n"
++                    "hostEcho(u.length); u.length"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> buffers =
++      OfKind(stream, reb::kRecordBuffer);
++  CHECK(!buffers.empty());
++  // A buffer made by the page has no content at first, so the stream writes
++  // only what the embedder changed: blocks of 64 KiB.
++  for (const HostRecord* record : buffers) {
++    CHECK_EQ(0, (record->payload >> 42) & 2);
++    CHECK_EQ(0, record->words[0] % 65536);
++    CHECK_EQ(true, record->words[1] <= 65536);
++  }
++  // The first call changed bytes 70000 and 140001 (blocks at 65536 and
++  // 131072); the second 70001 and 140002, and byte 0 stayed what it was.
++  std::vector<uint64_t> offsets;
++  for (const HostRecord* record : buffers) offsets.push_back(record->words[0]);
++  const std::vector<uint64_t> expected = {65536, 131072, 65536, 131072};
++  CHECK(offsets == expected);
++  // Every call that changed one says so in its return.
++  size_t flagged = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordReturn)) {
++    if (((record->payload >> 42) & 8) != 0) ++flagged;
++  }
++  CHECK_EQ(2, flagged);
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostNewBufferCrossesWithItsBytes) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("14"), host.Run("var v = hostBuffer(200); v[1]"));
++  const Stream stream = host.Decode();
++  // The view, then its buffer, whose bytes follow the descriptor.
++  bool saw_view = false;
++  bool saw_buffer = false;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordEntity) continue;
++    const EntityRecord entity = ParseEntity(stream, record);
++    if (entity.kind == reb::EntityKind::kView) {
++      saw_view = true;
++      CHECK_EQ(200, entity.size);
++      CHECK_EQ(3, entity.extra.size());
++      CHECK_EQ(std::string("0"), entity.extra[1]);
++      CHECK_EQ(std::string("2"), entity.extra[2]);  // Uint8Array
++    }
++    if (entity.kind == reb::EntityKind::kBuffer) {
++      saw_buffer = true;
++      CHECK_EQ(200, entity.size);
++      CHECK_EQ(0, entity.flags & reb::kEntityNoContent);
++    }
++  }
++  CHECK(saw_view);
++  CHECK(saw_buffer);
++  std::string bytes;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordBuffer)) {
++    CHECK_EQ(0, record->words[0] % 65536);
++    CHECK_EQ(200, record->words[1]);
++    CHECK_EQ(0, (record->payload >> 42) & 1);  // more than 64 bytes: a blob
++    bytes = stream.blobs[record->words[2] - 1];
++  }
++  CHECK_EQ(200, bytes.size());
++  for (size_t i = 0; i < bytes.size(); ++i) {
++    CHECK_EQ(static_cast<uint8_t>(i * 13 + 1),
++             static_cast<uint8_t>(bytes[i]));
++  }
++}
++
++namespace {
++
++// A clock that counts and a seed that does not change.
++class FakeSource final : public v8::NativeInputSource {
++ public:
++  explicit FakeSource(uint64_t seed) : seed_(seed) {}
++  bool ReadClock(double* milliseconds) override {
++    *milliseconds = 1000000.0 + 7.0 * reads_++;
++    return true;
++  }
++  bool ReadRandomSeed(uint64_t* seed) override {
++    *seed = seed_;
++    return true;
++  }
++  int reads() const { return reads_; }
++
++ private:
++  const uint64_t seed_;
++  int reads_ = 0;
++};
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostClockAndSeedAreTheSourcesAndAreRecorded) {
++  std::string first;
++  {
++    FakeSource source(42);
++    RebHost host(true, &source);
++    CurrentHost current(&host);
++    host.Open(CommonFunctions());
++    first = host.Run(
++        "var a = Date.now(); var b = Date.now(); var r = Math.random();"
++        " [a, b, r].join(' ')");
++    CHECK_EQ(std::string("1000000 1000007"), first.substr(0, 15));
++    const Stream stream = host.Decode();
++    std::vector<uint64_t> clock;
++    std::vector<uint64_t> seeds;
++    for (const HostRecord* record : OfKind(stream, reb::kRecordRead)) {
++      if ((record->payload & 0xff) == 1) clock.push_back(record->words.at(0));
++      if ((record->payload & 0xff) == 2) seeds.push_back(record->words.at(0));
++    }
++    CHECK_EQ(2, clock.size());
++    CHECK_EQ(reb::DoubleBits(1000000.0), clock[0]);
++    CHECK_EQ(reb::DoubleBits(1000007.0), clock[1]);
++    CHECK_EQ(1, seeds.size());
++    CHECK_EQ(42, seeds[0]);
++  }
++  {
++    // The same seed gives the same numbers in another isolate; another does not.
++    FakeSource same(42);
++    RebHost host(true, &same);
++    CurrentHost current(&host);
++    host.Open(CommonFunctions());
++    CHECK_EQ(first,
++             host.Run("var a = Date.now(); var b = Date.now(); var r ="
++                      " Math.random(); [a, b, r].join(' ')"));
++  }
++  {
++    FakeSource other(43);
++    RebHost host(true, &other);
++    CurrentHost current(&host);
++    host.Open(CommonFunctions());
++    CHECK_NE(first,
++             host.Run("var a = Date.now(); var b = Date.now(); var r ="
++                      " Math.random(); [a, b, r].join(' ')"));
++  }
++}
++
++UNINITIALIZED_TEST(RebHostEmbedderSettlesAPromise) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("1"),
++           host.Run("var got = 0;\n"
++                    "var p = hostPromise();\n"
++                    "p.then(function(v) { got = v; });\n"
++                    "hostSettle(5, false);\n"
++                    "var q = 1; q"));
++  // The microtask ran when the script ended, with no embedder call asking.
++  CHECK_EQ(std::string("5"), host.Run("got"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> settles =
++      OfKind(stream, reb::kRecordSettle);
++  CHECK_EQ(1, settles.size());
++  CHECK_EQ(0, settles[0]->payload & 1);
++  const std::vector<std::string> cells = Cells(stream, *settles[0]);
++  CHECK_EQ(2, cells.size());
++  CHECK_EQ(std::string("o8."), cells[0].substr(0, 3));
++  CHECK_EQ(std::string("5"), cells[1]);
++  bool automatic = false;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEnter)) {
++    if ((record->payload & 0xff) == 4 && ((record->payload >> 8) & 1) != 0) {
++      automatic = true;
++    }
++  }
++  CHECK(automatic);
++}
++
++UNINITIALIZED_TEST(RebHostRejectingIsAlsoASettle) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  host.Run("var p = hostPromise(); p.catch(function() {}); hostSettle('no', true)");
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> settles =
++      OfKind(stream, reb::kRecordSettle);
++  CHECK_EQ(1, settles.size());
++  CHECK_EQ(1, settles[0]->payload & 1);
++}
++
++UNINITIALIZED_TEST(RebHostFunctionTheEmbedderMadeCrossesAsAFunction) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("77 made"),
++           host.Run("var f = hostFunction(); f() + ' ' + f.name"));
++  const Stream stream = host.Decode();
++  bool saw = false;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordEntity) continue;
++    const EntityRecord entity = ParseEntity(stream, record);
++    if (entity.kind == reb::EntityKind::kFunction &&
++        entity.name == "\"made\"") {
++      saw = true;
++      // The words after the name: script id and start, 0 for the embedder's.
++      CHECK_EQ(0, record.words.back());
++    }
++  }
++  CHECK(saw);
++  // The call of f is a call of a callback the stream already named.
++  CHECK_EQ(2, OfKind(stream, reb::kRecordCall).size());
++}
++
++// --- What the embedder queues for the page ----------------------------------------
++
++namespace {
++
++void QueueFunction(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  isolate->GetCurrentContext()->GetMicrotaskQueue()->EnqueueMicrotask(
++      isolate, info[0].As<v8::Function>());
++}
++
++// Runs at the checkpoint as the embedder's own code, and calls into the page.
++void NativeMicrotask(void*) {
++  v8::Isolate* isolate = g_host->isolate();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Context> context = g_host->context();
++  v8::Local<v8::Value> function;
++  CHECK(context->Global()
++            ->Get(context, Str(isolate, "onNative"))
++            .ToLocal(&function));
++  v8::Local<v8::Value> argument = v8::Number::New(isolate, 41);
++  v8::Local<v8::Value> result;
++  CHECK(function.As<v8::Function>()
++            ->Call(context, context->Global(), 1, &argument)
++            .ToLocal(&result));
++}
++
++void QueueNative(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  isolate->GetCurrentContext()->GetMicrotaskQueue()->EnqueueMicrotask(
++      isolate, NativeMicrotask, nullptr);
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostWhatTheEmbedderQueuesForThePageIsRecorded) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostQueue", QueueFunction});
++  functions.push_back({"hostQueueNative", QueueNative});
++  host.Open(functions);
++  CHECK_EQ(std::string("sync"),
++           host.Run("var log = [];\n"
++                    "function onNative(v) { log.push('native' + v); return v + 1; }\n"
++                    "hostQueue(function() { log.push('fn'); });\n"
++                    "hostQueueNative();\n"
++                    "log.push('sync');\n"
++                    "log.join()"));
++  CHECK_EQ(std::string("sync,fn,native41"), host.Run("log.join()"));
++  const Stream stream = host.Decode();
++  std::vector<const HostRecord*> queued;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    if ((record->payload & 0xff) == 14) queued.push_back(record);
++  }
++  CHECK_EQ(2, queued.size());
++  // The page's function as a cell, then the embedder's callback as the number
++  // of its entity.
++  const std::vector<std::string> function = Cells(stream, *queued[0]);
++  CHECK_EQ(3, function.size());
++  CHECK_EQ(std::string("\"MicrotaskQueue::EnqueueMicrotask\""), function[0]);
++  CHECK_EQ(std::string("undefined"), function[1]);
++  CHECK_EQ(std::string("o2."), function[2].substr(0, 3));
++  const std::vector<std::string> callback = Cells(stream, *queued[1]);
++  CHECK_EQ(3, callback.size());
++  CHECK_EQ(std::string("undefined"), callback[1]);
++  const uint64_t entity = std::stoull(callback[2]);
++  CHECK(FindEntity(stream, entity) != nullptr);
++  // The callback ran inside the run of the microtasks and called the page: an
++  // entry of the call kind nested in the entry of the microtask run.
++  std::vector<uint64_t> open;
++  bool nested = false;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind == reb::kRecordEnter) {
++      const uint64_t kind = record.payload & 0xff;
++      if (kind == 1 && !open.empty() && open.back() == 4) nested = true;
++      open.push_back(kind);
++    } else if (record.kind == reb::kRecordExit) {
++      CHECK(!open.empty());
++      open.pop_back();
++    }
++  }
++  CHECK(nested);
++  CHECK(open.empty());
++}
++
++// --- Writes and reads of the embedder through the V8 API ------------------------
++
++namespace {
++
++void NativeFive(v8::Local<v8::Name>,
++                const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(5);
++}
++
++// Every write kind, on objects the page made and passed in.
++void HostWrites(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> o = info[0].As<v8::Object>();
++  v8::Local<v8::Map> m = info[1].As<v8::Map>();
++  v8::Local<v8::Map> m2 = info[2].As<v8::Map>();
++  v8::Local<v8::Set> s = info[3].As<v8::Set>();
++  v8::Local<v8::Set> s2 = info[4].As<v8::Set>();
++  v8::Local<v8::Array> a = info[5].As<v8::Array>();
++  v8::Local<v8::Value> prototype = info[6];
++  auto number = [&](int value) { return v8::Integer::New(isolate, value); };
++  o->Set(context, Str(isolate, "a"), number(1)).Check();
++  o->Set(context, 3u, number(2)).Check();
++  o->CreateDataProperty(context, Str(isolate, "b"), number(3)).Check();
++  o->DefineOwnProperty(context, Str(isolate, "c"), number(4), v8::ReadOnly)
++      .Check();
++  v8::PropertyDescriptor descriptor(number(5), true);
++  o->DefineProperty(context, Str(isolate, "d"), descriptor).Check();
++  o->SetPrivate(context, v8::Private::New(isolate, Str(isolate, "p")),
++                number(6))
++      .Check();
++  o->Delete(context, Str(isolate, "a")).Check();
++  o->SetPrototype(context, prototype).Check();
++  m->Set(context, number(1), number(10)).ToLocalChecked();
++  m->Delete(context, number(1)).Check();
++  m->Set(context, number(2), number(20)).ToLocalChecked();
++  m2->Clear();
++  s->Add(context, number(1)).ToLocalChecked();
++  s->Add(context, number(2)).ToLocalChecked();
++  s->Delete(context, number(1)).Check();
++  s2->Clear();
++  a->Set(context, 0u, number(9)).Check();
++  o->SetAccessorProperty(
++      Str(isolate, "acc"),
++      v8::Function::New(context, HostConstant).ToLocalChecked());
++  o->SetNativeDataProperty(context, Str(isolate, "nat"), NativeFive).Check();
++  o->SetLazyDataProperty(context, Str(isolate, "lazy"), NativeFive).Check();
++  // Objects the page never saw are not writes of anything it can read.
++  v8::Local<v8::Object> fresh = v8::Object::New(isolate);
++  fresh->Set(context, Str(isolate, "x"), number(1)).Check();
++  fresh->CreateDataProperty(context, Str(isolate, "y"), number(2)).Check();
++  o->SetIntegrityLevel(context, v8::IntegrityLevel::kSealed).Check();
++}
++
++// Every read that brings back an object the page never passed.
++void HostGets(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> o = info[0].As<v8::Object>();
++  o->Get(context, Str(isolate, "child")).ToLocalChecked();
++  o->Get(context, 0u).ToLocalChecked();
++  o->GetPrototype();
++  o->GetRealNamedProperty(context, Str(isolate, "child2")).ToLocalChecked();
++  // The same child again, and a number: not entities, nothing to record.
++  o->Get(context, Str(isolate, "child")).ToLocalChecked();
++  o->Get(context, Str(isolate, "count")).ToLocalChecked();
++  info[1].As<v8::Function>()->GetBoundFunction();
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostWritesOfTheEmbedderThroughTheApi) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostWrites", HostWrites});
++  host.Open(functions);
++  CHECK_EQ(std::string("3,4,5,true,true,1,1,9,77,5,5,2,false"),
++           host.Run("var P = {}; var o = {}; var m = new Map();"
++                    " var m2 = new Map([[1, 1]]); var s = new Set();"
++                    " var s2 = new Set([1]); var a = [1, 2, 3];\n"
++                    "hostWrites(o, m, m2, s, s2, a, P);\n"
++                    "[o.b, o.c, o.d, Object.getPrototypeOf(o) === P,"
++                    " Object.isSealed(o), m.size, s.size, a[0], o.acc,"
++                    " o.nat, o.lazy, o[3], 'a' in o].join()"));
++  const Stream stream = host.Decode();
++  std::vector<int> kinds;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    kinds.push_back(static_cast<int>(record->payload & 0xff));
++  }
++  // set, set by index, create, define (two ways), private, delete, prototype,
++  // map set, delete, set, clear, set add, add, delete, clear, array element,
++  // accessor, native data property, lazy data property, seal.
++  const std::vector<int> expected = {1, 1, 2, 3, 3, 7,  4,  5,  8,  9, 8,
++                                     10, 11, 11, 12, 13, 1, 15, 16, 17, 6};
++  CHECK(kinds == expected);
++  // The first: target, key, value.
++  const HostRecord& first = *OfKind(stream, reb::kRecordWrite)[0];
++  const std::vector<std::string> cells = Cells(stream, first);
++  CHECK_EQ(3, cells.size());
++  CHECK_EQ(std::string("\"a\""), cells[1]);
++  CHECK_EQ(std::string("1"), cells[2]);
++  // The sealing carries its level.
++  const HostRecord& sealed = *OfKind(stream, reb::kRecordWrite).back();
++  CHECK_EQ(std::string("1"), Cells(stream, sealed).back());
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostReadsThatBringBackAnObjectMakeItAnEntity) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostGets", HostGets});
++  host.Open(functions);
++  CHECK_EQ(std::string("ok"),
++           host.Run("var o = {child: {x: 1}, child2: {y: 3}, count: 4};"
++                    " o[0] = {y: 2}; function f() {} var bound = f.bind(null);\n"
++                    "hostGets(o, bound); 'ok'"));
++  const Stream stream = host.Decode();
++  std::vector<int> kinds;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordGet)) {
++    kinds.push_back(static_cast<int>(record->payload & 0xff));
++  }
++  // by key, by index, the prototype, by key, and Function::GetBoundFunction,
++  // which has no kind of its own (5, the name of the function first).
++  const std::vector<int> expected = {1, 2, 4, 1, 5};
++  CHECK(kinds == expected);
++  // The child is an entity now, made as the page would make it: no content.
++  const HostRecord& get = *OfKind(stream, reb::kRecordGet)[0];
++  const std::vector<std::string> cells = Cells(stream, get);
++  CHECK_EQ(3, cells.size());
++  CHECK_EQ(std::string("\"child\""), cells[1]);
++  const uint64_t number = std::stoull(cells[2].substr(cells[2].find('.') + 1));
++  const EntityRecord child = ParseEntity(stream, *FindEntity(stream, number));
++  CHECK_NE(0, child.flags & reb::kEntityNoContent);
++  const HostRecord& other = *OfKind(stream, reb::kRecordGet).back();
++  CHECK_EQ(std::string("\"Function::GetBoundFunction\""),
++           Cells(stream, other)[0]);
++}
++
++// --- Page code that calls the embedder through templates --------------------------
++
++namespace {
++
++void CounterNew(const Info& info) { CHECK(info.IsConstructCall()); }
++void CounterInc(const Info& info) { info.GetReturnValue().Set(++g_host->counter); }
++void CounterGet(v8::Local<v8::Name>,
++                const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(g_host->counter);
++}
++void CounterSet(v8::Local<v8::Name>, v8::Local<v8::Value> value,
++                const v8::PropertyCallbackInfo<v8::Boolean>& info) {
++  g_host->counter = value
++                        ->Int32Value(info.GetIsolate()->GetCurrentContext())
++                        .FromMaybe(0);
++  info.GetReturnValue().Set(true);
++}
++
++void InstallCounter(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate> global) {
++  v8::Local<v8::FunctionTemplate> counter =
++      v8::FunctionTemplate::New(isolate, CounterNew);
++  counter->SetClassName(Str(isolate, "Counter"));
++  counter->InstanceTemplate()->SetInternalFieldCount(1);
++  counter->InstanceTemplate()->SetNativeDataProperty(Str(isolate, "value"),
++                                                     CounterGet, CounterSet);
++  counter->PrototypeTemplate()->Set(
++      isolate, "inc", v8::FunctionTemplate::New(isolate, CounterInc));
++  global->Set(isolate, "Counter", counter);
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallCounter);
++  CHECK_EQ(std::string("11"),
++           host.Run("var c = new Counter(); c.inc(); c.inc(); c.value = 10;"
++                    " c.inc(); c.value"));
++  const Stream stream = host.Decode();
++  std::vector<uint32_t> kinds;
++  std::vector<std::string> receivers;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCall)) {
++    const CallRecord call = ParseCall(stream, *record);
++    kinds.push_back(call.kind);
++    receivers.push_back(call.receiver);
++  }
++  // The constructor (1), inc twice (2), a set of value (4), inc (2), a get (3).
++  const std::vector<uint32_t> expected = {1, 2, 2, 4, 2, 3};
++  CHECK(kinds == expected);
++  // One object takes every call after its construction.
++  for (size_t i = 1; i < receivers.size(); ++i) {
++    CHECK_EQ(receivers[0], receivers[i]);
++  }
++  CHECK_EQ(std::string("o1."), receivers[0].substr(0, 3));
++  const uint64_t number =
++      std::stoull(receivers[0].substr(receivers[0].find('.') + 1));
++  const EntityRecord object = ParseEntity(stream, *FindEntity(stream, number));
++  CHECK(object.kind == reb::EntityKind::kHostObject);
++  CHECK_NE(0, object.flags & reb::kEntityEmbedderFields);
++  CHECK_EQ(std::string("\"Counter\""), object.name);
++  // The setter was given the value, the getter answered.
++  const CallRecord set = ParseCall(stream, *OfKind(stream, reb::kRecordCall)[3]);
++  CHECK_EQ(std::string("\"value\""), set.key);
++  CHECK_EQ(1, set.args.size());
++  CHECK_EQ(std::string("10"), set.args[0]);
++  const ReturnRecord get =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[5]);
++  CHECK_EQ(std::string("11"), get.result);
++}
++
++// --- What V8 asks the embedder -----------------------------------------------------
++
++namespace {
++
++v8::ModifyCodeGenerationFromStringsResult ModifyCode(
++    v8::Local<v8::Context> context, v8::Local<v8::Value> source, bool) {
++  v8::ModifyCodeGenerationFromStringsResult result;
++  v8::String::Utf8Value text(g_host->isolate(), source);
++  const std::string code = *text != nullptr ? *text : "";
++  result.codegen_allowed = code.find('5') == std::string::npos;
++  if (code == "1+1") {
++    result.modified_source = Str(g_host->isolate(), "40+2");
++  }
++  return result;
++}
++
++v8::MaybeLocal<v8::Promise> ImportCallback(
++    v8::Local<v8::Context> context, v8::Local<v8::Data>,
++    v8::Local<v8::Value>, v8::Local<v8::String>, v8::Local<v8::FixedArray>) {
++  v8::Local<v8::Promise::Resolver> resolver =
++      v8::Promise::Resolver::New(context).ToLocalChecked();
++  resolver->Resolve(context, v8::Integer::New(g_host->isolate(), 42)).Check();
++  return resolver->GetPromise();
++}
++
++v8::MaybeLocal<v8::Value> PrepareStack(v8::Local<v8::Context>,
++                                       v8::Local<v8::Value>,
++                                       v8::Local<v8::Array>) {
++  return Str(g_host->isolate(), "formatted");
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostCodeGenerationFromStringsIsAskedAndAnswered) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetModifyCodeGenerationFromStringsCallback(ModifyCode);
++  }
++  CHECK_EQ(std::string("42,4,denied"),
++           host.Run("var out = [eval('1+1'), eval('2+2')];\n"
++                    "try { Function('return 5'); } catch (e) {"
++                    " out.push('denied'); }\n"
++                    "out.join()"));
++  const Stream stream = host.Decode();
++  std::vector<const HostRecord*> asked;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 1) asked.push_back(record);
++  }
++  CHECK_EQ(3, asked.size());
++  // The source, allowed, and the source V8 compiles instead.
++  CHECK(Cells(stream, *asked[0]) ==
++        (std::vector<std::string>{"\"1+1\"", "1", "\"40+2\""}));
++  CHECK(Cells(stream, *asked[1]) ==
++        (std::vector<std::string>{"\"2+2\"", "1", "undefined"}));
++  CHECK_EQ(std::string("0"), Cells(stream, *asked[2])[1]);
++}
++
++UNINITIALIZED_TEST(RebHostDynamicImportAndStackTraceFormattingAreAsked) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetHostImportModuleDynamicallyCallback(ImportCallback);
++    host.isolate()->SetPrepareStackTraceCallback(PrepareStack);
++  }
++  CHECK_EQ(std::string("x"),
++           host.Run("var r = 0; import('spec').then(function(v) { r = v; });"
++                    " 'x'"));
++  CHECK_EQ(std::string("42 formatted"),
++           host.Run("r + ' ' + new Error('e').stack"));
++  const Stream stream = host.Decode();
++  const HostRecord* import = nullptr;
++  const HostRecord* trace = nullptr;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 3) import = record;
++    if ((record->payload & 0xffff) == 9) trace = record;
++  }
++  CHECK_NOT_NULL(import);
++  CHECK_NOT_NULL(trace);
++  Reader reader(stream, import->words);
++  CHECK_EQ(std::string("undefined"), reader.Cell());  // no script name
++  CHECK_EQ(std::string("\"spec\""), reader.Cell());
++  CHECK_EQ(std::string("0"), reader.Cell());  // the phase
++  CHECK_EQ(0, reader.Word());                 // no attributes
++  CHECK_EQ(std::string("o8."), reader.Cell().substr(0, 3));  // the promise
++  CHECK(reader.done());
++  const std::vector<std::string> formatted = Cells(stream, *trace);
++  CHECK_EQ(2, formatted.size());
++  CHECK_EQ(std::string("o5."), formatted[0].substr(0, 3));  // the error
++  CHECK_EQ(std::string("\"formatted\""), formatted[1]);
++}
++
++namespace {
++
++std::map<std::string, v8::Global<v8::Module>>* g_modules = nullptr;
++
++v8::MaybeLocal<v8::Module> ResolveModule(v8::Local<v8::Context> context,
++                                         v8::Local<v8::String> specifier,
++                                         v8::Local<v8::FixedArray>,
++                                         v8::Local<v8::Module>) {
++  v8::Isolate* isolate = g_host->isolate();
++  v8::String::Utf8Value name(isolate, specifier);
++  auto found = g_modules->find(*name);
++  CHECK(found != g_modules->end());
++  return found->second.Get(isolate);
++}
++
++void ImportMeta(v8::Local<v8::Context> context, v8::Local<v8::Module>,
++                v8::Local<v8::Object> meta) {
++  meta->CreateDataProperty(context, Str(g_host->isolate(), "tag"),
++                           Str(g_host->isolate(), "m"))
++      .Check();
++}
++
++v8::Local<v8::Module> CompileModule(v8::Isolate* isolate, const char* name,
++                                    const char* source) {
++  v8::ScriptOrigin origin(Str(isolate, name), 0, 0, false, -1,
++                          v8::Local<v8::Value>(), false, false, true);
++  v8::ScriptCompiler::Source module_source(Str(isolate, source), origin);
++  return v8::ScriptCompiler::CompileModule(isolate, &module_source)
++      .ToLocalChecked();
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  std::map<std::string, v8::Global<v8::Module>> modules;
++  g_modules = &modules;
++  {
++    v8::Isolate* isolate = host.isolate();
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handle_scope(isolate);
++    isolate->SetHostInitializeImportMetaObjectCallback(ImportMeta);
++    v8::Local<v8::Context> context = host.context();
++    v8::Context::Scope context_scope(context);
++    modules["dep"].Reset(isolate,
++                         CompileModule(isolate, "dep.js", "export var x = 41;"));
++    v8::Local<v8::Module> main = CompileModule(
++        isolate, "main.js",
++        "import {x} from 'dep'; globalThis.result = import.meta.tag + (x + 1);");
++    CHECK(main->InstantiateModule(context, ResolveModule).FromMaybe(false));
++    CHECK(!main->Evaluate(context).IsEmpty());
++  }
++  CHECK_EQ(std::string("m42"), host.Run("result"));
++  const Stream stream = host.Decode();
++  const HostRecord* resolve = nullptr;
++  const HostRecord* meta = nullptr;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 14) resolve = record;
++    if ((record->payload & 0xffff) == 4) meta = record;
++  }
++  CHECK_NOT_NULL(resolve);
++  CHECK_NOT_NULL(meta);
++  // The referrer's script, the request's index, the phase, the specifier, the
++  // attributes, and the script of the module it answered with.
++  Reader reader(stream, resolve->words);
++  const std::string referrer = reader.Cell();
++  CHECK_EQ(std::string("0"), reader.Cell());
++  CHECK_EQ(std::string("0"), reader.Cell());
++  CHECK_EQ(std::string("\"dep\""), reader.Cell());
++  CHECK_EQ(0, reader.Word());
++  const std::string answered = reader.Cell();
++  CHECK(reader.done());
++  CHECK_NE(referrer, answered);
++  CHECK_NE(std::string("-1"), answered);
++  // import.meta: the object the callback filled.
++  const std::vector<std::string> filled = Cells(stream, *meta);
++  CHECK_EQ(1, filled.size());
++  CHECK_EQ(std::string("o3."), filled[0].substr(0, 3));
++  modules.clear();
++  g_modules = nullptr;
++}
++
++// --- What V8 reads from the machine -------------------------------------------------
++
++namespace {
++
++class MachineSource final : public v8::NativeInputSource {
++ public:
++  bool ReadAtomicsWaitOutcome(int* outcome) override {
++    *outcome = 2;
++    return true;
++  }
++  bool ReadTimeZone(int which, double, bool, double* milliseconds) override {
++    if (which != 0) return false;
++    *milliseconds = 3600000.0;
++    return true;
++  }
++};
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostReadsOfTheMachineAreRecordedAndAnswerable) {
++  MachineSource source;
++  RebHost host(true, &source);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("timed-out -60 RangeError RangeError RangeError"),
++           host.Run("var out = [];\n"
++                    "out.push(Atomics.wait(new Int32Array("
++                    "new SharedArrayBuffer(8)), 0, 0, 10));\n"
++                    "out.push(new Date(86400000).getTimezoneOffset());\n"
++                    "try { new Array(-1); } catch (e) { out.push(e.name); }\n"
++                    "try { 'x'.repeat(2 ** 30); } catch (e) { out.push(e.name); }\n"
++                    "function r() { r(); }\n"
++                    "try { r(); } catch (e) { out.push(e.name); }\n"
++                    "out.join(' ')"));
++  const Stream stream = host.Decode();
++  std::map<uint64_t, int> reads;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordRead)) {
++    ++reads[record->payload & 0xffff];
++  }
++  // Atomics.wait ended timed-out, flags 2.
++  CHECK_EQ(1, reads[3 | (2 << 8)]);
++  // The offset of local time, which 0, UTC 0 or 1 by the clock V8 asked on.
++  CHECK(reads[10] + reads[10 | (4 << 8)] >= 1);
++  // Memory limits that refused page code: 2 an invalid array length, 3 an
++  // invalid string length.
++  CHECK_EQ(1, reads[5 | (2 << 8)]);
++  CHECK_EQ(1, reads[5 | (3 << 8)]);
++  // The stack ran out once.
++  CHECK_EQ(1, reads[4]);
++  // The configuration the stream began with.
++  CHECK_EQ(1, reads[6]);
++  CHECK(!HasLimitCell(stream));
++}
++
++// --- Wasm --------------------------------------------------------------------------
++
++#if V8_ENABLE_WEBASSEMBLY
++
++namespace {
++
++// Calls the page's pageTwice with its argument.
++void HostTwice(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Value> function =
++      context->Global()->Get(context, Str(isolate, "pageTwice")).ToLocalChecked();
++  v8::Local<v8::Value> argument = info[0];
++  v8::Local<v8::Value> result;
++  if (function.As<v8::Function>()
++          ->Call(context, v8::Undefined(isolate), 1, &argument)
++          .ToLocal(&result)) {
++    info.GetReturnValue().Set(result);
++  }
++}
++
++// (module (import "e" "f" (func (param i32) (result i32)))
++//   (func (export "run") (param i32) (result i32) (call 0 (local.get 0))))
++const char kWasmPage[] =
++    "var bytes = new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0,"
++    " 1, 6, 1, 96, 1, 127, 1, 127,"
++    " 2, 7, 1, 1, 101, 1, 102, 0, 0,"
++    " 3, 2, 1, 0,"
++    " 7, 7, 1, 3, 114, 117, 110, 0, 1,"
++    " 10, 8, 1, 6, 0, 32, 0, 16, 0, 11]);\n"
++    "function pageTwice(x) { return x * 2; }\n"
++    "var instance = new WebAssembly.Instance(new WebAssembly.Module(bytes),"
++    " {e: {f: hostTwice}});\n"
++    "instance.exports.run(21)";
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostWasmImportThatReentersThePage) {
++  i::FlagScope<bool> liftoff_only(&i::v8_flags.liftoff_only, true);
++  i::FlagScope<bool> wasm_fast_api(&i::v8_flags.wasm_fast_api, false);
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostTwice", HostTwice});
++  host.Open(functions);
++  CHECK_EQ(std::string("42"), host.Run(kWasmPage));
++  const Stream stream = host.Decode();
++  // The import is a call of the embedder, which enters the page's function and
++  // leaves it before it returns.
++  const std::string shape = Shape(stream);
++  CHECK_NE(std::string::npos, shape.find("call enter1 exit return"));
++  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
++  const CallRecord call = ParseCall(stream, *calls.back());
++  CHECK_EQ(2, call.kind);
++  CHECK_EQ(1, call.args.size());
++  CHECK_EQ(std::string("21"), call.args[0]);
++  const ReturnRecord result =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn).back());
++  CHECK_EQ(std::string("42"), result.result);
++}
++
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++// --- Cost -----------------------------------------------------------------------------
++
++namespace {
++
++double NanosecondsPerCrossing(bool recording, const std::string& body,
++                              int calls) {
++  RebHost host(recording, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  host.Open(functions);
++  host.Run("function warm() { " + body + " }\nwarm();");
++  const auto begin = std::chrono::steady_clock::now();
++  host.Run("for (var k = 0; k < " + std::to_string(calls) + "; k++) {" + body +
++           "}");
++  const auto end = std::chrono::steady_clock::now();
++  if (recording) {
++    const Stream stream = host.Decode();
++    CHECK_LE(static_cast<size_t>(calls), OfKind(stream, reb::kRecordCall).size());
++  }
++  return std::chrono::duration<double, std::nano>(end - begin).count() / calls;
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostCostOfACrossing) {
++  constexpr int kCalls = 20000;
++  struct Case {
++    const char* name;
++    const char* body;
++  };
++  const Case cases[] = {
++      {"call with numbers", "hostSum(k, 1);"},
++      {"call with a string", "hostEcho('a string of some length', k);"},
++      {"call returning an object", "hostObject(k);"},
++      {"call that enters the page", "hostCall(function(x) { return x; }, k);"},
++  };
++  for (const Case& test : cases) {
++    const double off = NanosecondsPerCrossing(false, test.body, kCalls);
++    const double on = NanosecondsPerCrossing(true, test.body, kCalls);
++    std::printf("reb host inputs, %s: %.0f ns per iteration off, %.0f ns recording"
++                " (%d iterations)\n",
++                test.name, off, on, kCalls);
++    CHECK_LT(0, on);
++  }
++}
++
++// --- Replay ----------------------------------------------------------------------------
++//
++// A replay runs the page's code again with nothing of the embedder in the
++// loop. The embedder's functions are all one function that reads the stream:
++// it checks that the page called when the stream says, applies what the
++// embedder did meanwhile (entries into page code, writes, settles, changed
++// buffers), and answers with the recorded result. Reads of the machine and the
++// answers of V8's callbacks come from the stream too. The isolate records
++// again, and the new stream must equal the old one word for word: a replay
++// that differed anywhere would write something else.
++
++namespace {
++
++class Replayer;
++Replayer* g_replayer = nullptr;
++
++class Replayer final : public v8::NativeInputSource {
++ public:
++  Replayer(const Stream& stream, std::vector<std::string> sources)
++      : stream_(stream), sources_(std::move(sources)) {
++    Index();
++  }
++  ~Replayer() override { Reset(); }
++
++  void Attach(RebHost* host) {
++    host_ = host;
++    isolate_ = host->isolate();
++  }
++  // Drops every handle, before the isolate goes.
++  void Reset() {
++    for (auto& entry : bound_) entry.second.Reset();
++    for (auto& entry : resolvers_) entry.second.Reset();
++  }
++
++  // Runs the scripts the stream's entries ask for, and plays what is left.
++  std::vector<std::string> RunMain() {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handle_scope(isolate_);
++    v8::Context::Scope context_scope(host_->context());
++    Play(false);
++    CHECK_EQ(sources_.size(), next_source_);
++    return results_;
++  }
++
++  // The embedder function called by page code.
++  void Answer(const Info& info, int function) {
++    BeginCall(info, function);
++    const HostRecord* result = Play(true);
++    if (result == nullptr) FATAL("replay: a call with no return in the stream");
++    const uint64_t flags = result->payload >> 42;
++    if ((flags & 6) != 0) FATAL("replay: a return that is not replayable");
++    size_t at = 0;
++    v8::HandleScope scope(isolate_);
++    v8::Local<v8::Value> value = Value(result->words, &at);
++    if ((flags & 1) != 0) {
++      isolate_->ThrowException(value);
++    } else {
++      info.GetReturnValue().Set(value);
++    }
++  }
++
++  v8::ModifyCodeGenerationFromStringsResult AnswerModify() {
++    const HostRecord& record = NextCallback(1);
++    size_t at = 0;
++    SkipCell(record.words, &at);
++    v8::ModifyCodeGenerationFromStringsResult result;
++    result.codegen_allowed = reb::IntValue(record.words[at++]) != 0;
++    if (reb::CellTag(record.words[at]) !=
++        static_cast<uint8_t>(reb::Tag::kUndefined)) {
++      result.modified_source = Value(record.words, &at).As<v8::String>();
++    }
++    return result;
++  }
++
++  v8::MaybeLocal<v8::Promise> AnswerImport() {
++    const size_t index = NextCallbackIndex(3);
++    // What the embedder did inside the callback comes before its record.
++    PlayUntil(index);
++    const HostRecord& record = stream_.records[index];
++    size_t at = record.words.size() - 1;
++    return Value(record.words, &at).As<v8::Promise>();
++  }
++
++  // The machine.
++  bool ReadClock(double* milliseconds) override {
++    if (clock_at_ >= clock_.size()) FATAL("replay: the clock was read again");
++    *milliseconds = clock_[clock_at_++];
++    return true;
++  }
++  bool ReadRandomSeed(uint64_t* seed) override {
++    if (seed_at_ >= seeds_.size()) FATAL("replay: a seed was drawn again");
++    *seed = seeds_[seed_at_++];
++    return true;
++  }
++
++ private:
++  struct Definition {
++    size_t record = 0;
++    std::vector<size_t> slots;
++    std::vector<size_t> buffers;
++  };
++
++  const std::vector<HostRecord>& records() const { return stream_.records; }
++
++  // What the stream says before anything runs.
++  void Index() {
++    group_buffer_.assign(records().size(), false);
++    exit_of_.assign(records().size(), 0);
++    std::vector<size_t> open;
++    uint64_t previous_entity = 0;
++    bool previous_has_content = false;
++    bool previous_is_group = false;
++    double last_clock = 0;
++    for (size_t at = 0; at < records().size(); ++at) {
++      const HostRecord& record = records()[at];
++      switch (record.kind) {
++        case reb::kRecordEntity: {
++          definitions_[record.payload].record = at;
++          previous_entity = record.payload;
++          previous_has_content =
++              ((record.words[0] >> 48) & reb::kEntityNoContent) == 0;
++          previous_is_group = true;
++          continue;
++        }
++        case reb::kRecordSlots:
++          definitions_[record.payload].slots.push_back(at);
++          previous_is_group = false;
++          continue;
++        case reb::kRecordBuffer: {
++          const uint64_t number = record.payload & ((uint64_t{1} << 42) - 1);
++          if (previous_is_group && previous_entity == number &&
++              previous_has_content) {
++            group_buffer_[at] = true;
++            definitions_[number].buffers.push_back(at);
++            previous_has_content = true;
++          } else {
++            previous_is_group = false;
++          }
++          continue;
++        }
++        case reb::kRecordEnter:
++          open.push_back(at);
++          break;
++        case reb::kRecordExit:
++          CHECK(!open.empty());
++          exit_of_[open.back()] = at;
++          open.pop_back();
++          break;
++        case reb::kRecordRead:
++          if ((record.payload & 0xff) == 1) {
++            if (((record.payload >> 8) & 1) == 0) {
++              last_clock = reb::BitsDouble(record.words[0]);
++            }
++            clock_.push_back(last_clock);
++          } else if ((record.payload & 0xff) == 2) {
++            seeds_.push_back(record.words[0]);
++          }
++          break;
++        case reb::kRecordCallback:
++          callbacks_[static_cast<uint32_t>(record.payload & 0xffff)]
++              .push_back(at);
++          break;
++        default:
++          break;
++      }
++      previous_is_group = false;
++    }
++  }
++
++  v8::Local<v8::Context> Context() { return isolate_->GetCurrentContext(); }
++
++  static void SkipCell(const std::vector<uint64_t>& words, size_t* at) {
++    *at += reb::CellWords(words[*at]);
++  }
++
++  const std::string& BlobOf(uint64_t cell) const {
++    const uint64_t number = reb::CellData(cell);
++    CHECK_GE(number, 1);
++    CHECK_LE(number, stream_.blobs.size());
++    return stream_.blobs[number - 1];
++  }
++
++  // --- Cells to values ---
++
++  v8::Local<v8::Value> Value(const std::vector<uint64_t>& words, size_t* at) {
++    const uint64_t cell = words[(*at)++];
++    switch (static_cast<reb::Tag>(reb::CellTag(cell))) {
++      case reb::Tag::kUndefined:
++        return v8::Undefined(isolate_);
++      case reb::Tag::kNull:
++        return v8::Null(isolate_);
++      case reb::Tag::kFalse:
++        return v8::False(isolate_);
++      case reb::Tag::kTrue:
++        return v8::True(isolate_);
++      case reb::Tag::kInt:
++        return v8::Number::New(isolate_,
++                               static_cast<double>(reb::IntValue(cell)));
++      case reb::Tag::kDouble:
++        return v8::Number::New(isolate_, reb::BitsDouble(words[(*at)++]));
++      case reb::Tag::kString1: {
++        const std::string& blob = BlobOf(cell);
++        return v8::String::NewFromOneByte(
++                   isolate_, reinterpret_cast<const uint8_t*>(blob.data()),
++                   v8::NewStringType::kNormal, static_cast<int>(blob.size()))
++            .ToLocalChecked();
++      }
++      case reb::Tag::kString2: {
++        const std::string& blob = BlobOf(cell);
++        std::vector<uint16_t> units(blob.size() / 2);
++        if (!units.empty()) std::memcpy(units.data(), blob.data(), blob.size());
++        return v8::String::NewFromTwoByte(isolate_, units.data(),
++                                          v8::NewStringType::kNormal,
++                                          static_cast<int>(units.size()))
++            .ToLocalChecked();
++      }
++      case reb::Tag::kBigInt: {
++        const std::string& blob = BlobOf(cell);
++        CHECK(!blob.empty());
++        std::vector<uint64_t> magnitude((blob.size() - 1) / 8);
++        for (size_t i = 0; i < magnitude.size(); ++i) {
++          for (int b = 7; b >= 0; --b) {
++            magnitude[i] = (magnitude[i] << 8) |
++                           static_cast<uint8_t>(blob[1 + 8 * i + b]);
++          }
++        }
++        return v8::BigInt::NewFromWords(Context(), blob[0] != 0 ? 1 : 0,
++                                        static_cast<int>(magnitude.size()),
++                                        magnitude.data())
++            .ToLocalChecked();
++      }
++      case reb::Tag::kObject:
++        return Entity(reb::ObjectNumber(cell));
++      default:
++        break;
++    }
++    if (reb::IsShortString(cell)) {
++      uint8_t bytes[8];
++      for (size_t i = 0; i < reb::ShortStringLength(cell); ++i) {
++        bytes[i] = static_cast<uint8_t>((cell >> (8 * i)) & 0xff);
++      }
++      return v8::String::NewFromOneByte(isolate_, bytes,
++                                        v8::NewStringType::kNormal,
++                                        static_cast<int>(
++                                            reb::ShortStringLength(cell)))
++          .ToLocalChecked();
++    }
++    FATAL("replay: cannot make the cell %llx",
++          static_cast<unsigned long long>(cell));
++  }
++
++  // --- Entities ---
++
++  v8::Local<v8::Value> Entity(uint64_t number) {
++    auto found = bound_.find(number);
++    if (found != bound_.end()) return found->second.Get(isolate_);
++    return Materialize(number);
++  }
++
++  void Bind(uint64_t number, v8::Local<v8::Value> value) {
++    if (bound_.count(number) != 0) return;
++    bound_[number].Reset(isolate_, value);
++    auto definition = definitions_.find(number);
++    if (definition == definitions_.end()) return;
++    const HostRecord& record = records()[definition->second.record];
++    if (static_cast<reb::EntityKind>(record.words[0] >> 56) ==
++            reb::EntityKind::kView &&
++        value->IsArrayBufferView()) {
++      // A view stands for its buffer: the one the stream names.
++      const uint64_t buffer = record.words[2];
++      if (reb::CellTag(buffer) == static_cast<uint8_t>(reb::Tag::kObject)) {
++        Bind(reb::ObjectNumber(buffer),
++             value.As<v8::ArrayBufferView>()->Buffer());
++      }
++    }
++  }
++
++  // The cell names an entity: the page's own object is that entity from now on.
++  void BindCell(uint64_t cell, v8::Local<v8::Value> value) {
++    if (reb::CellTag(cell) != static_cast<uint8_t>(reb::Tag::kObject)) return;
++    if (reb::ObjectKind(cell) == reb::EntityKind::kCallback) return;
++    if (!value->IsObject() && !value->IsSymbol()) {
++      FATAL("replay: the page passed a value where the stream has an object");
++    }
++    Bind(reb::ObjectNumber(cell), value);
++  }
++
++  static std::string Unquoted(const std::string& text) {
++    if (text.size() >= 2 && text[0] == '"') {
++      return text.substr(1, text.size() - 2);
++    }
++    return std::string();
++  }
++
++  v8::Local<v8::Value> Materialize(uint64_t number) {
++    auto definition = definitions_.find(number);
++    if (definition == definitions_.end()) {
++      FATAL("replay: entity %llu was never defined",
++            static_cast<unsigned long long>(number));
++    }
++    const HostRecord& record = records()[definition->second.record];
++    const EntityRecord entity = ParseEntity(stream_, record);
++    v8::Local<v8::Context> context = Context();
++    switch (entity.kind) {
++      case reb::EntityKind::kObject: {
++        v8::Local<v8::Object> object = v8::Object::New(isolate_);
++        Bind(number, object);
++        FillProperties(object, definition->second);
++        return object;
++      }
++      case reb::EntityKind::kArray: {
++        v8::Local<v8::Array> array =
++            v8::Array::New(isolate_, static_cast<int>(entity.size));
++        Bind(number, array);
++        FillElements(array, definition->second);
++        return array;
++      }
++      case reb::EntityKind::kBuffer: {
++        CHECK_EQ(0, entity.flags & reb::kEntityNoContent);
++        v8::Local<v8::ArrayBuffer> buffer =
++            v8::ArrayBuffer::New(isolate_, entity.size);
++        Bind(number, buffer);
++        for (size_t at : definition->second.buffers) {
++          ApplyBuffer(records()[at], buffer);
++        }
++        return buffer;
++      }
++      case reb::EntityKind::kView: {
++        size_t at = 2;
++        v8::Local<v8::Value> buffer_value = Value(record.words, &at);
++        const int64_t offset = reb::IntValue(record.words[at++]);
++        const int64_t type = reb::IntValue(record.words[at++]);
++        CHECK(buffer_value->IsArrayBuffer());
++        v8::Local<v8::ArrayBuffer> buffer = buffer_value.As<v8::ArrayBuffer>();
++        v8::Local<v8::Value> view;
++        switch (type) {
++          case 2:
++            view = v8::Uint8Array::New(buffer, offset, entity.size);
++            break;
++          case 6:
++            view = v8::Int32Array::New(buffer, offset, entity.size / 4);
++            break;
++          case 9:
++            view = v8::Float64Array::New(buffer, offset, entity.size / 8);
++            break;
++          case 12:
++            view = v8::DataView::New(buffer, offset, entity.size);
++            break;
++          default:
++            FATAL("replay: no view of type %d", static_cast<int>(type));
++        }
++        Bind(number, view);
++        return view;
++      }
++      case reb::EntityKind::kPromise: {
++        v8::Local<v8::Promise::Resolver> resolver =
++            v8::Promise::Resolver::New(context).ToLocalChecked();
++        resolvers_[number].Reset(isolate_, resolver);
++        Bind(number, resolver->GetPromise());
++        return resolver->GetPromise();
++      }
++      case reb::EntityKind::kFunction: {
++        // Only a function the embedder made can be made again.
++        CHECK_EQ(0, record.words.back());
++        v8::Local<v8::Function> function =
++            v8::Function::New(context, ReplayFor(kMadeFunction))
++                .ToLocalChecked();
++        function->SetName(Str(isolate_, Unquoted(entity.name).c_str()));
++        Bind(number, function);
++        return function;
++      }
++      default:
++        FATAL("replay: cannot make an entity of kind %d",
++              static_cast<int>(entity.kind));
++    }
++  }
++
++  void FillProperties(v8::Local<v8::Object> object,
++                      const Definition& definition) {
++    v8::Local<v8::Context> context = Context();
++    for (size_t at : definition.slots) {
++      const std::vector<uint64_t>& words = records()[at].words;
++      size_t i = 1;
++      while (i < words.size()) {
++        v8::PropertyAttribute attributes = v8::None;
++        if (reb::CellTag(words[i]) ==
++            static_cast<uint8_t>(reb::Tag::kAttributes)) {
++          attributes =
++              static_cast<v8::PropertyAttribute>(reb::CellData(words[i]));
++          ++i;
++        }
++        v8::Local<v8::Value> key = Value(words, &i);
++        v8::Local<v8::Value> value = Value(words, &i);
++        v8::Local<v8::Name> name;
++        if (key->IsName()) {
++          name = key.As<v8::Name>();
++        } else {
++          name = key->ToString(context).ToLocalChecked();
++        }
++        object->DefineOwnProperty(context, name, value, attributes).Check();
++      }
++    }
++  }
++
++  void FillElements(v8::Local<v8::Array> array, const Definition& definition) {
++    v8::Local<v8::Context> context = Context();
++    for (size_t at : definition.slots) {
++      const std::vector<uint64_t>& words = records()[at].words;
++      uint32_t index = static_cast<uint32_t>(words[0]);
++      size_t i = 1;
++      while (i < words.size()) {
++        if (reb::CellTag(words[i]) ==
++            static_cast<uint8_t>(reb::Tag::kHole)) {
++          ++i;
++        } else {
++          array->Set(context, index, Value(words, &i)).Check();
++        }
++        ++index;
++      }
++    }
++  }
++
++  void ApplyBuffer(const HostRecord& record, v8::Local<v8::ArrayBuffer> buffer) {
++    const uint64_t flags = record.payload >> 42;
++    if ((flags & 2) != 0) FATAL("replay: a buffer the stream did not keep");
++    const uint64_t offset = record.words[0];
++    const uint64_t length = record.words[1];
++    CHECK_LE(offset + length, buffer->ByteLength());
++    uint8_t* target = static_cast<uint8_t*>(buffer->Data()) + offset;
++    if ((flags & 1) != 0) {
++      for (uint64_t at = 0; at < length; at += 8) {
++        const uint64_t word = record.words[2 + at / 8];
++        std::memcpy(target + at, &word, std::min<uint64_t>(8, length - at));
++      }
++    } else {
++      const std::string& blob = stream_.blobs[record.words[2] - 1];
++      CHECK_EQ(length, blob.size());
++      if (length != 0) std::memcpy(target, blob.data(), length);
++    }
++  }
++
++  // --- The walk ---
++
++  // The page called the embedder: the next call of the stream, which names the
++  // objects the page passed.
++  void BeginCall(const Info& info, int function) {
++    while (pos_ < records().size() &&
++           records()[pos_].kind != reb::kRecordCall) {
++      const HostRecord& record = records()[pos_];
++      if (record.kind == reb::kRecordBuffer) {
++        // The bytes of a buffer the embedder changed since the last crossing;
++        // the bytes of a buffer made for the page come with its entity.
++        if (!group_buffer_[pos_]) ApplyBufferRecord(record);
++      } else if (!Skippable(record)) {
++        FATAL("replay: record %zu of kind %x comes before a call", pos_,
++              record.kind);
++      }
++      ++pos_;
++    }
++    if (pos_ >= records().size()) {
++      FATAL("replay: the page called function %d and the stream has no call",
++            function);
++    }
++    const HostRecord& call = records()[pos_++];
++    size_t at = 0;
++    BindCell(call.words[at], info.This());
++    SkipCell(call.words, &at);
++    if (info.IsConstructCall()) BindCell(call.words[at], info.NewTarget());
++    SkipCell(call.words, &at);
++    const uint64_t count = call.words[at++];
++    CHECK_EQ(static_cast<uint64_t>(info.Length()), count);
++    for (int i = 0; i < info.Length(); ++i) {
++      BindCell(call.words[at], info[i]);
++      SkipCell(call.words, &at);
++    }
++  }
++
++  // Records the walk steps over: definitions, reads and answers of V8 that
++  // their own queues serve, labels, and the ends of entries.
++  bool Skippable(const HostRecord& record) const {
++    switch (record.kind) {
++      case reb::kRecordEntity:
++      case reb::kRecordSlots:
++      case reb::kRecordRead:
++      case reb::kRecordCallback:
++      case reb::kRecordLabel:
++      case reb::kRecordExit:
++        return true;
++      case reb::kRecordEnter:
++        return (record.payload & 0xff) == 4 && ((record.payload >> 8) & 1) != 0;
++      default:
++        return false;
++    }
++  }
++
++  void ApplyBufferRecord(const HostRecord& record) {
++    const uint64_t number = record.payload & ((uint64_t{1} << 42) - 1);
++    v8::Local<v8::Value> buffer = Entity(number);
++    CHECK(buffer->IsArrayBuffer());
++    ApplyBuffer(record, buffer.As<v8::ArrayBuffer>());
++  }
++
++  // Plays what the embedder does until the return of the call it is in (when
++  // |until_return|, and that record is the result), or until the stream ends.
++  const HostRecord* Play(bool until_return) {
++    return PlayTo(until_return, records().size());
++  }
++  void PlayUntil(size_t index) { PlayTo(false, index); }
++
++  const HostRecord* PlayTo(bool until_return, size_t stop) {
++    while (pos_ < stop) {
++      v8::HandleScope scope(isolate_);
++      const size_t at = pos_;
++      const HostRecord& record = records()[at];
++      if (Skippable(record)) {
++        ++pos_;
++        continue;
++      }
++      switch (record.kind) {
++        case reb::kRecordBuffer:
++          if (!group_buffer_[at]) ApplyBufferRecord(record);
++          ++pos_;
++          break;
++        case reb::kRecordEnter:
++          ++pos_;
++          Enter(record, at);
++          break;
++        case reb::kRecordSettle:
++          ++pos_;
++          Settle(record);
++          break;
++        case reb::kRecordWrite:
++          ++pos_;
++          Write(record);
++          break;
++        case reb::kRecordGet:
++          ++pos_;
++          Get(record);
++          break;
++        case reb::kRecordReturn:
++          if (!until_return) FATAL("replay: a return outside a call");
++          ++pos_;
++          return &record;
++        default:
++          FATAL("replay: record %zu of kind %x is out of step", at, record.kind);
++      }
++    }
++    return nullptr;
++  }
++
++  void Enter(const HostRecord& record, size_t at) {
++    const uint32_t kind = static_cast<uint32_t>(record.payload & 0xff);
++    v8::Local<v8::Context> context = Context();
++    size_t i = 0;
++    if (kind == 3) {
++      // The top-level function of a script cannot be had, and need not be.
++      SkipCell(record.words, &i);
++      BindCell(record.words[i], context->Global());
++      SkipCell(record.words, &i);
++      ++i;
++      RunScript();
++      return;
++    }
++    if (kind == 4) {
++      isolate_->PerformMicrotaskCheckpoint();
++      return;
++    }
++    CHECK(kind == 1 || kind == 2);
++    v8::Local<v8::Value> callee = Value(record.words, &i);
++    v8::Local<v8::Value> receiver = Value(record.words, &i);
++    const uint64_t count = record.words[i++];
++    std::vector<v8::Local<v8::Value>> arguments;
++    for (uint64_t k = 0; k < count; ++k) {
++      arguments.push_back(Value(record.words, &i));
++    }
++    v8::TryCatch try_catch(isolate_);
++    v8::Local<v8::Value> result;
++    bool finished;
++    if (kind == 1) {
++      finished = callee.As<v8::Function>()
++                     ->Call(context, receiver, static_cast<int>(arguments.size()),
++                            arguments.data())
++                     .ToLocal(&result);
++    } else {
++      v8::Local<v8::Object> made;
++      finished = callee.As<v8::Function>()
++                     ->NewInstance(context, static_cast<int>(arguments.size()),
++                                   arguments.data())
++                     .ToLocal(&made);
++      if (finished) result = made;
++    }
++    // The value the page made is the entity the stream names at the exit.
++    const HostRecord& exit = records()[exit_of_[at]];
++    if ((exit.payload & 2) != 0) return;
++    if (((exit.payload & 1) != 0) != !finished) {
++      FATAL("replay: an entry %s where the stream says the opposite",
++            finished ? "returned" : "threw");
++    }
++    BindCell(exit.words[0], finished ? result : try_catch.Exception());
++  }
++
++  void RunScript() {
++    v8::Local<v8::Context> context = Context();
++    CHECK_LT(next_source_, sources_.size());
++    const std::string& source = sources_[next_source_++];
++    v8::TryCatch try_catch(isolate_);
++    v8::Local<v8::Script> script;
++    if (!v8::Script::Compile(context, Str(isolate_, source.c_str()))
++             .ToLocal(&script)) {
++      results_.push_back("compile error");
++      return;
++    }
++    v8::Local<v8::Value> value;
++    if (!script->Run(context).ToLocal(&value)) {
++      results_.push_back("exception");
++      return;
++    }
++    v8::String::Utf8Value text(isolate_, value);
++    results_.push_back(*text != nullptr ? *text : "");
++  }
++
++  void Settle(const HostRecord& record) {
++    size_t at = 0;
++    v8::Local<v8::Value> promise = Value(record.words, &at);
++    v8::Local<v8::Value> value = Value(record.words, &at);
++    CHECK(promise->IsPromise());
++    CHECK_EQ(static_cast<uint8_t>(reb::Tag::kObject),
++             reb::CellTag(record.words[0]));
++    auto resolver = resolvers_.find(reb::ObjectNumber(record.words[0]));
++    if (resolver == resolvers_.end()) FATAL("replay: a promise nobody can settle");
++    v8::Local<v8::Promise::Resolver> local = resolver->second.Get(isolate_);
++    if ((record.payload & 1) != 0) {
++      local->Reject(Context(), value).Check();
++    } else {
++      local->Resolve(Context(), value).Check();
++    }
++  }
++
++  void Write(const HostRecord& record) {
++    const uint32_t kind = static_cast<uint32_t>(record.payload & 0xff);
++    size_t at = 0;
++    v8::Local<v8::Value> target = Value(record.words, &at);
++    v8::Local<v8::Value> key = Value(record.words, &at);
++    v8::Local<v8::Value> value = Value(record.words, &at);
++    CHECK(target->IsObject());
++    switch (kind) {
++      case 1:
++        target.As<v8::Object>()->Set(Context(), key, value).Check();
++        break;
++      default:
++        FATAL("replay: no replay of write kind %u", kind);
++    }
++  }
++
++  void Get(const HostRecord& record) {
++    const uint32_t kind = static_cast<uint32_t>(record.payload & 0xff);
++    size_t at = 0;
++    v8::Local<v8::Value> holder = Value(record.words, &at);
++    v8::Local<v8::Value> key = Value(record.words, &at);
++    const uint64_t result_cell = record.words[at];
++    CHECK(holder->IsObject());
++    v8::Local<v8::Value> result;
++    switch (kind) {
++      case 1:
++        result = holder.As<v8::Object>()->Get(Context(), key).ToLocalChecked();
++        break;
++      case 4:
++        result = holder.As<v8::Object>()->GetPrototype();
++        break;
++      default:
++        FATAL("replay: no replay of get kind %u", kind);
++    }
++    BindCell(result_cell, result);
++  }
++
++  // --- What V8 asked ---
++
++  size_t NextCallbackIndex(uint32_t kind) {
++    std::vector<size_t>& indexes = callbacks_[kind];
++    size_t& taken = callback_taken_[kind];
++    if (taken >= indexes.size()) {
++      FATAL("replay: V8 asked callback %u again", kind);
++    }
++    return indexes[taken++];
++  }
++  const HostRecord& NextCallback(uint32_t kind) {
++    return records()[NextCallbackIndex(kind)];
++  }
++
++ public:
++  // The functions the embedder made are all one callback per function the
++  // original had, so the entities of callbacks are numbered the same way.
++  static constexpr int kMadeFunction = 17;
++  static v8::FunctionCallback ReplayFor(int function);
++
++ private:
++  const Stream& stream_;
++  std::vector<std::string> sources_;
++  RebHost* host_ = nullptr;
++  v8::Isolate* isolate_ = nullptr;
++  size_t pos_ = 0;
++  size_t next_source_ = 0;
++  std::vector<std::string> results_;
++  std::map<uint64_t, Definition> definitions_;
++  std::vector<bool> group_buffer_;
++  std::vector<size_t> exit_of_;
++  std::map<uint64_t, v8::Global<v8::Value>> bound_;
++  std::map<uint64_t, v8::Global<v8::Promise::Resolver>> resolvers_;
++  std::vector<double> clock_;
++  size_t clock_at_ = 0;
++  std::vector<uint64_t> seeds_;
++  size_t seed_at_ = 0;
++  std::map<uint32_t, std::vector<size_t>> callbacks_;
++  std::map<uint32_t, size_t> callback_taken_;
++};
++
++// Distinct functions with distinct code: V8 names an embedder function by its
++// address, and a linker that folds equal functions would make one of many.
++template <int N>
++void ReplayFunction(const Info& info) {
++  g_replayer->Answer(info, N);
++}
++
++#define REB_REPLAY_ENTRY(n) ReplayFunction<n>
++v8::FunctionCallback Replayer::ReplayFor(int function) {
++  static const v8::FunctionCallback table[] = {
++      REB_REPLAY_ENTRY(0),  REB_REPLAY_ENTRY(1),  REB_REPLAY_ENTRY(2),
++      REB_REPLAY_ENTRY(3),  REB_REPLAY_ENTRY(4),  REB_REPLAY_ENTRY(5),
++      REB_REPLAY_ENTRY(6),  REB_REPLAY_ENTRY(7),  REB_REPLAY_ENTRY(8),
++      REB_REPLAY_ENTRY(9),  REB_REPLAY_ENTRY(10), REB_REPLAY_ENTRY(11),
++      REB_REPLAY_ENTRY(12), REB_REPLAY_ENTRY(13), REB_REPLAY_ENTRY(14),
++      REB_REPLAY_ENTRY(15), REB_REPLAY_ENTRY(16), REB_REPLAY_ENTRY(17),
++      REB_REPLAY_ENTRY(18), REB_REPLAY_ENTRY(19)};
++  CHECK_LT(function, static_cast<int>(std::size(table)));
++  return table[function];
++}
++#undef REB_REPLAY_ENTRY
++
++v8::ModifyCodeGenerationFromStringsResult ReplayModify(
++    v8::Local<v8::Context>, v8::Local<v8::Value>, bool) {
++  return g_replayer->AnswerModify();
++}
++
++v8::MaybeLocal<v8::Promise> ReplayImport(v8::Local<v8::Context>,
++                                         v8::Local<v8::Data>,
++                                         v8::Local<v8::Value>,
++                                         v8::Local<v8::String>,
++                                         v8::Local<v8::FixedArray>) {
++  return g_replayer->AnswerImport();
++}
++
++// The functions of the page's global, in the order the embedder's are, and the
++// class with its methods. Function 17 is the one the embedder makes.
++std::vector<NamedCallback> ReplayFunctions() {
++  std::vector<NamedCallback> functions;
++  int index = 0;
++  for (const NamedCallback& real : CommonFunctions()) {
++    functions.push_back({real.name, Replayer::ReplayFor(index++)});
++  }
++  return functions;
++}
++
++constexpr int kReplayCounterNew = 15;
++constexpr int kReplayCounterInc = 16;
++
++void InstallCounterReplay(v8::Isolate* isolate,
++                          v8::Local<v8::ObjectTemplate> global) {
++  v8::Local<v8::FunctionTemplate> counter = v8::FunctionTemplate::New(
++      isolate, Replayer::ReplayFor(kReplayCounterNew));
++  counter->SetClassName(Str(isolate, "Counter"));
++  counter->InstanceTemplate()->SetInternalFieldCount(1);
++  counter->PrototypeTemplate()->Set(
++      isolate, "inc",
++      v8::FunctionTemplate::New(isolate,
++                                Replayer::ReplayFor(kReplayCounterInc)));
++  global->Set(isolate, "Counter", counter);
++}
++
++// A scenario: scripts the embedder runs in turn, and what the machine says.
++struct Scenario {
++  std::string name;
++  std::vector<std::string> sources;
++  uint64_t seed = 1;
++};
++
++struct Outcome {
++  std::vector<std::string> results;
++  Stream stream;
++};
++
++Outcome RunReal(const Scenario& scenario) {
++  FakeSource source(scenario.seed);
++  RebHost host(true, &source, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallCounter);
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetModifyCodeGenerationFromStringsCallback(ModifyCode);
++    host.isolate()->SetHostImportModuleDynamicallyCallback(ImportCallback);
++  }
++  Outcome outcome;
++  for (const std::string& source_text : scenario.sources) {
++    outcome.results.push_back(host.Run(source_text));
++  }
++  outcome.stream = host.Decode();
++  return outcome;
++}
++
++Outcome RunReplay(const Scenario& scenario, const Stream& recorded) {
++  Replayer replayer(recorded, scenario.sources);
++  g_replayer = &replayer;
++  Outcome outcome;
++  {
++    RebHost host(true, &replayer, 1 << 16);
++    CurrentHost current(&host);
++    replayer.Attach(&host);
++    host.Open(ReplayFunctions(), InstallCounterReplay);
++    {
++      v8::Isolate::Scope isolate_scope(host.isolate());
++      host.isolate()->SetModifyCodeGenerationFromStringsCallback(ReplayModify);
++      host.isolate()->SetHostImportModuleDynamicallyCallback(ReplayImport);
++    }
++    outcome.results = replayer.RunMain();
++    outcome.stream = host.Decode();
++    replayer.Reset();
++  }
++  g_replayer = nullptr;
++  return outcome;
++}
++
++std::string Show(const HostRecord& record) {
++  std::string text = "kind " + Hex(record.kind, 2) + " payload " +
++                     Hex(record.payload, 12) + " words";
++  for (uint64_t word : record.words) text += " " + Hex(word, 16);
++  return text;
++}
++
++// Fails with the first record where the streams differ.
++void CheckSameRecords(const std::string& name, const Stream& before,
++                      const Stream& after) {
++  const size_t common = std::min(before.records.size(), after.records.size());
++  for (size_t i = 0; i < common; ++i) {
++    if (!(before.records[i] == after.records[i])) {
++      std::fprintf(stderr, "replay of %s differs at record %zu\n  recorded: %s\n"
++                           "  replayed: %s\n",
++                   name.c_str(), i, Show(before.records[i]).c_str(),
++                   Show(after.records[i]).c_str());
++      CHECK(false);
++    }
++  }
++  if (before.records.size() != after.records.size()) {
++    std::fprintf(stderr, "replay of %s wrote %zu records, the recording has %zu\n",
++                 name.c_str(), after.records.size(), before.records.size());
++    CHECK(false);
++  }
++  CHECK(before.blobs == after.blobs);
++}
++
++void CheckReplays(const Scenario& scenario) {
++  const Outcome recorded = RunReal(scenario);
++  const Outcome replayed = RunReplay(scenario, recorded.stream);
++  if (recorded.results != replayed.results) {
++    std::fprintf(stderr, "replay of %s gave another result\n", scenario.name.c_str());
++    for (size_t i = 0; i < recorded.results.size(); ++i) {
++      std::fprintf(stderr, "  recorded %s\n  replayed %s\n",
++                   recorded.results[i].c_str(),
++                   i < replayed.results.size() ? replayed.results[i].c_str()
++                                                : "(none)");
++    }
++    CHECK(false);
++  }
++  CheckSameRecords(scenario.name, recorded.stream, replayed.stream);
++  CHECK(!HasLimitCell(recorded.stream));
++  std::printf("reb host inputs replay %s: %zu records, %zu blobs, same stream\n",
++              scenario.name.c_str(), recorded.stream.records.size(),
++              recorded.stream.blobs.size());
++}
++
++// A small deterministic generator, so a program is a function of its seed.
++class Lcg {
++ public:
++  explicit Lcg(uint64_t seed) : state_(seed * 6364136223846793005ull + 1442695040888963407ull) {}
++  uint32_t Next(uint32_t bound) {
++    state_ = state_ * 6364136223846793005ull + 1442695040888963407ull;
++    return static_cast<uint32_t>((state_ >> 33) % bound);
++  }
++
++ private:
++  uint64_t state_;
++};
++
++Scenario RandomScenario(uint64_t seed) {
++  Lcg rng(seed);
++  std::string source =
++      "var out = [];\n"
++      "function g(n) { return n == 0 ? 0 : 1 + hostCall(g, n - 1); }\n";
++  const uint32_t statements = 8 + rng.Next(12);
++  for (uint32_t i = 0; i < statements; ++i) {
++    const std::string n = std::to_string(rng.Next(100));
++    const std::string id = std::to_string(i);
++    switch (rng.Next(16)) {
++      case 0:
++        source += "out.push(hostSum(" + n + ", " + n + ".5));\n";
++        break;
++      case 1:
++        source += "out.push(hostCount());\n";
++        break;
++      case 2:
++        source += "out.push(hostText(" + n + ").length);\n";
++        break;
++      case 3:
++        source += "var o" + id + " = hostObject(" + n + "); out.push(o" + id +
++                  ".s + o" + id + ".nested.list.length + (o" + id +
++                  ".self === o" + id + "));\n";
++        break;
++      case 4:
++        source += "out.push(String(hostBigInt(" + n + ")));\n";
++        break;
++      case 5: {
++        const char* thrown[] = {"'s'", "7", "{code: 9}", "[1, 2]", "null"};
++        source += std::string("try { hostThrow(") + thrown[rng.Next(5)] +
++                  "); } catch (e) { out.push('t' + JSON.stringify(e)); }\n";
++        break;
++      }
++      case 6:
++        source += "out.push(hostCall(g, " + std::to_string(rng.Next(5)) + "));\n";
++        break;
++      case 7: {
++        const uint32_t sizes[] = {10, 100, 70000, 150000};
++        const uint32_t size = sizes[rng.Next(4)];
++        source += "var u" + id + " = new Uint8Array(" + std::to_string(size) +
++                  "); hostFill(u" + id + ", " + std::to_string(rng.Next(10)) +
++                  "); out.push(u" + id + "[" + std::to_string(rng.Next(10)) +
++                  "]);\n";
++        break;
++      }
++      case 8:
++        source += "var b" + id + " = hostBuffer(" + std::to_string(10 + rng.Next(300)) +
++                  "); out.push(b" + id + "[1] + b" + id + ".length);\n";
++        break;
++      case 9:
++        source += "out.push(Date.now() % 1000);\n";
++        break;
++      case 10:
++        source += "out.push(Math.random());\n";
++        break;
++      case 11:
++        source += "out.push(hostCall(function(x) { return [x, {y: x}]; }, " + n +
++                  ")[1].y);\n";
++        break;
++      case 12:
++        source += "var p" + id + " = hostPromise(); p" + id +
++                  ".then(function(v) { out.push('p' + v); }); hostSettle(" + n +
++                  ", false);\n";
++        break;
++      case 13:
++        source += "out.push(hostEcho(" + n + ", 'abc' + " + n + ", " + n + ".5));\n";
++        break;
++      case 14:
++        source += "var c" + id + " = new Counter(); out.push(c" + id +
++                  ".inc() + c" + id + ".inc());\n";
++        break;
++      default:
++        source += "var f" + id + " = hostFunction(); out.push(f" + id + "() + f" + id +
++                  ".name);\n";
++        break;
++    }
++  }
++  source += "out.join('|')";
++  Scenario scenario;
++  scenario.name = "program " + std::to_string(seed);
++  scenario.sources = {source, "out.join('|')"};
++  scenario.seed = 1000 + seed;
++  return scenario;
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
++  std::vector<Scenario> scenarios;
++  scenarios.push_back(
++      {"values",
++       {"var out = [hostSum(1, 2), hostCount(), hostCount()];\n"
++        "for (var i = 0; i < 8; i++) {\n"
++        "  var t = hostText(i); out.push(t.length + ':' + t.charCodeAt(0));\n"
++        "}\n"
++        "out.push(String(hostBigInt(7)), String(hostBigInt(2)));\n"
++        "out.push(hostEcho(1.5, -0, 'abc', 2 ** 60, NaN), hostEcho('é€'));\n"
++        "out.join('|')"},
++       3});
++  scenarios.push_back(
++      {"objects",
++       {"var o = hostObject(3); var p = hostObject(4);\n"
++        "hostSet(o, 'extra', {k: 1}); hostSet(o, 5, 'five');\n"
++        "var holder = {child: {z: 5}}; var ch = hostGetChild(holder);\n"
++        "[o.s, o.nested.list.length, o.nested.list[3], o.self === o, p.n,"
++        " o.extra.k, o[5], Object.keys(o).join(), ch.z, ch === holder.child]"
++        ".join('|')"},
++       5});
++  scenarios.push_back(
++      {"entries",
++       {"function f(n) { return n == 0 ? 0 : 1 + hostCall(f, n - 1); }\n"
++        "var out = [f(0), hostCall(f, 5)];\n"
++        "out.push(hostCall(function(x) { throw 'e' + x; }, 3));\n"
++        "out.push(hostCall(function(x) { return {v: x}; }, 4).v);\n"
++        "out.push(hostCall(function(x) { return x; }, [1, {a: 2}]).length);\n"
++        "try { hostThrow({code: 9}); } catch (e) { out.push(e.code); }\n"
++        "try { hostThrow('s'); } catch (e) { out.push(e); }\n"
++        "var same = {};\n"
++        "out.push(hostCall(function(x) { return x; }, same) === same);\n"
++        "out.join('|')"},
++       7});
++  scenarios.push_back(
++      {"buffers",
++       {"var u = new Uint8Array(150000); hostFill(u, 3); hostFill(u, 70000);\n"
++        "var small = new Uint8Array(20); hostFill(small, 4);\n"
++        "var b = hostBuffer(300); hostFill(b, 5);\n"
++        "var sum = 0; for (var i = 0; i < u.length; i += 997) sum += u[i];\n"
++        "var s2 = 0; for (var j = 0; j < b.length; j++) s2 += b[j];\n"
++        "[sum, s2, b.length, small[4]].join('|')"},
++       9});
++  scenarios.push_back(
++      {"promises and microtasks",
++       {"var log = []; var p = hostPromise();\n"
++        "p.then(function(v) { log.push('then ' + v); });\n"
++        "hostSettle('v1', false);\n"
++        "var f = hostFunction(); log.push(f() + f.name);\n"
++        "Promise.resolve(1).then(function() { log.push('micro'); });\n"
++        "var q = hostPromise(); q.catch(function(e) { log.push('caught ' + e); });\n"
++        "hostSettle('v2', true);\n"
++        "log.push(typeof f); log.join('|')",
++        "log.join('|')"},
++       11});
++  scenarios.push_back(
++      {"template class",
++       {"var c = new Counter(); c.inc(); c.inc();\n"
++        "var d = new Counter();\n"
++        "[c.inc(), d.inc(), c.inc()].join()"},
++       13});
++  scenarios.push_back(
++      {"clock and random",
++       {"var a = Date.now(), b = Date.now(); var r = Math.random(),"
++        " s = Math.random();\n"
++        "[a, b, r, s, a === b].join('|')"},
++       15});
++  scenarios.push_back(
++      {"callbacks of V8",
++       {"var out = [eval('1+1'), eval('2+2')];\n"
++        "try { Function('return 5'); } catch (e) { out.push('denied'); }\n"
++        "var r = 0; import('spec').then(function(v) { r = v; });\n"
++        "out.join()",
++        "r"},
++       17});
++  for (const Scenario& scenario : scenarios) CheckReplays(scenario);
++}
++
++UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
++  for (uint64_t seed = 1; seed <= 24; ++seed) {
++    CheckReplays(RandomScenario(seed));
++  }
++}
++
++// A replay that answers from a stream that was changed must differ: the check
++// above is not vacuous.
++UNINITIALIZED_TEST(RebHostReplayOfAnAlteredStreamDiffers) {
++  Scenario scenario{"altered", {"hostSum(20, 22) + ':' + hostCount()"}, 5};
++  const Outcome recorded = RunReal(scenario);
++  CHECK_EQ(std::string("42:0"), recorded.results[0]);
++  Stream altered = recorded.stream;
++  bool changed = false;
++  for (HostRecord& record : altered.records) {
++    if (record.kind == reb::kRecordReturn && !record.words.empty() &&
++        reb::CellTag(record.words[0]) == static_cast<uint8_t>(reb::Tag::kInt) &&
++        reb::IntValue(record.words[0]) == 42) {
++      record.words[0] = reb::IntCell(43);
++      changed = true;
++      break;
++    }
++  }
++  CHECK(changed);
++  const Outcome replayed = RunReplay(scenario, altered);
++  CHECK_EQ(std::string("43:0"), replayed.results[0]);
++  CHECK(!(recorded.stream.records == replayed.stream.records));
++}

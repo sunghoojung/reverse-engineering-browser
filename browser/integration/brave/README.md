@@ -722,6 +722,24 @@ register. Nothing appends branches and no embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
 
+V8 patch `0031` records the outside inputs of that stream: with
+`--reb-recording` every call of page code into the browser, every call of the
+browser into page code, what the browser writes into the page's objects and
+queues for it, V8's questions to the browser and the machine's answers
+(`host_call`, `host_enter`, `host_write` and the other kinds `0x30` to `0x3d`).
+Coverage bit 2 (`kCoversHostInputs`) is set only when TurboFan, Maglev and the
+fast API calls are off. The `test-reb-host-inputs` cctests run in the native V8
+CI job and replay recorded runs from their streams; the job also runs
+`tools/check-native-api-classification.py`, which fails on a public V8 API
+method of the page's object classes that is neither recorded, unobservable by
+page code, nor a new object. Chromium patch `0071` labels the browser's tasks,
+events and promise settlements so a reader can tell what the browser was doing
+(`host_label`); it changes nothing the page sees. Its overlay header
+`native_host_label.h` is the only browser-side code, and the native V8 job
+compiles it against the patched public V8 header with
+`-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
+no Chromium build runs in CI.
+
 ## Native JavaScript invocation identity (opt-in)
 
 Rebuilt browsers can give each call of every armed function (for example

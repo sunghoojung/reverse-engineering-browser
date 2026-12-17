@@ -10260,3 +10260,135 @@ index 0000000..d03433d
 +  CHECK_EQ(std::string("43:0"), replayed.results[0]);
 +  CHECK(!(recorded.stream.records == replayed.stream.records));
 +}
+diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
+index e0743a2..6dbc137 100644
+--- a/test/cctest/test-reb-js-recording.cc
++++ b/test/cctest/test-reb-js-recording.cc
+@@ -89,6 +89,19 @@ constexpr uint8_t kJsRealm = 0x15;
+ constexpr uint8_t kJsUncovered = 0x16;
+ constexpr uint8_t kJsScript = 0x17;
+ 
++// The records of the outside inputs (V8 patch 0031), written into the same
++// stream: every call between the page's code and the browser or the machine.
++// This decoder reads each by its length, counts it and checks where it
++// stands. It does not interpret one: the tests of test-reb-host-inputs do.
++constexpr uint8_t kOutsideFirst = 0x30;
++constexpr uint8_t kOutsideCall = 0x32;
++constexpr uint8_t kOutsideReturn = 0x33;
++constexpr uint8_t kOutsideEnter = 0x34;
++constexpr uint8_t kOutsideExit = 0x35;
++constexpr uint8_t kOutsideMore = 0x3d;
++constexpr uint8_t kOutsideLast = 0x3d;
++constexpr size_t kOutsideKinds = kOutsideLast - kOutsideFirst + 1;
++
+ constexpr uint8_t kBlobBytecodeTable = 1;
+ constexpr uint8_t kBlobFunctionCode = 2;
+ constexpr uint8_t kBlobSourceText = 4;
+@@ -304,6 +317,8 @@ struct StreamData {
+   size_t unknown_records = 0;
+   // Records of the Wasm kinds: none until the patch that records Wasm is in.
+   size_t wasm_records = 0;
++  // Records of the outside input kinds, by kind minus 0x30.
++  std::array<size_t, kOutsideKinds> outside_records{};
+   // The first thing wrong with the stream's structure, or empty.
+   std::string problem;
+ };
+@@ -322,6 +337,11 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+   uint64_t open_number = 0;
+   uint64_t open_size = 0;
+   Blob open;
++  // Outside input records that stand open: a call or an entry whose return or
++  // exit has not come, innermost last. And the kind of the record that a
++  // host_more must continue next, or 0 when none is waiting for one.
++  std::vector<uint8_t> outside_open;
++  uint8_t outside_continued = 0;
+   size_t i = 0;
+   while (i < words.size()) {
+     const size_t at = i;
+@@ -573,6 +593,43 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+         // records. Anything else is a record this stream should not hold.
+         if (kind >= 0x20 && kind <= 0x2b) {
+           ++out.wasm_records;
++        } else if (kind >= kOutsideFirst && kind <= kOutsideLast) {
++          ++out.outside_records[kind - kOutsideFirst];
++          if (!begun)
++            problem("an outside input record before stream_begin");
++          // Where it stands is the whole of the contract on placement: between
++          // whole words (the header gives the length, and a branch word is
++          // closed before a record starts, which the parse above relies on),
++          // never inside a blob (checked above), a host_more only after a
++          // piece of its record that was full (a full piece may also be the
++          // last), and calls and entries nest.
++          if (kind == kOutsideMore) {
++            const uint8_t continued = outside_continued;
++            if (continued == 0 || continued != payload) {
++              problem("host_more continues no record of its kind at word " +
++                      std::to_string(at));
++            }
++            // Another piece may follow only a full one.
++            outside_continued =
++                count == Recorder::kMaxRecordWords ? continued : uint8_t{0};
++          } else {
++            outside_continued =
++                count == Recorder::kMaxRecordWords ? kind : uint8_t{0};
++            if (kind == kOutsideCall || kind == kOutsideEnter) {
++              outside_open.push_back(kind);
++            } else if (kind == kOutsideReturn || kind == kOutsideExit) {
++              const uint8_t opener =
++                  kind == kOutsideReturn ? kOutsideCall : kOutsideEnter;
++              if (outside_open.empty() || outside_open.back() != opener) {
++                problem("an outside input record at word " +
++                        std::to_string(at) + " ends a " +
++                        (kind == kOutsideReturn ? "call" : "entry") +
++                        " that is not the innermost open one");
++              } else {
++                outside_open.pop_back();
++              }
++            }
++          }
+         } else if (kind != 0x02 && kind != 0x03 && kind != 0x07 &&
+                    kind != 0x08) {
+           ++out.unknown_records;
+@@ -4034,6 +4091,42 @@ a(); b(); new Function('return 3')();
+   run.Finish();
+ }
+ 
++// The outside inputs (V8 patch 0031) stand in the same stream as the control
++// flow. The decoder above reads them by their length and checks where they
++// stand, so every test that decodes a stream proves that they do not disturb
++// the control flow. This one also counts them: mark() is the embedder's, so
++// each of its calls is a call and a return, and the script (and any microtask
++// checkpoint that has a task to run) that Script() runs are entries.
++UNINITIALIZED_TEST(RebJsOutsideInputsDoNotDisturbTheControlFlow) {
++  const std::string source = R"JS(
++function f(x) { mark(x); return x + 1; }
++var s = 0;
++for (var i = 0; i < 20; i++) s += f(i);
++mark(s);
++try { throw new Error('x'); } catch (e) { mark(7); }
++)JS";
++  RebJsRun run;
++  CHECK(run.Script(source).ok);
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++  const StreamData& stream = verdict.stream;
++  const auto count = [&stream](uint8_t kind) {
++    return stream.outside_records[kind - kOutsideFirst];
++  };
++  CHECK_EQ(22u, count(kOutsideCall));
++  CHECK_EQ(22u, count(kOutsideReturn));
++  CHECK_LE(1u, count(kOutsideEnter));
++  CHECK_EQ(count(kOutsideEnter), count(kOutsideExit));
++  size_t all = 0;
++  for (size_t kind_count : stream.outside_records) all += kind_count;
++  CHECK_LT(44u, all);
++  CHECK_EQ(0u, stream.unknown_records);
++  // The stream still claims JavaScript, and still decodes to the marks.
++  CHECK_NE(0u, stream.coverage & Recorder::kCoversJavaScript);
++  CHECK_EQ(22u, run.marks.size());
++}
++
+ UNINITIALIZED_TEST(RebJsEntriesCarryTheirRoute) {
+   const std::string source = R"JS(
+ function inner() { return 1; }

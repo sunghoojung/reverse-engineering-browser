@@ -142,6 +142,7 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsScriptRecordMistakesAreRefused",
     "test-reb-js-recording/RebJsScriptWithoutSourceSaysSo",
     "test-reb-js-recording/RebJsScriptCostIsPrinted",
+    "test-reb-js-recording/RebJsOutsideInputsDoNotDisturbTheControlFlow",
     "test-reb-host-inputs/RebHostInputsAreOffByDefault",
     "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
     "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",

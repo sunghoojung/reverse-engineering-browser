@@ -2227,10 +2227,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..755125b
+index 0000000..9b4a80e
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,5059 @@
+@@ -0,0 +1,5195 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3099,11 +3099,30 @@ index 0000000..755125b
 +  }
 +};
 +
++// The JavaScript stack at a mark() call: the frames with a script, innermost
++// first, as a pair of script ID and source position. V8 reports them from its
++// own frames, the decoder from its own stack. A caller the decoder got wrong
++// shows as a frame that is not there, one that is, or another position.
++struct MarkFrame {
++  int32_t script;
++  int32_t position;
++};
++struct MarkStack {
++  std::vector<MarkFrame> frames;
++  // More frames lie below these, so a stack of the same depth is not required.
++  bool truncated = false;
++  // The decoder's own depth at the call.
++  uint64_t depth = 0;
++};
++constexpr size_t kMarkStackFrames = 12;
++
 +struct DecodeResult {
 +  bool ok = false;
 +  std::string failure;
 +  // The numbers of the mark(n) calls reached, in order.
 +  std::vector<int32_t> marks;
++  // The decoder's stack at each of them.
++  std::vector<MarkStack> mark_stacks;
 +  // (script ID, function literal ID) to slot to the times IncBlockCounter ran.
 +  std::map<std::pair<int32_t, int32_t>, std::map<uint32_t, uint64_t>> blocks;
 +  uint64_t instructions = 0;
@@ -3445,7 +3464,34 @@ index 0000000..755125b
 +    int32_t number;
 +    if (MarkAt(source->second, position->second, &number) && number >= 0) {
 +      result_.marks.push_back(number);
++      result_.mark_stacks.push_back(StackAtMark(instruction));
 +    }
++  }
++
++  // The stack of the decoder when the top frame makes the call at
++  // |instruction|: each frame below it is parked at the call that made the
++  // frame above it, and a frame's source position is the one V8 reads from the
++  // position table for its offset: the last entry at or before it.
++  MarkStack StackAtMark(const Instruction& instruction) const {
++    MarkStack stack;
++    stack.depth = frames_.size();
++    for (size_t at = frames_.size(); at > 0; --at) {
++      if (stack.frames.size() == kMarkStackFrames) {
++        stack.truncated = true;
++        break;
++      }
++      const Frame& frame = frames_[at - 1];
++      const uint32_t offset =
++          at == frames_.size() ? instruction.offset : frame.offset;
++      const auto& positions = frame.function->position_at;
++      auto position = positions.upper_bound(static_cast<int32_t>(offset));
++      if (position == positions.begin())
++        continue;
++      --position;
++      stack.frames.push_back({frame.function->def.script_id,
++                              static_cast<int32_t>(position->second)});
++    }
++    return stack;
 +  }
 +
 +  static bool NeverRunsJavaScript(const std::string& name) {
@@ -3903,7 +3949,8 @@ index 0000000..755125b
 +#endif
 +        flush_bytecode_(&i::v8_flags.flush_bytecode, options.flush_bytecode),
 +        lazy_source_positions_(&i::v8_flags.enable_lazy_source_positions,
-+                               options.lazy_source_positions) {
++                               options.lazy_source_positions),
++        async_stack_traces_(&i::v8_flags.async_stack_traces, false) {
 +    v8::Isolate::CreateParams params;
 +    params.array_buffer_allocator = CcTest::array_buffer_allocator();
 +    if (options.snapshot != nullptr)
@@ -4121,9 +4168,44 @@ index 0000000..755125b
 +
 +  // What mark() was called with, in order.
 +  std::vector<int32_t> marks;
++  // The stack V8 reported at each of those calls, when |capture_stacks| is on.
++  std::vector<MarkStack> mark_stacks;
++  bool capture_stacks = true;
 +
 + private:
 +  static void NativeMicrotask(v8::Local<v8::Data>) {}
++
++  // V8's own answer to who is on the stack: the frames that have a script,
++  // innermost first. Frames of Wasm and of builtins have none.
++  static MarkStack CaptureStack(v8::Isolate* isolate) {
++    MarkStack stack;
++    // Builtin frames, such as forEach's own, count against the limit.
++    constexpr int kLimit = static_cast<int>(kMarkStackFrames) * 2;
++    // Frames of another realm are hidden unless asked for.
++    constexpr auto kOptions = static_cast<v8::StackTrace::StackTraceOptions>(
++        v8::StackTrace::kDetailed |
++        v8::StackTrace::kExposeFramesAcrossSecurityOrigins);
++    v8::Local<v8::StackTrace> trace =
++        v8::StackTrace::CurrentStackTrace(isolate, kLimit, kOptions);
++    const int count = trace->GetFrameCount();
++    stack.truncated = count >= kLimit;
++    for (int index = 0; index < count; ++index) {
++      v8::Local<v8::StackFrame> frame =
++          trace->GetFrame(isolate, static_cast<uint32_t>(index));
++      if (frame->IsWasm() ||
++          frame->GetScriptId() == v8::Message::kNoScriptIdInfo) {
++        continue;
++      }
++      if (stack.frames.size() == kMarkStackFrames) {
++        stack.truncated = true;
++        break;
++      }
++      stack.frames.push_back(
++          {frame->GetScriptId(), frame->GetSourcePosition()});
++    }
++    stack.depth = stack.frames.size();
++    return stack;
++  }
 +
 +  // Runs the microtasks queued so far inside the script that called it. Inside
 +  // a microtask it does nothing: V8 does not nest checkpoints.
@@ -4163,6 +4245,8 @@ index 0000000..755125b
 +      return;
 +    }
 +    current_->marks.push_back(number);
++    if (current_->capture_stacks)
++      current_->mark_stacks.push_back(CaptureStack(isolate));
 +  }
 +
 +  RunResult Execute(const std::string& source,
@@ -4316,6 +4400,9 @@ index 0000000..755125b
 +#endif
 +  i::FlagScope<bool> flush_bytecode_;
 +  i::FlagScope<bool> lazy_source_positions_;
++  // A stack trace that follows the awaiting async functions has frames that
++  // are not on the stack.
++  i::FlagScope<bool> async_stack_traces_;
 +  v8::Isolate* isolate_ = nullptr;
 +  std::vector<v8::Global<v8::Context>> contexts_;
 +  // Keep every script alive, so the end of a run can still read its source.
@@ -4534,6 +4621,46 @@ index 0000000..755125b
 +  std::map<uint32_t, uint64_t> tasks;
 +};
 +
++// The stack V8 had at each mark() call must be the stack the decoder had, for
++// as many frames as both give: a wrong caller shows at the first mark made
++// while it stands. Complete stacks must have the same depth.
++std::string CompareStacks(const RebJsRun& run, const DecodeResult& decoded) {
++  for (size_t index = 0; index < run.marks.size(); ++index) {
++    const MarkStack& real = run.mark_stacks[index];
++    const MarkStack& mine = decoded.mark_stacks[index];
++    const size_t common = std::min(real.frames.size(), mine.frames.size());
++    bool same = true;
++    for (size_t at = 0; at < common; ++at) {
++      same = same && real.frames[at].script == mine.frames[at].script &&
++             real.frames[at].position == mine.frames[at].position;
++    }
++    if (!real.truncated && !mine.truncated &&
++        real.frames.size() != mine.frames.size()) {
++      same = false;
++    }
++    if (same)
++      continue;
++    std::string text = "  the stack at mark call " + std::to_string(index) +
++                       " (mark " + std::to_string(run.marks[index]) +
++                       ") differs: V8 had " +
++                       std::to_string(real.frames.size()) + " frames, the " +
++                       "decoder " + std::to_string(mine.frames.size()) +
++                       " of " + std::to_string(mine.depth) + "\n";
++    auto list = [](const std::vector<MarkFrame>& frames) {
++      std::string out;
++      for (size_t at = 0; at < frames.size() && at < 6; ++at) {
++        out += " " + std::to_string(frames[at].script) + ":" +
++               std::to_string(frames[at].position);
++      }
++      return out;
++    };
++    text += "    V8:     " + list(real.frames) +
++            "\n    decoder:" + list(mine.frames) + "\n";
++    return text;
++  }
++  return "";
++}
++
 +// Decodes the capture of |run| and compares it with what really happened.
 +Verdict Verify(const RebJsRun& run, const Capture& capture) {
 +  Verdict verdict;
@@ -4584,6 +4711,11 @@ index 0000000..755125b
 +        std::to_string(at) + "\n    real:    ..." +
 +        Join(run.marks, at > 8 ? at - 8 : 0, at + 8) + "\n    decoder: ..." +
 +        Join(decoded.marks, at > 8 ? at - 8 : 0, at + 8) + "\n";
++  }
++  if (run.mark_stacks.size() == run.marks.size() &&
++      decoded.mark_stacks.size() == decoded.marks.size() &&
++      decoded.marks == run.marks) {
++    verdict.problems += CompareStacks(run, decoded);
 +  }
 +  verdict.problems += CompareBlocks(capture, decoded);
 +  return verdict;
@@ -6778,6 +6910,10 @@ index 0000000..755125b
 +// hold lone surrogates and BigInt constants.
 +UNINITIALIZED_TEST(RebJsAHundredThousandFunctionsFromEval) {
 +  RebJsRun run;
++  // A hundred thousand marks make a hundred thousand stack traces, in the
++  // simulator too: the stacks are two frames deep and the other tests check
++  // them.
++  run.capture_stacks = false;
 +  const RunResult outcome = run.Script(R"JS(
 +var fs = [];
 +var parts = [];

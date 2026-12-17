@@ -2229,10 +2229,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..9b4a80e
+index 0000000..a18a4ac
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,5195 @@
+@@ -0,0 +1,5308 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3108,6 +3108,9 @@ index 0000000..9b4a80e
 +struct MarkFrame {
 +  int32_t script;
 +  int32_t position;
++  bool operator==(const MarkFrame& other) const {
++    return script == other.script && position == other.position;
++  }
 +};
 +struct MarkStack {
 +  std::vector<MarkFrame> frames;
@@ -4623,6 +4626,15 @@ index 0000000..9b4a80e
 +  std::map<uint32_t, uint64_t> tasks;
 +};
 +
++// What the stack comparison looked at in this process (every cctest runs in a
++// process of its own), so that a comparison that compares nothing shows.
++struct StackStats {
++  uint64_t stacks = 0;
++  uint64_t frames = 0;
++  uint64_t deepest = 0;
++};
++StackStats g_stack_stats;
++
 +// The stack V8 had at each mark() call must be the stack the decoder had, for
 +// as many frames as both give: a wrong caller shows at the first mark made
 +// while it stands. Complete stacks must have the same depth.
@@ -4631,6 +4643,9 @@ index 0000000..9b4a80e
 +    const MarkStack& real = run.mark_stacks[index];
 +    const MarkStack& mine = decoded.mark_stacks[index];
 +    const size_t common = std::min(real.frames.size(), mine.frames.size());
++    ++g_stack_stats.stacks;
++    g_stack_stats.frames += common;
++    g_stack_stats.deepest = std::max<uint64_t>(g_stack_stats.deepest, common);
 +    bool same = true;
 +    for (size_t at = 0; at < common; ++at) {
 +      same = same && real.frames[at].script == mine.frames[at].script &&
@@ -5888,6 +5903,17 @@ index 0000000..9b4a80e
 +  return failures;
 +}
 +
++void PrintStackStats(const char* label) {
++  std::printf(
++      "REB_JS_STACKS %s stacks_compared=%llu frames_compared=%llu "
++      "deepest=%llu
++      ",
++      label,
++      static_cast<unsigned long long>(g_stack_stats.stacks),
++      static_cast<unsigned long long>(g_stack_stats.frames),
++      static_cast<unsigned long long>(g_stack_stats.deepest));
++}
++
 +void PrintCorpusTotal(const char* label, const DecodeResult& total) {
 +  std::printf(
 +      "%s instructions=%llu entries=%llu decisions=%llu return_bits=%llu "
@@ -5906,6 +5932,7 @@ index 0000000..9b4a80e
 +      static_cast<unsigned long long>(total.catches),
 +      static_cast<unsigned long long>(total.entries_from_wasm),
 +      static_cast<unsigned long long>(total.max_depth));
++  PrintStackStats(label);
 +  std::fflush(stdout);
 +}
 +
@@ -7266,6 +7293,91 @@ index 0000000..9b4a80e
 +    }
 +    Report(test.name, problems, &failures);
 +  }
++  PrintStackStats("return_cases");
++  FailIfAny(failures);
++}
++
++// A comparison of stacks that cannot fail proves nothing, so this feeds it the
++// mistakes a wrong caller makes, in the decoder's stack at the deepest mark of
++// a program whose decoding is right, and requires each to be seen: a frame
++// at another position, one of another script, a caller that is missing, one
++// that is added, and two frames the wrong way round.
++UNINITIALIZED_TEST(RebJsStackComparisonCatchesAWrongCaller) {
++  const ReturnCase& test = kReturnCases[0];
++  RebJsRun run;
++  const RunResult outcome = run.Script(test.source);
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the program failed: " + outcome.error +
++                "
++                ";
++                const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  const DecodeResult& decoded = verdict.decoded;
++  size_t deepest = 0;
++  for (size_t index = 0; index < decoded.mark_stacks.size(); ++index) {
++    if (decoded.mark_stacks[index].frames.size() >
++        decoded.mark_stacks[deepest].frames.size()) {
++      deepest = index;
++    }
++  }
++  if (decoded.mark_stacks.size() != run.marks.size() ||
++      run.mark_stacks.size() != run.marks.size() || run.marks.empty() ||
++      decoded.mark_stacks[deepest].frames.size() < 3) {
++    problems +=
++        "  there are no stacks to mutate
++        ";
++  } else {
++    if (!CompareStacks(run, decoded).empty())
++      problems +=
++          "  the stacks of the unmutated decoding differ
++          ";
++          int caught = 0;
++    const char* names[] = {"another position", "another script",
++                           "a missing caller", "an added caller",
++                           "two frames swapped"};
++    for (int mutation = 0; mutation < 5; ++mutation) {
++      DecodeResult wrong = decoded;
++      std::vector<MarkFrame>& frames = wrong.mark_stacks[deepest].frames;
++      switch (mutation) {
++        case 0:
++          frames[1].position += 1;
++          break;
++        case 1:
++          frames[1].script += 1;
++          break;
++        case 2:
++          frames.erase(frames.begin() + 1);
++          break;
++        case 3:
++          frames.insert(frames.begin() + 1, frames[0]);
++          break;
++        case 4:
++          std::swap(frames[0], frames[1]);
++          break;
++      }
++      if (frames == decoded.mark_stacks[deepest].frames) {
++        problems += std::string("  the mutation ") + names[mutation] +
++                    " changed nothing
++                    ";
++      } else if (CompareStacks(run, wrong).empty()) {
++        problems += std::string("  a stack with ") + names[mutation] +
++                    " was not seen
++                    ";
++      } else {
++        ++caught;
++      }
++    }
++    std::printf(
++        "REB_JS_STACK_CONTROL marks=%zu deepest_stack=%zu mutations_caught=%d
++        ",
++        run.marks.size(),
++        decoded.mark_stacks[deepest].frames.size(), caught);
++    std::fflush(stdout);
++  }
++  std::string failures;
++  Report("stack-comparison-control", problems, &failures);
 +  FailIfAny(failures);
 +}
 +
@@ -7425,6 +7537,7 @@ index 0000000..9b4a80e
 +      static_cast<unsigned long long>(total.catches),
 +      static_cast<unsigned long long>(total.collisions),
 +      static_cast<unsigned long long>(total.instructions));
++  PrintStackStats("random_calls");
 +  std::fflush(stdout);
 +  FailIfAny(failures);
 +}

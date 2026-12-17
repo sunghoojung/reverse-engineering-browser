@@ -134,6 +134,7 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsDebuggerBreaksDoNotChangeTheStream",
     "test-reb-js-recording/RebJsReturnsMakeTheCallerOfEveryEntryKnown",
     "test-reb-js-recording/RebJsRandomCallsKeepTheirOrder",
+    "test-reb-js-recording/RebJsStackComparisonCatchesAWrongCaller",
 ]
 
 

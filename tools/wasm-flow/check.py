@@ -21,6 +21,7 @@ import executor
 import fuzz
 import golden
 import stream
+from decoder import decode
 from stream import Stream, decisions_of, is_record
 
 
@@ -120,10 +121,38 @@ def check_mutants():
     finally:
         stream.COVERS_WASM = real_covers
 
+    # 4 and 5. JSPI: a wasm_suspend that names one Wasm frame too many, and a stack that
+    # resumes without a wasm_resume. A decode of a scenario must fail on each.
+    def jspi_decodes(name='jspi_frames'):
+        sc = next(s for s in golden.jspi_scenarios() if s.name == name)
+        w = golden.run_scenario(sc)
+        seq, status, _ = decode(w.st.final())
+        return status == 'ok' and seq == w.truth
+
+    assert jspi_decodes(), 'the unmutated JSPI scenario must decode'
+
+    def one_frame_too_many(self, kind, payload, *words):
+        if kind == stream.KIND_WASM_SUSPEND:
+            words = (words[0] + 1,)
+        real_rec(self, kind, payload, *words)
+
+    def no_resume(self, kind, payload, *words):
+        if kind != stream.KIND_WASM_RESUME:
+            real_rec(self, kind, payload, *words)
+    for name, mutant in (('a wasm_suspend with one Wasm frame too many', one_frame_too_many),
+                         ('a resumption without wasm_resume', no_resume)):
+        executor.World.rec = mutant
+        try:
+            if jspi_decodes():
+                failures.append(name)
+        finally:
+            executor.World.rec = real_rec
+
     if failures:
         print('mutants: NOT noticed: %s' % ', '.join(failures))
         return False
-    print('mutants: a wrong wasm_enter caller, blob padding that is not zero and a missing Wasm coverage bit are noticed')
+    print('mutants: a wrong wasm_enter caller, blob padding that is not zero, a missing Wasm coverage bit, '
+          'a wrong frame count in wasm_suspend and a missing wasm_resume are noticed')
     return True
 
 

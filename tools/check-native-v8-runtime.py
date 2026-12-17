@@ -163,6 +163,22 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmJspiTrapUnwindsItsStack",
     "test-reb-wasm-flow/RebWasmJspiThrowUnwindsItsStack",
     "test-reb-wasm-flow/RebWasmJspiSuspendThenThrow",
+    "test-reb-wasm-flow/RebWasmSiteTailHostReenter",
+    "test-reb-wasm-flow/RebWasmSiteTailHostReenterJs",
+    "test-reb-wasm-flow/RebWasmSiteTailHostIndirectReenter",
+    "test-reb-wasm-flow/RebWasmSiteTailHostUnderWasm",
+    "test-reb-wasm-flow/RebWasmJspiBasic",
+    "test-reb-wasm-flow/RebWasmJspiNotAPromise",
+    "test-reb-wasm-flow/RebWasmJspiFrames",
+    "test-reb-wasm-flow/RebWasmJspiFromWasm",
+    "test-reb-wasm-flow/RebWasmJspiOutOfOrder",
+    "test-reb-wasm-flow/RebWasmJspiStartedAfterResume",
+    "test-reb-wasm-flow/RebWasmJspiReject",
+    "test-reb-wasm-flow/RebWasmJspiTailBeforeSuspend",
+    "test-reb-wasm-flow/RebWasmJspiTailToSuspending",
+    "test-reb-wasm-flow/RebWasmJspiRefused",
+    "test-reb-wasm-flow/RebWasmJspiResumeUnderWasm",
+    "test-reb-wasm-flow/RebWasmJspiResumeUnderWasmTrap",
 ]
 
 

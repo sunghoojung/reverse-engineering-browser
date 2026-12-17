@@ -1408,7 +1408,7 @@ index 492a5eb..4f1609a 100644
                               std::unique_ptr<Address*> location);
  
 diff --git a/src/wasm/wasm-external-refs.cc b/src/wasm/wasm-external-refs.cc
-index 571dbe5..f3491a7 100644
+index 571dbe5..23d6720 100644
 --- a/src/wasm/wasm-external-refs.cc
 +++ b/src/wasm/wasm-external-refs.cc
 @@ -31,6 +31,7 @@
@@ -1419,17 +1419,18 @@ index 571dbe5..f3491a7 100644
  #include "src/wasm/wasm-subtyping.h"
  
  #if defined(ADDRESS_SANITIZER) || defined(MEMORY_SANITIZER) || \
-@@ -1126,6 +1127,9 @@ void suspend_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
-   if (v8_flags.trace_wasm_stack_switching) {
+@@ -1127,6 +1128,10 @@ void suspend_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
      PrintF("Switch from stack %d to %d (suspend)\n", from->id(), to->id());
    }
+   SuspendStack(isolate, from, to, sp, fp, pc);
 +  if (V8_UNLIKELY(v8_flags.reb_recording)) {
++    // After the stack is marked suspended: its frames are walked from there.
 +    wasm::reb::RecordSuspend(isolate, from);
 +  }
-   SuspendStack(isolate, from, to, sp, fp, pc);
  }
  
-@@ -1143,6 +1147,9 @@ void resume_jspi_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
+ void resume_jspi_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
+@@ -1143,6 +1148,9 @@ void resume_jspi_stack(Isolate* isolate, wasm::StackMemory* to, Address sp,
    if (v8_flags.trace_wasm_stack_switching) {
      PrintF("Switch from stack %d to %d (resume)\n", from->id(), to->id());
    }
@@ -1488,10 +1489,10 @@ index a79a8c4..d730cd4 100644
    V(kHeaderPaddingOffset, POINTER_SIZE_PADDING(kHeaderPaddingOffset))     \
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 new file mode 100644
-index 0000000..fdc15c7
+index 0000000..40e9b04
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.cc
-@@ -0,0 +1,444 @@
+@@ -0,0 +1,449 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1829,11 +1830,16 @@ index 0000000..fdc15c7
 +                                       memory_index, words, std::size(words));
 +}
 +
-+void RecordSuspend(Isolate* isolate, const void* stack) {
++void RecordSuspend(Isolate* isolate, StackMemory* stack) {
 +  if (!Recording(isolate)) return;
++  WasmCodeRefScope code_scope;
++  uint64_t frames = 0;
++  for (StackFrameIterator it(isolate, stack); !it.done(); it.Advance()) {
++    if (it.frame()->type() == StackFrame::WASM) frames++;
++  }
 +  isolate->reb_recorder().AppendRecord(
 +      NativeRecordKind::kWasmSuspend,
-+      GetWasmEngine()->RebStackNumber(isolate, stack));
++      GetWasmEngine()->RebStackNumber(isolate, stack), &frames, 1);
 +}
 +
 +void RecordResume(Isolate* isolate, const void* stack) {
@@ -1938,10 +1944,10 @@ index 0000000..fdc15c7
 +}  // namespace v8::internal::wasm::reb
 diff --git a/src/wasm/wasm-reb-recording.h b/src/wasm/wasm-reb-recording.h
 new file mode 100644
-index 0000000..22b167a
+index 0000000..5d9774a
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.h
-@@ -0,0 +1,146 @@
+@@ -0,0 +1,151 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1976,6 +1982,7 @@ index 0000000..22b167a
 +
 +namespace wasm {
 +class NativeModule;
++class StackMemory;
 +
 +namespace reb {
 +
@@ -2050,8 +2057,12 @@ index 0000000..22b167a
 +void RecordCallee(Address implicit_arg, uint32_t target);
 +
 +// wasm_suspend and wasm_resume, for the JSPI stack that is leaving the CPU
-+// (suspend) or getting it back (resume).
-+void RecordSuspend(Isolate* isolate, const void* stack);
++// (suspend) or getting it back (resume). A suspension also names how many Wasm
++// frames the stack holds, which a reader needs to set them aside: it may be
++// none, when the function that stood at the bottom tail-called the suspending
++// import. The frames of a stack can be walked once it is marked suspended, so
++// call RecordSuspend after that.
++void RecordSuspend(Isolate* isolate, StackMemory* stack);
 +void RecordResume(Isolate* isolate, const void* stack);
 +
 +// Called from generated code when its word has no room for another decision.
@@ -2117,10 +2128,10 @@ index cb53138..65d74d8 100644
        "wasm/test-run-wasm-atomics64.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
-index 0000000..2915bf0
+index 0000000..f998382
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow-data.h
-@@ -0,0 +1,7555 @@
+@@ -0,0 +1,8270 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2150,21 +2161,24 @@ index 0000000..2915bf0
 +  int imports;
 +};
 +// kNew: a = module, b = first import in the scenario's import list, c = count.
-+// kCall: a = instance number, b = function index.
++// kCall: a = instance number, b = function index. kCallPromising: the same through
++// WebAssembly.promising. kSettle: a = the k-th promise that a host returned, b = 0 resolve or 1
++// reject, then a microtask checkpoint. kCallJs: kCall from a JavaScript function.
 +struct Step {
 +  int kind;
 +  int a;
 +  int b;
 +  int c;
 +};
-+// Imports: kind 0 host, 1 a function of an instance (a = instance, b = function index).
++// Imports: kind 0 host, 1 a function of an instance (a = instance, b = function index), 2 a host
++// function wrapped in WebAssembly.Suspending, 3 an export wrapped in WebAssembly.promising (a, b as 1).
 +struct Import {
 +  int kind;
 +  int a;
 +  int b;
 +};
 +// Host actions of one host call: kind 0 mem (a, b stored at 0 and 4), 1 reenter (a = instance, b = function, c = propagate),
-+// 2 throw, 3 terminate.
++// 2 throw, 3 terminate, 4 return a pending promise, 5 settle the a-th promise (b = 0 resolve, 1 reject), 6 run microtasks.
 +struct Action {
 +  int kind;
 +  uint32_t a;
@@ -2198,6 +2212,9 @@ index 0000000..2915bf0
 +
 +constexpr int kNew = 0;
 +constexpr int kCall = 1;
++constexpr int kCallPromising = 2;
++constexpr int kSettle = 3;
++constexpr int kCallJs = 4;
 +constexpr int kCheckItems = 0;
 +constexpr int kCheckOverflow = 1;
 +constexpr int kCheckMeasure = 2;
@@ -5702,6 +5719,699 @@ index 0000000..2915bf0
 +};
 +const char* const ksite_big_frames_items[] = {
 +
++};
++const uint8_t ksite_tail_host_reenter_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1c, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x12, 0x00, 0x0b, 0x0c, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x00, 0x0b,
++};
++const Segment ksite_tail_host_reenter_m0[] = {
++    {ksite_tail_host_reenter_m0_0, 119, 1},
++};
++const Module ksite_tail_host_reenter_modules[] = {
++    {ksite_tail_host_reenter_m0, 1, 1},
++};
++const Step ksite_tail_host_reenter_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCall, 1, 1, 0},
++};
++const Import ksite_tail_host_reenter_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_tail_host_reenter_a0[] = {{1, 1u, 2u, 1}};
++const HostCall ksite_tail_host_reenter_tape[] = {
++    {ksite_tail_host_reenter_a0, 1},
++};
++const char* const ksite_tail_host_reenter_items[] = {
++    "module#1:sha=f9173612af8f17867b0b75686b6fd93e7c02a771f6576e80d9d4888199866bda:len=119",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "enter:1.2:caller=none",
++    "b:1",
++    "trap:1.2:Unreachable@117:frames=1",
++    "unwind:1",
++};
++const uint8_t ksite_tail_host_reenter_js_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1c, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x12, 0x00, 0x0b, 0x0c, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x00, 0x0b,
++};
++const Segment ksite_tail_host_reenter_js_m0[] = {
++    {ksite_tail_host_reenter_js_m0_0, 119, 1},
++};
++const Module ksite_tail_host_reenter_js_modules[] = {
++    {ksite_tail_host_reenter_js_m0, 1, 1},
++};
++const Step ksite_tail_host_reenter_js_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallJs, 1, 1, 0},
++};
++const Import ksite_tail_host_reenter_js_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_tail_host_reenter_js_a0[] = {{1, 1u, 2u, 1}};
++const HostCall ksite_tail_host_reenter_js_tape[] = {
++    {ksite_tail_host_reenter_js_a0, 1},
++};
++const char* const ksite_tail_host_reenter_js_items[] = {
++    "module#1:sha=f9173612af8f17867b0b75686b6fd93e7c02a771f6576e80d9d4888199866bda:len=119",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "enter:1.2:caller=none",
++    "b:1",
++    "trap:1.2:Unreachable@117:frames=1",
++    "unwind:1",
++};
++const uint8_t ksite_tail_host_indirect_reenter_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x0d, 0x02, 0x00, 0x41, 0x00, 0x0b, 0x01, 0x00, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a,
++    0x1f, 0x02, 0x10, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x41, 0x00, 0x13,
++    0x00, 0x00, 0x0b, 0x0c, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x00, 0x0b,
++};
++const Segment ksite_tail_host_indirect_reenter_m0[] = {
++    {ksite_tail_host_indirect_reenter_m0_0, 128, 1},
++};
++const Module ksite_tail_host_indirect_reenter_modules[] = {
++    {ksite_tail_host_indirect_reenter_m0, 1, 1},
++};
++const Step ksite_tail_host_indirect_reenter_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCall, 1, 1, 0},
++};
++const Import ksite_tail_host_indirect_reenter_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_tail_host_indirect_reenter_a0[] = {{1, 1u, 2u, 1}};
++const HostCall ksite_tail_host_indirect_reenter_tape[] = {
++    {ksite_tail_host_indirect_reenter_a0, 1},
++};
++const char* const ksite_tail_host_indirect_reenter_items[] = {
++    "module#1:sha=552485e7bb30b39ae80a73da17cc0cc8468ae24c48cb63a67d23b4b5c98b136f:len=128",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "callee_host",
++    "enter:1.2:caller=none",
++    "b:1",
++    "trap:1.2:Unreachable@126:frames=1",
++    "unwind:1",
++};
++const uint8_t ksite_tail_host_under_wasm_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70,
++    0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x16,
++    0x04, 0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x02, 0x66, 0x32, 0x00, 0x03,
++    0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02, 0x03,
++    0x0a, 0x2a, 0x03, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x02,
++    0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x12, 0x00, 0x0b, 0x0c,
++    0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x00, 0x0b,
++};
++const Segment ksite_tail_host_under_wasm_m0[] = {
++    {ksite_tail_host_under_wasm_m0_0, 140, 1},
++};
++const Module ksite_tail_host_under_wasm_modules[] = {
++    {ksite_tail_host_under_wasm_m0, 1, 1},
++};
++const Step ksite_tail_host_under_wasm_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCall, 1, 1, 0},
++};
++const Import ksite_tail_host_under_wasm_imports[] = {
++    {0, 0, 0},
++};
++const Action ksite_tail_host_under_wasm_a0[] = {{1, 1u, 3u, 0}};
++const HostCall ksite_tail_host_under_wasm_tape[] = {
++    {ksite_tail_host_under_wasm_a0, 1},
++};
++const char* const ksite_tail_host_under_wasm_items[] = {
++    "module#1:sha=88c6aaa6e2fb554a02a403a7c5424dc93f2b8cd56d75be589dc928ffc91f2686:len=140",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:11",
++    "enter:1.3:caller=none",
++    "b:1",
++    "trap:1.3:Unreachable@138:frames=2",
++    "unwind:1",
++    "b:0",
++};
++const uint8_t kjspi_basic_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x0f, 0x01, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x0b,
++};
++const Segment kjspi_basic_m0[] = {
++    {kjspi_basic_m0_0, 99, 1},
++};
++const Module kjspi_basic_modules[] = {
++    {kjspi_basic_m0, 1, 1},
++};
++const Step kjspi_basic_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_basic_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_basic_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_basic_tape[] = {
++    {kjspi_basic_a0, 1},
++};
++const char* const kjspi_basic_items[] = {
++    "module#1:sha=6c574530e215b254b739edd813b4481d45afdedacdffb3b343d6a172d2acde7a:len=99",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "resume:1",
++    "b:0",
++};
++const uint8_t kjspi_not_a_promise_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x0f, 0x01, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x0b,
++};
++const Segment kjspi_not_a_promise_m0[] = {
++    {kjspi_not_a_promise_m0_0, 99, 1},
++};
++const Module kjspi_not_a_promise_modules[] = {
++    {kjspi_not_a_promise_m0, 1, 1},
++};
++const Step kjspi_not_a_promise_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++};
++const Import kjspi_not_a_promise_imports[] = {
++    {2, 0, 0},
++};
++const HostCall kjspi_not_a_promise_tape[] = {
++    {nullptr, 0},
++};
++const char* const kjspi_not_a_promise_items[] = {
++    "module#1:sha=6c574530e215b254b739edd813b4481d45afdedacdffb3b343d6a172d2acde7a:len=99",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "resume:1",
++    "b:0",
++};
++const uint8_t kjspi_frames_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x04, 0x03, 0x00, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70,
++    0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x16,
++    0x04, 0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x02, 0x66, 0x32, 0x00, 0x03,
++    0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02, 0x03,
++    0x0a, 0x2b, 0x03, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x02,
++    0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x03, 0x0b, 0x0d,
++    0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x0b,
++};
++const Segment kjspi_frames_m0[] = {
++    {kjspi_frames_m0_0, 141, 1},
++};
++const Module kjspi_frames_modules[] = {
++    {kjspi_frames_m0, 1, 1},
++};
++const Step kjspi_frames_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_frames_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_frames_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_frames_tape[] = {
++    {kjspi_frames_a0, 1},
++};
++const char* const kjspi_frames_items[] = {
++    "module#1:sha=73b6ab5f564eb20315528323367da8f9e0b1ca1b6b65cb9d77423a35a998fcfc:len=141",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:111",
++    "suspend:1:frames=3",
++    "resume:1",
++    "b:000",
++};
++const uint8_t kjspi_from_wasm_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x0f, 0x01, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x0b,
++};
++const Segment kjspi_from_wasm_m0[] = {
++    {kjspi_from_wasm_m0_0, 99, 1},
++};
++const uint8_t kjspi_from_wasm_m1_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x14, 0x01, 0x12, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x41, 0x01, 0x04, 0x40, 0x0b, 0x0b,
++};
++const Segment kjspi_from_wasm_m1[] = {
++    {kjspi_from_wasm_m1_0, 104, 1},
++};
++const Module kjspi_from_wasm_modules[] = {
++    {kjspi_from_wasm_m0, 1, 1},
++    {kjspi_from_wasm_m1, 1, 1},
++};
++const Step kjspi_from_wasm_steps[] = {
++    {kNew, 0, 0, 1},
++    {kNew, 1, 1, 1},
++    {kCall, 2, 1, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_from_wasm_imports[] = {
++    {2, 0, 0},
++    {3, 1, 1},
++};
++const Action kjspi_from_wasm_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_from_wasm_tape[] = {
++    {kjspi_from_wasm_a0, 1},
++};
++const char* const kjspi_from_wasm_items[] = {
++    "module#1:sha=6c574530e215b254b739edd813b4481d45afdedacdffb3b343d6a172d2acde7a:len=99",
++    "inst#1:mod=1:imports=h",
++    "module#2:sha=5770000327bccb40b9513f1be410b4c1f3c517f23ea6446ea1e4261a7c6c8fc4:len=104",
++    "inst#2:mod=2:imports=h",
++    "enter:2.1:caller=none",
++    "b:1",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "b:01",
++    "resume:1",
++    "b:0",
++};
++const uint8_t kjspi_out_of_order_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1d, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x02, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x0b,
++};
++const Segment kjspi_out_of_order_m0[] = {
++    {kjspi_out_of_order_m0_0, 120, 1},
++};
++const uint8_t kjspi_out_of_order_m1_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x03, 0x02,
++    0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02,
++    0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03, 0x02, 0x66, 0x30, 0x00, 0x02, 0x02, 0x66, 0x31, 0x00,
++    0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02,
++    0x03, 0x0a, 0x1f, 0x02, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10,
++    0x03, 0x0b, 0x0f, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x10,
++    0x01, 0x0b,
++};
++const Segment kjspi_out_of_order_m1[] = {
++    {kjspi_out_of_order_m1_0, 130, 1},
++};
++const Module kjspi_out_of_order_modules[] = {
++    {kjspi_out_of_order_m0, 1, 1},
++    {kjspi_out_of_order_m1, 1, 2},
++};
++const Step kjspi_out_of_order_steps[] = {
++    {kNew, 0, 0, 1},
++    {kNew, 1, 1, 2},
++    {kCallPromising, 2, 2, 0},
++    {kSettle, 1, 0, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_out_of_order_imports[] = {
++    {2, 0, 0},
++    {3, 1, 1},
++    {2, 0, 0},
++};
++const Action kjspi_out_of_order_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_out_of_order_a1[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_out_of_order_tape[] = {
++    {kjspi_out_of_order_a0, 1},
++    {kjspi_out_of_order_a1, 1},
++};
++const char* const kjspi_out_of_order_items[] = {
++    "module#1:sha=045483868db6e46e0dcf019e985b2c276884ce4d0a76a6b3fc234b98c716f837:len=120",
++    "inst#1:mod=1:imports=h",
++    "module#2:sha=5f0854b4c6d13dab6353330dce575016c4a8b7859ed7cbca8ef985a9f5f9bfd1:len=130",
++    "inst#2:mod=2:imports=h,h",
++    "enter:2.2:caller=none",
++    "b:11",
++    "enter:1.1:caller=none",
++    "b:11",
++    "suspend:1:frames=2",
++    "b:0",
++    "suspend:2:frames=2",
++    "resume:2",
++    "b:00",
++    "resume:1",
++    "b:00",
++};
++const uint8_t kjspi_started_after_resume_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1d, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x02, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x0b,
++};
++const Segment kjspi_started_after_resume_m0[] = {
++    {kjspi_started_after_resume_m0_0, 120, 1},
++};
++const uint8_t kjspi_started_after_resume_m1_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x02, 0x01,
++    0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00,
++    0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02, 0x66, 0x30, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02,
++    0x00, 0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x11, 0x01, 0x0f, 0x04, 0x04,
++    0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x01, 0x10, 0x00, 0x0b,
++};
++const Segment kjspi_started_after_resume_m1[] = {
++    {kjspi_started_after_resume_m1_0, 109, 1},
++};
++const Module kjspi_started_after_resume_modules[] = {
++    {kjspi_started_after_resume_m0, 1, 1},
++    {kjspi_started_after_resume_m1, 1, 2},
++};
++const Step kjspi_started_after_resume_steps[] = {
++    {kNew, 0, 0, 1},
++    {kNew, 1, 1, 2},
++    {kCallPromising, 2, 2, 0},
++    {kSettle, 0, 0, 0},
++    {kSettle, 1, 0, 0},
++};
++const Import kjspi_started_after_resume_imports[] = {
++    {2, 0, 0},
++    {3, 1, 1},
++    {2, 0, 0},
++};
++const Action kjspi_started_after_resume_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_started_after_resume_a1[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_started_after_resume_tape[] = {
++    {kjspi_started_after_resume_a0, 1},
++    {kjspi_started_after_resume_a1, 1},
++};
++const char* const kjspi_started_after_resume_items[] = {
++    "module#1:sha=045483868db6e46e0dcf019e985b2c276884ce4d0a76a6b3fc234b98c716f837:len=120",
++    "inst#1:mod=1:imports=h",
++    "module#2:sha=2c236e02a06845d0e0ce91af1043d842c1842196ffde83a3d2115d9b98d4e449:len=109",
++    "inst#2:mod=2:imports=h,h",
++    "enter:2.2:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "resume:1",
++    "b:0",
++    "enter:1.1:caller=none",
++    "b:11",
++    "suspend:2:frames=2",
++    "b:0",
++    "resume:2",
++    "b:00",
++};
++const uint8_t kjspi_reject_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x28, 0x02, 0x18, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x1f, 0x40, 0x01, 0x02, 0x00, 0x10, 0x00, 0x0b, 0x41,
++    0x01, 0x04, 0x40, 0x0b, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x10, 0x00, 0x0b,
++};
++const Segment kjspi_reject_m0[] = {
++    {kjspi_reject_m0_0, 131, 1},
++};
++const Module kjspi_reject_modules[] = {
++    {kjspi_reject_m0, 1, 1},
++};
++const Step kjspi_reject_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++    {kCallPromising, 1, 2, 0},
++    {kSettle, 0, 1, 0},
++    {kSettle, 1, 1, 0},
++};
++const Import kjspi_reject_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_reject_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_reject_a1[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_reject_tape[] = {
++    {kjspi_reject_a0, 1},
++    {kjspi_reject_a1, 1},
++};
++const char* const kjspi_reject_items[] = {
++    "module#1:sha=915cf6b05f25acf8179bec9100e221270dcdda21bb9c6d8f778d946dc484db8f:len=131",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "enter:1.2:caller=none",
++    "b:1",
++    "suspend:2:frames=1",
++    "resume:1",
++    "land:1.1:handler=103:above=0",
++    "b:0",
++    "resume:2",
++    "unwind:1",
++};
++const uint8_t kjspi_tail_before_suspend_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1d, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x12, 0x02, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x0b,
++};
++const Segment kjspi_tail_before_suspend_m0[] = {
++    {kjspi_tail_before_suspend_m0_0, 120, 1},
++};
++const Module kjspi_tail_before_suspend_modules[] = {
++    {kjspi_tail_before_suspend_m0, 1, 1},
++};
++const Step kjspi_tail_before_suspend_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_tail_before_suspend_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_tail_before_suspend_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_tail_before_suspend_tape[] = {
++    {kjspi_tail_before_suspend_a0, 1},
++};
++const char* const kjspi_tail_before_suspend_items[] = {
++    "module#1:sha=c21c87c6a84ed8c42bc823bfd827153a90e45a2e66694b314c6656b8bdf3e5d2:len=120",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "enter:1.2:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "resume:1",
++    "b:0",
++};
++const uint8_t kjspi_tail_to_suspending_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01,
++    0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02,
++    0x66, 0x30, 0x00, 0x01, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x06, 0x01, 0x03, 0x00, 0x02,
++    0x00, 0x01, 0x0a, 0x0f, 0x01, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69,
++    0x12, 0x00, 0x0b,
++};
++const Segment kjspi_tail_to_suspending_m0[] = {
++    {kjspi_tail_to_suspending_m0_0, 99, 1},
++};
++const Module kjspi_tail_to_suspending_modules[] = {
++    {kjspi_tail_to_suspending_m0, 1, 1},
++};
++const Step kjspi_tail_to_suspending_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromising, 1, 1, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_tail_to_suspending_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_tail_to_suspending_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_tail_to_suspending_tape[] = {
++    {kjspi_tail_to_suspending_a0, 1},
++};
++const char* const kjspi_tail_to_suspending_items[] = {
++    "module#1:sha=fcadb4437f65fbc00df89e2774a5d04fdfa6aef0d6cb45881b1d8c2d5f247f1e:len=99",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=0",
++    "resume:1",
++};
++const uint8_t kjspi_refused_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x03, 0x02,
++    0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02,
++    0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03, 0x02, 0x66, 0x30, 0x00, 0x02, 0x02, 0x66, 0x31, 0x00,
++    0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02,
++    0x03, 0x0a, 0x1d, 0x02, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10,
++    0x00, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x01, 0x0b,
++};
++const Segment kjspi_refused_m0[] = {
++    {kjspi_refused_m0_0, 128, 1},
++};
++const Module kjspi_refused_modules[] = {
++    {kjspi_refused_m0, 1, 2},
++};
++const Step kjspi_refused_steps[] = {
++    {kNew, 0, 0, 2},
++    {kCallPromising, 1, 2, 0},
++};
++const Import kjspi_refused_imports[] = {
++    {0, 0, 0},
++    {2, 0, 0},
++};
++const Action kjspi_refused_a0[] = {{1, 1u, 3u, 1}};
++const HostCall kjspi_refused_tape[] = {
++    {kjspi_refused_a0, 1},
++};
++const char* const kjspi_refused_items[] = {
++    "module#1:sha=648943e17f80e86e16ac8fdcc1e7d710e626156a6b02f213d1dbbed587255900:len=128",
++    "inst#1:mod=1:imports=h,h",
++    "enter:1.2:caller=none",
++    "b:1",
++    "enter:1.3:caller=none",
++    "b:1",
++    "unwind:1",
++    "unwind:1",
++};
++const uint8_t kjspi_resume_under_wasm_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x03, 0x02,
++    0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02,
++    0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03, 0x02, 0x66, 0x30, 0x00, 0x02, 0x02, 0x66, 0x31, 0x00,
++    0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02,
++    0x03, 0x0a, 0x1d, 0x02, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10,
++    0x00, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x01, 0x0b,
++};
++const Segment kjspi_resume_under_wasm_m0[] = {
++    {kjspi_resume_under_wasm_m0_0, 128, 1},
++};
++const Module kjspi_resume_under_wasm_modules[] = {
++    {kjspi_resume_under_wasm_m0, 1, 2},
++};
++const Step kjspi_resume_under_wasm_steps[] = {
++    {kNew, 0, 0, 2},
++    {kCallPromising, 1, 2, 0},
++    {kCall, 1, 3, 0},
++};
++const Import kjspi_resume_under_wasm_imports[] = {
++    {2, 0, 0},
++    {0, 0, 0},
++};
++const Action kjspi_resume_under_wasm_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_resume_under_wasm_a1[] = {{5, 0u, 0u, 0}, {6, 0u, 0u, 0}};
++const HostCall kjspi_resume_under_wasm_tape[] = {
++    {kjspi_resume_under_wasm_a0, 1},
++    {kjspi_resume_under_wasm_a1, 2},
++};
++const char* const kjspi_resume_under_wasm_items[] = {
++    "module#1:sha=648943e17f80e86e16ac8fdcc1e7d710e626156a6b02f213d1dbbed587255900:len=128",
++    "inst#1:mod=1:imports=h,h",
++    "enter:1.2:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "enter:1.3:caller=none",
++    "b:1",
++    "resume:1",
++    "b:00",
++};
++const uint8_t kjspi_resume_under_wasm_trap_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x0f, 0x02, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x01, 0x68, 0x02, 0x78, 0x31, 0x00, 0x00, 0x03, 0x03, 0x02,
++    0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02,
++    0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03, 0x02, 0x66, 0x30, 0x00, 0x02, 0x02, 0x66, 0x31, 0x00,
++    0x03, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00, 0x09, 0x08, 0x01, 0x03, 0x00, 0x04, 0x00, 0x01, 0x02,
++    0x03, 0x0a, 0x1e, 0x02, 0x0e, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10,
++    0x00, 0x00, 0x0b, 0x0d, 0x04, 0x04, 0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x01,
++    0x0b,
++};
++const Segment kjspi_resume_under_wasm_trap_m0[] = {
++    {kjspi_resume_under_wasm_trap_m0_0, 129, 1},
++};
++const Module kjspi_resume_under_wasm_trap_modules[] = {
++    {kjspi_resume_under_wasm_trap_m0, 1, 2},
++};
++const Step kjspi_resume_under_wasm_trap_steps[] = {
++    {kNew, 0, 0, 2},
++    {kCallPromising, 1, 2, 0},
++    {kCall, 1, 3, 0},
++};
++const Import kjspi_resume_under_wasm_trap_imports[] = {
++    {2, 0, 0},
++    {0, 0, 0},
++};
++const Action kjspi_resume_under_wasm_trap_a0[] = {{4, 0u, 0u, 0}};
++const Action kjspi_resume_under_wasm_trap_a1[] = {{5, 0u, 0u, 0}, {6, 0u, 0u, 0}};
++const HostCall kjspi_resume_under_wasm_trap_tape[] = {
++    {kjspi_resume_under_wasm_trap_a0, 1},
++    {kjspi_resume_under_wasm_trap_a1, 2},
++};
++const char* const kjspi_resume_under_wasm_trap_items[] = {
++    "module#1:sha=bb0c4eb42b4d58d328db7e4d9437598ca9d8efd076cae2e199d64af15807e245:len=129",
++    "inst#1:mod=1:imports=h,h",
++    "enter:1.2:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "enter:1.3:caller=none",
++    "b:1",
++    "resume:1",
++    "b:0",
++    "trap:1.2:Unreachable@113:frames=2",
++    "unwind:1",
++    "b:0",
 +};
 +const uint8_t kfuzz_0_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
@@ -9645,6 +10355,22 @@ index 0000000..2915bf0
 +    {"hand_memory_grow_refused", khand_memory_grow_refused_modules, 1, khand_memory_grow_refused_steps, 2, khand_memory_grow_refused_imports, khand_memory_grow_refused_tape, 0, khand_memory_grow_refused_items, 6, 0, 0u, 0u},
 +    {"hand_atomic_wait_terminated", khand_atomic_wait_terminated_modules, 1, khand_atomic_wait_terminated_steps, 2, khand_atomic_wait_terminated_imports, khand_atomic_wait_terminated_tape, 1, khand_atomic_wait_terminated_items, 6, 0, 0u, 0u},
 +    {"site_big_frames", ksite_big_frames_modules, 1, ksite_big_frames_steps, 2, ksite_big_frames_imports, ksite_big_frames_tape, 0, ksite_big_frames_items, 0, 3, 0u, 0u},
++    {"site_tail_host_reenter", ksite_tail_host_reenter_modules, 1, ksite_tail_host_reenter_steps, 2, ksite_tail_host_reenter_imports, ksite_tail_host_reenter_tape, 1, ksite_tail_host_reenter_items, 8, 0, 2u, 2u},
++    {"site_tail_host_reenter_js", ksite_tail_host_reenter_js_modules, 1, ksite_tail_host_reenter_js_steps, 2, ksite_tail_host_reenter_js_imports, ksite_tail_host_reenter_js_tape, 1, ksite_tail_host_reenter_js_items, 8, 0, 2u, 2u},
++    {"site_tail_host_indirect_reenter", ksite_tail_host_indirect_reenter_modules, 1, ksite_tail_host_indirect_reenter_steps, 2, ksite_tail_host_indirect_reenter_imports, ksite_tail_host_indirect_reenter_tape, 1, ksite_tail_host_indirect_reenter_items, 9, 0, 3u, 2u},
++    {"site_tail_host_under_wasm", ksite_tail_host_under_wasm_modules, 1, ksite_tail_host_under_wasm_steps, 2, ksite_tail_host_under_wasm_imports, ksite_tail_host_under_wasm_tape, 1, ksite_tail_host_under_wasm_items, 9, 0, 4u, 4u},
++    {"jspi_basic", kjspi_basic_modules, 1, kjspi_basic_steps, 3, kjspi_basic_imports, kjspi_basic_tape, 1, kjspi_basic_items, 7, 0, 2u, 2u},
++    {"jspi_not_a_promise", kjspi_not_a_promise_modules, 1, kjspi_not_a_promise_steps, 2, kjspi_not_a_promise_imports, kjspi_not_a_promise_tape, 1, kjspi_not_a_promise_items, 7, 0, 2u, 2u},
++    {"jspi_frames", kjspi_frames_modules, 1, kjspi_frames_steps, 3, kjspi_frames_imports, kjspi_frames_tape, 1, kjspi_frames_items, 7, 0, 6u, 6u},
++    {"jspi_from_wasm", kjspi_from_wasm_modules, 2, kjspi_from_wasm_steps, 4, kjspi_from_wasm_imports, kjspi_from_wasm_tape, 1, kjspi_from_wasm_items, 12, 0, 7u, 5u},
++    {"jspi_out_of_order", kjspi_out_of_order_modules, 2, kjspi_out_of_order_steps, 5, kjspi_out_of_order_imports, kjspi_out_of_order_tape, 2, kjspi_out_of_order_items, 15, 0, 9u, 9u},
++    {"jspi_started_after_resume", kjspi_started_after_resume_modules, 2, kjspi_started_after_resume_steps, 5, kjspi_started_after_resume_imports, kjspi_started_after_resume_tape, 2, kjspi_started_after_resume_items, 15, 0, 7u, 7u},
++    {"jspi_reject", kjspi_reject_modules, 1, kjspi_reject_steps, 5, kjspi_reject_imports, kjspi_reject_tape, 2, kjspi_reject_items, 13, 0, 3u, 3u},
++    {"jspi_tail_before_suspend", kjspi_tail_before_suspend_modules, 1, kjspi_tail_before_suspend_steps, 3, kjspi_tail_before_suspend_imports, kjspi_tail_before_suspend_tape, 1, kjspi_tail_before_suspend_items, 9, 0, 3u, 3u},
++    {"jspi_tail_to_suspending", kjspi_tail_to_suspending_modules, 1, kjspi_tail_to_suspending_steps, 3, kjspi_tail_to_suspending_imports, kjspi_tail_to_suspending_tape, 1, kjspi_tail_to_suspending_items, 6, 0, 1u, 1u},
++    {"jspi_refused", kjspi_refused_modules, 1, kjspi_refused_steps, 2, kjspi_refused_imports, kjspi_refused_tape, 1, kjspi_refused_items, 8, 0, 2u, 2u},
++    {"jspi_resume_under_wasm", kjspi_resume_under_wasm_modules, 1, kjspi_resume_under_wasm_steps, 3, kjspi_resume_under_wasm_imports, kjspi_resume_under_wasm_tape, 2, kjspi_resume_under_wasm_items, 9, 0, 4u, 4u},
++    {"jspi_resume_under_wasm_trap", kjspi_resume_under_wasm_trap_modules, 1, kjspi_resume_under_wasm_trap_steps, 3, kjspi_resume_under_wasm_trap_imports, kjspi_resume_under_wasm_trap_tape, 2, kjspi_resume_under_wasm_trap_items, 12, 0, 4u, 4u},
 +    {"fuzz_0", kfuzz_0_modules, 2, kfuzz_0_steps, 5, kfuzz_0_imports, kfuzz_0_tape, 2, kfuzz_0_items, 15, 0, 99u, 10u},
 +    {"fuzz_1", kfuzz_1_modules, 2, kfuzz_1_steps, 3, kfuzz_1_imports, kfuzz_1_tape, 0, kfuzz_1_items, 8, 0, 35u, 4u},
 +    {"fuzz_2", kfuzz_2_modules, 2, kfuzz_2_steps, 4, kfuzz_2_imports, kfuzz_2_tape, 0, kfuzz_2_items, 10, 0, 41u, 6u},
@@ -9670,18 +10396,18 @@ index 0000000..2915bf0
 +    {"fuzz_29", kfuzz_29_modules, 2, kfuzz_29_steps, 3, kfuzz_29_imports, kfuzz_29_tape, 0, kfuzz_29_items, 18, 0, 207u, 17u},
 +    {"fuzz_30", kfuzz_30_modules, 2, kfuzz_30_steps, 4, kfuzz_30_imports, kfuzz_30_tape, 4, kfuzz_30_items, 17, 0, 253u, 28u},
 +};
-+constexpr size_t kScenarioCount = 63;
-+constexpr size_t kHandScenarioCount = 39;
++constexpr size_t kScenarioCount = 79;
++constexpr size_t kHandScenarioCount = 55;
 +
 +}  // namespace v8::internal::reb_wasm_flow_data
 +
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..58c92ac
+index 0000000..190f5db
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1352 @@
+@@ -0,0 +1,1596 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -9703,6 +10429,7 @@ index 0000000..58c92ac
 +#include <chrono>
 +#include <cstdint>
 +#include <cstdio>
++#include <cstdlib>
 +#include <cstring>
 +#include <string>
 +#include <thread>
@@ -9743,11 +10470,30 @@ index 0000000..58c92ac
 +constexpr uint64_t kMask48 = (uint64_t{1} << 48) - 1;
 +constexpr uint32_t kNoCaller = 0xffffffffu;
 +
++// Writes |bytes| to |path|, or stops the test: a dump that silently went
++// missing would look like a stream that was never written.
++void WriteFile(const std::string& path, const std::vector<uint8_t>& bytes) {
++  FILE* file = std::fopen(path.c_str(), "wb");
++  if (file == nullptr) FATAL("cannot write %s", path.c_str());
++  if (!bytes.empty()) {
++    CHECK_EQ(bytes.size(), std::fwrite(bytes.data(), 1, bytes.size(), file));
++  }
++  CHECK_EQ(0, std::fclose(file));
++}
++
 +// A ring that a reader empties only when the writer asks for room, so every
 +// word crosses a wrap and a wait sooner or later.
 +class RebRing final : public v8::NativeRecordingSink {
 + public:
 +  explicit RebRing(size_t words) : ring_(words) {}
++  ~RebRing() override {
++    if (!dump_path_.empty()) Dump();
++  }
++
++  // Once the isolate that writes to this ring is gone and has ended its stream,
++  // the finished words go to |path|, each as 8 bytes, least significant first.
++  // An ended stream has no word in progress, so none is added.
++  void DumpWhenDone(std::string path) { dump_path_ = std::move(path); }
 +
 +  std::atomic<uint64_t>* finished_words() override { return &finished_; }
 +  v8::NativeRecordingWords MoreWords(uint64_t word) override {
@@ -9774,10 +10520,23 @@ index 0000000..58c92ac
 +  void Read(uint64_t end) {
 +    while (words_.size() < end) words_.push_back(Load(words_.size()));
 +  }
++  void Dump() {
++    const uint64_t end = finished_.load(std::memory_order_acquire);
++    Read(end);
++    std::vector<uint8_t> bytes;
++    bytes.reserve(end * 8);
++    for (uint64_t i = 0; i < end; ++i) {
++      for (int byte = 0; byte < 8; ++byte) {
++        bytes.push_back(static_cast<uint8_t>(words_[i] >> (8 * byte)));
++      }
++    }
++    WriteFile(dump_path_, bytes);
++  }
 +
 +  std::vector<std::atomic<uint64_t>> ring_;
 +  std::atomic<uint64_t> finished_{0};
 +  std::vector<uint64_t> words_;
++  std::string dump_path_;
 +};
 +
 +// An isolate that records. --reb-recording implies the flags that keep Wasm in
@@ -9904,7 +10663,9 @@ index 0000000..58c92ac
 +             (words[1] == ~uint64_t{0} ? std::string("refused")
 +                                       : std::to_string(words[1]));
 +    case K::kWasmSuspend:
-+      return "suspend:" + std::to_string(payload);
++      CHECK_EQ(1u, count);
++      return "suspend:" + std::to_string(payload) +
++             ":frames=" + std::to_string(words[0]);
 +    case K::kWasmResume:
 +      return "resume:" + std::to_string(payload);
 +    default:
@@ -9983,6 +10744,14 @@ index 0000000..58c92ac
 +  PrintItems("actual", actual, from, 12);
 +  FATAL("scenario %s: the stream is not what the reference interpreter ran",
 +        name);
++}
++
++// "suspend:3:frames=1" names stack 3: the number that its "resume:3" repeats.
++std::string StackNumberOf(const std::string& suspend_item) {
++  const size_t first = suspend_item.find(':');
++  const size_t second = suspend_item.find(':', first + 1);
++  CHECK_NE(std::string::npos, second);
++  return suspend_item.substr(first + 1, second - first - 1);
 +}
 +
 +const data::Scenario& Find(const char* name) {
@@ -10094,17 +10863,52 @@ index 0000000..58c92ac
 +    CHECK(object->Set(context_, Str(key), value).FromJust());
 +  }
 +
++  // Whether this build has WebAssembly.promising and WebAssembly.Suspending.
++  bool HasJspi() {
++    return Eval(
++               "typeof WebAssembly.Suspending === 'function' && "
++               "typeof WebAssembly.promising === 'function'")
++        ->BooleanValue(isolate());
++  }
++
++  // WebAssembly.promising(function): a function that runs it on a stack of
++  // its own and returns a promise.
++  v8::Local<v8::Value> Promising(v8::Local<v8::Value> function) {
++    v8::Local<v8::Function> wrap =
++        Eval("WebAssembly.promising").As<v8::Function>();
++    v8::Local<v8::Value> arguments[] = {function};
++    v8::Local<v8::Value> wrapped;
++    CHECK(wrap->Call(context_, context_->Global(), 1, arguments)
++              .ToLocal(&wrapped));
++    return wrapped;
++  }
++
++  // How a call reaches the export: from C++ with no JavaScript frame, from a
++  // JavaScript function, or through WebAssembly.promising.
++  enum class Via { kApi, kJavaScript, kPromising };
++
 +  // Calls an export. False when the call ended by termination, which this
 +  // clears so that the isolate can go on.
-+  bool CallExport(v8::Local<v8::Object> instance, const std::string& name) {
++  bool CallExport(v8::Local<v8::Object> instance, const std::string& name,
++                  Via via = Via::kApi) {
 +    v8::Local<v8::Object> exports = Get(instance, "exports").As<v8::Object>();
 +    v8::Local<v8::Value> function = Get(exports, name.c_str());
 +    CHECK(function->IsFunction());
 +    v8::TryCatch try_catch(isolate());
 +    v8::Local<v8::Value> unused;
-+    USE(function.As<v8::Function>()
-+            ->Call(context_, context_->Global(), 0, nullptr)
-+            .ToLocal(&unused));
++    if (via == Via::kJavaScript) {
++      v8::Local<v8::Function> caller =
++          Eval("(function (f) { f(); })").As<v8::Function>();
++      v8::Local<v8::Value> arguments[] = {function};
++      USE(caller->Call(context_, context_->Global(), 1, arguments)
++              .ToLocal(&unused));
++    } else {
++      v8::Local<v8::Value> target =
++          via == Via::kPromising ? Promising(function) : function;
++      USE(target.As<v8::Function>()
++              ->Call(context_, context_->Global(), 0, nullptr)
++              .ToLocal(&unused));
++    }
 +    if (try_catch.HasTerminated()) {
 +      isolate()->CancelTerminateExecution();
 +      return false;
@@ -10150,18 +10954,31 @@ index 0000000..58c92ac
 +        NewInstance(step);
 +        continue;
 +      }
++      if (step.kind == data::kSettle) {
++        Settle(static_cast<size_t>(step.a), step.b != 0);
++        session_.isolate()->PerformMicrotaskCheckpoint();
++        continue;
++      }
++      const RebSession::Via via =
++          step.kind == data::kCallPromising ? RebSession::Via::kPromising
++          : step.kind == data::kCallJs      ? RebSession::Via::kJavaScript
++                                            : RebSession::Via::kApi;
 +      const auto before = std::chrono::steady_clock::now();
-+      const bool completed = Call(step.a, step.b);
++      const bool completed = Call(step.a, step.b, via);
 +      nanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
 +                         std::chrono::steady_clock::now() - before)
 +                         .count();
 +      if (!completed) break;
++      // The model runs the microtasks that a call leaves, as V8 does when the
++      // outermost call ends; this makes it so for sure.
++      session_.isolate()->PerformMicrotaskCheckpoint();
 +    }
 +    return nanoseconds;
 +  }
 +
 +  // What a host function does. |instance| is the instance that imports it.
-+  void HostCall(v8::Isolate* isolate, int instance) {
++  void HostCall(const v8::FunctionCallbackInfo<v8::Value>& info, int instance) {
++    v8::Isolate* isolate = info.GetIsolate();
 +    const size_t call = host_calls_++;
 +    if (call >= scenario_.tape_count) return;
 +    const data::HostCall& tape = scenario_.tape[call];
@@ -10180,6 +10997,21 @@ index 0000000..58c92ac
 +        case 3:
 +          isolate->TerminateExecution();
 +          break;
++        case 4: {
++          // The function returns a promise that a later action settles.
++          v8::Local<v8::Promise::Resolver> resolver;
++          CHECK(v8::Promise::Resolver::New(session_.context())
++                    .ToLocal(&resolver));
++          pending_.emplace_back(isolate, resolver);
++          info.GetReturnValue().Set(resolver->GetPromise());
++          break;
++        }
++        case 5:
++          Settle(action.a, action.b != 0);
++          break;
++        case 6:
++          isolate->PerformMicrotaskCheckpoint();
++          break;
 +        default:
 +          UNREACHABLE();
 +      }
@@ -10191,9 +11023,27 @@ index 0000000..58c92ac
 +    return "f" + std::to_string(function_index - imports_of_[instance - 1]);
 +  }
 +
-+  bool Call(int instance, int function_index) {
++  bool Call(int instance, int function_index, RebSession::Via via) {
 +    return session_.CallExport(instances_[instance - 1].Get(session_.isolate()),
-+                               ExportName(instance, function_index));
++                               ExportName(instance, function_index), via);
++  }
++
++  // Resolves or rejects the |k|-th promise that a host function returned. The
++  // stack that waits for it resumes at the next microtask checkpoint.
++  void Settle(size_t k, bool reject) {
++    v8::Isolate* isolate = session_.isolate();
++    v8::HandleScope scope(isolate);
++    CHECK_LT(k, pending_.size());
++    v8::Local<v8::Promise::Resolver> resolver = pending_[k].Get(isolate);
++    if (reject) {
++      CHECK(resolver
++                ->Reject(session_.context(),
++                         v8::Exception::Error(session_.Str("rejected")))
++                .FromJust());
++    } else {
++      CHECK(resolver->Resolve(session_.context(), v8::Undefined(isolate))
++                .FromJust());
++    }
 +  }
 +
 +  // Stores two words at the start of the memory of the calling instance,
@@ -10252,12 +11102,23 @@ index 0000000..58c92ac
 +                                v8::Integer::New(s.isolate(), number))
 +                  .ToLocal(&host));
 +        s.Set(host_table, name.c_str(), host);
++      } else if (import.kind == 2) {
++        // WebAssembly.Suspending(host function)
++        v8::Local<v8::Function> host;
++        CHECK(v8::Function::New(s.context(), HostCallback,
++                                v8::Integer::New(s.isolate(), number))
++                  .ToLocal(&host));
++        s.Set(host_table, name.c_str(),
++              s.Construct("WebAssembly.Suspending", {host}));
 +      } else {
 +        v8::Local<v8::Object> exports =
 +            s.Get(instances_[import.a - 1].Get(s.isolate()), "exports")
 +                .As<v8::Object>();
++        v8::Local<v8::Value> function =
++            s.Get(exports, ExportName(import.a, import.b).c_str());
++        // Kind 3 is that export seen through WebAssembly.promising.
 +        s.Set(host_table, name.c_str(),
-+              s.Get(exports, ExportName(import.a, import.b).c_str()));
++              import.kind == 3 ? s.Promising(function) : function);
 +      }
 +    }
 +    v8::Local<v8::Object> imports = v8::Object::New(s.isolate());
@@ -10274,6 +11135,7 @@ index 0000000..58c92ac
 +  // the isolate goes.
 +  std::vector<v8::Global<v8::Object>> modules_;
 +  std::vector<v8::Global<v8::Object>> instances_;
++  std::vector<v8::Global<v8::Promise::Resolver>> pending_;
 +  std::vector<int> imports_of_;
 +  size_t host_calls_ = 0;
 +};
@@ -10281,8 +11143,7 @@ index 0000000..58c92ac
 +void HostCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 +  CHECK_NOT_NULL(g_run);
 +  const v8::Local<v8::Value> number = info.DataV2().As<v8::Value>();
-+  g_run->HostCall(info.GetIsolate(),
-+                  static_cast<int>(number.As<v8::Integer>()->Value()));
++  g_run->HostCall(info, static_cast<int>(number.As<v8::Integer>()->Value()));
 +}
 +
 +// A stack overflow ends where the machine says. What is fixed is the shape:
@@ -10306,11 +11167,72 @@ index 0000000..58c92ac
 +  fprintf(stderr, "reb-wasm-flow: stack overflow after %zu frames\n", frames);
 +}
 +
++// REB_WASM_FLOW_DUMP_DIR names an existing folder. A scenario then leaves its
++// finished stream there as <name>.words and the bytes of its i-th module as
++// <name>.module<i>.wasm, so that another reader can decode what V8 wrote and
++// find each module by the SHA-256 the stream names. Nothing is written when
++// the variable is not set.
++void DumpScenario(const data::Scenario& scenario, ScenarioRun* run) {
++  const char* dir = std::getenv("REB_WASM_FLOW_DUMP_DIR");
++  if (dir == nullptr || dir[0] == '\0') return;
++  const std::string base = std::string(dir) + "/" + scenario.name;
++  for (size_t i = 0; i < scenario.module_count; ++i) {
++    WriteFile(base + ".module" + std::to_string(i) + ".wasm",
++              Assemble(scenario.modules[i]));
++  }
++  run->session().ring().DumpWhenDone(base + ".words");
++}
++
++// Whether a scenario needs JSPI: a suspending or promising import, or a call
++// through WebAssembly.promising.
++bool UsesJspi(const data::Scenario& scenario) {
++  for (size_t i = 0; i < scenario.step_count; ++i) {
++    if (scenario.steps[i].kind == data::kCallPromising) return true;
++  }
++  for (size_t i = 0; i < scenario.step_count; ++i) {
++    if (scenario.steps[i].kind != data::kNew) continue;
++    for (int k = 0; k < scenario.steps[i].c; ++k) {
++      if (scenario.imports[scenario.steps[i].b + k].kind >= 2) return true;
++    }
++  }
++  return false;
++}
++
++// A call from a JavaScript function gives wasm_enter the bytecode offset of
++// that function, which the reference interpreter has no JavaScript to know. The
++// scenario's calls all come from JavaScript, so each entry must name one; then
++// it is read as none, as in the data.
++void ReadJavaScriptCallersAsNone(std::vector<std::string>* items) {
++  size_t entries = 0;
++  for (std::string& item : *items) {
++    if (item.rfind("enter:", 0) != 0) continue;
++    const size_t at = item.rfind(":caller=");
++    CHECK_NE(std::string::npos, at);
++    CHECK_NE(std::string(":caller=none"), item.substr(at));
++    item.erase(at);
++    item += ":caller=none";
++    entries++;
++  }
++  CHECK_GT(entries, 0u);
++}
++
 +void RunScenarioNamed(const char* name) {
 +  const data::Scenario& scenario = Find(name);
 +  ScenarioRun run(scenario);
++  if (UsesJspi(scenario) && !run.session().HasJspi()) {
++    fprintf(stderr, "reb-wasm-flow: this build has no JSPI: %s is NOT tested\n",
++            name);
++    return;
++  }
++  DumpScenario(scenario, &run);
 +  run.Execute();
-+  const std::vector<std::string> actual = run.session().Items();
++  std::vector<std::string> actual = run.session().Items();
++  for (size_t i = 0; i < scenario.step_count; ++i) {
++    if (scenario.steps[i].kind == data::kCallJs) {
++      ReadJavaScriptCallersAsNone(&actual);
++      break;
++    }
++  }
 +  if (scenario.check == data::kCheckOverflow) {
 +    CheckOverflowShape(name, actual, 100u);
 +    return;
@@ -10423,6 +11345,51 @@ index 0000000..58c92ac
 +UNINITIALIZED_TEST(RebWasmBrOnNull) { RunScenarioNamed("hand_br_on_null"); }
 +UNINITIALIZED_TEST(RebWasmBrOnCast) { RunScenarioNamed("hand_br_on_cast"); }
 +UNINITIALIZED_TEST(RebWasmMultiValue) { RunScenarioNamed("hand_multi_value"); }
++
++// A tail call to a host function removes the caller's frame, and a function
++// that the host function enters sees the same frames whoever entered it.
++UNINITIALIZED_TEST(RebWasmSiteTailHostReenter) {
++  RunScenarioNamed("site_tail_host_reenter");
++}
++UNINITIALIZED_TEST(RebWasmSiteTailHostReenterJs) {
++  RunScenarioNamed("site_tail_host_reenter_js");
++}
++UNINITIALIZED_TEST(RebWasmSiteTailHostIndirectReenter) {
++  RunScenarioNamed("site_tail_host_indirect_reenter");
++}
++UNINITIALIZED_TEST(RebWasmSiteTailHostUnderWasm) {
++  RunScenarioNamed("site_tail_host_under_wasm");
++}
++
++// --- JSPI: what a reader does with wasm_suspend and wasm_resume. Each test
++// replays a scenario of the reference interpreter, which runs the stacks in
++// threads of its own. When this build has no JSPI a test says so.
++UNINITIALIZED_TEST(RebWasmJspiBasic) { RunScenarioNamed("jspi_basic"); }
++UNINITIALIZED_TEST(RebWasmJspiNotAPromise) {
++  RunScenarioNamed("jspi_not_a_promise");
++}
++UNINITIALIZED_TEST(RebWasmJspiFrames) { RunScenarioNamed("jspi_frames"); }
++UNINITIALIZED_TEST(RebWasmJspiFromWasm) { RunScenarioNamed("jspi_from_wasm"); }
++UNINITIALIZED_TEST(RebWasmJspiOutOfOrder) {
++  RunScenarioNamed("jspi_out_of_order");
++}
++UNINITIALIZED_TEST(RebWasmJspiStartedAfterResume) {
++  RunScenarioNamed("jspi_started_after_resume");
++}
++UNINITIALIZED_TEST(RebWasmJspiReject) { RunScenarioNamed("jspi_reject"); }
++UNINITIALIZED_TEST(RebWasmJspiTailBeforeSuspend) {
++  RunScenarioNamed("jspi_tail_before_suspend");
++}
++UNINITIALIZED_TEST(RebWasmJspiTailToSuspending) {
++  RunScenarioNamed("jspi_tail_to_suspending");
++}
++UNINITIALIZED_TEST(RebWasmJspiRefused) { RunScenarioNamed("jspi_refused"); }
++UNINITIALIZED_TEST(RebWasmJspiResumeUnderWasm) {
++  RunScenarioNamed("jspi_resume_under_wasm");
++}
++UNINITIALIZED_TEST(RebWasmJspiResumeUnderWasmTrap) {
++  RunScenarioNamed("jspi_resume_under_wasm_trap");
++}
 +
 +// Legacy exceptions nested, with a delegate that skips a try, a rethrow that
 +// passes through two tries and a delegate to the caller.
@@ -10691,7 +11658,9 @@ index 0000000..58c92ac
 +  CHECK_EQ(0u, items[2].find("enter:1.1:caller="));
 +  CHECK_EQ(std::string("b:1"), items[3]);
 +  CHECK_EQ(0u, items[4].find("suspend:"));
-+  CHECK_EQ(std::string("resume:") + items[4].substr(8), items[5]);
++  CHECK_EQ(std::string("suspend:") + StackNumberOf(items[4]) + ":frames=1",
++           items[4]);
++  CHECK_EQ(std::string("resume:") + StackNumberOf(items[4]), items[5]);
 +  CHECK_EQ(std::string("b:0"), items[6]);
 +}
 +
@@ -10733,7 +11702,8 @@ index 0000000..58c92ac
 +      std::this_thread::sleep_for(std::chrono::milliseconds(100));
 +    }
 +  });
-+  const bool completed = session.CallExport(instance, "f1");
++  // The scenario calls function 1 and its one import comes first: export f0.
++  const bool completed = session.CallExport(instance, "f0");
 +  finished.store(true);
 +  terminator.join();
 +  isolate->CancelTerminateExecution();
@@ -10887,7 +11857,7 @@ index 0000000..58c92ac
 +  CHECK(StartsWith(items[2], "enter:1.2:caller="));
 +  CHECK_EQ(std::string("b:1"), items[3]);
 +  CHECK(StartsWith(items[4], "suspend:"));
-+  CHECK_EQ(std::string("resume:") + items[4].substr(8), items[5]);
++  CHECK_EQ(std::string("resume:") + StackNumberOf(items[4]), items[5]);
 +  CHECK_EQ(std::string("unwind:1"), items[6]);
 +}
 +

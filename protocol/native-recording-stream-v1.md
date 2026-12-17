@@ -199,7 +199,7 @@ function index (bits 19..0).
 | `0x27` | `wasm_unwind` | Wasm frames removed | none |
 | `0x28` | `wasm_stop` | function reference | module offset (low 32 bits), reason (high 32): 1 termination, 2 stack overflow; Wasm frames on the stack. A stop at a stack check in a function's prologue has offset 2^32 - 1, one at a loop header the offset of the `loop` opcode, one in an atomic wait that termination ends the offset of that instruction. A stop is written before the exception that follows it is created |
 | `0x29` | `wasm_grow` | memory index | old pages, new pages or 2^64 - 1 for a refusal. Only the `memory.grow` instruction writes it; `WebAssembly.Memory.grow` from JavaScript does not |
-| `0x2a` | `wasm_suspend` | stack number: the suspended stack, numbered from 1 in the order the isolate first used them | none |
+| `0x2a` | `wasm_suspend` | stack number: the suspended stack, numbered from 1 in the order the isolate first used them | one word: the Wasm frames the stack holds when it suspends. It can be 0, after a tail call to the suspending import |
 | `0x2b` | `wasm_resume` | stack number | none |
 
 Module and instance numbers count from 1 in each stream. An instance number of
@@ -215,7 +215,7 @@ function that overflows the stack in its own prologue counts too.
 | --- | --- |
 | function prologue, before the stack check | 1, always 1 |
 | `if`, `br_if`, `br_on_null`, `br_on_non_null`, `br_on_cast`, `br_on_cast_fail` | 1; 1 when the block is entered or the branch is taken. A `br_on_*` appends its bit also when Liftoff settles it while compiling, because the operand's type says the answer, so a reader never needs V8's type lattice |
-| `br_table` with *n* targets besides the default | the smallest width that holds 0..n, at least 1; the clamped index, so *n* is the default |
+| `br_table` with *n* targets besides the default | the smallest width that holds 0..n, at least 1; the clamped index, so *n* is the default. It is the position in the table, not the depth of the label it selects |
 | `br` to a loop | 1, always 1. A `br_if`, `br_table` or `br_on_*` that names a loop appends its own decision and nothing more |
 | after any call that is not a tail call returns | 1, always 0 |
 | at a landing, for a handler with *n* clauses | the smallest width that holds 0..n; the clause taken, or *n* for none |
@@ -224,13 +224,67 @@ function that overflows the stack in its own prologue counts too.
 `wasm_callee_host` after their checks pass. A direct call appends nothing: the
 callee's prologue bit stands for it. Tail calls have no return bit.
 
-The return bit follows every call that is not a tail call, not only calls to
-imports: a callee that tail-calls a host function leaves no frame behind, so
-without the bit a decoder could not tell where that host returned to.
+The return bit follows every call that is not a tail call, whoever entered the
+calling frame, and not only calls to imports: a callee that tail-calls a host
+function leaves no frame behind, so without the bit a decoder could not tell
+where that host returned to.
+
+A tail call removes the caller's frame. When the callee is a host function (the
+`wasm_instance` record says so for an import, `wasm_callee_host` for an indirect
+call), it stands in the removed frame's place: the return bit that follows when
+it returns belongs to the frame below, as if that frame had called the host
+itself. When no Wasm frame is below, the host returns to whoever entered the
+removed frame, and nothing is appended. No record names the stand-in; a reader
+that models host frames needs one. To a Wasm function, from a frame that a host
+entered, a tail call appends `wasm_enter` for the callee, because the callee
+still returns to that host; from any other frame it appends no `wasm_enter`.
 
 Each of these is needed. Without the prologue bit, the loop bit, the return bit,
 the one-bit minimum or the frame counts, two different executions can leave the
 same words.
+
+**Suspendable (JSPI) stacks.** A function called through `WebAssembly.promising`
+runs on a stack of its own. That stack holds Wasm frames only: JavaScript frames
+never stand on it. A reader handles `wasm_suspend` and `wasm_resume` like this:
+
+- `wasm_suspend` carries the count *K* of Wasm frames the stack holds. They are
+  the *K* topmost frames the reader has, a run whose first frame a `wasm_enter`
+  began and in which no other frame was so begun. The reader sets that run aside
+  under the stack number and goes on from the frame below it, as if the host
+  that started the stack had returned: in the state *host* when a Wasm frame is
+  left, otherwise *idle*. The count is needed, because a tail call to the
+  suspending import from the bottom frame leaves *K* = 0, and the nearest
+  `wasm_enter` would then belong to another stack.
+- `wasm_resume` puts the run set aside under that number back on top of whatever
+  stands now, which need not be what stood at the suspension: the resumer can be a
+  JavaScript microtask, another Wasm function that a host function called, or a
+  frame of another suspended stack. The top frame of the run goes on as a frame
+  whose host call returns, or throws when the promise was rejected; the return
+  bit that follows belongs to the frame that called the suspending import. When
+  the resumer is Wasm, its frames stand below the resumed ones, so a count of
+  Wasm frames at a trap or stop covers both. An exception leaves the resumed run
+  at the stack boundary, where it rejects the promise of the function that
+  started the stack; it does not go on into the resumer.
+- Several stacks can be suspended at once and resume in any order. A stack that
+  is still suspended when the stream ends is no fault: nothing resumed it.
+- A call to a suspending import suspends its stack always, also when the value it
+  returns is no promise, so `wasm_suspend` and a `wasm_resume` follow each such
+  call that ran. When JavaScript frames stand between the stack and the central
+  stack (Wasm re-entered by a host function), the import cannot suspend: it
+  throws before the host function runs, and no suspend is recorded. The throw is
+  an ordinary exception that unwinds the run.
+- Stack numbers count from 1 in the order the isolate first used a physical
+  stack. V8 pools its stacks, so a stack that begins after an earlier one ended
+  may carry the earlier number. A reader keys a run by its number only from the
+  `wasm_suspend` to the `wasm_resume`, so a reused number cannot clash.
+
+A tail call to a host function removes the caller's frame and the host function
+stands in its place. The stand-in counts as no Wasm frame. Take `enter F`, where
+the embedder entered F; F tail-calls the host function H; H enters K, another
+`wasm_enter`; K traps. The trap names one Wasm frame, K, whether H or the
+embedder entered K, and with or without a JavaScript frame below F. F's frame is
+gone in every case. When K returns, the return bit belongs to the frame below F,
+or nothing is appended when no Wasm frame is below.
 
 **Exceptions.** A search for a handler walks the stack from the innermost frame.
 Each unbroken run of Wasm frames it removes appends one `wasm_unwind`; each

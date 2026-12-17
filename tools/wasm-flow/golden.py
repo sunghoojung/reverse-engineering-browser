@@ -18,7 +18,8 @@ Item text (the same in the cctest, test-reb-wasm-flow.cc):
     inst#2:mod=1:imports=h,3.7,h   wasm_instance: h is a host function, 3.7 is function 7 of instance 3
     enter:1.4:caller=none   wasm_enter (function 4 of instance 1; caller is a bytecode offset or none)
     callee:1.2   callee_host   trap:1.2:DivByZero@77:frames=2   land:1.2:handler=40:above=1
-    unwind:3   stop:1.2:term@P:frames=1 (term or ovf, @P is the prologue)   grow:0:1:2   suspend:1   resume:1
+    unwind:3   stop:1.2:term@P:frames=1 (term or ovf, @P is the prologue)   grow:0:1:2
+    suspend:1:frames=2 (stack number, Wasm frames it holds)   resume:1
 
 Other record kinds (stream_begin, blobs, and what other lanes add) are not Wasm and are
 left out; decisions on both sides of one are joined.
@@ -73,7 +74,9 @@ def format_record(kind, payload, words):
     if kind == 0x29:
         new = 'refused' if words[1] == (1 << 64) - 1 else str(words[1])
         return 'grow:%d:%d:%s' % (payload, words[0], new)
-    return {0x2A: 'suspend:%d', 0x2B: 'resume:%d'}[kind] % payload
+    if kind == 0x2A:
+        return 'suspend:%d:frames=%d' % (payload, words[0])
+    return 'resume:%d' % payload
 
 
 def items_of(words):
@@ -110,10 +113,18 @@ CHECK_ITEMS, CHECK_OVERFLOW, CHECK_MEASURE, CHECK_OVERFLOW_LARGE = 0, 1, 2, 3
 
 class Scenario:
     def __init__(self, name, modules, steps, tape=(), items=None, check=CHECK_ITEMS, nimports=None):
-        """steps: ('new', module index, [('host',) or ('wasm', instance number, function index)]) and
-        ('call', instance number, function index). tape: one list of actions per host call, in the
-        order the calls begin: ('mem', a, b), ('reenter', instance, function, propagate), ('throw',),
-        ('terminate',). `items` are written by hand for what the model does not run; without them the
+        """steps: ('new', module index, [one binding per import]) and, each a call from the embedder,
+        ('call', instance number, function index), ('calljs', ...) the same from a JavaScript
+        function (the stream then names a JavaScript caller, which the model cannot, so the cctest
+        reads every caller as none), ('callp', ...) WebAssembly.promising(export)(), and
+        ('settle', k, 'value' or 'reject') for the k-th promise a host returned, then a microtask
+        checkpoint. A binding is ('host',), ('wasm', instance number, function index),
+        ('suspending',) WebAssembly.Suspending(a host function) or ('promising', instance number,
+        function index) WebAssembly.promising(an export). A call also ends in a microtask checkpoint.
+        tape: one list of actions per host call, in the order the calls begin: ('mem', a, b),
+        ('reenter', instance, function, propagate), ('throw',), ('terminate',), ('suspend',) the host
+        returns a pending promise, ('settle', k, mode) it settles one, ('checkpoint',) it runs
+        microtasks. `items` are written by hand for what the model does not run; without them the
         model runs the scenario and writes them. `check` CHECK_OVERFLOW: the run ends in a stack overflow
         whose depth is the machine's, so the cctest checks the shape of the items and not the items.
         CHECK_OVERFLOW_LARGE: the same with frames so large that only a few fit.
@@ -138,8 +149,15 @@ def run_scenario(sc):
     def host(w, inst, pc):
         n = calls[0]
         calls[0] += 1
+        result = None
         for op in sc.tape[n] if n < len(sc.tape) else []:
-            if op[0] == 'mem':
+            if op[0] == 'suspend':
+                result = w.new_promise()
+            elif op[0] == 'settle':
+                w.settle(op[1], op[2])
+            elif op[0] == 'checkpoint':
+                w.drain()
+            elif op[0] == 'mem':
                 struct.pack_into('<I', inst.mem, 0, op[1])
                 struct.pack_into('<I', inst.mem, 4, op[2])
             elif op[0] == 'reenter':
@@ -154,16 +172,32 @@ def run_scenario(sc):
                 w.fuel = -1
             else:
                 raise ValueError(op)
+        return result
+
+    def binding(b):
+        if b[0] == 'host':
+            return ('host', host)
+        if b[0] == 'suspending':
+            return ('suspending', host)
+        if b[0] == 'promising':
+            return ('promising', insts[b[1] - 1], b[2])
+        return ('wasm', insts[b[1] - 1], b[2])
     for step in sc.steps:
         if step[0] == 'new':
-            bind = [('host', host) if b[0] == 'host' else ('wasm', insts[b[1] - 1], b[2]) for b in step[2]]
-            insts.append(w.instantiate(mods[step[1]], bind))
+            insts.append(w.instantiate(mods[step[1]], [binding(b) for b in step[2]]))
+        elif step[0] == 'settle':
+            w.settle(step[1], step[2])
+            w.drain()
         else:
             try:
-                w.call_export(insts[step[1] - 1], step[2])
+                if step[0] == 'callp':
+                    w.call_promising(insts[step[1] - 1], step[2])
+                else:
+                    w.call_export(insts[step[1] - 1], step[2])
             except InFlight as e:
                 if e.kind == 'term':
                     break
+            w.drain()
     return w
 
 
@@ -628,6 +662,100 @@ def model_scenarios():
 
 
 DROP = 0x1A
+SUSP, HOST_IMPORT = ('suspending',), ('host',)
+
+
+def promising(inst, fi):
+    return ('promising', inst, fi)
+
+
+def tail_host_scenarios():
+    """A tail call to a host function removes the caller's frame, and the host function that
+    stands in its place is no Wasm frame: the frames that a trap counts are the same whether that
+    host function or the embedder entered the function that traps."""
+    out = []
+    trap = Asm().raw(0x00)
+
+    # The frame a host entered tail-calls a host function, which enters a function that traps.
+    m = module(1, [Asm().return_call(0), trap])
+    steps = [('new', 0, [HOST])]
+    tape = [[('reenter', 1, 2, True)]]
+    out.append(Scenario('site_tail_host_reenter', [m], steps + calls(1, 1), tape))
+    # The same, called from a JavaScript function: the callers are JavaScript offsets.
+    out.append(Scenario('site_tail_host_reenter_js', [m], steps + [('calljs', 1, 1)], tape))
+    # The same through a table entry, which names the host callee.
+    m = module(1, [Asm().const(0).return_call_indirect(), trap], table=[0])
+    out.append(Scenario('site_tail_host_indirect_reenter', [m], steps + calls(1, 1), tape))
+    # A Wasm frame stands below: A calls B, B tail-calls the host function, which enters K and
+    # takes the trap. K sees two Wasm frames, A and itself; the host function then returns to A.
+    m = module(1, [Asm().call(2), Asm().return_call(0), trap])
+    out.append(Scenario('site_tail_host_under_wasm', [m], steps + calls(1, 1), [[('reenter', 1, 3, False)]]))
+    return out
+
+
+def jspi_scenarios():
+    """JSPI: what a reader must do with wasm_suspend and wasm_resume. A stack that runs
+    WebAssembly.promising(export) holds only Wasm frames, the first of them entered by a host; it
+    suspends at a suspending import and resumes from a microtask, with anything on the stack below
+    (a host that runs microtasks), or by rejection."""
+    out = []
+    S1 = [('suspend',)]
+
+    # One stack suspends and resumes; a settled promise, and one that is not a promise at all.
+    m = module(1, [Asm().call(0)])
+    steps = [('new', 0, [SUSP]), ('callp', 1, 1)]
+    out.append(Scenario('jspi_basic', [m], steps + [('settle', 0, 'value')], [S1]))
+    out.append(Scenario('jspi_not_a_promise', [m], steps, [[]]))
+    # Three frames on the stack when it suspends.
+    m = module(1, [Asm().call(2), Asm().call(3), Asm().call(0)])
+    out.append(Scenario('jspi_frames', [m], steps + [('settle', 0, 'value')], [S1]))
+
+    # A Wasm function calls a promising export: the new stack suspends and the caller goes on.
+    m1 = module(1, [Asm().call(0)])
+    m2 = module(1, [Asm().call(0).const(1).if_().end()])
+    out.append(Scenario('jspi_from_wasm', [m1, m2], [
+        ('new', 0, [SUSP]), ('new', 1, [promising(1, 1)]), ('call', 2, 1), ('settle', 0, 'value')], [S1]))
+
+    # Two stacks, the second started by the first, suspend in that order and resume the other way.
+    m1 = module(1, [Asm().call(2), Asm().call(0)])
+    m2 = module(2, [Asm().call(3), Asm().call(0).call(1)])
+    out.append(Scenario('jspi_out_of_order', [m1, m2], [
+        ('new', 0, [SUSP]), ('new', 1, [promising(1, 1), SUSP]), ('callp', 2, 2),
+        ('settle', 1, 'value'), ('settle', 0, 'value')], [S1, S1]))
+
+    # A stack that has resumed starts another, which suspends below it.
+    m2 = module(2, [Asm().call(1).call(0)])
+    out.append(Scenario('jspi_started_after_resume', [m1, m2], [
+        ('new', 0, [SUSP]), ('new', 1, [promising(1, 1), SUSP]), ('callp', 2, 2),
+        ('settle', 0, 'value'), ('settle', 1, 'value')], [S1, S1]))
+
+    # Rejection: caught by a try_table in the resumed frame, and not caught.
+    m = module(1, [Asm().try_table([('catch_all', 0)]).call(0).end().const(1).if_().end(), Asm().call(0)])
+    out.append(Scenario('jspi_reject', [m], [
+        ('new', 0, [SUSP]), ('callp', 1, 1), ('callp', 1, 2), ('settle', 0, 'reject'), ('settle', 1, 'reject')],
+        [S1, S1]))
+
+    # A tail call before the suspension: the frame that suspends was begun by a wasm_enter.
+    m = module(1, [Asm().return_call(2), Asm().call(0)])
+    out.append(Scenario('jspi_tail_before_suspend', [m], steps + [('settle', 0, 'value')], [S1]))
+    # A tail call to the suspending import itself: the stack holds no Wasm frame when it suspends.
+    m = module(1, [Asm().return_call(0)])
+    out.append(Scenario('jspi_tail_to_suspending', [m], steps + [('settle', 0, 'value')], [S1]))
+
+    # A suspending import on the central stack is refused, before its function runs: a host
+    # function that a JSPI stack called enters a function that calls the suspending import.
+    m = module(2, [Asm().call(0), Asm().call(1)])
+    out.append(Scenario('jspi_refused', [m], [('new', 0, [HOST_IMPORT, SUSP]), ('callp', 1, 2)],
+                        [[('reenter', 1, 3, True)]]))
+
+    # A host function that runs microtasks resumes the stack on top of the Wasm frame that
+    # called it, and the stack's frames count with that frame; a trap after the resumption.
+    for label, tail in (('jspi_resume_under_wasm', Asm().call(0)),
+                        ('jspi_resume_under_wasm_trap', Asm().call(0).raw(0x00))):
+        m = module(2, [tail, Asm().call(1)])
+        out.append(Scenario(label, [m], [('new', 0, [SUSP, HOST_IMPORT]), ('callp', 1, 2), ('call', 1, 3)],
+                            [S1, [('settle', 0, 'value'), ('checkpoint',)]]))
+    return out
 
 
 def reference_scenarios():
@@ -786,7 +914,7 @@ def _again(seed, module_bytes, steps, log, w, threw):
 
 
 def all_scenarios():
-    hand = hand_scenarios() + model_scenarios() + hand_built_scenarios()
+    hand = hand_scenarios() + model_scenarios() + hand_built_scenarios() + tail_host_scenarios() + jspi_scenarios()
     for sc in hand:
         finish(sc)
     fuzzed = []
@@ -866,21 +994,24 @@ struct Module {
   int imports;
 };
 // kNew: a = module, b = first import in the scenario's import list, c = count.
-// kCall: a = instance number, b = function index.
+// kCall: a = instance number, b = function index. kCallPromising: the same through
+// WebAssembly.promising. kSettle: a = the k-th promise that a host returned, b = 0 resolve or 1
+// reject, then a microtask checkpoint. kCallJs: kCall from a JavaScript function.
 struct Step {
   int kind;
   int a;
   int b;
   int c;
 };
-// Imports: kind 0 host, 1 a function of an instance (a = instance, b = function index).
+// Imports: kind 0 host, 1 a function of an instance (a = instance, b = function index), 2 a host
+// function wrapped in WebAssembly.Suspending, 3 an export wrapped in WebAssembly.promising (a, b as 1).
 struct Import {
   int kind;
   int a;
   int b;
 };
 // Host actions of one host call: kind 0 mem (a, b stored at 0 and 4), 1 reenter (a = instance, b = function, c = propagate),
-// 2 throw, 3 terminate.
+// 2 throw, 3 terminate, 4 return a pending promise, 5 settle the a-th promise (b = 0 resolve, 1 reject), 6 run microtasks.
 struct Action {
   int kind;
   uint32_t a;
@@ -914,6 +1045,9 @@ struct ShaVector {
 
 constexpr int kNew = 0;
 constexpr int kCall = 1;
+constexpr int kCallPromising = 2;
+constexpr int kSettle = 3;
+constexpr int kCallJs = 4;
 constexpr int kCheckItems = 0;
 constexpr int kCheckOverflow = 1;
 constexpr int kCheckMeasure = 2;
@@ -957,9 +1091,13 @@ constexpr int kCheckOverflowLarge = 3;
             if st[0] == 'new':
                 steps.append('    {kNew, %d, %d, %d},' % (st[1], len(imports), len(st[2])))
                 for b in st[2]:
-                    imports.append((0, 0, 0) if b[0] == 'host' else (1, b[1], b[2]))
+                    imports.append({'host': (0, 0, 0), 'suspending': (2, 0, 0)}.get(b[0]) or
+                                   ((1 if b[0] == 'wasm' else 3), b[1], b[2]))
+            elif st[0] == 'settle':
+                steps.append('    {kSettle, %d, %d, 0},' % (st[1], 1 if st[2] == 'reject' else 0))
             else:
-                steps.append('    {kCall, %d, %d, 0},' % (st[1], st[2]))
+                kind = {'call': 'kCall', 'callp': 'kCallPromising', 'calljs': 'kCallJs'}[st[0]]
+                steps.append('    {%s, %d, %d, 0},' % (kind, st[1], st[2]))
         out.append('const Step k%s_steps[] = {\n%s\n};\n' % (n, '\n'.join(steps)))
         out.append('const Import k%s_imports[] = {\n%s\n};\n' % (n, '\n'.join(
             '    {%d, %d, %d},' % i for i in imports) if imports else '    {0, 0, 0},'))
@@ -973,6 +1111,12 @@ constexpr int kCheckOverflowLarge = 3;
                     acts.append('{1, %du, %du, %d}' % (op[1], op[2], int(op[3])))
                 elif op[0] == 'throw':
                     acts.append('{2, 0u, 0u, 0}')
+                elif op[0] == 'suspend':
+                    acts.append('{4, 0u, 0u, 0}')
+                elif op[0] == 'settle':
+                    acts.append('{5, %du, %du, 0}' % (op[1], 1 if op[2] == 'reject' else 0))
+                elif op[0] == 'checkpoint':
+                    acts.append('{6, 0u, 0u, 0}')
                 else:
                     acts.append('{3, 0u, 0u, 0}')
             if acts:

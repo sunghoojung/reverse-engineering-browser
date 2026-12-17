@@ -7,6 +7,7 @@ the same job in the V8 patch (liftoff-compiler.cc unless a file is named).
 # ruff: noqa: F403, F405  (opcode and record-kind constants are star-imported on purpose)
 import hashlib
 import struct
+import threading
 
 from stream import *
 from wasmmod import *
@@ -40,6 +41,29 @@ class Instance:
         s.table = list(mod.table)
 
 
+class Stack:
+    """A machine stack the model runs Wasm on: the central stack, or a stack that JSPI made for
+    WebAssembly.promising(export). A JSPI stack runs in a thread of its own so that it can stop in
+    the middle of a call and go on later; exactly one thread runs at a time and each hands the
+    turn over by releasing a semaphore, so the order of everything is fixed."""
+
+    def __init__(s, central=False):
+        s.central = central
+        s.frames = 0                    # Wasm frames standing on this stack now
+        s.sem = threading.Semaphore(0)  # released to give this stack the turn
+        s.wait = None                   # released when this stack suspends or ends
+        s.mode = 'value'                # how it was resumed: with a value or by rejection
+        s.number = None                 # in the stream, from its first suspension or resumption
+        s.done, s.error, s.crash = False, None, None
+
+
+class Promise:
+    """What a suspending import returned: a promise that a later step settles."""
+
+    def __init__(s):
+        s.stack = None                  # the stack that is waiting for it
+
+
 class World:
     def __init__(s, fuel=10 ** 9, max_depth=40):
         s.st = Stream()
@@ -50,6 +74,11 @@ class World:
         s.insts = []
         s.module_numbers = {}
         s.mark = 0          # words before this are registrations
+        s.central = Stack(True)
+        s.cur = s.central   # the stack that runs now
+        s.jobs = []         # microtasks: (stack, 'value' or 'reject') to resume, oldest first
+        s.pending = []      # promises that suspending imports returned, in order
+        s.stacks = 0        # JSPI stacks numbered so far
 
     # -- registration: module bytes once per stream, instances with imports
     def instantiate(s, mod, bind):
@@ -72,8 +101,81 @@ class World:
         return inst
 
     def call_export(s, inst, fi, caller=None):
-        """JavaScript calls an export. `caller` is its bytecode offset, or None."""
-        run_function(s, inst, fi, True, caller)
+        """JavaScript or a host calls an export. `caller` is its bytecode offset, or None. A call
+        from JavaScript runs on the central stack, whichever stack its caller stood on."""
+        prev, s.cur = s.cur, s.central
+        try:
+            run_function(s, inst, fi, True, caller)
+        finally:
+            s.cur = prev
+
+    # -- JSPI (suspend and resume are the hooks in suspend_stack and resume_jspi_stack)
+    def stack_number(s, stack):
+        if stack.number is None:
+            s.stacks += 1
+            stack.number = s.stacks
+        return stack.number
+
+    def _run_stack(s, stack, go):
+        """Gives `stack` the turn until it suspends or ends."""
+        prev = s.cur
+        stack.wait = threading.Semaphore(0)
+        s.cur = stack
+        go()
+        stack.wait.acquire()
+        s.cur = prev
+        if stack.crash is not None:
+            raise stack.crash
+
+    def call_promising(s, inst, fi, caller=None):
+        """WebAssembly.promising(export)(): the export runs on a new stack until it suspends or
+        ends. A failure rejects the promise it returns and goes no further."""
+        stack = Stack()
+
+        def body():
+            try:
+                run_function(s, inst, fi, True, caller)
+            except InFlight as e:
+                stack.error = e
+            except BaseException as e:      # a bug in the model: say so in the caller
+                stack.crash = e
+            stack.done = True
+            stack.wait.release()
+        thread = threading.Thread(target=body, daemon=True)
+        s._run_stack(stack, thread.start)
+
+    def new_promise(s):
+        p = Promise()
+        s.pending.append(p)
+        return p
+
+    def suspend(s, stack, promise):
+        """A suspending import returned `promise`, or a value (None). The stack stops here and
+        the rest of the world goes on from where the stack was entered or last resumed."""
+        s.rec(KIND_WASM_SUSPEND, s.stack_number(stack), stack.frames)
+        s.depth -= stack.frames
+        if promise is None:
+            s.jobs.append((stack, 'value'))     # PromiseResolve(value): already settled
+        else:
+            promise.stack = stack
+        stack.wait.release()
+        stack.sem.acquire()
+        if stack.mode == 'reject':
+            raise InFlight('host')
+
+    def settle(s, k, mode):
+        """A host resolves ('value') or rejects ('reject') the k-th promise; the stack that waits
+        for it resumes at the next microtask checkpoint."""
+        s.jobs.append((s.pending[k].stack, mode))
+
+    def drain(s):
+        """A microtask checkpoint."""
+        while s.jobs:
+            stack, mode = s.jobs.pop(0)
+            s.rec(KIND_WASM_RESUME, s.stack_number(stack))
+            s.depth += stack.frames
+            stack.mode = mode
+            s._run_stack(stack, stack.sem.release)
 
     def rec(s, kind, payload, *words):
         s.st.record(kind, payload, words)
@@ -101,6 +203,8 @@ def run_function(w, inst, fi, host_flag, caller):
             w.rec(KIND_WASM_ENTER, ref, word)
             w.enters.append((inst.no, fi, word))
         w.depth += 1
+        on = w.cur
+        on.frames += 1
         if 'tick_entry' not in ABL:
             w.st.bit(1)  # prologue decision, before the stack check
         tail_host = None
@@ -120,12 +224,35 @@ def run_function(w, inst, fi, host_flag, caller):
             raise
         finally:
             w.depth -= 1
+            on.frames -= 1
         if nxt is None:
             return
         if tail_host:           # the frame is gone before the host function runs
             tail_host[1](w, tail_host[2], tail_host[3])
             return
         inst, fi = nxt
+
+
+def host_function(b):
+    """What an import binding runs. ('host', fn) is a JavaScript function that fn stands for;
+    ('suspending', fn) is WebAssembly.Suspending(that function); ('promising', instance, function
+    index) is WebAssembly.promising(an export), also a JavaScript function."""
+    if b[0] == 'host':
+        return b[1]
+    if b[0] == 'suspending':
+        return lambda w, inst, pc: suspending_call(w, b[1], inst, pc)
+    return lambda w, inst, pc: w.call_promising(b[1], b[2])
+
+
+def suspending_call(w, fn, inst, pc):
+    """The wrapper of a suspending import: refuses to suspend when the caller stands on the
+    central stack (JavaScript frames may lie between), before the function runs; else runs it
+    and suspends the stack, whatever it returned (PromiseResolve and PerformPromiseThen)."""
+    stack = w.cur
+    if stack.central:
+        raise InFlight('host')          # a SuspendError
+    promise = fn(w, inst, pc)
+    w.suspend(stack, promise)
 
 
 def deliver_in_frame(w, inst, fi, f, site, e):
@@ -191,11 +318,12 @@ def exec_body(w, inst, fi, f):
                 return (b[1], b[2])
             run_function(w, b[1], b[2], False, pc)
         else:
+            fn = host_function(b)
             if indirect:
                 w.rec(KIND_WASM_CALLEE_HOST, 0)
             if tail:
-                return ('host', b[1], inst, pc)
-            b[1](w, inst, pc)
+                return ('host', fn, inst, pc)
+            fn(w, inst, pc)
         if 'sep' not in ABL:
             st.bit(0)   # return bit: after a call returns
         return None

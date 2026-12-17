@@ -5,6 +5,12 @@ imports from `wasm_instance` records, and the decisions and records that stand
 in execution order. It never evaluates a value and never sees the executor.
 Four states: idle (no Wasm frame), run (the top frame executes), host (the top
 frame called a host function) and flight (an exception is being delivered).
+
+JSPI: wasm_suspend names the stack and how many Wasm frames it holds. The decoder sets those
+frames aside, the top ones of its stack, and goes on from the frame below, as if the host that
+started the stack had returned. wasm_resume puts them back on top of whatever is there now, and
+the frame on top goes on as a frame whose host call returns (or throws). A stack that is still
+suspended when the stream ends is no fault.
 """
 # ruff: noqa: F403, F405  (opcode and record-kind constants are star-imported on purpose)
 import hashlib
@@ -17,8 +23,7 @@ PROLOGUE = 0xFFFFFFFF
 KNOWN = {KIND_WASM_MODULE, KIND_WASM_INSTANCE, KIND_WASM_ENTER, KIND_WASM_CALLEE,
          KIND_WASM_CALLEE_HOST, KIND_WASM_TRAP, KIND_WASM_LAND, KIND_WASM_UNWIND,
          KIND_WASM_STOP, KIND_WASM_GROW, KIND_WASM_SUSPEND, KIND_WASM_RESUME, *COMMON_KINDS}
-AMBIENT = {KIND_WASM_MODULE, KIND_WASM_INSTANCE, KIND_WASM_GROW, KIND_WASM_SUSPEND,
-           KIND_WASM_RESUME, *COMMON_KINDS}
+AMBIENT = {KIND_WASM_MODULE, KIND_WASM_INSTANCE, KIND_WASM_GROW, *COMMON_KINDS}
 
 
 class DecodeError(Exception):
@@ -65,6 +70,7 @@ def decode(words):
     r = Reader(words)
     blobs, cur_blob, modules, insts, notes = {}, [None], {}, {}, {}
     out, stk = Run(), []
+    suspended = {}      # stack number -> its Wasm frames, bottom first
 
     def note(k):
         notes[k] = notes.get(k, 0) + 1
@@ -185,12 +191,37 @@ def decode(words):
                 raise DecodeError('an unwound run does not end at the frame the host called')
         return 'host' if stk else 'idle'
 
+    def suspend(number, body):
+        """The stack's frames are the top `body[0]` of ours. The first of them, the one a host
+        began, is the bottom of the stack: the frame that a wasm_enter began."""
+        if len(body) != 1:
+            raise DecodeError('wasm_suspend does not carry its frame count')
+        n = body[0]
+        if n > len(stk):
+            raise DecodeError('stack %d holds %d Wasm frames and only %d stand' % (number, n, len(stk)))
+        if number in suspended:
+            raise DecodeError('stack %d suspends while it is suspended' % number)
+        run = stk[len(stk) - n:]
+        if run and (not run[0].host or any(fr.host for fr in run[1:])):
+            raise DecodeError('the frames of stack %d are not one run that a host began' % number)
+        del stk[len(stk) - n:]
+        suspended[number] = run
+        return 'host' if stk else 'idle'
+
+    def resume_stack(number):
+        run = suspended.pop(number, None)
+        if run is None:
+            raise DecodeError('stack %d resumes and is not suspended' % number)
+        stk.extend(run)
+        return 'host' if stk else 'idle'
+
     state = 'idle'
     try:
         while True:
             if state != 'run':
-                kinds = {'idle': (KIND_WASM_ENTER,),
-                         'host': (KIND_WASM_ENTER, KIND_WASM_LAND, KIND_WASM_UNWIND),
+                kinds = {'idle': (KIND_WASM_ENTER, KIND_WASM_SUSPEND, KIND_WASM_RESUME),
+                         'host': (KIND_WASM_ENTER, KIND_WASM_LAND, KIND_WASM_UNWIND, KIND_WASM_SUSPEND,
+                                  KIND_WASM_RESUME),
                          'flight': (KIND_WASM_LAND, KIND_WASM_UNWIND)}[state]
                 m = rec()
                 if m is None:
@@ -213,6 +244,10 @@ def decode(words):
                     state = 'run'
                 elif kind == KIND_WASM_UNWIND:
                     state = unwind(payload)
+                elif kind == KIND_WASM_SUSPEND:
+                    state = suspend(payload, body)
+                elif kind == KIND_WASM_RESUME:
+                    state = resume_stack(payload)
                 else:
                     state = land(payload, body[0], body[1])
                 continue

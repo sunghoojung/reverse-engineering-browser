@@ -895,6 +895,8 @@ int main(const int argc, char** argv) {
     CheckLostBroker(root, scenario == "lost-broker-bounded");
   } else if (scenario == "quit-flush") {
     CheckQuitFlush(root);
+  } else if (scenario == "quit-bounded") {
+    CheckQuitBoundedSpill(root);
   } else if (scenario == "quit-stalled") {
     CheckQuitStalled(root);
   } else if (scenario == "quit-without-capture") {

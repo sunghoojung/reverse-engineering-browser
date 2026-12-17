@@ -245,6 +245,64 @@ void CheckQuitFlush(const std::string& root) {
             << waited.count() << " ms, then closes the stream\n";
 }
 
+// A bounded spill refuses records while the broker is stalled. The browser
+// stream's end record counts the browser's own among them and no other
+// process's, whose streams show their own holes.
+void CheckQuitBoundedSpill(const std::string& root) {
+  StderrCapture capture(root + "/stderr.txt");
+  auto& client = reb::NativeProbeSocketClient::Get();
+  static_cast<void>(client.SetSpillChunkLimitForTesting(2));
+  BrokerScenario scenario(root, "bounded-quit");
+  scenario.broker.Pause();
+  // These fill the ring and the spill's two chunks, so the rest are refused.
+  EmitFromThreads(scenario.emit, 60, 3, 10'000);
+  constexpr std::uint32_t kBrowser = static_cast<std::uint32_t>(base::kTestBrowserProcessId);
+  constexpr std::uint64_t kBrowserOffered = 300;
+  constexpr std::uint64_t kRendererExtra = 200;
+  for (std::uint64_t sequence = 1; sequence <= kBrowserOffered; ++sequence) {
+    scenario.emit(RendererRecord(kBrowser, sequence));
+    if (sequence <= kRendererExtra) {
+      scenario.emit(RendererRecord(61, 10'000 + sequence));
+    }
+  }
+  std::thread resume([&scenario] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    scenario.broker.Resume();
+  });
+  reb::NativeProbeSocketClient::Get().FlushAtQuit(base::Milliseconds(20'000));
+  resume.join();
+  Require(WaitFor([&] { return scenario.broker.Eof(); }),
+          "the writer closes its end after the flush");
+  std::uint64_t browser_received = 0;
+  for (const auto& event : scenario.broker.Events()) {
+    if (event.header.process_id == kBrowser &&
+        event.header.type == reb::NativeProbeType::kApiCall) {
+      ++browser_received;
+    }
+  }
+  const reb::NativeProbeEvent end = LastEvent(scenario.broker);
+  const auto record = std::bit_cast<reb::EventRecord>(end);
+  reb::CaptureStreamEndPayload payload;
+  Require(
+      reb::IsValidCaptureStreamEnd(record) &&
+          reb::DecodeCaptureStreamEndPayload(
+              std::span<const std::byte>(record.inline_payload.data(), record.header.payload_size),
+              payload),
+      "the last record is a valid capture_stream_end");
+  Require(browser_received < kBrowserOffered,
+          "the spill refused some of the browser's own records");
+  Require(payload.queue_drops == kBrowserOffered - browser_received,
+          "the end record counts the browser's own refused records, not the pages'");
+  const auto flush = FieldsOf(capture.Finish(), "REB_TRANSPORT_FLUSH ");
+  Require(
+      !flush.empty() && Number(flush, "spill_dropped") > payload.queue_drops,
+      "the flush line counts every process's refused records, the end record only the browser's");
+  std::cout << "PASS broker writer: a quit past a bounded spill counts " << payload.queue_drops
+            << " of the browser's own " << kBrowserOffered
+            << " records as drops in its end record, apart from the pages' "
+            << Number(flush, "spill_dropped") - payload.queue_drops << "\n";
+}
+
 // A broker that never reads cannot hold the quit: it gives up at its bound,
 // says what it could not send, and the page is never asked to wait.
 void CheckQuitStalled(const std::string& root) {
@@ -261,9 +319,12 @@ void CheckQuitStalled(const std::string& root) {
       !loss.empty() && loss.at("reason") == "quit_flush_timeout" && loss.at("sent") == "unknown",
       "a quit that gave up says so on stderr");
   // Everything offered was held by the ring, the spill or the writer's batch,
-  // so the count is the whole of it, over by at most the batch the socket had
-  // already taken from.
-  Require(Number(loss, "lost") <= 30'000 && Number(loss, "lost") >= 30'000 - 64,
+  // so the count is the whole of it, short only by what the two socket buffers
+  // had already taken. Those hold some tens of kilobytes on macOS, and their
+  // size varies from run to run, so the bound is generous: a count that
+  // forgot the ring or the spill would miss by thousands.
+  constexpr std::uint64_t kSocketBufferRecords = 1024;
+  Require(Number(loss, "lost") <= 30'000 && Number(loss, "lost") >= 30'000 - kSocketBufferRecords,
           "it counts what it could not send");
   // Let the writer finish before the process goes.
   scenario.broker.Resume();

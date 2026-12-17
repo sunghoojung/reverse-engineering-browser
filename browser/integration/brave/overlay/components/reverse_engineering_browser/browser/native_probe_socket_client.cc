@@ -359,6 +359,12 @@ void NativeProbeSocketClient::SpillRecord(const NativeProbeEvent& event) noexcep
         spill_dropped_ = weight > std::numeric_limits<std::uint64_t>::max() - spill_dropped_
                              ? std::numeric_limits<std::uint64_t>::max()
                              : spill_dropped_ + weight;
+        if (event.header.process_id == static_cast<std::uint32_t>(base::GetCurrentProcId())) {
+          spill_dropped_browser_ =
+              weight > std::numeric_limits<std::uint64_t>::max() - spill_dropped_browser_
+                  ? std::numeric_limits<std::uint64_t>::max()
+                  : spill_dropped_browser_ + weight;
+        }
         last_dropped_category_.store(event.header.category, std::memory_order_relaxed);
         return;
       }
@@ -737,15 +743,15 @@ void NativeProbeSocketClient::FinishFlush() {
 
 // The browser stream's own end record (protocol/native-stream-end-v1.md): the
 // one stream whose last sequence number the browser knows exactly, because it
-// assigns them. Its drops are the records the bounded spill refused, which
-// the transport reported as gaps, and its refusals the events Emit turned away
+// assigns them. Its drops are the browser's own records the bounded spill
+// refused, which the transport reported as gaps, and its refusals the events Emit turned away
 // after they took a number.
 bool NativeProbeSocketClient::SendStreamEnd() {
   const std::uint64_t sequence = NativeProbeSession::Get().NextBrowserSequence();
   std::uint64_t dropped = 0;
   {
     base::AutoLock lock(spill_lock_);
-    dropped = spill_dropped_;
+    dropped = spill_dropped_browser_;
   }
   const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
   // The browser's sequence starts at 1 with each session. The record takes

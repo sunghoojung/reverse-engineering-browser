@@ -30,6 +30,7 @@ mod polling;
 mod requests;
 mod retired_cdp;
 mod session;
+mod session_completeness;
 mod session_summary;
 mod source_facts;
 mod source_format;

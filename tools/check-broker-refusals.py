@@ -232,8 +232,12 @@ def verify_session_policy(broker):
         root = Path(folder)
         code, stats = socket_session(broker, root, [record(1, reserved=True), record(2, category=999)],
                                      mask=(1 << 12) - 1, seconds=1, wait=1.3)
-        assert code == 0, stats
-        assert (stats["accepted"], stats["invalid"], stats["refusals_recorded"]) == ("0", "0", "0"), stats
+        # After the deadline the broker still reads the connection for the
+        # allowance a record's own time gets (the browser may end its streams
+        # then), so the two refused records are read and counted, and, as for
+        # every record after expiry, nothing of them is stored.
+        assert code == 1, stats
+        assert (stats["accepted"], stats["invalid"], stats["refusals_recorded"]) == ("0", "2", "0"), stats
         assert (root / "events").read_bytes() == b""
 
 

@@ -64,9 +64,14 @@ connection. Socket mode then keeps the listener and
 accepts a later authenticated connection; the browser reconnects within a
 bounded budget and records an `artifact_channel_lost` gap if it cannot. The live
 launcher stops the listener explicitly when the browser session ends.
-`SIGTERM` or `SIGINT` stops it at once, even while the browser's authenticated
-connection stays open and idle, which has no receive timeout; an artifact still
-arriving is not stored.
+`SIGTERM` or `SIGINT` stops it even while the browser's authenticated
+connection stays open and idle, which has no receive timeout, but not before it
+has read what the browser already sent: a connection that is waiting to be
+accepted is accepted, and each connection is read to its end or until the
+browser has been quiet for 250 ms, within 3 s of the signal (the launcher gives
+the receiver 5 s). A browser that was killed after it wrote its artifacts can no
+longer read acknowledgments; the receiver stops acknowledging and still reads
+and stores the rest, then counts the connection as not clean in its stop record.
 
 Response bodies, request bodies, full request targets and Canvas data URLs are
 rejected by default.
@@ -125,6 +130,26 @@ and answers every later frame with an I/O status. On start, a final record with
 no newline, which only an interrupted append leaves and which was never
 acknowledged, is cut back to the last complete record. The receiver reports the
 removed byte count on stderr after `Artifact store ready`.
+
+## Stop record
+
+The receiver keeps `receiver-stop-v1.json` in its store: a fixed 4096-byte file
+created with its blocks allocated at start and rewritten in place as the last
+act, after a final `F_FULLFSYNC` of the manifest and the store directories. It
+counts the streams the receiver opened, finished, aborted and abandoned (and
+those dropped after a refused frame or still open at the stop), the artifacts
+accepted and refused by reason, and what it recovered from an earlier killed
+receiver. A receiver that starts in a store whose record an earlier receiver of
+the same session wrote carries that record's recovery counts forward and counts
+an earlier record that still said `running` as a killed run
+(`recovery.earlier_runs_killed`), so restarting never erases what an earlier
+run lost. A killed receiver leaves the `running` record it began with and its
+half-written `artifact-<id>.part` streams in the store folder, which a reader
+counts as lost until the next receiver removes and counts them. The record
+also names the manifest's size at the stop (`artifacts.manifest_bytes`), and a
+reader holds the store to it: a manifest that is gone or shorter, or a blob
+that is missing, another size or (when asked to read it back) not its digest,
+is a loss. See [capture completeness v1](../../protocol/capture-completeness-v1.md).
 
 ## Store ownership
 

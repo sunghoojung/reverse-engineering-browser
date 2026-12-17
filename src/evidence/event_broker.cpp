@@ -68,6 +68,18 @@ bool SessionPolicy::IsExpired(const std::uint64_t monotonic_now_ns) const noexce
   return monotonic_now_ns >= expires_at_monotonic_ns;
 }
 
+bool SessionPolicy::IsExpiredRecord(const std::uint64_t monotonic_now_ns,
+                                    const std::uint64_t record_time_ns) const noexcept {
+  if (!IsExpired(monotonic_now_ns)) {
+    return false;
+  }
+  const std::uint64_t limit =
+      expires_at_monotonic_ns > std::numeric_limits<std::uint64_t>::max() - kExpiryAllowanceNs
+          ? std::numeric_limits<std::uint64_t>::max()
+          : expires_at_monotonic_ns + kExpiryAllowanceNs;
+  return record_time_ns >= limit;
+}
+
 EventBroker::EventBroker(const std::size_t capacity, const SessionPolicy policy)
     : capacity_(capacity), policy_(policy) {
   if (capacity == 0) {
@@ -176,11 +188,17 @@ IngestStatus EventBroker::IngestAt(const EventRecord& event,
     }
     return IngestStatus::kRefused;
   }
-  if (policy_.IsExpired(monotonic_now_ns)) {
+  // A stream end accounts for what the session recorded; it observes nothing
+  // the category mask or the deadline could withhold. Refusing it would turn a
+  // session that expired or masked its categories into one that never reported
+  // its final counts. An observation is expired by its own time, not by its
+  // arrival (SessionPolicy::IsExpiredRecord).
+  const bool stream_end = event.header.type == EventType::kCaptureStreamEnd;
+  if (!stream_end && policy_.IsExpiredRecord(monotonic_now_ns, event.header.monotonic_time_ns)) {
     ++stats_.expired;
     return IngestStatus::kSessionExpired;
   }
-  if (!policy_.Allows(event.header.category)) {
+  if (!stream_end && !policy_.Allows(event.header.category)) {
     ++stats_.category_rejected;
     return IngestStatus::kCategoryRejected;
   }
@@ -193,6 +211,9 @@ IngestStatus EventBroker::IngestAt(const EventRecord& event,
 
   Retain(event);
   ++stats_.accepted;
+  if (stream_end) {
+    ++stats_.stream_ends;
+  }
   return IngestStatus::kAccepted;
 }
 

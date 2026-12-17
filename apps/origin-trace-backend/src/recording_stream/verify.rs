@@ -1,0 +1,435 @@
+//! The verdict on one stream: the five conditions of "Complete" in
+//! `protocol/native-recording-stream-v1.md`, each checked from the files
+//! alone, and the first place that fails.
+//!
+//! A verdict never says more than the files show. A condition that cannot be
+//! decided yet, because the stream is still written or the index has not
+//! reached the end, is `pending`, and a stream with a pending condition and no
+//! failed one is not `whole` either.
+use super::{
+    build::BuildReport,
+    error::{Reason, StreamError},
+    index::Index,
+    source::{CHUNK_HEADER_BYTES, CHUNK_WORDS, ChunkMeta, Manifest, ManifestStream},
+};
+use serde::Serialize;
+use sha2::{Digest, Sha256};
+use std::{fs::File, io::Read};
+
+pub const CONDITION_NAMES: [&str; 5] = [
+    "manifest closed and stream ended",
+    "chunks contiguous, digests match, words exact",
+    "starts with stream_begin, covers JavaScript and Wasm, self-indexes agree",
+    "every record whole",
+    "decoder consumes everything",
+];
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Condition {
+    pub number: u8,
+    pub name: &'static str,
+    /// `pass`, `fail` or `pending`.
+    pub state: &'static str,
+    pub message: Option<String>,
+    pub word: Option<u64>,
+    pub bits: Option<u32>,
+}
+
+impl Condition {
+    fn new(number: u8) -> Self {
+        Self {
+            number,
+            name: CONDITION_NAMES[number as usize - 1],
+            state: "pending",
+            message: None,
+            word: None,
+            bits: None,
+        }
+    }
+    pub fn pass(number: u8) -> Self {
+        Self {
+            state: "pass",
+            ..Self::new(number)
+        }
+    }
+    pub fn pending(number: u8, message: impl Into<String>) -> Self {
+        Self {
+            message: Some(message.into()),
+            ..Self::new(number)
+        }
+    }
+    pub fn fail(number: u8, message: impl Into<String>, place: Option<(u64, u32)>) -> Self {
+        Self {
+            state: "fail",
+            message: Some(message.into()),
+            word: place.map(|p| p.0),
+            bits: place.map(|p| p.1),
+            ..Self::new(number)
+        }
+    }
+    fn from_error(number: u8, error: &StreamError) -> Self {
+        Self::fail(
+            number,
+            format!("{}: {}", error.reason.name(), error.message),
+            error.pos.map(|p| (p.word, p.bits)),
+        )
+    }
+}
+
+/// What the stream says cannot run unrecorded.
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct CoverageBits {
+    pub bits: u64,
+    pub javascript: bool,
+    pub wasm: bool,
+    pub outside_inputs: bool,
+}
+
+impl CoverageBits {
+    pub fn new(bits: u64) -> Self {
+        Self {
+            bits,
+            javascript: bits & 1 != 0,
+            wasm: bits & 2 != 0,
+            outside_inputs: bits & 4 != 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, PartialEq, Eq)]
+pub struct Failure {
+    pub condition: u8,
+    pub word: Option<u64>,
+    pub bits: Option<u32>,
+    pub message: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct Verdict {
+    pub stream: u64,
+    /// `whole`, `not_whole`, or `pending` while nothing failed and something
+    /// is not decided yet.
+    pub verdict: &'static str,
+    pub whole: bool,
+    /// The manifest's state for the stream, or `unlisted`.
+    pub state: String,
+    pub manifest_closed: bool,
+    /// Words the reader can use: the unbroken run of chunks from word 0.
+    pub words: u64,
+    pub conditions: Vec<Condition>,
+    pub first_failure: Option<Failure>,
+    pub coverage: Option<CoverageBits>,
+    /// Calls whose caller frame the stream does not settle.
+    pub ambiguous_callers: u64,
+    pub frames_left: usize,
+    /// Index of a record a killed producer's stream ends inside.
+    pub cut_at: Option<u64>,
+    pub ended_at: Option<u64>,
+    pub unknown_records: u64,
+}
+
+/// Conditions 1 and 2 from the manifest and the chunk files.
+pub fn check_container(
+    manifest: Option<&Manifest>,
+    entry: Option<&ManifestStream>,
+    chunks: &[ChunkMeta],
+    index: Option<&Index>,
+) -> (Condition, Condition) {
+    let Some(manifest) = manifest else {
+        let pending = |n| Condition::pending(n, "the recorder has not written a manifest");
+        return (pending(1), pending(2));
+    };
+    let Some(entry) = entry else {
+        let message = "the manifest does not list this stream";
+        return if manifest.closed {
+            (
+                Condition::fail(1, message, None),
+                Condition::pending(2, "the stream is not listed"),
+            )
+        } else {
+            (
+                Condition::pending(1, message),
+                Condition::pending(2, message),
+            )
+        };
+    };
+    let one = match entry.state.as_str() {
+        "ended" | "producer_gone" if manifest.closed => Condition::pass(1),
+        "ended" | "producer_gone" => Condition::pending(1, "the manifest is not closed yet"),
+        "writing" => Condition::pending(1, "the stream is still written"),
+        other => Condition::fail(
+            1,
+            format!(
+                "the stream's state is {other}, which is whole only up to its words, not whole"
+            ),
+            Some((entry.words, 0)),
+        ),
+    };
+    if entry.state == "writing" {
+        return (one, Condition::pending(2, "the stream is still written"));
+    }
+    (one, check_chunks(entry, chunks, index))
+}
+
+fn check_chunks(entry: &ManifestStream, chunks: &[ChunkMeta], index: Option<&Index>) -> Condition {
+    let fail = |message: String, word: u64| Condition::fail(2, message, Some((word, 0)));
+    if entry.discarded_words != 0 {
+        return fail(
+            format!("the recorder discarded {} words", entry.discarded_words),
+            0,
+        );
+    }
+    let mut at = 0u64;
+    for (n, listed) in entry.chunks.iter().enumerate() {
+        let Some(chunk) = chunks.iter().find(|c| c.number == n as u64) else {
+            return fail(format!("chunk {n} is not on disk"), at);
+        };
+        if let Some(damage) = &chunk.damage {
+            return fail(format!("chunk {n}: {damage}"), at);
+        }
+        if chunk.stream != entry.stream {
+            return fail(
+                format!("chunk {n} says it belongs to stream {}", chunk.stream),
+                at,
+            );
+        }
+        if chunk.first != at {
+            return fail(
+                format!(
+                    "chunk {n} starts at word {} and the words before it end at {at}",
+                    chunk.first
+                ),
+                at,
+            );
+        }
+        if chunk.words != listed.words {
+            return fail(
+                format!(
+                    "chunk {n} holds {} words and the manifest says {}",
+                    chunk.words, listed.words
+                ),
+                at,
+            );
+        }
+        let last = n + 1 == entry.chunks.len();
+        if !last && listed.words != CHUNK_WORDS {
+            return fail(
+                format!("chunk {n} is short and chunk {} follows it", n + 1),
+                at,
+            );
+        }
+        match digest_matches(chunk, &listed.sha256, index) {
+            Ok(true) => {}
+            Ok(false) => return fail(format!("chunk {n} does not hash to its digest"), at),
+            Err(error) => return fail(format!("chunk {n} cannot be read: {error}"), at),
+        }
+        at += listed.words;
+    }
+    if let Some(extra) = chunks
+        .iter()
+        .find(|c| c.number >= entry.chunks.len() as u64)
+    {
+        return fail(
+            format!(
+                "chunk {} is on disk and the manifest does not list it",
+                extra.number
+            ),
+            at,
+        );
+    }
+    if at != entry.words {
+        return fail(
+            format!(
+                "the chunks hold {at} words and the manifest says {}",
+                entry.words
+            ),
+            at.min(entry.words),
+        );
+    }
+    Condition::pass(2)
+}
+
+/// Whether a chunk's words hash to the digest the manifest holds. A match is
+/// remembered in the index, keyed by what was hashed, so a stream of many
+/// gigabytes is hashed once.
+fn digest_matches(
+    chunk: &ChunkMeta,
+    expected: &str,
+    index: Option<&Index>,
+) -> std::io::Result<bool> {
+    let key = format!("digest:{}", chunk.number);
+    let remembered = format!("{expected}:{}:{}", chunk.words, chunk.file_bytes);
+    if let Some(index) = index
+        && index.meta_text(&key).ok().flatten().as_deref() == Some(remembered.as_str())
+    {
+        return Ok(true);
+    }
+    let mut file = File::open(&chunk.path)?;
+    std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(CHUNK_HEADER_BYTES))?;
+    let mut hasher = Sha256::new();
+    let mut remaining = chunk.words * 8;
+    let mut buffer = vec![0u8; 1 << 20];
+    while remaining > 0 {
+        let n = (remaining as usize).min(buffer.len());
+        file.read_exact(&mut buffer[..n])?;
+        hasher.update(&buffer[..n]);
+        remaining -= n as u64;
+    }
+    let digest: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    let ok = digest.eq_ignore_ascii_case(expected);
+    if ok && let Some(index) = index {
+        let _ = index.set_meta_text(&key, &remembered);
+    }
+    Ok(ok)
+}
+
+/// Conditions 3 to 5 from what the walk found.
+pub fn check_walk(
+    report: &BuildReport,
+    coverage: Option<CoverageBits>,
+    state: &str,
+    stream_len: u64,
+) -> [Condition; 3] {
+    let producer_gone = state == "producer_gone";
+    let mut three = None;
+    let mut four = None;
+    let mut five = None;
+    if let Some(error) = &report.error {
+        let slot = match error.reason {
+            Reason::BadStart | Reason::BadSelfIndex => &mut three,
+            Reason::BadWord | Reason::CutRecord | Reason::BadBlob => &mut four,
+            _ => &mut five,
+        };
+        let number = match error.reason {
+            Reason::BadStart | Reason::BadSelfIndex => 3,
+            Reason::BadWord | Reason::CutRecord | Reason::BadBlob => 4,
+            _ => 5,
+        };
+        *slot = Some(Condition::from_error(number, error));
+    }
+    let walked = report.reached_end && report.error.is_none();
+    if three.is_none() {
+        three = Some(match coverage {
+            None if report.error.is_none() && stream_len == 0 => {
+                Condition::pending(3, "the stream holds no words yet")
+            }
+            None => Condition::pending(3, "the walk has not read stream_begin yet"),
+            Some(c) if !c.javascript || !c.wasm => Condition::fail(
+                3,
+                format!(
+                    "coverage {:#x} lacks {}: the browser could run that unrecorded",
+                    c.bits,
+                    match (c.javascript, c.wasm) {
+                        (false, false) => "JavaScript and Wasm",
+                        (false, true) => "JavaScript",
+                        _ => "Wasm",
+                    }
+                ),
+                Some((0, 0)),
+            ),
+            Some(_) if state == "ended" && walked && report.ended.is_none() => Condition::fail(
+                3,
+                "the producer finished the stream and no stream_end stands in it",
+                Some((report.words_read, 0)),
+            ),
+            Some(_) if walked => Condition::pass(3),
+            Some(_) => Condition::pending(3, "the walk has not reached the end yet"),
+        });
+    }
+    if four.is_none() {
+        four = Some(if let Some(cut) = report.cut {
+            if producer_gone {
+                Condition::pass(4)
+            } else {
+                Condition::fail(
+                    4,
+                    "the stream ends inside a record and its producer did not die",
+                    Some((cut, 0)),
+                )
+            }
+        } else if walked {
+            Condition::pass(4)
+        } else {
+            Condition::pending(4, "the walk has not reached the end yet")
+        });
+    }
+    if five.is_none() {
+        five = Some(if let Some((word, k)) = report.first_skipped {
+            Condition::fail(
+                5,
+                format!(
+                    "record kind {k:#04x} is not understood by this reader ({} such records): the stream is not fully understood",
+                    report.skipped_records
+                ),
+                Some((word, 0)),
+            )
+        } else if walked && report.drained {
+            Condition::pass(5)
+        } else if walked && report.cut.is_some() && producer_gone {
+            // The last record was cut by the kill; every word before it was
+            // consumed.
+            Condition::pass(5)
+        } else if walked {
+            Condition::fail(
+                5,
+                "words or decisions are left after the decoder's last step",
+                Some((report.words_read, 0)),
+            )
+        } else {
+            Condition::pending(5, "the walk has not reached the end yet")
+        });
+    }
+    [three.unwrap(), four.unwrap(), five.unwrap()]
+}
+
+/// Puts the five conditions together.
+pub fn assemble(
+    stream: u64,
+    state: String,
+    manifest_closed: bool,
+    words: u64,
+    conditions: Vec<Condition>,
+    coverage: Option<CoverageBits>,
+    report: Option<&BuildReport>,
+) -> Verdict {
+    let failed = conditions
+        .iter()
+        .filter(|c| c.state == "fail")
+        .min_by_key(|c| {
+            // The first place in the stream; a failure with no place goes first.
+            (c.word.unwrap_or(0), c.bits.unwrap_or(0), c.number)
+        });
+    let first_failure = failed.map(|c| Failure {
+        condition: c.number,
+        word: c.word,
+        bits: c.bits,
+        message: c.message.clone().unwrap_or_default(),
+    });
+    let whole = conditions.iter().all(|c| c.state == "pass");
+    Verdict {
+        stream,
+        verdict: if whole {
+            "whole"
+        } else if first_failure.is_some() {
+            "not_whole"
+        } else {
+            "pending"
+        },
+        whole,
+        state,
+        manifest_closed,
+        words,
+        conditions,
+        first_failure,
+        coverage,
+        ambiguous_callers: report.map_or(0, |r| r.ambiguous_callers),
+        frames_left: report.map_or(0, |r| r.frames_left),
+        cut_at: report.and_then(|r| r.cut),
+        ended_at: report.and_then(|r| r.ended),
+        unknown_records: report.map_or(0, |r| r.skipped_records),
+    }
+}

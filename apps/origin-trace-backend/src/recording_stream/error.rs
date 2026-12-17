@@ -34,6 +34,9 @@ pub enum Reason {
     UnknownKind,
     /// A limit of the reader, not of the stream.
     Limit,
+    /// The index beside the stream cannot be used; it is rebuilt from the
+    /// stream, which stays the only authority.
+    Index,
 }
 
 impl Reason {
@@ -52,6 +55,7 @@ impl Reason {
             Reason::BadCode => "bad_code",
             Reason::UnknownKind => "unknown_kind",
             Reason::Limit => "limit",
+            Reason::Index => "index",
         }
     }
 }

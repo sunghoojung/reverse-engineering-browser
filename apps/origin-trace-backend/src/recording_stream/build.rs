@@ -1,0 +1,409 @@
+//! The index builder: one walk over the stream that counts, checkpoints and
+//! stores, and that goes on from its last checkpoint when it is called again.
+//!
+//! A stream still being written is built up to the words it holds. The next
+//! call starts from the last checkpoint, so the work is never done twice and
+//! a builder that is stopped, or killed, loses at most one stretch.
+use super::{
+    code_cache::CodeCache,
+    cursor::Record,
+    error::{Reason, Result, StreamError},
+    index::{Batch, CHECKPOINT_WORDS, Checkpoint, Index},
+    registry::Registry,
+    source::WordSource,
+    stats::{Bloom, EventRow, FnStat, Stats},
+    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
+    words::{Pos, kind},
+};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+/// Counters held before a checkpoint is forced: a program with a very large
+/// code base must not grow the table without bound between two checkpoints.
+const MAX_COUNTERS: usize = 400_000;
+
+/// What a build call found.
+#[derive(Clone, Debug)]
+pub struct BuildReport {
+    /// Words the index covers: the position of its last checkpoint.
+    pub indexed: Pos,
+    pub step: u64,
+    /// The walk reached the end of the words the stream holds.
+    pub reached_end: bool,
+    /// The decoder stopped for a reason the stream will not change.
+    pub error: Option<StreamError>,
+    /// Frames still on the stack at the end of the words.
+    pub frames_left: usize,
+    pub ended: Option<u64>,
+    /// Index of a record the stream ends inside.
+    pub cut: Option<u64>,
+    pub skipped_records: u64,
+    pub first_skipped: Option<(u64, u8)>,
+    pub ambiguous_callers: u64,
+    /// Words the walk consumed, with the stream's length when it stopped.
+    pub words_read: u64,
+    /// The walk stood at the end of the stream with no word and no decision
+    /// left over.
+    pub drained: bool,
+}
+
+struct BuildSink<'i> {
+    index: &'i mut Index,
+    stats: Stats,
+    bloom: Bloom,
+    events: Vec<EventRow>,
+    new_functions: Vec<u32>,
+    /// Where the stretch being counted started.
+    segment: u64,
+    deadline: Option<Instant>,
+    /// Where this call began: a call that has done no work does not stop.
+    began: (Pos, u64),
+    interval: u64,
+    failed: Option<StreamError>,
+    committed: Pos,
+    committed_step: u64,
+    /// The last frame key, so a run of one function hashes once.
+    last: Option<(u32, u32, bool, FuncKey)>,
+}
+
+impl BuildSink<'_> {
+    fn key(&mut self, w: &Walker, f: &Frame) -> FuncKey {
+        let wasm = f.kind == FrameKind::Wasm;
+        if let Some((id, func, was_wasm, key)) = self.last
+            && id == f.id
+            && func == f.func
+            && was_wasm == wasm
+        {
+            return key;
+        }
+        let key = w.func_key(f);
+        self.last = Some((f.id, f.func, wasm, key));
+        key
+    }
+
+    /// Turns the counters of this stretch into what the index stores, and
+    /// writes them with a checkpoint.
+    fn flush(&mut self, w: &Walker) -> Result<()> {
+        let snapshot = w.snapshot();
+        let mut stats = Stats {
+            funcs: std::mem::take(&mut self.stats.funcs),
+            edges: std::mem::take(&mut self.stats.edges),
+            ..Stats::default()
+        };
+        for ((key, ordinal, outcome), count) in self.stats.sites.drain() {
+            let offset = site_offset(w, key, ordinal)?;
+            *stats.sites.entry((key, offset, outcome)).or_default() += count;
+        }
+        let batch = Batch {
+            checkpoint: Checkpoint {
+                snapshot: snapshot.clone(),
+            },
+            stats,
+            segment: self.segment,
+            bloom: std::mem::take(&mut self.bloom),
+            events: std::mem::take(&mut self.events),
+            new_functions: std::mem::take(&mut self.new_functions),
+        };
+        self.index.commit(&batch, &w.reg)?;
+        self.segment = snapshot.pos.word;
+        self.committed = snapshot.pos;
+        self.committed_step = snapshot.step;
+        self.last = None;
+        Ok(())
+    }
+}
+
+/// The offset a site is stored under.
+fn site_offset(w: &Walker, key: FuncKey, ordinal: u32) -> Result<u32> {
+    if key.wasm {
+        let code = w.codes.wasm(w.src, &w.reg, key.id, key.func)?;
+        code.offsets
+            .get(ordinal as usize)
+            .copied()
+            .ok_or_else(|| StreamError::new(Reason::Inconsistent, "a counted site has no offset"))
+    } else {
+        let code = w.js_fn(key.id)?;
+        code.insns
+            .get(ordinal as usize)
+            .map(|i| i.offset)
+            .ok_or_else(|| StreamError::new(Reason::Inconsistent, "a counted site has no offset"))
+    }
+}
+
+impl Sink for BuildSink<'_> {
+    fn boundary(&mut self, w: &Walker) -> Flow {
+        if w.reg.blob_open() {
+            return Flow::Go;
+        }
+        let now = w.pos();
+        let due = now.word.saturating_sub(self.committed.word) >= self.interval
+            || self.stats.len() > MAX_COUNTERS;
+        let late =
+            self.deadline.is_some_and(|d| Instant::now() >= d) && (now, w.step) != self.began;
+        if (due || late) && (now != self.committed || w.step != self.committed_step) {
+            if let Err(error) = self.flush(w) {
+                self.failed = Some(error);
+                return Flow::Stop;
+            }
+        }
+        if late {
+            return Flow::Stop;
+        }
+        Flow::Go
+    }
+
+    fn record(&mut self, w: &Walker, record: &Record) -> Flow {
+        match record.header.kind {
+            kind::EVENT => {
+                if let Some(row) = EventRow::parse(record.words(), record.index, w.step) {
+                    self.events.push(row);
+                }
+            }
+            kind::JS_FUNCTION => self.new_functions.push(record.header.payload as u32),
+            _ => {}
+        }
+        Flow::Go
+    }
+
+    fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
+        let key = self.key(w, f);
+        self.stats.funcs.entry(key).or_default().steps += (to - from) as u64;
+        self.bloom.add(key);
+        Flow::Go
+    }
+
+    fn insn(&mut self, w: &Walker, f: &Frame) -> Flow {
+        let key = self.key(w, f);
+        self.stats.funcs.entry(key).or_default().steps += 1;
+        self.bloom.add(key);
+        Flow::Go
+    }
+
+    fn outcome(&mut self, w: &Walker, f: &Frame, outcome: u32) -> Flow {
+        let key = self.key(w, f);
+        *self.stats.sites.entry((key, f.pc, outcome)).or_default() += 1;
+        Flow::Go
+    }
+
+    fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
+        let callee_key = w.func_key(callee);
+        let caller_key = caller.map(|c| w.func_key(c));
+        *self
+            .stats
+            .edges
+            .entry((caller_key, callee_key))
+            .or_default() += 1;
+        self.stats
+            .funcs
+            .entry(callee_key)
+            .or_insert_with(FnStat::default)
+            .entered += 1;
+        self.bloom.add(callee_key);
+        Flow::Go
+    }
+
+    fn leave(&mut self, _w: &Walker, _f: &Frame, _how: Leave) -> Flow {
+        Flow::Go
+    }
+}
+
+/// Builds the index of one stream for up to `budget`, or until the stream's
+/// words are used up.
+pub fn build(
+    src: &dyn WordSource,
+    codes: &CodeCache,
+    index: &mut Index,
+    budget: Option<Duration>,
+) -> Result<BuildReport> {
+    build_every(src, codes, index, budget, CHECKPOINT_WORDS)
+}
+
+/// As [`build`], with a checkpoint at least every `interval` words.
+pub fn build_every(
+    src: &dyn WordSource,
+    codes: &CodeCache,
+    index: &mut Index,
+    budget: Option<Duration>,
+    interval: u64,
+) -> Result<BuildReport> {
+    if let Some(error) = persisted_error(index)? {
+        // The words that failed do not change: say so again without a walk.
+        return report_from_index(index, Some(error));
+    }
+    let registry = Arc::new(index.load_registry()?);
+    let (snapshot, fresh) = match index.last_checkpoint()? {
+        Some(c) => (c.snapshot, false),
+        None => (
+            Snapshot {
+                pos: Pos::new(0, 0),
+                step: 0,
+                last_realm: 0,
+                realm_named: false,
+                ambiguous_callers: 0,
+                ended: None,
+                frames: Vec::new(),
+            },
+            true,
+        ),
+    };
+    let mut walker = Walker::resume(src, codes, registry, &snapshot)?;
+    let mut sink = BuildSink {
+        index,
+        stats: Stats::default(),
+        bloom: Bloom::new(),
+        events: Vec::new(),
+        new_functions: Vec::new(),
+        segment: snapshot.pos.word,
+        deadline: budget.map(|b| Instant::now() + b),
+        began: (snapshot.pos, snapshot.step),
+        interval: interval.max(1),
+        failed: None,
+        committed: snapshot.pos,
+        committed_step: snapshot.step,
+        last: None,
+    };
+    if fresh {
+        // A jump to the start of the stream is a jump to a checkpoint too.
+        sink.flush(&walker)?;
+    }
+    let result = walker.run(&mut sink);
+    if let Some(error) = sink.failed.take() {
+        return Err(error);
+    }
+    let mut report = BuildReport {
+        indexed: sink.committed,
+        step: sink.committed_step,
+        reached_end: false,
+        error: None,
+        frames_left: walker.frames.len(),
+        ended: walker.ended,
+        cut: walker.cut,
+        skipped_records: walker.skipped.records,
+        first_skipped: walker.skipped.first,
+        ambiguous_callers: walker.ambiguous_callers,
+        words_read: walker.pos().word,
+        drained: false,
+    };
+    match result {
+        Ok(Prog::End) => {
+            report.reached_end = true;
+            // The words up to here are indexed: the walk goes on from this
+            // place when the stream grows. Inside a blob there is nothing to
+            // resume from, so the last checkpoint stands.
+            if !walker.reg.blob_open() {
+                sink.flush(&walker)?;
+                report.indexed = sink.committed;
+                report.step = sink.committed_step;
+            }
+        }
+        Ok(_) => {}
+        Err(error) if matches!(error.reason, Reason::Io | Reason::Index | Reason::Container) => {
+            return Err(error);
+        }
+        Err(error) => {
+            // The walker stopped in the middle of a unit of work, so it is no
+            // place to resume from: the counts stand up to the last
+            // checkpoint, and the error names the place after it.
+            store_error(sink.index, &error)?;
+            report.error = Some(error);
+        }
+    }
+    let index = sink.index;
+    index.set_meta_int("walk_end", report.reached_end as i64)?;
+    index.set_meta_int("frames_left", report.frames_left as i64)?;
+    index.set_meta_int("ambiguous_callers", report.ambiguous_callers as i64)?;
+    index.set_meta_int("skipped_records", report.skipped_records as i64)?;
+    match report.first_skipped {
+        Some((word, k)) => index.set_meta_text("first_skipped", &format!("{word},{k}"))?,
+        None => index.clear_meta("first_skipped")?,
+    }
+    match report.ended {
+        Some(word) => index.set_meta_int("ended", word as i64)?,
+        None => index.clear_meta("ended")?,
+    }
+    match report.cut {
+        Some(word) => index.set_meta_int("cut", word as i64)?,
+        None => index.clear_meta("cut")?,
+    }
+    index.set_meta_int("words_read", report.words_read as i64)?;
+    // Every word and every decision consumed: the walk stands exactly at the
+    // end of what the stream held.
+    let drained = report.reached_end && walker.pos() == Pos::new(src.len(), 0);
+    index.set_meta_int("drained", drained as i64)?;
+    report.drained = drained;
+    Ok(report)
+}
+
+fn store_error(index: &Index, error: &StreamError) -> Result<()> {
+    let (word, bits) = error
+        .pos
+        .map_or((-1i64, 0i64), |p| (p.word as i64, p.bits as i64));
+    index.set_meta_text(
+        "error",
+        &format!("{}\t{word}\t{bits}\t{}", error.reason.name(), error.message),
+    )
+}
+
+/// An error an earlier build stored for words that do not change.
+fn persisted_error(index: &Index) -> Result<Option<StreamError>> {
+    let Some(text) = index.meta_text("error")? else {
+        return Ok(None);
+    };
+    let mut parts = text.splitn(4, '\t');
+    let reason = match parts.next().unwrap_or("") {
+        "bad_word" => Reason::BadWord,
+        "cut_record" => Reason::CutRecord,
+        "bad_self_index" => Reason::BadSelfIndex,
+        "bad_start" => Reason::BadStart,
+        "bad_blob" => Reason::BadBlob,
+        "undefined" => Reason::Undefined,
+        "inconsistent" => Reason::Inconsistent,
+        "bad_code" => Reason::BadCode,
+        "unknown_kind" => Reason::UnknownKind,
+        "limit" => Reason::Limit,
+        _ => Reason::Desync,
+    };
+    let word: i64 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(-1);
+    let bits: u32 = parts.next().and_then(|p| p.parse().ok()).unwrap_or(0);
+    let message = parts.next().unwrap_or("").to_string();
+    Ok(Some(StreamError {
+        reason,
+        message,
+        pos: (word >= 0).then(|| Pos::new(word as u64, bits)),
+    }))
+}
+
+fn report_from_index(index: &Index, error: Option<StreamError>) -> Result<BuildReport> {
+    let last = index.last_checkpoint()?;
+    let get = |k: &str| index.meta_int(k).map(|v| v.unwrap_or(0));
+    let skipped = index.meta_text("first_skipped")?.and_then(|t| {
+        let (a, b) = t.split_once(',')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    });
+    Ok(BuildReport {
+        indexed: last.as_ref().map_or(Pos::new(0, 0), |c| c.snapshot.pos),
+        step: last.as_ref().map_or(0, |c| c.snapshot.step),
+        reached_end: get("walk_end")? != 0,
+        error,
+        frames_left: get("frames_left")? as usize,
+        ended: index.meta_int("ended")?.map(|e| e as u64),
+        cut: index.meta_int("cut")?.map(|e| e as u64),
+        skipped_records: get("skipped_records")? as u64,
+        first_skipped: skipped,
+        ambiguous_callers: get("ambiguous_callers")? as u64,
+        words_read: get("words_read")? as u64,
+        drained: get("drained")? != 0,
+    })
+}
+
+/// What the last build left in the index, without walking.
+pub fn report(index: &Index) -> Result<BuildReport> {
+    report_from_index(index, persisted_error(index)?)
+}
+
+/// The registry the stream defined up to the index's last checkpoint.
+pub fn registry_of(index: &Index) -> Result<Registry> {
+    index.load_registry()
+}

@@ -10,12 +10,18 @@
 //! a way to start a walker somewhere else.
 #![allow(dead_code)]
 
+pub mod build;
 pub mod code_cache;
 pub mod cursor;
 pub mod error;
+pub mod index;
 pub mod js_code;
+pub mod query;
+pub mod reader;
 pub mod registry;
 pub mod source;
+pub mod stats;
+pub mod verify;
 pub mod walk;
 mod walk_call;
 mod walk_js;

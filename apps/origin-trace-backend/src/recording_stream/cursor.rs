@@ -189,6 +189,11 @@ impl<'a> Cursor<'a> {
                 return Ok(Item::End);
             };
             match classify(word) {
+                // The word a producer was storing when it died may be 0: it
+                // holds nothing, so the stream ends before it.
+                Word::Invalid if self.distrust_last && self.next + 1 >= self.limit => {
+                    return Ok(Item::End);
+                }
                 Word::Invalid => {
                     return Err(StreamError::at_word(
                         Reason::BadWord,
@@ -297,7 +302,7 @@ impl<'a> Cursor<'a> {
             let at = index + 1 + i as u64;
             // The word in progress when a producer died is no evidence inside
             // a record: the record was cut.
-            let word = if self.distrust_last && at + 1 >= self.src.len() {
+            let word = if self.distrust_last && at + 1 >= self.limit {
                 None
             } else {
                 self.word(at)?

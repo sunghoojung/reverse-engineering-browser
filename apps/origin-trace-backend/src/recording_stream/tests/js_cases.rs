@@ -12,7 +12,7 @@ fn top(w: &mut World, f: u32, arg: i64) {
 }
 
 /// `countdown(n)` calls `g(i)` for i = n down to 1.
-fn countdown_world(n: i64, via: bool) -> World {
+pub fn countdown_world(n: i64, via: bool) -> World {
     let mut w = World::new();
     let call = if via { CallVia(1) } else { CallFn(1) };
     let fns = w.define_js(vec![

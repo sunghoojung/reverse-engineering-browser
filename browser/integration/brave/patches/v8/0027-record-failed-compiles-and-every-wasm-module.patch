@@ -1334,7 +1334,7 @@ index 3e995ec..bb26da9 100644
        WasmModuleObject::New(isolate, script);
  
 diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
-index 08b08c4..e8b4b6f 100644
+index 08b08c4..111ee06 100644
 --- a/test/cctest/test-api.cc
 +++ b/test/cctest/test-api.cc
 @@ -34254,10 +34254,15 @@ namespace {
@@ -1403,7 +1403,7 @@ index 08b08c4..e8b4b6f 100644
    }
    ~RebCompiledScriptScope() {
      isolate_->SetCompiledScriptCallback(nullptr, nullptr);
-@@ -34462,6 +34483,827 @@ TEST(RebNativeCompiledScriptStreaming) {
+@@ -34462,6 +34483,840 @@ TEST(RebNativeCompiledScriptStreaming) {
    CHECK_EQ(v8::CompiledScriptKind::kModule, module.kind);
  }
  
@@ -1426,7 +1426,16 @@ index 08b08c4..e8b4b6f 100644
 +      return record;
 +    }
 +  }
-+  FATAL("No failed compile record has source part: %s", source_part.c_str());
++  std::string seen;
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    seen += " [kind " + std::to_string(static_cast<int>(record.kind)) +
++            " outcome " + std::to_string(static_cast<int>(record.outcome)) +
++            "]";
++  }
++  FATAL("No failed compile record has source part: %s (kind %d, outcome %d); "
++        "records seen:%s",
++        source_part.c_str(), static_cast<int>(kind),
++        static_cast<int>(outcome), seen.c_str());
 +}
 +
 +}  // namespace
@@ -1662,6 +1671,10 @@ index 08b08c4..e8b4b6f 100644
 +  v8::Isolate* isolate = env.isolate();
 +  v8::HandleScope scope(isolate);
 +  v8::Local<v8::Context> other = v8::Context::New(isolate);
++  // Function from another context returns undefined, without compiling, unless
++  // the two share a security token (Builtins::AllowDynamicFunction), as two
++  // same-origin frames do.
++  other->SetSecurityToken(env.local()->GetSecurityToken());
 +  RebCompiledScriptScope capture(isolate);
 +  CHECK(env->Global()
 +            ->Set(env.local(), v8_str("otherFunction"),

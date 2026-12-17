@@ -1796,10 +1796,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..60734c8
+index 0000000..32e1906
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,3029 @@
+@@ -0,0 +1,3032 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4374,6 +4374,12 @@ index 0000000..60734c8
 +  stock.lazy_source_positions = true;
 +  stock.block_coverage = false;
 +  RebJsRun off(stock);
++  // Flags are process wide, and the bytecode generator reads the recording flag
++  // when it compiles: the stock script is compiled while only the stock
++  // isolate exists.
++  CHECK(off.Script(source).ok);
++  bool off_has_trace_enter = false;
++  const auto stock_bytes = BytecodeOf(off, source, &off_has_trace_enter);
 +  RunOptions recording_options;
 +  recording_options.block_coverage = false;
 +  RebJsRun on(recording_options);
@@ -4432,11 +4438,8 @@ index 0000000..60734c8
 +
 +  // Bytecode is stock while the flag is off and has only the TraceEnter in
 +  // front while it is on.
-+  CHECK(off.Script(source).ok);
 +  CHECK(on.Script(source).ok);
-+  bool off_has_trace_enter = false;
 +  bool on_has_trace_enter = false;
-+  const auto stock_bytes = BytecodeOf(off, source, &off_has_trace_enter);
 +  const auto traced_bytes = BytecodeOf(on, source, &on_has_trace_enter);
 +  CHECK(!off_has_trace_enter);
 +  CHECK(on_has_trace_enter);

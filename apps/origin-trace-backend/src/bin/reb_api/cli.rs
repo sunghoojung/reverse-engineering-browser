@@ -216,6 +216,15 @@ pub(super) enum SessionCommand {
         /// paused page can detect it. Never for passive observation. Default: off.
         #[arg(long)]
         native_debugger: bool,
+        /// Complete recording, an experiment: keep request content, request
+        /// stacks, Wasm dispatch and every Wasm record, and let the page wait
+        /// for room instead of losing a record. The page runs much slower, a
+        /// script can notice that, and a busy page can fill the disk. Only for
+        /// a target you own or are authorized to test, never for passive
+        /// observation. Needs --confirm-sensitive-capture and a Brave that
+        /// has the recorder. Default: off.
+        #[arg(long, requires = "confirm_sensitive_capture")]
+        complete_recording: bool,
         /// Record browser-internal pages (chrome:, devtools: and WebUI), which
         /// are otherwise excluded and counted.
         #[arg(long)]

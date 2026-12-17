@@ -1439,7 +1439,8 @@ that session's start when the start failed before the session ran. **Start
 Again** after a session that ran (the ended and failed panels say so), the
 next panel, and any automatic session later in the run start with it off, so
 each session that can pause a page is one the researcher chose in the panel.
-Settings lists neither: both are per-session choices. While any choice differs
+**Complete recording (experiment)** is held the same way, for the same reason.
+Settings lists none of the three: they are per-session choices. While any choice differs
 from its
 default, **Advanced options** says how many (for example **2 changed**).
 `REB_AUTOMATIC_CAPTURE_MODE=metadata`
@@ -1453,8 +1454,9 @@ environment variables. Each starts from its default, or from a saved choice.
 An environment variable set to `0` or `1` holds it for that app run: the panel
 shows it held (still reachable by Tab, with a note that names no variable),
 Start keeps the held value, it is never saved, and Settings names the
-variable. The pausing debugger has no such variable: an inherited
-`REB_NATIVE_DEBUGGER` never turns it on in the app, only in `make live`.
+variable. The pausing debugger and complete recording have no such variable:
+an inherited `REB_NATIVE_DEBUGGER` or `REB_COMPLETE_RECORDING` never turns
+either on in the app, only in `make live`.
 
 | Option | Default | Environment variable |
 | --- | --- | --- |
@@ -1470,9 +1472,27 @@ variable. The pausing debugger has no such variable: an inherited
 | **Browser-internal traffic** | Off | `REB_CAPTURE_BROWSER_INTERNAL` |
 | **Extension traffic** | Off | `REB_CAPTURE_EXTENSION_TRAFFIC` |
 | **Pausing debugger (experiment)** | Off | None (never read from the app's environment) |
+| **Complete recording (experiment)** (Content only; turns on request stacks, Wasm dispatch sampling and every Wasm record) | Off | None (never read from the app's environment) |
 
 A switch whose capture categories the session's mask lacks stays off, as the
-defaults always have, instead of failing the launch.
+defaults always have, instead of failing the launch. Complete recording is the
+exception: it keeps all of those, so a mask that lacks a category refuses the
+start with a cause instead of recording less.
+
+**Complete recording (experiment)** keeps request content, request stacks and
+every Wasm record, and lets the page wait for room instead of dropping a
+record. Its row says in plain words that it is only for a page the researcher
+owns or may test, never for passive observation of public pages, that the page
+runs much slower, that a script can notice that, and that a recording can use
+many gigabytes of disk. Choosing it turns on and holds the options it keeps
+(they read "Part of complete recording; turn that off to change it."). They are
+never saved: turning it off, or the next session, has the choices made before.
+Metadata mode does not offer it. A Brave without the recorder
+refuses the start and the failed panel says a newer build is needed. While the
+session runs the title bar shows **Complete recording**, read from
+`/api/session/context` (`capture_options.complete_recording`, asked again up
+to four times at 2 second intervals if the read fails, and nothing shown
+before or when the session does not have it).
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces
@@ -2265,7 +2285,7 @@ capture, fetch anything or change a row.
 | `backend_map.js`, `backend_map.css` | The Backend screen: Stack by scope with cited signals, Hosts & routes with declared-only hosts, read from `get_backend_map`; citations open Traffic rows through the request index |
 | `entropy_map.js`, `entropy_map.css` | Sources Map: the fixed-size canvas view, its segmented modes, summary and states; the only color tokens the map uses |
 | `invocation_sites.js` | Track calls: the saved invocation site pane, byte offsets of Sources positions and the titlebar tracking chip |
-| `session_panel.js`, `session_panel.css` | The live session start panel: start choices, startup, failure with Retry; the decision itself is native (`macos/SessionPanel.swift`). It also draws the titlebar **Data sharing on** label from native's state |
+| `session_panel.js`, `session_panel.css` | The live session start panel: start choices, startup, failure with Retry; the decision itself is native (`macos/SessionPanel.swift`). It also draws the titlebar **Data sharing on** label from native's state and the **Complete recording** label from the session context |
 | `agent_panel.js`, `agent_panel.css` | The in-app agent dock: the bridge to native (`macos/AgentBridge.swift` answers it), the dock's shared state and elements, the head, the composer, and opening and closing; it makes the parts below, which load before it, from that shared state |
 | `agent_panel_model.js` | The dock's pure models: the safe markdown subset, citation tokens and their check against retained evidence, pins, the transcript byte budget and the four permission levels with the words consent shows; `RebAgentModel` for `tools/check-agent-panel.mjs` |
 | `agent_panel_choices.js`, `agent_panel_session.js` | Provider, payment, model and permission choices and the disclosure of what leaves this Mac; the session with native: status and data sharing, model lists, CLI sign-in checks, accounts, consent, turning on and off and changing the level |

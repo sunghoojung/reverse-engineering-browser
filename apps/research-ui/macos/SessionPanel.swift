@@ -100,9 +100,10 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
 
   // Settings saved new capture defaults. An open start choice takes only the
   // defaults that changed, keeping every other choice made in it and its
-  // per-session choices (Fresh profile, the pausing debugger: `saved` false
-  // in the options state), and names what it took (session_panel.js
-  // adoptChangedDefaults). A Start sent before the page saw them is refused.
+  // per-session choices (Fresh profile, the pausing debugger, complete
+  // recording: `saved` false in the options state), and names what it took
+  // (session_panel.js adoptChangedDefaults). A Start sent before the page saw
+  // them is refused.
   // Starting and failed panels keep the session they name: Retry repeats it.
   func adoptSavedDefaults(mode: LiveCaptureMode, options: LiveSessionOptions) {
     guard case .choose = content, !answered else { return }
@@ -227,6 +228,10 @@ final class NativeSessionPanel: NSObject, WKScriptMessageHandlerWithReply {
       case .success(let start):
         guard !(modeHeld && start.mode == .content) else {
           throw SessionPanelRefusal("Metadata only is held for this app run; Settings says why.")
+        }
+        // Complete recording keeps request content, which only Content capture has.
+        guard !(chosen.completeRecording && start.mode != .content) else {
+          throw SessionPanelRefusal("Complete recording keeps request content, so it needs Content capture.")
         }
         guard (seenDefaults as? NSNumber)?.intValue == defaultsRevision else {
           throw SessionPanelRefusal("Settings changed the capture defaults, and the panel shows them now. Check them, then start again.")

@@ -282,14 +282,13 @@ it.
   no digests either.
 - A complete recording (`REB_COMPLETE_RECORDING=1`, off by default, only beside
   request content) is sensitive capture: it holds page source, Wasm module
-  bytes, event copies and every step the page's code took. It also slows the
-  page and lets its threads wait for the recorder, which a page can notice, so
-  use it only on owned or explicitly authorized targets, never for passive
-  observation of a public site. Its files are user-only, `capture clear` removes
-  them and the reader's index built from them (`recording-index/`, user-only),
-  evidence packages never contain either, and it stops visibly at the
-  artifact receiver's disk reserve. See
-  [Native recording stream](protocol/native-recording-stream-v1.md).
+  bytes, event copies and every step the page's code took. Its files are
+  user-only, `capture clear` removes them and the reader's index built from
+  them (`recording-index/`, user-only), evidence packages never contain either,
+  and it stops visibly at the artifact receiver's disk reserve. See
+  [Native recording stream](protocol/native-recording-stream-v1.md). The rules
+  for turning it on are under
+  [Observation and experiments](#observation-and-experiments).
 - Enable sensitive capture only when the authorization for that session
   specifically covers the data being collected. Keep the capture bounded, audit
   the action, and document new capture paths, their limits and explicit export-copy checks.
@@ -356,6 +355,22 @@ it.
   What the browser half does, and what it can and cannot confine, is written
   in [Native debugger pause v1](protocol/native-debugger-pause-v1.md) and
   [Native debugger v1](docs/product/native-debugger-v1.md).
+- Complete recording is an experiment, never a default. It keeps every
+  request and response body, request stacks and every Wasm record, and lets
+  the page wait for room instead of dropping a record, so the page runs much
+  slower, a script can notice that, and a busy page can fill the disk. It is
+  for a target the researcher owns or is authorized to test, never for passive
+  observation of public pages. An agent with Full access can turn it on for a
+  session it starts. It is off unless one session turns it on by an
+  explicit, visible action: **Complete recording (experiment)** in the start
+  panel's Advanced options, which applies to that one session and is never
+  saved or read from the app's environment, `REB_COMPLETE_RECORDING=1` for
+  `make live`, or `complete_recording` for an agent's `start_live_session` or
+  `reb-api session start`, which never inherit it from their environment. The
+  title bar says **Complete recording** while such a session runs, and
+  `get_session_context` reports it. A browser without the recorder refuses the
+  start. The label says what was asked for; only the stored evidence says
+  whether anything was lost.
 - An agent starts, drives and ends a live capture session only through the
   session tools: `start_live_session` or `reb-api session start`,
   `session_action` with `open_url` or `end`, and the browser tools

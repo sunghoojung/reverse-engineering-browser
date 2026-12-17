@@ -86,6 +86,7 @@ void ConfigureJs(NativeProbeQueue& queue,
                  std::uint64_t expires = kForever,
                  std::uint64_t mask = reb::kAllNativeProbeCategoryMask,
                  std::span<const NativeJsDispatchSite> sites = kJsSites) {
+  RenewQueue(queue);
   transport.Configure(session, mask, expires, false, {&queue, sizeof(queue)}, 0, {},
                       JsSiteRecords(sites));
 }
@@ -388,6 +389,7 @@ std::uint64_t CountJsFrameLookup() noexcept {
   assert(sink.NativeJsDispatchEpoch() == 0 && JsEmitter::events.size() == 1 &&
          JsGapReason(JsEmitter::events[0]) == "native_js_dispatch_input_unavailable");
   // A malformed record list from Mojo is refused the same way.
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, std::vector<std::uint8_t>(43, 1));
   assert(sink.NativeJsDispatchEpoch() == 0);

@@ -145,6 +145,9 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
     base::Lock lock;
     mojo::SharedRemote<mojom::NativeProbeHost> host GUARDED_BY(lock);
     std::uint64_t epoch GUARDED_BY(lock) = 0;
+    // The queue whose stream numbered these records; it counts them as sent
+    // by Mojo when they go (the mapping outlives the batch).
+    NativeProbeQueue* queue GUARDED_BY(lock) = nullptr;
     std::vector<mojom::NativeWasmRecordPtr> records GUARDED_BY(lock);
     // The IO thread has a deadline for this batch.
     bool deadline_posted GUARDED_BY(lock) = false;

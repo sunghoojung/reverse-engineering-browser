@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::{
     io::Write,
     process::{Command, Stdio},
+    time::{Duration, Instant},
 };
 
 /// The rendered fixture's debugger evidence (`debuggerObservations` in
@@ -82,6 +83,29 @@ fn tool_call(mcp: &mut Mcp, name: &str, arguments: Value) -> Value {
     response["result"]["structuredContent"].clone()
 }
 
+/// Whether the request index has read the whole store. A read folds new
+/// records for at most 200 ms and then answers from what is indexed, with
+/// `script_identity_outside_scan` for a script the index has not reached, so a
+/// test that expects the final answer on a loaded machine waits for this first.
+fn index_complete(requests: &Value) -> bool {
+    requests["index"]["complete"]
+        .as_bool()
+        .unwrap_or_else(|| panic!("no index state: {requests}"))
+}
+
+/// Waits until the request index has read every record appended so far.
+async fn wait_for_index(server: &Server) {
+    let url = format!("{}/api/requests?limit=1", server.url.trim_end_matches('/'));
+    for _ in 0..1200 {
+        let requests: Value = reqwest::get(&url).await.unwrap().json().await.unwrap();
+        if index_complete(&requests) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("the request index never read the whole store");
+}
+
 /// Takes a cursor, lets the page act, then waits on a cursor filtered to
 /// `kind` at each permission level. Returns the decoded record after checking
 /// that omitting content withheld the payload hex and no decoded field.
@@ -96,6 +120,18 @@ fn wait_for_observation(
     assert_eq!(cursor["wait"]["timed_out"], true);
     let after = cursor["query"]["next_after"].as_str().unwrap().to_owned();
     act(store);
+    let deadline = Instant::now() + Duration::from_secs(60);
+    while !index_complete(&tool_call(
+        &mut levels[0],
+        "get_requests",
+        json!({"limit": 1}),
+    )) {
+        assert!(
+            Instant::now() < deadline,
+            "{kind}: the index never caught up"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
     let mut seen: Vec<Value> = levels
         .iter_mut()
         .map(|mcp| {
@@ -436,6 +472,7 @@ async fn a_landed_source_changes_the_tag_of_a_page_with_sites() {
         }
         request.send()
     };
+    wait_for_index(&server).await;
     let first = read(None).await.unwrap();
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
     let body: Value = first.json().await.unwrap();
@@ -567,6 +604,7 @@ async fn reading_a_deferred_page_again_with_its_tag_resolves_the_next_scripts() 
             })
             .collect::<Vec<_>>()
     };
+    wait_for_index(&server).await;
     let first = client.get(&url).send().await.unwrap();
     let tag = first.headers()["etag"].to_str().unwrap().to_owned();
     let body: Value = first.json().await.unwrap();

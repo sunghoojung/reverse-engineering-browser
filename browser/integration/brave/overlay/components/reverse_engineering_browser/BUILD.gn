@@ -116,6 +116,7 @@ component("renderer_sink") {
     "common/native_probe_event.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
+    "common/native_sequence_counter.h",
     "common/native_tab_link.h",
     "common/native_vm_dispatch_emit.h",
     "common/native_worker_source.cc",
@@ -137,8 +138,12 @@ component("renderer_sink") {
     "renderer/native_worker_source_sink.h",
   ]
 
-  # Public sink headers expose the common worker metadata value types.
-  public_deps = [ ":worker_metadata" ]
+  # Public sink headers expose the common worker metadata value types and,
+  # through the sequence counter, the shared queue.
+  public_deps = [
+    ":queue",
+    ":worker_metadata",
+  ]
   deps = [
     "//base",
     "//crypto",
@@ -273,8 +278,10 @@ source_set("browser") {
     "browser/native_worker_transfer_gate.h",
     "common/native_artifact_header.h",
     "common/native_artifact_memory_pool.h",
+    "common/native_capture_stream_end.h",
     "common/native_console_io.cc",
     "common/native_console_io.h",
+    "common/native_emit_admission.h",
     "common/native_js_dispatch.h",
     "common/native_js_dispatch_sites.h",
     "common/native_js_invocation.h",
@@ -289,6 +296,9 @@ source_set("browser") {
     "common/native_probe_ipc.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
+    "common/native_session_expiry.h",
+    "common/native_session_expiry.h",
+    "common/native_stream_ledger.h",
     "common/native_tab_link.h",
     "common/native_vm_dispatch.h",
     "common/native_vm_finding.h",

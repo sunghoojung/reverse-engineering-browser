@@ -23,6 +23,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
@@ -260,6 +261,7 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
                                    std::memory_order_relaxed);
   webui_renderers_excluded_ = 0;
   browser_requests_excluded_.clear();
+  refused_.Clear();
   NativeTabResolver::Get().ResetSharedDecisions();
   next_browser_sequence_.store(1, std::memory_order_relaxed);
   downstream_.store(downstream, std::memory_order_release);
@@ -337,7 +339,7 @@ void NativeProbeSession::ResetWasmSampleBudgets() noexcept {
     host->ResetWasmSampleBudgets();
 }
 
-void NativeProbeSession::StopSession() noexcept {
+void NativeProbeSession::StopSession(const NativeStreamEndReason reason) noexcept {
   guest_adapter_json_.clear();
   js_dispatch_sites_.clear();
   js_invocation_sites_.reset();
@@ -346,7 +348,7 @@ void NativeProbeSession::StopSession() noexcept {
   // Hosts drain records their renderers already queued, and the artifact sink
   // turns unresolved work into gaps, while the session can still record them.
   for (NativeProbeHost* const host : hosts_) {
-    host->Disable(NativeStreamEndReason::kStopped);
+    host->Disable(reason);
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
@@ -469,14 +471,25 @@ void NativeProbeSession::Emit(const NativeProbeEvent& event) const noexcept {
   if (!downstream) {
     return;
   }
-  const std::uint64_t category_bit = NativeProbeCategoryMask(event.header.category);
   const std::uint64_t now =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
-  if (event.header.session_id == session_id_.load(std::memory_order_acquire) && category_bit != 0 &&
-      (category_mask_.load(std::memory_order_relaxed) & category_bit) != 0 &&
-      !IsExpiredAt(event.header.monotonic_time_ns, now)) {
-    downstream(event);
+  switch (AdmitNativeEvent(event,
+                           event.header.session_id == session_id_.load(std::memory_order_acquire),
+                           category_mask_.load(std::memory_order_relaxed),
+                           IsExpiredAt(event.header.monotonic_time_ns, now))) {
+    case NativeEmitAdmission::kForward:
+      downstream(event);
+      return;
+    case NativeEmitAdmission::kRefused:
+      refused_.Add(event.header.process_id);
+      return;
+    case NativeEmitAdmission::kOtherSession:
+      return;
   }
+}
+
+std::uint64_t NativeProbeSession::TakeRefusedEvents(const std::uint32_t process_id) noexcept {
+  return refused_.Take(process_id);
 }
 
 void NativeProbeSession::SetDebuggerWatchScope(mojom::NativeWatchScopePtr scope) {

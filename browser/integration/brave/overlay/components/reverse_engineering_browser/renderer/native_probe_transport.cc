@@ -124,6 +124,9 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
 
   queue_mappings_.push_back(std::move(mapping));
   queue_.store(queue, std::memory_order_release);
+  // Before the emitters, so every number a record of this configuration takes
+  // is published; the mapping is kept for the life of the process.
+  NativeProbeSink::Get().BindSequenceQueue(queue);
   wasm_capture_epoch_.store(wasm_capture_epoch, std::memory_order_release);
   NativeProbeSink::Get().SetNativeWasmDispatchEmitter(&EmitWasmDispatch);
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(&EmitWasmIndirect);

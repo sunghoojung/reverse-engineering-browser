@@ -119,9 +119,10 @@ enum class NativeProbeType : std::uint16_t {
   kScriptCompiled = 51,
   // A load Blink answered from a resource it held; see protocol/native-network-v3.md.
   kMemoryCacheReuse = 52,
-  // Number 53 is the broker's refusal record, never a producer's. The
-  // browser's final counts of one record stream, written once when the stream
-  // ends; see "Capture stream end" in protocol/README.md.
+  // Number 53 is the broker's refusal record, never a producer's. A producer's
+  // account of one event stream when it ends: the sequence numbers it issued
+  // and the drops it counted; see protocol/capture-completeness-v1.md and
+  // protocol/native-stream-end-v1.md.
   kCaptureStreamEnd = 54,
   // What the pausing debugger did, never what it saw. Numbers 70 to 75 stay
   // reserved for it. See protocol/native-debugger-pause-v1.md.

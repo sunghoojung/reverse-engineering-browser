@@ -2611,6 +2611,7 @@ void NativeWasmExecutionOutcomes() {
 #include "network_scope_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
+#include "sequence_publish_tests.h"
 #include "wasm_backlog_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
@@ -2711,6 +2712,7 @@ int main() {
   Run<&DisabledExpiredAndMalformed>();
   Run<&RequestInitiatedFrameAttribution>();
   Run<&CompleteRecordingSwitch>();
+  Run<&SequenceWordsFollowIssuedNumbers>();
   Run<&BrowserInternalExclusion>();
   Run<&RendererAnsweredRequests>();
   Run<&RendererFetchOwners>();

@@ -11,9 +11,11 @@
 #include <string_view>
 #include <thread>
 #include <type_traits>
+#include <vector>
 
 #include "components/reverse_engineering_browser/common/native_console_messages.h"
 #include "components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "native_checks.hpp"
 
 namespace event_demo {
@@ -262,6 +264,101 @@ bool CheckNativeQueueClose() {
   }
   std::cout << "Native queue close: live_consumer_unchanged=passed claimed_range_exact=passed "
                "unpublished_counted=passed wrapped=passed full=passed\n";
+  return true;
+}
+
+// The producer says which sequence numbers it issued, so the consumer can name
+// the last one of a stream whose process died. The counter keeps handing out
+// each number once, from any thread, and tells the queue it is bound to.
+bool CheckNativeQueueSequences() {
+  reb::NativeProbeQueue queue;
+  if (queue.FirstSequence() != 0 || queue.NextSequence() != 0) {
+    return false;
+  }
+  queue.BeginSequences(5);
+  if (queue.FirstSequence() != 5 || queue.NextSequence() != 5) {
+    return false;
+  }
+  // A maximum: out of order and repeated notes never move it backwards.
+  queue.NoteSequenceIssued(5);
+  const bool after_first = queue.NextSequence() == 6;
+  queue.NoteSequenceIssued(9);
+  queue.NoteSequenceIssued(7);
+  queue.NoteSequenceIssued(9);
+  if (!after_first || queue.NextSequence() != 10 || queue.FirstSequence() != 5) {
+    return false;
+  }
+  // A queue that is closed keeps its numbers: the browser reads them after.
+  queue.Close();
+  if (queue.NextSequence() != 10 || queue.FirstSequence() != 5) {
+    return false;
+  }
+
+  reb::NativeSequenceCounter counter;
+  const auto first_queue = std::make_unique<reb::NativeProbeQueue>();
+  const auto second_queue = std::make_unique<reb::NativeProbeQueue>();
+  // Numbers issued before any queue is bound are still issued, once each.
+  for (std::uint64_t expected = 1; expected <= 3; ++expected) {
+    if (counter.fetch_add(1, std::memory_order_relaxed) != expected) {
+      return false;
+    }
+  }
+  counter.Bind(first_queue.get());
+  if (first_queue->FirstSequence() != 4 || first_queue->NextSequence() != 4) {
+    return false;
+  }
+  if (counter.fetch_add(1, std::memory_order_relaxed) != 4 || first_queue->NextSequence() != 5 ||
+      counter.fetch_add(3, std::memory_order_relaxed) != 5 || first_queue->NextSequence() != 8) {
+    return false;
+  }
+  // A new configuration begins a new stream where the numbering stands, and
+  // the old queue stops hearing about numbers.
+  counter.Bind(second_queue.get());
+  if (second_queue->FirstSequence() != 8 || second_queue->NextSequence() != 8 ||
+      counter.fetch_add(1, std::memory_order_relaxed) != 8 || second_queue->NextSequence() != 9 ||
+      first_queue->NextSequence() != 8) {
+    return false;
+  }
+  counter.Bind(nullptr);
+  if (counter.fetch_add(1, std::memory_order_relaxed) != 9 || second_queue->NextSequence() != 9) {
+    return false;
+  }
+
+  // Threads taking numbers together: each is issued once, none is missing, and
+  // the queue ends one past the largest.
+  reb::NativeSequenceCounter shared;
+  const auto shared_queue = std::make_unique<reb::NativeProbeQueue>();
+  shared.Bind(shared_queue.get());
+  constexpr std::size_t kThreads = 4;
+  constexpr std::uint64_t kPerThread = 50'000;
+  std::vector<std::vector<std::uint64_t>> taken(kThreads);
+  std::vector<std::thread> threads;
+  for (std::size_t index = 0; index < kThreads; ++index) {
+    threads.emplace_back([&, index] {
+      taken[index].reserve(kPerThread);
+      for (std::uint64_t count = 0; count < kPerThread; ++count) {
+        taken[index].push_back(shared.fetch_add(1, std::memory_order_relaxed));
+      }
+    });
+  }
+  for (std::thread& thread : threads) {
+    thread.join();
+  }
+  std::vector<bool> seen(kThreads * kPerThread + 1, false);
+  for (const auto& numbers : taken) {
+    for (const std::uint64_t number : numbers) {
+      if (number == 0 || number >= seen.size() || seen[number]) {
+        return false;
+      }
+      seen[number] = true;
+    }
+  }
+  if (shared_queue->FirstSequence() != 1 ||
+      shared_queue->NextSequence() != kThreads * kPerThread + 1) {
+    return false;
+  }
+  std::cout << "Native queue sequences: monotonic=passed rebind=passed threads=" << kThreads
+            << " numbers=" << kThreads * kPerThread << " duplicates=0 missing=0\n";
   return true;
 }
 

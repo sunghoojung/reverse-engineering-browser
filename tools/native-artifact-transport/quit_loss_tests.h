@@ -191,7 +191,9 @@ void CheckQuitFlush(const std::string& root) {
   const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
   resume.join();
   const std::uint64_t offered = kThreads * kPerThread + kFinalDrain;
-  Require(session.stop_calls.load() == 1, "the quit stops the session first");
+  Require(session.stop_calls.load() == 1 &&
+              session.stop_reason == reb::NativeStreamEndReason::kBrowserShutdown,
+          "the quit stops the session first and says the browser shut down");
   Require(WaitFor([&] { return scenario.broker.Count() >= offered + 1; }),
           "every record and the end record reach the broker");
   Require(WaitFor([&] { return scenario.broker.Eof(); }),
@@ -212,20 +214,24 @@ void CheckQuitFlush(const std::string& root) {
   const reb::NativeProbeEvent end = LastEvent(scenario.broker);
   const auto record = std::bit_cast<reb::EventRecord>(end);
   reb::CaptureStreamEndPayload payload;
-  Require(reb::IsValidCaptureStreamEndEvent(record) &&
-              reb::DecodeCaptureStreamEndPayload(record.inline_payload, payload),
-          "the last record is a valid capture_stream_end");
+  Require(
+      reb::IsValidCaptureStreamEnd(record) &&
+          reb::DecodeCaptureStreamEndPayload(
+              std::span<const std::byte>(record.inline_payload.data(), record.header.payload_size),
+              payload),
+      "the last record is a valid capture_stream_end");
   Require(end.header.process_id == static_cast<std::uint32_t>(base::kTestBrowserProcessId) &&
-              end.header.initiator_process_id ==
-                  static_cast<std::uint32_t>(base::kTestBrowserProcessId) &&
+              end.header.initiator_process_id == 0 &&
+              payload.stream_process_id == end.header.process_id &&
+              end.header.category == reb::NativeProbeCategory::kRuntime &&
               end.header.session_id == kSessionId &&
               end.header.sequence_number >= reb::NativeProbeSession::kFirstBrowserSequence,
           "it is the browser's own, closing the browser's stream");
-  Require(payload.reason == static_cast<std::uint8_t>(reb::StreamEndReason::kExit) &&
-              payload.last_sequence == end.header.sequence_number - 1 &&
-              payload.records_drained == offered && payload.records_dropped == 0 &&
-              payload.slots_unpublished == 0,
-          "it counts exactly the records the transport wrote and the last sequence assigned");
+  Require(payload.reason == reb::CaptureStreamEndReason::kBrowserShutdown &&
+              payload.first_sequence == 1 &&
+              payload.last_sequence == end.header.sequence_number - 1 && payload.queue_drops == 0 &&
+              payload.burned_sequences == 0 && payload.refused_events == 0,
+          "it names a browser shutdown, the numbers the browser issued, and no loss");
   const auto flush = FieldsOf(capture.Finish(), "REB_TRANSPORT_FLUSH ");
   Require(!flush.empty() && Number(flush, "sent") == offered + 1 &&
               Number(flush, "spill_dropped") == 0 && Number(flush, "after_close") == 0,

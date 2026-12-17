@@ -236,8 +236,9 @@ bool NativeProbeSocketClient::StartFromCommandLine() {
   applied_js_invocation_generation_ = 0;
   // Every drop records its category, but a gap can be built before that store
   // is visible; the session's lowest admitted category covers that window.
-  stream_end_category_ = static_cast<NativeProbeCategory>(std::countr_zero(category_mask) + 1);
-  last_dropped_category_.store(stream_end_category_, std::memory_order_relaxed);
+  last_dropped_category_.store(
+      static_cast<NativeProbeCategory>(std::countr_zero(category_mask) + 1),
+      std::memory_order_relaxed);
   const auto refuse = [this] {
     connected_.store(false, std::memory_order_release);
     close(socket_descriptor_);
@@ -734,10 +735,11 @@ void NativeProbeSocketClient::FinishFlush() {
   writer_finished_.store(true, std::memory_order_release);
 }
 
-// The browser stream's own end record (protocol/README.md, "Capture stream
-// end"): the one stream whose last sequence number the browser knows exactly,
-// because it assigns them. It counts the records this transport wrote, every
-// stream's, which is what the broker's received count is checked against.
+// The browser stream's own end record (protocol/native-stream-end-v1.md): the
+// one stream whose last sequence number the browser knows exactly, because it
+// assigns them. Its drops are the records the bounded spill refused, which
+// the transport reported as gaps, and its refusals the events Emit turned away
+// after they took a number.
 bool NativeProbeSocketClient::SendStreamEnd() {
   const std::uint64_t sequence = NativeProbeSession::Get().NextBrowserSequence();
   std::uint64_t dropped = 0;
@@ -746,15 +748,19 @@ bool NativeProbeSocketClient::SendStreamEnd() {
     dropped = spill_dropped_;
   }
   const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  // The browser's sequence starts at 1 with each session. The record takes
+  // the next number, so the stream it ends issued 1 to sequence - 1.
   const NativeProbeEvent end = MakeNativeCaptureStreamEndEvent(
-      session_id_, stream_end_category_, sequence,
+      session_id_, sequence,
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds()), process_id,
       static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), process_id,
-      NativeStreamEndReason::kExit,
-      NativeStreamEndCounts{.last_sequence = sequence - 1,
-                            .records_drained = sent_records_,
-                            .records_dropped = dropped,
-                            .slots_unpublished = 0});
+      NativeStreamEndReason::kBrowserShutdown,
+      NativeStreamEndCounts{
+          .first_sequence = 1,
+          .last_sequence = sequence - 1,
+          .queue_drops = dropped,
+          .burned_sequences = 0,
+          .refused_events = NativeProbeSession::Get().TakeRefusedEvents(process_id)});
   if (!SendAll(socket_descriptor_, base::byte_span_from_ref(end), true)) {
     return false;
   }
@@ -772,7 +778,7 @@ void NativeProbeSocketClient::FlushAtQuit(const base::TimeDelta timeout) {
   // ends with its record, and in-flight artifact work is failed with a
   // reason, all before the writer is asked to finish. Their records reach the
   // ring through Emit.
-  NativeProbeSession::Get().StopSession();
+  NativeProbeSession::Get().StopSession(NativeStreamEndReason::kBrowserShutdown);
   flush_requested_.store(true, std::memory_order_release);
   wakeup_.Signal();
   // The wait polls. The browser's main thread may not block on a

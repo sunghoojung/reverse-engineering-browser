@@ -675,6 +675,17 @@ class NativeProbeSession {
   }
   void AddHost(NativeProbeHost&) { ++hosts; }
   void RemoveHost(NativeProbeHost&) { --hosts; }
+  // What admission turned away for one page process, which its stream end
+  // record reports once, as the production session counts it.
+  std::uint64_t TakeRefusedEvents(std::uint32_t process_id) {
+    const auto found = refused.find(process_id);
+    if (found == refused.end())
+      return 0;
+    const std::uint64_t count = found->second;
+    refused.erase(found);
+    return count;
+  }
+  std::map<std::uint32_t, std::uint64_t> refused;
   int hosts = 0;
   bool active = false, canvas_images = false;
   std::uint64_t id = 0, mask = 0, expires = 0;

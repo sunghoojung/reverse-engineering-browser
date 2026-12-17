@@ -17,32 +17,45 @@
 
 namespace reb {
 
-// capture_stream_end, the producer half of include/reb/capture_stream_end.hpp:
-// the browser's final counts of one record stream, written once when the
-// stream ends (protocol/README.md, "Capture stream end").
+// capture_stream_end, the producer half of include/reb/capture_stream_end.hpp
+// (protocol/capture-completeness-v1.md has the layout, protocol/
+// native-stream-end-v1.md what each native stream puts in it): a producer's
+// account of one event stream when it ends. Version 1, 64 bytes, little-endian.
 inline constexpr std::uint16_t kNativeCaptureStreamEndPayloadVersion = 1;
-inline constexpr std::size_t kNativeCaptureStreamEndPayloadSize = 40;
+inline constexpr std::size_t kNativeCaptureStreamEndPayloadSize = 64;
 
-enum class NativeStreamEndReason : std::uint8_t {
-  kExit = 1,
-  kDisabled = 2,
-  kReconfigured = 3,
-  kStopped = 4,
+// The numbers the core's CaptureStreamEndReason gives them.
+enum class NativeStreamEndReason : std::uint16_t {
+  // The producer, or the browser on its behalf, closed the stream itself.
+  kCleanStop = 1,
+  // The page process exited or crashed; the browser wrote the record.
+  kProcessExit = 2,
+  kSessionExpired = 3,
+  // The browser quit.
+  kBrowserShutdown = 4,
+  kStalled = 5,
 };
 
 struct NativeStreamEndCounts final {
+  // The first sequence number the stream could issue and the last it did;
+  // last is first - 1 for a stream that issued none.
+  std::uint64_t first_sequence = 1;
   std::uint64_t last_sequence = 0;
-  std::uint64_t records_drained = 0;
-  std::uint64_t records_dropped = 0;
-  std::uint64_t slots_unpublished = 0;
+  // Numbers of events a queue did not deliver: a full or closed queue refused
+  // them, or a slot was claimed and its writer died before publishing it.
+  std::uint64_t queue_drops = 0;
+  // Numbers used for something that is not an event.
+  std::uint64_t burned_sequences = 0;
+  // Events turned away at admission after taking a number.
+  std::uint64_t refused_events = 0;
 };
 
-// `stream_process_id` is the process the record closes: a renderer's operating
-// system pid, the browser's own for the browser stream, or 0 for a renderer
-// that never reported one. The sequence number is the browser's.
+// `stream_process_id` is the process whose stream the record ends: a page
+// process's operating system id, or the browser's own for the browser stream.
+// The record itself takes the browser's next sequence number, `process_id` is
+// the browser's, and every envelope field a stream end cannot use stays zero.
 [[nodiscard]] inline NativeProbeEvent MakeNativeCaptureStreamEndEvent(
     const std::uint64_t session_id,
-    const NativeProbeCategory category,
     const std::uint64_t sequence_number,
     const std::uint64_t monotonic_time_ns,
     const std::uint32_t process_id,
@@ -51,15 +64,14 @@ struct NativeStreamEndCounts final {
     const NativeStreamEndReason reason,
     const NativeStreamEndCounts& counts) noexcept {
   NativeProbeEvent event;
-  event.header.category = category;
+  event.header.category = NativeProbeCategory::kRuntime;
   event.header.type = NativeProbeType::kCaptureStreamEnd;
   event.header.session_id = session_id;
   event.header.sequence_number = sequence_number;
   event.header.monotonic_time_ns = monotonic_time_ns;
   event.header.process_id = process_id;
   event.header.thread_id = thread_id;
-  event.header.initiator_process_id = stream_process_id;
-  event.header.payload_size = kNativeCaptureStreamEndPayloadSize;
+  event.header.payload_size = static_cast<std::uint32_t>(kNativeCaptureStreamEndPayloadSize);
   const auto put = [&event](const std::size_t offset, const std::uint64_t value,
                             const std::size_t size) {
     for (std::size_t index = 0; index < size; ++index)
@@ -68,11 +80,13 @@ struct NativeStreamEndCounts final {
   };
   put(0, kNativeCaptureStreamEndPayloadVersion, 2);
   put(2, kNativeCaptureStreamEndPayloadSize, 2);
-  put(4, static_cast<std::uint8_t>(reason), 1);
-  put(8, counts.last_sequence, 8);
-  put(16, counts.records_drained, 8);
-  put(24, counts.records_dropped, 8);
-  put(32, counts.slots_unpublished, 8);
+  put(4, static_cast<std::uint16_t>(reason), 2);
+  put(8, stream_process_id, 4);
+  put(16, counts.first_sequence, 8);
+  put(24, counts.last_sequence, 8);
+  put(32, counts.queue_drops, 8);
+  put(40, counts.burned_sequences, 8);
+  put(48, counts.refused_events, 8);
   return event;
 }
 

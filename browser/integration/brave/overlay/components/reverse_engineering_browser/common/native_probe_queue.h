@@ -239,6 +239,39 @@ class alignas(64) NativeProbeQueue final {
     return dequeue_position_.load(std::memory_order_relaxed);
   }
 
+  // The sequence numbers the producing process issued for this queue's stream,
+  // which a producer that died cannot report itself. The producer calls
+  // BeginSequences once, before its first record, with the first number it
+  // will issue, and NoteSequenceIssued for each number it takes; the consumer
+  // reads them at the stream's end. first == 0 means no producer ever began.
+  // The numbers are the producer's own count, not evidence a consumer trusts
+  // beyond saying how many numbers the stream claims to have issued.
+  void BeginSequences(const std::uint64_t first) noexcept {
+    first_sequence_.store(first, std::memory_order_relaxed);
+    next_sequence_.store(first, std::memory_order_release);
+  }
+
+  // `number` was just issued: the next one is at least number + 1. A maximum,
+  // so threads that publish out of order never move it backwards, and no
+  // thread waits for another.
+  void NoteSequenceIssued(const std::uint64_t number) noexcept {
+    const std::uint64_t next = number + 1;
+    std::uint64_t current = next_sequence_.load(std::memory_order_relaxed);
+    while (current < next &&
+           !next_sequence_.compare_exchange_weak(current, next, std::memory_order_relaxed,
+                                                 std::memory_order_relaxed)) {
+    }
+  }
+
+  [[nodiscard]] std::uint64_t FirstSequence() const noexcept {
+    return first_sequence_.load(std::memory_order_relaxed);
+  }
+
+  // The first number the producer had not issued when this was read.
+  [[nodiscard]] std::uint64_t NextSequence() const noexcept {
+    return next_sequence_.load(std::memory_order_acquire);
+  }
+
   // Browser-internal requests the producer did not record, per scheme class,
   // and memory-cache reuses in pages that are not ordinary
   // (protocol/native-network-v3.md).
@@ -325,7 +358,13 @@ class alignas(64) NativeProbeQueue final {
   const std::uint16_t version_ = kNativeProbeQueueVersion;
   const std::uint16_t record_size_ = static_cast<std::uint16_t>(sizeof(NativeProbeEvent));
   const std::uint32_t capacity_ = kNativeProbeQueueCapacity;
-  [[maybe_unused]] std::array<std::byte, 52> metadata_padding_{};
+  [[maybe_unused]] std::array<std::byte, 4> sequence_alignment_{};
+  // Written by the producer, read by the consumer: BeginSequences and
+  // NoteSequenceIssued. They share the header's cache line with fields no one
+  // writes after construction, so a reader of those pays nothing.
+  std::atomic<std::uint64_t> first_sequence_{0};
+  std::atomic<std::uint64_t> next_sequence_{0};
+  [[maybe_unused]] std::array<std::byte, 32> metadata_padding_{};
 
   alignas(64) std::atomic<std::uint64_t> enqueue_position_{0};
   [[maybe_unused]] std::array<std::byte, 56> enqueue_padding_{};

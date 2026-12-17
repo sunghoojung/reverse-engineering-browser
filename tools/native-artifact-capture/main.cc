@@ -10,6 +10,7 @@
 #include <iterator>
 #include <ranges>
 #include <set>
+#include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -20,6 +21,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
@@ -82,24 +84,30 @@ void Emit(const NativeProbeEvent& event) noexcept {
 std::string Payload(const NativeProbeEvent& event) {
   return {reinterpret_cast<const char*>(event.inline_payload.data()), event.header.payload_size};
 }
-// A capture_stream_end record the core accepts, with these counts, closing the
-// stream of `stream_pid` (a renderer's pid, 0 when it never reported one).
+// A capture_stream_end record the core accepts (include/reb/
+// capture_stream_end.hpp), closing the stream of `stream_pid` (a page
+// process's id, or the browser's own). The record is the browser's: runtime
+// category, no initiator, and none of the ledger counts it does not name.
 bool IsStreamEnd(const NativeProbeEvent& event,
                  reb::NativeStreamEndReason reason,
+                 std::uint64_t first_sequence,
                  std::uint64_t last_sequence,
-                 std::uint64_t drained,
-                 std::uint64_t dropped,
-                 std::uint64_t unpublished,
+                 std::uint64_t queue_drops,
+                 std::uint64_t refused_events,
                  std::uint32_t stream_pid) {
   static_assert(sizeof(NativeProbeEvent) == sizeof(reb::EventRecord));
   const auto record = std::bit_cast<reb::EventRecord>(event);
   reb::CaptureStreamEndPayload payload;
-  return reb::IsValidEvent(record) && reb::IsValidCaptureStreamEndEvent(record) &&
-         reb::DecodeCaptureStreamEndPayload(record.inline_payload, payload) &&
-         payload.reason == static_cast<std::uint8_t>(reason) &&
-         payload.last_sequence == last_sequence && payload.records_drained == drained &&
-         payload.records_dropped == dropped && payload.slots_unpublished == unpublished &&
-         event.header.initiator_process_id == stream_pid;
+  return reb::IsValidEvent(record) && reb::IsValidCaptureStreamEnd(record) &&
+         reb::DecodeCaptureStreamEndPayload(
+             std::span<const std::byte>(record.inline_payload.data(), record.header.payload_size),
+             payload) &&
+         static_cast<std::uint16_t>(payload.reason) == static_cast<std::uint16_t>(reason) &&
+         payload.stream_process_id == stream_pid && payload.first_sequence == first_sequence &&
+         payload.last_sequence == last_sequence && payload.queue_drops == queue_drops &&
+         payload.burned_sequences == 0 && payload.refused_events == refused_events &&
+         event.header.category == reb::NativeProbeCategory::kRuntime &&
+         event.header.initiator_process_id == 0;
 }
 void Configure(std::uint64_t session = kSession, std::uint64_t mask = kMask) {
   base::test_now_ns = 100;
@@ -301,6 +309,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
 }
 
 #include "artifact_in_flight_test.h"
+#include "emit_admission_test.h"
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
@@ -592,6 +601,7 @@ int main(int argc, char** argv) {
     Corpus(receiver, output);
     Lifecycle(receiver);
     ArtifactsInFlightAtCaptureEnd();
+    EmitAdmissionAndRefusals();
     Admission(output);
     NativeWasmDispatch(receiver);
     NativeWasmIndirect(receiver);

@@ -22,6 +22,7 @@ using event_demo::CheckNativeQueueClose;
 using event_demo::CheckNativeQueueLimits;
 using event_demo::CheckNativeQueueNotifications;
 using event_demo::CheckNativeQueueProducers;
+using event_demo::CheckNativeQueueSequences;
 using event_demo::CheckNativeWorkerAuthority;
 using event_demo::CheckNativeWorkerMessageTags;
 using event_demo::CheckNativeWorkerObservationConcurrency;
@@ -190,7 +191,7 @@ int main(const int argc, char* argv[]) {
     return 2;
   }
   if (!RunEventDemo() || !CheckEventJson() || !CheckNativeConsoleMessages() ||
-      !CheckNativeQueueLimits() || !CheckNativeQueueClose() ||
+      !CheckNativeQueueLimits() || !CheckNativeQueueClose() || !CheckNativeQueueSequences() ||
       !CheckNativeWorkerTransferLifetime() || !CheckNativeWorkerAuthority() ||
       !CheckNativeWorkerTransfer() || !CheckNativeWorkerTransferPressure() ||
       !CheckNativeWorkerTransferRejection() || !CheckNativeWorkerTransferRetirement() ||

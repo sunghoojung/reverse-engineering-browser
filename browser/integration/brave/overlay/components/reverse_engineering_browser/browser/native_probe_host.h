@@ -174,10 +174,10 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
                  bool capture_request_content);
   // Ends this renderer's record stream: closes its queue so no later push
   // claims a slot, publishes everything claimed before that, accounts for what
-  // was lost, and writes one capture_stream_end record (protocol/README.md,
-  // "Capture stream end") naming `reason`, unless the renderer already exited.
-  // Does nothing for a host that has no queue.
-  void Disable(NativeStreamEndReason reason = NativeStreamEndReason::kDisabled);
+  // was lost, and writes one capture_stream_end record
+  // (protocol/native-stream-end-v1.md) naming `reason`, or a process exit when
+  // the renderer already exited. Does nothing for a host that has no queue.
+  void Disable(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop);
   // Zeros this renderer's window counts and asks the renderer to start a new
   // sample window. The queue, capture epoch and module bindings stay.
   void ResetWasmSampleBudgets();
@@ -201,9 +201,6 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // Closes the queue and publishes what it held. Idempotent.
   void CloseStream();
   void EmitStreamEnd(NativeStreamEndReason reason);
-  void NoteSequence(std::uint64_t sequence_number) {
-    last_sequence_seen_ = std::max(last_sequence_seen_, sequence_number);
-  }
   // This host's one process, by the pid it had: a process that ended has none
   // to compare with the records it sent.
   [[nodiscard]] std::uint32_t RendererOsPid();
@@ -282,12 +279,6 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
     std::uint32_t thread_id = 0;
   };
   StreamAnchor anchor_;
-  // Highest sequence number this stream showed the browser: a record popped
-  // from the queue, a Wasm record delivered over Mojo, or a drop gap's anchor.
-  // The renderer assigns numbers from one counter, so this is a lower bound of
-  // the last number assigned.
-  std::uint64_t last_sequence_seen_ = 0;
-  std::uint64_t drained_total_ = 0;
   // Slots a producer claimed and never published, skipped after the close.
   std::uint64_t unpublished_total_ = 0;
   // Set by CloseStream until Disable unmaps the queue.

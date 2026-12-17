@@ -199,6 +199,7 @@ def check_transport(receiver: str) -> None:
             str(sources / "browser/native_local_ipc_client.cc"),
             str(sources / "common/native_factory_owner_hook.cc"),
             str(sources / "common/native_probe_queue.cc"),
+            str(ROOT / "src/capture/event.cpp"),
             "-o",
             str(binary),
         )

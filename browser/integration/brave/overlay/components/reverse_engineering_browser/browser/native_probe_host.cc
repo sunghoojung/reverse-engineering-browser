@@ -365,7 +365,6 @@ void NativeProbeHost::CaptureWasmDispatch(const std::uint64_t capture_epoch,
   // Another identity's slot is not this renderer's to fill.
   if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
-  NoteSequence(sequence_number);
   NativeWasmDispatchObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
   observation.header.type = NativeProbeType::kWasmDispatchObservation;
@@ -486,7 +485,6 @@ void NativeProbeHost::CaptureWasmIndirect(const std::uint64_t capture_epoch,
   // Another identity's slot is not this renderer's to fill.
   if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
-  NoteSequence(sequence_number);
   NativeWasmIndirectObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
   observation.header.type = NativeProbeType::kWasmIndirectObservation;
@@ -601,7 +599,6 @@ void NativeProbeHost::CaptureWasmExecution(const std::uint64_t capture_epoch,
   // Another identity's slot is not this renderer's to fill.
   if (!process_id || process_id != RendererOsPid() || !sequence_number)
     return;
-  NoteSequence(sequence_number);
   NativeWasmExecutionObservation observation;
   observation.header.category = NativeProbeCategory::kVm;
   observation.header.type = NativeProbeType::kWasmExecutionOutcome;
@@ -692,8 +689,6 @@ void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
   const bool own_identity = h.session_id == session_->session_id() && h.sequence_number &&
                             h.process_id && h.process_id == RendererOsPid();
   if (own_identity) {
-    NoteSequence(h.sequence_number);
-    NoteSequence(capture.invocation.header.sequence_number);
   }
   const bool carries_module = wasm_module.size() != 0;
   // Every refusal is explicit: the dispatch slot becomes a gap and a refused
@@ -834,7 +829,6 @@ void NativeProbeHost::CaptureNativeGuestHost(const std::uint64_t capture_epoch,
                             event.header.sequence_number && event.header.process_id &&
                             event.header.process_id == RendererOsPid();
   if (own_identity) {
-    NoteSequence(event.header.sequence_number);
   }
   if (own_identity && (!event.header.monotonic_time_ns || event.header.monotonic_time_ns > now)) {
     session_->Emit(RendererGap(event, "native_guest_host_malformed"));
@@ -921,7 +915,6 @@ void NativeProbeHost::CaptureRendererTarget(const std::vector<std::uint8_t>& eve
     // Another identity's slot is not this renderer's to fill.
     return;
   }
-  NoteSequence(event.header.sequence_number);
   const auto now =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
   // Only a content capture keeps targets; a child the renderer could not have
@@ -1026,7 +1019,7 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
                                 const std::uint64_t expires_at_monotonic_ns,
                                 const bool capture_canvas_images,
                                 const bool capture_request_content) {
-  Disable(NativeStreamEndReason::kReconfigured);
+  Disable(NativeStreamEndReason::kCleanStop);
   if (!client_.is_bound() || session_id == 0 ||
       wasm_capture_epoch_ == std::numeric_limits<std::uint64_t>::max() || IsBrowserInternal()) {
     return;
@@ -1048,8 +1041,6 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
   queue_ = std::construct_at(static_cast<NativeProbeQueue*>(queue_mapping_.memory()));
   reported_dropped_events_ = 0;
   anchor_ = {};
-  last_sequence_seen_ = 0;
-  drained_total_ = 0;
   unpublished_total_ = 0;
   closing_ = false;
   base::UnsafeSharedMemoryRegion renderer_region = queue_region_.Duplicate();
@@ -1098,7 +1089,7 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   ReportUnsharedDecisions();
   // Last, so it counts everything this configuration's stream carried. A
   // browser-internal renderer's host cleared its queue in the drain above.
-  EmitStreamEnd(*renderer_exited_ ? NativeStreamEndReason::kExit : reason);
+  EmitStreamEnd(*renderer_exited_ ? NativeStreamEndReason::kProcessExit : reason);
   wasm_epoch_lifetime_.reset();
   if (wasm_capture_epoch_ != std::numeric_limits<std::uint64_t>::max())
     ++wasm_capture_epoch_;
@@ -1116,8 +1107,6 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   queue_ = nullptr;
   reported_dropped_events_ = 0;
   anchor_ = {};
-  last_sequence_seen_ = 0;
-  drained_total_ = 0;
   unpublished_total_ = 0;
   closing_ = false;
   queue_mapping_ = base::WritableSharedMemoryMapping();
@@ -1296,8 +1285,6 @@ void NativeProbeHost::Drain() {
                  .monotonic_time_ns = event.header.monotonic_time_ns,
                  .process_id = event.header.process_id,
                  .thread_id = event.header.thread_id};
-      NoteSequence(event.header.sequence_number);
-      ++drained_total_;
       if (IsWorkerRequestStart(event)) {
         EmitWorkerRequest(event);
         ReportUnsharedDecisions();
@@ -1391,16 +1378,31 @@ void NativeProbeHost::EmitStreamEnd(const NativeStreamEndReason reason) {
   if (!queue_ || browser_internal_ || !session_->IsActive()) {
     return;
   }
-  const NativeStreamEndCounts counts{.last_sequence = last_sequence_seen_,
-                                     .records_drained = drained_total_,
-                                     .records_dropped = queue_->DroppedCount(),
-                                     .slots_unpublished = unpublished_total_};
+  // The stream this record ends is named by the pid its records carry. A host
+  // that never saw one cannot name its stream.
+  const std::uint32_t stream_process_id = RendererOsPid() ? RendererOsPid() : anchor_.process_id;
+  const std::uint64_t first = queue_->FirstSequence();
+  if (!stream_process_id || !first) {
+    // The renderer never bound this queue, so it issued no number against it.
+    return;
+  }
+  // After the closing drain: the renderer's own count of the numbers it
+  // issued, including those whose record never reached the queue.
+  const std::uint64_t next = std::max(queue_->NextSequence(), first);
+  const std::uint64_t dropped = queue_->DroppedCount();
+  const NativeStreamEndCounts counts{
+      .first_sequence = first,
+      .last_sequence = next - 1,
+      .queue_drops = dropped > std::numeric_limits<std::uint64_t>::max() - unpublished_total_
+                         ? std::numeric_limits<std::uint64_t>::max()
+                         : dropped + unpublished_total_,
+      .burned_sequences = 0,
+      .refused_events = session_->TakeRefusedEvents(stream_process_id)};
   session_->Emit(MakeNativeCaptureStreamEndEvent(
-      session_->session_id(), AdmittedCategory(anchor_.category, session_->category_mask()),
-      session_->NextBrowserSequence(), NowNs(),
+      session_->session_id(), session_->NextBrowserSequence(), NowNs(),
       static_cast<std::uint32_t>(base::GetCurrentProcId()),
-      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), RendererOsPid(), reason,
-      counts));
+      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), stream_process_id,
+      reason, counts));
 }
 
 }  // namespace reb

@@ -20,6 +20,8 @@
 #include "base/no_destructor.h"
 #include "base/scoped_multi_source_observation.h"
 #include "base/task/sequenced_task_runner.h"
+#include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h"
@@ -64,7 +66,10 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
                                   bool capture_canvas_images,
                                   NativeProbeEmitter downstream,
                                   bool capture_request_content = false) noexcept;
-  void StopSession() noexcept;
+  // Ends the session. `reason` goes into the end record of every page
+  // process's stream the hosts close (protocol/native-stream-end-v1.md): a
+  // browser that quits says so.
+  void StopSession(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop) noexcept;
 
   [[nodiscard]] const std::string& guest_adapter_json() const noexcept {
     return guest_adapter_json_;
@@ -139,6 +144,11 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   void EmitNamedGap(NativeProbeCategory category, std::string_view reason) noexcept;
   [[nodiscard]] std::uint64_t NextBrowserSequence() noexcept;
   void Emit(const NativeProbeEvent& event) const noexcept;
+  // Events of `process_id`'s stream that Emit turned away (another session,
+  // a category outside the mask, past expiry) since the last call. Each took a
+  // sequence number and is in no store, so the stream's end record counts
+  // them as refused; they are not drops of a queue.
+  [[nodiscard]] std::uint64_t TakeRefusedEvents(std::uint32_t process_id) noexcept;
 
   void AddHost(NativeProbeHost& host);
   void RemoveHost(NativeProbeHost& host);
@@ -192,6 +202,8 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::uint64_t webui_renderers_excluded_ = 0;
   std::map<std::uint8_t, std::uint64_t> browser_requests_excluded_;
   std::atomic<std::uint64_t> next_browser_sequence_{1};
+  // What Emit turned away, by stream, until that stream's end record reports it.
+  mutable NativeRefusalLedger refused_;
   // Each admitted renderer's host, from its process launch until that process
   // exits. A relaunch of the same process host gets a new one.
   std::map<int, std::unique_ptr<NativeProbeHost>> launched_hosts_;

@@ -31,6 +31,7 @@
 #include <vector>
 
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
+#include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 
 #define BUILDFLAG(flag) (flag)
@@ -438,7 +439,9 @@ class NativeProbeSession {
   void ResetWasmSampleBudgets() noexcept {}
   // Each site file revision the writer read, on the browser sequence.
   void UpdateJsInvocationSites(const std::string& json) { site_revisions.push_back(json); }
-  void StopSession() noexcept {
+  void StopSession(
+      const NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop) noexcept {
+    stop_reason = reason;
     // The final drains of the session's hosts, which still reach the emitter.
     if (on_stop) {
       on_stop();
@@ -468,6 +471,10 @@ class NativeProbeSession {
   std::function<void()> on_stop;
   std::vector<std::string> site_revisions;
   std::atomic<int> stop_calls{0};
+  // Why the last StopSession said the streams ended.
+  NativeStreamEndReason stop_reason = NativeStreamEndReason::kCleanStop;
+  // What admission turned away for one page process, reported once.
+  std::uint64_t TakeRefusedEvents(std::uint32_t) noexcept { return 0; }
   // Far above any renderer sequence used by the tests, so attribution shows.
   static constexpr std::uint64_t kFirstBrowserSequence = 1'000'000;
 

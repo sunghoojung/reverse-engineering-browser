@@ -210,8 +210,6 @@ class NativeProbeSocketClient final {
   std::string js_invocation_generation_file_;
   std::uint64_t applied_js_invocation_generation_ = 0;
   std::uint64_t session_id_ = 0;
-  // A category the session admits, for the browser stream's end record.
-  NativeProbeCategory stream_end_category_ = NativeProbeCategory::kUnknown;
   // Category of the most recent record the spill refused. Every queued record
   // passed the session's category filter, so a gap that names it is admitted.
   std::atomic<NativeProbeCategory> last_dropped_category_{NativeProbeCategory::kUnknown};

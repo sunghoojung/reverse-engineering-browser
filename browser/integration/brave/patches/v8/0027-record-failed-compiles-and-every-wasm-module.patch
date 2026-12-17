@@ -1,12 +1,12 @@
 diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
-index 47a2c6f..d09c005 100644
+index 47a2c6f..7e9fbcd 100644
 --- a/include/v8-callbacks.h
 +++ b/include/v8-callbacks.h
-@@ -431,14 +431,29 @@ using WasmExecutionTrapCallback = void (*)(Local<Context>, const uint8_t*,
+@@ -431,18 +431,72 @@ using WasmExecutionTrapCallback = void (*)(Local<Context>, const uint8_t*,
                                             uint32_t module_byte_offset);
  using WasmExecutionEnabledCallback = bool (*)();
  
-+// How V8 came to hold a module object. The first three are the JavaScript API
++// How V8 came to hold a module's bytes. The first three are the JavaScript API
 +// calls that hand V8 the bytes. The others have no such call, so the module
 +// reaches the callback when the module object is made, from every path V8
 +// makes one on.
@@ -14,10 +14,6 @@ index 47a2c6f..d09c005 100644
    kCompile,
    kModule,
    kInstantiate,
--};
--
--// Called synchronously after WebAssembly code generation is authorized and
--// V8 has copied the caller-owned module bytes.
 +  // compileStreaming and instantiateStreaming.
 +  kStreaming,
 +  // A compile the embedder started, such as an ES module import of a .wasm
@@ -28,15 +24,64 @@ index 47a2c6f..d09c005 100644
 +  kImported,
 +  // A module rebuilt from V8's code cache.
 +  kDeserialized,
++  // WebAssembly.validate, which decodes bytes and makes no module object.
++  kValidate,
+ };
+ 
+-// Called synchronously after WebAssembly code generation is authorized and
+-// V8 has copied the caller-owned module bytes.
+-using WasmModuleBytesCallback = void (*)(Local<Context> context,
+-                                         WasmModuleBytesOrigin origin,
+-                                         const uint8_t* bytes,
+-                                         size_t size);
++// What became of a module's bytes. Only kCompiled has a module object.
++enum class WasmModuleOutcome : uint8_t {
++  kCompiled = 0,
++  // The bytes are not a valid module, or its compile options asked for
++  // something the module does not provide. The message says why.
++  kInvalid = 1,
++  // The embedder refused code generation (a Content-Security-Policy refusal),
++  // so the bytes were never decoded.
++  kBlocked = 2,
++  // The call failed before or after the bytes were decoded for another reason:
++  // an options or imports argument that threw, or a stream the embedder
++  // aborted before it was complete. The message says which.
++  kFailed = 3,
++  // WebAssembly.validate found the bytes valid. It made no module object.
++  kValidated = 4,
 +};
 +
-+// Called synchronously once for each module object V8 makes for an isolate,
-+// with the module's wire bytes, after code generation is authorized. The same
-+// module in the same isolate is reported once, however it arrives again.
- using WasmModuleBytesCallback = void (*)(Local<Context> context,
-                                          WasmModuleBytesOrigin origin,
-                                          const uint8_t* bytes,
-@@ -472,10 +487,25 @@ enum class CompiledScriptKind : uint8_t {
++// One module V8 was handed, whatever came of it. Called synchronously and
++// borrowed: the bytes and the message are valid only during the callback,
++// which must not run JavaScript. script_id is the module's script when a
++// module object was made and 0 otherwise. The message is V8's error text for
++// kInvalid, kBlocked and kFailed, and is empty otherwise. A call that is
++// refused before V8 reads its argument still reports the bytes the caller
++// passed, when the argument is a buffer.
++struct WasmModuleReport {
++  Local<Context> context;
++  WasmModuleBytesOrigin origin = WasmModuleBytesOrigin::kEmbedderCompile;
++  WasmModuleOutcome outcome = WasmModuleOutcome::kCompiled;
++  const uint8_t* bytes = nullptr;
++  size_t size = 0;
++  int script_id = 0;
++  const char* message = nullptr;
++  size_t message_size = 0;
++};
++
++// Called once for every module object V8 makes for an isolate, and once for
++// every set of module bytes that did not become one. The same bytes loaded
++// twice are reported twice, so the embedder can tell the loads apart; whether
++// to keep the bytes again is the embedder's decision.
++using WasmModuleBytesCallback = void (*)(const WasmModuleReport& report);
++
++// Asked before V8 builds a report, so an isolate that is not recording creates
++// no handle and copies nothing. Null means always enabled.
++using WasmModuleBytesEnabledCallback = bool (*)();
+ 
+ // --- Callback for APIs defined on v8-supported objects, but implemented
+ // by the embedder. Example: WebAssembly.{compile|instantiate}Streaming ---
+@@ -472,10 +526,25 @@ enum class CompiledScriptKind : uint8_t {
    kFunctionConstructor = 5,
  };
  
@@ -64,8 +109,25 @@ index 47a2c6f..d09c005 100644
    int script_id = 0;
    int line_offset = 0;
    int column_offset = 0;
+diff --git a/include/v8-isolate.h b/include/v8-isolate.h
+index 64cbb1d..85a989b 100644
+--- a/include/v8-isolate.h
++++ b/include/v8-isolate.h
+@@ -1807,7 +1807,11 @@ class V8_EXPORT Isolate {
+   void SetWasmModuleCallback(ExtensionCallback callback);
+   void SetWasmInstanceCallback(ExtensionCallback callback);
+ 
+-  void SetWasmModuleBytesCallback(WasmModuleBytesCallback callback);
++  // Reports every module V8 is handed (v8::WasmModuleReport). The predicate
++  // is asked before each report is built; null means always.
++  void SetWasmModuleBytesCallback(
++      WasmModuleBytesCallback callback,
++      WasmModuleBytesEnabledCallback enabled = nullptr);
+ 
+   // Requires --reb-wasm-call-indirect-dispatch before compilation (off by
+   // default). A null callback disables delivery. The predicate gates setup.
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 7249852..bfdd7c3 100644
+index 7249852..655b57c 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
 @@ -2670,6 +2670,14 @@ i::ScriptDetails GetScriptDetails(
@@ -138,20 +200,56 @@ index 7249852..bfdd7c3 100644
    }
    return maybe_result;
  }
+@@ -11196,8 +11226,12 @@ void Isolate::SetWasmExecutionCallbacks(WasmExecutionEnterCallback enter,
+   isolate->set_wasm_execution_trap_callback(trap);
+   isolate->set_wasm_execution_enabled_callback(enabled);
+ }
+-CALLBACK_SETTER(WasmModuleBytesCallback, WasmModuleBytesCallback,
+-                wasm_module_bytes_callback)
++void Isolate::SetWasmModuleBytesCallback(
++    WasmModuleBytesCallback callback, WasmModuleBytesEnabledCallback enabled) {
++  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(this);
++  i_isolate->set_wasm_module_bytes_callback(callback);
++  i_isolate->set_wasm_module_bytes_enabled_callback(enabled);
++}
+ 
+ CALLBACK_SETTER(WasmStreamingCallback, WasmStreamingCallback,
+                 wasm_streaming_callback)
+diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
+index c001e37..3f11f6d 100644
+--- a/src/builtins/builtins-function.cc
++++ b/src/builtins/builtins-function.cc
+@@ -38,6 +38,13 @@ MaybeDirectHandle<String> GetDynamicFunctionArgumentString(
+     auto result = modify_callback(v8_context, v8_arg, is_code_like);
+     if (isolate->has_exception()) return {};
+     if (!result.codegen_allowed) {
++      // The refused argument is an object, not text, so the embedder learns
++      // of the refusal with no source. A string is refused later, with the
++      // whole function's text, by the check on the assembled source.
++      Compiler::ObserveFailedCompile(
++          isolate, arg, isolate->factory()->undefined_value(), 0, 0,
++          target->native_context(),
++          v8::CompiledScriptKind::kFunctionConstructor, /*blocked=*/true);
+       Handle<Object> error_message =
+           target->native_context()->ErrorMessageForCodeGenerationFromStrings();
+       THROW_NEW_ERROR(
 diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
-index ac7ba07..7b83e37 100644
+index ac7ba07..08b3d51 100644
 --- a/src/codegen/compiler.cc
 +++ b/src/codegen/compiler.cc
-@@ -3419,6 +3419,94 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
+@@ -3419,6 +3419,97 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
    callback(compiled);
  }
  
 +namespace {
 +
-+// Whether the exception pending after a compile is the realm's own
-+// SyntaxError. A property lookup that could run script is never needed: the
-+// parser makes its error from the realm's constructor, so the map names it.
-+bool CompileExceptionIsSyntaxError(Isolate* isolate, Tagged<Context> realm,
++// Whether the exception pending after a compile is a SyntaxError of some
++// realm. A property lookup that could run script is never needed: the parser
++// makes its error from a realm's constructor, so the map names it. The
++// constructor is compared with its own realm's SyntaxError, not the compile's:
++// Function from one realm makes the error in the realm that owns the function,
++// which is not always the one the embedder passed.
++bool CompileExceptionIsSyntaxError(Isolate* isolate,
 +                                   DirectHandle<Object> exception) {
 +  if (!IsJSError(*exception)) return false;
 +  DirectHandle<JSFunction> constructor;
@@ -159,7 +257,7 @@ index ac7ba07..7b83e37 100644
 +           .ToHandle(&constructor)) {
 +    return false;
 +  }
-+  return *constructor == realm->native_context()->syntax_error_function();
++  return *constructor == constructor->native_context()->syntax_error_function();
 +}
 +
 +}  // namespace
@@ -187,7 +285,7 @@ index ac7ba07..7b83e37 100644
 +    failed.outcome = v8::CompiledScriptOutcome::kFailed;
 +    if (isolate->has_exception() &&
 +        CompileExceptionIsSyntaxError(
-+            isolate, realm, direct_handle(isolate->exception(), isolate))) {
++            isolate, direct_handle(isolate->exception(), isolate))) {
 +      failed.outcome = v8::CompiledScriptOutcome::kSyntaxError;
 +    }
 +  }
@@ -237,7 +335,7 @@ index ac7ba07..7b83e37 100644
  MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
      Isolate* isolate, DirectHandle<String> source,
      DirectHandle<SharedFunctionInfo> outer_info, DirectHandle<Context> context,
-@@ -3450,6 +3538,18 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+@@ -3450,6 +3541,18 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
                                ? v8::CompiledScriptKind::kFunctionConstructor
                                : v8::CompiledScriptKind::kEval);
    };
@@ -256,7 +354,7 @@ index ac7ba07..7b83e37 100644
    CompilationCache* compilation_cache = isolate->compilation_cache();
    // REB capture: an armed source never reuses or enters the eval cache, so
    // each evaluation runs the generator with the current arming.
-@@ -3550,6 +3650,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
+@@ -3550,6 +3653,7 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromEval(
                                         maybe_outer_scope_info, isolate,
                                         &is_compiled_scope)
               .ToHandle(&shared_info)) {
@@ -264,7 +362,7 @@ index ac7ba07..7b83e37 100644
        return MaybeDirectHandle<JSFunction>();
      }
      allow_eval_cache = parse_info.allow_eval_cache() && !reb_armed;
-@@ -3645,7 +3746,16 @@ std::pair<MaybeDirectHandle<String>, bool>
+@@ -3645,7 +3749,16 @@ std::pair<MaybeDirectHandle<String>, bool>
  Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
                                             DirectHandle<NativeContext> context,
                                             Handle<i::Object> original_source,
@@ -282,7 +380,7 @@ index ac7ba07..7b83e37 100644
    // Check if the context unconditionally allows code gen from strings.
    // allow_code_gen_from_strings can be many things, so we'll always check
    // against the 'false' literal, so that e.g. undefined and 'true' are treated
-@@ -3662,6 +3772,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+@@ -3662,6 +3775,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
      Handle<i::Object> modified_source = original_source;
      if (!ModifyCodeGenerationFromStrings(isolate, context, &modified_source,
                                           is_code_like)) {
@@ -290,7 +388,7 @@ index ac7ba07..7b83e37 100644
        return {MaybeHandle<String>(), false};
      }
      if (!IsString(*modified_source)) {
-@@ -3681,6 +3792,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
+@@ -3681,6 +3795,7 @@ Compiler::ValidateDynamicCompilationSource(Isolate* isolate,
  
    // If unconditional codegen was disabled, and no callback defined, we block
    // strings and allow all other objects.
@@ -298,7 +396,7 @@ index ac7ba07..7b83e37 100644
    return {MaybeHandle<String>(), !IsString(*original_source)};
  }
  
-@@ -3711,7 +3823,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromString(
+@@ -3711,7 +3826,9 @@ MaybeDirectHandle<JSFunction> Compiler::GetFunctionFromString(
      Isolate* isolate, DirectHandle<NativeContext> context,
      Handle<Object> source, int parameters_end_pos, bool is_code_like) {
    MaybeDirectHandle<String> validated_source =
@@ -346,6 +444,19 @@ index 5d32639..8d7cac4 100644
    V8_WARN_UNUSED_RESULT static MaybeDirectHandle<JSFunction>
    GetFunctionFromValidatedString(Isolate* isolate,
                                   DirectHandle<NativeContext> context,
+diff --git a/src/execution/isolate.h b/src/execution/isolate.h
+index c7e4b36..053bfdc 100644
+--- a/src/execution/isolate.h
++++ b/src/execution/isolate.h
+@@ -533,6 +533,8 @@ using DebugObjectCache = std::vector<Handle<HeapObject>>;
+   V(WasmExecutionTrapCallback, wasm_execution_trap_callback, nullptr)       \
+   V(WasmExecutionEnabledCallback, wasm_execution_enabled_callback, nullptr) \
+   V(WasmModuleBytesCallback, wasm_module_bytes_callback, nullptr)           \
++  V(WasmModuleBytesEnabledCallback, wasm_module_bytes_enabled_callback,     \
++    nullptr)                                                                \
+   V(SharedArrayBufferConstructorEnabledCallback,                            \
+     sharedarraybuffer_constructor_enabled_callback, nullptr)                \
+   V(WasmStreamingCallback, wasm_streaming_callback, nullptr)                \
 diff --git a/src/runtime/runtime-compiler.cc b/src/runtime/runtime-compiler.cc
 index b0de6f7..7652d49 100644
 --- a/src/runtime/runtime-compiler.cc
@@ -361,10 +472,50 @@ index b0de6f7..7652d49 100644
    if (unknown_object) {
      return native_context->global_eval_fun();
 diff --git a/src/wasm/module-compiler.cc b/src/wasm/module-compiler.cc
-index cea84a1..5e6df76 100644
+index cea84a1..3eaa7b6 100644
 --- a/src/wasm/module-compiler.cc
 +++ b/src/wasm/module-compiler.cc
-@@ -2241,8 +2241,10 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
+@@ -2075,7 +2075,8 @@ std::shared_ptr<NativeModule> GetOrCompileNewNativeModule(
+     WasmDetectedFeatures detected_features, CompileTimeImports compile_imports,
+     ErrorThrower* thrower, std::shared_ptr<const WasmModule> module,
+     base::UniqueArray<const uint8_t> wire_bytes, int compilation_id,
+-    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info) {
++    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info,
++    v8::WasmModuleBytesOrigin origin) {
+   base::TimeTicks start_time;
+   if (base::TimeTicks::IsHighResolution()) start_time = base::TimeTicks::Now();
+ 
+@@ -2146,7 +2147,13 @@ std::shared_ptr<NativeModule> GetOrCompileNewNativeModule(
+ 
+   isolate->metrics_recorder()->DelayMainThreadEvent(compile_event, context_id);
+ 
+-  if (failed) native_module = {};
++  if (failed) {
++    // The module's bytes go with the native module, so a compile that failed
++    // after the decoder accepted them reports them while they are still here.
++    ReportWasmModule(isolate, origin, v8::WasmModuleOutcome::kInvalid,
++                     native_module->wire_bytes(), 0, thrower->error_msg());
++    native_module = {};
++  }
+   return native_module;
+ }
+ 
+@@ -2157,11 +2164,12 @@ std::shared_ptr<NativeModule> CompileToNativeModule(
+     WasmDetectedFeatures detected_features, CompileTimeImports compile_imports,
+     ErrorThrower* thrower, std::shared_ptr<const WasmModule> module,
+     base::UniqueArray<const uint8_t> wire_bytes, int compilation_id,
+-    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info) {
++    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info,
++    v8::WasmModuleBytesOrigin origin) {
+   std::shared_ptr<NativeModule> native_module = GetOrCompileNewNativeModule(
+       isolate, enabled_features, detected_features, std::move(compile_imports),
+       thrower, module, std::move(wire_bytes), compilation_id, context_id,
+-      pgo_info);
++      pgo_info, origin);
+   if (!native_module) return {};
+ 
+   // Ensure that the code objects are logged before returning.
+@@ -2241,8 +2249,10 @@ class AsyncCompileJob::CompileTask : public CancelableTask {
  AsyncCompileJob::AsyncCompileJob(
      WasmEnabledFeatures enabled_features, CompileTimeImports compile_imports,
      base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
@@ -376,7 +527,7 @@ index cea84a1..5e6df76 100644
        enabled_features_(enabled_features),
        compile_imports_(std::move(compile_imports)),
        start_time_(base::TimeTicks::IsHighResolution() ? base::TimeTicks::Now()
-@@ -2573,8 +2575,8 @@ void AsyncCompileJob::FinishCompile(
+@@ -2573,8 +2583,8 @@ void AsyncCompileJob::FinishCompile(
      // Prepare runtime objects.
      auto source_url =
          stream_ ? base::VectorOf(stream_->url()) : base::Vector<const char>();
@@ -387,8 +538,57 @@ index cea84a1..5e6df76 100644
      module_object = WasmModuleObject::New(isolate, script);
    }
  
+@@ -2740,9 +2750,37 @@ void AsyncCompileJob::Failed() && {
+ 
+   job->delayed_counters_.Publish(isolate);
+ 
++  // The bytes V8 was handed are not a module. The embedder learns them with
++  // the error the promise is rejected with, in the context that started the
++  // compile (this step already runs there).
++  {
++    SaveAndSwitchContext saved_context(
++        isolate, *isolate_specific_info_.native_context_);
++    ReportWasmModule(isolate, bytes_origin_, v8::WasmModuleOutcome::kInvalid,
++                     wire_bytes_.module_bytes(), 0, thrower.error_msg());
++  }
++
+   resolver_->OnCompilationFailed(thrower.Reify());
+ }
+ 
++void AsyncCompileJob::ReportAbortedStream() {
++  if (!has_isolate_specific_info_.load(std::memory_order_acquire) ||
++      stream_ == nullptr) {
++    return;
++  }
++  Isolate* isolate = isolate_specific_info_.isolate_;
++  if (!WasmModuleReportEnabled(isolate)) return;
++  // The embedder ended the stream before the module was whole, so V8 never
++  // decoded it, but it did receive these bytes.
++  const std::vector<uint8_t> received = stream_->ReceivedBytes();
++  if (received.empty()) return;
++  SaveAndSwitchContext saved_context(
++      isolate, *isolate_specific_info_.native_context_);
++  ReportWasmModule(isolate, bytes_origin_, v8::WasmModuleOutcome::kFailed,
++                   base::VectorOf(received), 0,
++                   "The stream was aborted before the module was complete.");
++}
++
+ class AsyncCompileJob::CompilationStateCallback
+     : public CompilationEventCallback {
+  public:
+@@ -3377,7 +3415,9 @@ void AsyncStreamingProcessor::OnAbort() {
+         prefix_hasher_.hash(), job_->enabled_features_, job_->compile_imports_);
+     owns_cache_entry_ = false;
+   }
+-  // {Abort} invalidates the {AsyncCompileJob}, which in turn deletes {this}.
++  // Reported before {Abort}: it invalidates the {AsyncCompileJob}, which in
++  // turn deletes {this}.
++  job_->ReportAbortedStream();
+   job_->Abort();
+ }
+ 
 diff --git a/src/wasm/module-compiler.h b/src/wasm/module-compiler.h
-index 09435d0..82ab12a 100644
+index 09435d0..495e3c6 100644
 --- a/src/wasm/module-compiler.h
 +++ b/src/wasm/module-compiler.h
 @@ -12,6 +12,7 @@
@@ -399,7 +599,20 @@ index 09435d0..82ab12a 100644
  #include "include/v8-metrics.h"
  #include "src/base/platform/time.h"
  #include "src/base/unique-array.h"
-@@ -116,7 +117,7 @@ class AsyncCompileJob {
+@@ -54,7 +55,11 @@ std::shared_ptr<NativeModule> CompileToNativeModule(
+     WasmDetectedFeatures detected_features, CompileTimeImports compile_imports,
+     ErrorThrower* thrower, std::shared_ptr<const WasmModule> module,
+     base::UniqueArray<const uint8_t> wire_bytes, int compilation_id,
+-    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info);
++    v8::metrics::Recorder::ContextId context_id, ProfileInformation* pgo_info,
++    // Which way the bytes reached V8, reported to the embedder if the compile
++    // fails after the decoder accepted them.
++    v8::WasmModuleBytesOrigin origin =
++        v8::WasmModuleBytesOrigin::kEmbedderCompile);
+ 
+ V8_EXPORT_PRIVATE WasmError ValidateAndSetBuiltinImports(
+     const WasmModule* module, base::Vector<const uint8_t> wire_bytes,
+@@ -116,7 +121,7 @@ class AsyncCompileJob {
                    base::UniqueArray<const uint8_t> bytes,
                    const char* api_method_name,
                    std::shared_ptr<CompilationResultResolver> resolver,
@@ -408,7 +621,17 @@ index 09435d0..82ab12a 100644
    ~AsyncCompileJob();
  
    void InitializeIsolateSpecificInfo(Isolate*);
-@@ -245,6 +246,8 @@ class AsyncCompileJob {
+@@ -127,6 +132,9 @@ class AsyncCompileJob {
+ 
+   std::shared_ptr<StreamingDecoder> CreateStreamingDecoder();
+ 
++  // Tells the embedder's v8::WasmModuleBytesCallback about the bytes a stream
++  // received before the embedder aborted it. Call before {Abort}.
++  void ReportAbortedStream();
+   void Abort();
+   void PrepareForRemoval();
+   void CancelPendingForegroundTask();
+@@ -245,6 +253,8 @@ class AsyncCompileJob {
    IsolateSpecificInfo isolate_specific_info_;
  
    const char* const api_method_name_;
@@ -417,8 +640,43 @@ index 09435d0..82ab12a 100644
    const WasmEnabledFeatures enabled_features_;
    WasmDetectedFeatures detected_features_;
    const CompileTimeImports compile_imports_;
+diff --git a/src/wasm/streaming-decoder.cc b/src/wasm/streaming-decoder.cc
+index 7220531..2be4426 100644
+--- a/src/wasm/streaming-decoder.cc
++++ b/src/wasm/streaming-decoder.cc
+@@ -473,6 +473,14 @@ void StreamingDecoder::Finish(
+   processor->OnFinishedStream(std::move(bytes_copy), failed);
+ }
+ 
++std::vector<uint8_t> StreamingDecoder::ReceivedBytes() const {
++  std::vector<uint8_t> all;
++  for (const std::vector<uint8_t>& chunk : full_wire_bytes_) {
++    all.insert(all.end(), chunk.begin(), chunk.end());
++  }
++  return all;
++}
++
+ void StreamingDecoder::Abort() {
+   TRACE_STREAMING("Abort\n");
+   // {Abort} is safe to happen in pretty much any state.
+diff --git a/src/wasm/streaming-decoder.h b/src/wasm/streaming-decoder.h
+index 48d6bd8..d16a439 100644
+--- a/src/wasm/streaming-decoder.h
++++ b/src/wasm/streaming-decoder.h
+@@ -102,6 +102,11 @@ class V8_EXPORT_PRIVATE StreamingDecoder {
+ 
+   void Abort();
+ 
++  // A copy of every byte received so far, for reporting a stream that ended
++  // before its module was complete. Costs a copy, so it is called only when an
++  // embedder asked to see such bytes.
++  std::vector<uint8_t> ReceivedBytes() const;
++
+   // Notify the StreamingDecoder that the job is finished and the
+   // StreamingProcessor should not be called anymore.
+   void NotifyCompilationStopped();
 diff --git a/src/wasm/wasm-engine.cc b/src/wasm/wasm-engine.cc
-index f639d93..9fd054e 100644
+index f639d93..773758f 100644
 --- a/src/wasm/wasm-engine.cc
 +++ b/src/wasm/wasm-engine.cc
 @@ -7,6 +7,7 @@
@@ -429,7 +687,36 @@ index f639d93..9fd054e 100644
  #include "src/base/hashing.h"
  #include "src/base/platform/time.h"
  #include "src/base/small-vector.h"
-@@ -650,8 +651,8 @@ bool WasmEngine::SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
+@@ -633,7 +634,8 @@ WasmEngine::~WasmEngine() {
+ 
+ bool WasmEngine::SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
+                               CompileTimeImports compile_imports,
+-                              base::Vector<const uint8_t> bytes) {
++                              base::Vector<const uint8_t> bytes,
++                              std::string* error_message) {
+   TRACE_EVENT("v8.wasm", "wasm.SyncValidate");
+   if (bytes.empty()) return false;
+ 
+@@ -641,17 +643,26 @@ bool WasmEngine::SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
+   auto result =
+       DecodeWasmModule(isolate, enabled, bytes, true, DecodingMethod::kSync,
+                        &unused_detected_features);
+-  if (result.failed()) return false;
++  if (result.failed()) {
++    if (error_message != nullptr) {
++      *error_message = result.error().message() + " @+" +
++                       std::to_string(result.error().offset());
++    }
++    return false;
++  }
+   WasmError error = ValidateAndSetBuiltinImports(
+       result.value().get(), bytes, compile_imports, &unused_detected_features);
++  if (error.has_error() && error_message != nullptr) {
++    *error_message = error.message() + " @+" + std::to_string(error.offset());
++  }
+   return !error.has_error();
+ }
+ 
  MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
      Isolate* isolate, WasmEnabledFeatures enabled_features,
      CompileTimeImports compile_imports, ErrorThrower* thrower,
@@ -440,7 +727,36 @@ index f639d93..9fd054e 100644
    int compilation_id = next_compilation_id_.fetch_add(1);
    TRACE_EVENT("v8.wasm", "wasm.SyncCompile", "id", compilation_id);
    if (V8_UNLIKELY(v8_flags.jitless || v8_flags.wasm_jitless)) {
-@@ -707,7 +708,7 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+@@ -670,6 +681,10 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+                          DecodingMethod::kSync, &detected_features);
+     if (result.failed()) {
+       thrower->CompileFailed(result.error());
++      // The bytes are not a module. The embedder still learns what V8 was
++      // handed, with the error V8 is about to throw.
++      ReportWasmModule(isolate, origin, v8::WasmModuleOutcome::kInvalid,
++                       bytes.as_vector(), 0, thrower->error_msg());
+       return {};
+     }
+     module = std::move(result).value();
+@@ -677,6 +692,8 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+             ValidateAndSetBuiltinImports(module.get(), bytes.as_vector(),
+                                          compile_imports, &detected_features)) {
+       thrower->CompileError("%s @+%u", error.message().c_str(), error.offset());
++      ReportWasmModule(isolate, origin, v8::WasmModuleOutcome::kInvalid,
++                       bytes.as_vector(), 0, thrower->error_msg());
+       return {};
+     }
+   }
+@@ -692,7 +709,7 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
+   std::shared_ptr<NativeModule> native_module = CompileToNativeModule(
+       isolate, enabled_features, detected_features, std::move(compile_imports),
+       thrower, std::move(module), std::move(bytes), compilation_id, context_id,
+-      pgo_info.get());
++      pgo_info.get(), origin);
+   if (!native_module) return {};
+ 
+ #ifdef DEBUG
+@@ -707,7 +724,7 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::SyncCompile(
  #endif
  
    DirectHandle<Script> script =
@@ -449,7 +765,7 @@ index f639d93..9fd054e 100644
  
    native_module->LogWasmCodes(isolate, *script);
  
-@@ -772,7 +773,7 @@ void WasmEngine::AsyncCompile(
+@@ -772,7 +789,7 @@ void WasmEngine::AsyncCompile(
      CompileTimeImports compile_imports,
      std::shared_ptr<CompilationResultResolver> resolver,
      base::UniqueArray<const uint8_t> bytes,
@@ -458,7 +774,7 @@ index f639d93..9fd054e 100644
    int compilation_id = next_compilation_id_.fetch_add(1);
    TRACE_EVENT("v8.wasm", "wasm.AsyncCompile", "id", compilation_id);
  
-@@ -781,7 +782,7 @@ void WasmEngine::AsyncCompile(
+@@ -781,7 +798,7 @@ void WasmEngine::AsyncCompile(
      ErrorThrower thrower(isolate, api_method_name_for_errors);
      MaybeDirectHandle<WasmModuleObject> module_object;
      module_object = SyncCompile(isolate, enabled, std::move(compile_imports),
@@ -467,7 +783,7 @@ index f639d93..9fd054e 100644
      if (thrower.error()) {
        resolver->OnCompilationFailed(thrower.Reify());
        return;
-@@ -829,7 +830,7 @@ void WasmEngine::AsyncCompile(
+@@ -829,7 +846,7 @@ void WasmEngine::AsyncCompile(
  
    AsyncCompileJob* job = CreateAsyncCompileJob(
        enabled, std::move(compile_imports), std::move(bytes),
@@ -476,7 +792,7 @@ index f639d93..9fd054e 100644
    job->InitializeIsolateSpecificInfo(isolate);
    job->StartAsyncDecoding();
  }
-@@ -843,7 +844,8 @@ std::shared_ptr<StreamingDecoder> WasmEngine::StartStreamingCompilation(
+@@ -843,7 +860,8 @@ std::shared_ptr<StreamingDecoder> WasmEngine::StartStreamingCompilation(
                compilation_id);
    AsyncCompileJob* job = CreateAsyncCompileJob(
        enabled, std::move(compile_imports), {}, api_method_name,
@@ -486,7 +802,7 @@ index f639d93..9fd054e 100644
    return job->CreateStreamingDecoder();
  }
  
-@@ -1057,11 +1059,13 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::ImportNativeModule(
+@@ -1057,11 +1075,13 @@ MaybeDirectHandle<WasmModuleObject> WasmEngine::ImportNativeModule(
      ErrorThrower thrower(isolate, "WasmEngine::ImportNativeModule");
      return SyncCompile(
          isolate, native_module->enabled_features(), target_imports, &thrower,
@@ -503,7 +819,7 @@ index f639d93..9fd054e 100644
    native_module->LogWasmCodes(isolate, *script);
    DirectHandle<WasmModuleObject> module_object =
        WasmModuleObject::New(isolate, script);
-@@ -1136,10 +1140,11 @@ CodeTracer* WasmEngine::GetCodeTracer() {
+@@ -1136,10 +1156,11 @@ CodeTracer* WasmEngine::GetCodeTracer() {
  AsyncCompileJob* WasmEngine::CreateAsyncCompileJob(
      WasmEnabledFeatures enabled, CompileTimeImports compile_imports,
      base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
@@ -519,65 +835,108 @@ index f639d93..9fd054e 100644
    // Pass ownership to the unique_ptr in {async_compile_jobs_}.
    base::MutexGuard guard(&mutex_);
    async_compile_jobs_[job] = std::unique_ptr<AsyncCompileJob>(job);
-@@ -1925,9 +1930,32 @@ void WasmEngine::FreeDeadCodeLocked(
+@@ -1925,9 +1946,52 @@ void WasmEngine::FreeDeadCodeLocked(
    }
  }
  
-+namespace {
-+
-+// Hands a module's wire bytes to the embedder's bytes callback. The callback
-+// is optional, so an isolate without one creates no handle and does no work.
-+void ReportModuleBytes(Isolate* isolate, const NativeModule& native_module,
-+                       v8::WasmModuleBytesOrigin origin) {
-+  const v8::WasmModuleBytesCallback callback =
-+      isolate->wasm_module_bytes_callback();
-+  // The bytes belong to a context, which is the one running when the module
-+  // object is made. None entered means there is nothing to attribute them to.
-+  if (callback == nullptr || isolate->context().is_null()) return;
-+  HandleScope scope(isolate);
-+  const base::Vector<const uint8_t> bytes = native_module.wire_bytes();
-+  callback(v8::Utils::ToLocal(
-+               direct_handle(isolate->context()->native_context(), isolate)),
-+           origin, bytes.data(), bytes.size());
++bool WasmModuleReportEnabled(Isolate* isolate) {
++  if (isolate->wasm_module_bytes_callback() == nullptr) return false;
++  const v8::WasmModuleBytesEnabledCallback enabled =
++      isolate->wasm_module_bytes_enabled_callback();
++  return enabled == nullptr || enabled();
 +}
 +
-+}  // namespace
++void ReportWasmModule(Isolate* isolate, v8::WasmModuleBytesOrigin origin,
++                      v8::WasmModuleOutcome outcome,
++                      base::Vector<const uint8_t> bytes, int script_id,
++                      std::string_view message) {
++  // Asked first: an isolate that is not recording creates no handle, copies
++  // nothing and builds no message.
++  if (!WasmModuleReportEnabled(isolate)) return;
++  // The bytes belong to a context, which is the one running when V8 was
++  // handed them. None entered means there is nothing to attribute them to.
++  if (isolate->context().is_null() || isolate->is_execution_terminating()) {
++    return;
++  }
++  HandleScope scope(isolate);
++  v8::WasmModuleReport report;
++  report.context = v8::Utils::ToLocal(
++      direct_handle(isolate->context()->native_context(), isolate));
++  report.origin = origin;
++  report.outcome = outcome;
++  report.bytes = bytes.data();
++  report.size = bytes.size();
++  report.script_id = script_id;
++  report.message = message.data();
++  report.message_size = message.size();
++  const v8::WasmModuleBytesCallback callback =
++      isolate->wasm_module_bytes_callback();
++  // The embedder may not run JavaScript here, but it may call the API, so the
++  // exception a failed call left is held and put back as it was.
++  if (isolate->has_exception()) {
++    Isolate::ExceptionScope exception_scope(isolate);
++    callback(report);
++  } else {
++    callback(report);
++  }
++}
 +
  DirectHandle<Script> WasmEngine::GetOrCreateScript(
      Isolate* isolate, const std::shared_ptr<NativeModule>& native_module,
 -    base::Vector<const char> source_url) {
 +    base::Vector<const char> source_url, v8::WasmModuleBytesOrigin origin) {
-+  // A live script of this module in this isolate means a module object was
-+  // made for it before, and the bytes went to the embedder then.
-+  bool reported_to_isolate = false;
++  DirectHandle<Script> script;
    {
      base::MutexGuard guard(&mutex_);
      DCHECK(isolates_.contains(isolate));
-@@ -1950,6 +1978,7 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+@@ -1949,16 +2013,15 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+         }
          return false;
        });
-       if (!matching_script.is_null()) return matching_script;
-+      reported_to_isolate = !handles.empty();
-       if (handles.empty()) {
+-      if (!matching_script.is_null()) return matching_script;
+-      if (handles.empty()) {
++      script = matching_script;
++      if (script.is_null() && handles.empty()) {
          scripts.erase(it);
        }
-@@ -1969,8 +1998,10 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
+     }
+   }
+-  // Temporarily release the mutex to let the GC collect native modules.
+-  DirectHandle<Script> script =
+-      CreateWasmScript(isolate, native_module, source_url);
+-  {
++  if (script.is_null()) {
++    // Temporarily release the mutex to let the GC collect native modules.
++    script = CreateWasmScript(isolate, native_module, source_url);
+     base::MutexGuard guard(&mutex_);
+     DCHECK(isolates_.contains(isolate));
+     std::vector<WeakScriptHandle>& handles =
+@@ -1969,8 +2032,14 @@ DirectHandle<Script> WasmEngine::GetOrCreateScript(
                                   handle.MatchesSourceUrl(source_url);
                          }));
      handles.emplace_back(script, isolate);
 -    return script;
    }
-+  // Outside the mutex: the embedder runs here.
-+  if (!reported_to_isolate) ReportModuleBytes(isolate, *native_module, origin);
++  // Every module object is reported, including the second one made from bytes
++  // this isolate already holds: the embedder decides what an earlier report of
++  // the same bytes means, because only it knows whether it kept them. Outside
++  // the mutex, since the embedder runs here.
++  ReportWasmModule(isolate, origin, v8::WasmModuleOutcome::kCompiled,
++                   native_module->wire_bytes(), script->id());
 +  return script;
  }
  
  std::shared_ptr<OperationsBarrier>
 diff --git a/src/wasm/wasm-engine.h b/src/wasm/wasm-engine.h
-index 492a5eb..b961d3f 100644
+index 492a5eb..e205eec 100644
 --- a/src/wasm/wasm-engine.h
 +++ b/src/wasm/wasm-engine.h
-@@ -16,6 +16,7 @@
+@@ -13,12 +13,16 @@
+ #include <map>
+ #include <memory>
+ #include <optional>
++#include <string>
++#include <string_view>
  #include <unordered_map>
  #include <unordered_set>
  
@@ -585,7 +944,49 @@ index 492a5eb..b961d3f 100644
  #include "src/base/platform/condition-variable.h"
  #include "src/base/platform/mutex.h"
  #include "src/base/unique-array.h"
-@@ -197,7 +198,11 @@ class V8_EXPORT_PRIVATE WasmEngine {
++#include "src/base/vector.h"
+ #include "src/compiler/wasm-call-descriptors.h"
+ #include "src/tasks/operations-barrier.h"
+ #include "src/wasm/canonical-types.h"
+@@ -174,6 +178,22 @@ class NativeModuleCache {
+ 
+ // The central data structure that represents an engine instance capable of
+ // loading, instantiating, and executing Wasm code.
++// Whether an embedder asked to be told of the modules this isolate is handed
++// (v8::WasmModuleBytesCallback and its enabled predicate). Cheap: callers use
++// it to skip reading bytes or building a message nobody will receive.
++V8_EXPORT_PRIVATE bool WasmModuleReportEnabled(Isolate* isolate);
++
++// Tells the embedder about one set of module bytes, in the context that is
++// running now. {script_id} is 0 when no module object was made. The bytes and
++// the message are borrowed for the call. Does nothing when no embedder asked,
++// and holds a pending exception across the callback.
++V8_EXPORT_PRIVATE void ReportWasmModule(Isolate* isolate,
++                                        v8::WasmModuleBytesOrigin origin,
++                                        v8::WasmModuleOutcome outcome,
++                                        base::Vector<const uint8_t> bytes,
++                                        int script_id,
++                                        std::string_view message = {});
++
+ class V8_EXPORT_PRIVATE WasmEngine {
+   class LogCodesTask;
+ 
+@@ -184,10 +204,12 @@ class V8_EXPORT_PRIVATE WasmEngine {
+   ~WasmEngine();
+ 
+   // Synchronously validates the given bytes. Returns whether the bytes
+-  // represent a valid encoded Wasm module.
++  // represent a valid encoded Wasm module. When they do not and
++  // {error_message} is given, it receives the reason.
+   bool SyncValidate(Isolate* isolate, WasmEnabledFeatures enabled,
+                     CompileTimeImports compile_imports,
+-                    base::Vector<const uint8_t> bytes);
++                    base::Vector<const uint8_t> bytes,
++                    std::string* error_message = nullptr);
+ 
+   // Synchronously compiles the given bytes that represent an encoded Wasm
+   // module.
+@@ -197,7 +219,11 @@ class V8_EXPORT_PRIVATE WasmEngine {
        base::UniqueArray<const uint8_t> bytes,
        // Optional source URL; needed when recompiling on flags mismatch
        // to preserve the original URL.
@@ -598,7 +999,7 @@ index 492a5eb..b961d3f 100644
  
    // Synchronously instantiate the given Wasm module with the given imports.
    MaybeDirectHandle<WasmInstanceObject> SyncInstantiate(
-@@ -211,7 +216,9 @@ class V8_EXPORT_PRIVATE WasmEngine {
+@@ -211,7 +237,9 @@ class V8_EXPORT_PRIVATE WasmEngine {
                      CompileTimeImports compile_imports,
                      std::shared_ptr<CompilationResultResolver> resolver,
                      base::UniqueArray<const uint8_t> bytes,
@@ -609,14 +1010,14 @@ index 492a5eb..b961d3f 100644
  
    // Begin an asynchronous instantiation of the given Wasm module.
    void AsyncInstantiate(Isolate* isolate,
-@@ -400,9 +407,14 @@ class V8_EXPORT_PRIVATE WasmEngine {
+@@ -400,9 +428,14 @@ class V8_EXPORT_PRIVATE WasmEngine {
                            std::vector<WasmCode*>& import_wrappers,
                            std::vector<WasmCode*>& stack_wrappers);
  
-+  // The one place every module object of an isolate comes from. The first
-+  // time an isolate holds a module (no live script of the module remains in
-+  // it), the module's wire bytes go to the embedder's
-+  // v8::WasmModuleBytesCallback with {origin}.
++  // The one place every module object of an isolate comes from. Each call,
++  // including one that finds the isolate's live script of the module, reports
++  // the module's wire bytes to the embedder's v8::WasmModuleBytesCallback with
++  // {origin}.
    DirectHandle<Script> GetOrCreateScript(Isolate*,
                                           const std::shared_ptr<NativeModule>&,
 -                                         base::Vector<const char> source_url);
@@ -625,7 +1026,7 @@ index 492a5eb..b961d3f 100644
  
    // Returns a barrier allowing background compile operations if valid and
    // preventing this object from being destroyed.
-@@ -462,7 +474,8 @@ class V8_EXPORT_PRIVATE WasmEngine {
+@@ -462,7 +495,8 @@ class V8_EXPORT_PRIVATE WasmEngine {
    AsyncCompileJob* CreateAsyncCompileJob(
        WasmEnabledFeatures enabled, CompileTimeImports compile_imports,
        base::UniqueArray<const uint8_t> bytes, const char* api_method_name,
@@ -636,10 +1037,74 @@ index 492a5eb..b961d3f 100644
    void TriggerCodeGC_Locked(size_t dead_code_limit);
    void TriggerGC(int8_t gc_sequence_index);
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index e930200..7fc4f8c 100644
+index e930200..8679bc3 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
-@@ -728,17 +728,6 @@ class WasmJSApiScope {
+@@ -7,6 +7,8 @@
+ #include <cinttypes>
+ #include <cstring>
+ #include <optional>
++#include <string>
++#include <string_view>
+ 
+ #include "include/v8-function.h"
+ #include "include/v8-persistent-handle.h"
+@@ -361,6 +363,54 @@ base::UniqueArray<const uint8_t> GetAndCopyFirstArgumentAsBytes(
+   return result;
+ }
+ 
++namespace {
++
++// The bytes of a call's first argument where it is a buffer, without copying
++// them. The pointer is good only until the call returns, which is as long as
++// the embedder's report needs it.
++bool FirstArgumentAsBytesView(const v8::FunctionCallbackInfo<v8::Value>& info,
++                              const uint8_t** start, size_t* length) {
++  v8::Local<v8::Value> source = info[0];
++  if (source->IsArrayBuffer()) {
++    Local<ArrayBuffer> buffer = Local<ArrayBuffer>::Cast(source);
++    auto backing_store = buffer->GetBackingStore();
++    *start = reinterpret_cast<const uint8_t*>(backing_store->Data());
++    *length = backing_store->ByteLength();
++    return true;
++  }
++  if (source->IsTypedArray()) {
++    Local<TypedArray> array = Local<TypedArray>::Cast(source);
++    auto backing_store = array->Buffer()->GetBackingStore();
++    *start = reinterpret_cast<const uint8_t*>(backing_store->Data()) +
++             array->ByteOffset();
++    *length = array->ByteLength();
++    return true;
++  }
++  return false;
++}
++
++// A call that ended before V8 decoded its bytes: a policy refusal, a buffer
++// that is empty or too large, or an options or imports argument that is not
++// acceptable. These checks come before V8 reads the bytes, so they are read
++// here, only when an embedder asked, and handed to its report. An argument
++// that is not a buffer carries no bytes, so nothing is reported for it.
++void ReportCallFailure(const v8::FunctionCallbackInfo<v8::Value>& info,
++                       i::Isolate* i_isolate, WasmModuleBytesOrigin origin,
++                       WasmModuleOutcome outcome, std::string_view message) {
++  if (!i::wasm::WasmModuleReportEnabled(i_isolate)) return;
++  const uint8_t* start = nullptr;
++  size_t length = 0;
++  if (!FirstArgumentAsBytesView(info, &start, &length)) return;
++  i::wasm::ReportWasmModule(i_isolate, origin, outcome,
++                            base::VectorOf(start, length), 0, message);
++}
++
++constexpr std::string_view kOptionsThrew =
++    "The compile options argument threw an exception.";
++constexpr std::string_view kImportsRefused = "Argument 1 must be an object";
++
++}  // namespace
++
+ namespace {
+ i::MaybeDirectHandle<i::JSReceiver> ImportsAsMaybeReceiver(Local<Value> ffi) {
+   if (ffi->IsUndefined()) return {};
+@@ -728,17 +778,6 @@ class WasmJSApiScope {
    ErrorThrower thrower_;
  };
  
@@ -657,7 +1122,21 @@ index e930200..7fc4f8c 100644
  }  // namespace
  
  // WebAssembly.compile(bytes, options) -> Promise
-@@ -774,8 +763,6 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -764,6 +803,8 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     i::DirectHandle<i::String> error =
+         i::wasm::ErrorStringForCodegen(i_isolate, native_context);
+     thrower.CompileError("%s", error->ToCString().get());
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kCompile,
++                      WasmModuleOutcome::kBlocked, thrower.error_msg());
+     resolver->OnCompilationFailed(thrower.Reify());
+     return;
+   }
+@@ -771,17 +812,20 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   base::UniqueArray<const uint8_t> bytes = GetAndCopyFirstArgumentAsBytes(
+       info, i::wasm::max_module_size(), &thrower);
+   if (bytes.empty()) {
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kCompile,
++                      WasmModuleOutcome::kInvalid, thrower.error_msg());
      resolver->OnCompilationFailed(thrower.Reify());
      return;
    }
@@ -666,7 +1145,16 @@ index e930200..7fc4f8c 100644
    auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
    CompileTimeImports compile_imports =
        i::WasmJs::CompileTimeImportsFromArgument(
-@@ -790,7 +777,8 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           Utils::OpenDirectHandle(*info[1]), i_isolate, enabled_features);
+   if (i_isolate->has_exception()) {
+     if (i_isolate->is_execution_terminating()) return;
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kCompile,
++                              WasmModuleOutcome::kFailed, bytes.as_vector(), 0,
++                              kOptionsThrew);
+     i::DirectHandle<i::JSAny> exception(Cast<i::JSAny>(i_isolate->exception()),
+                                         i_isolate);
+     i_isolate->clear_exception();
+@@ -790,7 +834,8 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    }
    i::wasm::GetWasmEngine()->AsyncCompile(
        i_isolate, enabled_features, std::move(compile_imports),
@@ -676,16 +1164,98 @@ index e930200..7fc4f8c 100644
  }
  
  void WasmStreamingCallbackForTesting(
-@@ -1007,8 +995,6 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -837,6 +882,11 @@ void StartAsyncCompilationWithResolver(
+     i::DirectHandle<i::String> error =
+         i::wasm::ErrorStringForCodegen(i_isolate, native_context);
+     thrower.CompileError("%s", error->ToCString().get());
++    // A streaming call has no bytes yet: they arrive with the response, which
++    // this refusal never reads. The refusal is still a record.
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kStreaming,
++                              WasmModuleOutcome::kBlocked, {}, 0,
++                              thrower.error_msg());
+     resolver->OnCompilationFailed(thrower.Reify());
+     return;
+   }
+@@ -848,6 +898,8 @@ void StartAsyncCompilationWithResolver(
+           enabled_features);
+   if (i_isolate->has_exception()) {
+     if (i_isolate->is_execution_terminating()) return;
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kStreaming,
++                              WasmModuleOutcome::kFailed, {}, 0, kOptionsThrew);
+     i::DirectHandle<i::JSAny> exception(Cast<i::JSAny>(i_isolate->exception()),
+                                         i_isolate);
+     i_isolate->clear_exception();
+@@ -938,6 +990,9 @@ void WebAssemblyValidateImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     js_api_scope.AssertException();
+     // Propagate anything except wasm exceptions.
+     if (!thrower.wasm_error()) return;
++    // An empty or oversized buffer is a record; the call answers false.
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kValidate,
++                      WasmModuleOutcome::kInvalid, thrower.error_msg());
+     // Clear wasm exceptions; return false instead.
+     thrower.Reset();
+     return_value.Set(v8::False(isolate));
+@@ -950,14 +1005,26 @@ void WebAssemblyValidateImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           Utils::OpenDirectHandle(*info[1]), i_isolate, enabled_features);
+   if (i_isolate->has_exception()) {
+     if (i_isolate->is_execution_terminating()) return;
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kValidate,
++                              WasmModuleOutcome::kFailed, bytes.as_vector(), 0,
++                              kOptionsThrew);
+     i_isolate->clear_exception();
+     return_value.Set(v8::False(isolate));
+     return;
+   }
  
-   if (bytes.empty()) return js_api_scope.AssertException();
++  // The reason is only worth building for an embedder that will receive it.
++  std::string error_message;
++  const bool report = i::wasm::WasmModuleReportEnabled(i_isolate);
+   bool validated = i::wasm::GetWasmEngine()->SyncValidate(
+       i_isolate, enabled_features, std::move(compile_imports),
+-      bytes.as_vector());
++      bytes.as_vector(), report ? &error_message : nullptr);
++  // Validation decodes the bytes and makes no module, so this is the only
++  // place they are reported: a record that the page asked about these bytes.
++  i::wasm::ReportWasmModule(
++      i_isolate, WasmModuleBytesOrigin::kValidate,
++      validated ? WasmModuleOutcome::kValidated : WasmModuleOutcome::kInvalid,
++      bytes.as_vector(), 0, error_message);
+ 
+   return_value.Set(validated);
+ }
+@@ -999,21 +1066,28 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+     i::DirectHandle<i::String> error =
+         i::wasm::ErrorStringForCodegen(i_isolate, native_context);
+     thrower.CompileError("%s", error->ToCString().get());
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kModule,
++                      WasmModuleOutcome::kBlocked, thrower.error_msg());
+     return;
+   }
+ 
+   base::UniqueArray<const uint8_t> bytes = GetAndCopyFirstArgumentAsBytes(
+       info, i::wasm::max_module_size(), &thrower);
+ 
+-  if (bytes.empty()) return js_api_scope.AssertException();
++  if (bytes.empty()) {
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kModule,
++                      WasmModuleOutcome::kInvalid, thrower.error_msg());
++    return js_api_scope.AssertException();
++  }
  
 -  NotifyWasmModuleBytes(i_isolate, isolate->GetCurrentContext(),
 -                        WasmModuleBytesOrigin::kModule, bytes.as_vector());
    auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
    CompileTimeImports compile_imports =
        i::WasmJs::CompileTimeImportsFromArgument(
-@@ -1021,7 +1007,7 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+           Utils::OpenDirectHandle(*info[1]), i_isolate, enabled_features);
+   if (i_isolate->has_exception()) {
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kModule,
++                              WasmModuleOutcome::kFailed, bytes.as_vector(), 0,
++                              kOptionsThrew);
+     // TODO(14179): Does this need different error message handling?
+     return;
+   }
+@@ -1021,7 +1095,7 @@ void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
  
    maybe_module_obj = i::wasm::GetWasmEngine()->SyncCompile(
        i_isolate, enabled_features, std::move(compile_imports), &thrower,
@@ -694,7 +1264,32 @@ index e930200..7fc4f8c 100644
  
    i::DirectHandle<i::WasmModuleObject> module_obj;
    if (!maybe_module_obj.ToHandle(&module_obj)) return;
-@@ -1356,8 +1342,6 @@ void WebAssemblyInstantiateImpl(
+@@ -1239,6 +1313,9 @@ void WebAssemblyInstantiateImpl(
+ 
+   if (!ffi->IsUndefined() && !ffi->IsObject()) {
+     thrower.TypeError("Argument 1 must be an object");
++    // Refused before V8 reads the bytes, which are the first argument.
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kInstantiate,
++                      WasmModuleOutcome::kFailed, kImportsRefused);
+     InstantiateModuleResultResolver::FailInstantiation(
+         isolate, context, instantiation_promise_resolver,
+         Utils::ToLocal(thrower.Reify()));
+@@ -1261,6 +1338,8 @@ void WebAssemblyInstantiateImpl(
+   base::UniqueArray<const uint8_t> bytes = GetAndCopyFirstArgumentAsBytes(
+       info, i::wasm::max_module_size(), &thrower);
+   if (bytes.empty()) {
++    ReportCallFailure(info, i_isolate, WasmModuleBytesOrigin::kInstantiate,
++                      WasmModuleOutcome::kInvalid, thrower.error_msg());
+     InstantiateModuleResultResolver::FailInstantiation(
+         isolate, context, instantiation_promise_resolver,
+         Utils::ToLocal(thrower.Reify()));
+@@ -1353,11 +1432,12 @@ void WebAssemblyInstantiateImpl(
+     i::DirectHandle<i::String> error =
+         i::wasm::ErrorStringForCodegen(i_isolate, native_context);
+     thrower.CompileError("%s", error->ToCString().get());
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kInstantiate,
++                              WasmModuleOutcome::kBlocked, bytes.as_vector(), 0,
++                              thrower.error_msg());
      compilation_resolver->OnCompilationFailed(thrower.Reify());
      return;
    }
@@ -703,7 +1298,17 @@ index e930200..7fc4f8c 100644
  
    auto enabled_features = WasmEnabledFeatures::FromIsolate(i_isolate);
    CompileTimeImports compile_imports =
-@@ -1375,7 +1359,7 @@ void WebAssemblyInstantiateImpl(
+@@ -1365,6 +1445,9 @@ void WebAssemblyInstantiateImpl(
+           Utils::OpenDirectHandle(*info[2]), i_isolate, enabled_features);
+   if (i_isolate->has_exception()) {
+     if (i_isolate->is_execution_terminating()) return;
++    i::wasm::ReportWasmModule(i_isolate, WasmModuleBytesOrigin::kInstantiate,
++                              WasmModuleOutcome::kFailed, bytes.as_vector(), 0,
++                              kOptionsThrew);
+     i::DirectHandle<i::JSAny> exception(Cast<i::JSAny>(i_isolate->exception()),
+                                         i_isolate);
+     i_isolate->clear_exception();
+@@ -1375,7 +1458,7 @@ void WebAssemblyInstantiateImpl(
    i::wasm::GetWasmEngine()->AsyncCompile(
        i_isolate, enabled_features, std::move(compile_imports),
        std::move(compilation_resolver), std::move(bytes),
@@ -729,7 +1334,7 @@ index 3e995ec..bb26da9 100644
        WasmModuleObject::New(isolate, script);
  
 diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
-index 08b08c4..a3de508 100644
+index 08b08c4..e8b4b6f 100644
 --- a/test/cctest/test-api.cc
 +++ b/test/cctest/test-api.cc
 @@ -34254,10 +34254,15 @@ namespace {
@@ -798,7 +1403,7 @@ index 08b08c4..a3de508 100644
    }
    ~RebCompiledScriptScope() {
      isolate_->SetCompiledScriptCallback(nullptr, nullptr);
-@@ -34462,6 +34483,550 @@ TEST(RebNativeCompiledScriptStreaming) {
+@@ -34462,6 +34483,827 @@ TEST(RebNativeCompiledScriptStreaming) {
    CHECK_EQ(v8::CompiledScriptKind::kModule, module.kind);
  }
  
@@ -1002,8 +1607,10 @@ index 08b08c4..a3de508 100644
 +  }
 +
 +  // The embedder callback, which Trusted Types and a CSP report-only path use.
++  // V8 asks it only where the context does not allow code generation outright,
++  // so the context keeps its switch off, as Blink leaves it.
 +  reb_compiled_scripts.clear();
-+  env->AllowCodeGenerationFromStrings(true);
++  env->AllowCodeGenerationFromStrings(false);
 +  isolate->SetModifyCodeGenerationFromStringsCallback(&RebRefuseStrings);
 +  CompileRun("try { eval('50 + 5'); } catch (e) {}");
 +  RebFailedCompile(v8::CompiledScriptKind::kEval,
@@ -1031,7 +1638,45 @@ index 08b08c4..a3de508 100644
 +    found_textless = true;
 +  }
 +  CHECK(found_textless);
++  // Function with an object argument the embedder refuses is refused at the
++  // argument, before any whole-function text exists. It is a record too, with
++  // no text and no script.
++  reb_compiled_scripts.clear();
++  CompileRun("try { new Function({}); } catch (e) {}");
++  bool found_function_object = false;
++  for (const RebCompiledScriptRecord& record : reb_compiled_scripts) {
++    if (record.outcome != v8::CompiledScriptOutcome::kBlocked) continue;
++    CHECK(record.kind == v8::CompiledScriptKind::kFunctionConstructor);
++    CHECK(record.source_empty);
++    CHECK_EQ(0, record.script_id);
++    found_function_object = true;
++  }
++  CHECK(found_function_object);
 +  isolate->SetModifyCodeGenerationFromStringsCallback(nullptr);
++}
++
++// A parse error is a SyntaxError of whichever realm owns the Function that
++// parsed. Function taken from another realm still reports a syntax error.
++TEST(RebNativeCompiledScriptCrossRealmSyntaxError) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Context> other = v8::Context::New(isolate);
++  RebCompiledScriptScope capture(isolate);
++  CHECK(env->Global()
++            ->Set(env.local(), v8_str("otherFunction"),
++                  other->Global()
++                      ->Get(other, v8_str("Function"))
++                      .ToLocalChecked())
++            .FromJust());
++  CompileRun("try { otherFunction('a', 'var if else'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                   v8::CompiledScriptOutcome::kSyntaxError, "var if else");
++  // The same call from this realm is the ordinary case.
++  reb_compiled_scripts.clear();
++  CompileRun("try { Function('a', 'var if else'); } catch (e) {}");
++  RebFailedCompile(v8::CompiledScriptKind::kFunctionConstructor,
++                   v8::CompiledScriptOutcome::kSyntaxError, "var if else");
 +}
 +
 +TEST(RebNativeCompiledScriptLoneSurrogateSource) {
@@ -1178,25 +1823,42 @@ index 08b08c4..a3de508 100644
 +#if V8_ENABLE_WEBASSEMBLY
 +namespace {
 +
-+// What V8 reported for each module object it made (include/v8-callbacks.h,
-+// WasmModuleBytesOrigin).
++// What V8 reported for each set of module bytes it was handed
++// (include/v8-callbacks.h, WasmModuleReport).
 +struct RebWasmBytesRecord {
 +  v8::WasmModuleBytesOrigin origin;
++  v8::WasmModuleOutcome outcome;
 +  std::vector<uint8_t> bytes;
++  int script_id;
++  std::string message;
 +  bool in_expected_context;
 +};
 +
 +std::vector<RebWasmBytesRecord> reb_wasm_bytes;
 +v8::Global<v8::Context> reb_wasm_bytes_context;
++bool reb_wasm_bytes_enabled = true;
 +
-+void RebRecordWasmBytes(v8::Local<v8::Context> context,
-+                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
-+                        size_t size) {
++void RebRecordWasmBytes(const v8::WasmModuleReport& report) {
 +  v8::Isolate* isolate = v8::Isolate::GetCurrent();
 +  reb_wasm_bytes.push_back(
-+      {origin, std::vector<uint8_t>(bytes, bytes + size),
++      {report.origin, report.outcome,
++       report.bytes == nullptr
++           ? std::vector<uint8_t>()
++           : std::vector<uint8_t>(report.bytes, report.bytes + report.size),
++       report.script_id,
++       report.message == nullptr
++           ? std::string()
++           : std::string(report.message, report.message_size),
 +       !reb_wasm_bytes_context.IsEmpty() &&
-+           context == reb_wasm_bytes_context.Get(isolate)});
++           report.context == reb_wasm_bytes_context.Get(isolate)});
++}
++
++bool RebWasmBytesEnabled() { return reb_wasm_bytes_enabled; }
++
++// The shape of a Content-Security-Policy check on WebAssembly.
++bool RebRefuseWasm(v8::Local<v8::Context> context,
++                   v8::Local<v8::String> source) {
++  return false;
 +}
 +
 +class RebWasmBytesScope {
@@ -1204,11 +1866,15 @@ index 08b08c4..a3de508 100644
 +  RebWasmBytesScope(v8::Isolate* isolate, v8::Local<v8::Context> context)
 +      : isolate_(isolate) {
 +    reb_wasm_bytes.clear();
++    reb_wasm_bytes_enabled = true;
 +    reb_wasm_bytes_context.Reset(isolate, context);
-+    isolate_->SetWasmModuleBytesCallback(RebRecordWasmBytes);
++    isolate_->SetWasmModuleBytesCallback(RebRecordWasmBytes,
++                                         RebWasmBytesEnabled);
 +  }
 +  ~RebWasmBytesScope() {
 +    isolate_->SetWasmModuleBytesCallback(nullptr);
++    isolate_->SetAllowWasmCodeGenerationCallback(nullptr);
++    reb_wasm_bytes_enabled = true;
 +    reb_wasm_bytes_context.Reset();
 +  }
 +
@@ -1228,17 +1894,26 @@ index 08b08c4..a3de508 100644
 +  return bytes;
 +}
 +
++// Bytes that are not a module: the version word is wrong.
++std::vector<uint8_t> RebInvalidWasmModule(uint8_t marker) {
++  return {0, 'a', 's', 'm', 2, marker, 0, 0};
++}
++
 +void RebSetWasmBytes(LocalContext* env, const char* global,
 +                     const std::vector<uint8_t>& bytes) {
 +  v8::Isolate* isolate = (*env).isolate();
 +  v8::Local<v8::ArrayBuffer> buffer =
 +      v8::ArrayBuffer::New(isolate, bytes.size());
-+  memcpy(buffer->Data(), bytes.data(), bytes.size());
++  if (!bytes.empty()) memcpy(buffer->Data(), bytes.data(), bytes.size());
 +  CHECK((*env)
 +            ->Global()
 +            ->Set((*env).local(), v8_str(global),
 +                  v8::Uint8Array::New(buffer, 0, bytes.size()))
 +            .FromJust());
++}
++
++bool RebContains(const std::string& text, const char* part) {
++  return text.find(part) != std::string::npos;
 +}
 +
 +// Runs the platform's foreground tasks until the page's own condition holds.
@@ -1268,38 +1943,236 @@ index 08b08c4..a3de508 100644
 +  CompileRun("var first = new WebAssembly.Module(moduleBytes);");
 +  CHECK_EQ(1u, reb_wasm_bytes.size());
 +  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kModule);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
 +  CHECK(reb_wasm_bytes[0].bytes == module);
++  CHECK_NE(0, reb_wasm_bytes[0].script_id);
++  CHECK(reb_wasm_bytes[0].message.empty());
 +  CHECK(reb_wasm_bytes[0].in_expected_context);
 +
-+  // The same module made again while the isolate still holds the first is
-+  // one module, so its bytes are not sent a second time.
++  // The same bytes loaded again while the isolate still holds the first are
++  // loaded again: V8 reports every one and leaves it to the embedder to know
++  // it already has the bytes. The module the isolate holds is the same one.
 +  CompileRun("var second = new WebAssembly.Module(moduleBytes);");
-+  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK_EQ(2u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kModule);
++  CHECK(reb_wasm_bytes[1].outcome == v8::WasmModuleOutcome::kCompiled);
++  CHECK(reb_wasm_bytes[1].bytes == module);
++  CHECK_EQ(reb_wasm_bytes[0].script_id, reb_wasm_bytes[1].script_id);
++  CHECK(reb_wasm_bytes[1].in_expected_context);
 +
 +  // WebAssembly.compile: an asynchronous compile of different bytes.
 +  const std::vector<uint8_t> compiled = RebWasmModule("compile-api");
 +  RebSetWasmBytes(&env, "compileBytes", compiled);
 +  CompileRun("var compiled; WebAssembly.compile(compileBytes).then(m => { compiled = m; });");
 +  RebPumpUntil(isolate, "compiled !== undefined");
-+  CHECK_EQ(2u, reb_wasm_bytes.size());
-+  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kCompile);
-+  CHECK(reb_wasm_bytes[1].bytes == compiled);
-+  CHECK(reb_wasm_bytes[1].in_expected_context);
++  CHECK_EQ(3u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[2].origin == v8::WasmModuleBytesOrigin::kCompile);
++  CHECK(reb_wasm_bytes[2].outcome == v8::WasmModuleOutcome::kCompiled);
++  CHECK(reb_wasm_bytes[2].bytes == compiled);
++  CHECK(reb_wasm_bytes[2].in_expected_context);
++
++  // A second compile of the same bytes is a second report, with the module
++  // the isolate already holds.
++  CompileRun("var compiledAgain; WebAssembly.compile(compileBytes).then(m => { compiledAgain = m; });");
++  RebPumpUntil(isolate, "compiledAgain !== undefined");
++  CHECK_EQ(4u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[3].origin == v8::WasmModuleBytesOrigin::kCompile);
++  CHECK(reb_wasm_bytes[3].bytes == compiled);
++  CHECK_EQ(reb_wasm_bytes[2].script_id, reb_wasm_bytes[3].script_id);
 +
 +  // WebAssembly.instantiate with bytes compiles and instantiates in one call.
 +  const std::vector<uint8_t> instantiated = RebWasmModule("instantiate-api");
 +  RebSetWasmBytes(&env, "instantiateBytes", instantiated);
 +  CompileRun("var result; WebAssembly.instantiate(instantiateBytes).then(r => { result = r; });");
 +  RebPumpUntil(isolate, "result !== undefined");
-+  CHECK_EQ(3u, reb_wasm_bytes.size());
-+  CHECK(reb_wasm_bytes[2].origin == v8::WasmModuleBytesOrigin::kInstantiate);
-+  CHECK(reb_wasm_bytes[2].bytes == instantiated);
-+  CHECK(reb_wasm_bytes[2].in_expected_context);
++  CHECK_EQ(5u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[4].origin == v8::WasmModuleBytesOrigin::kInstantiate);
++  CHECK(reb_wasm_bytes[4].outcome == v8::WasmModuleOutcome::kCompiled);
++  CHECK(reb_wasm_bytes[4].bytes == instantiated);
++  CHECK(reb_wasm_bytes[4].in_expected_context);
 +
 +  // Instantiating a module the page already holds makes no module object.
 +  CompileRun("var again; WebAssembly.instantiate(first).then(r => { again = r; });");
 +  RebPumpUntil(isolate, "again !== undefined");
++  CHECK_EQ(5u, reb_wasm_bytes.size());
++}
++
++TEST(RebNativeWasmBytesInvalidBytesAreRecorded) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++
++  // Bytes that are not a module throw, and V8 still hands them over, with the
++  // error it threw and no module object.
++  const std::vector<uint8_t> bad = RebInvalidWasmModule(1);
++  RebSetWasmBytes(&env, "badBytes", bad);
++  CompileRun("try { new WebAssembly.Module(badBytes); } catch (e) {}");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kModule);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kInvalid);
++  CHECK(reb_wasm_bytes[0].bytes == bad);
++  CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++  CHECK(RebContains(reb_wasm_bytes[0].message, "WebAssembly.Module()"));
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++
++  // The same holds for the asynchronous calls.
++  CompileRun("var rejected; WebAssembly.compile(badBytes).catch(e => { rejected = e; });");
++  RebPumpUntil(isolate, "rejected !== undefined");
++  CHECK_EQ(2u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kCompile);
++  CHECK(reb_wasm_bytes[1].outcome == v8::WasmModuleOutcome::kInvalid);
++  CHECK(reb_wasm_bytes[1].bytes == bad);
++  CHECK_EQ(0, reb_wasm_bytes[1].script_id);
++  CHECK(RebContains(reb_wasm_bytes[1].message, "WebAssembly.compile()"));
++  CHECK(reb_wasm_bytes[1].in_expected_context);
++
++  CompileRun("var rejected2; WebAssembly.instantiate(badBytes).catch(e => { rejected2 = e; });");
++  RebPumpUntil(isolate, "rejected2 !== undefined");
 +  CHECK_EQ(3u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[2].origin == v8::WasmModuleBytesOrigin::kInstantiate);
++  CHECK(reb_wasm_bytes[2].outcome == v8::WasmModuleOutcome::kInvalid);
++  CHECK(reb_wasm_bytes[2].bytes == bad);
++
++  // Bytes that fail again are reported again.
++  CompileRun("try { new WebAssembly.Module(badBytes); } catch (e) {}");
++  CHECK_EQ(4u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[3].outcome == v8::WasmModuleOutcome::kInvalid);
++
++  // An empty buffer is bytes that are not a module, with nothing to hash.
++  RebSetWasmBytes(&env, "emptyBytes", {});
++  CompileRun("try { new WebAssembly.Module(emptyBytes); } catch (e) {}");
++  CHECK_EQ(5u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[4].outcome == v8::WasmModuleOutcome::kInvalid);
++  CHECK(reb_wasm_bytes[4].bytes.empty());
++  CHECK(RebContains(reb_wasm_bytes[4].message, "empty"));
++
++  // An argument that is not a buffer carries no bytes, so nothing is reported.
++  CompileRun("try { new WebAssembly.Module(5); } catch (e) {}");
++  CHECK_EQ(5u, reb_wasm_bytes.size());
++}
++
++TEST(RebNativeWasmBytesRefusedByThePolicyAreRecorded) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++  isolate->SetAllowWasmCodeGenerationCallback(&RebRefuseWasm);
++
++  // The policy check comes before V8 reads the bytes argument, so the bytes
++  // are read for the report: a refused page is still a record of what it sent.
++  const std::vector<uint8_t> module = RebWasmModule("refused-api");
++  RebSetWasmBytes(&env, "refusedBytes", module);
++  CompileRun("try { new WebAssembly.Module(refusedBytes); } catch (e) {}");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kModule);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kBlocked);
++  CHECK(reb_wasm_bytes[0].bytes == module);
++  CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++  CHECK(!reb_wasm_bytes[0].message.empty());
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++
++  CompileRun("var blocked; WebAssembly.compile(refusedBytes).catch(e => { blocked = e; });");
++  RebPumpUntil(isolate, "blocked !== undefined");
++  CHECK_EQ(2u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kCompile);
++  CHECK(reb_wasm_bytes[1].outcome == v8::WasmModuleOutcome::kBlocked);
++  CHECK(reb_wasm_bytes[1].bytes == module);
++
++  CompileRun("var blocked2; WebAssembly.instantiate(refusedBytes).catch(e => { blocked2 = e; });");
++  RebPumpUntil(isolate, "blocked2 !== undefined");
++  CHECK_EQ(3u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[2].origin == v8::WasmModuleBytesOrigin::kInstantiate);
++  CHECK(reb_wasm_bytes[2].outcome == v8::WasmModuleOutcome::kBlocked);
++  CHECK(reb_wasm_bytes[2].bytes == module);
++
++  // A refusal compiles nothing, so the isolate holds no module and a later
++  // load of the same bytes, once the policy allows it, reports a module.
++  isolate->SetAllowWasmCodeGenerationCallback(nullptr);
++  CompileRun("var allowed = new WebAssembly.Module(refusedBytes);");
++  CHECK_EQ(4u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[3].outcome == v8::WasmModuleOutcome::kCompiled);
++  CHECK_NE(0, reb_wasm_bytes[3].script_id);
++}
++
++TEST(RebNativeWasmBytesRefusedBeforeTheyAreReadAreRecorded) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++
++  // instantiate checks its imports argument before it reads the bytes. The
++  // call throws, and the bytes the page sent are still handed over.
++  const std::vector<uint8_t> module = RebWasmModule("imports-refused");
++  RebSetWasmBytes(&env, "importsBytes", module);
++  CompileRun("var rejected; WebAssembly.instantiate(importsBytes, 5).catch(e => { rejected = e; });");
++  RebPumpUntil(isolate, "rejected !== undefined");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kInstantiate);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kFailed);
++  CHECK(reb_wasm_bytes[0].bytes == module);
++  CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++  CHECK(RebContains(reb_wasm_bytes[0].message, "Argument 1"));
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++}
++
++TEST(RebNativeWasmBytesValidateIsRecorded) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++
++  // WebAssembly.validate makes no module object, and a page can ask about any
++  // bytes, so every answer is a record.
++  const std::vector<uint8_t> good = RebWasmModule("validate-api");
++  RebSetWasmBytes(&env, "validBytes", good);
++  CHECK(CompileRun("WebAssembly.validate(validBytes)")->IsTrue());
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kValidate);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kValidated);
++  CHECK(reb_wasm_bytes[0].bytes == good);
++  CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++  CHECK(reb_wasm_bytes[0].message.empty());
++  CHECK(reb_wasm_bytes[0].in_expected_context);
++
++  const std::vector<uint8_t> bad = RebInvalidWasmModule(2);
++  RebSetWasmBytes(&env, "invalidBytes", bad);
++  CHECK(CompileRun("WebAssembly.validate(invalidBytes)")->IsFalse());
++  CHECK_EQ(2u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[1].origin == v8::WasmModuleBytesOrigin::kValidate);
++  CHECK(reb_wasm_bytes[1].outcome == v8::WasmModuleOutcome::kInvalid);
++  CHECK(reb_wasm_bytes[1].bytes == bad);
++  CHECK(!reb_wasm_bytes[1].message.empty());
++}
++
++TEST(RebNativeWasmBytesDisabledReportsNothing) {
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  v8::HandleScope scope(isolate);
++  RebWasmBytesScope capture(isolate, env.local());
++  // The predicate says no, so no path builds or sends a report, the failing
++  // and refused ones included.
++  reb_wasm_bytes_enabled = false;
++  const std::vector<uint8_t> good = RebWasmModule("disabled-api");
++  const std::vector<uint8_t> bad = RebInvalidWasmModule(3);
++  RebSetWasmBytes(&env, "disabledBytes", good);
++  RebSetWasmBytes(&env, "disabledBad", bad);
++  CompileRun("var m = new WebAssembly.Module(disabledBytes);");
++  CompileRun("try { new WebAssembly.Module(disabledBad); } catch (e) {}");
++  CHECK(CompileRun("WebAssembly.validate(disabledBytes)")->IsTrue());
++  CompileRun("var rejected; WebAssembly.compile(disabledBad).catch(e => { rejected = e; });");
++  RebPumpUntil(isolate, "rejected !== undefined");
++  CompileRun("var rejected2; WebAssembly.instantiate(disabledBytes, 5).catch(e => { rejected2 = e; });");
++  RebPumpUntil(isolate, "rejected2 !== undefined");
++  isolate->SetAllowWasmCodeGenerationCallback(&RebRefuseWasm);
++  CompileRun("try { new WebAssembly.Module(disabledBytes); } catch (e) {}");
++  CHECK(reb_wasm_bytes.empty());
++  // Switched on again, the next load is reported.
++  isolate->SetAllowWasmCodeGenerationCallback(nullptr);
++  reb_wasm_bytes_enabled = true;
++  CompileRun("var m2 = new WebAssembly.Module(disabledBytes);");
++  CHECK_EQ(1u, reb_wasm_bytes.size());
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
 +}
 +
 +TEST(RebNativeWasmBytesEmbedderCompile) {
@@ -1309,7 +2182,7 @@ index 08b08c4..a3de508 100644
 +  RebWasmBytesScope capture(isolate, env.local());
 +  // The call an ES module import of a .wasm file makes: no JavaScript API
 +  // call names it, and it does not check the code generation policy.
-+  env->AllowCodeGenerationFromStrings(false);
++  isolate->SetAllowWasmCodeGenerationCallback(&RebRefuseWasm);
 +  const std::vector<uint8_t> module = RebWasmModule("embedder-compile");
 +  v8::Local<v8::WasmModuleObject> compiled =
 +      v8::WasmModuleObject::Compile(isolate, {module.data(), module.size()})
@@ -1318,6 +2191,7 @@ index 08b08c4..a3de508 100644
 +  CHECK_EQ(1u, reb_wasm_bytes.size());
 +  CHECK(reb_wasm_bytes[0].origin ==
 +        v8::WasmModuleBytesOrigin::kEmbedderCompile);
++  CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
 +  CHECK(reb_wasm_bytes[0].bytes == module);
 +  CHECK(reb_wasm_bytes[0].in_expected_context);
 +  // The module's own bytes are what the embedder can read back, so the copy
@@ -1329,19 +2203,27 @@ index 08b08c4..a3de508 100644
 +  LocalContext env;
 +  v8::Isolate* isolate = env.isolate();
 +  v8::HandleScope scope(isolate);
-+  // With no callback set every module path still works and reports nothing.
++  // With no callback set every module path still works and reports nothing,
++  // the failing ones included.
 +  reb_wasm_bytes.clear();
 +  const std::vector<uint8_t> module = RebWasmModule("no-callback");
 +  RebSetWasmBytes(&env, "noCallbackBytes", module);
++  RebSetWasmBytes(&env, "noCallbackBad", RebInvalidWasmModule(4));
 +  CompileRun("var held = new WebAssembly.Module(noCallbackBytes);");
 +  CompileRun("var asyncHeld; WebAssembly.compile(noCallbackBytes).then(m => { asyncHeld = m; });");
 +  RebPumpUntil(isolate, "asyncHeld !== undefined");
++  CompileRun("try { new WebAssembly.Module(noCallbackBad); } catch (e) {}");
++  CHECK(CompileRun("WebAssembly.validate(noCallbackBad)")->IsFalse());
 +  CHECK(reb_wasm_bytes.empty());
-+  // A callback that is set afterwards hears only about modules made after it.
++  // A callback that is set afterwards hears of every load after it, including
++  // a load of bytes the isolate already holds.
 +  {
 +    RebWasmBytesScope capture(isolate, env.local());
 +    CompileRun("var held2 = new WebAssembly.Module(noCallbackBytes);");
-+    CHECK(reb_wasm_bytes.empty());
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kModule);
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
++    CHECK(reb_wasm_bytes[0].bytes == module);
 +  }
 +}
 +#endif  // V8_ENABLE_WEBASSEMBLY
@@ -1350,10 +2232,10 @@ index 08b08c4..a3de508 100644
    LocalContext env;
    v8::Isolate* isolate = env.isolate();
 diff --git a/test/cctest/wasm/test-streaming-compilation.cc b/test/cctest/wasm/test-streaming-compilation.cc
-index f7f19c5..79ab20f 100644
+index f7f19c5..d2465f5 100644
 --- a/test/cctest/wasm/test-streaming-compilation.cc
 +++ b/test/cctest/wasm/test-streaming-compilation.cc
-@@ -383,6 +383,55 @@ ZoneBuffer GetValidCompiledModuleBytes(v8::Isolate* isolate, Zone* zone,
+@@ -383,6 +383,66 @@ ZoneBuffer GetValidCompiledModuleBytes(v8::Isolate* isolate, Zone* zone,
    return result;
  }
  
@@ -1361,21 +2243,30 @@ index f7f19c5..79ab20f 100644
 +
 +struct RebWasmBytesRecord {
 +  v8::WasmModuleBytesOrigin origin;
++  v8::WasmModuleOutcome outcome;
 +  std::vector<uint8_t> bytes;
++  int script_id;
++  std::string message;
 +};
 +std::vector<RebWasmBytesRecord> reb_wasm_bytes;
 +
-+void RebRecordWasmBytes(v8::Local<v8::Context> context,
-+                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
-+                        size_t size) {
-+  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++void RebRecordWasmBytes(const v8::WasmModuleReport& report) {
++  reb_wasm_bytes.push_back(
++      {report.origin, report.outcome,
++       report.bytes == nullptr
++           ? std::vector<uint8_t>()
++           : std::vector<uint8_t>(report.bytes, report.bytes + report.size),
++       report.script_id,
++       report.message == nullptr
++           ? std::string()
++           : std::string(report.message, report.message_size)});
 +}
 +
 +}  // namespace
 +
 +// compileStreaming and instantiateStreaming hand V8 the module in pieces, so
 +// there is no call that holds the whole of it. The module is reported when it
-+// is made, once, with every byte, however the stream was cut.
++// is made, with every byte, however the stream was cut.
 +TEST_WITH_PLATFORM(RebNativeWasmBytesStreaming, MockPlatform) {
 +  if (i::v8_flags.memory_balancer) return;
 +  v8::Isolate* isolate = CcTest::isolate();
@@ -1399,6 +2290,8 @@ index f7f19c5..79ab20f 100644
 +    CHECK(tester.IsPromiseFulfilled());
 +    CHECK_EQ(1u, reb_wasm_bytes.size());
 +    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kStreaming);
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
++    CHECK_NE(0, reb_wasm_bytes[0].script_id);
 +    CHECK_EQ(size, reb_wasm_bytes[0].bytes.size());
 +    CHECK_EQ(0, memcmp(buffer.begin(), reb_wasm_bytes[0].bytes.data(), size));
 +  }
@@ -1409,7 +2302,116 @@ index f7f19c5..79ab20f 100644
  // Test that all bytes arrive before doing any compilation. FinishStream is
  // called immediately.
  STREAM_TEST(TestAllBytesArriveImmediatelyStreamFinishesFirst) {
-@@ -1279,7 +1328,8 @@ STREAM_TEST(TestIncrementalCaching) {
+@@ -481,6 +541,108 @@ ZoneBuffer GetModuleWithInvalidSection(Zone* zone) {
+   return buffer;
+ }
+ 
++// A stream whose module is invalid is still bytes V8 was handed. The whole of
++// them are reported with the error the promise is rejected with, however the
++// stream was cut, and no module object.
++TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingInvalid, MockPlatform) {
++  if (i::v8_flags.memory_balancer) return;
++  v8::Isolate* isolate = CcTest::isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = v8::Context::New(isolate);
++  v8::Context::Scope context_scope(context);
++  isolate->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++  reb_wasm_bytes.clear();
++  {
++    StreamTester tester(isolate);
++    ZoneBuffer buffer = GetModuleWithInvalidSection(tester.zone());
++    const size_t size = buffer.end() - buffer.begin();
++    CHECK_LT(2u, size);
++    tester.OnBytesReceived(buffer.begin(), size / 2);
++    tester.OnBytesReceived(buffer.begin() + size / 2, size - size / 2);
++    tester.FinishStream();
++    tester.RunCompilerTasks();
++    CHECK(tester.IsPromiseRejected());
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kStreaming);
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kInvalid);
++    CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++    CHECK(!reb_wasm_bytes[0].message.empty());
++    CHECK_EQ(size, reb_wasm_bytes[0].bytes.size());
++    CHECK_EQ(0, memcmp(buffer.begin(), reb_wasm_bytes[0].bytes.data(), size));
++  }
++  isolate->SetWasmModuleBytesCallback(nullptr);
++  reb_wasm_bytes.clear();
++}
++
++// A stream the embedder ends before the module is whole (a network error, a
++// closed page) is bytes V8 received, so they are reported as a failure.
++TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingAborted, MockPlatform) {
++  if (i::v8_flags.memory_balancer) return;
++  v8::Isolate* isolate = CcTest::isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = v8::Context::New(isolate);
++  v8::Context::Scope context_scope(context);
++  isolate->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++  reb_wasm_bytes.clear();
++  {
++    StreamTester tester(isolate);
++    const uint8_t bytes[] = {
++        WASM_MODULE_HEADER,                // module header
++        kTypeSectionCode,                  // section code
++        U32V_1(1 + SIZEOF_SIG_ENTRY_x_x),  // section size
++        U32V_1(1)                          // type count
++                                           // Type section is not yet complete.
++    };
++    tester.OnBytesReceived(bytes, arraysize(bytes));
++    tester.RunCompilerTasks();
++    tester.stream()->Abort();
++    tester.RunCompilerTasks();
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kStreaming);
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kFailed);
++    CHECK_EQ(0, reb_wasm_bytes[0].script_id);
++    CHECK(!reb_wasm_bytes[0].message.empty());
++    CHECK_EQ(arraysize(bytes), reb_wasm_bytes[0].bytes.size());
++    CHECK_EQ(0, memcmp(bytes, reb_wasm_bytes[0].bytes.data(), arraysize(bytes)));
++  }
++  // A stream that received nothing has no bytes to report.
++  reb_wasm_bytes.clear();
++  {
++    StreamTester tester(isolate);
++    tester.stream()->Abort();
++    tester.RunCompilerTasks();
++    CHECK(reb_wasm_bytes.empty());
++  }
++  isolate->SetWasmModuleBytesCallback(nullptr);
++  reb_wasm_bytes.clear();
++}
++
++// The same bytes streamed twice are two loads, so two reports.
++TEST_WITH_PLATFORM(RebNativeWasmBytesStreamingRepeated, MockPlatform) {
++  if (i::v8_flags.memory_balancer) return;
++  v8::Isolate* isolate = CcTest::isolate();
++  v8::HandleScope handle_scope(isolate);
++  v8::Local<v8::Context> context = v8::Context::New(isolate);
++  v8::Context::Scope context_scope(context);
++  isolate->SetWasmModuleBytesCallback(&RebRecordWasmBytes);
++  reb_wasm_bytes.clear();
++  for (int i = 0; i < 2; ++i) {
++    StreamTester tester(isolate);
++    ZoneBuffer buffer = GetValidModuleBytes(tester.zone());
++    tester.OnBytesReceived(buffer.begin(), buffer.end() - buffer.begin());
++    tester.FinishStream();
++    tester.RunCompilerTasks();
++    CHECK(tester.IsPromiseFulfilled());
++    CHECK_EQ(static_cast<size_t>(i) + 1, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[i].outcome == v8::WasmModuleOutcome::kCompiled);
++    CHECK_EQ(static_cast<size_t>(buffer.end() - buffer.begin()),
++             reb_wasm_bytes[i].bytes.size());
++  }
++  CHECK(reb_wasm_bytes[0].bytes == reb_wasm_bytes[1].bytes);
++  isolate->SetWasmModuleBytesCallback(nullptr);
++  reb_wasm_bytes.clear();
++}
++
+ // Test an error in a section, found by the ModuleDecoder.
+ STREAM_TEST(TestErrorInSectionStreamFinishesFirst) {
+   StreamTester tester(isolate);
+@@ -1279,7 +1441,8 @@ STREAM_TEST(TestIncrementalCaching) {
    IndirectHandle<WasmInstanceObject> instance;
    {
      DirectHandle<Script> script = GetWasmEngine()->GetOrCreateScript(
@@ -1434,7 +2436,7 @@ index 5b99f09..d550cc0 100644
  
    int func_offset =
 diff --git a/test/cctest/wasm/test-wasm-serialization.cc b/test/cctest/wasm/test-wasm-serialization.cc
-index 4ded28d..cc914af 100644
+index 4ded28d..2f01620 100644
 --- a/test/cctest/wasm/test-wasm-serialization.cc
 +++ b/test/cctest/wasm/test-wasm-serialization.cc
 @@ -6,6 +6,7 @@
@@ -1445,7 +2447,7 @@ index 4ded28d..cc914af 100644
  
  #include "include/v8-wasm.h"
  #include "src/api/api-inl.h"
-@@ -228,6 +229,49 @@ TEST(DeserializeValidModule) {
+@@ -228,6 +229,54 @@ TEST(DeserializeValidModule) {
    test.CollectGarbage();
  }
  
@@ -1453,20 +2455,21 @@ index 4ded28d..cc914af 100644
 +
 +struct RebWasmBytesRecord {
 +  v8::WasmModuleBytesOrigin origin;
++  v8::WasmModuleOutcome outcome;
 +  std::vector<uint8_t> bytes;
 +};
 +std::vector<RebWasmBytesRecord> reb_wasm_bytes;
 +
-+void RebRecordWasmBytes(v8::Local<v8::Context> context,
-+                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
-+                        size_t size) {
-+  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++void RebRecordWasmBytes(const v8::WasmModuleReport& report) {
++  reb_wasm_bytes.push_back(
++      {report.origin, report.outcome,
++       std::vector<uint8_t>(report.bytes, report.bytes + report.size)});
 +}
 +
 +}  // namespace
 +
 +// A module rebuilt from V8's code cache has no JavaScript call that names its
-+// bytes either. It is reported with the wire bytes the cache carried, once.
++// bytes either. It is reported with the wire bytes the cache carried.
 +TEST(RebNativeWasmBytesDeserialized) {
 +  WasmSerializationTest test;
 +  {
@@ -1481,11 +2484,15 @@ index 4ded28d..cc914af 100644
 +    CHECK_EQ(test.wire_bytes().size(), reb_wasm_bytes[0].bytes.size());
 +    CHECK_EQ(0, memcmp(test.wire_bytes().data(), reb_wasm_bytes[0].bytes.data(),
 +                       test.wire_bytes().size()));
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
 +    // The same module deserialized again while the isolate holds the first is
-+    // not a second module.
++    // another load, so another report.
 +    DirectHandle<WasmModuleObject> again;
 +    CHECK(test.Deserialize().ToHandle(&again));
-+    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK_EQ(2u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[1].origin ==
++          v8::WasmModuleBytesOrigin::kDeserialized);
++    CHECK(reb_wasm_bytes[1].bytes == reb_wasm_bytes[0].bytes);
 +    CcTest::isolate()->SetWasmModuleBytesCallback(nullptr);
 +  }
 +  reb_wasm_bytes.clear();
@@ -1496,7 +2503,7 @@ index 4ded28d..cc914af 100644
    WasmSerializationTest test;
    {
 diff --git a/test/cctest/wasm/test-wasm-shared-engine.cc b/test/cctest/wasm/test-wasm-shared-engine.cc
-index 33e2a8c..619748c 100644
+index 33e2a8c..b9f907e 100644
 --- a/test/cctest/wasm/test-wasm-shared-engine.cc
 +++ b/test/cctest/wasm/test-wasm-shared-engine.cc
 @@ -3,6 +3,7 @@
@@ -1507,7 +2514,7 @@ index 33e2a8c..619748c 100644
  
  #include "src/base/fpu.h"
  #include "src/base/unique-array.h"
-@@ -210,6 +211,67 @@ TEST(RunImported) {
+@@ -210,6 +211,74 @@ TEST(RunImported) {
    }
  }
  
@@ -1516,20 +2523,22 @@ index 33e2a8c..619748c 100644
 +// What V8 reported to the bytes callback of each isolate, in order.
 +struct RebWasmBytesRecord {
 +  v8::WasmModuleBytesOrigin origin;
++  v8::WasmModuleOutcome outcome;
 +  std::vector<uint8_t> bytes;
 +};
 +std::vector<RebWasmBytesRecord> reb_wasm_bytes;
 +
-+void RebRecordWasmBytes(v8::Local<v8::Context> context,
-+                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
-+                        size_t size) {
-+  reb_wasm_bytes.push_back({origin, std::vector<uint8_t>(bytes, bytes + size)});
++void RebRecordWasmBytes(const v8::WasmModuleReport& report) {
++  reb_wasm_bytes.push_back(
++      {report.origin, report.outcome,
++       std::vector<uint8_t>(report.bytes, report.bytes + report.size)});
 +}
 +
 +}  // namespace
 +
 +// A module another isolate made reaches this one through the engine, with no
-+// JavaScript call that names its bytes. It is reported once, with its origin.
++// JavaScript call that names its bytes. It is reported with its origin each
++// time the isolate makes a module object for it.
 +TEST(RebNativeWasmBytesImported) {
 +  SharedModule module;
 +  std::vector<uint8_t> wire_bytes;
@@ -1548,11 +2557,14 @@ index 33e2a8c..619748c 100644
 +          v8::WasmModuleBytesOrigin::kEmbedderCompile);
 +    wire_bytes.assign(module->wire_bytes().begin(), module->wire_bytes().end());
 +    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
-+    // Importing a module the isolate already holds makes no new module.
++    // Importing a module the isolate already holds is another load of it, so
++    // it is reported again, with the same bytes.
 +    reb_wasm_bytes.clear();
 +    DirectHandle<WasmInstanceObject> same = isolate.ImportInstance(module);
 +    CHECK_EQ(23, isolate.Run(same));
-+    CHECK(reb_wasm_bytes.empty());
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kImported);
++    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
 +  }
 +  {
 +    NewIsolateScope isolate;
@@ -1564,10 +2576,12 @@ index 33e2a8c..619748c 100644
 +    CHECK_EQ(1u, reb_wasm_bytes.size());
 +    CHECK(reb_wasm_bytes[0].origin == v8::WasmModuleBytesOrigin::kImported);
 +    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
-+    // Imported again while the isolate holds it: still one.
++    CHECK(reb_wasm_bytes[0].outcome == v8::WasmModuleOutcome::kCompiled);
++    // Imported again while the isolate holds it: reported again.
 +    reb_wasm_bytes.clear();
 +    isolate.ImportInstance(module);
-+    CHECK(reb_wasm_bytes.empty());
++    CHECK_EQ(1u, reb_wasm_bytes.size());
++    CHECK(reb_wasm_bytes[0].bytes == wire_bytes);
 +  }
 +  reb_wasm_bytes.clear();
 +}

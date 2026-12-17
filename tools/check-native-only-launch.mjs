@@ -626,6 +626,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     '--reb-js-dispatch-capture': ['REB_NATIVE_JS_DISPATCH_SITES', 'unset REB_NATIVE_JS_DISPATCH_SITES'],
     '--reb-js-invocation-capture': ['REB_NATIVE_JS_INVOCATION_SITES', 'unset REB_NATIVE_JS_INVOCATION_SITES'],
     '--reb-request-stacks': ['REB_NATIVE_REQUEST_STACKS=1', 'REB_NATIVE_REQUEST_STACKS=0'],
+    '--code-cache-source-hash-sha256': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
   };
   const prefix = 'REB_LIVE_SESSION_FAILURE: ';
   const optOuts = flags => flags.map(flag => settings[flag][1]).join(', ');
@@ -658,7 +659,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
       {cwd, encoding:'utf8', env:launchEnvironment(executable, requested)});
     const allScans = await lines(scans);
     return {...result, receipts: await lines(receipts), finished: await lines(finished), allScans,
-      scans: allScans.filter(line => line.includes(' -e reb_'))};
+      scans: allScans.filter(line => / -e (?:reb_|code_cache_source_hash_sha256 )/.test(line))};
   };
   const refused = (result, cause) => {
     assert.equal(result.status, 1, result.stderr);
@@ -835,9 +836,10 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
-  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict.
-  const completeFlags = [...packaged, '--reb-request-stacks'];
-  const completeNames = [...allNames, 'reb_request_stacks'];
+  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last
+  // strict, and the code cache source hash, which every V8 defines and which makes a cache check the text.
+  const completeFlags = [...packaged, '--reb-request-stacks', '--code-cache-source-hash-sha256'];
+  const completeNames = [...allNames, 'reb_request_stacks', 'code_cache_source_hash_sha256'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
   accepted(releaseResult, completeFlags, releaseWith.framework);

@@ -433,6 +433,14 @@ if [[ "${js_invocation_session_state}" == armed ]]; then
   add_native_js_flag --reb-js-invocation-capture \
     REB_NATIVE_JS_INVOCATION_SITES "unset REB_NATIVE_JS_INVOCATION_SITES"
 fi
+# A V8 code cache is accepted for any text of the same length unless V8 hashes
+# the text, so a complete recording asks for the hash: a script that ran from a
+# cache then ran the text its record digests, never a different one that only
+# had the same length.
+if [[ "${complete_recording:-0}" == 1 ]]; then
+  add_native_js_flag --code-cache-source-hash-sha256 \
+    REB_COMPLETE_RECORDING=1 REB_COMPLETE_RECORDING=0
+fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   require_brave_v8_flags
 fi

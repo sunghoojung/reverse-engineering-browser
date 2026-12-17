@@ -455,10 +455,12 @@ case above and needs a Brave built from this source.
   refuses, a `javascript:` URL it blocks. V8 never saw that text, so there is
   no compile to record. The CSP violation report is the evidence; this record
   is not claimed to cover it.
-- Whether V8 consumed a code cache built from different text. The record's
-  digest is of the text V8 compiled, and a cache is checked against the source
-  length and flags, not its hash. V8's `--code-cache-source-hash-sha256` makes it
-  check the hash, and the launcher does not pass it yet.
+- Whether V8 consumed a code cache built from different text, in a session that
+  is not a complete recording. The record's digest is of the text V8 compiled,
+  and V8 checks a cache against the source length and flags, not its hash. A
+  session started with `complete_recording` passes V8's
+  `--code-cache-source-hash-sha256`, which makes it check the hash, so there a
+  script that ran from a cache ran the text its record digests.
 - A call whose argument is not a buffer, which carries no module, and a
   stream the embedder aborted before it received a byte. V8 held nothing.
 - A failed compile whose source the page gave to a non-V8 path, such as a worker

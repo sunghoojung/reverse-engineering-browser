@@ -401,16 +401,17 @@ index 37a4484..51e2697 100644
  DEFINE_BOOL(cache_prototype_transitions, true, "cache prototype transitions")
  
 diff --git a/src/interpreter/bytecode-array-builder.cc b/src/interpreter/bytecode-array-builder.cc
-index 10402f2..170305f 100644
+index 10402f2..64e5b67 100644
 --- a/src/interpreter/bytecode-array-builder.cc
 +++ b/src/interpreter/bytecode-array-builder.cc
-@@ -1542,6 +1542,12 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::IncBlockCounter(
+@@ -1542,6 +1542,13 @@ BytecodeArrayBuilder& BytecodeArrayBuilder::IncBlockCounter(
    return *this;
  }
  
 +BytecodeArrayBuilder& BytecodeArrayBuilder::TraceEnter(
 +    uint32_t function_number) {
-+  OutputTraceEnter(function_number);
++  // The unsigned operand helper converts size_t and int, not uint32_t.
++  OutputTraceEnter(static_cast<size_t>(function_number));
 +  return *this;
 +}
 +
@@ -1795,10 +1796,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..08ec506
+index 0000000..60734c8
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,3030 @@
+@@ -0,0 +1,3029 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3293,7 +3294,7 @@ index 0000000..08ec506
 +    v8::Local<v8::Value> value = context->Global()
 +                                     ->Get(context, v8_str(isolate_, name))
 +                                     .ToLocalChecked();
-+    i::Handle<i::Object> object = v8::Utils::OpenHandle(*value);
++    i::DirectHandle<i::Object> object = v8::Utils::OpenDirectHandle(*value);
 +    if (!i::IsJSFinalizationRegistry(*object))
 +      return false;
 +    return i::JSFinalizationRegistry::Cleanup(
@@ -3401,9 +3402,8 @@ index 0000000..08ec506
 +        for (int slot = 0; slot < info->slot_count(); ++slot) {
 +          counts.push_back(info->slots_block_count(slot));
 +        }
-+        capture
-+            ->block_counts[{id, shared->function_literal_id(i::kRelaxedLoad)}] =
-+            counts;
++        capture->block_counts[{
++            id, shared->function_literal_id(v8::kRelaxedLoad)}] = counts;
 +      }
 +    }
 +  }
@@ -4335,7 +4335,7 @@ index 0000000..08ec506
 +      i::Handle<i::BytecodeArray> code =
 +          i::handle(shared->GetBytecodeArray(isolate), isolate);
 +      std::vector<uint8_t>& bytes =
-+          out[shared->function_literal_id(i::kRelaxedLoad)];
++          out[shared->function_literal_id(v8::kRelaxedLoad)];
 +      for (int at = 0; at < code->length(); ++at)
 +        bytes.push_back(code->get(at));
 +      for (i::interpreter::BytecodeArrayIterator iterator(code);
@@ -4472,7 +4472,7 @@ index 0000000..08ec506
 +    if (!i::IsBytecodeArray(object))
 +      continue;
 +    ++arrays;
-+    i::Tagged<i::BytecodeArray> code = i::Cast<i::BytecodeArray>(object);
++    i::Tagged<i::BytecodeArray> code = i::TrustedCast<i::BytecodeArray>(object);
 +    const bool traced =
 +        code->length() >= 6 &&
 +        code->get(0) ==

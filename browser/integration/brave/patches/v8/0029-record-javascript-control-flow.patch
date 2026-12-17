@@ -2170,10 +2170,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..0a49692
+index 0000000..31523fe
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,4617 @@
+@@ -0,0 +1,4677 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3381,6 +3381,66 @@ index 0000000..0a49692
 +    }
 +  }
 +
++  static bool NeverRunsJavaScript(const std::string& name) {
++    static const char* const kPrefixes[] = {"Star",
++                                            "Ldar",
++                                            "Mov",
++                                            "Jump",
++                                            "Return",
++                                            "IncBlockCounter",
++                                            "SuspendGenerator",
++                                            "ResumeGenerator",
++                                            "LdaZero",
++                                            "LdaSmi",
++                                            "LdaUndefined",
++                                            "LdaNull",
++                                            "LdaTheHole",
++                                            "LdaTrue",
++                                            "LdaFalse",
++                                            "LdaConstant",
++                                            "LdaContextSlot",
++                                            "LdaImmutableContextSlot",
++                                            "LdaCurrentContextSlot",
++                                            "LdaImmutableCurrentContextSlot"};
++    for (const char* prefix : kPrefixes) {
++      if (StartsWith(name, prefix))
++        return true;
++    }
++    return false;
++  }
++
++  // Whether the frame, standing at |standing|, can be what an entry of |route|
++  // names as its caller. The stream has no record of a return, so the frame
++  // on top may be one that finished with nothing more to decide, and the
++  // caller is then a frame below it that stands at the same offset. What the
++  // instruction can do tells them apart:
++  // - a mark(n) call runs no JavaScript, whatever stands below;
++  // - a direct call (route 0) and a host function that called back (route 2)
++  //   come from a call bytecode;
++  // - any route is out of the question for a bytecode that never runs user
++  //   code.
++  // Where both frames stand at a call that can reach JavaScript, the stream
++  // does not say which one made it (the contract's "Which frame called"), and
++  // the nearer frame is taken.
++  bool CanHaveCalled(const Frame& frame,
++                     const Instruction& standing,
++                     uint8_t route) const {
++    if (NeverRunsJavaScript(standing.info->name))
++      return false;
++    if ((route == 0 || route == 2) && !standing.is_call)
++      return false;
++    auto position =
++        frame.function->position_at.find(static_cast<int32_t>(standing.offset));
++    auto source = sources_.find(frame.function->def.script_id);
++    if (position != frame.function->position_at.end() &&
++        source != sources_.end()) {
++      int32_t number;
++      if (MarkAt(source->second, position->second, &number) && number >= 0)
++        return false;
++    }
++    return true;
++  }
++
 +  // Runs the top frame forward, through instructions that need nothing from
 +  // the stream, to |target|, where an exception left it.
 +  bool AdvanceTo(uint32_t target) {
@@ -3563,14 +3623,14 @@ index 0000000..0a49692
 +              Fail("an entry from Wasm names a JavaScript caller");
 +              return;
 +            }
-+            if (token->aux == 0 && !standing->is_call) {
-+              Fail("an entry called directly, from " + standing->info->name +
-+                   ", which is no call");
-+              return;
++            if (CanHaveCalled(top, *standing,
++                              static_cast<uint8_t>(token->aux))) {
++              if (!Enter(*token))
++                return;
++              continue;
 +            }
-+            if (!Enter(*token))
-+              return;
-+            continue;
++            // The top frame stands where the caller does but cannot have
++            // made the call: it finishes first, and a frame below made it.
 +          }
 +          if (token->aux == 3 && token->offset == kNone32 &&
 +              standing->is_call) {

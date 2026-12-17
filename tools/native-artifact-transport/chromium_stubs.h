@@ -134,6 +134,7 @@ struct TestThreadId {
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
   static void YieldCurrentThread() { std::this_thread::yield(); }
+  static void Sleep(TimeDelta duration) { std::this_thread::sleep_for(duration.ToChrono()); }
 };
 
 class FilePath {

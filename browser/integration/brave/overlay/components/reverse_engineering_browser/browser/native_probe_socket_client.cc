@@ -63,6 +63,9 @@ constexpr int kFlushPasses = 64;
 // Yields to a browser thread that claimed a ring slot and is still filling it,
 // before the tally counts the slot and goes on.
 constexpr std::uint32_t kClosedSlotYields = 256;
+// How often a quit that waits for the writer or the artifact channel looks at
+// them again. Short against the quit's bound, and one sleep is the whole cost.
+constexpr base::TimeDelta kQuitPollInterval = base::Milliseconds(2);
 // A burst wakes the writer thousands of times a second; the control files
 // change a few times a session.
 constexpr base::TimeDelta kControlFilePollInterval = base::Milliseconds(100);
@@ -419,12 +422,11 @@ void NativeProbeSocketClient::Run() {
       PollJsInvocationSites();
       next_file_poll = now + kControlFilePollInterval;
     }
-    // Both ways out of the loop set writer_finished_ and signal flushed_
-    // first, so a quit that is waiting on the writer wakes at once instead of
-    // waiting out its bound for a thread that has already gone.
+    // Both ways out of the loop set writer_finished_ first, so a quit that is
+    // waiting on the writer sees it at its next poll instead of waiting out
+    // its bound for a thread that has already gone.
     const auto lost_connection = [this] {
       writer_finished_.store(true, std::memory_order_release);
-      flushed_.Signal();
       browser_task_runner_->PostTask(
           FROM_HERE,
           base::BindOnce(&NativeProbeSocketClient::HandleDisconnect, base::Unretained(this)));
@@ -730,7 +732,6 @@ void NativeProbeSocketClient::FinishFlush() {
   }
   flush_succeeded_.store(ok, std::memory_order_release);
   writer_finished_.store(true, std::memory_order_release);
-  flushed_.Signal();
 }
 
 // The browser stream's own end record (protocol/README.md, "Capture stream
@@ -774,7 +775,14 @@ void NativeProbeSocketClient::FlushAtQuit(const base::TimeDelta timeout) {
   NativeProbeSession::Get().StopSession();
   flush_requested_.store(true, std::memory_order_release);
   wakeup_.Signal();
-  const bool writer_done = flushed_.TimedWait(timeout);
+  // The wait polls. The browser's main thread may not block on a
+  // synchronization primitive between BrowserMainLoop::PreMainMessageLoopRun
+  // and ShutdownThreadsAndCleanUp, which is where this runs, and a plain sleep
+  // is not one. The writer sets writer_finished_ however it ends.
+  while (!writer_finished_.load(std::memory_order_acquire) && base::TimeTicks::Now() < deadline) {
+    base::PlatformThread::Sleep(kQuitPollInterval);
+  }
+  const bool writer_done = writer_finished_.load(std::memory_order_acquire);
   const bool delivered = writer_done && flush_succeeded_.load(std::memory_order_acquire);
   const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
   const std::size_t artifacts = NativeArtifactSocketClient::Get().WaitUntilDrained(

@@ -179,7 +179,7 @@ class NativeProbeSocketClient final {
   // Records offered after the connection ended, by weight. See TransportLoss.
   std::atomic<std::uint64_t> lost_after_close_{0};
   // Written by the writer before it posts HandleDisconnect() or finishes a
-  // flush, and read after that post or after flushed_: records of the batch
+  // flush, and read after that post or after writer_finished_: records of the batch
   // the connection failed on, and the drops already sent as a gap.
   std::uint64_t unsent_in_flight_ = 0;
   // Records the writer has taken out of the ring or the spill and the socket
@@ -195,8 +195,6 @@ class NativeProbeSocketClient final {
   // Set by the writer when it returns, whichever way it ends.
   std::atomic<bool> writer_finished_{false};
   std::atomic<bool> flush_succeeded_{false};
-  base::WaitableEvent flushed_{base::WaitableEvent::ResetPolicy::MANUAL,
-                               base::WaitableEvent::InitialState::NOT_SIGNALED};
   // Written on the starting sequence before the writer starts. Only the
   // writer reads it until it posts HandleDisconnect() and returns, so the
   // descriptor is closed only after the writer has stopped using it.

@@ -26,6 +26,7 @@
 #include "base/logging.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/browser/native_local_ipc_client.h"
 
@@ -252,17 +253,21 @@ bool NativeArtifactSocketClient::IsConnected() const noexcept {
 }
 
 std::size_t NativeArtifactSocketClient::WaitUntilDrained(const base::TimeDelta timeout) {
-  base::AutoLock lock(lock_);
+  // Polls, because the caller is the browser's main thread at quit, which may
+  // not block on a synchronization primitive there; a plain sleep is not one.
   const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
-  while (state_.load(std::memory_order_relaxed) == State::kConnected &&
-         (!queue_.empty() || sending_)) {
-    const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
-    if (!remaining.is_positive()) {
-      break;
+  for (;;) {
+    std::size_t unfinished = 0;
+    {
+      base::AutoLock lock(lock_);
+      unfinished = queue_.size() + (sending_ ? 1U : 0U);
     }
-    drained_.TimedWait(remaining);
+    if (unfinished == 0 || state_.load(std::memory_order_acquire) != State::kConnected ||
+        base::TimeTicks::Now() >= deadline) {
+      return unfinished;
+    }
+    base::PlatformThread::Sleep(base::Milliseconds(2));
   }
-  return queue_.size() + (sending_ ? 1U : 0U);
 }
 
 NativeArtifactChannelState NativeArtifactSocketClient::state() const noexcept {
@@ -358,9 +363,6 @@ void NativeArtifactSocketClient::Run() {
       base::AutoLock lock(lock_);
       // Back for the next one: the last is sent and acknowledged or reported.
       sending_ = false;
-      if (queue_.empty()) {
-        drained_.Broadcast();
-      }
       while (queue_.empty() && state_.load(std::memory_order_relaxed) == State::kConnected) {
         wakeup_.Wait();
       }

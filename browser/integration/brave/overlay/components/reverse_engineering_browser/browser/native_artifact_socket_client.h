@@ -104,7 +104,9 @@ class NativeArtifactSocketClient final {
   // the receiver to acknowledge, every transfer queued so far. Returns the
   // transfers still queued or being sent, 0 when all were acknowledged. It
   // waits only on the writer thread, never on a message the caller handles,
-  // and ends early when the channel is no longer connected.
+  // and ends early when the channel is no longer connected. It sleeps in short
+  // steps instead of waiting on a condition variable: the main thread is not
+  // allowed to block on one at quit.
   [[nodiscard]] std::size_t WaitUntilDrained(base::TimeDelta timeout);
   void Stop();
 
@@ -132,8 +134,6 @@ class NativeArtifactSocketClient final {
 
   base::Lock lock_;
   base::ConditionVariable wakeup_{&lock_};
-  // Signalled by the writer when it has sent everything and the queue is empty.
-  base::ConditionVariable drained_{&lock_};
   // The writer holds a transfer it has not finished: set when it takes one off
   // the queue, cleared when it comes back for the next.
   bool sending_ GUARDED_BY(lock_) = false;

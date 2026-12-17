@@ -505,7 +505,10 @@ recorder can say that the thread had no stream.
 4. The sink V8 writes through is the ring. Every native event the thread emits
    is also appended as an `event` record before the shared queue takes it, so
    the copy exists when the queue is full. A Wasm batch record is appended as
-   its header only: the Wasm records of the stream hold the rest.
+   its header only: the Wasm records of the stream hold the rest. An event with
+   no sequence number (0: its stream has ended and no successor is bound), and
+   one the sink turns away before the queue (the sink counts it, in the
+   stream's refused records), is in no stream and is not copied.
 5. When the isolate is destroyed the thread appends `stream_end` with reason 1,
    detaches the sink, stores what V8 discarded since the stream ended or gave up
    in the header's `discarded` field, and stores state 2 (a stream that gave up

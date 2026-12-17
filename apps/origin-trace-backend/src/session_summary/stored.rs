@@ -5,6 +5,7 @@ use crate::{
     event_index::{self, Totals},
     index_db::{Position, SqlResult},
     request_tabs,
+    session_completeness::{ExclusionCount, ExclusionRecords},
 };
 use rusqlite::Connection;
 use serde_json::{Value, json};
@@ -22,6 +23,10 @@ pub(super) struct Stored {
     frames: Vec<Value>,
     frames_total: u64,
     pub(super) exclusions: BTreeMap<u8, u64>,
+    /// The capture_exclusion records, by (session, carrier, process): the
+    /// stream that carries them and the process whose requests they count,
+    /// each with its classes and the browser's newest count for each.
+    pub(super) exclusion_records: ExclusionRecords,
     /// artifact_capture_failed reasons, most frequent first.
     pub(super) failures: Vec<(String, u64)>,
     pub(super) content: Vec<(String, String, u64)>,
@@ -44,6 +49,8 @@ impl Stored {
                 named_gaps: Vec::new(),
                 broker_refusals: Vec::new(),
                 malformed_lines: 0,
+                lines: 0,
+                duplicate_identities: 0,
             },
             total: 0,
             first: None,
@@ -54,6 +61,7 @@ impl Stored {
             frames: Vec::new(),
             frames_total: 0,
             exclusions: BTreeMap::new(),
+            exclusion_records: ExclusionRecords::new(),
             failures: Vec::new(),
             content: Vec::new(),
             unattributed_blocks: 0,
@@ -177,6 +185,33 @@ impl Stored {
             };
             *total = total.saturating_add(count);
         }
+        let mut exclusion_records = ExclusionRecords::new();
+        for (session, carrier, process, class, count) in connection
+            .prepare_cached(
+                "SELECT session, carrier, process, class, count FROM exclusion_records
+                 ORDER BY session, carrier, process, class",
+            )
+            .sql()?
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, i64>(0)? as u64,
+                    row.get::<_, i64>(1)? as u64,
+                    row.get::<_, i64>(2)? as u64,
+                    row.get::<_, u8>(3)?,
+                    row.get::<_, i64>(4)? as u64,
+                ))
+            })
+            .sql()?
+            .map(|row| row.sql())
+            .collect::<Result<Vec<_>>>()?
+        {
+            if let Some((class, unit)) = super::exclusion_class(class) {
+                exclusion_records
+                    .entry((session, carrier, process))
+                    .or_default()
+                    .push(ExclusionCount { class, unit, count });
+            }
+        }
         let refusals =
             rows("SELECT category, reason, count FROM summary_refusals ORDER BY category, reason")?;
         let mut failures = refusals
@@ -199,6 +234,7 @@ impl Stored {
             frames,
             frames_total: number("SELECT count(*) FROM summary_frames")?,
             exclusions,
+            exclusion_records,
             failures,
             content: refusals
                 .into_iter()

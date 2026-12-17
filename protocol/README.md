@@ -56,6 +56,15 @@ stores in place of one it refused at validation: the reason, the refused
 header fields as read, never the refused bytes, and how it closes the refused
 record's sequence hole.
 
+[Capture completeness v1](capture-completeness-v1.md) defines how a stored
+session says whether it holds everything its capture produced: the browser's
+`capture_stream_end` record (type 54) with each stream's first and last
+sequence number and its drop, burned, refused and unpublished counts, the stop
+records the broker and the receiver write as their last act and how the broker
+drains a connected browser before it writes its own, the launcher's capture
+configuration, the clear journal, and the verdict and cause codes computed
+from them.
+
 [Native debugger pause v1](native-debugger-pause-v1.md) defines the pausing
 debugger: its command socket, the one confirmed document, breakpoints,
 stepping, bounded ephemeral paused values, the visible lease that resumes a
@@ -487,6 +496,7 @@ counterpart.
 | 51 | `script_compiled` | `include/reb/compiled_script.hpp` | [native compiled scripts](native-compiled-scripts-v2.md) |
 | 52 | `memory_cache_reuse` | `include/reb/network_scope.hpp` | [native network v3](native-network-v3.md#memory_cache_reuse-type-52) |
 | 53 | `broker_refusal` | `include/reb/broker_refusal.hpp` | [broker refusal v1](broker-refusal-v1.md) |
+| 54 | `capture_stream_end` | `include/reb/capture_stream_end.hpp` | [capture completeness v1](capture-completeness-v1.md#the-browsers-end-record-capture_stream_end-type-54) |
 | 66 | `debugger_attached` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |
 | 67 | `debugger_paused` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |
 | 68 | `debugger_resumed` | `include/reb/debugger_pause.hpp` | [native debugger pause v1](native-debugger-pause-v1.md) |

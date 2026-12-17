@@ -11,7 +11,7 @@ use crate::{
     event_index::{self, Indexes},
     index_db::{self, Position, SqlResult},
     request_tabs::RequestTabs,
-    session_context,
+    session_completeness, session_context,
 };
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod completeness;
 mod event_counts;
 mod exclusions;
 mod header_coverage;
@@ -30,6 +31,7 @@ mod stored;
 #[cfg(test)]
 mod tests;
 
+pub use completeness::{completeness, read_files as completeness_files};
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
@@ -54,6 +56,9 @@ pub const FOLD: Duration = Duration::from_secs(1);
 /// Live state the backend knows outside the stores.
 pub struct CaptureState<'a> {
     pub instance_id: &'a str,
+    /// The event store, which the completeness verdict reads the stop records
+    /// beside, and the artifact store's own records.
+    pub store: &'a Path,
     pub capture_mode: &'a str,
     pub broker_connected: bool,
     pub capture_stopped: bool,
@@ -185,10 +190,19 @@ pub fn build(
     deadline: Instant,
 ) -> Result<Value> {
     let manifest = artifact_lookup::summary(artifacts, ARTIFACTS, deadline)?;
-    let (position, stopped, stored) = match indexes.summary_index(deadline)? {
+    // Read before the event index is, as the verdict's own read does.
+    let files = completeness::read_files(state.store, artifacts, false);
+    let (position, stopped, stored, ends, names, indexed) = match indexes.summary_index(deadline)? {
         Some(index) => {
             let stored = Stored::read(index.connection, &index.position)?;
-            (index.position, index.stopped, stored)
+            let ends = event_index::ends(index.connection)?;
+            let names = completeness::names(
+                index.connection,
+                &index.position,
+                index.stopped.as_ref().map(|error| error.message.as_str()),
+                &files,
+            )?;
+            (index.position, index.stopped, stored, ends, names, true)
         }
         None => (
             Position {
@@ -200,6 +214,9 @@ pub fn build(
             },
             None,
             Stored::empty(),
+            event_index::Ends::default(),
+            None,
+            false,
         ),
     };
     let events_scope = if stopped.is_some() {
@@ -588,9 +605,24 @@ pub fn build(
             item
         })
         .collect::<Vec<_>>();
+    // The same position the counts above describe, so the two never disagree.
+    let completeness = session_completeness::digest(&if indexed {
+        completeness::assess(
+            &stored,
+            &ends,
+            &position,
+            stopped.as_ref().map(|error| error.message.as_str()),
+            names.as_ref(),
+            &files,
+            state.broker_connected,
+        )
+    } else {
+        session_completeness::no_store()
+    });
     Ok(json!({
         "protocol_version": 2,
         "instance_id": state.instance_id,
+        "completeness": completeness,
         "capture_mode": state.capture_mode,
         "live_admission": session_context::live_admission(state.capture_mode, state.broker_connected),
         "broker_connected": state.broker_connected,

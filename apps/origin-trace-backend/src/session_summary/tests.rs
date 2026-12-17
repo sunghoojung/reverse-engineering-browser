@@ -135,6 +135,7 @@ fn summary_counts_frames_gaps_and_names_what_went_wrong() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
+        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,
@@ -172,19 +173,17 @@ fn summary_counts_frames_gaps_and_names_what_went_wrong() {
 #[test]
 fn an_empty_idle_store_explains_itself() {
     let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
     let state = CaptureState {
         instance_id: "1:2",
+        store: &store,
         capture_mode: "idle",
         broker_connected: false,
         capture_stopped: false,
         artifact_receiver_configured: false,
         artifact_receiver_connected: false,
     };
-    let summary = summarize(
-        &root.path().join("events.jsonl"),
-        &root.path().join("artifacts"),
-        &state,
-    );
+    let summary = summarize(&store, &root.path().join("artifacts"), &state);
     assert_eq!(summary["events"]["total"], "0");
     assert_eq!(summary["events"]["scope"], "store");
     assert_eq!(summary["checks"][0]["code"], "capture_not_live");

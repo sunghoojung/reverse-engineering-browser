@@ -40,6 +40,10 @@ pub(super) struct EventFold {
     drops: u64,
     drops_saturated: bool,
     malformed: u64,
+    /// Non-blank lines folded, whatever they hold.
+    lines: u64,
+    /// Records whose identity an earlier record held.
+    duplicates: u64,
     summary: session_summary::Fold,
 }
 
@@ -153,6 +157,7 @@ impl EventFold {
             .exists(identity)
             .sql()?;
         if duplicate {
+            self.duplicates += 1;
             if counted {
                 self.sequence(transaction, reference, false)?;
             }
@@ -190,12 +195,38 @@ impl EventFold {
                 kind
             ])
             .sql()?;
+        // Only a record the store holds once counts as an end: a replayed
+        // line is damage, and must not be counted as a second span.
+        if counted {
+            stream_end(transaction, event, reference, start)?;
+        }
         Ok(())
     }
 }
 
 fn identifier(value: &Value) -> i64 {
     value.as_str().map_or(0, number)
+}
+
+/// An artifact a valid event names in its header is an artifact the browser
+/// meant to store, so its id is kept for the manifest to be compared with. A
+/// `artifact_capture_failed` event is the browser's own account that the
+/// artifact is not stored, and says so.
+fn artifact_ref(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
+    let artifact = identifier(&event["artifact_id"]);
+    if artifact == 0 {
+        return Ok(());
+    }
+    let failed = i64::from(event["type"] == "artifact_capture_failed");
+    transaction
+        .prepare_cached(
+            "INSERT INTO artifact_refs(artifact, failed) VALUES (?1, ?2)
+             ON CONFLICT(artifact) DO UPDATE SET failed = max(failed, excluded.failed)",
+        )
+        .sql()?
+        .execute(params![artifact, failed])
+        .sql()?;
+    Ok(())
 }
 
 /// A valid debugger observation counts for its native frame, and a request a
@@ -252,6 +283,46 @@ fn thread_record(transaction: &Transaction<'_>, event: &Value, start: u64) -> Re
     Ok(())
 }
 
+/// Every valid end record is kept as its own span: one row per record, so a
+/// stream with several spans, or one restated after a stall, is checked span
+/// by span and never by the last record alone.
+fn stream_end(
+    transaction: &Transaction<'_>,
+    event: &Value,
+    reference: &Reference,
+    start: u64,
+) -> Result<()> {
+    let Some(end) = crate::capture_end::decode(event) else {
+        return Ok(());
+    };
+    // The payload numbers reasons from 1.
+    let reason = end.reason as i64 + 1;
+    transaction
+        .prepare_cached(
+            "INSERT INTO capture_end_spans(start, session, process, carrier, sequence, first, last,
+                 drops, burned, refused, unpublished, excluded, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+        )
+        .sql()?
+        .execute(params![
+            start as i64,
+            identifier(&event["session_id"]),
+            i64::from(end.process),
+            i64::from(reference.1),
+            number(&reference.2),
+            index_db::key(end.first),
+            index_db::key(end.last),
+            index_db::key(end.drops),
+            index_db::key(end.burned),
+            index_db::key(end.refused),
+            index_db::key(end.unpublished),
+            index_db::key(end.excluded),
+            reason
+        ])
+        .sql()?;
+    Ok(())
+}
+
 /// A renderer that ran out of its observation budget leaves one named gap.
 fn budget_gap(transaction: &Transaction<'_>, event: &Value, start: u64) -> Result<()> {
     if event_window::named_gap(event).is_some_and(|named| {
@@ -293,12 +364,14 @@ impl index_db::Fold for EventFold {
         // The totals skip what the polling window skips: a line that is not a
         // valid event counts as unreadable, though a trace still reads it.
         let counted = |event: &Value| crate::app::validate_event(event).is_ok();
+        self.lines += 1;
         match event(line) {
             Ok(Event::Record(reference, event)) => {
                 let counted = counted(&event);
                 self.malformed += u64::from(!counted);
                 if counted {
                     self.summary.record(&event);
+                    artifact_ref(transaction, &event)?;
                     thread_record(transaction, &event, start)?;
                     if let Some((category, reason)) = broker_refusal::reason(&event) {
                         broker_refusal::count(&mut self.refusals, category, reason, 1);
@@ -313,6 +386,7 @@ impl index_db::Fold for EventFold {
             }) => {
                 if counted(&event) {
                     self.summary.record(&event);
+                    artifact_ref(transaction, &event)?;
                     self.gap(transaction, &reference, &event)?;
                     budget_gap(transaction, &event, start)?;
                 } else {
@@ -394,11 +468,14 @@ impl index_db::Fold for EventFold {
         event_window::add(&mut drops, &mut saturated, self.drops);
         transaction
             .execute(
-                "UPDATE totals SET drops = ?1, drops_saturated = ?2, malformed = ?3 WHERE id = 0",
+                "UPDATE totals SET drops = ?1, drops_saturated = ?2, malformed = ?3,
+                     lines = lines + ?4, duplicates = duplicates + ?5 WHERE id = 0",
                 params![
                     drops as i64,
                     saturated || self.drops_saturated,
-                    (malformed as u64).saturating_add(self.malformed) as i64
+                    (malformed as u64).saturating_add(self.malformed) as i64,
+                    index_db::key(self.lines),
+                    index_db::key(self.duplicates)
                 ],
             )
             .sql()?;

@@ -29,6 +29,7 @@ Recipes for the calls are in the [agent cookbook](agent-cookbook.md).
 | --- | --- | --- | --- |
 | Session identity, capture mode, capture options, admission | `get_session_context` | R | Covered; now also reports `mcp_admission` (the level) |
 | What a capture recorded, gaps, checks | `get_session_summary` | R | Covered |
+| Whether the stored session holds everything its capture produced, and what is missing, lost or left out | `get_session_completeness` (the verdict is also in `get_session_summary`) | R | Covered |
 | Backend health and local store paths | `get_health` | F | Covered; in the dock only at Full access, because it names local paths |
 | Capture state in the sidebar | `get_session_context`, `get_session_summary` | R | Covered |
 | Stop probes, Clear events (Fingerprinting buttons) | `capture_action` `stop`, `clear` | A | Covered |

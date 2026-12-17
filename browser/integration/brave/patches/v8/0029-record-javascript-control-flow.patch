@@ -2498,10 +2498,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..1555e06
+index 0000000..e0743a2
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,6357 @@
+@@ -0,0 +1,6346 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4523,7 +4523,7 @@ index 0000000..1555e06
 +  int LastScriptId() {
 +    v8::Isolate::Scope isolate_scope(isolate_);
 +    v8::HandleScope handles(isolate_);
-+    return scripts_.back().Get(isolate_)->GetId();
++    return scripts_.back().Get(isolate_)->ScriptId();
 +  }
 +  int LastModuleScriptId() {
 +    v8::Isolate::Scope isolate_scope(isolate_);
@@ -4550,7 +4550,7 @@ index 0000000..1555e06
 +      }
 +    }
 +    scripts_.emplace_back(isolate_, unbound);
-+    *script_id = unbound->GetId();
++    *script_id = unbound->ScriptId();
 +    for (const size_t index : contexts) {
 +      v8::Local<v8::Context> context = contexts_[index].Get(isolate_);
 +      v8::Context::Scope context_scope(context);
@@ -4580,7 +4580,7 @@ index 0000000..1555e06
 +      return result;
 +    }
 +    scripts_.emplace_back(isolate_, script->GetUnboundScript());
-+    *script_id = script->GetUnboundScript()->GetId();
++    *script_id = script->GetUnboundScript()->ScriptId();
 +    {
 +      i::Isolate* internal_isolate = internal();
 +      i::DisallowGarbageCollection no_gc;
@@ -4818,7 +4818,7 @@ index 0000000..1555e06
 +
 +  // Runs the source |text| makes, inside the scopes of the run, as a classic
 +  // script named |name| (none when null) or a module.
-+  RunResult ExecuteText(const std::function<v8::Local<v8::String>()>& text,
++  RunResult ExecuteText(const std::function<v8::Local<v8::String>()>& make,
 +                        size_t context_index,
 +                        bool is_module,
 +                        const char* name) {
@@ -4832,7 +4832,7 @@ index 0000000..1555e06
 +    if (is_module) {
 +      v8::ScriptOrigin origin(v8_str(isolate_, "module.js"), 0, 0, false, -1,
 +                              v8::Local<v8::Value>(), false, false, true);
-+      v8::ScriptCompiler::Source compiler_source(text(), origin);
++      v8::ScriptCompiler::Source compiler_source(make(), origin);
 +      v8::Local<v8::Module> compiled;
 +      if (v8::ScriptCompiler::CompileModule(isolate_, &compiler_source)
 +              .ToLocal(&compiled) &&
@@ -4845,11 +4845,11 @@ index 0000000..1555e06
 +      bool compiled;
 +      if (name != nullptr) {
 +        v8::ScriptOrigin origin(v8_str(isolate_, name));
-+        v8::ScriptCompiler::Source compiler_source(text(), origin);
++        v8::ScriptCompiler::Source compiler_source(make(), origin);
 +        compiled = v8::ScriptCompiler::Compile(context, &compiler_source)
 +                       .ToLocal(&script);
 +      } else {
-+        compiled = v8::Script::Compile(context, text()).ToLocal(&script);
++        compiled = v8::Script::Compile(context, make()).ToLocal(&script);
 +      }
 +      if (compiled) {
 +        scripts_.emplace_back(isolate_, script->GetUnboundScript());
@@ -6642,10 +6642,8 @@ index 0000000..1555e06
 +void PrintStackStats(const char* label) {
 +  std::printf(
 +      "REB_JS_STACKS %s stacks_compared=%llu frames_compared=%llu "
-+      "deepest=%llu
-+      ",
-+      label,
-+      static_cast<unsigned long long>(g_stack_stats.stacks),
++      "deepest=%llu\n",
++      label, static_cast<unsigned long long>(g_stack_stats.stacks),
 +      static_cast<unsigned long long>(g_stack_stats.frames),
 +      static_cast<unsigned long long>(g_stack_stats.deepest));
 +}
@@ -8045,10 +8043,8 @@ index 0000000..1555e06
 +  const RunResult outcome = run.Script(test.source);
 +  std::string problems;
 +  if (!outcome.ok)
-+    problems += "  the program failed: " + outcome.error +
-+                "
-+                ";
-+                const Capture capture = run.Finish();
++    problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
 +  const Verdict verdict = Verify(run, capture);
 +  problems += verdict.problems;
 +  const DecodeResult& decoded = verdict.decoded;
@@ -8062,15 +8058,11 @@ index 0000000..1555e06
 +  if (decoded.mark_stacks.size() != run.marks.size() ||
 +      run.mark_stacks.size() != run.marks.size() || run.marks.empty() ||
 +      decoded.mark_stacks[deepest].frames.size() < 3) {
-+    problems +=
-+        "  there are no stacks to mutate
-+        ";
++    problems += "  there are no stacks to mutate\n";
 +  } else {
 +    if (!CompareStacks(run, decoded).empty())
-+      problems +=
-+          "  the stacks of the unmutated decoding differ
-+          ";
-+          int caught = 0;
++      problems += "  the stacks of the unmutated decoding differ\n";
++    int caught = 0;
 +    const char* names[] = {"another position", "another script",
 +                           "a missing caller", "an added caller",
 +                           "two frames swapped"};
@@ -8096,21 +8088,18 @@ index 0000000..1555e06
 +      }
 +      if (frames == decoded.mark_stacks[deepest].frames) {
 +        problems += std::string("  the mutation ") + names[mutation] +
-+                    " changed nothing
-+                    ";
++                    " changed nothing\n";
 +      } else if (CompareStacks(run, wrong).empty()) {
 +        problems += std::string("  a stack with ") + names[mutation] +
-+                    " was not seen
-+                    ";
++                    " was not seen\n";
 +      } else {
 +        ++caught;
 +      }
 +    }
 +    std::printf(
-+        "REB_JS_STACK_CONTROL marks=%zu deepest_stack=%zu mutations_caught=%d
-+        ",
-+        run.marks.size(),
-+        decoded.mark_stacks[deepest].frames.size(), caught);
++        "REB_JS_STACK_CONTROL marks=%zu deepest_stack=%zu "
++        "mutations_caught=%d\n",
++        run.marks.size(), decoded.mark_stacks[deepest].frames.size(), caught);
 +    std::fflush(stdout);
 +  }
 +  std::string failures;

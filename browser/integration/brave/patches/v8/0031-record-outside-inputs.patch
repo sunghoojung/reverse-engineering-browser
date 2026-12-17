@@ -6127,10 +6127,10 @@ index d4504df..e2a2748 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..2d15e61
+index 0000000..09e35a9
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,4283 @@
+@@ -0,0 +1,4482 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6144,6 +6144,8 @@ index 0000000..2d15e61
 +
 +#include <algorithm>
 +#include <atomic>
++#include <bit>
++#include <cctype>
 +#include <chrono>
 +#include <cmath>
 +#include <condition_variable>
@@ -6186,6 +6188,10 @@ index 0000000..2d15e61
 +#include "test/cctest/cctest.h"
 +#include "test/common/flag-utils.h"
 +
++#if V8_OS_POSIX
++#include <sys/stat.h>
++#endif
++
 +namespace {
 +
 +using Recorder = i::RebRecorder;
@@ -6204,6 +6210,12 @@ index 0000000..2d15e61
 +    const size_t at = word % ring_.size();
 +    const uint64_t room = ring_.size() - at;
 +    return {&ring_[at], &ring_[at] + room};
++  }
++
++  // The finished words alone: the whole stream once the sink was taken away.
++  std::vector<uint64_t> Finished() {
++    Read(finished_.load(std::memory_order_acquire));
++    return words_;
 +  }
 +
 +  // The finished words, then the word in progress.
@@ -6630,6 +6642,93 @@ index 0000000..2d15e61
 +  return v8::String::NewFromUtf8(isolate, text).ToLocalChecked();
 +}
 +
++// --- Leaving the recordings for the reader ---------------------------------------
++//
++// With REB_JS_STREAM_DIR set, a test that has run programs through a RebHost
++// writes the stream the way the tests of test-reb-js-recording.cc do, so that
++// the job that reads every recording back with the backend's reader also reads
++// the outside input records, which are part of the same stream:
++//   $REB_JS_STREAM_DIR/host-inputs-<name>/streams/1/0.rebr, ...  chunk files
++//   marks.txt                                          empty: no mark() here
++//   scripts/<id>.js                                    the scripts of Run()
++// The layout is the stored-file layout of the contract
++// (protocol/native-recording-stream-v1.md). Scripts that eval, Function, a
++// module or a dynamic import made have no file; the stream holds their text.
++#if V8_OS_POSIX
++
++constexpr uint64_t kDumpChunkWords = 2097152;
++
++void MakeDirectories(const std::string& path) {
++  for (size_t at = 1; at <= path.size(); ++at) {
++    if (at == path.size() || path[at] == '/') {
++      mkdir(path.substr(0, at).c_str(), 0700);
++    }
++  }
++}
++
++void WriteWholeFile(const std::string& path, const void* data, size_t size) {
++  FILE* file = std::fopen(path.c_str(), "wb");
++  CHECK_NOT_NULL(file);
++  CHECK_EQ(size, std::fwrite(data, 1, size, file));
++  CHECK_EQ(0, std::fclose(file));
++}
++
++void WriteRecording(const std::string& name,
++                    const std::vector<uint64_t>& finished,
++                    const std::map<int, std::string>& sources) {
++  const char* directory = std::getenv("REB_JS_STREAM_DIR");
++  if (directory == nullptr || *directory == '\0') return;
++  std::string safe = "host-inputs-";
++  for (char c : name) {
++    safe += (std::isalnum(static_cast<unsigned char>(c)) != 0) ? c : '-';
++  }
++  const std::string base = std::string(directory) + "/" + safe;
++  MakeDirectories(base + "/streams/1");
++  MakeDirectories(base + "/scripts");
++  static_assert(std::endian::native == std::endian::little);
++  // V8 never ends a stream of its own accord: the embedder appends stream_end
++  // (reason 1, the isolate is gone) when it lets go of the isolate, and a
++  // recording whose last record is not that one says it was cut. The test is the
++  // embedder here. The record names its own index, which is where it starts.
++  std::vector<uint64_t> words = finished;
++  const uint64_t end_index = words.size();
++  words.push_back(Recorder::Header(v8::NativeRecordKind::kStreamEnd, 1, 1));
++  words.push_back(end_index);
++  uint64_t chunk = 0;
++  for (uint64_t first = 0; first < words.size() || chunk == 0;
++       first += kDumpChunkWords, ++chunk) {
++    const uint64_t count =
++        std::min<uint64_t>(kDumpChunkWords, words.size() - first);
++    // 64 bytes: the last 16 stay zero, as the contract's header table says.
++    uint64_t header[8] = {};
++    std::memcpy(header, "REBCHNK1", 8);
++    // version 1 and codec 0, one little-endian 32-bit integer each
++    header[1] = 1;
++    header[2] = 1;  // stream number
++    header[3] = chunk;
++    header[4] = first;
++    header[5] = count;
++    std::string bytes(reinterpret_cast<const char*>(header), sizeof(header));
++    bytes.append(reinterpret_cast<const char*>(words.data() + first),
++                 count * sizeof(uint64_t));
++    WriteWholeFile(base + "/streams/1/" + std::to_string(chunk) + ".rebr",
++                   bytes.data(), bytes.size());
++    if (words.empty()) break;
++  }
++  WriteWholeFile(base + "/marks.txt", "", 0);
++  for (const auto& source : sources) {
++    WriteWholeFile(base + "/scripts/" + std::to_string(source.first) + ".js",
++                   source.second.data(), source.second.size());
++  }
++}
++
++#else
++
++void WriteRecording(const std::string&, const std::vector<uint64_t>&,
++                    const std::map<int, std::string>&) {}
++
++#endif  // V8_OS_POSIX
++
 +// A test that spins would hold the whole job for hours and say nothing. The
 +// watchdog ends the process with a line, so the job log names the test that
 +// was running.
@@ -6677,7 +6776,21 @@ index 0000000..2d15e61
 +        maglev_(&i::v8_flags.maglev, recording ? false : i::v8_flags.maglev),
 +        fast_api_(&i::v8_flags.turbo_fast_api_calls, false),
 +        indexof_(&i::v8_flags.fast_api_indexof, false),
-+        iterable_(&i::v8_flags.fast_api_iterable_to_list, false) {
++        iterable_(&i::v8_flags.fast_api_iterable_to_list, false),
++#ifdef V8_ENABLE_SPARKPLUG
++        // A baseline compiler would run code the stream's JavaScript records
++        // do not follow, and the stream would not claim JavaScript.
++        sparkplug_(&i::v8_flags.sparkplug,
++                   recording ? false : i::v8_flags.sparkplug),
++        always_sparkplug_(&i::v8_flags.always_sparkplug,
++                          recording ? false : i::v8_flags.always_sparkplug),
++#endif
++        flush_bytecode_(&i::v8_flags.flush_bytecode,
++                        recording ? false : i::v8_flags.flush_bytecode),
++        lazy_source_positions_(
++            &i::v8_flags.enable_lazy_source_positions,
++            recording ? false : i::v8_flags.enable_lazy_source_positions) {
++    records_ = recording;
 +    v8::Isolate::CreateParams params;
 +    params.array_buffer_allocator = CcTest::array_buffer_allocator();
 +    if (max_old_bytes != 0) {
@@ -6728,6 +6841,7 @@ index 0000000..2d15e61
 +             .ToLocal(&script)) {
 +      return "compile error";
 +    }
++    sources_[script->GetUnboundScript()->GetId()] = source;
 +    v8::Local<v8::Value> value;
 +    if (!script->Run(local).ToLocal(&value)) {
 +      v8::String::Utf8Value message(isolate_, try_catch.Exception());
@@ -6739,6 +6853,22 @@ index 0000000..2d15e61
 +
 +  Stream Decode() { return DecodeStream(ring_.Words()); }
 +  std::vector<uint64_t> Words() { return ring_.Words(); }
++
++  // Ends the stream and leaves it, with the scripts Run() compiled, for the job
++  // that reads every recording back (REB_JS_STREAM_DIR; nothing is written
++  // without it). It is the last thing a test does with the host: no word is
++  // recorded after it. |test| is the name of the test function (__func__) or a
++  // name of its own.
++  void DumpRecording(const std::string& test) {
++    const char* directory = std::getenv("REB_JS_STREAM_DIR");
++    if (directory == nullptr || *directory == '\0') return;
++    if (!records_ || isolate_ == nullptr) return;
++    CHECK(v8::SetNativeRecordingSink(isolate_, nullptr));
++    records_ = false;
++    std::string name = test;
++    if (name.rfind("TestRebHost", 0) == 0) name = name.substr(11);
++    WriteRecording(name, ring_.Finished(), sources_);
++  }
 +
 +  v8::Global<v8::Promise::Resolver>& resolver() { return resolver_; }
 +  int counter = 0;
@@ -6752,6 +6882,15 @@ index 0000000..2d15e61
 +  i::FlagScope<bool> fast_api_;
 +  i::FlagScope<bool> indexof_;
 +  i::FlagScope<bool> iterable_;
++#ifdef V8_ENABLE_SPARKPLUG
++  i::FlagScope<bool> sparkplug_;
++  i::FlagScope<bool> always_sparkplug_;
++#endif
++  i::FlagScope<bool> flush_bytecode_;
++  i::FlagScope<bool> lazy_source_positions_;
++  bool records_ = false;
++  // The text of each script Run() compiled, by V8's script ID.
++  std::map<int, std::string> sources_;
 +  v8::Isolate* isolate_ = nullptr;
 +  v8::Global<v8::Context> context_;
 +  v8::Global<v8::Promise::Resolver> resolver_;
@@ -6964,6 +7103,7 @@ index 0000000..2d15e61
 +
 +// --- The tests -------------------------------------------------------------------
 +
++// Not left for the reader job: nothing is recorded here.
 +UNINITIALIZED_TEST(RebHostInputsAreOffByDefault) {
 +  CHECK(!i::v8_flags.reb_recording);
 +  RebHost host(false);
@@ -7002,6 +7142,8 @@ index 0000000..2d15e61
 +
 +}  // namespace
 +
++// Not left for the reader job: two of its three isolates are meant not to claim
++// the host inputs, and none of them runs a program.
 +UNINITIALIZED_TEST(RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole) {
 +  CHECK_NE(0, CoverageWith(false, false) & kCoversHostInputs);
 +  // An optimizing compiler or a fast API call would reach the embedder
@@ -7033,6 +7175,7 @@ index 0000000..2d15e61
 +  CHECK_NOT_NULL(callback);
 +  CHECK(ParseEntity(stream, *callback).kind == reb::EntityKind::kCallback);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostEveryKindOfCell) {
@@ -7074,6 +7217,7 @@ index 0000000..2d15e61
 +    CHECK_EQ(expected[i], call.args[i]);
 +  }
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostLongStringsAreWholeAndTheLimitIsAValve) {
@@ -7096,6 +7240,7 @@ index 0000000..2d15e61
 +      largest = std::max(largest, blob.size());
 +    }
 +    CHECK_EQ(8000000, largest);
++    host.DumpRecording("LongStringsAreWhole");
 +  }
 +  {
 +    i::FlagScope<size_t> valve(&i::v8_flags.reb_recording_max_value_bytes, 1000);
@@ -7108,6 +7253,7 @@ index 0000000..2d15e61
 +        ParseCall(stream, *OfKind(stream, reb::kRecordCall)[0]);
 +    // Too large, 1 in bytes, never silent.
 +    CHECK_EQ(std::string("!1:8000000"), call.args[0]);
++    host.DumpRecording("LongStringsTheValve");
 +  }
 +}
 +
@@ -7166,6 +7312,7 @@ index 0000000..2d15e61
 +  }
 +  CHECK(saw_array);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostObjectsThatCrossFromThePageHaveNoContent) {
@@ -7191,6 +7338,7 @@ index 0000000..2d15e61
 +  CHECK(kinds[2] == reb::EntityKind::kFunction);
 +  CHECK(kinds[3] == reb::EntityKind::kSymbol);
 +  CHECK(OfKind(stream, reb::kRecordSlots).empty());
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostNestedEntriesAreTheCallTree) {
@@ -7219,6 +7367,7 @@ index 0000000..2d15e61
 +      CHECK_EQ(1, enter.args.size());
 +    }
 +  }
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostThrowingCallbackAndThrowingEntry) {
@@ -7250,6 +7399,7 @@ index 0000000..2d15e61
 +    }
 +  }
 +  CHECK(saw_exception);
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostBufferChangedInPlaceIsWrittenWhereItChanged) {
@@ -7285,6 +7435,7 @@ index 0000000..2d15e61
 +  }
 +  CHECK_EQ(2, flagged);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostNewBufferCrossesWithItsBytes) {
@@ -7326,6 +7477,7 @@ index 0000000..2d15e61
 +    CHECK_EQ(static_cast<uint8_t>(i * 13 + 1),
 +             static_cast<uint8_t>(bytes[i]));
 +  }
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -7374,6 +7526,9 @@ index 0000000..2d15e61
 +    CHECK_EQ(reb::DoubleBits(1000007.0), clock[1]);
 +    CHECK_EQ(1, seeds.size());
 +    CHECK_EQ(42, seeds[0]);
++    // The other two hosts run the same program again to compare results; this
++    // one has the reads of the machine.
++    host.DumpRecording(__func__);
 +  }
 +  {
 +    // The same seed gives the same numbers in another isolate; another does not.
@@ -7424,6 +7579,7 @@ index 0000000..2d15e61
 +    }
 +  }
 +  CHECK(automatic);
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostRejectingIsAlsoASettle) {
@@ -7436,6 +7592,7 @@ index 0000000..2d15e61
 +      OfKind(stream, reb::kRecordSettle);
 +  CHECK_EQ(1, settles.size());
 +  CHECK_EQ(1, settles[0]->payload & 1);
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostFunctionTheEmbedderMadeCrossesAsAFunction) {
@@ -7464,6 +7621,7 @@ index 0000000..2d15e61
 +    }
 +  }
 +  CHECK_EQ(2, OfKind(stream, reb::kRecordCall).size());
++  host.DumpRecording(__func__);
 +}
 +
 +// --- What the embedder queues for the page ----------------------------------------
@@ -7589,6 +7747,7 @@ index 0000000..2d15e61
 +  }
 +  CHECK(nested);
 +  CHECK(open.empty());
++  host.DumpRecording(__func__);
 +}
 +
 +// --- Writes and reads of the embedder through the V8 API ------------------------
@@ -7697,6 +7856,7 @@ index 0000000..2d15e61
 +  const HostRecord& sealed = *OfKind(stream, reb::kRecordWrite).back();
 +  CHECK_EQ(std::string("1"), Cells(stream, sealed).back());
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostReadsThatBringBackAnObjectMakeItAnEntity) {
@@ -7729,6 +7889,7 @@ index 0000000..2d15e61
 +  const HostRecord& other = *OfKind(stream, reb::kRecordGet).back();
 +  CHECK_EQ(std::string("\"Function::GetBoundFunction\""),
 +           Cells(stream, other)[0]);
++  host.DumpRecording(__func__);
 +}
 +
 +// --- Page code that calls the embedder through templates --------------------------
@@ -7800,6 +7961,7 @@ index 0000000..2d15e61
 +  const ReturnRecord get =
 +      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[5]);
 +  CHECK_EQ(std::string("11"), get.result);
++  host.DumpRecording(__func__);
 +}
 +
 +// --- What V8 asks the embedder -----------------------------------------------------
@@ -7863,6 +8025,7 @@ index 0000000..2d15e61
 +  CHECK(Cells(stream, *asked[1]) ==
 +        (std::vector<std::string>{"\"2+2\"", "1", "undefined"}));
 +  CHECK_EQ(std::string("0"), Cells(stream, *asked[2])[1]);
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -7943,6 +8106,7 @@ index 0000000..2d15e61
 +    CHECK(blocked[i].kind == v8::CompiledScriptKind::kFunctionConstructor);
 +    CHECK_EQ(i + 1, blocked[i].questions);
 +  }
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostDynamicImportAndStackTraceFormattingAreAsked) {
@@ -7979,6 +8143,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(2, formatted.size());
 +  CHECK_EQ(std::string("o5."), formatted[0].substr(0, 3));  // the error
 +  CHECK_EQ(std::string("\"formatted\""), formatted[1]);
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -8063,6 +8228,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(std::string("o3."), filled[0].substr(0, 3));
 +  modules.clear();
 +  g_modules = nullptr;
++  host.DumpRecording(__func__);
 +}
 +
 +// --- What V8 reads from the machine -------------------------------------------------
@@ -8124,6 +8290,7 @@ index 0000000..2d15e61
 +  // The configuration the stream began with.
 +  CHECK_EQ(1, reads[6]);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +// --- Wasm --------------------------------------------------------------------------
@@ -8187,6 +8354,7 @@ index 0000000..2d15e61
 +  const ReturnRecord result =
 +      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn).back());
 +  CHECK_EQ(std::string("42"), result.result);
++  host.DumpRecording(__func__);
 +}
 +
 +#endif  // V8_ENABLE_WEBASSEMBLY
@@ -8215,6 +8383,9 @@ index 0000000..2d15e61
 +
 +}  // namespace
 +
++// Not left for the reader job: it measures time with tens of thousands of
++// crossings in isolates it makes inside a helper, and the reader would read them
++// for nothing the smaller tests do not show.
 +UNINITIALIZED_TEST(RebHostCostOfACrossing) {
 +  constexpr int kCalls = 20000;
 +  struct Case {
@@ -8424,6 +8595,7 @@ index 0000000..2d15e61
 +  // 100000 holes are one cell.
 +  const std::vector<std::string> holes = {"hole*100000"};
 +  CHECK(SlotCells(stream, arrays[2]->payload) == holes);
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostRecordOfMoreThan255WordsIsContinued) {
@@ -8458,6 +8630,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(host.internal()->reb_host_inputs()->continued_records(),
 +           stream.more_records);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +#if V8_ENABLE_WEBASSEMBLY
@@ -8491,6 +8664,7 @@ index 0000000..2d15e61
 +  // memory, by a handle that was still good when it was written.
 +  CHECK(buffers[0] < OfKind(stream, reb::kRecordCall)[0]);
 +  CHECK_EQ(0, host.internal()->reb_host_inputs()->held_range_count());
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostCrossingCostDependsOnTheBytesGiven) {
@@ -8555,6 +8729,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(0, marks[0]->words[0]);
 +  CHECK_EQ(uint64_t{4} << 20, marks[0]->words[1]);
 +  CHECK_EQ(1, marks[0]->words[2]);  // too large
++  host.DumpRecording(__func__);
 +}
 +
 +#endif  // V8_ENABLE_WEBASSEMBLY
@@ -8597,6 +8772,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(1, host.internal()->reb_host_inputs()->held_range_count());
 +  host.Run("hostRelease();");
 +  g_kept = nullptr;
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -8682,6 +8858,7 @@ index 0000000..2d15e61
 +    CHECK_NE(9, record->words[2]);
 +  }
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostTerminationDuringACallEndsItsRecord) {
@@ -8709,6 +8886,7 @@ index 0000000..2d15e61
 +  CHECK_SHOWING(stream, 0 != (OfKind(stream, reb::kRecordExit)[0]->payload & 2));
 +  CHECK_SHOWING(stream, 0 == (OfKind(stream, reb::kRecordExit)[1]->payload & 2));
 +  CHECK_EQ(std::string("5"), ParseReturn(stream, *returns[1]).result);
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostSurvivesCollectionsBetweenAndDuringCrossings) {
@@ -8757,6 +8935,7 @@ index 0000000..2d15e61
 +  // reference to it, and the stream went on.
 +  CHECK_EQ(std::string("3"), ones.back().args[0]);
 +  g_kept = nullptr;
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostResizableBufferIsWatchedWhereItIs) {
@@ -8781,6 +8960,7 @@ index 0000000..2d15e61
 +      {65536, 34464}, {131072, 65536}};
 +  CHECK(blocks == expected);
 +  CHECK(BufferMarks(stream).empty());
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -8880,6 +9060,7 @@ index 0000000..2d15e61
 +  CHECK_EQ(std::string("\"boxed\""), held["\"String\""]);
 +  CHECK_EQ(std::string("true"), held["\"Boolean\""]);
 +  CHECK(!HasLimitCell(stream));
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -8920,6 +9101,8 @@ index 0000000..2d15e61
 +
 +}  // namespace
 +
++// Not left for the reader job: each isolate is made to claim less than whole, and
++// runs no program.
 +UNINITIALIZED_TEST(RebHostEachOfTheSevenFlagsBreaksTheCoverageClaim) {
 +  CHECK(ClaimsCoverageWith("none"));
 +  const char* const broken[] = {
@@ -8990,6 +9173,7 @@ index 0000000..2d15e61
 +  }
 +  CHECK_EQ(std::string("true"), answers["\"yes\""]);
 +  CHECK_EQ(std::string("false"), answers["\"no\""]);
++  host.DumpRecording(__func__);
 +}
 +
 +namespace {
@@ -9050,6 +9234,7 @@ index 0000000..2d15e61
 +    CHECK_EQ(std::string("o"), cells[0].substr(0, 1));
 +    CHECK_EQ(std::string(i % 2 == 0 ? "1" : "0"), cells[1]);
 +  }
++  host.DumpRecording(__func__);
 +}
 +
 +UNINITIALIZED_TEST(RebHostNearHeapLimitAnswerIsRecorded) {
@@ -9076,8 +9261,13 @@ index 0000000..2d15e61
 +    CHECK_EQ(std::stoull(cells[0]) * 2, std::stoull(cells[2]));
 +  }
 +  CHECK_EQ(g_limit_calls, asked);
++  host.DumpRecording(__func__);
 +}
 +
++// Not left for the reader job (host.DumpRecording): the stream holds a crossing
++// that was lost on purpose, and no whole recording has one. The job reads
++// recordings that are meant to be whole, and a deliberate loss in one would be
++// indistinguishable there from a writer that dropped a record.
 +UNINITIALIZED_TEST(RebHostACrossingWhileTheRecorderWritesIsCounted) {
 +  RebHost host(true, nullptr, 1 << 14);
 +  CurrentHost current(&host);
@@ -9130,10 +9320,13 @@ index 0000000..2d15e61
 +  CHECK_EQ(2, overflows[0]->words.size());
 +  CHECK_LE(overflows[0]->words[1], overflows[0]->words[0]);  // used reached the limit
 +  CHECK_EQ(1, CallsWithArguments(stream, 1).size());
++  host.DumpRecording(__func__);
 +}
 +
 +// A weak callback at disposal that calls the API finds no partner and records
 +// nothing, instead of making a new one on a heap that is going.
++// Not left for the reader job: the test disposes the isolate it records, to see
++// what the observers find after it, so there is no isolate to end a stream in.
 +UNINITIALIZED_TEST(RebHostAnObserverAfterTeardownFindsNoPartner) {
 +  RebHost host(true, nullptr, 1 << 14);
 +  CurrentHost current(&host);
@@ -9237,6 +9430,7 @@ index 0000000..2d15e61
 +  const std::vector<std::string> gets = NamesOfKind(stream, reb::kRecordGet, 5);
 +  CHECK(std::find(gets.begin(), gets.end(), "\"WasmMemoryObject::Buffer\"") != gets.end());
 +#endif  // V8_ENABLE_WEBASSEMBLY
++  host.DumpRecording(__func__);
 +}
 +
 +// A promise hook runs while page code does, but it is the embedder's: what it
@@ -9290,6 +9484,7 @@ index 0000000..2d15e61
 +    if ((record->payload & 0xff) == 1 && cells.size() >= 3 && cells[1] == "\"hooked\"") ++hooked;
 +  }
 +  CHECK_LT(0, hooked);
++  host.DumpRecording(__func__);
 +}
 +
 +// --- Replay ----------------------------------------------------------------------------
@@ -10113,6 +10308,10 @@ index 0000000..2d15e61
 +    outcome.results.push_back(host.Run(source_text));
 +  }
 +  outcome.stream = host.Decode();
++  // What the replay answers from is a real recording of an isolate with
++  // embedder functions: the reader job reads it too. The replay's own stream
++  // equals it word for word, so it is not left a second time.
++  host.DumpRecording("Replay " + scenario.name);
 +  return outcome;
 +}
 +
@@ -10415,7 +10614,7 @@ index 0000000..2d15e61
 +  CHECK(!(recorded.stream.records == replayed.stream.records));
 +}
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index 232b41b..3c3e059 100644
+index 232b41b..a0ff77f 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -98,6 +98,19 @@ constexpr uint8_t kWasmEnterRecord = 0x22;
@@ -10692,7 +10891,25 @@ index 232b41b..3c3e059 100644
          v8::ScriptCompiler::Source compiler_source(make(), origin);
          compiled = v8::ScriptCompiler::Compile(context, &compiler_source)
                         .ToLocal(&script);
-@@ -3750,7 +3907,7 @@ std::string CompareScripts(const Capture& capture, const StreamData& stream) {
+@@ -3494,7 +3651,16 @@ void DumpStream(const std::string& name,
+   MakeDirectories(base + "/streams/1");
+   MakeDirectories(base + "/scripts");
+   static_assert(std::endian::native == std::endian::little);
+-  const std::vector<uint64_t>& words = capture.words;
++  // V8 never ends a stream of its own accord: the embedder appends stream_end
++  // (reason 1, the isolate is gone) when it lets go of the isolate, and a
++  // recording whose last record is not that one says it was cut (the contract,
++  // "Complete"). The test is the embedder here, so the dump ends as a browser's
++  // stream does. The record names its own index, which is where it starts.
++  std::vector<uint64_t> words = capture.words;
++  const uint64_t end_index = words.size();
++  words.push_back(
++      Recorder::Header(v8::NativeRecordKind::kStreamEnd, 1, 1));
++  words.push_back(end_index);
+   uint64_t chunk = 0;
+   for (uint64_t first = 0; first < words.size() || chunk == 0;
+        first += kDumpChunkWords, ++chunk) {
+@@ -3750,7 +3916,7 @@ std::string CompareScripts(const Capture& capture, const StreamData& stream) {
    std::string problems;
    for (const auto& [id, def] : stream.scripts) {
      ++g_script_stats.scripts;
@@ -10701,7 +10918,7 @@ index 232b41b..3c3e059 100644
      if ((def.flags & kScriptEval) != 0)
        ++g_script_stats.eval;
      if ((def.flags & kScriptNoSource) != 0)
-@@ -5023,6 +5180,42 @@ a(); b(); new Function('return 3')();
+@@ -5023,6 +5189,42 @@ a(); b(); new Function('return 3')();
    run.Finish();
  }
  
@@ -10744,7 +10961,157 @@ index 232b41b..3c3e059 100644
  UNINITIALIZED_TEST(RebJsEntriesCarryTheirRoute) {
    const std::string source = R"JS(
  function inner() { return 1; }
-@@ -7406,10 +7599,24 @@ UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
+@@ -6234,6 +6436,149 @@ UNINITIALIZED_TEST(RebJsCrossesIntoWasmAndBack) {
+   FailIfAny(failures);
+ }
+ 
++// ---------------------------------------------------------------------------
++// JavaScript that calls Wasm that calls JavaScript that calls Wasm.
++
++namespace {
++
++// What Verify checks without its decoder. The decoder of this file takes the
++// decisions of a Wasm frame as one run of bits and puts a call that Wasm makes
++// at the first call its frame reaches, which cannot be right for a Wasm
++// function that decides, calls JavaScript and decides again. The reader of the
++// stream has the Wasm bytecode and can tell, so the check of these streams is
++// left to the job that reads every dumped recording back with the backend's
++// reader (tools/read-v8-recordings.sh). Here: the stream is well formed, claims
++// JavaScript, and holds each script as V8 does.
++std::string CheckStreamAlone(const Capture& capture, StreamData* stream) {
++  *stream = ParseStream(capture.words);
++  std::string problems;
++  if (!stream->problem.empty())
++    problems += "  malformed stream: " + stream->problem + "\n";
++  if (!stream->uncovered.empty()) {
++    problems += "  js_uncovered with reason " +
++                std::to_string(stream->uncovered[0]) + "\n";
++  }
++  if (stream->unknown_records != 0) {
++    problems += "  " + std::to_string(stream->unknown_records) +
++                " records of a kind this stream should not hold\n";
++  }
++  if ((stream->coverage & Recorder::kCoversJavaScript) == 0)
++    problems += "  the stream does not claim JavaScript coverage\n";
++  const std::string definitions = CheckDefinitions(*stream);
++  if (!definitions.empty())
++    problems += "  " + definitions + "\n";
++  std::map<uint32_t, uint64_t> tasks;
++  const std::string task_problems = CheckTasks(*stream, &tasks);
++  if (!task_problems.empty())
++    problems += "  " + task_problems + "\n";
++  problems += CompareScripts(capture, *stream);
++  return problems;
++}
++
++// (module
++//   (import "env" "f" (func $f))
++//   (func (export "a") (param i32)      ;; decides, calls JavaScript, decides
++//     local.get 0  if  call $f  end     ;;   again, and returns
++//     local.get 0  if  nop  end)
++//   (func (export "b") (param i32)      ;; decides and returns
++//     local.get 0  if  nop  else  nop  end)
++//   (func (export "c") (param i32)      ;; decides, and traps when it says so
++//     local.get 0  if  unreachable  end))
++const char kNestedWasmModule[] = R"JS(
++var bytes = new Uint8Array([
++  0x00,0x61,0x73,0x6d,0x01,0x00,0x00,0x00,
++  0x01,0x08,0x02,0x60,0x00,0x00,0x60,0x01,0x7f,0x00,
++  0x02,0x09,0x01,0x03,0x65,0x6e,0x76,0x01,0x66,0x00,0x00,
++  0x03,0x04,0x03,0x01,0x01,0x01,
++  0x07,0x0d,0x03,0x01,0x61,0x00,0x01,0x01,0x62,0x00,0x02,0x01,0x63,0x00,0x03,
++  0x0a,0x25,0x03,
++  0x0f,0x00,0x20,0x00,0x04,0x40,0x10,0x00,0x0b,0x20,0x00,0x04,0x40,0x01,0x0b,0x0b,
++  0x0a,0x00,0x20,0x00,0x04,0x40,0x01,0x05,0x01,0x0b,0x0b,
++  0x08,0x00,0x20,0x00,0x04,0x40,0x00,0x0b,0x0b]);
++var wasm = new WebAssembly.Module(bytes);
++var inst, calls = 0;
++)JS";
++
++// Runs |body| after the module, leaves the recording for the reader's job and
++// checks what needs no decoder: the program did what it says (the marks, in
++// order), and the stream holds the Wasm module and instance with the
++// JavaScript records, claiming both.
++void RunNestedWasm(const char* name,
++                   const std::string& body,
++                   const std::vector<int32_t>& expected) {
++  RebJsRun run;
++  const RunResult outcome = run.Script(std::string(kNestedWasmModule) + body);
++  std::string problems;
++  if (!outcome.ok) problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  DumpStream(name, run, capture);
++  StreamData stream;
++  problems += CheckStreamAlone(capture, &stream);
++  constexpr uint64_t kBoth =
++      Recorder::kCoversJavaScript | Recorder::kCoversWasm;
++  if ((stream.coverage & kBoth) != kBoth)
++    problems += "  the stream does not claim both JavaScript and Wasm\n";
++  if (stream.wasm_modules.size() != 1 || stream.wasm_instances.size() != 1)
++    problems += "  not one wasm_module and one wasm_instance record\n";
++  if (run.marks != expected) {
++    problems += "  the program did not do what it says: marks " +
++                Join(run.marks, 0, run.marks.size()) + ", not " +
++                Join(expected, 0, expected.size()) + "\n";
++  }
++  std::string failures;
++  Report(name, problems, &failures);
++  FailIfAny(failures);
++}
++
++}  // namespace
++
++// JavaScript calls Wasm A; A decides and calls the JavaScript import; that
++// JavaScript decides and calls Wasm B; B decides and returns; the JavaScript
++// decides again and returns; A decides again and returns. The marks sit before
++// and after the call of B. The first pass sends B down one arm and the second
++// down the other; the third call of A takes neither of its calls.
++UNINITIALIZED_TEST(RebJsWasmCallsJavaScriptThatCallsWasm) {
++  RunNestedWasm("wasm-calls-javascript-calls-wasm", R"JS(
++function f() {
++  mark(1);
++  calls++;
++  if (calls == 1) { mark(2); inst.exports.b(1); mark(3); }
++  else { mark(4); inst.exports.b(0); mark(5); }
++  mark(6);
++}
++inst = new WebAssembly.Instance(wasm, {env: {f: f}});
++mark(7);
++inst.exports.a(1);
++mark(8);
++inst.exports.a(1);
++mark(9);
++inst.exports.a(0);
++mark(10);
++)JS",
++                {7, 1, 2, 3, 6, 8, 1, 4, 5, 6, 9, 10});
++}
++
++// The same, and the Wasm the JavaScript calls traps: the JavaScript catches
++// the trap, decides again and returns to A. The second pass calls it so that
++// it does not trap.
++UNINITIALIZED_TEST(RebJsWasmCallsJavaScriptThatCallsWasmThatTraps) {
++  RunNestedWasm("wasm-calls-javascript-calls-wasm-that-traps", R"JS(
++function f() {
++  mark(1);
++  calls++;
++  try { inst.exports.c(calls == 1 ? 1 : 0); mark(2); } catch (e) { mark(3); }
++  mark(4);
++}
++inst = new WebAssembly.Instance(wasm, {env: {f: f}});
++mark(5);
++inst.exports.a(1);
++mark(6);
++inst.exports.a(1);
++mark(7);
++)JS",
++                {5, 1, 3, 4, 6, 1, 2, 4, 7});
++}
++
+ namespace {
+ 
+ // The rule of the contract (Uncovered): a reader clears the JavaScript
+@@ -7406,10 +7751,24 @@ UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
      }
      {
        std::vector<uint64_t> words = good;
@@ -10771,7 +11138,7 @@ index 232b41b..3c3e059 100644
      {
        std::vector<uint64_t> words = good;
        words[script_at + 2] += 1;
-@@ -7532,3 +7739,617 @@ UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
+@@ -7532,3 +7891,617 @@ UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
    Report("script cost", problems, &failures);
    FailIfAny(failures);
  }

@@ -150,6 +150,8 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsEveryDecisionSeesBothArms",
     "test-reb-js-recording/RebJsMoreCorpusDecodesToTheRealExecution",
     "test-reb-js-recording/RebJsCrossesIntoWasmAndBack",
+    "test-reb-js-recording/RebJsWasmCallsJavaScriptThatCallsWasm",
+    "test-reb-js-recording/RebJsWasmCallsJavaScriptThatCallsWasmThatTraps",
     "test-reb-js-recording/RebJsUncoveredClearsOnlyTheJavaScriptBit",
     "test-reb-js-recording/RebJsExtendedRandomProgramsDecodeToTheRealExecution",
     "test-reb-js-recording/RebJsAHundredThousandFunctionsFromEval",

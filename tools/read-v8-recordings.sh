@@ -19,7 +19,10 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 # A V8 test that stops leaving its recording would shrink this check without a
 # failure, so the number of recordings has a floor. Raise it with new tests.
-readonly minimum_javascript=40
+# JavaScript: 40 from the decoder tests, and 75 more from the outside input tests
+# (40 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
+# two that nest JavaScript and Wasm in test-reb-js-recording.cc).
+readonly minimum_javascript=115
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"

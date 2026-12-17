@@ -326,15 +326,39 @@ browser-process queue keeps those socket writes off the capture paths: an
 8,192-record lock-free ring and, behind it, a spill for a burst the broker
 cannot take as fast as renderers produce it. The spill is mapped only while
 a burst outruns the writer and unmapped once sent. It keeps each thread's
-records in order and has no bound of its own: it holds what the broker has not
-taken yet while the system maps pages for it, and a record it has none for is a
-counted transport gap. Earlier browsers stopped it at 256 MiB, about 800,000
-records. The renderer queue holds 8,192 records. Full queues still drop rather than block
+records in order and is bounded at 1 GiB of 160 KiB chunks, about 6.5 million
+records, so a stalled broker cannot take the browser's memory with it: a record
+past the bound is a counted transport gap. Earlier browsers stopped it at
+256 MiB, about 800,000 records. The renderer queue holds 8,192 records. Full queues still drop rather than block
 the renderer; a dropped gap report carries the number of source records it
 represents into the next queue's drop counter. Queue-wide gap reports remain
 unattributed because both queues can mix tabs and frames. Sequence discontinuities
 and queue-drop reports may describe the same missing records and must not be
 added together.
+
+A broker connection that is lost, or a quit that cannot send everything, no
+longer ends with one log line. The browser counts what it did not deliver, by
+where it was held (the ring, the spill, the batch the writer was sending, and
+what arrived after the writer ended), and writes one `REB_TRANSPORT_LOSS` line
+to its log with those counts; the launcher reads it into the live session's end
+cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
+`0025-flush-native-capture-at-quit` calls
+`NativeProbeSocketClient::FlushAtQuit()` as the last statement of
+`ChromeBrowserMainParts::PreShutdown()`, which runs on the main thread after the
+run loop stops and before the browser's threads are shut down. It stops the
+session, which closes and drains every page process's queue and writes each
+stream's end record, then sends the ring and the spill, writes the browser
+stream's end record and closes the connection. It waits at most three seconds, by
+polling, because the main thread must not block on a lock or an event there; no
+page thread ever waits for it. A session that reaches its deadline while the
+browser keeps running ends the same way: `NativeProbeSession::StartSession` arms
+a delayed task on the browser sequence (`common/native_session_expiry.h`) that
+stops the session with reason `session_expired`, so every stream's end record is
+written before the broker stops waiting for them. The end records and the numbers
+they carry are in
+[`protocol/native-stream-end-v1.md`](../../../protocol/native-stream-end-v1.md).
+Only a Brave build can show that hook's timing and thread rules; the host
+checks compile the same code against stand-ins.
 
 Native quiet mode is an explicit launch-time option. Its V8 patch adds a
 disabled-by-default V8 flag that returns from the shared debugger-statement
@@ -755,9 +779,48 @@ V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
 of 64-bit words from its creation on. Until an embedder installs a sink the
 words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
-register. Nothing appends branches and no embedder installs a sink yet. See the
+register. No embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
+
+V8 patch `0029` records JavaScript control flow into that stream. With
+`--reb-recording`, V8 runs only Ignition, flushes no bytecode, collects source
+positions eagerly and compiles on the main thread from no code cache, and every
+function starts with a `TraceEnter` bytecode that numbers it on its first run
+and appends its entry, its bytecode and the table to read it. The conditional
+jumps, `JumpLoop`, both switch bytecodes, `Return` and `SuspendGenerator` have
+traced twin handlers that an isolate swaps into its own dispatch table only
+while recording: the stock table and the stock bytecode are untouched, and a
+normal isolate allocates nothing. The two that leave a frame append a 0 as the
+last thing before they do, so that every frame leaves one word, which is how the
+caller of an entry is always the frame on top of a reader's stack. The unwinder
+appends `js_unwind` and `js_catch`, and the funnels that
+start work (embedder calls, microtasks, finalization cleanup, inspector
+evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
+`test-reb-js-recording` cctests decode the stream of a broad corpus and of
+generated programs and compare it with the calls the programs really made and
+with V8's own block coverage counters; they also print the recording overhead
+and bytes per executed bytecode. They count the arms of each jump and switch
+bytecode at each operand scale and fail unless every one that JavaScript can
+reach sees both, run the decoder over programs that put a mark in every arm,
+over JavaScript entered from Wasm and from a host function above a Wasm frame,
+over a debugger that stops at every location and with a `DebugBreak` on every
+jump, and over a hundred thousand functions from one eval. Code that a
+snapshot made without the flag holds has no `TraceEnter`: it is dropped when
+the snapshot loads and compiles again with one, and a function met without it
+anyway puts a `js_uncovered` record in the stream, which clears the JavaScript
+coverage bit, instead of stopping the page. The patch has no per-architecture
+code, and CI runs these tests on x64 and on the arm64 simulator.
+
+With `REB_JS_STREAM_DIR` set, each decoded run also writes what another reader
+needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
+chunk files, as the contract's stored layout), `<name>/marks.txt` (what
+`mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
+The stream carries its own bytecode table and function code, so nothing else
+registers them, and the text and name of every script as well (`js_script`, so a
+browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
+are V8's own copies, there to compare with the stream's. Without the variable
+nothing is written.
 
 ## Native JavaScript invocation identity (opt-in)
 

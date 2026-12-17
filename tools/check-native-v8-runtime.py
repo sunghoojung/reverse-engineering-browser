@@ -136,6 +136,25 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReadsOfTheMachineAreRecordedAndAnswerable",
     "test-reb-host-inputs/RebHostWasmImportThatReentersThePage",
     "test-reb-host-inputs/RebHostCostOfACrossing",
+    "test-reb-host-inputs/RebHostArrayWithAHugeLengthCostsWhatItHolds",
+    "test-reb-host-inputs/RebHostRecordOfMoreThan255WordsIsContinued",
+    "test-reb-host-inputs/RebHostWasmMemoryArgumentDefinesItsBufferWithTheCall",
+    "test-reb-host-inputs/RebHostCrossingCostDependsOnTheBytesGiven",
+    "test-reb-host-inputs/RebHostBufferWithAnotherHolderIsWatchedWhereTheEmbedderWasGiven",
+    "test-reb-host-inputs/RebHostDetachingABufferIsARecord",
+    "test-reb-host-inputs/RebHostTerminationDuringACallEndsItsRecord",
+    "test-reb-host-inputs/RebHostSurvivesCollectionsBetweenAndDuringCrossings",
+    "test-reb-host-inputs/RebHostResizableBufferIsWatchedWhereItIs",
+    "test-reb-host-inputs/RebHostMapSetRegExpAndBoxedPrimitivesHaveContent",
+    "test-reb-host-inputs/RebHostEachOfTheSevenFlagsBreaksTheCoverageClaim",
+    "test-reb-host-inputs/RebHostInterceptedWriteAnswersTrueUnlessTheCallbackSaysNot",
+    "test-reb-host-inputs/RebHostAccessChecksAreAskedAndAnswered",
+    "test-reb-host-inputs/RebHostNearHeapLimitAnswerIsRecorded",
+    "test-reb-host-inputs/RebHostACrossingWhileTheRecorderWritesIsCounted",
+    "test-reb-host-inputs/RebHostStackOverflowIsRecordedWhenTheStackIsNearlyGone",
+    "test-reb-host-inputs/RebHostAnObserverAfterTeardownFindsNoPartner",
+    "test-reb-host-inputs/RebHostOtherApiFunctionsThatReachThePageAreRecordedByName",
+    "test-reb-host-inputs/RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder",
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
     "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
@@ -166,6 +185,19 @@ def gn_arguments(v8_target_cpu, clang_base):
         'target_cpu="x64"', 'v8_target_cpu=' + json.dumps(v8_target_cpu), 'v8_enable_i18n_support=false',
         'v8_use_external_startup_data=false', 'v8_dcheck_always_on=true',
     ))
+
+
+# This profile builds without ICU, so the branches under V8_INTL_SUPPORT would
+# never compile. These objects have one, and are compiled again with ICU on
+# (the headers come with the V8 checkout; no ICU library is linked).
+INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o",)
+
+
+def intl_gn_arguments(gn_args):
+    """The standalone arguments with ICU switched on."""
+    if gn_args.count("v8_enable_i18n_support=false") != 1:
+        raise ValueError("The standalone profile no longer switches ICU off")
+    return gn_args.replace("v8_enable_i18n_support=false", "v8_enable_i18n_support=true")
 
 
 def run_tests(tests, run_one, record):
@@ -302,12 +334,27 @@ def check_run_tests():
     assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
 
 
+def check_every_host_input_test_runs():
+    """A cctest of the outside input records that is in no list never runs in CI."""
+    patch = (ROOT / "browser/integration/brave/patches/v8/0031-record-outside-inputs.patch").read_text()
+    start = patch.index("diff --git a/test/cctest/test-reb-host-inputs.cc")
+    end = patch.find("\ndiff --git ", start + 1)
+    section = patch[start:end if end >= 0 else len(patch)]
+    written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+    assert len(written) > 40, written
+    listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith("test-reb-host-inputs/")}
+    assert written == listed, (sorted(written - listed), sorted(listed - written))
+
+
 def check_gn_arguments():
     """Only the generated-code target differs between the two jobs."""
     x64, arm64 = (gn_arguments(cpu, Path("/clang")).split(" ") for cpu in V8_TARGET_CPUS)
     assert 'target_cpu="x64"' in x64 and 'target_cpu="x64"' in arm64
     assert [pair for pair in zip(x64, arm64) if pair[0] != pair[1]] == [
         ('v8_target_cpu="x64"', 'v8_target_cpu="arm64"')]
+    intl = intl_gn_arguments(" ".join(x64)).split(" ")
+    assert [pair for pair in zip(x64, intl) if pair[0] != pair[1]] == [
+        ("v8_enable_i18n_support=false", "v8_enable_i18n_support=true")]
     try:
         gn_arguments("arm", Path("/clang"))
     except ValueError:
@@ -317,6 +364,7 @@ def check_gn_arguments():
 
 def self_test():
     check_run_tests()
+    check_every_host_input_test_runs()
     check_gn_arguments()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches
@@ -742,6 +790,14 @@ def main():
         if script_python is None:
             raise RuntimeError("Missing python3 for GN scripts")
         receipt["gn_script_executable"] = str(Path(script_python).resolve())
+        # The ICU branches first: a short build of the objects that have one,
+        # so a mistake there shows before the long compile does.
+        run([str(gn_binary), "gen", "out/native-intl", "--fail-on-unused-args",
+             "--script-executable=" + receipt["gn_script_executable"],
+             "--args=" + intl_gn_arguments(gn_args)], v8)
+        run(["ninja", "-C", "out/native-intl", "-j", str(args.jobs), *INTL_OBJECTS], v8)
+        receipt["intl_objects"] = list(INTL_OBJECTS)
+        save_receipt()
         run([str(gn_binary), "gen", "out/native-runtime", "--fail-on-unused-args",
              "--script-executable=" + receipt["gn_script_executable"], "--args=" + gn_args], v8)
         # -k 0 keeps compiling past a failed object, so one run reports every

@@ -739,12 +739,15 @@ V8 patch `0031` records the outside inputs of that stream: with
 browser into page code, what the browser writes into the page's objects and
 queues for it, V8's questions to the browser and the machine's answers
 (`host_call`, `host_enter`, `host_write` and the other kinds `0x30` to `0x3d`).
-Coverage bit 2 (`kCoversHostInputs`) is set only when TurboFan, Maglev and the
-fast API calls are off. The `test-reb-host-inputs` cctests run in the native V8
-CI job and replay recorded runs from their streams; the job also runs
-`tools/check-native-api-classification.py`, which fails on a public V8 API
-method of the page's object classes that is neither recorded, unobservable by
-page code, nor a new object. Chromium patch `0071` labels the browser's tasks,
+Coverage bit 2, the value 4 (`kCoversHostInputs`), is set only when TurboFan,
+Maglev and the fast API calls are off. The `test-reb-host-inputs` cctests run
+in the native V8 CI job and replay recorded runs from their streams; the job
+also compiles the one object that has an ICU branch with ICU on, and runs
+`tools/check-native-api-classification.py`, which fails on a public V8 class
+that is not classified, on a method overload that is neither recorded,
+unobservable by page code nor a new object, and on an `Isolate` callback whose
+invoking function does not record it or run it on the embedder's side. Each hook
+is looked for in the body of its own function. Chromium patch `0071` labels the browser's tasks,
 events and promise settlements so a reader can tell what the browser was doing
 (`host_label`); it changes nothing the page sees. Its overlay header
 `native_host_label.h` is the only browser-side code, and the native V8 job

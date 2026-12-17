@@ -80,10 +80,10 @@ branch word at index `word`. Other evidence names a place by stream and word.
 | `0x0a` | `task_end` | task kind | none |
 
 `stream_begin` is the first record of every stream. Its coverage says what
-cannot run unrecorded in this process: bit 0 JavaScript, bit 1 Wasm, bit 2
-outside inputs. V8 sets a bit from the flags in force, so a browser that lets
-JavaScript reach an optimizing compiler, or Wasm leave Liftoff, has no such bit
-and no stream of it is complete. An `event` record repeats an
+cannot run unrecorded in this process: bit 0 (the value 1) JavaScript, bit 1
+(the value 2) Wasm, bit 2 (the value 4) outside inputs. V8 sets a bit from the
+flags in force, so a browser that lets JavaScript reach an optimizing compiler,
+or Wasm leave Liftoff, has no such bit and no stream of it is complete. An `event` record repeats an
 event this thread also sent through the ordinary queue. The copy here survives a
 dead browser or broker, and its place orders the event among the decisions.
 
@@ -266,7 +266,7 @@ A *cell* is one word, or two for a `double`. Bits 63..56 are its tag and bits
 | `0x00` to `0x03` | `undefined`, `null`, `false`, `true` | 0 |
 | `0x04` | `int` | signed 56-bit integer. Every number that is an integer in that range is an `int`, except -0 |
 | `0x05` | `double` | 0. The next word holds the IEEE 754 bits, NaN payload and sign included |
-| `0x06` | `hole` | 0. An array element that is not there; only inside an array |
+| `0x06` | `hole` | how many array elements in a row are not there, 1 to 2^32 - 1; 0 is read as 1. Only inside an array. A run is one cell, so an array of length 2^32 - 1 costs what it holds |
 | `0x07` | `attributes` | bit 0 not writable, bit 1 not enumerable, bit 2 not configurable. Stands before the key cell of a property whose attributes are not all clear; nowhere else |
 | `0x08` | `string1` | blob number. Every code unit is below 256 and the blob holds one byte for each |
 | `0x09` | `string2` | blob number. The blob holds UTF-16 little-endian code units, lone surrogates as they are |
@@ -288,21 +288,22 @@ stands in for a value that was kept:
 | --- | --- |
 | 1 too large | its size in bytes, or its items for an array |
 | 2 too deep | the depth; never written, kept for a reader that meets an older stream |
-| 3 too many | the number of words a record had no room for. Written only as the last word of a record that is cut |
+| 3 too many | never written: a record that does not fit is continued (`host_more`). Kept for a reader that meets an older stream, where it stood as the last word of a cut record and measured the words left out |
 | 4 accessor: reading it would run page code | 0 |
 | 5 proxy: reading it would run page code | 0 |
 | 6 unsupported: a kind of object this contract does not describe | V8's instance type |
 | 7 internal: a value no page code can hold | 0 |
 | 8 budget: the crossing used up its budget of items | items left |
-| 9 unreadable: a detached or inaccessible buffer | 0 |
+| 9 unreadable: an inaccessible buffer, or one whose memory went without a `host_write` of kind 18 saying so | 0 |
+| 10 not watched: only in a `host_buffer` record, see [Entities](#entities) | 0 |
 
 There is no limit in the design: values are walked with a worklist and written
 in pieces, so depth and size cost time and disk, not a cut. Two V8 flags are
 safety valves for a value no machine could hold, `--reb-recording-max-value-bytes`
 (default 2 GiB) and `--reb-recording-max-items` (default 2^32 per crossing).
-Reasons 1, 2, 3 and 8 are reachable only through them or a failed allocation;
-a site that shows one of them is a defect of the recording and the reader
-reports the stream as incomplete.
+Reasons 1, 2 and 8 are reachable only through them or a failed allocation, and
+reason 3 never; a site that shows one of them is a defect of the recording and
+the reader reports the stream as incomplete.
 
 ### Entities
 
@@ -324,9 +325,13 @@ later in the group, for a cycle.
 | 7 | typed array or `DataView` |
 | 8 | promise |
 | 9 | proxy |
-| 10 | any other JavaScript object: map, set, date, regular expression and the like |
+| 10 | any other JavaScript object: a date (whose time value is kept), a weak collection, a generator, a Wasm object and the like |
 | 11 | symbol |
 | 12 | callback: an embedder function that page code can call, which has no JavaScript form |
+| 13 | `Map` |
+| 14 | `Set` |
+| 15 | regular expression |
+| 16 | boxed primitive: the object a `Number`, `String`, `Boolean`, `BigInt` or `Symbol` wrapper makes |
 
 | Kind | Code | Words |
 | --- | --- | --- |
@@ -335,13 +340,16 @@ later in the group, for a cycle.
 
 The descriptor is bits 63..56 kind, 55..48 flags, 47..0 size. Flags: bit 0
 shared, bit 1 the object has embedder fields, bit 2 detached, bit 3 content not
-recorded, bit 4 resizable, bit 5 the array has own properties besides its
-elements, which are not recorded, bit 6 the content is of a kind this contract
-does not describe (a map, a set, a regular expression, a weak collection and the
-like; the size is then V8's instance type, and the object's entries are reached
-through `host_write` kinds 8 to 13 and `host_get` kind 5). The name cell is a string cell: the
-constructor name of kinds 1, 3 and 10, the name of an error's class, the name of
-a function, the description of a symbol (`undefined` for none), the name of a
+recorded, bit 4 resizable, bit 5 the object has own properties besides what the
+entity records of it (an array's elements, a `Map`'s entries, a `Set`'s items,
+a regular expression's `lastIndex`, a boxed primitive's value and a `String`
+object's characters and `length`), and they are not recorded, bit 6 the content
+is of a kind this contract does not describe (a weak collection, a generator, a
+Wasm object and the like; the size is then V8's instance type, and the entries
+the embedder reads or changes later are reached through `host_write` kinds 8 to
+13 and `host_get` kind 5). The name cell is a string cell: the constructor name
+of kinds 1, 3, 10 and 13 to 16, the name of an error's class, the name of a
+function, the description of a symbol (`undefined` for none), the name of a
 callback; `undefined` otherwise. The extra words are, for a function, one word,
 script ID in the low 32 bits and start position in the high 32, both 0 for a
 function the embedder made; for a view, three cells: its buffer as an `object`
@@ -350,38 +358,71 @@ cell, its byte offset and its type as `int` cells (1 `Int8Array`, 2
 `Int32Array`, 7 `Uint32Array`, 8 `Float32Array`, 9 `Float64Array`, 10
 `BigInt64Array`, 11 `BigUint64Array`, 12 `DataView`, 13 `Float16Array`); for a
 callback, one `int` cell, the kind of call it serves (the table of `host_call`);
-for a `Date` (kind 10), the time value as a `double` cell; none for anything
-else.
+for a `Date` (kind 10), the time value as a `double` cell; for a regular
+expression (kind 15), three cells: its source as `source` gives it, its flags as
+`flags` gives them (a string cell) and `lastIndex`; for a boxed primitive (kind
+16), one cell, the primitive it holds; none for anything else.
 
-The size is the array's length, the buffer's or view's byte length, the number
-of properties of kinds 3 and 5 that `host_slots` carries, and for a callback
-the same call kind. `host_slots` carries items in order, each record
-saying the index of its first one: the elements of an array, one cell each, or
-for any other object the properties as pairs of a key cell and a value cell,
-with an `attributes` cell before the key when any attribute is set. A key is a
-string, an `int` for an index, or a symbol as an `object` cell. Only own data
+The size is the array's length (not the number of its items: a run of holes is
+one item), the buffer's or view's byte length, the number of properties of kind
+3 and 5 that `host_slots` carries, the number of entries of a `Map` and of a
+`Set`, and for a callback the same call kind. `host_slots` carries items in
+order, each record saying the index of its first one. The items are: the
+elements of an array, one cell each, where a run of holes is one `hole` cell and
+moves the index on by the length of the run, so the index of an item is its
+index in the array; the entries of a `Map` as a key cell and a value cell, in
+the order they were added, a deleted entry not there; the items of a `Set`, one
+cell each, in the order they were added; for any other object the properties
+as pairs of a key cell and a value cell, with an `attributes` cell before the
+key when any attribute is set, the index counting the pairs. A key is a string,
+an `int` for an index, or a symbol as an `object` cell. Only own data
 properties are read; an accessor is a pair whose value is `not kept` for
-reason 4. **Content is recorded the first time an entity crosses towards the
-page** (a result, a settled value, an argument of an entry). An entity that
-crosses first from the page (an argument of a call) has flag bit 3 and no
-content: the page made it and the page replays it. Flag bit 3 is also set
-whatever way they cross for a host object (the embedder made it and replays
-it), a function (it is its script or its callback), a view (it is its buffer
-and a range), a symbol (it is its description), a promise and a proxy (the page
-made them).
+reason 4. The content of a `Map`, a `Set`, a regular expression and a boxed
+primitive is read from the object's own tables and fields, never through the
+page's code, whatever the page did to their prototypes. **Content is recorded
+the first time an entity crosses towards the page** (a result, a settled value,
+an argument of an entry). An entity that crosses first from the page (an
+argument of a call) has flag bit 3 and no content: the page made it and the page
+replays it. Flag bit 3 is also set whatever way they cross for a host object
+(the embedder made it and replays it), a function (it is its script or its
+callback), a view (it is its buffer and a range), a symbol (it is its
+description), a promise and a proxy (the page made them).
 
 A buffer's bytes are `host_buffer` records. A buffer is an `ArrayBuffer`, a
 `SharedArrayBuffer` or the memory of a Wasm instance; a view stands for its
-buffer. The stream *watches* a buffer when something other than page code can
-write it now: it is the receiver or an argument of a call that just ended, or
-another holder owns its backing store (the embedder, or another agent for shared
-memory). A buffer that first crosses towards the page is written whole. The
-stream compares a watched buffer with what it last knew in blocks of 64 KiB at
-the moments the other party may have written: when a call ends (its receiver
-and arguments), and when the embedder enters page code or a call begins (the
-buffers with another holder). It writes each block that changed, the whole
-block. For a buffer that first crosses from the page nothing is written at the
-start, because the page made its content.
+buffer. A buffer that first crosses towards the page is written whole. For a
+buffer that first crosses from the page nothing is written at the start,
+because the page made its content.
+
+*The stream compares what the embedder was given, and nothing else.* A call
+gives the embedder the buffer or the memory it names as its receiver, as an
+argument or as the value of a setter, and a range of it: the whole buffer for a
+buffer or a Wasm memory, the bytes of the view (its offset and its length, as
+they are when the call begins) for a view. When the call begins the stream
+copies those ranges. When it ends the stream compares each with its copy, in
+blocks of 64 KiB counted from the start of the range, and writes each block that
+changed, whole and clipped to the range; the `host_return` says so (flag bit 3).
+The cost of a call is therefore the bytes it was given, however large the
+memory behind a view is. A range larger than `--reb-recording-max-value-bytes`
+is not copied: a `host_buffer` record of flag 2, reason 1, with the offset and
+the length of the range stands before the call's own record, and what the call
+wrote to that range is not in the stream.
+
+A buffer *another holder owns* is one whose backing store has another reference
+than the buffer's own, or that is shared: the embedder kept the memory past the
+call, or another agent can reach it. The stream looks when a call that was given
+the buffer ends, so a buffer that became held during the call is held from the
+end of that call. From then on it compares the ranges the embedder was given
+every time a call begins or the embedder enters page code, and writes each block
+that changed. That is the next crossing, not where the write happened. The
+embedder can write the rest of that memory with no call that was given it, and
+no crossing says when: where the stream starts to watch such a buffer it writes
+one `host_buffer` record of flag 2, reason 10, offset 0 and the length of the
+buffer, and the rest is not watched. A range given later is added to the ones
+watched, and joins them when they touch. A buffer detached through the API is a
+`host_write` of kind 18 and needs nothing more; a buffer whose memory went by
+any other way, while a range of it is watched, is a `host_buffer` record of flag
+2 and reason 9 for each range, with the offset of the range and length 0.
 
 ### Crossings
 
@@ -391,24 +432,31 @@ start, because the page made its content.
 | `0x33` | `host_return` | bits 47..42 flags, 41..0 callback entity | the result cell, unless bit 1 or 2 is set |
 | `0x34` | `host_enter` | bits 7..0 entry kind, 15..8 flags | callee cell; receiver cell; the count of argument cells as one word; the argument cells |
 | `0x35` | `host_exit` | bits 7..0 flags | the result cell, unless bit 1 is set |
-| `0x36` | `host_buffer` | bits 47..42 flags, 41..0 buffer entity | offset; length; then, by flag: 0 the blob number of the new bytes (the blob is exactly `length` bytes), 1 the bytes themselves in `ceil(length / 8)` words, padded with zeros, only when `length` is at most 64, 2 one word, the reason (1 to 9, as for a `not kept` cell), and no bytes. The three words offset, length and the reason or blob number are raw words, not cells |
+| `0x36` | `host_buffer` | bits 47..42 flags, 41..0 buffer entity | offset; length; then, by flag: 0 the blob number of the new bytes (the blob is exactly `length` bytes), 1 the bytes themselves in `ceil(length / 8)` words, padded with zeros, only when `length` is at most 64, 2 one word, the reason (1 to 10, as for a `not kept` cell), and no bytes: a *mark* that says what range of the buffer the stream does not hold. The three words offset, length and the reason or blob number are raw words, not cells |
 | `0x37` | `host_settle` | bit 0 set when rejected | promise cell; value cell |
 | `0x38` | `host_callback` | bits 15..0 callback kind | see below |
 | `0x39` | `host_read` | bits 7..0 read kind, 15..8 flags | see below |
 | `0x3a` | `host_label` | bits 7..0 label kind | name cell |
 | `0x3b` | `host_write` | bits 7..0 write kind | see below |
 | `0x3c` | `host_get` | bits 7..0 read kind | kinds 1 to 4: holder cell; key cell; result cell. Kind 5: the name of the API function as a string cell; holder cell; result cell |
+| `0x3d` | `host_more` | bits 7..0 the kind of the record it continues | the next words of that record, see below |
 
 A word that is not a cell is a *raw word*, written above as a number or a count.
 The `count` of a record (the count of argument cells of `host_call` and
 `host_enter`, the count of cells of kind 14 of `host_callback`) is the number of
-cells the record would hold if it had room, and is never changed afterwards. A
-record that names more words than fit in 255 ends with one `not kept` cell of
-reason 3 whose measure is the number of words left out, in place of the words
-that did not fit. Such a record holds fewer cells than its count says, and its
-last word is that cell. A reader that finds the words of a record run out
-before its count, or a reason 3 cell anywhere, reports the stream as
-incomplete: a record this long is a defect of the recording, not a limit.
+cells the record holds, and is the same whether the record is one or continued.
+
+A record of the stream never has more than 255 words. A record of kinds `0x30`
+to `0x3c` that has more is *continued*: its first 255 words stand in the record
+and the rest in `host_more` records of 255 words each, the last holding what is
+left, directly after it. The payload of a `host_more` is the kind of the record
+it continues. A reader joins the words of a record and of the `host_more` records
+after it before it reads the record, and skips the records of other kinds that
+stand between them (a checkpoint, the words of a blob). It reports the stream as
+incomplete when a `host_more` follows no record of its kind, or follows one whose
+words did not reach a multiple of 255. A record is never cut, and a `not kept`
+cell of reason 3 never stands in a record: a long list of arguments, or a long
+`host_slots` item, costs records, not information.
 
 **`host_call`.** Call kinds are V8's: 1 constructor, 2 operation (a function
 call), 3 attribute get, 4 attribute set, 5 indexed query, 6 indexed getter, 7
@@ -435,11 +483,15 @@ a crossing; the embedder's callbacks that V8 reaches through them are.
 with the ordinary lookup, and there is no cell); bit 3 the callback changed a
 buffer an argument or its receiver named (its `host_buffer` records stand
 before this record). For anything else the cell is what the callback set as its
-return value, `undefined` when it set none.
+return value, `undefined` when it set none. For an interceptor that sets or
+defines (call kinds 8, 9, 14 and 15) V8 has put `true` in the return value
+before the callback runs, so the cell is `true` unless the callback set another
+value, and `false` says the write failed.
 
 **`host_enter`.** Entry kinds: 1 call, 2 construct, 3 run a script, 4 run the
-microtasks. Flag bit 0 of a microtask run: V8 ran it when the last embedder
-call returned, with no call of the embedder asking. The callee is a function; a
+microtasks. Flag bit 0 is set only on a microtask run, when V8 ran
+it as the last embedder call returned, with no call of the embedder asking; an
+entry that the callbacks of that run make into page code has it clear. The callee is a function; a
 script is its top-level function; a microtask run has `undefined`. The receiver
 is `this`, or the new target of a construct. The arguments are those of the
 call. The page's code then runs and the stream goes on with whatever it
@@ -471,11 +523,16 @@ itself is not a crossing.
 | 13 | `Error.isError` of an embedder object | the object as an `object` cell; the answer |
 | 14 | resolution of a module request while a module is instantiated | the script ID of the module that asks as an `int` cell (-1 for a synthetic module); the index of the request in it; the phase as an `int` cell (0 evaluation, 1 source, 2 defer); the specifier as a string cell; the count of cells of the attributes array as one word, then those cells; the answer: the script ID of the module the callback returned as an `int` cell (-1 for a synthetic module), or for phase 1 the object it returned as an `object` cell |
 | 15 | evaluation steps of a synthetic module | the module's name as a string cell; the promise the steps returned as an `object` cell, `undefined` for none |
+| 16 | access check of an object made from a template with an access check callback | the object asked about as an `object` cell; the answer as an `int` cell, 1 allowed, 0 refused |
+| 17 | near the heap limit | three `int` cells: the current limit and the limit the heap started with, in bytes, then the answer; an answer above the current limit raises it, else the process ends |
 
 Callbacks of the embedder that only listen (messages, promise rejections,
 exception propagation, uncaught exception aborts) answer nothing page code can
 see, so they are not records; what the embedder then does is a crossing of its
-own.
+own. Every `Isolate` function that sets or adds a callback is accounted for in
+`tools/check-native-api-classification.py`: either its calls are one of the
+kinds above (or a side of the embedder, as for a promise rejection), or the
+callback only listens.
 
 **`host_read`.** Read kinds:
 
@@ -487,10 +544,11 @@ own.
 | 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes |
 | 5 | a memory limit refused page code | two raw words: what was refused (1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow), then the size asked for, 0 when V8 does not know it |
 | 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Five cells, one word each: locale name, time zone name, ICU version, time zone data version as string cells (`undefined` when V8 has none, always in a build without ICU), then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
-| 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it |
+| 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it. From here the page can read bytes another agent wrote with no crossing between: the claim that the stream holds every input ends for this memory (see Coverage) |
 | 8 | `Temporal.Now` | one raw word, the nanoseconds since the epoch, as a signed 64-bit integer |
 | 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |
 | 10 | the operating system was asked about local time (`Date` and `Temporal` in a time zone) | flags bits 9..8 which question (0 the offset of local time from UTC, 1 the daylight saving offset, 2 the name of the time zone), bit 10 set when the time asked about is on the UTC clock; the time in milliseconds as the 64 bits of a double; then the answer as the 64 bits of a double, or for question 2 a string cell |
+| 11 | crossings happened while the recorder was writing a record, and have none | one raw word: how many since the last record of this kind. It stands before the next record of kinds `0x30` to `0x3c`. A stream that holds one is incomplete |
 
 V8 keeps those targets alive so that `WeakRef.prototype.deref` always answers the
 target and no finalization callback ever runs. Both are allowed outcomes, and
@@ -512,8 +570,12 @@ then the target; then up to two cells; see below), 15 set an accessor property
 (target, key, getter, setter, attributes as an `int` cell), 16 set a native data
 property and 17 set a lazy data property (target, key, attributes as an `int`
 cell, then the entities of the getter and the setter as `int` cells, 0 for none:
-they are callbacks of call kind 3 and 4, which page code reaches as `host_call`).
-A key is a string, an `int` or a symbol. Writes to an object that has not
+they are callbacks of call kind 3 and 4, which page code reaches as `host_call`),
+18 detach an `ArrayBuffer` (the buffer, then the detach key as a cell when the
+embedder gave one). Kind 18 is written when the buffer went, never for a key
+that did not match, and a buffer the page made that the embedder reaches only by
+this call (a value it was handed in a callback) becomes an entity with no content
+at that record. A key is a string, an `int` or a symbol. Writes to an object that has not
 crossed are not records: its content is written when it first crosses. An
 array's elements written by index are kind 1 with an `int` key. Objects an
 embedder template instantiates onto a global that crossed (`Context::New` and
@@ -533,7 +595,8 @@ cell, or the entity of the embedder's callback as an `int` cell, followed by the
 data as a cell when the callback has data. What a callback does when it runs is
 recorded where it does it, on the embedder's side, as an entry or a write. The
 second is the calls into a streaming compilation, which start with an `int`
-cell, a number that ties the calls of one compilation together:
+cell, a counter that ties the calls of one compilation together (1 for the first
+compilation of the stream that gets a call, 2 for the next; never an address):
 `WasmStreaming::OnBytesReceived` (then the bytes as one string cell, a code unit
 per byte), `Finish`, `Abort` (then the exception as a cell, none when the
 page's promise stays pending), `SetUrl` (then the URL as a string cell) and
@@ -581,41 +644,72 @@ the stream and changes nothing the page sees.
 
 ### Coverage and what is not recorded
 
-Coverage bit 2 says every crossing in the first table is recorded. It is set
-only when the flags in force keep it true: `--reb-recording` on, and TurboFan,
-Maglev, `--turbo-fast-api-calls`, `--fast-api-indexof`,
-`--fast-api-iterable-to-list` and the Wasm fast API off, since a compiled call
-to the embedder would not pass the observers. The observers sit where V8 calls
-the embedder or the machine. The embedder's side is tracked: a function V8
-implements itself is on the page's side, and the callbacks V8 calls directly
-(message listeners, the promise rejection callback, microtask callbacks, the
-callbacks run when microtasks complete and when a call completes) run on the
-embedder's side, so what they do to the page is a crossing.
+Coverage bit 2, the value 4 (`kCoversHostInputs`; bit 0 is the value 1,
+JavaScript, and bit 1 the value 2, Wasm), says every crossing in the first
+table is recorded. It is set only when the flags in force keep it true:
+`--reb-recording` on, and TurboFan, Maglev, `--turbo-fast-api-calls`,
+`--fast-api-indexof`, `--fast-api-iterable-to-list` and the Wasm fast API off,
+since a compiled call to the embedder would not pass the observers. The
+observers sit where V8 calls the embedder or the machine. The embedder's side
+is tracked: a function V8 implements itself is on the page's side, and the
+callbacks V8 calls directly run on the embedder's side, so what they do to the
+page is a crossing. They are the message listeners, the promise rejection
+callback, the promise hook, the exception propagation callback, the array
+buffer detach callback, microtask callbacks, the callbacks run when microtasks
+complete and when a call completes. An interrupt callback may not re-enter the
+isolate (`Isolate::RequestInterrupt`), so it cannot reach a page object.
 
-The embedder reaches the page only through the public V8 API.
-`tools/check-native-api-classification.py` reads the pinned headers of `Object`,
-`Array`, `Map`, `Set`, `Function`, `Promise` and its resolver, `Proxy`,
-`Context`, `ArrayBuffer`, `SharedArrayBuffer`, `ArrayBufferView`, `DataView` and
-`TypedArray` in the native V8 job, and fails on any public method that is not
-one of these three:
+**When a stream holds every input.** A stream whose coverage has the value 4
+and that has none of the following marks holds every input of the page it ran.
+Each mark is the stream saying where an input was not kept, so a stream with
+one is still whole everywhere else:
 
-- *recorded*: a hook named `Class::Method` in `src/api/api.cc` (the writes and
-  reads above), an entry (`host_enter`), memory compared at each crossing, or a
-  settle;
-- *unobservable by page code*: a bool, a number, a string, a pointer, or a slot
-  only the embedder can write. `SetInternalField` and the aligned pointer
-  functions are here: page code has no way to reach an internal field. A method
-  that returns an object of the page may not be here;
+- a `not kept` cell (tag `0x0d`, any reason) in a record of kind `0x30` to
+  `0x3c`;
+- an `entity` record with flag bit 6 (content of a kind this contract does not
+  describe);
+- a `host_buffer` record with flag 2 (a range or buffer not held, reasons 1, 9
+  and 10);
+- a `host_read` of kind 7 (shared memory became visible to a second agent: the
+  claim ends for that memory);
+- a `host_read` of kind 11 (a crossing was dropped while the recorder was
+  writing, with the count).
+
+A reader that wants one answer says "every input held" only when the coverage
+value is 4 and none of the five exists, the stream is not cut (a `host_more`
+record with no predecessor, or after a record whose length is not a multiple of
+255, is one), and it has no gap in its sequence.
+
+**Every public class, method and callback is classified.**
+`tools/check-native-api-classification.py` reads every public class of the
+pinned headers (`include/v8*.h`) in the native V8 job and fails on a class that
+is neither classified method by method nor named with the reason nothing in it
+reaches a page. For the classes that do reach a page (`Object`, `Value` and the
+primitives, `Function`, `Promise`, `Context`, the buffers and typed arrays,
+`Script`, `Module`, `Exception`, `Template`, `Isolate` and the rest) it counts
+every overload of every public method, and each is one of:
+
+- *recorded*: a hook named `Class::Method` that the method's own definition
+  holds (or that an overload it calls holds; a hook elsewhere in the file does
+  not count), an entry (`host_enter`), memory compared at each crossing, a
+  settle, or a detach;
+- *unobservable by page code*: a scalar, or a slot only the embedder can write.
+  A const method that returns a scalar is unobservable by its signature. A
+  method that returns an object of the page may not be here;
 - *a new object*: made by the embedder and not held by the page, such as
   `Array::New`. Its content is recorded when it first crosses.
 
-The script also checks that each hook it relies on is still in the source, so
-a patch that renames one fails the job. Classes outside the list (templates,
-`Value`, `Isolate`, `Script`, `Module`) are not read by the script; each
-function of them that changes the page or returns an object of it was reviewed
-by hand, and the ones that did are recorded: `Isolate::EnqueueMicrotask`, the
-calls into a streaming compilation, `Module::SetSyntheticModuleExport`, module
-resolution, a template instantiated over a global that crossed.
+For `Isolate` it also requires a row for every method that registers a callback
+(a name or parameter with Callback, Handler, Hook, Listener, Function,
+Recorder, Logger or Delegate), and checks the function that invokes the
+callback: it records it as a `host_callback` of the kind the row names, or runs
+it on the embedder's side, or the row says why the callback is inert. Each hook
+the script relies on is checked in the body of the function that holds it, so
+one that is deleted or moved fails the job. The classification found the
+embedder's calls `RegExp::Exec`, `Exception::CaptureStackTrace`,
+`Isolate::InstallConditionalFeatures` (write, kind 14) and
+`Module::GetModuleNamespace`, `WasmMemoryObject::Buffer` (read, kind 5) with no
+record, and they are recorded now.
 
 A value that was not kept is a `not kept` cell, not a silence. What page code
 can still be told without a record of its own is limited to the following.
@@ -624,13 +718,16 @@ can still be told without a record of its own is limited to the following.
    write the same `SharedArrayBuffer` or shared Wasm memory without a call
    between them leave no crossing to put a record at. A `host_read` of kind 7
    stands where such a buffer first becomes visible to a second agent, so a
-   stream without one has no such race. Writes by other agents are written at
-   the next crossing that compares the buffer, not where they happened. This
-   can never be recorded without recording every access of every agent.
+   stream without one has no such race, and it ends the claim for that memory.
+   Writes by other agents are written at the next crossing that compares the
+   buffer, not where they happened. This can never be recorded without
+   recording every access of every agent.
 2. **Content of an object of a kind this contract does not describe**, which
-   crosses towards the page: a map, a set, a regular expression and the like
-   (flag bit 6, with V8's instance type), an accessor property (reason 4) and a
-   proxy (reason 5). A later version can describe more kinds.
+   crosses towards the page: a `WeakMap`, `WeakSet`, `WeakRef`, a module
+   namespace, a Wasm object other than a memory or a module, a generator and
+   the like (flag bit 6, with V8's instance type), an accessor property
+   (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
+   and a boxed primitive are described. A later version can describe more kinds.
 3. **The own data properties of a host object or of a function the embedder
    made, at its first crossing.** Flag bit 3 says no content was recorded. The
    accessors and interceptors of a host object are the embedder's and answer as
@@ -639,14 +736,39 @@ can still be told without a record of its own is limited to the following.
 4. **The bytes of a `WasmModuleCompilation` before `Finish`**, which has no
    isolate until then. They are in the record of the module.
 5. **How long** a callback, a task or a timer took. Only the order is recorded.
+6. **Settings the embedder makes on the isolate** (the stack limit, whether
+   `Atomics.wait` is allowed, the microtask policy and the like) and **the
+   content of a snapshot**. A context made with `Context::FromSnapshot` starts
+   with the objects the snapshot holds; the stream names neither the snapshot nor
+   those objects until one crosses. A replay must make the same settings and
+   load the same snapshot. An isolate that builds a snapshot records nothing.
+7. **Edits that a debugger makes through V8's internal debug interface**:
+   `Debugger.setVariableValue`, `setScriptSource` (live edit) and
+   `restartFrame` change variables, code and frames of the page and are not
+   recorded. What an inspector client evaluates is recorded: it runs as a call
+   into the page (`host_enter`), through `Script::Run` or `Execution::Call`,
+   and compiles through the ordinary compiler, so its source is recorded like
+   any script's. A stream of a session in which a debugger edited the page is
+   not complete in this one respect, and the stream does not say that it was.
+8. **When the garbage collector runs.** `WeakRef`, `FinalizationRegistry` and
+   `Isolate::ClearKeptObjects` make collection visible to the page; the stream
+   does not claim to reproduce it.
+
+A Wasm stack that suspends (JSPI) resumes in the microtask that runs the reaction
+of the promise it waits on. That promise is settled by the embedder
+(`host_settle`) or by page code, and the microtask is an entry of kind 4 of its
+own, so no crossing is hidden by the switch of stacks; V8 refuses to suspend
+across a frame of the embedder, so the nesting of `host_call` records holds.
 
 Through the first the page can learn something that no record holds, and the
 stream cannot say where. Through the second and third it learns content that
 the stream marks where it happens and does not hold. The fourth loses nothing
-the page can read, and the fifth is not something the page can read. Nothing
-else the page learns from outside is missing: it is one of the crossings in the
-first table. The text of `Error.stack` of an error the embedder made is
-formatted by the stack trace callback (kind 9), which is a record.
+the page can read, and the fifth is not something the page can read. The sixth
+and seventh are decisions of the embedder that no record names, and the eighth
+is nondeterminism the recording does not claim to reproduce. Nothing else the
+page learns from outside is missing: it is one of the crossings in the first
+table. The text of `Error.stack` of an error the embedder made is formatted by
+the stack trace callback (kind 9), which is a record.
 
 ### Example
 

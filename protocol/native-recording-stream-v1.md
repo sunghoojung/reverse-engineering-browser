@@ -126,7 +126,8 @@ its first entry.
 | `0x12` | `js_switch` | the table index taken, or 2^48 - 1 for none | none |
 | `0x13` | `js_unwind` | bytecode offset of the popped frame | function number (low 32 bits), flags (high 32): 1 the frame had entered (its offset is above 0), 2 frame restart, 4 not catchable |
 | `0x14` | `js_catch` | handler offset | function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32) |
-| `0x15` | `js_realm` | debug context ID | none |
+| `0x15` | `js_realm` | the realm's name: its debug context ID, or 2^40 plus a number for a realm that has none | none |
+| `0x16` | `js_uncovered` | reason | none |
 
 Function numbers count from 0 in each stream, in the order functions first ran.
 A function's `TraceEnter` operand holds 2^32 - 1 until then, so every
@@ -138,6 +139,32 @@ in that trampoline's stack check, is numbered by that unwind. Its `js_unwind`
 has flag 1 clear and offset 0 (V8 marks a frame there with -1). `js_function`
 flags: bits 7..0 V8's `FunctionKind`, bit 8 top-level code, bit 9 class member
 or static initializer. Its positions are the `SharedFunctionInfo`'s.
+
+**Uncovered.** `js_uncovered` says that, from this record on, the stream does
+not describe all the JavaScript that ran, whatever `stream_begin` claimed. **A
+reader clears the JavaScript coverage bit at the first one** and treats the
+stream as incomplete in its JavaScript from there. V8 appends it once for each
+reason, in place of a failed check that would take the page down:
+
+| Reason | Meaning |
+| --- | --- |
+| 1 | the function that ran `TraceEnter` has no `TraceEnter` at offset 0, so it cannot be numbered. No entry is recorded for it |
+| 2 | `TraceEnter` ran and no interpreted frame stands under it. No entry is recorded |
+| 3 | the caller of an entry has no `TraceEnter`: its decisions belong to no function the stream names |
+| 4 | an exception removed, or stopped in, a frame with no `TraceEnter` (named by function number 2^32 - 1) |
+| 5 | bytecode from a snapshot has no `TraceEnter`, and V8 could not discard it |
+
+Nothing in V8 or in the Brave build makes a frame without `TraceEnter` today:
+every script compiles with it, no code cache is read, and no tier but Ignition
+runs. The record is for the day one does.
+
+**Snapshots.** A snapshot made without `--reb-recording` holds bytecode that has
+no `TraceEnter`, and one made with it holds numbers from another stream. When a
+recording isolate finishes deserializing the startup snapshot or a context, it
+discards the compiled state of every function whose bytecode has no
+`TraceEnter`, and the closures that ran it, so that the next call compiles it
+again from source with `TraceEnter`. It sets the operand of every `TraceEnter`
+it keeps back to unnumbered. What it cannot discard is named by reason 5.
 
 **Decisions.** One bit, 1 when the jump is taken, for every conditional jump
 bytecode, its constant forms included. `JumpLoop` appends 1 each time it runs,
@@ -153,6 +180,13 @@ so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
 | 2 | the host. The caller's offset is that of the nearest JavaScript frame below, or 2^32 - 1 when there is none |
 | 3 | Wasm. The caller's offset is 2^32 - 1; the Wasm frame stands at its import call |
 
+The route and the caller's offset must agree with the bytecode the caller is
+parked at, and a reader checks it: a direct entry (0) comes from a call
+bytecode (a name that starts with `Call` and is not `CallRuntime`,
+`CallJSRuntime` or `CallIntrinsic`), and an entry from Wasm (3) has no
+JavaScript caller offset, so the JavaScript frame below, if there is one, is
+parked at the call that went into Wasm.
+
 A caller's frame is parked at the bytecode the offset names, before that
 bytecode's own decision. Every bytecode offset in the stream is the one an
 interpreter frame holds: the offset of the first byte of the instruction, so of
@@ -163,7 +197,12 @@ bytecode proper, one byte after such a prefix. A frame whose bytecode has no
 `js_catch`. `js_realm` stands just before the first entry of a stream, and
 before every entry whose native context differs from the one the last
 `js_realm` named. Returning from another realm records nothing, so the next
-entry in the caller's realm names it again.
+entry in the caller's realm names it again. A realm's name is its debug context
+ID (a 32-bit integer above 0) when the inspector gave it one. A realm without
+one is named 2^40 plus a number that counts from 1 in the stream, in the order
+the realms are first named, so two such realms are told apart. A realm that gets
+its ID after it ran is named a second time by the ID: the stream cannot tell the
+two names are one realm.
 
 **Leaving.** A return is not recorded: the decoder reaches the `Return` or
 `SuspendGenerator` bytecode.
@@ -176,12 +215,17 @@ its resume is an entry followed by `js_switch` from `SwitchOnGeneratorState`.
 
 ```json
 {"schema": "reb-js-bytecode-table-v1", "v8": "15.7.1.2",
- "bytecodes": [{"id": 0, "name": "Wide", "operands": [],
+ "bytecodes": [{"id": 0, "name": "Wide", "flags": [], "operands": [],
                 "sizes": [[], [], []]}]}
 ```
 
 `operands` names each operand's type and `sizes` gives its size in bytes at
 single, double and quadruple scale, so a reader needs no V8 of its own.
+`flags` lists V8's own answers about the bytecode, so that a reader does not
+guess them from names: `jump` (including `JumpLoop`), `conditional_jump`,
+`constant_jump` (its distance is a constant-pool Smi), `forward_jump`,
+`switch`, `returns` (`Return` and `SuspendGenerator`) and `throws`. A reader
+that meets a jump or a switch it does not know must stop, not walk past it.
 
 **`js_function_code`** is binary. Every part is padded to 8 bytes.
 
@@ -301,7 +345,11 @@ records:
   first.
 
 A producer without room waits on the wake word in shared memory. It never waits
-for a message. Each wait is timed, and the producer gives up when the recorder
+for a message. Nothing that frees room may need the thread that waits: the
+thread is an isolate's thread, V8 does not park it while it waits (a garbage
+collection that needs its safepoint, a task posted to it and a message it would
+answer all stay blocked), and V8 can wait inside work that holds raw object
+pointers with allocation disallowed, such as naming a JavaScript function. Each wait is timed, and the producer gives up when the recorder
 says it stopped, when its heartbeat is older than 10 seconds, or when 30 seconds
 pass without progress. It then stores state 3 and keeps running without
 recording. Ten seconds let a crashed recorder be started again, map the same
@@ -363,8 +411,9 @@ alone:
 1. The manifest is closed and lists the stream as `ended` or `producer_gone`.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.
-3. The first record is `stream_begin`, its coverage has bits 0 and 1, and every
-   `checkpoint` and `stream_end` names its own index.
+3. The first record is `stream_begin`, its coverage has bits 0 and 1 and no
+   `js_uncovered` follows it, and every `checkpoint` and `stream_end` names its
+   own index.
 4. Every record is whole. In a `producer_gone` stream the last may be cut short,
    by the rule for its last word.
 5. The decoder consumes every word and every decision, and finds every function,

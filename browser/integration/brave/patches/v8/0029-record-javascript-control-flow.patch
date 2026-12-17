@@ -18,6 +18,32 @@ index c1f4c00..4bf3e97 100644
      "src/json/json-parser.cc",
      "src/json/json-stringifier.cc",
      "src/libsampler/sampler.cc",
+diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
+index 0cd1ae6..bb25e93 100644
+--- a/include/v8-native-recording.h
++++ b/include/v8-native-recording.h
+@@ -41,6 +41,7 @@ enum class NativeRecordKind : uint8_t {
+   kJsUnwind = 0x13,
+   kJsCatch = 0x14,
+   kJsRealm = 0x15,
++  kJsUncovered = 0x16,
+   kWasmModule = 0x20,
+   kWasmInstance = 0x21,
+   kWasmEnter = 0x22,
+@@ -86,6 +87,13 @@ class V8_EXPORT NativeRecordingSink {
+   // Room for the words from absolute index |word| on. May wait for it: V8
+   // holds no lock and no heap state that another thread waits for. An empty
+   // answer ends the stream with exactly |word| words.
++  //
++  // Whatever frees room must never need the thread that waits here. That
++  // thread is an isolate's thread and it is not parked while it waits: a
++  // garbage collection that needs its safepoint, a task posted to it and a
++  // message it would answer all stay blocked, and V8 can wait in the middle of
++  // work that holds raw object pointers and disallows allocation (naming a
++  // JavaScript function does).
+   virtual NativeRecordingWords MoreWords(uint64_t word) = 0;
+ };
+ 
 diff --git a/src/baseline/baseline-compiler.cc b/src/baseline/baseline-compiler.cc
 index e8b0d1b..2880938 100644
 --- a/src/baseline/baseline-compiler.cc
@@ -301,7 +327,7 @@ index e031b5d..13ec05e 100644
    Tagged<Object> value;
    DirectHandle<Code> code =
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..5a36c3a 100644
+index dec3a45..87dd4a0 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -84,6 +84,7 @@
@@ -348,6 +374,16 @@ index dec3a45..5a36c3a 100644
            InterpretedFrame::cast(js_frame)->PatchBytecodeOffset(
                static_cast<int>(offset));
  
+@@ -6826,6 +6835,9 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+   define_own_stub_cache_->Initialize();
+   interpreter_->Initialize();
+   heap_.NotifyDeserializationComplete();
++  // The startup snapshot may hold bytecode made without TraceEnter.
++  if (V8_UNLIKELY(v8_flags.reb_recording))
++    interpreter::RebDiscardUntracedHeap(this);
+ 
+   delete setup_delegate_;
+   setup_delegate_ = nullptr;
 diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
 index f081125..86286a8 100644
 --- a/src/execution/reb-recorder.cc
@@ -830,10 +866,10 @@ index 94908f6..9ba66e8 100644
           isolate->reb_js_invocation().HoldsArmed(isolate, script);
 diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
 new file mode 100644
-index 0000000..4b93387
+index 0000000..3951bf1
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.cc
-@@ -0,0 +1,666 @@
+@@ -0,0 +1,823 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -849,19 +885,24 @@ index 0000000..4b93387
 +#include "include/v8-version.h"
 +#include "src/base/memory.h"
 +#include "src/base/platform/time.h"
++#include "src/builtins/builtins.h"
 +#include "src/codegen/handler-table.h"
 +#include "src/codegen/source-position-table.h"
 +#include "src/execution/frames-inl.h"
 +#include "src/execution/isolate-inl.h"
 +#include "src/execution/reb-recorder.h"
 +#include "src/flags/flags.h"
++#include "src/handles/global-handles-inl.h"
++#include "src/handles/global-handles.h"
 +#include "src/handles/handles-inl.h"
++#include "src/heap/heap-inl.h"
 +#include "src/interpreter/bytecode-operands.h"
 +#include "src/interpreter/bytecodes.h"
 +#include "src/interpreter/interpreter.h"
 +#include "src/objects/bytecode-array-inl.h"
 +#include "src/objects/contexts-inl.h"
 +#include "src/objects/debug-objects-inl.h"
++#include "src/objects/feedback-cell-inl.h"
 +#include "src/objects/fixed-array-inl.h"
 +#include "src/objects/heap-number-inl.h"
 +#include "src/objects/instance-type.h"
@@ -1003,7 +1044,27 @@ index 0000000..4b93387
 +    if (id != 0)
 +      out += ',';
 +    out += "{\"id\":" + std::to_string(id) + ",\"name\":\"" +
-+           Bytecodes::ToString(bytecode) + "\",\"operands\":[";
++           Bytecodes::ToString(bytecode) + "\",\"flags\":[";
++    // V8's own answers to the questions a walk of bytecode asks, so a reader
++    // does not guess them from names: a new kind of jump in a later V8 shows
++    // up here and cannot pass unnoticed.
++    bool first_flag = true;
++    const auto flag = [&out, &first_flag](bool set, const char* name) {
++      if (!set)
++        return;
++      if (!first_flag)
++        out += ',';
++      first_flag = false;
++      out += std::string("\"") + name + "\"";
++    };
++    flag(Bytecodes::IsJump(bytecode), "jump");
++    flag(Bytecodes::IsConditionalJump(bytecode), "conditional_jump");
++    flag(Bytecodes::IsJumpConstant(bytecode), "constant_jump");
++    flag(Bytecodes::IsForwardJump(bytecode), "forward_jump");
++    flag(Bytecodes::IsSwitch(bytecode), "switch");
++    flag(Bytecodes::Returns(bytecode), "returns");
++    flag(Bytecodes::UnconditionallyThrows(bytecode), "throws");
++    out += "],\"operands\":[";
 +    const int operand_count = Bytecodes::NumberOfOperands(bytecode);
 +    for (int i = 0; i < operand_count; ++i) {
 +      if (i != 0)
@@ -1227,14 +1288,68 @@ index 0000000..4b93387
 +                        std::size(words));
 +}
 +
++RebJsRecording::UnnamedRealm* RebJsRecording::UnnamedRealmOf(
++    Tagged<NativeContext> context) {
++  for (const auto& realm : unnamed_realms_) {
++    if (realm->weak_location != nullptr &&
++        *realm->weak_location == context.ptr()) {
++      return realm.get();
++    }
++  }
++  // Realms that died take their entry with them. Names are never reused.
++  std::erase_if(unnamed_realms_,
++                [this](const std::unique_ptr<UnnamedRealm>& r) {
++                  if (r->weak_location != nullptr)
++                    return false;
++                  if (realm_entry_ == r.get())
++                    realm_entry_ = nullptr;
++                  return true;
++                });
++  auto realm = std::make_unique<UnnamedRealm>();
++  realm->weak_location = isolate_->global_handles()->Create(context).location();
++  GlobalHandles::MakeWeak(&realm->weak_location);
++  realm->name = kRebSyntheticRealmBase + next_unnamed_realm_++;
++  unnamed_realms_.push_back(std::move(realm));
++  return unnamed_realms_.back().get();
++}
++
 +void RebJsRecording::AnnounceRealm(InterpretedFrame* frame) {
-+  Tagged<Object> id = frame->function()->native_context()->debug_context_id();
-+  const int64_t realm = IsSmi(id) ? Smi::ToInt(id) : 0;
-+  if (realm == realm_)
++  Tagged<NativeContext> context = frame->function()->native_context();
++  Tagged<Object> id = context->debug_context_id();
++  uint64_t name;
++  const UnnamedRealm* entry = nullptr;
++  if (IsSmi(id) && Smi::ToInt(id) > 0) {
++    name = static_cast<uint64_t>(Smi::ToInt(id));
++  } else if (realm_entry_ != nullptr &&
++             realm_entry_->weak_location != nullptr &&
++             *realm_entry_->weak_location == context.ptr()) {
++    // Still the unnamed realm the last announcement was for.
 +    return;
-+  realm_ = realm;
-+  isolate_->reb_recorder().AppendRecord(
-+      RecordKind::kJsRealm, static_cast<uint64_t>(realm) & 0xFFFFFFFFFFFFull);
++  } else {
++    // The inspector gave this realm no ID. Two such realms must still be told
++    // apart, so each gets a name of its own (and may get its ID later, which
++    // then names it a second time: the stream cannot know they are one).
++    entry = UnnamedRealmOf(context);
++    name = entry->name;
++  }
++  realm_entry_ = entry;
++  if (name == realm_)
++    return;
++  realm_ = name;
++  isolate_->reb_recorder().AppendRecord(RecordKind::kJsRealm,
++                                        name & 0xFFFFFFFFFFFFull);
++}
++
++void RebJsRecording::MarkUncovered(RebUncoveredReason reason) {
++  const uint32_t bit = uint32_t{1} << static_cast<uint32_t>(reason);
++  if ((uncovered_reasons_ & bit) != 0)
++    return;
++  uncovered_reasons_ |= bit;
++  RebRecorder& recorder = isolate_->reb_recorder();
++  if (recorder.active()) {
++    recorder.AppendRecord(RecordKind::kJsUncovered,
++                          static_cast<uint64_t>(reason));
++  }
 +}
 +
 +void RebJsRecording::Enter() {
@@ -1247,11 +1362,20 @@ index 0000000..4b93387
 +  StackFrameIterator it(isolate_);
 +  while (!it.done() && !it.frame()->is_interpreted())
 +    it.Advance();
-+  CHECK(!it.done());
++  if (it.done()) {
++    // Nothing in V8 makes this: TraceEnter runs in an interpreted frame. Say so
++    // in the stream instead of taking the page down, and record no entry,
++    // because there is no function to name.
++    MarkUncovered(RebUncoveredReason::kNoInterpretedFrame);
++    return;
++  }
 +  InterpretedFrame* callee = InterpretedFrame::cast(it.frame());
 +
 +  const uint32_t number = FunctionNumber(callee);
-+  CHECK_NE(number, kRebNone32);
++  if (number == kRebNone32) {
++    MarkUncovered(RebUncoveredReason::kEnteredWithoutTraceEnter);
++    return;
++  }
 +  AnnounceRealm(callee);
 +
 +  // Who called: the nearest JavaScript frame below, and what stands between.
@@ -1262,8 +1386,12 @@ index 0000000..4b93387
 +  while (!it.done()) {
 +    StackFrame* frame = it.frame();
 +    if (frame->is_interpreted()) {
-+      caller_offset = static_cast<uint32_t>(
-+          InterpretedFrame::cast(frame)->GetBytecodeOffset());
++      InterpretedFrame* caller = InterpretedFrame::cast(frame);
++      caller_offset = static_cast<uint32_t>(caller->GetBytecodeOffset());
++      // Its decisions go into the stream with the traced handlers, so a caller
++      // that no entry named leaves a stretch of bits no function owns.
++      if (!StartsWithTraceEnter(caller->GetBytecodeArray()))
++        MarkUncovered(RebUncoveredReason::kCallerWithoutTraceEnter);
 +      break;
 +    }
 +    if (host) {
@@ -1313,6 +1441,8 @@ index 0000000..4b93387
 +  // the stream, but its function must still be named.
 +  const bool entered = offset > 0;
 +  const uint32_t number = FunctionNumber(frame);
++  if (number == kRebNone32)
++    MarkUncovered(RebUncoveredReason::kUnwoundWithoutTraceEnter);
 +  uint64_t flags = 0;
 +  if (entered)
 +    flags |= kRebUnwindEntered;
@@ -1330,6 +1460,8 @@ index 0000000..4b93387
 +  if (!recorder.active())
 +    return;
 +  const uint32_t number = FunctionNumber(frame);
++  if (number == kRebNone32)
++    MarkUncovered(RebUncoveredReason::kUnwoundWithoutTraceEnter);
 +  // The offset the exception left the frame at, in the word's high half: the
 +  // straight run of bytecode before it needs it.
 +  const uint64_t word =
@@ -1440,6 +1572,67 @@ index 0000000..4b93387
 +  return true;
 +}
 +
++void RebDiscardUntracedCode(
++    Isolate* isolate,
++    base::Vector<const DirectHandle<SharedFunctionInfo>> shared_infos,
++    base::Vector<const DirectHandle<JSFunction>> functions) {
++  RebJsRecording* recording = RebJsRecording::From(isolate);
++  if (recording == nullptr)
++    return;
++  bool discarded = false;
++  for (DirectHandle<SharedFunctionInfo> shared : shared_infos) {
++    if (!shared->HasBytecodeArray())
++      continue;
++    Tagged<BytecodeArray> code = shared->GetBytecodeArray(isolate);
++    if (StartsWithTraceEnter(code)) {
++      // Numbered by the isolate that made the snapshot, which means nothing to
++      // this stream: the next entry numbers it again.
++      WriteFunctionNumber(code, kRebTraceEnterUnnumbered);
++      continue;
++    }
++    if (!shared->CanDiscardCompiled()) {
++      recording->MarkUncovered(RebUncoveredReason::kSnapshotCodeKept);
++      continue;
++    }
++    SharedFunctionInfo::DiscardCompiled(isolate, shared);
++    discarded = true;
++  }
++  if (!discarded)
++    return;
++  // What the collector does for a function whose bytecode it flushed. The
++  // collector's own version is gated on --flush-bytecode, which recording
++  // turns off.
++  for (DirectHandle<JSFunction> function : functions) {
++    if (!function->NeedsResetDueToFlushedBytecode(isolate))
++      continue;
++    function->ResetTieringRequests(isolate);
++    function->UpdateCode(isolate, *BUILTIN_CODE(isolate, CompileLazy),
++                         SKIP_WRITE_BARRIER);
++    function->raw_feedback_cell()->reset_feedback_vector();
++  }
++}
++
++void RebDiscardUntracedHeap(Isolate* isolate) {
++  HandleScope scope(isolate);
++  DirectHandleVector<SharedFunctionInfo> shared_infos(isolate);
++  DirectHandleVector<JSFunction> functions(isolate);
++  {
++    // No allocation while the iterator lives, so only collect.
++    HeapObjectIterator it(isolate->heap());
++    for (Tagged<HeapObject> object = it.Next(); !object.is_null();
++         object = it.Next()) {
++      if (IsSharedFunctionInfo(object)) {
++        shared_infos.push_back(
++            direct_handle(Cast<SharedFunctionInfo>(object), isolate));
++      } else if (IsJSFunction(object)) {
++        functions.push_back(direct_handle(Cast<JSFunction>(object), isolate));
++      }
++    }
++  }
++  RebDiscardUntracedCode(isolate, {shared_infos.data(), shared_infos.size()},
++                         {functions.data(), functions.size()});
++}
++
 +void RebRecordRestart(Isolate* isolate, StackFrame* frame) {
 +  if (V8_LIKELY(!v8_flags.reb_recording) || !frame->is_interpreted())
 +    return;
@@ -1502,10 +1695,10 @@ index 0000000..4b93387
 +}  // namespace v8::internal::interpreter
 diff --git a/src/interpreter/reb-js-recording.h b/src/interpreter/reb-js-recording.h
 new file mode 100644
-index 0000000..54d3815
+index 0000000..11d77d6
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.h
-@@ -0,0 +1,200 @@
+@@ -0,0 +1,267 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1516,16 +1709,22 @@ index 0000000..54d3815
 +
 +#include <cstddef>
 +#include <cstdint>
++#include <memory>
 +#include <vector>
 +
 +#include "src/base/macros.h"
++#include "src/base/vector.h"
 +#include "src/common/globals.h"
 +#include "src/flags/flags.h"
++#include "src/handles/handles.h"
 +
 +namespace v8::internal {
 +
 +class InterpretedFrame;
 +class Isolate;
++class JSFunction;
++class NativeContext;
++class SharedFunctionInfo;
 +class StackFrame;
 +
 +namespace interpreter {
@@ -1570,6 +1769,29 @@ index 0000000..54d3815
 +  kInterruptCallback = 10,
 +};
 +
++// Why a js_uncovered record was appended: the first JavaScript this stream
++// cannot describe. The reason is the record's payload.
++enum class RebUncoveredReason : uint8_t {
++  // The function that ran TraceEnter has no TraceEnter at offset 0, so it
++  // cannot be numbered. Nothing in V8 does this today.
++  kEnteredWithoutTraceEnter = 1,
++  // TraceEnter ran and the stack has no interpreted frame under it.
++  kNoInterpretedFrame = 2,
++  // The caller that stood under an entry has no TraceEnter, so its decisions
++  // belong to no function the stream names.
++  kCallerWithoutTraceEnter = 3,
++  // An exception removed or stopped in a frame with no TraceEnter.
++  kUnwoundWithoutTraceEnter = 4,
++  // Bytecode that came out of a snapshot has no TraceEnter and V8 could not
++  // discard it, so it can still run.
++  kSnapshotCodeKept = 5,
++};
++
++// A realm without a debug context ID is named 2^40 plus a number that counts
++// from 1 in the stream, in the order the realms are first announced. Debug
++// context IDs are 32-bit integers.
++constexpr uint64_t kRebSyntheticRealmBase = uint64_t{1} << 40;
++
 +// js_unwind flags.
 +constexpr uint32_t kRebUnwindEntered = 1;
 +constexpr uint32_t kRebUnwindRestart = 2;
@@ -1611,17 +1833,41 @@ index 0000000..54d3815
 +
 +  uint64_t function_count() const { return next_function_; }
 +
++  // Appends js_uncovered with |reason|, once for each reason: from here on the
++  // stream does not describe all the JavaScript that ran, and a reader clears
++  // the JavaScript coverage bit. Degrades visibly where a CHECK would take the
++  // page down.
++  void MarkUncovered(RebUncoveredReason reason);
++
 + private:
 +  uint32_t FunctionNumber(InterpretedFrame* frame);
 +  void Define(InterpretedFrame* frame, uint32_t number);
 +  void AppendBytecodeTable();
 +  void AnnounceRealm(InterpretedFrame* frame);
 +
++  // A realm that has no debug context ID: a weak global handle to its native
++  // context (GlobalHandles sets |weak_location| to null when the realm dies and
++  // frees the handle with the isolate) and the name the stream gives it. It is
++  // heap allocated because the handle keeps the address of |weak_location|.
++  struct UnnamedRealm {
++    Address* weak_location;
++    uint64_t name;
++  };
++  // The name of a realm that has no ID, made on its first announcement.
++  UnnamedRealm* UnnamedRealmOf(Tagged<NativeContext> context);
++
 +  Isolate* const isolate_;
 +  uint64_t next_function_ = 0;
 +  bool table_written_ = false;
-+  // The debug context ID of the realm of the latest entry, or -1.
-+  int64_t realm_ = -1;
++  // The name the latest js_realm gave, or kNoRealm before the first.
++  static constexpr uint64_t kNoRealm = ~uint64_t{0};
++  uint64_t realm_ = kNoRealm;
++  // The realm of the latest announcement when it had no ID, else null: the
++  // common case of a run inside one such realm costs a comparison.
++  const UnnamedRealm* realm_entry_ = nullptr;
++  std::vector<std::unique_ptr<UnnamedRealm>> unnamed_realms_;
++  uint64_t next_unnamed_realm_ = 1;
++  uint32_t uncovered_reasons_ = 0;
 +  std::vector<RebTaskKind> tasks_;
 +};
 +
@@ -1689,6 +1935,20 @@ index 0000000..54d3815
 +// --reb-recording alone, so a run that lets JavaScript reach Sparkplug, Maglev
 +// or TurboFan, whatever the way it got there, does not claim it.
 +bool RebCoversJavaScript();
++
++// Snapshot code. A snapshot made with the flag off holds bytecode that has no
++// TraceEnter, and one made with it on holds bytecode numbered by another
++// isolate's stream. Both are wrong here: this gives the second kind its
++// unnumbered operand and discards the compiled state of the first, with the
++// closures that ran it, so the next call compiles it again with TraceEnter.
++// Code V8 cannot discard is named by js_uncovered. Called after a snapshot
++// deserializer finished, with the functions it created.
++void RebDiscardUntracedCode(
++    Isolate* isolate,
++    base::Vector<const DirectHandle<SharedFunctionInfo>> shared_infos,
++    base::Vector<const DirectHandle<JSFunction>> functions);
++// The same for everything on the heap, right after the startup snapshot.
++void RebDiscardUntracedHeap(Isolate* isolate);
 +
 +// Called by generated code through external references. Every one of them
 +// requires a recording isolate.
@@ -1785,6 +2045,112 @@ index a62c995..3d28ab8 100644
    F(RebJsInvocationExit, 3, 1)                             \
    F(RebTraceJsDispatch, 5, 1)                              \
    F(ReportMessageFromMicrotask, 1, 1)                      \
+diff --git a/src/snapshot/context-deserializer.cc b/src/snapshot/context-deserializer.cc
+index ab6afe5..62a2508 100644
+--- a/src/snapshot/context-deserializer.cc
++++ b/src/snapshot/context-deserializer.cc
+@@ -7,6 +7,7 @@
+ #include "src/api/api-inl.h"
+ #include "src/base/logging.h"
+ #include "src/common/assert-scope.h"
++#include "src/interpreter/reb-js-recording.h"
+ #include "src/logging/counters-scopes.h"
+ #include "src/snapshot/serializer-deserializer.h"
+ 
+@@ -41,6 +42,12 @@ MaybeDirectHandle<Context> ContextDeserializer::DeserializeContext(
+   DirectHandle<Object> result;
+   if (!maybe_result.ToHandle(&result)) return {};
+ 
++  // A snapshot made without --reb-recording has bytecode without TraceEnter.
++  if (V8_UNLIKELY(v8_flags.reb_recording)) {
++    interpreter::RebDiscardUntracedCode(isolate, d.reb_shared_infos(),
++                                        d.reb_functions());
++  }
++
+   return Cast<Context>(result);
+ }
+ 
+diff --git a/src/snapshot/deserializer.cc b/src/snapshot/deserializer.cc
+index 147ad4c..bf8c883 100644
+--- a/src/snapshot/deserializer.cc
++++ b/src/snapshot/deserializer.cc
+@@ -13,6 +13,7 @@
+ #include "src/common/assert-scope.h"
+ #include "src/common/globals.h"
+ #include "src/execution/isolate.h"
++#include "src/flags/flags.h"
+ #include "src/handles/global-handles-inl.h"
+ #include "src/heap/heap-inl.h"
+ #include "src/heap/heap-write-barrier-inl.h"
+@@ -25,9 +26,11 @@
+ #include "src/objects/heap-object-field-inl.h"
+ #include "src/objects/heap-object-set-map-inl.h"
+ #include "src/objects/js-array-buffer-inl.h"
++#include "src/objects/js-function-inl.h"
+ #include "src/objects/maybe-object.h"
+ #include "src/objects/objects-body-descriptors-inl.h"
+ #include "src/objects/objects.h"
++#include "src/objects/shared-function-info-inl.h"
+ #include "src/objects/slots.h"
+ #include "src/objects/string.h"
+ #include "src/objects/trusted-object-inl.h"
+@@ -337,6 +340,8 @@ Deserializer<IsolateT>::Deserializer(
+       interceptor_infos_(isolate),
+       function_template_infos_(isolate),
+       new_scripts_(isolate),
++      reb_shared_infos_(isolate),
++      reb_functions_(isolate),
+       new_exposed_trusted_objects_(isolate),
+       trusted_payload_(trusted_payload),
+       deserializing_user_code_(deserializing_user_code),
+@@ -613,6 +618,9 @@ void Deserializer<Isolate>::PostProcessNewJSReceiver(
+     }
+   } else if (InstanceTypeChecker::IsJSDate(instance_type)) {
+     Cast<JSDate>(*obj)->UpdateFieldsAfterDeserialization(main_thread_isolate());
++  } else if (InstanceTypeChecker::IsJSFunction(instance_type)) {
++    if (V8_UNLIKELY(v8_flags.reb_recording))
++      reb_functions_.push_back(Cast<JSFunction>(obj));
+   }
+ }
+ 
+@@ -709,6 +717,8 @@ void Deserializer<IsolateT>::PostProcessNewObject(DirectHandle<Map> map,
+     Tagged<SharedFunctionInfo> sfi = Cast<SharedFunctionInfo>(raw_obj);
+     // Reset the id to avoid collisions - it must be unique in this isolate.
+     sfi->set_unique_id(isolate()->GetAndIncNextUniqueSfiId());
++    if (V8_UNLIKELY(v8_flags.reb_recording))
++      reb_shared_infos_.push_back(Cast<SharedFunctionInfo>(obj));
+   } else if (InstanceTypeChecker::IsMap(instance_type)) {
+     if (v8_flags.log_maps) {
+       // Keep track of all seen Maps to log them later since they might be only
+diff --git a/src/snapshot/deserializer.h b/src/snapshot/deserializer.h
+index d1c6106..5037feb 100644
+--- a/src/snapshot/deserializer.h
++++ b/src/snapshot/deserializer.h
+@@ -109,6 +109,15 @@ class Deserializer : public SerializerDeserializer {
+   base::Vector<const DirectHandle<Script>> new_scripts() const {
+     return {new_scripts_.data(), new_scripts_.size()};
+   }
++  // With --reb-recording: the functions this deserializer created, for
++  // RebDiscardUntracedCode.
++  base::Vector<const DirectHandle<SharedFunctionInfo>> reb_shared_infos()
++      const {
++    return {reb_shared_infos_.data(), reb_shared_infos_.size()};
++  }
++  base::Vector<const DirectHandle<JSFunction>> reb_functions() const {
++    return {reb_functions_.data(), reb_functions_.size()};
++  }
+   base::Vector<const DirectHandle<ExposedTrustedObject>>
+   new_exposed_trusted_objects() const {
+     return {new_exposed_trusted_objects_.data(),
+@@ -307,6 +316,8 @@ class Deserializer : public SerializerDeserializer {
+   DirectHandleVector<InterceptorInfo> interceptor_infos_;
+   DirectHandleVector<FunctionTemplateInfo> function_template_infos_;
+   DirectHandleVector<Script> new_scripts_;
++  DirectHandleVector<SharedFunctionInfo> reb_shared_infos_;
++  DirectHandleVector<JSFunction> reb_functions_;
+   DirectHandleVector<ExposedTrustedObject> new_exposed_trusted_objects_;
+   std::vector<std::shared_ptr<BackingStore>> backing_stores_;
+ 
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
 index cb53138..f3658c2 100644
 --- a/test/cctest/BUILD.gn
@@ -1799,10 +2165,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..7b57e54
+index 0000000..8402374
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,3049 @@
+@@ -0,0 +1,3404 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1866,6 +2232,7 @@ index 0000000..7b57e54
 +
 +constexpr uint32_t kNone32 = 0xFFFFFFFFu;
 +constexpr uint32_t kUnwindEntered = 1;
++constexpr uint64_t kSyntheticRealmBase = uint64_t{1} << 40;
 +
 +// Record kinds of the contract.
 +constexpr uint8_t kStreamBegin = 0x01;
@@ -1880,6 +2247,7 @@ index 0000000..7b57e54
 +constexpr uint8_t kJsUnwind = 0x13;
 +constexpr uint8_t kJsCatch = 0x14;
 +constexpr uint8_t kJsRealm = 0x15;
++constexpr uint8_t kJsUncovered = 0x16;
 +
 +constexpr uint8_t kBlobBytecodeTable = 1;
 +constexpr uint8_t kBlobFunctionCode = 2;
@@ -1974,6 +2342,8 @@ index 0000000..7b57e54
 +  uint64_t flag_hash = 0;
 +  uint64_t coverage = 0;
 +  uint64_t words = 0;
++  // The reason of every js_uncovered record, in order.
++  std::vector<uint64_t> uncovered;
 +  size_t records = 0;
 +  size_t unknown_records = 0;
 +  // The first thing wrong with the stream's structure, or empty.
@@ -2168,6 +2538,11 @@ index 0000000..7b57e54
 +        token.value = payload;
 +        out.tokens.push_back(token);
 +        break;
++      case kJsUncovered:
++        if (count != 0)
++          problem("js_uncovered shape");
++        out.uncovered.push_back(payload);
++        break;
 +      default:
 +        // The time, event, checkpoint and end records carry nothing the
 +        // decoder needs. Anything else is a record this stream should not
@@ -2296,9 +2671,14 @@ index 0000000..7b57e54
 +
 +struct BytecodeInfo {
 +  std::string name;
++  // V8's own answers: jump, conditional_jump, constant_jump, forward_jump,
++  // switch, returns, throws.
++  std::set<std::string> flags;
 +  std::vector<std::string> operands;
 +  // The size in bytes of each operand at single, double and quadruple scale.
 +  std::vector<int> sizes[3];
++
++  bool Has(const char* flag) const { return flags.count(flag) != 0; }
 +};
 +
 +class BytecodeTable {
@@ -2312,6 +2692,9 @@ index 0000000..7b57e54
 +      CHECK_EQ(by_id_.size(), static_cast<size_t>(entry.At("id").number));
 +      BytecodeInfo info;
 +      info.name = entry.At("name").string;
++      for (const Json& flag : entry.At("flags").array) {
++        info.flags.insert(flag.string);
++      }
 +      for (const Json& operand : entry.At("operands").array) {
 +        info.operands.push_back(operand.string);
 +      }
@@ -2479,7 +2862,56 @@ index 0000000..7b57e54
 +         text.compare(text.size() - size, size, suffix) == 0;
 +}
 +
-+Flow Classify(const std::string& name) {
++// What V8 does not answer by a flag: the bytecodes the decoder never walks, and
++// the two bytecodes that count blocks and enter.
++Flow ClassifySpecial(const std::string& name) {
++  if (name == "IncBlockCounter")
++    return Flow::kBlockCounter;
++  if (name == "TraceEnter")
++    return Flow::kTraceEnter;
++  if (name == "Wide" || name == "ExtraWide" || name == "Illegal" ||
++      name == "Abort" || StartsWith(name, "DebugBreak")) {
++    return Flow::kBad;
++  }
++  return Flow::kStraight;
++}
++
++// How the decoder follows a bytecode, from the properties the stream's table
++// carries: what V8 says the bytecode is. A bytecode V8 adds that is a jump or a
++// switch the decoder does not know is kBad, so a decoder that cannot follow it
++// stops instead of walking past it.
++Flow Classify(const BytecodeInfo& info) {
++  const Flow special = ClassifySpecial(info.name);
++  if (special != Flow::kStraight)
++    return special;
++  if (info.Has("jump")) {
++    if (info.Has("conditional_jump")) {
++      return info.Has("constant_jump") ? Flow::kConditionalConstant
++                                       : Flow::kConditional;
++    }
++    if (!info.Has("forward_jump"))
++      return info.name == "JumpLoop" ? Flow::kLoop : Flow::kBad;
++    return info.Has("constant_jump") ? Flow::kJumpConstant : Flow::kJump;
++  }
++  if (info.Has("switch")) {
++    if (info.name == "SwitchOnSmiNoFeedback")
++      return Flow::kSwitchSmi;
++    if (info.name == "SwitchOnGeneratorState")
++      return Flow::kSwitchGenerator;
++    return Flow::kBad;
++  }
++  // SuspendGenerator returns from the frame itself; a Return does not follow.
++  if (info.Has("returns"))
++    return Flow::kReturn;
++  if (info.Has("throws"))
++    return Flow::kThrow;
++  return Flow::kStraight;
++}
++
++// The same by name alone: what the decoder was written against. The test
++// compares it with Classify for every bytecode of the table, so a V8 that
++// adds or changes a jump, a switch, a return or a throw fails there.
++Flow ClassifyByName(const std::string& name) {
 +  if (name == "Jump")
 +    return Flow::kJump;
 +  if (name == "JumpConstant")
@@ -2494,20 +2926,11 @@ index 0000000..7b57e54
 +    return Flow::kSwitchSmi;
 +  if (name == "SwitchOnGeneratorState")
 +    return Flow::kSwitchGenerator;
-+  // SuspendGenerator returns from the frame itself; a Return does not follow.
 +  if (name == "Return" || name == "SuspendGenerator")
 +    return Flow::kReturn;
 +  if (name == "Throw" || name == "ReThrow")
 +    return Flow::kThrow;
-+  if (name == "IncBlockCounter")
-+    return Flow::kBlockCounter;
-+  if (name == "TraceEnter")
-+    return Flow::kTraceEnter;
-+  if (name == "Wide" || name == "ExtraWide" || name == "Illegal" ||
-+      name == "Abort" || StartsWith(name, "DebugBreak")) {
-+    return Flow::kBad;
-+  }
-+  return Flow::kStraight;
++  return ClassifySpecial(name);
 +}
 +
 +bool IsCall(const std::string& name) {
@@ -2553,7 +2976,7 @@ index 0000000..7b57e54
 +  out->scale = scale;
 +  out->id = code[at];
 +  out->info = info;
-+  out->flow = Classify(info->name);
++  out->flow = Classify(*info);
 +  out->is_call = IsCall(info->name);
 +  out->operands.clear();
 +  ++at;
@@ -2619,8 +3042,37 @@ index 0000000..7b57e54
 +  // Decisions of constant-pool jumps, and bytecodes with a Wide or ExtraWide
 +  // prefix (TraceEnter's own prefix is not counted) in the functions that ran.
 +  uint64_t constant_jump_decisions = 0;
++  uint64_t entries_from_wasm = 0;
 +  uint64_t wide_instructions = 0;
 +  uint64_t extra_wide_instructions = 0;
++  // How often each (bytecode, operand scale, arm) was decided. The arm is 0
++  // for a jump not taken and a switch that fell through, 1 for a jump taken,
++  // a loop and a switch that took a table entry.
++  std::vector<uint64_t> arms = std::vector<uint64_t>(256 * 3 * 2, 0);
++
++  static size_t ArmIndex(uint8_t id, uint8_t scale, uint8_t arm) {
++    return (static_cast<size_t>(id) * 3 + scale) * 2 + arm;
++  }
++  uint64_t Arm(uint8_t id, uint8_t scale, uint8_t arm) const {
++    return arms[ArmIndex(id, scale, arm)];
++  }
++  void Add(const DecodeResult& other) {
++    for (size_t i = 0; i < arms.size(); ++i)
++      arms[i] += other.arms[i];
++    instructions += other.instructions;
++    entries += other.entries;
++    bits += other.bits;
++    switches += other.switches;
++    switch_fall_throughs += other.switch_fall_throughs;
++    unwinds += other.unwinds;
++    unentered_unwinds += other.unentered_unwinds;
++    catches += other.catches;
++    constant_jump_decisions += other.constant_jump_decisions;
++    entries_from_wasm += other.entries_from_wasm;
++    wide_instructions += other.wide_instructions;
++    extra_wide_instructions += other.extra_wide_instructions;
++    max_depth = std::max(max_depth, other.max_depth);
++  }
 +};
 +
 +// The n of the mark(n) call the source has at |position|.
@@ -2971,6 +3423,8 @@ index 0000000..7b57e54
 +          ++result_.constant_jump_decisions;
 +        }
 +        const bool taken = token->value != 0;
++        ++result_.arms[DecodeResult::ArmIndex(
++            instruction->id, instruction->scale, taken ? 1 : 0)];
 +        Consume();
 +        if (!taken) {
 +          return SetOffset(&frame, int64_t{frame.offset} + instruction->size);
@@ -2989,6 +3443,8 @@ index 0000000..7b57e54
 +        Remember(frame, *instruction);
 +        ++result_.instructions;
 +        ++result_.bits;
++        ++result_.arms[DecodeResult::ArmIndex(instruction->id,
++                                              instruction->scale, 1)];
 +        Consume();
 +        return SetOffset(&frame,
 +                         int64_t{instruction->base} - instruction->operands[0]);
@@ -3002,6 +3458,9 @@ index 0000000..7b57e54
 +        ++result_.instructions;
 +        ++result_.switches;
 +        const uint64_t index = token->value;
++        ++result_.arms[DecodeResult::ArmIndex(
++            instruction->id, instruction->scale,
++            index == Recorder::kMaxPayload ? 0 : 1)];
 +        Consume();
 +        if (index == Recorder::kMaxPayload) {
 +          ++result_.switch_fall_throughs;
@@ -3044,9 +3503,14 @@ index 0000000..7b57e54
 +          return;
 +        }
 +        if (token->kind == Tok::kEntry) {
-+          // With no JavaScript frame below, the caller's offset is 2^32 - 1.
++          // With no JavaScript frame below, the caller's offset is 2^32 - 1,
++          // and what stands below is the host, a builtin or Wasm.
 +          if (token->offset != kNone32) {
 +            Fail("an entry names a caller but no frame is live");
++            return;
++          }
++          if (token->aux == 0) {
++            Fail("an entry called directly by a JavaScript frame, with none");
 +            return;
 +          }
 +          if (!Enter(*token))
@@ -3071,10 +3535,33 @@ index 0000000..7b57e54
 +        }
 +        // The offset a caller's frame is parked at: its first byte.
 +        const uint32_t parked = standing->offset;
-+        if (token->kind == Tok::kEntry && token->offset == parked) {
-+          if (!Enter(*token))
-+            return;
-+          continue;
++        if (token->kind == Tok::kEntry) {
++          // The route says what stands between the caller and the callee, and
++          // the caller's offset where the caller is. Both must fit the
++          // bytecode the caller stands at.
++          if (token->offset == parked) {
++            if (token->aux == 3) {
++              Fail("an entry from Wasm names a JavaScript caller");
++              return;
++            }
++            if (token->aux == 0 && !standing->is_call) {
++              Fail("an entry called directly, from " + standing->info->name +
++                   ", which is no call");
++              return;
++            }
++            if (!Enter(*token))
++              return;
++            continue;
++          }
++          if (token->aux == 3 && token->offset == kNone32 &&
++              standing->is_call) {
++            // JavaScript called Wasm, which called JavaScript: the Wasm frame
++            // stands between, and the JavaScript frame is parked at its call.
++            ++result_.entries_from_wasm;
++            if (!Enter(*token))
++              return;
++            continue;
++          }
 +        }
 +        if (token->kind == Tok::kUnwind) {
 +          ++result_.unwinds;
@@ -3143,6 +3630,9 @@ index 0000000..7b57e54
 +  bool flush_bytecode = false;
 +  bool lazy_source_positions = false;
 +  bool block_coverage = true;
++  // Starts the isolate from this snapshot, whose first context is the
++  // default one.
++  const v8::StartupData* snapshot = nullptr;
 +};
 +
 +struct RunResult {
@@ -3188,6 +3678,8 @@ index 0000000..7b57e54
 +                               options.lazy_source_positions) {
 +    v8::Isolate::CreateParams params;
 +    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    if (options.snapshot != nullptr)
++      params.snapshot_blob = options.snapshot;
 +    isolate_ = v8::Isolate::New(params);
 +    if (options.recording)
 +      CHECK(v8::SetNativeRecordingSink(isolate_, &sink_));
@@ -3221,6 +3713,7 @@ index 0000000..7b57e54
 +  size_t CreateContext(int debug_id) {
 +    v8::Isolate::Scope isolate_scope(isolate_);
 +    v8::HandleScope handles(isolate_);
++    // The first context of a run from a snapshot is its default context.
 +    v8::Local<v8::Context> context = v8::Context::New(isolate_);
 +    v8::Context::Scope context_scope(context);
 +    v8::Local<v8::FunctionTemplate> mark =
@@ -3574,6 +4067,13 @@ index 0000000..7b57e54
 +  const StreamData& stream = verdict.stream;
 +  if (!stream.problem.empty()) {
 +    verdict.problems += "  malformed stream: " + stream.problem + "\n";
++  }
++  // A run that is meant to be complete says so to the end: js_uncovered clears
++  // the JavaScript coverage bit.
++  if (!stream.uncovered.empty()) {
++    verdict.problems += "  js_uncovered with reason " +
++                        std::to_string(stream.uncovered[0]) + " (" +
++                        std::to_string(stream.uncovered.size()) + " records)\n";
 +  }
 +  if (stream.unknown_records != 0) {
 +    verdict.problems += "  " + std::to_string(stream.unknown_records) +
@@ -4202,7 +4702,11 @@ index 0000000..7b57e54
 +  CHECK_EQ(count, static_cast<int>(table.size()));
 +  constexpr OperandScale kScales[] = {
 +      OperandScale::kSingle, OperandScale::kDouble, OperandScale::kQuadruple};
-+  int conditional_jumps = 0;
++  std::set<std::string> conditional_names;
++  std::set<std::string> switch_names;
++  std::set<std::string> jump_names;
++  std::set<std::string> return_names;
++  std::set<std::string> throw_names;
 +  bool trace_enter = false;
 +  for (int id = 0; id < count; ++id) {
 +    const Bytecode bytecode = Bytecodes::FromByte(static_cast<uint8_t>(id));
@@ -4219,15 +4723,87 @@ index 0000000..7b57e54
 +                 info->sizes[scale][static_cast<size_t>(operand)]);
 +      }
 +    }
-+    const Flow flow = Classify(info->name);
-+    if (flow == Flow::kConditional || flow == Flow::kConditionalConstant) {
-+      ++conditional_jumps;
++    // What the stream says about each bytecode is what V8 says.
++    CHECK_EQ(Bytecodes::IsJump(bytecode), info->Has("jump"));
++    CHECK_EQ(Bytecodes::IsConditionalJump(bytecode),
++             info->Has("conditional_jump"));
++    CHECK_EQ(Bytecodes::IsJumpConstant(bytecode), info->Has("constant_jump"));
++    CHECK_EQ(Bytecodes::IsForwardJump(bytecode), info->Has("forward_jump"));
++    CHECK_EQ(Bytecodes::IsSwitch(bytecode), info->Has("switch"));
++    CHECK_EQ(Bytecodes::Returns(bytecode), info->Has("returns"));
++    CHECK_EQ(Bytecodes::UnconditionallyThrows(bytecode), info->Has("throws"));
++    // The decoder follows what the table says, and what the decoder was
++    // written against is the same: a V8 with a jump, a switch, a return or a
++    // throw that is new, or one that changed kind, fails here instead of
++    // passing as straight code.
++    const Flow flow = Classify(*info);
++    CHECK_EQ(static_cast<int>(ClassifyByName(info->name)),
++             static_cast<int>(flow));
++    switch (flow) {
++      case Flow::kConditional:
++      case Flow::kConditionalConstant:
++        conditional_names.insert(info->name);
++        break;
++      case Flow::kSwitchSmi:
++      case Flow::kSwitchGenerator:
++        switch_names.insert(info->name);
++        break;
++      case Flow::kJump:
++      case Flow::kJumpConstant:
++      case Flow::kLoop:
++        jump_names.insert(info->name);
++        break;
++      case Flow::kReturn:
++        return_names.insert(info->name);
++        break;
++      case Flow::kThrow:
++        throw_names.insert(info->name);
++        break;
++      case Flow::kTraceEnter:
++        trace_enter = true;
++        break;
++      default:
++        break;
 +    }
-+    if (flow == Flow::kTraceEnter)
-+      trace_enter = true;
 +  }
-+  // Eleven conditional jumps and their constant-pool forms.
-+  CHECK_EQ(22, conditional_jumps);
++  // Eleven conditional jumps and their constant-pool forms, named, so that a
++  // new one is a failure that says which.
++  const std::set<std::string> kConditionalJumps = {
++      "JumpIfNullConstant",
++      "JumpIfNotNullConstant",
++      "JumpIfUndefinedConstant",
++      "JumpIfNotUndefinedConstant",
++      "JumpIfUndefinedOrNullConstant",
++      "JumpIfTrueConstant",
++      "JumpIfFalseConstant",
++      "JumpIfJSReceiverConstant",
++      "JumpIfForInDoneConstant",
++      "JumpIfToBooleanTrueConstant",
++      "JumpIfToBooleanFalseConstant",
++      "JumpIfToBooleanTrue",
++      "JumpIfToBooleanFalse",
++      "JumpIfTrue",
++      "JumpIfFalse",
++      "JumpIfNull",
++      "JumpIfNotNull",
++      "JumpIfUndefined",
++      "JumpIfNotUndefined",
++      "JumpIfUndefinedOrNull",
++      "JumpIfJSReceiver",
++      "JumpIfForInDone",
++  };
++  CHECK(conditional_names == kConditionalJumps);
++  CHECK_EQ(22u, conditional_names.size());
++  const std::set<std::string> kSwitches = {"SwitchOnSmiNoFeedback",
++                                           "SwitchOnGeneratorState"};
++  CHECK(switch_names == kSwitches);
++  const std::set<std::string> kOtherJumps = {"JumpLoop", "Jump",
++                                             "JumpConstant"};
++  CHECK(jump_names == kOtherJumps);
++  const std::set<std::string> kReturns = {"Return", "SuspendGenerator"};
++  CHECK(return_names == kReturns);
++  const std::set<std::string> kThrows = {"Throw", "ReThrow"};
++  CHECK(throw_names == kThrows);
 +  CHECK(trace_enter);
 +}
 +
@@ -4851,4 +5427,149 @@ index 0000000..7b57e54
 +    std::fflush(stdout);
 +  }
 +  FailIfAny(failures);
++}
++
++// Frames whose bytecode has no TraceEnter, however they came to be, replace
++// the two checks that used to stop the page: the stream says so with
++// js_uncovered, once for each reason, and goes on.
++UNINITIALIZED_TEST(RebJsUncoveredRecordReplacesTheChecks) {
++  RebJsRun run;
++  {
++    // Compiled without the flag, these have no TraceEnter, though they run
++    // under the traced handlers of the recording isolate. A function compiles
++    // when it first runs, so each runs here once.
++    i::FlagScope<bool> off(&i::v8_flags.reb_recording, false);
++    CHECK(run.Script("function plain(f) { if (f) { return f(); } return 1; }\n"
++                     "function thrower() { throw 7; }\n"
++                     "plain(null);\n"
++                     "try { thrower(); } catch (e) {}\n")
++              .ok);
++  }
++  // Compiled with it: a traced function calls an untraced one, which calls a
++  // traced one, and a traced function that an untraced one throws through.
++  CHECK(run.Script("function inner() { return 1; }\n"
++                   "function through() { return plain(inner); }\n"
++                   "function throwing() { thrower(); }\n"
++                   "through(); through();\n"
++                   "try { throwing(); } catch (e) {}\n"
++                   "try { throwing(); } catch (e) {}\n"
++                   "mark(1);\n")
++            .ok);
++  const Capture capture = run.Finish();
++  const StreamData stream = ParseStream(capture.words);
++  CHECK_WITH_MSG(stream.problem.empty(), stream.problem.c_str());
++  // The stream began by claiming JavaScript coverage, and says here that it
++  // stopped being true: a reader clears the bit at the first of these. One
++  // record for each reason, however often it happened.
++  CHECK_EQ(Recorder::kCoversJavaScript,
++           stream.coverage & Recorder::kCoversJavaScript);
++  std::vector<uint64_t> reasons = stream.uncovered;
++  std::sort(reasons.begin(), reasons.end());
++  const std::vector<uint64_t> expected = {
++      3,  // a caller without TraceEnter
++      4,  // an exception through a frame without TraceEnter
++  };
++  CHECK(reasons == expected);
++  std::printf("REB_JS_UNCOVERED reasons=%zu\n", reasons.size());
++  std::fflush(stdout);
++}
++
++namespace {
++
++v8::StartupData SnapshotWithCompiledCode() {
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::SnapshotCreator creator(params);
++  v8::Isolate* isolate = creator.GetIsolate();
++  {
++    v8::HandleScope handles(isolate);
++    v8::Local<v8::Context> context = v8::Context::New(isolate);
++    v8::Context::Scope context_scope(context);
++    // Everything runs once, so the blob keeps bytecode for all of it: an
++    // inner function, a closure the global holds, and a loop and a switch.
++    const char* source =
++        "function f(a) { if (a) { return 1; } return 2; }\n"
++        "function sw(x) { switch (x) { case 1: return 10; case 2: return 20; }"
++        " return 0; }\n"
++        "function loop(n) { var t = 0; for (var i = 0; i < n; i++) t += "
++        "(i % 2) ? 1 : 2; return t; }\n"
++        "var held = (function() { var c = 5; return function() { return c "
++        "> 3 ? 1 : 0; }; })();\n"
++        "f(1); f(0); sw(1); sw(3); loop(3); held();\n";
++    v8::Local<v8::Script> script =
++        v8::Script::Compile(context, v8_str(isolate, source)).ToLocalChecked();
++    script->Run(context).ToLocalChecked();
++    creator.SetDefaultContext(context);
++  }
++  return creator.CreateBlob(v8::SnapshotCreator::FunctionCodeHandling::kKeep);
++}
++
++}  // namespace
++
++// A snapshot made without recording keeps compiled functions that have no
++// TraceEnter. A recording isolate that starts from it discards them, with the
++// closures that ran them, so the next call compiles them with TraceEnter and
++// the stream names them.
++UNINITIALIZED_TEST(RebJsSnapshotCodeIsCompiledAgain) {
++  i::DisableEmbeddedBlobRefcounting();
++  v8::StartupData blob;
++  {
++    i::FlagScope<bool> off(&i::v8_flags.reb_recording, false);
++    blob = SnapshotWithCompiledCode();
++  }
++  {
++    RunOptions options;
++    options.snapshot = &blob;
++    options.block_coverage = false;
++    RebJsRun run(options);
++    const RunResult outcome = run.Script(
++        "mark(1); f(1); f(0); sw(1); sw(2); sw(3); loop(4); held(); mark(2);");
++    CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
++    const Capture capture = run.Finish();
++    const Verdict verdict = Verify(run, capture);
++    CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++    // The script and the four functions it called (f, sw, loop and the
++    // closure held): all of them ran again from source, so all of them are in
++    // the stream.
++    CHECK_LE(5u, verdict.stream.functions.size());
++    std::printf("REB_JS_SNAPSHOT functions=%zu entries=%llu decisions=%llu\n",
++                verdict.stream.functions.size(),
++                static_cast<unsigned long long>(verdict.decoded.entries),
++                static_cast<unsigned long long>(verdict.decoded.bits));
++    std::fflush(stdout);
++  }
++  delete[] blob.data;
++  i::FreeCurrentEmbeddedBlob();
++}
++
++// Realms the inspector gave no ID are named by the stream, each one apart.
++UNINITIALIZED_TEST(RebJsRealmsWithoutAnIdAreToldApart) {
++  RebJsRun run;
++  const size_t a = run.CreateContext(0);
++  const size_t b = run.CreateContext(0);
++  const size_t c = run.CreateContext(77);
++  CHECK(run.Script("function inB() { mark(2); }", b).ok);
++  CHECK(run.Script("function inC() { mark(4); }", c).ok);
++  run.Share(b, a, "inB");
++  run.Share(c, a, "inC");
++  CHECK(run.Script("function inA() { mark(3); }\n"
++                   "mark(1); inB(); inA(); inB(); inC(); inA(); inB();",
++                   a)
++            .ok);
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++  std::vector<uint64_t> realms;
++  for (const Token& token : verdict.stream.tokens) {
++    if (token.kind == Tok::kRealm)
++      realms.push_back(token.value);
++  }
++  // Numbers count from 1 in the order the realms are first named: the script of
++  // b, then the script of c, then the script of a. Then each call names the
++  // realm it runs in: inB, inA, inB, inC, inA, inB.
++  const uint64_t base = kSyntheticRealmBase;
++  const std::vector<uint64_t> expected = {base + 1, 77,       base + 2,
++                                          base + 1, base + 2, base + 1,
++                                          77,       base + 2, base + 1};
++  CHECK(realms == expected);
 +}

@@ -5112,7 +5112,7 @@
       "post": {
         "operationId": "capture_action",
         "summary": "capture action",
-        "description": "Validates CaptureAction first; invalid bodies include allowed_actions and missing_fields. Idle and demo backends refuse with idle_backend. Stop and clear need a positive broker PID. Stop signals only a running broker whose PID still names the process it did at backend startup; an ended or lost capture, or an unconfirmed PID, refuses with dependency_unavailable and nothing is signaled. A stop that times out stays stop_requested and may be repeated; stop after stopped succeeds. Clear needs a capture that is not running and empties the derived trace and signal stores before the event store.",
+        "description": "Validates CaptureAction first; invalid bodies include allowed_actions and missing_fields. Idle and demo backends refuse with idle_backend. Stop and clear need a positive broker PID. Stop signals only a running broker whose PID still names the process it did at backend startup; an ended or lost capture, or an unconfirmed PID, refuses with dependency_unavailable and nothing is signaled. A stop that times out stays stop_requested and may be repeated; stop after stopped succeeds. Clear needs a capture that is not running and empties the derived trace and signal stores before the event store. In a complete recording it also removes the recording folder first, and refuses with state_conflict, removing nothing, while that recording's recorder still runs or when anything in the folder is a link or not private to the user.",
         "tags": [
           "capture"
         ],
@@ -25702,6 +25702,25 @@
           "broker_connected": {
             "type": "boolean",
             "description": "False only when this live backend's native event broker is not running. Idle and demo backends have no broker to lose and report true; capture_state names the lifecycle."
+          },
+          "recording_removed": {
+            "type": "object",
+            "description": "Present only when a clear removed a complete recording's folder (session/recording): how many files and bytes it held. A session that is not a complete recording, or one whose folder was already gone, omits it.",
+            "properties": {
+              "files": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bytes": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "required": [
+              "files",
+              "bytes"
+            ],
+            "additionalProperties": false
           }
         },
         "required": [

@@ -823,6 +823,7 @@ impl App {
             return Err(Error::conflict("Live capture controls are unavailable"));
         }
         let _guard = self.capture.lock().await;
+        let mut removed = None;
         if *value == json!({"action":"stop"}) {
             self.stop_capture().await?;
         } else if *value == json!({"action":"clear","confirm":true}) {
@@ -836,6 +837,17 @@ impl App {
                 self.options.trace_store.clone(),
                 self.options.signal_store.clone(),
             ];
+            // The recording holds page source and every step the page took, so it
+            // goes first: a refusal (its recorder still runs, or a file in it is
+            // not private) leaves everything else as it was.
+            let recording = self.options.recording_directory.clone();
+            removed = match recording {
+                Some(directory) => {
+                    self.blocking(move || crate::recording_clear::clear(&directory))
+                        .await?
+                }
+                None => None,
+            };
             let mut index = self.requests.clone().lock_owned().await;
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
@@ -858,8 +870,10 @@ impl App {
             return Err(Error::bad("Capture action is invalid"));
         }
         let capture = self.capture_view();
-        Ok(
-            json!({"ok":true,"capture_stopped":capture.stopped(),"broker_connected":capture.source_connected(),"capture_state":capture.state.as_str()}),
-        )
+        let mut result = json!({"ok":true,"capture_stopped":capture.stopped(),"broker_connected":capture.source_connected(),"capture_state":capture.state.as_str()});
+        if let Some(removed) = removed {
+            result["recording_removed"] = removed.to_json();
+        }
+        Ok(result)
     }
 }

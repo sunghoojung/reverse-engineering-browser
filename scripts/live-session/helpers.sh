@@ -85,6 +85,7 @@ start_recorder() {
   recorder_pid=$!
   for _ in {1..100}; do
     if [[ -S "${recorder_socket_path}" ]]; then
+      recording_started=1
       return 0
     fi
     if ! kill -0 "${recorder_pid}" 2>/dev/null; then
@@ -194,6 +195,9 @@ if [[ "${console_document_start}" == 1 ]]; then
 fi
 if [[ "${request_stacks_state}" == on ]]; then
   ui_arguments+=(--session-request-stacks)
+fi
+if [[ "${complete_recording_state}" == on ]]; then
+  ui_arguments+=(--session-complete-recording)
 fi
 # The Wasm sampling policy, as the VM view shows it beside its reset control.
 if [[ "${native_wasm_dispatch}" == 1 ]]; then

@@ -16,6 +16,9 @@ recorder_pid=""
 recorder_exit_status=""
 recorder_restarts=0
 recording_finished=0
+# Set once a recorder was ready for the browser. A session that ended before
+# that has no recording to end or to verify.
+recording_started=0
 recording_summary=""
 analyzer_pid=""
 ui_pid=""
@@ -85,7 +88,7 @@ stop_artifact_receiver() {
 # It leaves the verdict in recording_summary, the report in
 # recording-verification.txt and its data in recording-verification.json.
 finish_recording() {
-  if [[ "${complete_recording}" != 1 || "${recording_finished}" == 1 ]]; then
+  if [[ "${complete_recording}" != 1 || "${recording_finished}" == 1 || "${recording_started}" != 1 ]]; then
     return
   fi
   recording_finished=1

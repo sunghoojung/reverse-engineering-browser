@@ -54,6 +54,11 @@ pub struct Options {
     pub session_document_start: bool,
     #[arg(long, requires = "socket")]
     pub session_request_stacks: bool,
+    /// The launcher started this session as a complete recording, which keeps
+    /// request content and so cannot be named without it. Passed only after
+    /// the launcher found the browser defines the switch.
+    #[arg(long, requires = "session_request_content")]
+    pub session_complete_recording: bool,
     /// The Wasm sampling the launcher passed to Brave: each stream that
     /// records, the per-function and per-site allowances it named, and how
     /// many functions its filters list. Counts and switches only.

@@ -65,7 +65,8 @@ readonly native_wasm_function_deny="${REB_NATIVE_WASM_FUNCTION_DENY:-}"
 readonly native_wasm_module_allowlist="${REB_NATIVE_WASM_MODULE_ALLOWLIST:-}"
 # Every Wasm record: no per-window pacing in the renderer and no browser
 # ceiling, so each execution the filters admit is a full record.
-readonly native_wasm_every_record="${REB_NATIVE_WASM_EVERY_RECORD:-0}"
+# Empty takes the default below: on for a complete recording, else off.
+native_wasm_every_record="${REB_NATIVE_WASM_EVERY_RECORD:-}"
 # preflight.sh checks these two and points them at copies Brave can read.
 native_guest_adapter="${REB_NATIVE_WASM_GUEST_ADAPTER:-}"
 native_js_dispatch_sites="${REB_NATIVE_JS_DISPATCH_SITES:-}"
@@ -84,6 +85,18 @@ readonly console_document_start="${REB_CONSOLE_DOCUMENT_START:-1}"
 # the backend is told its path; a page can then be paused, which it can
 # detect. Quiet mode still decides whether the page's own debugger; pauses.
 readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
+# Complete recording (SAFETY.md, Observation and experiments): the visibly
+# enabled mode that keeps request content, request stacks, Wasm dispatch and
+# every Wasm record and lets the page wait for room. It slows the page, a
+# script can notice that, and a busy page can fill the disk. Off unless a
+# session names it, only for a target the researcher owns or is authorized to
+# test, and never for passive observation. Brave gets --reb-complete-recording
+# only after preflight finds that this Brave has a recorder. A recorder service
+# (protocol/native-recording-stream-v1.md) then stores every page thread's stream.
+# What bounds it is free disk: the recorder stops cleanly, and says so, before
+# storing more would leave less free than the artifact receiver's reserve
+# (artifact_disk_reserve_mib above), so one reserve covers both.
+readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).
 # Body length, type and digest are recorded whenever Network capture is on.
@@ -96,14 +109,6 @@ readonly capture_extension_traffic="${REB_CAPTURE_EXTENSION_TRAFFIC:-0}"
 # the store is free disk: the receiver refuses what would leave less than this
 # free, 4 GiB unless set (services/artifact-receiver/README.md#disk-reserve).
 readonly artifact_disk_reserve_mib="${REB_ARTIFACT_DISK_RESERVE_MIB:-}"
-# The complete recording mode (protocol/native-recording-stream-v1.md), off
-# unless a session names it. A recorder service then stores every page thread's
-# stream, the page may wait for it, and the pages run much slower. It is for
-# owned or authorized targets only (SAFETY.md). Like the artifact store, what
-# bounds it is free disk: the recorder stops cleanly, and says so, before
-# storing more would leave less free than the artifact receiver's reserve
-# (artifact_disk_reserve_mib above), so one reserve covers both.
-readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
 # Chromium's mock Keychain by default, as the app uses, so the browser neither
 # prompts for nor writes the macOS Keychain.
 readonly use_system_keychain="${REB_USE_SYSTEM_KEYCHAIN:-0}"
@@ -143,20 +148,31 @@ readonly category_mask
 mask_default() {
   if (( (category_mask & $1) == $1 )); then echo 1; else echo 0; fi
 }
+# A complete recording turns on what it implies whatever the mask holds, so
+# the checks below refuse a mask or an explicit 0 that would record less
+# instead of the launcher starting a lesser recording.
+implied_default() {
+  if [[ "${complete_recording}" == 1 ]]; then echo 1; else mask_default "$1"; fi
+}
 # Wasm dispatch needs VM (512) and Artifact (1024).
-native_wasm_dispatch="${native_wasm_dispatch:-$(mask_default 1536)}"
-native_wasm_call_indirect="${native_wasm_call_indirect:-$(mask_default 1536)}"
+native_wasm_dispatch="${native_wasm_dispatch:-$(implied_default 1536)}"
+native_wasm_call_indirect="${native_wasm_call_indirect:-$(implied_default 1536)}"
+native_wasm_every_record="${native_wasm_every_record:-$([[ "${complete_recording}" == 1 ]] && echo 1 || echo 0)}"
 # Request stacks need Network (256) and Artifact (1024). The default is dropped,
 # with a launch log line, by a Brave that predates the flag; an explicit 1
-# keeps the strict check.
+# keeps the strict check, and so does a complete recording, which never starts
+# without them.
 if [[ -z "${native_request_stacks}" ]]; then
-  native_request_stacks="$(mask_default 1280)"
+  native_request_stacks="$(implied_default 1280)"
   native_request_stacks_if_supported=1
+fi
+if [[ "${complete_recording}" == 1 ]]; then
+  native_request_stacks_if_supported=0
 fi
 # Canvas images need Canvas (1) and Artifact (1024); request content needs
 # Network (256) and Artifact (1024).
 capture_canvas_images="${capture_canvas_images:-$(mask_default 1025)}"
-capture_request_content="${capture_request_content:-$(mask_default 1280)}"
+capture_request_content="${capture_request_content:-$(implied_default 1280)}"
 # Settled-value digests of armed calls are content capture: on, as in the app,
 # for explicit invocation sites in a session that keeps request content.
 if [[ -z "${native_js_invocation_digests}" ]]; then
@@ -166,9 +182,9 @@ if [[ -z "${native_js_invocation_digests}" ]]; then
     native_js_invocation_digests=0
   fi
 fi
-readonly native_wasm_dispatch native_wasm_call_indirect native_request_stacks \
-  native_request_stacks_if_supported capture_canvas_images capture_request_content \
-  native_js_invocation_digests
+readonly native_wasm_dispatch native_wasm_call_indirect native_wasm_every_record \
+  native_request_stacks native_request_stacks_if_supported capture_canvas_images \
+  capture_request_content native_js_invocation_digests
 
 if [[ -z "${duration_setting}" ]]; then
   duration_seconds="${open_ended_duration_seconds}"
@@ -357,9 +373,6 @@ fi
 if [[ -n "${artifact_disk_reserve_mib}" ]] && ! [[ "${artifact_disk_reserve_mib}" =~ ^(0|[1-9][0-9]{0,9})$ ]]; then
   fail_live_session 2 "REB_ARTIFACT_DISK_RESERVE_MIB must be a whole number of MiB."
 fi
-if [[ "${complete_recording}" != 0 && "${complete_recording}" != 1 ]]; then
-  fail_live_session 2 "REB_COMPLETE_RECORDING must be 0 or 1."
-fi
 if [[ "${use_system_keychain}" != 0 && "${use_system_keychain}" != 1 ]]; then
   fail_live_session 2 "REB_USE_SYSTEM_KEYCHAIN must be 0 or 1."
 fi
@@ -400,9 +413,25 @@ if [[ "${capture_request_content}" == 1 ]] &&
    (( (category_mask & 256) == 0 || (category_mask & 1024) == 0 )); then
   fail_live_session 2 "REB_CAPTURE_REQUEST_CONTENT requires Network and Artifact category bits (mask 1280)."
 fi
-# The browser enables the mode only beside request content, whose bodies the
-# recording's events refer to, so a session that asks for one without the other
-# is refused here instead of recording nothing.
-if [[ "${complete_recording}" == 1 && "${capture_request_content}" != 1 ]]; then
-  fail_live_session 2 "REB_COMPLETE_RECORDING requires request content capture: set REB_CAPTURE_REQUEST_CONTENT=1 with Network and Artifact category bits (mask 1280)."
+# Complete recording claims that nothing it keeps was narrowed, so it refuses
+# any setting that would narrow it and names the switch to leave unset.
+if [[ "${complete_recording}" != 0 && "${complete_recording}" != 1 ]]; then
+  fail_live_session 2 "REB_COMPLETE_RECORDING must be 0 or 1."
+fi
+if [[ "${complete_recording}" == 1 ]]; then
+  for complete_implied in REB_CAPTURE_REQUEST_CONTENT:"${capture_request_content}" \
+      REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}" \
+      REB_NATIVE_WASM_DISPATCH:"${native_wasm_dispatch}" \
+      REB_NATIVE_WASM_CALL_INDIRECT:"${native_wasm_call_indirect}" \
+      REB_NATIVE_WASM_EVERY_RECORD:"${native_wasm_every_record}"; do
+    if [[ "${complete_implied#*:}" != 1 ]]; then
+      fail_live_session 2 "REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and every Wasm record, so it cannot start with ${complete_implied%%:*}=0. Leave it unset."
+    fi
+  done
+  if [[ -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
+    fail_live_session 2 "REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist."
+  fi
+  if (( category_mask != 4095 )); then
+    fail_live_session 2 "REB_COMPLETE_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset."
+  fi
 fi

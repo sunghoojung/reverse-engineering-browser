@@ -26,6 +26,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_event.h"
 #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_dispatch_emit.h"
 #include "brave/components/reverse_engineering_browser/common/native_vm_finding.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_dispatch.h"
@@ -187,6 +188,23 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
 
   NativeProbeSink(const NativeProbeSink&) = delete;
   NativeProbeSink& operator=(const NativeProbeSink&) = delete;
+
+  // Takes this process's sequence numbers from `queue`'s shared words from now
+  // on (NativeSequenceCounter), so the browser can say how many a process that
+  // died had issued. Must be called from the serialized control sequence,
+  // before SetEmitters, with a mapping that stays valid.
+  void BindSequenceQueue(NativeProbeQueue* queue) noexcept { next_sequence_.Bind(queue); }
+
+  // A record that took a number and was turned away before any queue: the
+  // stream that issued the number counts it (transport.cc).
+  void NoteSequenceUnadmitted() noexcept { next_sequence_.NoteUnadmitted(); }
+
+  // Ends this process's numbering and detaches it from its queue (Disable).
+  void UnbindSequenceQueue() noexcept { next_sequence_.Unbind(); }
+  void ForgetSequenceQueueForTesting() noexcept { next_sequence_.ForgetQueueForTesting(); }
+  void ResetSequencesForTesting(const std::uint64_t first) noexcept {
+    next_sequence_.ResetForTesting(first);
+  }
 
   // Must be called from one serialized control sequence.
   void SetEmitters(NativeRendererProbeEmitter emitter,
@@ -1088,7 +1106,7 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::atomic<NativeProbeFrameIdProvider> frame_id_provider_{nullptr};
   std::atomic<NativeGeneratedArtifactEmitter> artifact_emitter_{nullptr};
   std::atomic<std::uint8_t> runtime_buffer_gate_{0};
-  std::atomic<std::uint64_t> next_sequence_{1};
+  NativeSequenceCounter next_sequence_;
   // Even generations are stable. SetEmitters transitions through the next odd
   // generation while replacing the independently atomic policy fields.
   std::atomic<std::uint64_t> config_generation_{0};

@@ -9,6 +9,8 @@ namespace event_demo {
 
 bool CheckNativeConsoleMessages();
 bool CheckNativeQueueLimits();
+bool CheckNativeQueueClose();
+bool CheckNativeQueueSequences();
 bool CheckNativeQueueNotifications(std::uint64_t iterations);
 bool CheckNativeQueueProducers();
 bool MeasureNativeQueueReuse(std::uint64_t iterations);

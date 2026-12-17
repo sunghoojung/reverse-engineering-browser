@@ -117,6 +117,18 @@ void NativeProbeSession::RenderProcessWillLaunch(content::RenderProcessHost& pro
   }
   IPC::ChannelProxy* const channel = process.GetChannel();
   if (!channel) {
+    // No probe can reach this process, so no host exists for it and no ring will
+    // ever be sent. In a complete recording that is a page process the recording
+    // would not know of: tell the recorder, which lists it with no ring and says
+    // so. The browser's own count and event say it too if the recorder cannot be
+    // reached.
+    if (complete_recording()) {
+      if (!NativeRecordingRelay::Get().AnnounceProcess(
+              static_cast<std::uint64_t>(renderer_process_id), 0)) {
+        EmitNamedGap(NativeProbeCategory::kArtifact, "recording_rings_unavailable");
+      }
+      EmitNamedGap(NativeProbeCategory::kArtifact, "recording_process_without_probe");
+    }
     return;
   }
   mojo::PendingAssociatedRemote<mojom::NativeProbeClient> client;

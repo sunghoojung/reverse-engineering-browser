@@ -94,6 +94,7 @@ EVENT_TYPES = {
     "api_call",
     "artifact_capture_failed",
     "broker_refusal",
+    "capture_stream_end",
     "artifact_captured",
     "cookie_list",
     "capture_exclusion",

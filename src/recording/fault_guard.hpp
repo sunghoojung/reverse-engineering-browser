@@ -17,6 +17,16 @@
 // it stopped: it must leave nothing the recorder reads again but the stream it
 // gave up on.
 //
+// THE RULE for the work run in here: it copies words or flags into or out of a
+// ring and does nothing else. It takes no lock, allocates nothing, calls nothing
+// that hashes or writes a file, and holds nothing with a destructor, because the
+// jump out of a fault runs no destructor: a mutex taken in here stays taken for
+// every other thread of the recorder, a hash stays half done, a buffer leaks.
+// What needs a lock or a file works on a copy made in here, outside. The reason
+// this is written down: the first version of the store held `store_mutex_` in
+// here, and a page that shortened its ring while the recorder hashed it stopped
+// the whole recording (16 of 28 trials of a reviewer's probe).
+//
 // Not for sanitizer builds, which own SIGSEGV and SIGBUS themselves.
 
 #include <setjmp.h>

@@ -18,9 +18,12 @@ constexpr int kExitNotComplete = 1;
 constexpr int kExitUsage = 2;
 
 void PrintUsage(const char* program) {
-  std::cerr << "Usage: " << program << " [--json] [--json-out PATH] RECORDING_DIRECTORY\n"
+  std::cerr << "Usage: " << program
+            << " [--json] [--json-out PATH] [--browser-status PATH] RECORDING_DIRECTORY\n"
             << "--json prints the report as JSON instead of text; --json-out also writes the\n"
                "JSON to PATH, readable by the user only, and prints the text report.\n"
+               "--browser-status names the file the browser writes about its dealings with the\n"
+               "recorder; one that says something went wrong makes the recording not complete.\n"
             << "Exit status: 0 every stream is whole and nothing is missing, 1 something\n"
                "is not, 2 for a usage error. Condition 5 is not checked.\n";
 }
@@ -55,6 +58,7 @@ bool WriteJsonFile(const std::string& path, const std::string& json) {
 int main(const int argc, char* argv[]) {
   bool json = false;
   std::string json_out;
+  std::string browser_status;
   std::string directory;
   for (int index = 1; index < argc; ++index) {
     const std::string_view argument(argv[index]);
@@ -62,6 +66,8 @@ int main(const int argc, char* argv[]) {
       json = true;
     } else if (argument == "--json-out" && index + 1 < argc) {
       json_out = argv[++index];
+    } else if (argument == "--browser-status" && index + 1 < argc) {
+      browser_status = argv[++index];
     } else if (!argument.empty() && argument.front() == '-') {
       PrintUsage(argv[0]);
       return kExitUsage;
@@ -76,7 +82,8 @@ int main(const int argc, char* argv[]) {
     PrintUsage(argv[0]);
     return kExitUsage;
   }
-  const reb::recording::VerifyReport report = reb::recording::VerifyRecording(directory);
+  const reb::recording::VerifyReport report =
+      reb::recording::VerifyRecording(directory, browser_status);
   std::cout << (json ? reb::recording::ReportToJson(report) : reb::recording::FormatReport(report));
   if (!json_out.empty() && !WriteJsonFile(json_out, reb::recording::ReportToJson(report))) {
     return kExitUsage;

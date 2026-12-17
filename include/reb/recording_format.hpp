@@ -82,12 +82,22 @@ struct StreamRecord final {
   std::vector<ChunkRecord> chunks;
 };
 
+// A page process the browser announced before it could run a script, and how
+// many rings it was granted in all. A process with none is a reason the
+// recording is incomplete: its threads have no stream.
+struct ProcessRecord final {
+  std::uint64_t owner = 0;
+  std::uint32_t process_id = 0;
+  std::uint64_t rings = 0;
+};
+
 struct Manifest final {
   std::uint64_t session_id = 0;
   bool closed = false;
   // Reasons that concern the whole recording: a refused grant, a full disk, a
   // thread that found no ring. Plain text for a person.
   std::vector<std::string> incomplete;
+  std::vector<ProcessRecord> processes;
   std::vector<StreamRecord> streams;
 };
 
@@ -95,6 +105,26 @@ struct Manifest final {
 // Strict: anything but the schema above, with every key it needs, is refused
 // and `error` says where.
 [[nodiscard]] bool ParseManifest(std::string_view text, Manifest& manifest, std::string& error);
+
+// What the browser process says of its own dealings with the recorder, in the
+// file `<recorder socket>.browser-status` (the browser writes it, native_recording_protocol.h
+// builds its text): the counts of what went wrong that the recorder cannot know,
+// since the recorder never saw the request. A recorder that cannot be reached
+// cannot be asked, so this is a second path to the same question: did every page
+// process get its rings.
+struct BrowserStatus final {
+  // A page process the browser could not tell the recorder about.
+  std::uint64_t announces_failed = 0;
+  // A request for rings the recorder did not answer, or answered wrongly.
+  std::uint64_t grants_failed = 0;
+  // A grant of fewer rings than the browser asked for.
+  std::uint64_t grants_short = 0;
+};
+
+[[nodiscard]] std::string BrowserStatusToJson(const BrowserStatus& status);
+[[nodiscard]] bool ParseBrowserStatus(std::string_view text,
+                                      BrowserStatus& status,
+                                      std::string& error);
 
 [[nodiscard]] std::string HexDigest(const std::array<std::uint8_t, 32>& digest);
 

@@ -276,8 +276,13 @@ const role = process.argv[2];
 const root = process.env.REB_CLEANUP_TEST_ROOT;
 process.on("SIGTERM", () => {
   writeFileSync(join(root, role + ".term"), String(Date.now()));
-  if (!process.env.REB_CLEANUP_TEST_STUBBORN.split(",").includes(role)) process.exit(0);
+  if (process.env.REB_CLEANUP_TEST_STUBBORN.split(",").includes(role)) return;
+  // A browser that takes a while to quit, as Chromium does while it flushes.
+  const slow = role === "browser" ? Number(process.env.REB_CLEANUP_TEST_BROWSER_SLOW_MS || 0) : 0;
+  if (slow > 0) setTimeout(() => process.exit(0), slow);
+  else process.exit(0);
 });
+process.on("exit", () => writeFileSync(join(root, role + ".exit"), String(Date.now())));
 // The broker's graceful stop request; Node would otherwise start its inspector.
 process.on("SIGUSR1", () => {
   writeFileSync(join(root, role + ".usr1"), String(Date.now()));
@@ -305,7 +310,20 @@ setInterval(() => {}, 1000);
     // closes does: an end they chose, reported with status 0.
     {name: "responsive-browser-exit", stubborn: [], signal: "browser", code: 0},
     {name: "shared-grace-and-analyzer-worker", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
-    {name: "coordinator-cancellation", stubborn: [], signal: "coordinator", code: 143},
+    // The browser quits slowly after SIGTERM. The broker and the receiver must
+    // not hear of the stop until it has gone: they read its last records and
+    // final counts while it shuts down.
+    {name: "coordinator-cancellation", stubborn: [], signal: "coordinator", code: 143,
+      slowBrowser: 700, browserFirst: "exit"},
+    // The harness stops the session twice (and a terminal adds INT) while the
+    // browser is still quitting. Cleanup must carry on to the end: every
+    // helper stopped, none left holding the evidence lock.
+    {name: "second-signal-while-the-browser-quits", stubborn: [], signal: "coordinator", code: 143,
+      slowBrowser: 3000, browserFirst: "exit", again: [[1500, "SIGTERM"], [2000, "SIGINT"], [2500, "SIGTERM"]]},
+    // A browser that ignores SIGTERM is killed after its own grace, still
+    // before anything else is signalled.
+    {name: "stubborn-browser-is-killed-first", stubborn: [], signal: "coordinator", code: 143,
+      browserStubborn: true, grace: 1, browserFirst: "killed", longest: 9000},
     {name: "browser-exits-without-connecting", stubborn: [], signal: null, code: 1, embedded: 0, longest: 12500},
     // The recorder of a complete recording ends after the browser, and the
     // verdict on its files is part of why the session ended.
@@ -321,8 +339,9 @@ setInterval(() => {}, 1000);
     // verifier writes the report the launcher reads the verdict from.
     const verifier = join(directory, "verifier");
     await writeFile(verifier, `#!/bin/sh
-case "$1" in --json-out) printf '{}\\n' > "$2"; shift 2;; esac
-printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE\\n' "$1"
+printf '%s\\n' "$*" > "$0.arguments"
+while [ "$#" -gt 1 ]; do case "$1" in --json-out) printf '{}\\n' > "$2";; esac; shift 2; done
+printf 'Recording %s\\n  manifest: closed, session 1, 2 streams, 10 words\\n  2 of 2 streams are whole\\n  result: COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)\\n' "$1"
 `, {mode: 0o700});
     const recordingSetup = scenario.recording ? `complete_recording=1
 session_id=7
@@ -331,7 +350,8 @@ recording_verify_binary=${quote(verifier)}
 recording_directory=${quote(join(directory, "recording"))}
 recorder_log=${quote(join(directory, "recorder.log"))}
 recording_verification_text=${quote(join(directory, "recording-verification.txt"))}
-recording_verification_json=${quote(join(directory, "recording-verification.json"))}` : "complete_recording=0";
+recording_verification_json=${quote(join(directory, "recording-verification.json"))}
+recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "complete_recording=0";
     const handshake = join(directory, "handshake");
     const launch = role => `${quote(process.execPath)} ${quote(helper)} ${role}`;
     const script = join(directory, "coordinator.sh");
@@ -369,9 +389,12 @@ touch "\${session_handshake}"
 ${monitor}`);
     const child = spawn("bash", [script], {
       detached: true,
-      env: {...process.env, REB_CLEANUP_TEST_ROOT: directory, REB_CLEANUP_TEST_STUBBORN: scenario.stubborn.join(","),
+      env: {...process.env, REB_CLEANUP_TEST_ROOT: directory,
+        REB_CLEANUP_TEST_STUBBORN: [...scenario.stubborn, ...(scenario.browserStubborn ? ["browser"] : [])].join(","),
         REB_CLEANUP_TEST_BROWSER_EXIT: embedded ? "" : "1",
-        REB_CLEANUP_TEST_RECORDER_CRASH: scenario.crash ? "1" : ""},
+        REB_CLEANUP_TEST_BROWSER_SLOW_MS: String(scenario.slowBrowser ?? 0),
+        REB_CLEANUP_TEST_RECORDER_CRASH: scenario.crash ? "1" : "",
+        REB_BROWSER_STOP_GRACE_SECONDS: scenario.grace ? String(scenario.grace) : ""},
     });
     let output = "";
     for (const pipe of [child.stdout, child.stderr]) pipe.on("data", chunk => { output = (output + chunk).slice(-16384); });
@@ -411,6 +434,15 @@ ${monitor}`);
       }
       const started = Date.now();
       if (scenario.signal) process.kill(scenario.signal === "browser" ? pids.browser : child.pid, "SIGTERM");
+      // More signals at the coordinator, at times counted from the first.
+      const repeats = (async () => {
+        let waited = 0;
+        for (const [at, name] of scenario.again ?? []) {
+          await pause(at - waited);
+          waited = at;
+          try { process.kill(child.pid, name); } catch (error) { if (error.code !== "ESRCH") throw error; }
+        }
+      })();
       // The launcher waits on the wall clock: its owner poll notices a stopped
       // browser within a second and the shared grace ends within 6 seconds;
       // without a connection, the broker drain ends within 11 more. The slack
@@ -421,6 +453,7 @@ ${monitor}`);
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${scenario.name} survived ${bound / 1000}-second shutdown bound\n${output}`)), bound); }),
       ]);
       const elapsed = Date.now() - started;
+      await repeats;
       assert.equal(result.code, scenario.code, output);
       assert.equal(result.signal, null, output);
       assert.match(output, /Live session cleanup started:/);
@@ -428,7 +461,7 @@ ${monitor}`);
       const markedFailures = output.split("\n").filter(line => line.startsWith("REB_LIVE_SESSION_FAILURE: "));
       if (scenario.recording) {
         const restarted = scenario.crash ? "; the recorder had to be started again 1 time" : "";
-        const verdict = `Recording COMPLETE (2 of 2 streams are whole)${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
+        const verdict = `Recording COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run); 2 of 2 streams are whole${restarted}. Report: ${join(directory, "recording-verification.txt")}`;
         assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}. ${verdict}`]);
         // Brave stops first. The recorder is asked to stop only once Brave is
         // gone, because a page thread that outlived it would wait for nothing.
@@ -436,6 +469,9 @@ ${monitor}`);
         const recorderAsked = Number(await readFile(join(directory, "recorder.term"), "utf8"));
         assert(recorderAsked >= braveEnded, "the recorder was stopped before the browser");
         assert.match(await readFile(join(directory, "recording-verification.txt"), "utf8"), /result: COMPLETE/);
+        // The browser's own account of the recording is passed to the verifier.
+        assert.match(await readFile(join(directory, "verifier.arguments"), "utf8"),
+          new RegExp(`--browser-status ${join(directory, "recording-browser-status.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
         await access(join(directory, "recording-verification.json"));
       } else if (scenario.signal === "browser") {
         assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}.`]);
@@ -451,6 +487,23 @@ ${monitor}`);
       // Only an embedded session owns a handshake file.
       if (embedded) await assert.rejects(access(handshake));
       for (const [role, pid] of Object.entries(pids)) assert.equal(alive(pid), false, `${scenario.name} orphaned ${role} ${pid}\n${output}`);
+      if (scenario.browserFirst) {
+        const at = async name => Number(await readFile(join(directory, name), "utf8"));
+        const browserTerm = await at("browser.term");
+        const others = await Promise.all(["broker", "receiver", "ui", "analyzer"].map(role => at(`${role}.term`)));
+        // Nothing else hears of the stop until the browser has gone: it quit
+        // (`exit`) or was killed after its grace and never wrote an exit.
+        assert(Math.min(...others) >= browserTerm, `Helpers were signalled before the browser: ${others} ${browserTerm}`);
+        if (scenario.browserFirst === "exit") {
+          const gone = await at("browser.exit");
+          assert(gone - browserTerm >= 500, `The fixture browser did not take its time to quit: ${gone - browserTerm}ms`);
+          assert(Math.min(...others) >= gone, `Helpers were signalled before the browser had exited: ${others} ${gone}`);
+        } else {
+          assert.match(output, new RegExp(`forcing owned child ${pids.browser} to stop`));
+          assert(Math.min(...others) - browserTerm >= 1000, `The stubborn browser was not given its grace: ${others} ${browserTerm}`);
+          await assert.rejects(access(join(directory, "browser.exit")));
+        }
+      }
       if (scenario.stubborn.length) {
         for (const role of scenario.stubborn) assert.match(output, new RegExp(`forcing owned child ${pids[role]} to stop`));
         // The shared grace is wall-clock time, so stubborn helpers get all of it.

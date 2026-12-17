@@ -96,6 +96,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeRecording final {
 
   [[nodiscard]] NativeRecordingStats stats() const noexcept;
 
+  // Whether this process has made the state that holds its rings. It is made
+  // when a ring first arrives or an isolate of a recording V8 first attaches,
+  // and not before: a renderer that records nothing makes none of it.
+  [[nodiscard]] static bool HasState() noexcept;
+
  private:
   NativeRecording() = default;
   ~NativeRecording() = default;

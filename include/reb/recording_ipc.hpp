@@ -56,7 +56,14 @@ class RecorderClient final {
                            RecorderStatus& status,
                            std::vector<ReceivedRing>& rings,
                            std::string& error);
+  // Sends the request and waits for no reply: the recorder gives none.
   [[nodiscard]] bool Release(std::uint64_t owner, std::string& error);
+  // Tells the recorder that the process `process_id` (0 if unknown) is being
+  // configured as `owner`, before it can run a script.
+  [[nodiscard]] bool Announce(std::uint64_t owner,
+                              std::uint32_t process_id,
+                              RecorderStatus& status,
+                              std::string& error);
   [[nodiscard]] bool Status(RecorderReply& reply, std::string& error);
 
  private:

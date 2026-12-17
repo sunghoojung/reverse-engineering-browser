@@ -105,6 +105,7 @@ fn instructions_name_only_real_tools() {
         "switch_tab",
         "close_tab",
         "dependency_unavailable",
+        "complete_with_named_exclusions",
     ];
     let full = Admission::for_level(&spec, "full").unwrap();
     let text = super::instructions(full);
@@ -125,6 +126,7 @@ fn instructions_name_only_real_tools() {
     for tool in [
         "get_session_context",
         "get_session_summary",
+        "get_session_completeness",
         "get_events",
         "get_requests",
         "get_request_headers",

@@ -137,6 +137,20 @@ struct Stream final {
       seen_thread_kind.store(header.thread_kind.load(std::memory_order_relaxed),
                              std::memory_order_relaxed);
       ids_seen.store(true, std::memory_order_release);
+    } else if (ids_seen.load(std::memory_order_relaxed)) {
+      NoteKind(header);
+    }
+  }
+
+  // A thread learns what kind it is after it claims its ring (a worker's global
+  // scope is made after the isolate), so the kind is read again while the
+  // stream is live and when it is sealed. It is a label of the stream and not
+  // evidence: only a kind the contract defines is taken, and the thread and
+  // process IDs stay as the claim showed them.
+  void NoteKind(const RingHeader& header) {
+    const std::uint32_t kind = header.thread_kind.load(std::memory_order_relaxed);
+    if (kind >= kThreadMain && kind <= kThreadAudioWorklet) {
+      seen_thread_kind.store(kind, std::memory_order_relaxed);
     }
   }
 

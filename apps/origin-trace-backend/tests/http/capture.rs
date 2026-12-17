@@ -184,6 +184,27 @@ async fn stale_broker_socket_is_lost_and_its_pid_is_never_signaled() {
             .unwrap()
             .is_empty()
     );
+    // The clear journals itself before it deletes anything, so the session
+    // says it was cleared and how much went.
+    let journal =
+        std::fs::read_to_string(server.root.path().join("events.jsonl.cleared-v1.jsonl")).unwrap();
+    let entry: Value = serde_json::from_str(journal.lines().next().unwrap()).unwrap();
+    assert_eq!(entry["schema"], "reb-clear-journal-v1");
+    assert!(entry["events_bytes"].as_u64().unwrap() > 0, "{entry}");
+    let verdict: Value = server
+        .get("/api/session/completeness")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let cleared = verdict["causes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|cause| cause["code"] == "evidence_cleared")
+        .unwrap_or_else(|| panic!("{verdict:#}"));
+    assert_eq!(cleared["certainty"], "loss");
     let _ = unrelated.kill();
     let _ = unrelated.wait();
 }

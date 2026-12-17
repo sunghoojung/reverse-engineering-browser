@@ -29,6 +29,11 @@ readonly recording_directory="${session_directory}/recording"
 readonly recorder_log="${session_directory}/recorder.log"
 readonly recording_verification_text="${session_directory}/recording-verification.txt"
 readonly recording_verification_json="${session_directory}/recording-verification.json"
+# What the browser says of its own dealings with the recorder, for the requests
+# the recorder never saw. The browser writes it beside the recorder's socket,
+# whose name it is given; the verifier reads it, so a recording whose browser
+# could not reach the recorder is not reported complete on the recorder's word.
+readonly recording_browser_status="${recorder_socket_path}.browser-status"
 readonly broker_log="${session_directory}/broker.log"
 readonly artifact_receiver_log="${session_directory}/artifact-receiver.log"
 readonly ui_log="${session_directory}/research-ui.log"
@@ -454,6 +459,44 @@ fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   require_brave_v8_flags
 fi
+# Request bodies and canvas images are asked of the browser process by
+# switches. Chromium ignores a switch it does not define, so a Brave that
+# predates one would run a healthy-looking session with none of that evidence.
+# The session is not refused (the packaged app asks for both by default); what
+# the browser's code says is stored in the capture configuration, and the
+# completeness verdict names a switch the browser lacks, or one that could not
+# be checked, instead of reading it as recorded. States: off (not asked for),
+# on (the switch name is in the browser's code), browser_unsupported (it is
+# not), unknown (the browser's code could not be inspected).
+request_content_state=off
+canvas_images_state=off
+if [[ "${capture_request_content}" == 1 || "${capture_canvas_images}" == 1 ]]; then
+  switch_image=""
+  switch_image="$(locate_brave_browser_image "${brave_binary}")" || switch_image=""
+  if [[ "${capture_request_content}" == 1 ]]; then
+    request_content_state=unknown
+    if [[ -n "${switch_image}" ]]; then
+      switch_scan_status=0
+      scan_brave_v8_image "${switch_image}" reb-capture-request-content || switch_scan_status=$?
+      case "${switch_scan_status}" in
+        0) request_content_state=on ;;
+        1) request_content_state=browser_unsupported ;;
+      esac
+    fi
+  fi
+  if [[ "${capture_canvas_images}" == 1 ]]; then
+    canvas_images_state=unknown
+    if [[ -n "${switch_image}" ]]; then
+      switch_scan_status=0
+      scan_brave_v8_image "${switch_image}" reb-capture-canvas-images || switch_scan_status=$?
+      case "${switch_scan_status}" in
+        0) canvas_images_state=on ;;
+        1) canvas_images_state=browser_unsupported ;;
+      esac
+    fi
+  fi
+fi
+readonly request_content_state canvas_images_state
 # Complete recording (SAFETY.md). Browsers knew --reb-complete-recording before
 # they had a recorder, so the name looked for is the recorder's own switch. A
 # Brave without it would record the lesser session this one claims not to be, so

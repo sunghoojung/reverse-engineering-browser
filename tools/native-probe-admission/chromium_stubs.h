@@ -35,6 +35,11 @@
 #define REB_STUB_LIFETIME_BOUND
 #endif
 
+// Chromium's scoped_refptr is in no namespace. A task runner here is one object
+// that lives as long as the process, so a plain pointer stands for it.
+template <class T>
+using scoped_refptr = T*;
+
 namespace base {
 inline std::atomic<std::int64_t> test_now_ns{100};
 inline std::atomic<unsigned> test_clock_reads{0};
@@ -361,6 +366,46 @@ class AutoLock {
 
  private:
   Lock& lock_;
+};
+// The thread pool the relay writes its status file on: the task waits in the
+// posting thread's queue until the test runs it with RunPostedTasks, which is
+// when a pool thread would have run it.
+struct MayBlockTrait {};
+inline MayBlockTrait MayBlock() {
+  return {};
+}
+enum class TaskShutdownBehavior { CONTINUE_ON_SHUTDOWN, SKIP_ON_SHUTDOWN, BLOCK_SHUTDOWN };
+struct TaskTraits {
+  template <class... Traits>
+  TaskTraits(Traits...) {}
+};
+struct ThreadPool {
+  static scoped_refptr<SequencedTaskRunner> CreateSequencedTaskRunner(const TaskTraits&) {
+    return SequencedTaskRunner::GetCurrentDefault();
+  }
+};
+// Writes the file whole or not at all, as Chromium's does.
+struct ImportantFileWriter {
+  static bool WriteFileAtomically(const FilePath& path,
+                                  const std::string_view data,
+                                  const std::string_view = {}) {
+    const std::string temporary = path.value() + ".tmp";
+    const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor < 0) {
+      return false;
+    }
+    std::size_t done = 0;
+    while (done < data.size()) {
+      const ::ssize_t count = ::write(descriptor, data.data() + done, data.size() - done);
+      if (count <= 0) {
+        ::close(descriptor);
+        return false;
+      }
+      done += static_cast<std::size_t>(count);
+    }
+    ::close(descriptor);
+    return ::rename(temporary.c_str(), path.value().c_str()) == 0;
+  }
 };
 struct UnguessableToken {
   std::uint64_t high = 1;

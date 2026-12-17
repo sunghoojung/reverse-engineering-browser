@@ -52,6 +52,7 @@ esac
 recorder_binary=${quote(stub)}
 recording_directory=${quote(join(directory, 'recording'))}
 recorder_socket_path=${quote(socket)}
+recording_browser_status=${quote(socket + ".browser-status")}
 token_path=${quote(join(directory, 'token'))}
 session_id=7
 artifact_disk_reserve_mib=${quote(reserve)}

@@ -18,6 +18,7 @@ headers=(
   base/task/sequenced_task_runner.h base/task/single_thread_task_runner.h
   base/location.h mojo/public/cpp/base/big_buffer.h
   base/files/file.h base/files/memory_mapped_file.h base/files/scoped_file.h base/files/file_path.h
+  base/files/important_file_writer.h base/memory/scoped_refptr.h base/task/thread_pool.h
   base/command_line.h base/containers/span.h base/logging.h base/posix/unix_domain_socket.h
   build/build_config.h
   base/synchronization/lock.h base/thread_annotations.h

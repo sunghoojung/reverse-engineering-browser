@@ -9,6 +9,7 @@ mod artifact_text;
 mod backend_map;
 mod broker_refusal;
 mod capture;
+mod capture_end;
 mod config;
 mod control_dependence;
 mod debugger_observation;
@@ -47,6 +48,7 @@ mod request_index;
 mod request_stack;
 mod request_tabs;
 mod result_cache;
+mod session_completeness;
 mod session_context;
 #[cfg(unix)]
 pub mod session_launch;

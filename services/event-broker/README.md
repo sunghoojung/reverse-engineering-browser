@@ -157,6 +157,43 @@ Run `make e2e` to validate deterministic ingestion and evidence storage without
 launching Brave. Run `make live` after a complete custom
 Brave app build to start the broker, Origin Trace, and Brave as one session.
 
+## Stop record
+
+As its last act the broker rewrites `<event store>.broker-stop-v1.json`, a
+fixed 4096-byte file it created with its blocks allocated when it started, so a
+full disk cannot stop the final write and a killed broker leaves the
+`running` record it began with. It holds the final counters (received, stored,
+expired, category-rejected, queue drops, sequence gaps, evictions, saturation),
+how the broker ended, whether the data reached the medium, and the drain
+outcome (what ended the session, `drain.kind`, whether the browser was still
+open, and how many stream end records the drain itself read) and the
+connection (whether a browser authenticated and how many records it sent,
+which a reader holds to the counters). On SIGTERM or SIGINT, which end the session and the browser
+with it, the broker keeps reading until the browser closes the connection, up
+to 30 seconds, so the browser's final `capture_stream_end` records are not
+lost to the stop; a quiet moment does not end that drain. `drain.completed` is
+false when the browser is still connected at the bound or the connection ended
+inside a record, and `drain.partial_bytes` says how many bytes of that record
+were read. On SIGUSR1 (stop capturing; the browser keeps running) the broker
+reads until end of stream, 250 ms of silence or a 2 second bound. At the
+session deadline it waits for the stream end records the browser writes at its
+own deadline, up to the 5 second allowance for the first and then 250 ms of
+silence. Both leave the browser connected, so `drain.completed` is false and
+`drain.browser_open` true, which a reader names as an exclusion (the capture
+was stopped under a running browser) and not as a loss.
+`--drain-seconds N` shortens or lengthens the 30 second bound for
+tests. The launcher stops the browser first, so the connection is normally
+closed before the broker is signalled. A record is judged against the session
+deadline by the time it carries, with a 5 second allowance, not by when it
+arrived. It syncs the event store at least once a second and uses
+`F_FULLFSYNC` once at the end on macOS. A store write error ends the broker with reason
+`store_write_error` in that record, not only on stderr. The format and how a
+reader uses it are in [capture completeness
+v1](../../protocol/capture-completeness-v1.md).
+
+The browser's `capture_stream_end` record (type 54) is stored like any valid
+record but is exempt from the category mask and the session deadline.
+
 ## Store ownership
 
 Every configured output has an immutable mode-0600 `<basename>.reb-lock-v1`

@@ -17,6 +17,7 @@
 #include <utility>
 #include "base/functional/callback_helpers.h"
 #include "base/process/process_handle.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "content/public/browser/weak_document_ptr.h"
@@ -1046,25 +1047,58 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
 
 namespace {
 // Rings one renderer may hold in all. A renderer that wants more has more
-// threads than any page has, and says it lost them.
+// threads than any page has, and says it lost them: its own count of threads
+// that found no ring is written into a ring it holds, and the browser's own
+// event names the limit.
 constexpr std::uint32_t kRecordingRingLimitPerRenderer = 256;
 constexpr std::uint32_t kRecordingRingRequestLimit = 15;
+// The shortest time between two requests of one renderer for rings that reach
+// the recorder. Each request is a round trip the browser's UI thread waits for,
+// and a renderer that spawns threads in a loop would otherwise make a round
+// trip for each batch. Requests that come sooner are joined and sent once the
+// interval has passed.
+constexpr std::int64_t kRecordingRequestIntervalNs = 50'000'000;
 }  // namespace
+
+void NativeProbeHost::NoteRecordingGap(const std::string_view reason, bool& emitted) {
+  if (emitted) {
+    return;
+  }
+  emitted = true;
+  // The Artifact category is one a complete recording requires, so this gap
+  // cannot be filtered away by the session's own mask.
+  session_->EmitNamedGap(NativeProbeCategory::kArtifact, reason);
+}
+
+void NativeProbeHost::AnnounceRecordingProcess() {
+  if (recording_announced_) {
+    return;
+  }
+  recording_announced_ = true;
+  // Before the first ask for rings, so that a renderer whose grant is lost on
+  // the way is still a process the recorder lists. The operating system's id may
+  // not exist yet: the browser's own name for the process is what the recorder
+  // keys on.
+  if (!NativeRecordingRelay::Get().AnnounceProcess(static_cast<std::uint64_t>(renderer_process_id_),
+                                                   RendererOsPid())) {
+    // The recorder's list does not hold this renderer, and the browser's count
+    // of such renderers is in its status file. This says it in the timeline too.
+    NoteRecordingGap("recording_rings_unavailable", recording_gap_emitted_);
+  }
+}
 
 void NativeProbeHost::SendRecordingRings(const std::uint32_t main_rings,
                                          const std::uint32_t worker_rings) {
   if (!client_.is_bound() || !session_->complete_recording()) {
     return;
   }
+  AnnounceRecordingProcess();
   auto grant = NativeRecordingRelay::Get().GrantRings(
       static_cast<std::uint64_t>(renderer_process_id_), main_rings, worker_rings);
-  if (grant.rings.size() < grant.requested && !recording_gap_emitted_) {
+  if (grant.rings.size() < grant.requested) {
     // The recording lists what the recorder knew it could not grant; this says
     // what the browser saw, which includes a recorder it could not reach.
-    recording_gap_emitted_ = true;
-    // The Artifact category is one a complete recording requires, so this gap
-    // cannot be filtered away by the session's own mask.
-    session_->EmitNamedGap(NativeProbeCategory::kArtifact, "recording_rings_unavailable");
+    NoteRecordingGap("recording_rings_unavailable", recording_gap_emitted_);
   }
   if (grant.rings.empty()) {
     return;
@@ -1076,19 +1110,63 @@ void NativeProbeHost::SendRecordingRings(const std::uint32_t main_rings,
 
 void NativeProbeHost::RequestRecordingRings(const std::uint32_t count) {
   // The renderer's request is untrusted: it names a size, never a file.
-  if (!recording_rings_held_ || count == 0 ||
-      recording_rings_total_ >= kRecordingRingLimitPerRenderer) {
+  if (!recording_rings_held_ || count == 0) {
     return;
   }
+  if (recording_rings_total_ >= kRecordingRingLimitPerRenderer) {
+    // The renderer has every ring it may have and still asks: some of its
+    // threads have no stream. They count themselves in a ring they hold; this is
+    // the browser saying why they could not be served.
+    NoteRecordingGap("recording_ring_limit_reached", recording_limit_gap_emitted_);
+    return;
+  }
+  recording_request_pending_ = std::max(recording_request_pending_, count);
+  const auto now = static_cast<std::int64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
+  const std::int64_t waited = now - last_recording_request_ns_;
+  if (last_recording_request_ns_ == 0 || waited >= kRecordingRequestIntervalNs) {
+    RunPendingRecordingRequest();
+    return;
+  }
+  if (recording_request_scheduled_) {
+    return;
+  }
+  if (!base::SequencedTaskRunner::HasCurrentDefault()) {
+    // Nothing to wait on: ask now rather than lose the request.
+    RunPendingRecordingRequest();
+    return;
+  }
+  recording_request_scheduled_ = true;
+  base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+      FROM_HERE,
+      base::BindOnce(&NativeProbeHost::RunPendingRecordingRequest, weak_factory_.GetWeakPtr()),
+      base::Nanoseconds(kRecordingRequestIntervalNs - waited));
+}
+
+void NativeProbeHost::RunPendingRecordingRequest() {
+  recording_request_scheduled_ = false;
+  const std::uint32_t count = std::exchange(recording_request_pending_, std::uint32_t{0});
+  if (count == 0 || !recording_rings_held_ ||
+      recording_rings_total_ >= kRecordingRingLimitPerRenderer) {
+    if (count != 0 && recording_rings_total_ >= kRecordingRingLimitPerRenderer) {
+      NoteRecordingGap("recording_ring_limit_reached", recording_limit_gap_emitted_);
+    }
+    return;
+  }
+  last_recording_request_ns_ =
+      static_cast<std::int64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
   SendRecordingRings(0, std::min({count, kRecordingRingRequestLimit,
                                   kRecordingRingLimitPerRenderer - recording_rings_total_}));
 }
 
 void NativeProbeHost::ReleaseRecordingRings() {
-  if (!recording_rings_held_) {
+  // A renderer that was announced is released even when it was granted nothing:
+  // the recorder keeps the reason of a process that ended without a ring for
+  // good, and the process launched next under this name must not hide it.
+  if (!recording_rings_held_ && !recording_announced_) {
     return;
   }
   recording_rings_held_ = false;
+  recording_announced_ = false;
   NativeRecordingRelay::Get().ReleaseRings(static_cast<std::uint64_t>(renderer_process_id_));
 }
 

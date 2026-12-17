@@ -581,6 +581,31 @@ observer the Console installs only while exceptions are watched. Each hook
 costs one relaxed load while disarmed. See
 [native debugger observation v1](../../../protocol/native-debugger-observation-v1.md).
 
+## Stream end records (contract only)
+
+A stored session can say whether it is complete only if the browser reports,
+for each span of each event stream it numbered, the first and last sequence
+number it issued and how many of those numbers stand for events that never
+reached the broker. The record is `capture_stream_end` (type 54, category
+`runtime`, a 64-byte payload), written when a span ends: by the producer at a
+clean stop, or by the browser process for a renderer that exited, from the
+renderer's shared memory, with `stream_process_id` naming that renderer. The
+layout, the exact ledger
+`issued = stored + queue_drops + burned + refused + unpublished + excluded`,
+where `excluded_events` (bytes 12 to 16) counts the numbers the browser left out
+on purpose by a session rule, which only the browser counts and never the page,
+and the six reasons (including `stalled`, which a later record restates, and `reconfigured`,
+which ends a span of a stream that may go on) are in
+[capture completeness v1](../../../protocol/capture-completeness-v1.md). A
+writer and this tree's tests decode the same fixed bytes,
+[`capture-stream-end-v1.vectors.json`](../../../protocol/capture-stream-end-v1.vectors.json).
+The overlay that writes the record is not part of this tree yet. Until it is, a
+session from this browser reads `incomplete` with `browser_end_missing`, which
+is true. Each request body the browser reads burns one sequence number in
+builds through v0.6.0; a writer reports those in `burned_sequences`, and the
+verdict then says the store cannot show those numbers were not events
+(`burned_numbers_unverified`) instead of reading complete.
+
 ## Pausing debugger (experiment)
 
 These sources merged by maintainer decision without `make brave-probe-check`.
@@ -755,21 +780,57 @@ launcher.
 - `browser/native_recording_relay.cc` holds the browser's connection to the
   recorder (the same token as the broker, over `ConnectNativeLocalIpc`) and asks
   it for rings. It runs on the UI thread with every wait bounded: 5 seconds for
-  an answer, then no new attempt for 10 seconds. A browser without the relay
-  never starts a complete recording. The launcher decides whether a Brave has
+  an answer, then no new attempt for 10 seconds; a release waits for nothing. The
+  connection is made non-blocking, because macOS ignores `MSG_DONTWAIT` on a send
+  to a full stream socket and would hold the thread until the recorder reads.
+  It counts the renderers it could not announce and the requests the recorder did
+  not answer in full, and writes the counts to `<recorder socket>.browser-status`
+  from a task that may block, which `reb-recording-verify --browser-status` reads.
+  A browser without the relay never starts a complete recording. The launcher decides whether a Brave has
   the recorder by searching its browser code for the switch name
   `reb-recorder-socket`, which only this file defines.
 - `browser/native_probe_host.cc` sends each renderer one large ring for its main
   thread and fifteen small ones in `NativeProbeClient.GrantRecordingRings`, right
   after the renderer's configuration and before any page script can run, and
   answers `NativeProbeHost.RequestRecordingRings`. A renderer that gets fewer
-  rings than asked leaves one `recording_rings_unavailable` gap event, and the
-  recorder records the missing rings in its manifest.
+  rings than asked, or that the recorder did not list, leaves one
+  `recording_rings_unavailable` gap event, and the recorder records the missing
+  rings in its manifest. It announces each renderer to the recorder first, spaces
+  a renderer's later requests 50 ms apart (joined, never dropped), and says once
+  with `recording_ring_limit_reached` that a renderer holds the 256 it may.
+  `native_probe_session.cc` announces a renderer that has no probe channel and
+  says so with `recording_process_without_probe`.
 - `renderer/native_recording_sink.cc` maps the rings, lets each thread claim one
   with a compare-and-swap in the file, installs V8's sink over it and copies
   every native event the thread emits into its stream. A thread waits for the
   recorder only while `NativeProbeSink::IsCompleteRecording()` holds and gives
-  up visibly otherwise.
+  up visibly otherwise. A second isolate on a thread that already has a stream
+  (one stream is one isolate) gets no stream: it is counted in `unserved_threads`
+  and the recording reads not complete.
+
+**Which processes record.** The V8 flag `--reb-recording` reaches V8 only through
+`--js-flags`, and at the pinned Chromium (157.0.8103.79) only renderers receive
+or read that switch: `RenderProcessHostImpl` copies it to a renderer
+(`render_process_host_impl.cc`), `blink::Initialize` hands its value to
+`gin::IsolateHolder::Initialize` (`blink_initializer.cc`), and the GPU and
+utility process hosts do not copy it. The proxy resolver's isolate in a utility
+process initialises V8 with no flags (`proxy_resolver_v8.cc`), the browser
+process never initialises V8 from it, and a snapshot builder is not started with
+the browser's command line. So the isolates the flag reaches are Blink's: the
+main isolate (`V8Initializer::InitializeMainThread`) and every worker, worklet
+and service worker isolate (`V8Initializer::InitializeWorker`), both through
+`InitializeV8Common`, which patch `0072` hooks. Not covered: processes other than
+renderers, and renderers whose threads have no ring because the session does not
+record them (the browser's own WebUI pages, which the session reports as
+excluded, and renderers of a browser context the session does not own, which it
+does not report). They carry the flag, run only the interpreter, and hold what
+V8 records for an isolate with no sink in memory up to its bound (64 MiB for each
+isolate) before it is counted as dropped. Excluding them takes a per-renderer
+`--js-flags`, which only a Brave build can prove, so it is left to the first
+build. Isolates that Blink creates through no path of `InitializeV8Common` (none
+is known in the renderer; this was read from Chromium's sources, not from a
+build) would have a stream and no sink without being counted; a build with the
+flag on is where that is checked.
 
 `./tools/check-native-probe-admission.sh` compiles the real sink, the real
 relay and the real transport hooks against Chromium stand-ins and runs them

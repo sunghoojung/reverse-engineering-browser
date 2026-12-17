@@ -132,9 +132,20 @@ class NativeRecordingStream final : public v8::NativeRecordingSink {
 // still end its stream.
 class NativeRecordingState final {
  public:
+  // Made when a ring first arrives or an isolate first asks, and only in a
+  // process that records: the state holds a pool of a thousand pointers that a
+  // renderer which never records has no use for. A caller that only reports
+  // what exists uses `Existing`.
   static NativeRecordingState& Get() {
-    static NativeRecordingState* const state = new NativeRecordingState();
+    static NativeRecordingState* const state = [] {
+      auto* const made = new NativeRecordingState();
+      existing_.store(made, std::memory_order_release);
+      return made;
+    }();
     return *state;
+  }
+  static NativeRecordingState* Existing() noexcept {
+    return existing_.load(std::memory_order_acquire);
   }
 
   void AddRings(const std::uint64_t session_id, std::vector<base::File> files) {
@@ -164,10 +175,24 @@ class NativeRecordingState final {
   }
 
   void AttachIsolate(v8::Isolate* isolate, const NativeRecordingThreadKind kind) {
-    if (!v8::IsNativeRecordingEnabled() || stream_ != nullptr) {
+    if (!v8::IsNativeRecordingEnabled()) {
+      return;
+    }
+    if (stream_ != nullptr) {
+      // The same isolate again is nothing. Another isolate on a thread that has
+      // a stream has none of its own: one stream is one isolate, and the second
+      // one's records have no place. Counted, so the recording says a thread ran
+      // script it holds no stream for.
+      if (stream_->isolate() != isolate) {
+        NoteUnserved();
+      }
       return;
     }
     if (kind == NativeRecordingThreadKind::kMain) {
+      if (main_isolate_ != nullptr && main_isolate_ != isolate) {
+        // A second main isolate before the first got its ring replaces it.
+        NoteUnserved();
+      }
       // The main isolate exists before the browser's first message reaches
       // this process, so it waits for its ring. Page script cannot run before
       // that message: it is dispatched before any navigation commit.
@@ -273,10 +298,13 @@ class NativeRecordingState final {
       if (recording::RingProducer::TryClaim(best->view, process_id, thread_id,
                                             static_cast<std::uint32_t>(kind))) {
         const std::uint32_t claimed = claimed_.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (first_claimed_.load(std::memory_order_acquire) == nullptr) {
+        if (first_claimed_.load() == nullptr) {
           MappedRing* expected = nullptr;
-          first_claimed_.compare_exchange_strong(expected, best, std::memory_order_acq_rel);
+          first_claimed_.compare_exchange_strong(expected, best);
         }
+        // Threads that found no ring before this one did are written into the
+        // first ring a thread holds, now that there is one.
+        FlushUnserved();
         if (count - claimed <= recording_internal::kLowWaterRings) {
           RequestRings();
         }
@@ -287,14 +315,32 @@ class NativeRecordingState final {
   }
 
   // A thread without a ring leaves no stream, so the only place to say so is a
-  // ring its process holds. When the process holds none claimed, the browser
-  // knows: it granted this process nothing.
+  // ring its process holds. One that starts before any thread of the process
+  // holds a ring (a worker that runs before the browser's first grant arrives)
+  // is kept as pending and written into the first ring a thread claims. When the
+  // process never holds one, the recorder still lists the process the browser
+  // announced and says it was granted none, or that none of its rings was
+  // claimed.
   void NoteUnserved() {
     unserved_.fetch_add(1, std::memory_order_relaxed);
-    if (MappedRing* const first = first_claimed_.load(std::memory_order_acquire)) {
-      recording::RingProducer::RecordUnserved(first->view);
-    }
+    pending_unserved_.fetch_add(1);
+    FlushUnserved();
     RequestRings();
+  }
+
+  // Moves the pending count into the first claimed ring. Every increase of the
+  // count is followed by a flush and every claim of the first ring by one, so a
+  // count is written by whichever came second. Sequentially consistent: each
+  // side stores and then reads what the other stores.
+  void FlushUnserved() {
+    MappedRing* const first = first_claimed_.load();
+    if (first == nullptr) {
+      return;
+    }
+    const std::uint32_t pending = pending_unserved_.exchange(0);
+    if (pending != 0) {
+      recording::RingProducer::RecordUnserved(first->view, pending);
+    }
   }
 
   void RequestRings() {
@@ -311,11 +357,15 @@ class NativeRecordingState final {
   std::atomic<MappedRing*> first_claimed_{nullptr};
   std::atomic<std::uint32_t> claimed_{0};
   std::atomic<std::uint32_t> unserved_{0};
+  // Threads that found no ring and have not been written into one yet.
+  std::atomic<std::uint32_t> pending_unserved_{0};
   std::atomic<std::uint32_t> refused_rings_{0};
   std::atomic<std::uint32_t> refused_streams_{0};
   std::atomic<std::uint64_t> events_copied_{0};
   std::atomic<bool> refill_requested_{false};
   std::atomic<NativeRecording::RingRequester> requester_{nullptr};
+
+  static inline std::atomic<NativeRecordingState*> existing_{nullptr};
 
   // Per thread. The pool above is shared; each thread owns its stream.
   static thread_local NativeRecordingStream* stream_;
@@ -342,24 +392,41 @@ void NativeRecording::SetRingRequester(const RingRequester requester) noexcept {
 }
 
 void NativeRecording::AttachIsolate(v8::Isolate* isolate, const NativeRecordingThreadKind kind) {
+  // A process whose V8 is not recording has nothing to attach, and creates none
+  // of the state: this runs in every renderer, for every worker.
+  if (!v8::IsNativeRecordingEnabled()) {
+    return;
+  }
   NativeRecordingState::Get().AttachIsolate(isolate, kind);
 }
 
 void NativeRecording::NoteThreadKind(const NativeRecordingThreadKind kind) noexcept {
-  NativeRecordingState::Get().NoteThreadKind(kind);
+  if (NativeRecordingState* const state = NativeRecordingState::Existing()) {
+    state->NoteThreadKind(kind);
+  }
 }
 
 void NativeRecording::DetachIsolate(v8::Isolate* isolate) {
-  NativeRecordingState::Get().DetachIsolate(isolate);
+  if (NativeRecordingState* const state = NativeRecordingState::Existing()) {
+    state->DetachIsolate(isolate);
+  }
 }
 
 // static
 void NativeRecording::NoteEvent(const NativeProbeEvent& event) noexcept {
-  NativeRecordingState::Get().NoteEvent(event);
+  if (NativeRecordingState* const state = NativeRecordingState::Existing()) {
+    state->NoteEvent(event);
+  }
+}
+
+// static
+bool NativeRecording::HasState() noexcept {
+  return NativeRecordingState::Existing() != nullptr;
 }
 
 NativeRecordingStats NativeRecording::stats() const noexcept {
-  return NativeRecordingState::Get().stats();
+  const NativeRecordingState* const state = NativeRecordingState::Existing();
+  return state != nullptr ? state->stats() : NativeRecordingStats{};
 }
 
 }  // namespace reb

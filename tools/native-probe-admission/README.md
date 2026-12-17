@@ -104,7 +104,13 @@ the smallest; V8's stream and the events a thread emits reaching its ring in
 order, ended by `stream_end`; a thread with no ring counted once and the
 browser asked once for more; a thread that waits for room giving up within a
 wait slice when the configuration ends; event copies surviving a full queue;
-V8 refusing a stream; the relay with no switch, with no recorder and with a
-recorder that never answers; and the whole chain, from the relay's request to
-a recording the verifier finds whole. Only what Chromium itself does (sandbox,
+V8 refusing a stream; a renderer whose V8 does not record making none of the
+sink's state; a worker that starts before the first ring arrives, counted in the
+first ring a thread claims; a second isolate on a thread, counted; the relay with
+no switch, with no recorder and with a recorder that never answers; an announce
+that fails, counted and written to the status file by a task that may block, and
+one the recorder refuses; a reply whose descriptors differ from its rings
+(`FakeRecorder`, a socket that answers wrongly); a release that waits for
+nothing; and the whole chain, from the announce and the relay's request to a
+recording the verifier finds whole, with the process listed. Only what Chromium itself does (sandbox,
 Mojo handle passing, threads and teardown order) is left to a Brave build.

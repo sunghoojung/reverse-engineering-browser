@@ -25,6 +25,7 @@
 #include <utility>
 
 #include "../local_resources.hpp"
+#include "../stop_record.hpp"
 #include "../stop_signal.hpp"
 #include "reb/event.hpp"
 #include "reb/event_broker.hpp"
@@ -40,6 +41,41 @@ using reb::services::ScopedSocketPath;
 using reb::services::StopSignal;
 
 constexpr std::size_t kSocketEventBatchCapacity = 256;
+// Written events are synced to the medium at least this often while capture
+// runs, so a power cut loses at most about a second of an otherwise intact
+// store. fsync is cheap against a page cache (0.04 to 0.12 ms for a 4 KiB
+// append, measured); F_FULLFSYNC costs milliseconds to seconds, so it runs
+// once, at the end.
+constexpr std::uint64_t kSyncIntervalNs = 1'000'000'000ULL;
+// What a stop signal or the session deadline still reads from a connected
+// browser: everything, until the browser closes the connection. The browser
+// sends its stream end records while it shuts down, after the signal that
+// ends the session has reached the broker, so a pause in the stream proves
+// nothing and there is no quiet period: only the browser closing its end shows
+// that nothing more is coming. The bound only keeps a browser that never
+// closes from holding the broker for good. It is longer than the launcher's
+// grace for the browser (kBrowserStopGraceSeconds in
+// scripts/live-session/cleanup.sh, 20 s, after which the launcher kills it
+// and the connection closes) so a slow Chromium shutdown, which tears down its
+// renderers and flushes its profile before it exits, is read to its end. A
+// session that is ended by signalling the browser and the broker together is
+// bounded by this alone. `--drain-seconds` shortens it for tests.
+constexpr std::uint64_t kDefaultDrainSeconds = 30;
+// A stop that leaves the browser running (SIGUSR1 from the stop-capture
+// request) ends capture without the browser going away, so it has no final
+// counts to send and nothing marks the end of its stream. The broker reads
+// what the browser had already sent, until the connection closes, 250 ms pass
+// with nothing to read or this bound. A browser still connected afterwards is
+// a drain that did not complete because the capture was stopped, not the
+// browser, and the verdict names it as an exclusion.
+constexpr std::uint64_t kCaptureStopBoundNs = 2'000'000'000ULL;
+constexpr std::uint64_t kCaptureStopQuietNs = 250'000'000ULL;
+// The session deadline is known to the browser too, so it can end its streams
+// at the deadline (reason session_expired) and keep the connection. The broker
+// waits for those end records for this long after the deadline, the same
+// allowance a record's own time gets (SessionPolicy::kExpiryAllowanceNs), and
+// stops waiting 250 ms after the last end record it read.
+constexpr std::uint64_t kDeadlineEndBoundNs = reb::SessionPolicy::kExpiryAllowanceNs;
 
 struct Options final {
   std::string store_path;
@@ -51,6 +87,8 @@ struct Options final {
   std::uint64_t session_id = 0;
   std::uint64_t category_mask = 0;
   std::uint64_t duration_seconds = 0;
+  // 0 means kDefaultDrainSeconds.
+  std::uint64_t drain_seconds = 0;
 };
 
 void PrintUsage(const char* program) {
@@ -59,7 +97,8 @@ void PrintUsage(const char* program) {
             << "       " << program
             << " --store PATH --socket PATH --token-file PATH --session-id ID"
                " --category-mask MASK --duration-seconds SECONDS"
-               " [--trace-store PATH] [--signal-store PATH] [--capacity COUNT]\n";
+               " [--trace-store PATH] [--signal-store PATH] [--capacity COUNT]"
+               " [--drain-seconds SECONDS]\n";
 }
 
 template <typename Integer>
@@ -99,6 +138,10 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
       if (!ParseInteger<std::uint64_t>(argv[++index], options.duration_seconds)) {
         return false;
       }
+    } else if (argument == "--drain-seconds" && index + 1 < argc) {
+      if (!ParseInteger<std::uint64_t>(argv[++index], options.drain_seconds)) {
+        return false;
+      }
     } else {
       return false;
     }
@@ -131,8 +174,15 @@ bool ParseOptions(const int argc, char* argv[], Options& options) {
                                   options.session_id != 0 && options.category_mask != 0 &&
                                   options.duration_seconds != 0;
   return (!any_socket_option || all_socket_options) &&
+         (options.drain_seconds == 0 || !options.socket_path.empty()) &&
          (options.category_mask & ~reb::kAllEventCategoryMask) == 0 &&
-         options.duration_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL;
+         options.duration_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL &&
+         options.drain_seconds <= std::numeric_limits<std::uint64_t>::max() / 1'000'000'000ULL;
+}
+
+std::uint64_t DrainBoundNs(const Options& options) noexcept {
+  return (options.drain_seconds != 0 ? options.drain_seconds : kDefaultDrainSeconds) *
+         1'000'000'000ULL;
 }
 
 std::uint64_t MonotonicTimeNs() noexcept {
@@ -166,22 +216,50 @@ bool MakeSessionPolicy(const Options& options, reb::SessionPolicy& policy) noexc
   return true;
 }
 
-bool StoreEvent(reb::EventBroker& broker,
-                std::ostream& store,
-                reb::OriginTraceIndex* trace_index,
-                std::ostream* trace_store,
-                reb::RequestSignalProfileIndex* signal_index,
-                std::ostream* signal_store,
-                const reb::EventRecord& event,
-                std::string& event_json) {
+// The three stores, what the broker has written to each, and the first
+// failure. The stop record reports these, because a service whose disk filled
+// cannot be asked afterwards why it stopped.
+struct Outputs final {
+  Outputs(reb::EventBroker& event_broker, reb::EvidenceFile& event_store)
+      : broker(event_broker), store(event_store) {}
+
+  reb::EventBroker& broker;
+  reb::EvidenceFile& store;
+  reb::OriginTraceIndex* trace_index = nullptr;
+  reb::EvidenceFile* trace_store = nullptr;
+  reb::RequestSignalProfileIndex* signal_index = nullptr;
+  reb::EvidenceFile* signal_store = nullptr;
+  std::string event_json;
+  // Lines handed to each store. A line the kernel then refused is counted as
+  // well: the stop record also says how long the file really is.
+  std::uint64_t event_lines = 0;
+  std::uint64_t trace_lines = 0;
+  std::uint64_t signal_lines = 0;
+  std::uint64_t last_sync_ns = 0;
+  bool unsynced = false;
+  // The first store that failed and the errno it failed with.
+  const char* failed_store = nullptr;
+  int failed_errno = 0;
+
+  void Failed(const char* const name, const reb::EvidenceFile& file) {
+    if (failed_store == nullptr) {
+      failed_store = name;
+      failed_errno = file.LastError() != 0 ? file.LastError() : EIO;
+    }
+  }
+};
+
+bool StoreEvent(Outputs& out, const reb::EventRecord& event) {
   reb::EventRecord refusal;
-  const reb::IngestStatus status = broker.Ingest(event, &refusal);
+  const reb::IngestStatus status = out.broker.Ingest(event, &refusal);
   if (status == reb::IngestStatus::kRefused) {
     // The refusal is evidence of the loss, not an observation, so it feeds
     // neither cold-path index.
-    reb::WriteEventJson(refusal, event_json);
-    store << event_json << '\n';
-    if (!store) {
+    reb::WriteEventJson(refusal, out.event_json);
+    out.store << out.event_json << '\n';
+    ++out.event_lines;
+    if (!out.store) {
+      out.Failed("events", out.store);
       std::cerr << "Unable to write event store\n";
       return false;
     }
@@ -190,28 +268,34 @@ bool StoreEvent(reb::EventBroker& broker,
   if (status != reb::IngestStatus::kAccepted) {
     return true;
   }
-  reb::WriteEventJson(event, event_json);
-  store << event_json << '\n';
-  if (!store) {
+  reb::WriteEventJson(event, out.event_json);
+  out.store << out.event_json << '\n';
+  ++out.event_lines;
+  if (!out.store) {
+    out.Failed("events", out.store);
     std::cerr << "Unable to write event store\n";
     return false;
   }
-  if (trace_index && trace_store) {
-    const reb::OriginTraceEdgeBatch edges = trace_index->Ingest(event);
+  if (out.trace_index && out.trace_store) {
+    const reb::OriginTraceEdgeBatch edges = out.trace_index->Ingest(event);
     for (const reb::OriginTraceEdge& edge : edges.edges) {
-      *trace_store << reb::OriginTraceEdgeToJson(edge) << '\n';
+      *out.trace_store << reb::OriginTraceEdgeToJson(edge) << '\n';
+      ++out.trace_lines;
     }
-    if (!*trace_store) {
+    if (!*out.trace_store) {
+      out.Failed("origin_trace", *out.trace_store);
       std::cerr << "Unable to write origin trace store\n";
       return false;
     }
   }
-  if (signal_index && signal_store) {
-    const std::optional<reb::RequestSignalProfile> profile = signal_index->Ingest(event);
+  if (out.signal_index && out.signal_store) {
+    const std::optional<reb::RequestSignalProfile> profile = out.signal_index->Ingest(event);
     if (profile) {
-      *signal_store << reb::RequestSignalProfileToJson(*profile) << '\n';
+      *out.signal_store << reb::RequestSignalProfileToJson(*profile) << '\n';
+      ++out.signal_lines;
     }
-    if (!*signal_store) {
+    if (!*out.signal_store) {
+      out.Failed("request_signals", *out.signal_store);
       std::cerr << "Unable to write request signal profile store\n";
       return false;
     }
@@ -219,49 +303,171 @@ bool StoreEvent(reb::EventBroker& broker,
   return true;
 }
 
-bool FlushStores(std::ostream& store, std::ostream* trace_store, std::ostream* signal_store) {
-  store.flush();
-  if (!store) {
+bool FlushStores(Outputs& out) {
+  out.store.flush();
+  if (!out.store) {
+    out.Failed("events", out.store);
     std::cerr << "Unable to write event store\n";
     return false;
   }
-  if (trace_store) {
-    trace_store->flush();
-    if (!*trace_store) {
+  if (out.trace_store) {
+    out.trace_store->flush();
+    if (!*out.trace_store) {
+      out.Failed("origin_trace", *out.trace_store);
       std::cerr << "Unable to write origin trace store\n";
       return false;
     }
   }
-  if (signal_store) {
-    signal_store->flush();
-    if (!*signal_store) {
+  if (out.signal_store) {
+    out.signal_store->flush();
+    if (!*out.signal_store) {
+      out.Failed("request_signals", *out.signal_store);
       std::cerr << "Unable to write request signal profile store\n";
       return false;
     }
   }
+  out.unsynced = true;
   return true;
 }
 
-bool IngestStandardInput(reb::EventBroker& broker,
-                         std::ostream& store,
-                         reb::OriginTraceIndex* trace_index,
-                         std::ostream* trace_store,
-                         reb::RequestSignalProfileIndex* signal_index,
-                         std::ostream* signal_store) {
+// fsync of every store, and with `full` the drive's cache too. A failed sync is
+// a store failure: the bytes were written but may not be on the medium. The
+// result is the weakest level any store reached.
+reb::services::SyncLevel SyncStores(Outputs& out, const bool full) {
+  using reb::services::SyncLevel;
+  SyncLevel level = SyncLevel::kFull;
+  const auto sync = [&](reb::EvidenceFile* file, const char* name) {
+    if (file == nullptr) {
+      return;
+    }
+    const SyncLevel reached = reb::services::DurableSync(file->Descriptor(), full);
+    if (reached == SyncLevel::kFailed && out.failed_store == nullptr) {
+      out.failed_store = name;
+      out.failed_errno = errno != 0 ? errno : EIO;
+    }
+    level = std::min(level, reached);
+  };
+  sync(&out.store, "events");
+  sync(out.trace_store, "origin_trace");
+  sync(out.signal_store, "request_signals");
+  out.last_sync_ns = MonotonicTimeNs();
+  out.unsynced = level == SyncLevel::kFailed;
+  return level;
+}
+
+// The periodic sync: no more than kSyncIntervalNs after data was written.
+bool SyncIfDue(Outputs& out) {
+  if (!out.unsynced || MonotonicTimeNs() - out.last_sync_ns < kSyncIntervalNs) {
+    return true;
+  }
+  return SyncStores(out, false) != reb::services::SyncLevel::kFailed;
+}
+
+// Why ingest ended, in the words of the stop record.
+enum class Ending {
+  kEndOfStream,
+  kStopSignal,
+  kSessionExpired,
+  kStoreWriteError,
+  kReadError,
+  kAuthenticationRejected,
+  kSessionMismatch,
+  kTruncatedInput,
+};
+
+const char* EndingName(const Ending ending) noexcept {
+  switch (ending) {
+    case Ending::kEndOfStream:
+      return "end_of_stream";
+    case Ending::kStopSignal:
+      return "stop_signal";
+    case Ending::kSessionExpired:
+      return "session_expired";
+    case Ending::kStoreWriteError:
+      return "store_write_error";
+    case Ending::kReadError:
+      return "read_error";
+    case Ending::kAuthenticationRejected:
+      return "authentication_rejected";
+    case Ending::kSessionMismatch:
+      return "session_mismatch";
+    case Ending::kTruncatedInput:
+      return "truncated_input";
+  }
+  return "read_error";
+}
+
+// An ending the broker reached by itself, with nothing wrong in it. The others
+// leave a store that may be missing what the producer sent.
+bool IsCleanEnding(const Ending ending) noexcept {
+  return ending == Ending::kEndOfStream || ending == Ending::kStopSignal ||
+         ending == Ending::kSessionExpired;
+}
+
+// Why a drain ran: the session is ending and the browser goes with it
+// (SIGTERM, SIGINT), capture was stopped while the browser carries on
+// (SIGUSR1), or the session's deadline passed.
+enum class DrainKind { kSessionEnd, kCaptureStop, kDeadline };
+
+const char* DrainKindName(const DrainKind kind) noexcept {
+  switch (kind) {
+    case DrainKind::kSessionEnd:
+      return "session_end";
+    case DrainKind::kCaptureStop:
+      return "capture_stop";
+    case DrainKind::kDeadline:
+      return "deadline";
+  }
+  return "session_end";
+}
+
+struct Outcome final {
+  Ending ending = Ending::kEndOfStream;
+  bool connected = false;
+  // Whether a stop or the deadline read the rest of what the browser had sent.
+  bool drain_attempted = false;
+  bool drain_completed = true;
+  DrainKind drain_kind = DrainKind::kSessionEnd;
+  // The drain ended because its wait passed with the browser still connected
+  // and nothing half read, not because a read failed.
+  bool drain_browser_open = false;
+  std::uint64_t drained_records = 0;
+  // Stream end records read while draining, which the browser sent at the stop.
+  std::uint64_t drained_stream_ends = 0;
+  // Records read from the browser's connection, whatever became of them, and
+  // the bytes of a record that the connection ended in the middle of. A
+  // browser that connected and delivered nothing reads as zero here.
+  std::uint64_t records_received = 0;
+  std::uint64_t partial_bytes = 0;
+  std::string detail;
+};
+
+Outcome StoreFailed(Outputs& out, Outcome outcome) {
+  outcome.ending = Ending::kStoreWriteError;
+  outcome.detail = std::string(out.failed_store ? out.failed_store : "events") + ": " +
+                   std::strerror(out.failed_errno != 0 ? out.failed_errno : EIO);
+  return outcome;
+}
+
+Outcome IngestStandardInput(Outputs& out) {
+  Outcome outcome;
   reb::EventRecord event{};
-  std::string event_json;
   while (std::cin.read(reinterpret_cast<char*>(&event), sizeof(event))) {
-    if (!StoreEvent(broker, store, trace_index, trace_store, signal_index, signal_store, event,
-                    event_json)) {
-      return false;
+    if (!StoreEvent(out, event)) {
+      return StoreFailed(out, outcome);
     }
   }
   if (std::cin.gcount() != 0) {
     std::cerr << "Truncated native event record received\n";
-    static_cast<void>(FlushStores(store, trace_store, signal_store));
-    return false;
+    static_cast<void>(FlushStores(out));
+    outcome.ending = Ending::kTruncatedInput;
+    outcome.detail = "a record ended before its 320 bytes";
+    return outcome;
   }
-  return FlushStores(store, trace_store, signal_store);
+  if (!FlushStores(out)) {
+    return StoreFailed(out, outcome);
+  }
+  return outcome;
 }
 
 enum class TimedReadStatus {
@@ -272,13 +478,35 @@ enum class TimedReadStatus {
   kError,
 };
 
+// Waits for `descriptor`. With `honor_stop` a stop request ends the wait at
+// once, as it does everywhere else; the drain after a stop must not, or it
+// would end before it read anything.
+StopSignal::Wait WaitReadable(const int descriptor, const int timeout_ms, const bool honor_stop) {
+  if (honor_stop) {
+    return StopSignal::Readable(descriptor, timeout_ms);
+  }
+  pollfd wait{descriptor, static_cast<short>(POLLIN), 0};
+  const int ready = poll(&wait, 1, timeout_ms);
+  if (ready > 0) {
+    return StopSignal::Wait::kReady;
+  }
+  if (ready == 0) {
+    return StopSignal::Wait::kTimedOut;
+  }
+  return errno == EINTR ? StopSignal::Wait::kInterrupted : StopSignal::Wait::kFailed;
+}
+
+// Reads exactly `output.size()` bytes. `offset` is the caller's, so a read a
+// stop interrupted can be taken up again where it left off.
 TimedReadStatus ReadExactUntil(const int descriptor,
                                const std::span<std::byte> output,
                                const std::uint64_t deadline_ns,
-                               std::string& error) {
-  std::size_t offset = 0;
+                               std::string& error,
+                               std::size_t& offset,
+                               const bool honor_stop = true) {
   while (offset < output.size()) {
-    const StopSignal::Wait wait = StopSignal::Readable(descriptor, MillisecondsUntil(deadline_ns));
+    const StopSignal::Wait wait =
+        WaitReadable(descriptor, MillisecondsUntil(deadline_ns), honor_stop);
     if (wait == StopSignal::Wait::kStopped) {
       return TimedReadStatus::kStopped;
     }
@@ -313,15 +541,18 @@ TimedReadStatus ReadExactUntil(const int descriptor,
 
 class SocketEventReader final {
  public:
+  // `deadline_ns` ends the wait with kExpired, which is a timeout and not
+  // always the session's deadline: the caller compares the clock.
   TimedReadStatus ReadBatch(const int descriptor,
                             const std::span<reb::EventRecord> output,
                             const std::uint64_t deadline_ns,
                             std::size_t& event_count,
-                            std::string& error) {
+                            std::string& error,
+                            const bool honor_stop = true) {
     event_count = 0;
     while (buffered_bytes_ < sizeof(reb::EventRecord)) {
       const StopSignal::Wait wait =
-          StopSignal::Readable(descriptor, MillisecondsUntil(deadline_ns));
+          WaitReadable(descriptor, MillisecondsUntil(deadline_ns), honor_stop);
       if (wait == StopSignal::Wait::kStopped) {
         return TimedReadStatus::kStopped;
       }
@@ -363,40 +594,173 @@ class SocketEventReader final {
     return TimedReadStatus::kComplete;
   }
 
+  // Bytes read that do not yet make a whole record.
+  [[nodiscard]] std::size_t BufferedBytes() const noexcept { return buffered_bytes_; }
+
  private:
   std::array<std::byte, sizeof(reb::EventRecord) * kSocketEventBatchCapacity> bytes_{};
   std::size_t buffered_bytes_ = 0;
 };
 
-bool IngestSocket(const int descriptor,
-                  const Options& options,
-                  const reb::SessionPolicy& policy,
-                  const reb::LocalIpcToken& expected_token,
-                  reb::EventBroker& broker,
-                  std::ostream& store,
-                  reb::OriginTraceIndex* trace_index,
-                  std::ostream* trace_store,
-                  reb::RequestSignalProfileIndex* signal_index,
-                  std::ostream* signal_store) {
+enum class BatchResult { kStored, kSessionMismatch, kStoreFailed };
+
+BatchResult StoreBatch(Outputs& out,
+                       const Options& options,
+                       const std::span<const reb::EventRecord> events) {
+  for (std::size_t index = 0; index < events.size(); ++index) {
+    const reb::EventRecord& event = events[index];
+    if (event.header.session_id != options.session_id) {
+      std::cerr << "Event session does not match authenticated broker session\n";
+      if (index != 0) {
+        static_cast<void>(FlushStores(out));
+      }
+      return BatchResult::kSessionMismatch;
+    }
+    if (!StoreEvent(out, event)) {
+      return BatchResult::kStoreFailed;
+    }
+  }
+  return FlushStores(out) ? BatchResult::kStored : BatchResult::kStoreFailed;
+}
+
+// Reads what a connected browser sends after a stop or the deadline, through
+// the same validation and store path as any batch, so its last records and its
+// stream-end accounting are not lost to the timing of a signal. Ends when the
+// browser closes the connection having sent whole records only (complete).
+// Anything else is not: the bound passes with the browser still connected, a
+// read fails, the connection ends inside a record, or a record cannot be
+// stored. A partial record left in the buffer is reported in bytes.
+//
+// How long it waits depends on why it runs. A session end waits for the
+// browser to close, up to the drain bound. A capture stop reads what is
+// already there and stops after a quiet moment. A deadline waits for the
+// stream end records the browser writes at its own deadline: the first can
+// take until the bound, and the drain ends 250 ms after the last one.
+void Drain(const int descriptor,
+           const Options& options,
+           const DrainKind kind,
+           SocketEventReader& reader,
+           Outputs& out,
+           Outcome& outcome) {
+  outcome.drain_attempted = true;
+  outcome.drain_kind = kind;
+  const bool until_closed = kind == DrainKind::kSessionEnd;
+  const std::uint64_t bound =
+      MonotonicTimeNs() + (until_closed                   ? DrainBoundNs(options)
+                           : kind == DrainKind::kDeadline ? kDeadlineEndBoundNs
+                                                          : kCaptureStopBoundNs);
+  std::array<reb::EventRecord, kSocketEventBatchCapacity> events{};
+  std::string error;
+  for (;;) {
+    if (MonotonicTimeNs() >= bound) {
+      outcome.drain_completed = false;
+      outcome.drain_browser_open = true;
+      outcome.detail = until_closed
+                           ? "the browser did not close the connection before the drain bound"
+                           : "the browser was still connected when capture stopped";
+      break;
+    }
+    std::size_t count = 0;
+    const std::uint64_t now = MonotonicTimeNs();
+    // A deadline drain that has read no end record yet waits as long as it may.
+    const bool waiting_for_first_end =
+        kind == DrainKind::kDeadline && outcome.drained_stream_ends == 0;
+    const TimedReadStatus status = reader.ReadBatch(
+        descriptor, events,
+        until_closed || waiting_for_first_end ? bound : std::min(bound, now + kCaptureStopQuietNs),
+        count, error, false);
+    if (status == TimedReadStatus::kEndOfFile) {
+      break;
+    }
+    if (status == TimedReadStatus::kExpired) {
+      // The browser is still connected: whatever it sends next is not read.
+      outcome.drain_completed = false;
+      outcome.drain_browser_open = true;
+      outcome.detail = until_closed
+                           ? "the browser did not close the connection before the drain bound"
+                           : "the browser was still connected when capture stopped";
+      break;
+    }
+    if (status == TimedReadStatus::kError) {
+      std::cerr << "Unable to read native event while draining: " << error << '\n';
+      outcome.drain_completed = false;
+      outcome.detail = error;
+      break;
+    }
+    if (status != TimedReadStatus::kComplete) {
+      continue;
+    }
+    outcome.drained_records += count;
+    outcome.records_received += count;
+    for (std::size_t index = 0; index < count; ++index) {
+      if (events[index].header.type == reb::EventType::kCaptureStreamEnd) {
+        ++outcome.drained_stream_ends;
+      }
+    }
+    const BatchResult stored =
+        StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), count));
+    if (stored == BatchResult::kSessionMismatch) {
+      outcome.ending = Ending::kSessionMismatch;
+      outcome.drain_completed = false;
+      break;
+    }
+    if (stored == BatchResult::kStoreFailed) {
+      outcome = StoreFailed(out, outcome);
+      outcome.drain_completed = false;
+      break;
+    }
+  }
+  outcome.partial_bytes = reader.BufferedBytes();
+  if (outcome.partial_bytes != 0) {
+    outcome.drain_completed = false;
+    outcome.drain_browser_open = false;
+  }
+}
+
+Outcome IngestSocket(const int descriptor,
+                     const Options& options,
+                     const reb::SessionPolicy& policy,
+                     const reb::LocalIpcToken& expected_token,
+                     Outputs& out) {
+  Outcome outcome;
   reb::LocalIpcHello hello;
   std::string error;
-  const TimedReadStatus hello_status =
-      ReadExactUntil(descriptor, std::as_writable_bytes(std::span(&hello, 1)),
-                     policy.expires_at_monotonic_ns, error);
+  const std::span<std::byte> hello_bytes = std::as_writable_bytes(std::span(&hello, 1));
+  std::size_t hello_offset = 0;
+  TimedReadStatus hello_status =
+      ReadExactUntil(descriptor, hello_bytes, policy.expires_at_monotonic_ns, error, hello_offset);
+  if (hello_status == TimedReadStatus::kStopped) {
+    // A stop wins every wait, even when the browser connected and sent its
+    // hello first and the broker had not yet read it. Its records follow the
+    // hello, so the hello is read once more for a moment with the stop
+    // ignored: what is already in the socket arrives at once, and a browser
+    // that is connected and silent still cannot hold the broker for long.
+    hello_status = ReadExactUntil(descriptor, hello_bytes, MonotonicTimeNs() + kCaptureStopQuietNs,
+                                  error, hello_offset, false);
+    if (hello_status == TimedReadStatus::kExpired || hello_status == TimedReadStatus::kEndOfFile) {
+      hello_status = TimedReadStatus::kStopped;
+    }
+  }
   if (hello_status == TimedReadStatus::kExpired) {
     std::cerr << "Capture session expired\n";
-    return true;
+    outcome.ending = Ending::kSessionExpired;
+    return outcome;
   }
   if (hello_status == TimedReadStatus::kStopped) {
-    return true;
+    outcome.ending = Ending::kStopSignal;
+    return outcome;
   }
   if (hello_status == TimedReadStatus::kEndOfFile) {
     std::cerr << "Browser connection closed before authentication\n";
-    return false;
+    outcome.ending = Ending::kReadError;
+    outcome.detail = "the browser closed the connection before it authenticated";
+    return outcome;
   }
   if (hello_status != TimedReadStatus::kComplete) {
     std::cerr << "Unable to read broker authentication: " << error << '\n';
-    return false;
+    outcome.ending = Ending::kReadError;
+    outcome.detail = error;
+    return outcome;
   }
   const bool reserved_clear = std::ranges::all_of(
       hello.reserved, [](const std::byte value) { return value == std::byte{0}; });
@@ -404,61 +768,102 @@ bool IngestSocket(const int descriptor,
       hello.size != sizeof(reb::LocalIpcHello) || hello.session_id != options.session_id ||
       !reserved_clear || !reb::ConstantTimeTokenEquals(hello.token, expected_token)) {
     std::cerr << "Broker authentication rejected\n";
-    return false;
+    outcome.ending = Ending::kAuthenticationRejected;
+    outcome.detail = "the connection did not present this session's token";
+    return outcome;
   }
+  outcome.connected = true;
 
   SocketEventReader reader;
-  std::string event_json;
   std::array<reb::EventRecord, kSocketEventBatchCapacity> events{};
   for (;;) {
     std::size_t event_count = 0;
+    // Unsynced data bounds the wait too, so a store that stops growing is
+    // still synced within the interval.
+    std::uint64_t wake_ns = policy.expires_at_monotonic_ns;
+    if (out.unsynced) {
+      wake_ns = std::min(wake_ns, out.last_sync_ns + kSyncIntervalNs);
+    }
     const TimedReadStatus event_status =
-        reader.ReadBatch(descriptor, events, policy.expires_at_monotonic_ns, event_count, error);
+        reader.ReadBatch(descriptor, events, wake_ns, event_count, error);
     if (event_status == TimedReadStatus::kEndOfFile) {
-      return true;
+      return outcome;
     }
     if (event_status == TimedReadStatus::kExpired) {
+      if (MonotonicTimeNs() < policy.expires_at_monotonic_ns) {
+        if (!SyncIfDue(out)) {
+          return StoreFailed(out, outcome);
+        }
+        continue;
+      }
       std::cerr << "Capture session expired\n";
-      return true;
+      outcome.ending = Ending::kSessionExpired;
+      Drain(descriptor, options, DrainKind::kDeadline, reader, out, outcome);
+      return outcome;
     }
     if (event_status == TimedReadStatus::kStopped) {
-      return FlushStores(store, trace_store, signal_store);
+      outcome.ending = Ending::kStopSignal;
+      // SIGTERM and SIGINT end the session, and the browser goes with it: it
+      // sends its last records and final counts while it shuts down, so the
+      // broker reads until it closes the connection. SIGUSR1 stops capture
+      // while the browser carries on.
+      const int signal = reb::services::StopSignal::Signal();
+      Drain(
+          descriptor, options,
+          signal == SIGTERM || signal == SIGINT ? DrainKind::kSessionEnd : DrainKind::kCaptureStop,
+          reader, out, outcome);
+      return outcome;
     }
     if (event_status == TimedReadStatus::kError) {
       std::cerr << "Unable to read native event: " << error << '\n';
-      return false;
+      outcome.ending = Ending::kReadError;
+      outcome.detail = error;
+      outcome.partial_bytes = reader.BufferedBytes();
+      return outcome;
     }
 
-    for (std::size_t index = 0; index < event_count; ++index) {
-      const reb::EventRecord& event = events[index];
-      if (event.header.session_id != options.session_id) {
-        std::cerr << "Event session does not match authenticated broker session\n";
-        if (index != 0) {
-          static_cast<void>(FlushStores(store, trace_store, signal_store));
-        }
-        return false;
-      }
-      if (!StoreEvent(broker, store, trace_index, trace_store, signal_index, signal_store, event,
-                      event_json)) {
-        return false;
-      }
+    outcome.records_received += event_count;
+    switch (
+        StoreBatch(out, options, std::span<const reb::EventRecord>(events.data(), event_count))) {
+      case BatchResult::kStored:
+        break;
+      case BatchResult::kSessionMismatch:
+        outcome.ending = Ending::kSessionMismatch;
+        outcome.detail = "a record carried another session id";
+        return outcome;
+      case BatchResult::kStoreFailed:
+        return StoreFailed(out, outcome);
     }
-    if (!FlushStores(store, trace_store, signal_store)) {
-      return false;
+    if (!SyncIfDue(out)) {
+      return StoreFailed(out, outcome);
     }
   }
 }
+
+constexpr int kAcceptStopped = -2;
+constexpr int kAcceptExpired = -3;
 
 int AcceptUntil(const int listener, const std::uint64_t deadline_ns) {
   for (;;) {
     switch (StopSignal::Readable(listener, MillisecondsUntil(deadline_ns))) {
       case StopSignal::Wait::kReady:
         return accept(listener, nullptr, nullptr);
-      case StopSignal::Wait::kStopped:
-        return -2;
+      case StopSignal::Wait::kStopped: {
+        // A stop wins every wait, so a browser that connected just before it
+        // is still in the backlog. Taking it in lets the broker read what the
+        // browser already sent; nothing is waited for.
+        pollfd pending{listener, static_cast<short>(POLLIN), 0};
+        if (poll(&pending, 1, 0) > 0) {
+          const int accepted = accept(listener, nullptr, nullptr);
+          if (accepted >= 0) {
+            return accepted;
+          }
+        }
+        return kAcceptStopped;
+      }
       case StopSignal::Wait::kTimedOut:
         std::cerr << "Capture session expired\n";
-        return -2;
+        return kAcceptExpired;
       case StopSignal::Wait::kInterrupted:
         continue;
       case StopSignal::Wait::kFailed:
@@ -477,7 +882,7 @@ void PrintStats(const reb::BrokerStats& stats) {
             << " queue_drops=" << stats.queue_drops
             << " queue_drops_saturated=" << stats.queue_drops_saturated
             << " sequence_tracking_evictions=" << stats.sequence_tracking_evictions
-            << " evicted=" << stats.evicted << '\n';
+            << " evicted=" << stats.evicted << " stream_ends=" << stats.stream_ends << '\n';
 }
 
 void PrintTraceStats(const reb::OriginTraceIndexStats& stats) {
@@ -497,6 +902,108 @@ void PrintSignalStats(const reb::RequestSignalProfileIndexStats& stats) {
             << " copied_profiles=" << stats.copied_profiles << '\n';
 }
 
+// reb-broker-stop-v1, protocol/capture-completeness-v1.md. Everything the
+// broker knows about how and how completely it stopped, in one file a reader
+// can find beside the event store. It holds no path, socket or token.
+std::string StopRecord(const Options& options,
+                       const char* const state,
+                       const Outcome& outcome,
+                       const bool clean,
+                       const std::uint64_t events_bytes,
+                       const reb::BrokerStats& stats,
+                       const Outputs& out,
+                       const reb::services::SyncLevel sync) {
+  using reb::services::JsonObject;
+  JsonObject record;
+  record.String("schema", "reb-broker-stop-v1")
+      .String("state", state)
+      .Bool("clean", clean)
+      .String("reason", EndingName(outcome.ending))
+      .String("detail", outcome.detail.substr(0, 200))
+      .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
+      .String("session_id", std::to_string(options.session_id))
+      .Bool("browser_connected", outcome.connected);
+  record.Raw("connection", JsonObject()
+                               .Bool("authenticated", outcome.connected)
+                               .Number("records_received", outcome.records_received)
+                               .Finish());
+  record.Raw("drain", JsonObject()
+                          .Bool("attempted", outcome.drain_attempted)
+                          .Bool("completed", outcome.drain_completed)
+                          .String("kind", DrainKindName(outcome.drain_kind))
+                          .Bool("browser_open", outcome.drain_browser_open)
+                          .Number("records", outcome.drained_records)
+                          .Number("stream_ends", outcome.drained_stream_ends)
+                          .Number("partial_bytes", outcome.partial_bytes)
+                          .Finish());
+  record.Raw("stores", JsonObject()
+                           .Number("events_bytes", events_bytes)
+                           .Number("events_lines", out.event_lines)
+                           .Number("origin_trace_lines", out.trace_lines)
+                           .Number("request_signal_lines", out.signal_lines)
+                           .Finish());
+  record.Raw("durability", JsonObject()
+                               .Bool("synced", sync != reb::services::SyncLevel::kFailed)
+                               .Bool("full_sync", sync == reb::services::SyncLevel::kFull)
+                               .Finish());
+  record.Raw("counters",
+             JsonObject()
+                 .Number("accepted", stats.accepted)
+                 .Number("invalid", stats.invalid)
+                 .Number("refusals_recorded", stats.refusals_recorded)
+                 .Number("category_rejected", stats.category_rejected)
+                 .Number("expired", stats.expired)
+                 .Number("sequence_gaps", stats.sequence_gaps)
+                 .Bool("sequence_gaps_saturated", stats.sequence_gaps_saturated)
+                 .Number("queue_drops", stats.queue_drops)
+                 .Bool("queue_drops_saturated", stats.queue_drops_saturated)
+                 .Number("sequence_tracking_evictions", stats.sequence_tracking_evictions)
+                 .Number("evicted", stats.evicted)
+                 .Number("stream_ends", stats.stream_ends)
+                 .Finish());
+  if (out.trace_index) {
+    const reb::OriginTraceIndexStats trace = out.trace_index->Stats();
+    record.Raw("origin_trace_index", JsonObject()
+                                         .Number("indexed_events", trace.indexed_events)
+                                         .Number("emitted_edges", trace.emitted_edges)
+                                         .Number("evicted_events", trace.evicted_events)
+                                         .Finish());
+  } else {
+    record.Null("origin_trace_index");
+  }
+  if (out.signal_index) {
+    const reb::RequestSignalProfileIndexStats signal = out.signal_index->Stats();
+    record.Raw("request_signal_index", JsonObject()
+                                           .Number("indexed_events", signal.indexed_events)
+                                           .Number("emitted_profiles", signal.emitted_profiles)
+                                           .Number("evicted_events", signal.evicted_events)
+                                           .Number("evicted_contexts", signal.evicted_contexts)
+                                           .Number("evicted_profiles", signal.evicted_profiles)
+                                           .Finish());
+  } else {
+    record.Null("request_signal_index");
+  }
+  return record.Finish();
+}
+
+// The running record: what a broker that never finished leaves behind.
+std::string RunningRecord(const Options& options) {
+  using reb::services::JsonObject;
+  return JsonObject()
+      .String("schema", "reb-broker-stop-v1")
+      .String("state", "running")
+      .Bool("clean", false)
+      .String("reason", "running")
+      .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
+      .String("session_id", std::to_string(options.session_id))
+      .Finish();
+}
+
+std::uint64_t FileSize(const int descriptor) noexcept {
+  struct stat metadata {};
+  return fstat(descriptor, &metadata) == 0 ? static_cast<std::uint64_t>(metadata.st_size) : 0;
+}
+
 }  // namespace
 
 int main(const int argc, char* argv[]) {
@@ -506,7 +1013,10 @@ int main(const int argc, char* argv[]) {
     PrintUsage(argv[0]);
     return 2;
   }
-  if (!options.socket_path.empty() && !StopSignal::Install({SIGUSR1})) {
+  // SIGTERM and SIGINT stop it as SIGUSR1 does, so a session the launcher or
+  // the app ends still gets its drain, its final sync and its stop record
+  // instead of a process that simply vanished.
+  if (!options.socket_path.empty() && !StopSignal::Install({SIGUSR1, SIGTERM, SIGINT})) {
     std::cerr << "Unable to install the broker stop signal: " << std::strerror(errno) << '\n';
     return 1;
   }
@@ -565,6 +1075,16 @@ int main(const int argc, char* argv[]) {
       return 1;
     }
   }
+  // The stop record beside the event store: created now, with its blocks
+  // allocated, and rewritten in place as the last act. Anything that ends this
+  // process earlier, a kill or a crash, leaves the running record, which a
+  // reader takes as an unclean end. See reb::services::StopRecordFile.
+  reb::services::StopRecordFile stop_record;
+  if (!stop_record.Open(guards[0].Directory(), names[0] + ".broker-stop-v1.json",
+                        RunningRecord(options))) {
+    std::cerr << "Unable to open the broker stop record\n";
+    return 1;
+  }
   auto& store = files[0];
   auto& trace_store = files[1];
   auto& signal_store = files[2];
@@ -579,11 +1099,15 @@ int main(const int argc, char* argv[]) {
 
   std::cerr << "Event store ready\n";
   reb::EventBroker broker(options.capacity, policy);
-  bool ingested = false;
+  Outputs out(broker, store);
+  out.trace_index = trace_index.get();
+  out.trace_store = trace_index ? &trace_store : nullptr;
+  out.signal_index = signal_index.get();
+  out.signal_store = signal_index ? &signal_store : nullptr;
+  out.last_sync_ns = MonotonicTimeNs();
+  Outcome outcome;
   if (options.socket_path.empty()) {
-    ingested =
-        IngestStandardInput(broker, store, trace_index.get(), trace_index ? &trace_store : nullptr,
-                            signal_index.get(), signal_index ? &signal_store : nullptr);
+    outcome = IngestStandardInput(out);
   } else {
     reb::LocalIpcToken token{};
     std::string error;
@@ -600,17 +1124,17 @@ int main(const int argc, char* argv[]) {
     const ScopedSocketPath socket_path(options.socket_path);
     std::cerr << "Broker listening on " << options.socket_path << '\n';
     const int accepted_descriptor = AcceptUntil(listener.get(), policy.expires_at_monotonic_ns);
-    if (accepted_descriptor == -2) {
-      ingested = true;
+    if (accepted_descriptor == kAcceptStopped || accepted_descriptor == kAcceptExpired) {
+      outcome.ending =
+          accepted_descriptor == kAcceptStopped ? Ending::kStopSignal : Ending::kSessionExpired;
+      outcome.detail = "the browser never connected";
     } else {
       const ScopedDescriptor connection(accepted_descriptor);
       if (!connection.is_valid()) {
         std::cerr << "Unable to accept browser connection: " << std::strerror(errno) << '\n';
         return 1;
       }
-      ingested = IngestSocket(connection.get(), options, policy, token, broker, store,
-                              trace_index.get(), trace_index ? &trace_store : nullptr,
-                              signal_index.get(), signal_index ? &signal_store : nullptr);
+      outcome = IngestSocket(connection.get(), options, policy, token, out);
     }
   }
 
@@ -622,5 +1146,24 @@ int main(const int argc, char* argv[]) {
   if (signal_index) {
     PrintSignalStats(signal_index->Stats());
   }
-  return ingested && stats.invalid == 0 ? 0 : 1;
+  // The last writes. A flush that failed mid-session already named its store;
+  // the sync here makes what was written durable, once, with the drive's cache
+  // asked on macOS, before the record that says the store is whole.
+  const bool flushed = outcome.ending == Ending::kStoreWriteError || FlushStores(out);
+  const reb::services::SyncLevel sync = SyncStores(out, true);
+  const bool synced = sync != reb::services::SyncLevel::kFailed;
+  Outcome final_outcome = outcome;
+  if (final_outcome.ending != Ending::kStoreWriteError && (!flushed || !synced)) {
+    final_outcome = StoreFailed(out, outcome);
+  }
+  const bool clean = IsCleanEnding(final_outcome.ending) && synced;
+  const std::uint64_t events_bytes = FileSize(store.Descriptor());
+  const bool recorded =
+      stop_record.Finish(StopRecord(options, clean ? "stopped" : "failed", final_outcome, clean,
+                                    events_bytes, stats, out, sync),
+                         true);
+  if (!recorded) {
+    std::cerr << "Unable to write the broker stop record: " << std::strerror(errno) << '\n';
+  }
+  return clean && recorded && stats.invalid == 0 ? 0 : 1;
 }

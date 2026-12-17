@@ -601,6 +601,9 @@ impl App {
                 return self.wait_for_events(&q).await;
             }
             "/api/session/summary" => return self.session_summary_route(q, headers).await,
+            "/api/session/completeness" => {
+                return self.session_completeness_route(q, headers).await;
+            }
             "/api/origin-trace" => return self.origin_trace_route(q, headers).await,
             "/api/request-headers" => return self.request_headers_route(q, headers).await,
             "/api/request-cookies" => return self.request_cookies_route(q, headers).await,
@@ -852,6 +855,21 @@ impl App {
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
             self.blocking(move || {
+                // On disk before any evidence goes: a clear that cannot say it
+                // happened does not happen, and a verdict over what remains
+                // then says the session was cleared.
+                crate::session_completeness::files::journal_clear(
+                    &paths[0],
+                    &crate::session_completeness::files::clear_entry([
+                        &paths[0], &paths[1], &paths[2],
+                    ]),
+                )
+                .map_err(|error| {
+                    Error::new(
+                        500,
+                        format!("The clear was not recorded, so nothing was cleared: {error}"),
+                    )
+                })?;
                 index.discard()?;
                 indexes
                     .lock()

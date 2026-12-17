@@ -29,8 +29,10 @@ fn read_dump(dir: &Path, name: &str) -> Dump {
     let bytes = fs::read(dir.join(format!("{name}.words"))).unwrap();
     assert_eq!(bytes.len() % 8, 0, "{name}.words holds whole words");
     let words = bytes
-        .chunks_exact(8)
-        .map(|w| u64::from_le_bytes(w.try_into().unwrap()))
+        .as_chunks::<8>()
+        .0
+        .iter()
+        .map(|w| u64::from_le_bytes(*w))
         .collect();
     let mut modules = Vec::new();
     while let Ok(m) = fs::read(dir.join(format!("{name}.module{}.wasm", modules.len()))) {

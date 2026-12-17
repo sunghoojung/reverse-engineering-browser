@@ -131,7 +131,8 @@ fn a_br_table_symbol_is_exactly_as_wide_as_the_contract_says() {
 
 #[test]
 fn common_records_name_no_payload_they_do_not_define() {
-    let cases: Vec<(&str, Box<dyn Fn(&mut Writer)>)> = vec![
+    type Break = Box<dyn Fn(&mut Writer)>;
+    let cases: Vec<(&str, Break)> = vec![
         (
             "a time record with a payload",
             Box::new(|w| w.record(0x02, 5, &[1])),

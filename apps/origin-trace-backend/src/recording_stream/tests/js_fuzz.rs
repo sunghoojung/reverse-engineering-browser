@@ -102,7 +102,7 @@ impl Plan<'_> {
                 b.push(i(Add(2)));
                 b.push(i(Star(3)));
             }
-            2 | 3 | 4 => {
+            2..=4 => {
                 // A call, its argument what the function was given.
                 if let Some(g) = self.callee() {
                     let via = self.via();

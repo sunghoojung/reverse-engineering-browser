@@ -128,9 +128,18 @@ the stored code), the outside input records (`inputs`), the index
 `recording-index/`), the verifier (`verify`) and the queries (`query`,
 `service`). `src/app/recording.rs` serves them; see
 [Recording streams](../../protocol/http-api.md). The stream stays the only
-authority: an index that is missing, damaged or from another version is
-rebuilt, and a stream is never changed. Tests carry their own stream writer and
-executor (`src/recording_stream/tests/`) and share no code with the reader.
+authority: an index that is missing, damaged, from another version or built from
+other words (its source's name, first words, words before the last checkpoint,
+every closed chunk's digest, length) is rebuilt, and a stream is never changed.
+The definition tables of the registry are bounded in bytes (`registry.rs`), and
+the index of a definition-heavy stream weighs about 2.8 times the stream
+(`tests/definitions.rs` measures both). Tests carry their own stream writer and
+executors for Wasm and JavaScript (`src/recording_stream/tests/`) and share no
+code with the reader. `tests/vectors/` holds the golden streams of the Wasm flow
+lane and of an independent review generator with the steps each ran;
+`tests/dump.rs` opens a bare `<name>.words` file with its `<name>.module<i>.wasm`
+files (what `REB_WASM_FLOW_DUMP_DIR` receives) through the same reader, and with
+that variable set to a folder the V8 cctests wrote, checks every stream in it.
 
 ## Native Wasm observations
 

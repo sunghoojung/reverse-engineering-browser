@@ -13,6 +13,10 @@ fn whole_stream(stream: u64) -> StreamSpec {
 }
 
 /// The summary after every stream the manifest or the folder names is indexed.
+/// With `REB_RECORDING_VERIFY` naming a built `reb-recording-verify` (the
+/// verifier of the recorder), the recording is also given to it, and the two
+/// must agree on whether it is complete. The verifier does not check
+/// condition 5, so no fixture here fails on that condition alone.
 fn summary(disk: &Disk) -> RecordingSummary {
     let service = Service::new();
     let listing = service.list(disk.session()).unwrap().unwrap();
@@ -23,7 +27,25 @@ fn summary(disk: &Disk) -> RecordingSummary {
             .build(None)
             .unwrap();
     }
-    service.list(disk.session()).unwrap().unwrap().recording
+    let summary = service.list(disk.session()).unwrap().unwrap().recording;
+    if let Ok(tool) = std::env::var("REB_RECORDING_VERIFY") {
+        let out = std::process::Command::new(tool)
+            .arg(disk.session().join("recording"))
+            .output()
+            .unwrap();
+        let code = out.status.code().unwrap();
+        assert!(
+            code == 0 || code == 1,
+            "the verifier failed to run: {out:?}"
+        );
+        assert_eq!(
+            summary.complete,
+            code == 0,
+            "the reader and reb-recording-verify disagree: {summary:#?}\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+    }
+    summary
 }
 
 fn reasons(s: &RecordingSummary) -> String {

@@ -777,6 +777,7 @@ fn a_record_cut_before_its_count_is_incomplete_and_not_damaged() {
         ),
     ] {
         let mut s = S::new();
+        s.entity(12, 0, short(b"cb"), &[int(2)]);
         let at = s.w.next_index();
         s.call(2, 1, &[&cells]);
         s.ret(0, 1, &[&[UNDEF]]);
@@ -790,6 +791,7 @@ fn a_record_cut_before_its_count_is_incomplete_and_not_damaged() {
     }
     // Holding exactly the cells it counts, with no cut, is whole.
     let mut s = S::new();
+    s.entity(12, 0, short(b"cb"), &[int(2)]);
     s.call(2, 1, &[&[UNDEF, UNDEF, 1, int(1)]]);
     s.ret(0, 1, &[&[UNDEF]]);
     whole_verdict(s.words());

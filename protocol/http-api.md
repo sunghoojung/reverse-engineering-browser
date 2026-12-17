@@ -1650,21 +1650,56 @@ and source range, a step by bytecode offset and source position. The stream
 keeps the values behind the content permission, and a step list never shows one.
 
 A request never waits for an index. The reader indexes each stream in the
-background (`recording-index/<stream>.sqlite` beside `recording/`, user-only,
-rebuilt from the stream when it is missing or from another version) and every
-answer carries `index` (`words`, `indexed_words`, `indexed_steps`, `checkpoints`,
-`complete`) so a caller sees how much of the stream the counts cover. A stream
-still being written is read up to the last word it holds.
+background (`recording-index/<stream>.sqlite` beside `recording/`, user-only)
+and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
+`checkpoints`, `complete`) so a caller sees how much of the stream the counts
+cover. A stream still being written is read up to the last word it holds.
 
-- `GET /api/recording/streams` (`list_recording_streams`): each stream with the
+The stream is the only authority, so an index is never trusted for what it
+says about itself. On open the reader compares what the index recorded about its
+source with the stream now in that place: the manifest's name for the stream, a
+digest of the first words, a digest of the words before the last checkpoint, the
+digest of every closed chunk inside the indexed part, and that the stream has
+not got shorter. An index that is missing, from another version or fails any of
+them is thrown away and built again from the stream. A recording that was
+replaced in the same folder, longer or shorter, therefore never answers `whole`
+from the old one. Until the first checkpoint of a rebuilt index exists, a step,
+word or locate request that needs one answers 500 `the index holds no checkpoint
+yet; ask again when it has begun`; `index.checkpoints` says when it has.
+
+Steps follow the executor of the stream, not the Wasm text format: every
+instruction that runs is one step, the structure instructions included, as the
+[contract](native-recording-stream-v1.md) states under "What a step is". A tail
+call is one step whose callee takes the caller's place. The stand-in the stream
+keeps for a tail-called host function counts as no Wasm frame and owns nothing,
+so it is never in `frames`, `depth` or the frame count a trap or stop record
+must agree with.
+
+- `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
+  verdict of the recording as a whole, and `streams`, each stream with the
   manifest state and the verdict of the five conditions of a whole stream, each
   with its state and the first failing word and bit; coverage bits (JavaScript,
-  Wasm, outside inputs: whole needs the first two); `ambiguous_callers`; counts
-  of outside input records, crossings left open and values lost, no value.
-  `recorded: false` for a session without a recording. A reason a stream is not
-  whole names the place. A kind or sub-kind of record this reader does not
-  decode is a failure of condition 5 ("this reader is older than the recording"),
-  never a skip.
+  Wasm, outside inputs: whole needs the first two, and a `js_uncovered` record
+  clears the JavaScript bit from the first one on, which fails condition 3 at
+  that word); counts of outside input records, crossings left open and values
+  lost, no value. `recorded: false` for a session without a recording. A reason
+  a stream is not whole names the place. A kind or sub-kind of record this
+  reader does not decode is a failure of condition 5 ("this reader is older than
+  the recording"), never a skip, and so is a reserved field that is not 0, a second `stream_end`, any word after it, a return bit of 1, and a
+  `wasm_suspend` or `wasm_unwind` that does not match the stacks the stream has
+  built.
+  The recording verdict is `complete` only when the manifest reads and is
+  closed, lists no `incomplete` reason, lists every stream once with no unlisted
+  stream folder, and every stream is whole; `not_complete` as soon as one of them
+  fails (an unreadable manifest, an incomplete reason, a duplicate stream
+  number, an unlisted folder, a stream not whole), and `pending` while nothing
+  failed and something is undecided: a recorder still writing, a chunk whose
+  digest is `null` because the chunk is still open, an index still being built.
+  A closed recording with no stream is `not_complete` (it recorded nothing; an
+  open one is `pending`), never complete by having nothing to check. It answers
+  as `reb-recording-verify` of the recorder does for the same folder, plus
+  condition 5 for every stream, which the verifier does not check; the reader's
+  tests compare the two when `REB_RECORDING_VERIFY` names a built verifier.
 - `GET /api/recording/functions` (`get_recording_functions`): the functions a
   stream ran with entry and step counts, paged by `next_cursor`, filtered by
   `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's
@@ -1685,14 +1720,21 @@ still being written is read up to the last word it holds.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not
-  shown; a JavaScript frame shows as the last entry words leave it, because the
-  stream records no JavaScript return.
+  shown, and neither is the stand-in of a tail-called host function; a
+  JavaScript frame shows as the last entry words leave it, because the stream
+  records no JavaScript return. A Wasm stack set aside by a JSPI suspend is not
+  on the stack of the event until its `wasm_resume`.
 
 Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 404 for a session without a recording, a stream not in it, or a function, site
 or event it does not show; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
-cannot be read. `capture clear` removes `recording/` and `recording-index/`
+cannot be read (500 also answers a request that needs a checkpoint the index
+has not written yet, see above). A definition table is bounded at 256 MiB of
+heap (limit 422 `resource_limit`), because a stream can name up to 2^24
+definitions of a kind and the index stores about 2.8 times the size of a
+definition-heavy stream (measured, 4 imports per instance); the answer names the
+table and the limit. `capture clear` removes `recording/` and `recording-index/`
 with the events; an evidence package never contains either.
 
 ## Cross-references

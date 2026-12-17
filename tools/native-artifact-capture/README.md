@@ -52,6 +52,12 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   every refusal becomes a gap in the refused record's own sequence slot, module
   verdicts reach the renderer client, host records keep exact parents, and
   `Disable` publishes records the renderer already queued.
+- The same host's part in a complete recording runs against a fake of the
+  browser's recorder relay (`probe_host_recording_test.h`): no rings outside the
+  mode, sixteen with `Configure`, renderer requests cut to fifteen and 256 in
+  all, one visible gap for a short or refused grant, and one give-back whether
+  the renderer exits or the host is destroyed. The real relay and recorder are
+  in the native probe admission check.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the
   capture ends; a module accepted after its observations were flushed is

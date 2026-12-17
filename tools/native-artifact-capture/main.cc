@@ -584,6 +584,7 @@ int main(int argc, char** argv) {
     NativeProbeHostStackRefusal();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
+    NativeProbeHostRecordingRings();
     RequestBodyPolicy(output);
     ResponseBodyLimits(receiver, output);
     event_wire.flush();

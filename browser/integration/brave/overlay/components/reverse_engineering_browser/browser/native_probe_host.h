@@ -14,6 +14,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <vector>
 
@@ -80,6 +81,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void CaptureRendererTarget(const std::vector<std::uint8_t>& event_record,
                              const std::string& origin,
                              const std::string& target) override;
+  void RequestRecordingRings(std::uint32_t count) override;
   void CaptureGeneratedArtifact(std::uint16_t kind,
                                 std::uint16_t capture_origin,
                                 std::uint64_t creator_event_id,
@@ -245,6 +247,23 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
       std::uint64_t frame_id,
       std::uint64_t document_token_high,
       std::uint64_t document_token_low) const;
+  // Asks the recorder for rings for this renderer and sends them. The
+  // thread that configures a renderer waits for the recorder's answer, which
+  // is bounded; a renderer without rings runs and says so in a gap.
+  void SendRecordingRings(std::uint32_t main_rings, std::uint32_t worker_rings);
+  // Tells the recorder, once, that this renderer exists, before its first ask
+  // for rings: a renderer that never gets one is then still listed by the
+  // recorder, and the browser's own count says so when the recorder cannot be
+  // reached.
+  void AnnounceRecordingProcess();
+  // One gap in the browser's own events per renderer and per reason, so that the
+  // evidence timeline names what the recording's list names.
+  void NoteRecordingGap(std::string_view reason, bool& emitted);
+  // A renderer's later asks for rings come no faster than the interval below;
+  // asks that come sooner are joined and answered by one request, never
+  // dropped.
+  void RunPendingRecordingRequest();
+  void ReleaseRecordingRings();
   void ReportExclusions();
   [[nodiscard]] std::uint32_t FrameTab(const std::unordered_map<std::uint64_t, std::uint32_t>& live,
                                        std::uint64_t frame_id) const;
@@ -385,6 +404,22 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // One marker for host records naming another identity, whose sequence
   // slots are not this renderer's to fill. Every other refusal fills its own.
   bool guest_host_malformed_gap_emitted_ = false;
+  // Recording rings the recorder granted this renderer, in total, and whether
+  // any are held. A renderer's rings are released when its process ends.
+  bool recording_rings_held_ = false;
+  std::uint32_t recording_rings_total_ = 0;
+  // The recorder was told of this renderer (the announce is made once, whether
+  // or not the recorder answered).
+  bool recording_announced_ = false;
+  bool recording_gap_emitted_ = false;
+  bool recording_limit_gap_emitted_ = false;
+  // Rings a renderer asked for sooner than the interval allows, and whether a
+  // task is waiting to ask for them.
+  std::uint32_t recording_request_pending_ = 0;
+  bool recording_request_scheduled_ = false;
+  // Monotonic nanoseconds when this renderer last had a request sent to the
+  // recorder, 0 before the first.
+  std::int64_t last_recording_request_ns_ = 0;
   std::shared_ptr<const std::uint64_t> wasm_epoch_lifetime_;
   base::WeakPtrFactory<NativeProbeHost> weak_factory_{this};
 };

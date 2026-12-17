@@ -471,7 +471,9 @@ by script text key and UTF-16 anchor, with activation and parent activation.
 The [native recording stream](native-recording-stream-v1.md) is the one ordered,
 lossless record of what a page thread executed in a complete recording session:
 every branch, call, script, module and event. Its V8 writer exists, and
-JavaScript control flow records into it (V8 patch `0029`); nothing else does yet.
+JavaScript control flow records into it (V8 patch `0029`). The
+[recorder service](../services/recorder/README.md) and the verifier that carry
+and check its files exist; no renderer installs a sink yet.
 
 ### Native VM event types
 

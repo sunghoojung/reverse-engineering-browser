@@ -779,8 +779,12 @@ V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
 of 64-bit words from its creation on. Until an embedder installs a sink the
 words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
-register. No embedder installs a sink yet. See the
+register. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
+The ring a sink writes to is one header, `common/native_recording_ring.h`,
+which the [recorder service](../../../services/recorder/README.md) compiles as
+well, so that the layout has a single definition;
+`common/native_recording_protocol.h` is its control connection.
 The `test-reb-recording` cctests run in the native V8 CI job.
 
 V8 patch `0029` records JavaScript control flow into that stream. With
@@ -821,6 +825,105 @@ registers them, and the text and name of every script as well (`js_script`, so a
 browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
 are V8's own copies, there to compare with the stream's. Without the variable
 nothing is written.
+
+With `REB_COMPLETE_RECORDING=1` the launcher starts the recorder, adds
+`--js-flags=--reb-recording` (refused before any window opens by a Brave whose
+V8 lacks the flag) and passes `--reb-complete-recording`,
+`--reb-recorder-socket=<path>` and the session's `--reb-broker-token-file`.
+Chromium patch `0072-record-recording-streams-per-isolate` is the whole change
+to upstream files: three calls in Blink that tell
+`renderer/native_recording_sink.cc` an isolate exists
+(`V8Initializer::InitializeV8Common`), what kind of worker it belongs to
+(`WorkerThread::InitializeOnWorkerThread`) and that it is going away
+(`WorkerBackingThread::ShutdownOnBackingThread`), through the Blink-only
+`renderer/native_recording_blink.h`. No Brave patch is needed: the relay is
+started by `NativeProbeSession::StartSession` and the V8 flag comes from the
+launcher.
+
+- `browser/native_recording_relay.cc` holds the browser's connection to the
+  recorder (the same token as the broker, over `ConnectNativeLocalIpc`) and asks
+  it for rings. It runs on the UI thread with every wait bounded: 5 seconds for
+  an answer, then no new attempt for 10 seconds; a release waits for nothing. The
+  connection is made non-blocking, because macOS ignores `MSG_DONTWAIT` on a send
+  to a full stream socket and would hold the thread until the recorder reads.
+  It counts the renderers it could not announce and the requests the recorder did
+  not answer in full, and writes the counts to `<recorder socket>.browser-status`
+  from a task that may block, which `reb-recording-verify --browser-status` reads.
+  A browser without the relay never starts a complete recording. The launcher decides whether a Brave has
+  the recorder by searching its browser code for the switch name
+  `reb-recorder-socket`, which only this file defines.
+- `browser/native_probe_host.cc` sends each renderer one large ring for its main
+  thread and fifteen small ones in `NativeProbeClient.GrantRecordingRings`, right
+  after the renderer's configuration and before any page script can run, and
+  answers `NativeProbeHost.RequestRecordingRings`. A renderer that gets fewer
+  rings than asked, or that the recorder did not list, leaves one
+  `recording_rings_unavailable` gap event, and the recorder records the missing
+  rings in its manifest. It announces each renderer to the recorder first, spaces
+  a renderer's later requests 50 ms apart (joined, never dropped), and says once
+  with `recording_ring_limit_reached` that a renderer holds the 256 it may.
+  `native_probe_session.cc` announces a renderer that has no probe channel and
+  says so with `recording_process_without_probe`.
+- `renderer/native_recording_sink.cc` maps the rings, lets each thread claim one
+  with a compare-and-swap in the file, installs V8's sink over it and copies
+  every native event the thread emits into its stream. A thread waits for the
+  recorder only while `NativeProbeSink::IsCompleteRecording()` holds and gives
+  up visibly otherwise. A second isolate on a thread that already has a stream
+  (one stream is one isolate) gets no stream: it is counted in `unserved_threads`
+  and the recording reads not complete.
+
+**Which processes record.** The V8 flag `--reb-recording` reaches V8 only through
+`--js-flags`, and at the pinned Chromium (157.0.8103.79) only renderers receive
+or read that switch: `RenderProcessHostImpl` copies it to a renderer
+(`render_process_host_impl.cc`), `blink::Initialize` hands its value to
+`gin::IsolateHolder::Initialize` (`blink_initializer.cc`), and the GPU and
+utility process hosts do not copy it. The proxy resolver's isolate in a utility
+process initialises V8 with no flags (`proxy_resolver_v8.cc`), the browser
+process never initialises V8 from it, and a snapshot builder is not started with
+the browser's command line. So the isolates the flag reaches are Blink's: the
+main isolate (`V8Initializer::InitializeMainThread`) and every worker, worklet
+and service worker isolate (`V8Initializer::InitializeWorker`), both through
+`InitializeV8Common`, which patch `0072` hooks. Not covered: processes other than
+renderers, and renderers whose threads have no ring because the session does not
+record them (the browser's own WebUI pages, which the session reports as
+excluded, and renderers of a browser context the session does not own, which it
+does not report). They carry the flag, run only the interpreter, and hold what
+V8 records for an isolate with no sink in memory up to its bound (64 MiB for each
+isolate) before it is counted as dropped. Excluding them takes a per-renderer
+`--js-flags`, which only a Brave build can prove, so it is left to the first
+build. Isolates that Blink creates through no path of `InitializeV8Common` (none
+is known in the renderer; this was read from Chromium's sources, not from a
+build) would have a stream and no sink without being counted; a build with the
+flag on is where that is checked.
+
+`./tools/check-native-probe-admission.sh` compiles the real sink, the real
+relay and the real transport hooks against Chromium stand-ins and runs them
+against V8's own stream writer (extracted from V8 patch `0028`), the real
+recorder as a process and the real verifier: two streams of one renderer reach
+the disk whole, with every event, and the cases in
+`tools/native-probe-admission/README.md` cover the refusals, the waiting rule
+and the unserved threads. What only a Brave build proves:
+
+- that the renderer sandbox lets a thread map a ring descriptor that arrived as
+  a `mojo_base.mojom.File` (the shared queue travels as a shared memory region,
+  not a file), including the fileport route macOS takes for a descriptor sent
+  between processes;
+- that `__ulock_wait` and `__ulock_wake` (macOS) and `futex` (Linux) are usable
+  from the renderer as the ring header uses them, and that the Linux code path
+  compiles;
+- the GN dependencies of the new files, the Mojo-generated `file` handle in
+  `native_probe_transport.mojom`, and every `-Wunsafe-buffer-usage` error of
+  Chromium's own build in files the host check cannot include;
+- that the three Blink hooks run at the points the pinned sources have them: the
+  main isolate exists before the first ring arrives and attaches when it does, a
+  worker's kind is known after its isolate, a worker's isolate is destroyed on
+  its own thread, and service workers and worklets have their global scope there
+  at all;
+- rates: how many words per second a real page produces and how long its
+  threads wait; the measured throughput of the recorder is in
+  [its README](../../../services/recorder/README.md);
+- the x86-64 and Linux builds of the Chromium files: the host check compiled
+  them for arm64 macOS only. CI compiles the ring header's futex path and the
+  recorder on Linux, not the Chromium files.
 
 ## Native JavaScript invocation identity (opt-in)
 

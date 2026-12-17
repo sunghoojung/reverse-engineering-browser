@@ -17,6 +17,10 @@ headers=(
   base/no_destructor.h base/threading/thread_local.h base/functional/bind.h
   base/task/sequenced_task_runner.h base/task/single_thread_task_runner.h
   base/location.h mojo/public/cpp/base/big_buffer.h
+  base/files/file.h base/files/memory_mapped_file.h base/files/scoped_file.h base/files/file_path.h
+  base/files/important_file_writer.h base/memory/scoped_refptr.h base/task/thread_pool.h
+  base/command_line.h base/containers/span.h base/logging.h base/posix/unix_domain_socket.h
+  build/build_config.h
   base/synchronization/lock.h base/thread_annotations.h
   mojo/public/cpp/bindings/associated_receiver.h
   mojo/public/cpp/bindings/pending_associated_receiver.h mojo/public/cpp/bindings/shared_remote.h
@@ -33,15 +37,49 @@ cat >"$build/stubs/brave/components/reverse_engineering_browser/common/native_wa
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest.h"
 namespace reb { inline std::shared_ptr<const NativeWasmGuestAdapter> ParseNativeWasmGuestAdapter(std::string_view) { return {}; } }
 STUB
+# The recording sink writes through V8's stream writer. The real writer comes
+# out of its V8 patch, as in check-native-recorder.sh, and only the V8 macros it
+# uses are stubs: the sink and the isolates of the tests share that one writer.
+v8_patches=("$root"/browser/integration/brave/patches/v8/*-record-one-stream-per-isolate.patch)
+mkdir -p "$build/v8"
+(cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
+  --include='include/v8-native-recording.h' --include='src/execution/reb-recorder.*' \
+  "${v8_patches[0]}")
+for header in src/base/macros.h src/base/logging.h include/v8config.h; do
+  mkdir -p "$build/v8/$(dirname "$header")"
+  printf '#include "v8_stubs.h"\n' >"$build/v8/$header"
+done
 flags=(-std=c++20 -O2 -g -pthread -Wall -Wextra -Wpedantic -Wconversion -Wsign-conversion -Wshadow -Werror)
 if [[ -n "${REB_PROBE_TEST_SANITIZERS:-}" ]]; then
   flags+=(-O1 "-fsanitize=${REB_PROBE_TEST_SANITIZERS}" -fno-omit-frame-pointer)
 fi
+v8_flags=(-std=c++20 -O2 -g -pthread -Wall -Wextra -Werror)
+if [[ -n "${REB_PROBE_TEST_SANITIZERS:-}" ]]; then
+  v8_flags+=(-O1 "-fsanitize=${REB_PROBE_TEST_SANITIZERS}" -fno-omit-frame-pointer)
+fi
+v8_includes=(-I"$root/tools/native-recorder" -I"$build" -I"$build/v8" -I"$build/v8/include")
+"${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \
+  "$build/v8/src/execution/reb-recorder.cc" -o "$build/reb-recorder.o"
+"${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \
+  "$fixture/recording_v8_shim.cc" -o "$build/recording_v8_shim.o"
 sources="$root/browser/integration/brave/overlay/components/reverse_engineering_browser"
 readonly sources
+# The complete recording chain runs the recorder service as a process: the
+# Makefile builds it first, and a run by hand names it.
+REB_RECORDER_BINARY="${REB_RECORDER_BINARY:-$root/build/reb-recorder}"
+export REB_RECORDER_BINARY
+if [[ ! -x "$REB_RECORDER_BINARY" ]]; then
+  echo "The recorder is not built: run make recorder, or set REB_RECORDER_BINARY." >&2
+  exit 2
+fi
 "${CXX:-c++}" "${flags[@]}" -I"$fixture" -I"$build/stubs" -I"$root/tools/native-test-support" \
+  "${v8_includes[@]}" -I"$root/tests" -I"$root/browser/integration/brave/overlay" \
   -I"$build/include" -I"$root/include" \
   "$fixture/main.cc" "$sources/renderer/native_probe_sink.cc" \
+  "$sources/renderer/native_recording_sink.cc" "$sources/browser/native_recording_relay.cc" \
+  "$sources/browser/native_local_ipc_client.cc" "$root"/src/recording/*.cpp \
+  "$root/src/transport/local_ipc.cpp" \
+  "$build/reb-recorder.o" "$build/recording_v8_shim.o" \
   "$sources/renderer/native_probe_transport.cc" "$sources/common/native_probe_queue.cc" \
   "$root/src/capture/event.cpp" \
   "$sources/renderer/native_script_cookie_sink.cc" \

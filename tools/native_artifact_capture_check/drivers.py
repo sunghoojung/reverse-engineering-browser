@@ -51,6 +51,7 @@ HEADERS = (
     "brave/components/reverse_engineering_browser/browser/native_artifact_body_tee.h",
     "brave/components/reverse_engineering_browser/browser/native_request_body_reader.h",
     "brave/components/reverse_engineering_browser/browser/native_probe_session.h",
+    "brave/components/reverse_engineering_browser/browser/native_recording_relay.h",
     "brave/components/reverse_engineering_browser/common/native_probe_transport.mojom.h",
     "base/functional/callback.h",
     "base/functional/callback_helpers.h",

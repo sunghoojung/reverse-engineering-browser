@@ -1,0 +1,66 @@
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+index 386d9fa..ab3bdce 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
+@@ -51,6 +51,7 @@
+ #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_recording_blink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
+ #include "build/build_config.h"
+ #include "components/crash/core/common/crash_key.h"
+@@ -2234,6 +2235,10 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+   // Set up garbage collection before setting up anything else as V8 may trigger
+   // GCs during Blink setup.
+   ThreadState::Current()->AttachToIsolate(isolate, &EmitDevToolsEvent);
++  // A complete recording writes a stream for this isolate from here on. Only a
++  // browser that granted this process rings and runs V8 with --reb-recording
++  // does anything.
++  reb::recording_blink::AttachIsolate(isolate, IsMainThread());
+ 
+   isolate->SetMicrotasksPolicy(v8::MicrotasksPolicy::kScoped);
+   isolate->SetUseCounterCallback(&UseCounterCallback);
+diff --git a/third_party/blink/renderer/core/workers/worker_backing_thread.cc b/third_party/blink/renderer/core/workers/worker_backing_thread.cc
+index 5a7ed88..450ee19 100644
+--- a/third_party/blink/renderer/core/workers/worker_backing_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_backing_thread.cc
+@@ -8,6 +8,7 @@
+ 
+ #include "base/location.h"
+ #include "base/synchronization/lock.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_recording_blink.h"
+ #include "third_party/blink/public/common/features.h"
+ #include "third_party/blink/public/platform/platform.h"
+ #include "third_party/blink/public/web/blink.h"
+@@ -183,6 +184,9 @@ void WorkerBackingThread::ShutdownOnBackingThread() {
+   BackingThread().Scheduler()->SetV8Isolate(nullptr);
+   Platform::Current()->WillStopWorkerThread();
+ 
++  // End this thread's recording stream while its isolate can still append the
++  // end record, and detach the sink before it is freed.
++  reb::recording_blink::DetachIsolate(isolate_);
+   V8PerIsolateData::WillBeDestroyed(isolate_);
+ 
+   RemoveForegroundedWorkerIsolate(isolate_);
+diff --git a/third_party/blink/renderer/core/workers/worker_thread.cc b/third_party/blink/renderer/core/workers/worker_thread.cc
+index 4535b8a..b8e80c7 100644
+--- a/third_party/blink/renderer/core/workers/worker_thread.cc
++++ b/third_party/blink/renderer/core/workers/worker_thread.cc
+@@ -25,6 +25,7 @@
+  */
+ 
+ #include "third_party/blink/renderer/core/workers/worker_thread.h"
++#include "brave/components/reverse_engineering_browser/renderer/native_recording_blink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_worker_observation_blink.h"
+ 
+@@ -676,6 +677,8 @@ void WorkerThread::InitializeOnWorkerThread(
+     // records: thread-local stores only, nothing allocated under lock_; see
+     // protocol/native-network-v3.md.
+     reb::request_stack_blink::AttachWorkerThread(GlobalScope());
++    // Now that the scope exists, this thread's recording stream knows its kind.
++    reb::recording_blink::NoteWorkerScope(GlobalScope());
+ 
+     worker_inspector_controller_ = WorkerInspectorController::Create(
+         this, url_for_debugger, inspector_task_runner_,

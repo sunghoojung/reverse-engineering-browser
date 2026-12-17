@@ -61,6 +61,60 @@ if ((category_mask & (512 | 1024))); then
   fi
 fi
 
+# The recorder stores the page threads' recording streams (services/recorder).
+# It starts before Brave, which asks it for rings, and ends after Brave, which
+# is why the cleanup stops it last. A recorder that dies while Brave runs is
+# started again by the wait for the session to end (session-end.sh): it maps the
+# rings its producers still hold, which is why the arguments never change.
+recorder_start_error=""
+start_recorder() {
+  local recorder_arguments=(
+    --directory "${recording_directory}"
+    --socket "${recorder_socket_path}"
+    --token-file "${token_path}"
+    --session-id "${session_id}"
+  )
+  # The reserve of the artifact receiver, so one setting covers both stores.
+  if [[ -n "${artifact_disk_reserve_mib}" ]]; then
+    recorder_arguments+=(--disk-reserve-bytes "$((artifact_disk_reserve_mib * 1048576))")
+  fi
+  # A dead recorder leaves its socket file behind, which would pass for a ready
+  # recorder below.
+  rm -f "${recorder_socket_path}"
+  # And a status a browser of an earlier session left under the same name.
+  rm -f "${recording_browser_status}"
+  # Started with SIGINT ignored, which the recorder keeps: Ctrl-C reaches every
+  # process of the terminal's group, and the recorder has to outlive Brave, whose
+  # page threads send their last words while it closes. Only SIGTERM ends it. The
+  # subshell becomes the recorder (exec), so its pid is the recorder's.
+  (
+    trap '' INT
+    exec "${recorder_binary}" "${recorder_arguments[@]}"
+  ) >>"${recorder_log}" 2>&1 &
+  recorder_pid=$!
+  for _ in {1..100}; do
+    if [[ -S "${recorder_socket_path}" ]]; then
+      recording_started=1
+      return 0
+    fi
+    if ! kill -0 "${recorder_pid}" 2>/dev/null; then
+      wait "${recorder_pid}" 2>/dev/null || true
+      recorder_pid=""
+      recorder_start_error="Recorder stopped during startup. See: ${recorder_log}"
+      return 1
+    fi
+    sleep 0.05
+  done
+  kill -KILL "${recorder_pid}" 2>/dev/null || true
+  wait "${recorder_pid}" 2>/dev/null || true
+  recorder_pid=""
+  recorder_start_error="Recorder socket did not become ready. See: ${recorder_log}"
+  return 1
+}
+if [[ "${complete_recording}" == 1 ]] && ! start_recorder; then
+  fail_live_session 1 "${recorder_start_error}"
+fi
+
 analyzer_log="${session_directory}/vm-analyzer.log"
 analyze_captured_artifacts() {
   local previous_signature="initial"

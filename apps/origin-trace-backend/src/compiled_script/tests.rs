@@ -176,7 +176,12 @@ fn a_wasm_module_record_names_how_v8_came_by_its_bytes_and_what_it_did() {
     }
     // Bytes V8 refused have no script, and name the refusal: for a module the
     // first outcome is "invalid", not a syntax error.
-    for (outcome, name) in [(1, "invalid"), (2, "blocked"), (3, "failed"), (4, "validated")] {
+    for (outcome, name) in [
+        (1, "invalid"),
+        (2, "blocked"),
+        (3, "failed"),
+        (4, "validated"),
+    ] {
         let decoded = decode(&event(1, &wasm(outcome, 7))).unwrap();
         let json = decoded.json();
         assert_eq!(json["outcome"], name);

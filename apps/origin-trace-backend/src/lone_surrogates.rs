@@ -31,11 +31,7 @@ pub(crate) fn starts_with_surrogate(bytes: &[u8]) -> bool {
 /// Whether `bytes` ends in the start of a lone surrogate's form that more
 /// bytes could finish: `ED`, or `ED` and one byte from `A0` to `BF`.
 pub(crate) fn ends_in_partial_surrogate(bytes: &[u8]) -> bool {
-    match bytes {
-        [.., 0xED] => true,
-        [.., 0xED, 0xA0..=0xBF] => true,
-        _ => false,
-    }
+    matches!(bytes, [.., 0xED] | [.., 0xED, 0xA0..=0xBF])
 }
 
 /// `bytes` with each lone surrogate swapped for U+FFFD, and how many were.

@@ -192,6 +192,12 @@ cp "${decoder_binary}" "${macos_path}/OriginTraceDecoder"
 chmod 755 "${macos_path}/OriginTraceDecoder"
 cp "${repo_root}/build/reb-event-broker" "${macos_path}/OriginTraceEventBroker"
 cp "${repo_root}/build/reb-artifact-receiver" "${macos_path}/OriginTraceArtifactReceiver"
+# A complete recording session (the start panel option, start_live_session)
+# stores the page threads' streams with the recorder and checks them with the
+# verifier when it ends. The launcher takes both from the bundle, so a session
+# started from the app never depends on a build/ folder.
+cp "${repo_root}/build/reb-recorder" "${macos_path}/OriginTraceRecorder"
+cp "${repo_root}/build/reb-recording-verify" "${macos_path}/OriginTraceRecordingVerify"
 # Never retain a retired transport in an incrementally rebuilt app bundle.
 rm -f "${macos_path}/OriginTraceDebuggerTransport"
 cp "${repo_root}/build/reb-native-vm-fixture" "${macos_path}/OriginTraceOwnedVmFixture"
@@ -202,6 +208,8 @@ cp "${repo_root}/build/reb-heap-snapshot" "${macos_path}/OriginTraceHeapSnapshot
 chmod 755 \
   "${macos_path}/OriginTraceEventBroker" \
   "${macos_path}/OriginTraceArtifactReceiver" \
+  "${macos_path}/OriginTraceRecorder" \
+  "${macos_path}/OriginTraceRecordingVerify" \
   "${macos_path}/OriginTraceHeapSnapshot"
 cp "${deobfuscation_binary}" "${macos_path}/OriginTraceDeobfuscator"
 chmod 755 "${macos_path}/OriginTraceDeobfuscator"

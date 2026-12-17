@@ -206,7 +206,9 @@ if [[ "${request_stacks_state}" == on ]]; then
   ui_arguments+=(--session-request-stacks)
 fi
 if [[ "${complete_recording_state}" == on ]]; then
-  ui_arguments+=(--session-complete-recording)
+  # The backend removes the recording folder when the capture is cleared, and
+  # refuses while the recorder still holds it.
+  ui_arguments+=(--session-complete-recording --recording-directory "${recording_directory}")
 fi
 # The Wasm sampling policy, as the VM view shows it beside its reset control.
 if [[ "${native_wasm_dispatch}" == 1 ]]; then

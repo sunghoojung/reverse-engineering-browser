@@ -590,16 +590,18 @@ The recorder writes `recording/` in the session folder:
 | --- | --- |
 | `streams/<stream>/<n>.rebr` | chunk `n` of a stream, from 0 |
 | `manifest.json` | `reb-recording-manifest-v1`, replaced whole |
+| `recorder.lock` | empty; a running recorder holds an exclusive `flock` on it, so a second recorder is refused and `capture clear` refuses while it runs; a closed recording keeps the empty file |
 
 The folder and its files, the ring files included, are readable by the user only
 (0700 and 0600). They hold page source, module bytes, event copies and, later,
 values from the network, so they are sensitive capture like retained request
-content: evidence packages never contain them, and the recorder stops with
-`disk_full` before it would leave less free disk than the artifact receiver's
-reserve. They stay in the session's `recording` folder until that folder is
-deleted; `capture clear` does not remove them in this version. Over MCP, blobs
-and input values follow the content permission; counts, offsets and function
-numbers do not need it.
+content: `capture clear` removes them once no recorder holds `recorder.lock`
+and refuses, without removing anything, while one does, or when the folder or a
+file in it is a link, another user's or readable by others; the answer says how
+many files and bytes went. Evidence packages never contain them, and the
+recorder stops with `disk_full` before it would leave less free disk than the
+artifact receiver's reserve. Over MCP, blobs and input values follow the
+content permission; counts, offsets and function numbers do not need it.
 
 While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of
 each stream the manifest does not yet list as sealed, which a recorder started
@@ -632,11 +634,16 @@ A recorder that was started by a process ends, as a stop would end it, when that
 process is gone (the launcher was killed): it drains what the producers wrote
 and closes the manifest, since nothing else would stop it.
 
-A recorder started again over a folder that holds chunk files reads a sealed
-chunk again only when it differs from the digest in the manifest it replaces;
-the digest in that manifest is what the verifier compares with, so a chunk that
-changed while no recorder ran is named in the manifest's `incomplete` list and
-the stream is `lost`, never repaired.
+A recorder started again over a folder that holds chunk files does not read a
+sealed chunk back when the manifest it replaces lists that chunk with its
+digest and its size: the files can hold tens of GB, and a producer gives up
+when nothing is drained for 30 seconds. The digest stays the one from when the
+chunk was written, never one taken from what the drive holds now, so a chunk
+that changed while no recorder ran still fails the verifier and is never
+repaired. A listed chunk whose size changed, and a chunk the manifest does not
+list (the open chunk and the few sealed after that manifest), are read and
+hashed; a size that disagrees with the manifest is named in the manifest's
+`incomplete` list and the stream is `lost`.
 
 A chunk is a 64-byte header and then words without gaps. All of a stream's
 chunks but the last hold 2,097,152 words (16 MiB).

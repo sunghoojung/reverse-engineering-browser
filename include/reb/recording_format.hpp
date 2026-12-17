@@ -20,6 +20,8 @@ inline constexpr char kChunkMagic[8] = {'R', 'E', 'B', 'C', 'H', 'N', 'K', '1'};
 inline constexpr std::uint32_t kChunkVersion = 1;
 inline constexpr std::uint32_t kChunkCodecPlain = 0;
 inline constexpr std::uint64_t kChunkHeaderBytes = 64;
+// The file in the recording folder a running recorder holds a lock on.
+inline constexpr char kRecorderLockName[] = "recorder.lock";
 // 16 MiB of words. Every chunk of a stream but its last holds exactly this many.
 inline constexpr std::uint64_t kChunkWords = 2'097'152;
 inline constexpr char kManifestSchema[] = "reb-recording-manifest-v1";

@@ -153,6 +153,12 @@ finish_recording() {
   verdict="$(sed -n 's/^  result: //p' "${recording_verification_text}" | tail -n 1)"
   whole="$(sed -n 's/^  \(.* streams are whole\)$/\1/p' "${recording_verification_text}" | tail -n 1)"
   recording_summary="Recording ${verdict:-NOT COMPLETE}${whole:+; ${whole}}"
+  # A recording of no stream is not complete: nothing was recorded. Say what that
+  # usually means, because "NOT COMPLETE (0 of 0 streams are whole)" reads like
+  # a damaged recording and this one is a browser that never reached the recorder.
+  if [[ "${whole}" == "0 of 0 streams are whole" ]]; then
+    recording_summary="Recording EMPTY (${whole}): no page thread stored a stream, so nothing was recorded; the browser may not have reached the recorder"
+  fi
   if [[ "${recorder_exit_status}" == 3 ]]; then
     recording_summary+=": the recorder stopped because the disk filled, so the streams end where it did"
   fi

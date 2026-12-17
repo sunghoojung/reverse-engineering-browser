@@ -2,6 +2,7 @@
 
 #include <dirent.h>
 #include <fcntl.h>
+#include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
@@ -131,6 +132,15 @@ bool RingFileNumber(const std::string& name, std::uint64_t& number) {
 Recorder::Recorder(RecorderOptions options) : options_(std::move(options)) {}
 
 Recorder::~Recorder() {
+  struct CloseLock final {
+    int& descriptor;
+    ~CloseLock() {
+      if (descriptor >= 0) {
+        close(descriptor);
+        descriptor = -1;
+      }
+    }
+  } close_lock{lock_descriptor_};
   stop_drain_.store(true);
   stop_sync_.store(true);
   stop_heartbeat_.store(true);
@@ -182,6 +192,21 @@ bool Recorder::Start(std::string& error) {
   rings_directory_ = options_.directory + "/rings";
   if (!MakeDirectory(options_.directory, error) || !MakeDirectory(rings_directory_, error) ||
       !MakeDirectory(options_.directory + "/streams", error)) {
+    return false;
+  }
+  // One recorder at a time over a recording. Two would drain the same rings.
+  lock_descriptor_ = open((options_.directory + "/" + kRecorderLockName).c_str(),
+                          O_CREAT | O_RDWR | O_CLOEXEC | O_NOFOLLOW, 0600);
+  if (lock_descriptor_ < 0) {
+    error = std::string("cannot open the recorder lock: ") + std::strerror(errno);
+    return false;
+  }
+  if (flock(lock_descriptor_, LOCK_EX | LOCK_NB) != 0) {
+    error = errno == EWOULDBLOCK
+                ? "another recorder is storing into " + options_.directory
+                : std::string("cannot lock the recorder lock: ") + std::strerror(errno);
+    close(lock_descriptor_);
+    lock_descriptor_ = -1;
     return false;
   }
   // Space that the final manifest can always be written into, even on a full

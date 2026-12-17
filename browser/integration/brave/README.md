@@ -718,9 +718,26 @@ V8 patch `0028` adds `--js-flags=--reb-recording`, off by default, and
 of 64-bit words from its creation on. Until an embedder installs a sink the
 words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
-register. Nothing appends branches and no embedder installs a sink yet. See the
+register. No embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
 The `test-reb-recording` cctests run in the native V8 CI job.
+
+V8 patch `0029` records JavaScript control flow into that stream. With
+`--reb-recording`, V8 runs only Ignition, flushes no bytecode, collects source
+positions eagerly and compiles on the main thread from no code cache, and every
+function starts with a `TraceEnter` bytecode that numbers it on its first run
+and appends its entry, its bytecode and the table to read it. The conditional
+jumps, `JumpLoop` and both switch bytecodes have traced twin handlers that an
+isolate swaps into its own dispatch table only while recording: the stock
+table and the stock bytecode are untouched, and a normal isolate allocates
+nothing. The unwinder appends `js_unwind` and `js_catch`, and the funnels that
+start work (embedder calls, microtasks, finalization cleanup, inspector
+evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
+`test-reb-js-recording` cctests decode the stream of a broad corpus and of
+generated programs and compare it with the calls the programs really made and
+with V8's own block coverage counters; they also print the recording overhead
+and bytes per executed bytecode. The patch has no per-architecture code, and
+CI compiles x64 only.
 
 ## Native JavaScript invocation identity (opt-in)
 

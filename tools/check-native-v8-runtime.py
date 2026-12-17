@@ -104,6 +104,18 @@ TEST_NAMES = [
     "test-reb-recording/RebRecordingWideFunctionNumber",
     "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
     "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
+    "test-reb-js-recording/RebJsBytecodeTableMatchesV8",
+    "test-reb-js-recording/RebJsFlagsImplyIgnitionOnly",
+    "test-reb-js-recording/RebJsCoverageBitNeedsIgnitionOnly",
+    "test-reb-js-recording/RebJsDisabledStateIsStock",
+    "test-reb-js-recording/RebJsEveryBytecodeArrayStartsWithTraceEnter",
+    "test-reb-js-recording/RebJsEntriesCarryTheirRoute",
+    "test-reb-js-recording/RebJsCorpusDecodesToTheRealExecution",
+    "test-reb-js-recording/RebJsWideOperandsDecode",
+    "test-reb-js-recording/RebJsRandomProgramsDecodeToTheRealExecution",
+    "test-reb-js-recording/RebJsTasksAreBracketed",
+    "test-reb-js-recording/RebJsRealmsAreNamedWhenTheyChange",
+    "test-reb-js-recording/RebJsRecordingCostIsPrinted",
 ]
 
 

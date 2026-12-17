@@ -139,7 +139,7 @@ index 7249852..bfdd7c3 100644
    return maybe_result;
  }
 diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
-index ac7ba07..670bf7e 100644
+index ac7ba07..7b83e37 100644
 --- a/src/codegen/compiler.cc
 +++ b/src/codegen/compiler.cc
 @@ -3419,6 +3419,94 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
@@ -196,10 +196,10 @@ index ac7ba07..670bf7e 100644
 +  failed.context =
 +      Utils::ToLocal(direct_handle(realm->native_context(), isolate));
 +  if (IsString(*source)) {
-+    failed.source = Utils::ToLocal(direct_handle(Cast<String>(source), isolate));
++    failed.source = Utils::ToLocal(Cast<String>(source));
 +  }
 +  if (IsString(*name)) {
-+    failed.name = Utils::ToLocal(direct_handle(Cast<String>(name), isolate));
++    failed.name = Utils::ToLocal(Cast<String>(name));
 +  }
 +  if (kind == v8::CompiledScriptKind::kEval ||
 +      kind == v8::CompiledScriptKind::kFunctionConstructor) {
@@ -218,7 +218,7 @@ index ac7ba07..670bf7e 100644
 +        if (creator_position != kNoSourcePosition) {
 +          failed.creator_position = creator_position;
 +        } else {
-+          summary.AsJavaScript().EnsureSourcePositionsAvailable();
++          summary.EnsureSourcePositionsAvailable();
 +          failed.creator_position = summary.SourcePosition();
 +        }
 +      }
@@ -729,7 +729,7 @@ index 3e995ec..bb26da9 100644
        WasmModuleObject::New(isolate, script);
  
 diff --git a/test/cctest/test-api.cc b/test/cctest/test-api.cc
-index 08b08c4..e869190 100644
+index 08b08c4..a3de508 100644
 --- a/test/cctest/test-api.cc
 +++ b/test/cctest/test-api.cc
 @@ -34254,10 +34254,15 @@ namespace {
@@ -756,15 +756,18 @@ index 08b08c4..e869190 100644
  
  std::string RebUtf8(v8::Isolate* isolate, v8::Local<v8::String> value) {
    if (value.IsEmpty()) return {};
-@@ -34272,12 +34278,21 @@ std::string RebUtf8(v8::Isolate* isolate, v8::Local<v8::String> value) {
+@@ -34272,12 +34278,24 @@ std::string RebUtf8(v8::Isolate* isolate, v8::Local<v8::String> value) {
    return std::string(*utf8, utf8.length());
  }
  
 +std::u16string RebUnits(v8::Isolate* isolate, v8::Local<v8::String> value) {
 +  if (value.IsEmpty()) return {};
-+  v8::String::Value units(isolate, value);
-+  return std::u16string(reinterpret_cast<const char16_t*>(*units),
-+                        static_cast<size_t>(units.length()));
++  v8::String::ValueView units(isolate, value);
++  if (units.is_one_byte()) {
++    return std::u16string(units.data8(), units.data8() + units.length());
++  }
++  return std::u16string(reinterpret_cast<const char16_t*>(units.data16()),
++                        units.length());
 +}
 +
  void RebRecordCompiledScript(const v8::CompiledScript& script) {
@@ -781,7 +784,7 @@ index 08b08c4..e869190 100644
  }
  
  class RebCompiledScriptScope {
-@@ -34286,8 +34301,11 @@ class RebCompiledScriptScope {
+@@ -34286,8 +34304,11 @@ class RebCompiledScriptScope {
        : isolate_(isolate) {
      reb_compiled_scripts.clear();
      reb_compiled_scripts_enabled = enabled;
@@ -795,7 +798,7 @@ index 08b08c4..e869190 100644
    }
    ~RebCompiledScriptScope() {
      isolate_->SetCompiledScriptCallback(nullptr, nullptr);
-@@ -34462,6 +34480,526 @@ TEST(RebNativeCompiledScriptStreaming) {
+@@ -34462,6 +34483,550 @@ TEST(RebNativeCompiledScriptStreaming) {
    CHECK_EQ(v8::CompiledScriptKind::kModule, module.kind);
  }
  
@@ -1055,6 +1058,30 @@ index 08b08c4..e869190 100644
 +           reb_compiled_scripts[0].source_units.size());
 +  CHECK(reb_compiled_scripts[0].source_units[9] == 0xD800);
 +
++  // Written without kReplaceInvalidUtf8, the UTF-8 form keeps each unpaired
++  // surrogate as its own three-byte sequence (ED A0 80 for U+D800), so the
++  // text the recorder stores and hashes is exactly what V8 compiled.
++  std::string exact(literal->Utf8Length(isolate), '\0');
++  CHECK_EQ(exact.size(),
++           literal->WriteUtf8(isolate, exact.data(), exact.size()));
++  CHECK_EQ(std::string("var s = '") + "\xED\xA0\x80" + "';", exact);
++  // A trail, a valid pair and a lead: only the unpaired ones become three-byte
++  // sequences, and the pair stays one four-byte character.
++  const char16_t mixed[] = u"\xDC00\xD83D\xDE00\xD83D";
++  v8::Local<v8::String> mixed_string =
++      v8::String::NewFromTwoByte(
++          isolate, reinterpret_cast<const uint16_t*>(mixed),
++          v8::NewStringType::kNormal,
++          static_cast<int>(std::char_traits<char16_t>::length(mixed)))
++          .ToLocalChecked();
++  std::string mixed_utf8(mixed_string->Utf8Length(isolate), '\0');
++  CHECK_EQ(mixed_utf8.size(),
++           mixed_string->WriteUtf8(isolate, mixed_utf8.data(),
++                                   mixed_utf8.size()));
++  CHECK_EQ(std::string("\xED\xB0\x80") + "\xF0\x9F\x98\x80" +
++               "\xED\xA0\xBD",
++           mixed_utf8);
++
 +  // The same unit in an identifier is a syntax error whose text is still
 +  // reported whole.
 +  reb_compiled_scripts.clear();
@@ -1165,7 +1192,7 @@ index 08b08c4..e869190 100644
 +void RebRecordWasmBytes(v8::Local<v8::Context> context,
 +                        v8::WasmModuleBytesOrigin origin, const uint8_t* bytes,
 +                        size_t size) {
-+  v8::Isolate* isolate = context->GetIsolate();
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
 +  reb_wasm_bytes.push_back(
 +      {origin, std::vector<uint8_t>(bytes, bytes + size),
 +       !reb_wasm_bytes_context.IsEmpty() &&
@@ -1323,7 +1350,7 @@ index 08b08c4..e869190 100644
    LocalContext env;
    v8::Isolate* isolate = env.isolate();
 diff --git a/test/cctest/wasm/test-streaming-compilation.cc b/test/cctest/wasm/test-streaming-compilation.cc
-index f7f19c5..008f142 100644
+index f7f19c5..79ab20f 100644
 --- a/test/cctest/wasm/test-streaming-compilation.cc
 +++ b/test/cctest/wasm/test-streaming-compilation.cc
 @@ -383,6 +383,55 @@ ZoneBuffer GetValidCompiledModuleBytes(v8::Isolate* isolate, Zone* zone,
@@ -1382,6 +1409,30 @@ index f7f19c5..008f142 100644
  // Test that all bytes arrive before doing any compilation. FinishStream is
  // called immediately.
  STREAM_TEST(TestAllBytesArriveImmediatelyStreamFinishesFirst) {
+@@ -1279,7 +1328,8 @@ STREAM_TEST(TestIncrementalCaching) {
+   IndirectHandle<WasmInstanceObject> instance;
+   {
+     DirectHandle<Script> script = GetWasmEngine()->GetOrCreateScript(
+-        i_isolate, tester.native_module().as_shared_ptr(), kNoSourceUrl);
++        i_isolate, tester.native_module().as_shared_ptr(), kNoSourceUrl,
++        v8::WasmModuleBytesOrigin::kEmbedderCompile);
+     DirectHandle<WasmModuleObject> module_object =
+         WasmModuleObject::New(i_isolate, script);
+     ErrorThrower thrower(i_isolate, "Instantiation");
+diff --git a/test/cctest/wasm/test-wasm-breakpoints.cc b/test/cctest/wasm/test-wasm-breakpoints.cc
+index 5b99f09..d550cc0 100644
+--- a/test/cctest/wasm/test-wasm-breakpoints.cc
++++ b/test/cctest/wasm/test-wasm-breakpoints.cc
+@@ -602,7 +602,8 @@ WASM_COMPILED_EXEC_TEST(WasmBreakpointMultipleScripts) {
+   std::shared_ptr<NativeModule> native_module =
+       module_object->managed_native_module()->get();
+   DirectHandle<Script> script2 = GetWasmEngine()->GetOrCreateScript(
+-      isolate, native_module, base::CStrVector("custom://other-url.wasm"));
++      isolate, native_module, base::CStrVector("custom://other-url.wasm"),
++      v8::WasmModuleBytesOrigin::kEmbedderCompile);
+   CHECK_NE(*script1, *script2);
+ 
+   int func_offset =
 diff --git a/test/cctest/wasm/test-wasm-serialization.cc b/test/cctest/wasm/test-wasm-serialization.cc
 index 4ded28d..cc914af 100644
 --- a/test/cctest/wasm/test-wasm-serialization.cc
@@ -1524,3 +1575,33 @@ index 33e2a8c..619748c 100644
  TEST(RunThreadedBuildingSync) {
    ThreadWithNewIsolate thread1([](NewIsolateScope* isolate) {
      HandleScope scope(isolate->isolate());
+diff --git a/test/common/wasm/fuzzer-common.cc b/test/common/wasm/fuzzer-common.cc
+index be5bc00..ec7a6f1 100644
+--- a/test/common/wasm/fuzzer-common.cc
++++ b/test/common/wasm/fuzzer-common.cc
+@@ -496,7 +496,9 @@ MaybeDirectHandle<WasmModuleObject> CompileReferenceModule(
+   // Create the module object.
+   constexpr base::Vector<const char> kNoSourceUrl;
+   DirectHandle<Script> script =
+-      GetWasmEngine()->GetOrCreateScript(isolate, native_module, kNoSourceUrl);
++      GetWasmEngine()->GetOrCreateScript(
++          isolate, native_module, kNoSourceUrl,
++          v8::WasmModuleBytesOrigin::kEmbedderCompile);
+   TypeCanonicalizer::PrepareForCanonicalTypeId(
+       isolate, module->MaxCanonicalTypeIndex(),
+       SharedFlag{module->has_shared_part});
+diff --git a/test/common/wasm/wasm-run-utils.cc b/test/common/wasm/wasm-run-utils.cc
+index e6246de..ff96f25 100644
+--- a/test/common/wasm/wasm-run-utils.cc
++++ b/test/common/wasm/wasm-run-utils.cc
+@@ -496,7 +496,9 @@ DirectHandle<WasmInstanceObject> TestingModuleBuilder::InitInstanceObject() {
+   native_module->compilation_state()->set_compilation_id(0);
+   constexpr base::Vector<const char> kNoSourceUrl{"", 0};
+   DirectHandle<Script> script =
+-      GetWasmEngine()->GetOrCreateScript(isolate_, native_module, kNoSourceUrl);
++      GetWasmEngine()->GetOrCreateScript(
++          isolate_, native_module, kNoSourceUrl,
++          v8::WasmModuleBytesOrigin::kEmbedderCompile);
+ 
+   DirectHandle<ByteArray> globals_buffer =
+       isolate_->factory()->NewByteArray(kMaxGlobalsSize);

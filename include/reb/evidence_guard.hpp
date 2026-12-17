@@ -165,6 +165,9 @@ class EvidenceFileBuffer final : public std::streambuf {
   }
   [[nodiscard]] int Descriptor() const noexcept { return descriptor_; }
   [[nodiscard]] bool Failed() const noexcept { return failed_; }
+  // The errno of the first write that failed, else 0. A stream's failbit says
+  // a write failed; this says why, for the reason a service records.
+  [[nodiscard]] int LastError() const noexcept { return last_error_; }
 
  protected:
   int sync() override {
@@ -179,6 +182,9 @@ class EvidenceFileBuffer final : public std::streambuf {
         continue;
       }
       if (count <= 0) {
+        if (last_error_ == 0) {
+          last_error_ = count < 0 ? errno : EIO;
+        }
         const auto remaining = static_cast<std::size_t>(end - begin);
         std::memmove(buffer_.data(), begin, remaining);
         setp(buffer_.data(), buffer_.data() + buffer_.size());
@@ -222,6 +228,7 @@ class EvidenceFileBuffer final : public std::streambuf {
   int descriptor_ = -1;
   bool writing_ = false;
   bool failed_ = false;
+  int last_error_ = 0;
 };
 // Descriptor ownership and streambuf pointers cannot be copied or transferred
 // without rebuilding their invariant. Keep that restriction compile-checked.
@@ -245,6 +252,7 @@ class EvidenceFile final : public std::iostream {
   }
   [[nodiscard]] int Descriptor() const noexcept { return buffer_.Descriptor(); }
   [[nodiscard]] bool Failed() const noexcept { return buffer_.Failed(); }
+  [[nodiscard]] int LastError() const noexcept { return buffer_.LastError(); }
 
  private:
   EvidenceFileBuffer buffer_;

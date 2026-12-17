@@ -591,7 +591,8 @@
             "request_extension_link",
             "script_compiled",
             "memory_cache_reuse",
-            "broker_refusal"
+            "broker_refusal",
+            "capture_stream_end"
           ]
         },
         "status_code": {

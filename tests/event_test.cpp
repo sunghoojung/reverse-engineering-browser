@@ -2,10 +2,16 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <fstream>
 #include <iostream>
 #include <limits>
+#include <sstream>
 #include <string>
+#include <string_view>
+#include <vector>
 
+#include "reb/broker_refusal.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/compiled_script.hpp"
 #include "reb/event.hpp"
 
@@ -461,6 +467,216 @@ bool CheckJsonReuse() {
   return true;
 }
 
+reb::EventRecord StreamEnd(const reb::CaptureStreamEndPayload& payload) {
+  reb::EventRecord event =
+      reb::MakeEvent(reb::EventCategory::kRuntime, reb::EventType::kCaptureStreamEnd, 9, 10, 3);
+  event.header.process_id = 41;
+  static_cast<void>(reb::SetInlinePayload(event, reb::EncodeCaptureStreamEndPayload(payload)));
+  return event;
+}
+
+// The value after `"key": "` or `"key": ` in one line of the vector file.
+std::string VectorField(const std::string& line, const std::string& key) {
+  const std::string needle = "\"" + key + "\": ";
+  const std::size_t at = line.find(needle);
+  if (at == std::string::npos)
+    return {};
+  std::size_t begin = at + needle.size();
+  const bool quoted = begin < line.size() && line[begin] == '"';
+  if (quoted)
+    ++begin;
+  std::size_t end = begin;
+  while (end < line.size() && (quoted ? line[end] != '"' : (line[end] != ',' && line[end] != '}')))
+    ++end;
+  return line.substr(begin, end - begin);
+}
+
+// protocol/capture-stream-end-v1.vectors.json holds fixed payload bytes with
+// the fields they decode to, and the bytes the validator must refuse. The
+// browser overlay's header test and the backend's decoder read the same file,
+// so a writer and a reader that disagree on an offset fail one of them.
+bool CheckCaptureStreamEndVectors() {
+  std::ifstream file("protocol/capture-stream-end-v1.vectors.json");
+  if (!file) {
+    std::cerr << "protocol/capture-stream-end-v1.vectors.json cannot be read (run from the "
+                 "repository root)\n";
+    return false;
+  }
+  std::string line;
+  int valid_vectors = 0;
+  int refused_vectors = 0;
+  while (std::getline(file, line)) {
+    const std::string hex = VectorField(line, "hex");
+    if (hex.size() != 128)
+      continue;
+    std::array<std::byte, reb::kCaptureStreamEndPayloadSize> bytes{};
+    for (std::size_t index = 0; index < bytes.size(); ++index)
+      bytes[index] = static_cast<std::byte>(std::stoul(hex.substr(index * 2, 2), nullptr, 16));
+    reb::EventRecord event =
+        reb::MakeEvent(reb::EventCategory::kRuntime, reb::EventType::kCaptureStreamEnd, 9, 10, 3);
+    event.header.process_id = 41;
+    if (!reb::SetInlinePayload(event, bytes)) {
+      std::cerr << "A vector's payload did not fit\n";
+      return false;
+    }
+    const bool expected = VectorField(line, "valid") == "true";
+    if (reb::IsValidEvent(event) != expected) {
+      std::cerr << "Vector " << VectorField(line, "name") << " is "
+                << (expected ? "valid" : "refused") << " and the validator disagrees\n";
+      return false;
+    }
+    if (!expected) {
+      ++refused_vectors;
+      continue;
+    }
+    ++valid_vectors;
+    reb::CaptureStreamEndPayload decoded;
+    if (!reb::DecodeCaptureStreamEndPayload(reb::InlinePayload(event), decoded)) {
+      std::cerr << "Vector " << VectorField(line, "name") << " did not decode\n";
+      return false;
+    }
+    const struct {
+      const char* key;
+      std::uint64_t value;
+    } fields[] = {
+        {"version", decoded.version},
+        {"size", decoded.size},
+        {"reason", static_cast<std::uint64_t>(decoded.reason)},
+        {"stream_process_id", decoded.stream_process_id},
+        {"excluded_events", decoded.excluded_events},
+        {"first_sequence", decoded.first_sequence},
+        {"last_sequence", decoded.last_sequence},
+        {"queue_drops", decoded.queue_drops},
+        {"burned_sequences", decoded.burned_sequences},
+        {"refused_events", decoded.refused_events},
+        {"unpublished_events", decoded.unpublished_events},
+    };
+    for (const auto& field : fields) {
+      if (VectorField(line, field.key) != std::to_string(field.value)) {
+        std::cerr << "Vector " << VectorField(line, "name") << ": " << field.key << " decoded to "
+                  << field.value << ", the file says " << VectorField(line, field.key) << "\n";
+        return false;
+      }
+    }
+    // The encoder writes the same bytes the file holds.
+    if (reb::EncodeCaptureStreamEndPayload(decoded) != bytes) {
+      std::cerr << "Vector " << VectorField(line, "name") << " does not re-encode to its bytes\n";
+      return false;
+    }
+  }
+  if (valid_vectors < 10 || refused_vectors < 8) {
+    std::cerr << "The vector file holds " << valid_vectors << " valid and " << refused_vectors
+              << " refused vectors; one was dropped\n";
+    return false;
+  }
+  return true;
+}
+
+// protocol/capture-completeness-v1.md: the record's payload bytes, the checks
+// that refuse it and the name it is stored under.
+bool CheckCaptureStreamEnd() {
+  reb::CaptureStreamEndPayload good;
+  good.reason = reb::CaptureStreamEndReason::kCleanStop;
+  good.stream_process_id = 41;
+  good.first_sequence = 1;
+  good.last_sequence = 8;
+  good.queue_drops = 2;
+  good.burned_sequences = 1;
+  good.refused_events = 3;
+  good.unpublished_events = 4;
+  good.excluded_events = 5;
+  const reb::EventRecord event = StreamEnd(good);
+  reb::CaptureStreamEndPayload decoded;
+  if (!reb::IsValidEvent(event) ||
+      !reb::DecodeCaptureStreamEndPayload(reb::InlinePayload(event), decoded) ||
+      decoded.last_sequence != 8 || decoded.queue_drops != 2 || decoded.burned_sequences != 1 ||
+      decoded.refused_events != 3 || decoded.unpublished_events != 4 ||
+      decoded.excluded_events != 5 || decoded.stream_process_id != 41 ||
+      reb::EventTypeName(reb::EventType::kCaptureStreamEnd) != "capture_stream_end" ||
+      static_cast<std::uint16_t>(reb::EventType::kCaptureStreamEnd) != 54) {
+    std::cerr << "A well formed capture_stream_end was refused or decoded wrongly\n";
+    return false;
+  }
+  // The documented byte offsets, so the browser's writer and this reader agree.
+  const auto bytes = reb::EncodeCaptureStreamEndPayload(good);
+  if (bytes.size() != 64 || bytes[0] != std::byte{1} || bytes[2] != std::byte{64} ||
+      bytes[4] != std::byte{1} || bytes[8] != std::byte{41} || bytes[12] != std::byte{5} ||
+      bytes[13] != std::byte{0} || bytes[16] != std::byte{1} || bytes[24] != std::byte{8} ||
+      bytes[32] != std::byte{2} || bytes[40] != std::byte{1} || bytes[48] != std::byte{3} ||
+      bytes[56] != std::byte{4}) {
+    std::cerr << "capture_stream_end payload offsets moved\n";
+    return false;
+  }
+  // A stream that issued nothing ends at first_sequence - 1.
+  auto empty = good;
+  empty.last_sequence = 0;
+  empty.queue_drops = empty.burned_sequences = empty.refused_events = empty.unpublished_events = 0;
+  empty.excluded_events = 0;
+  if (!reb::IsValidEvent(StreamEnd(empty))) {
+    std::cerr << "An empty stream's end was refused\n";
+    return false;
+  }
+  // Reason 6 ends a span, not the stream, and is a valid record.
+  auto reconfigured = good;
+  reconfigured.reason = reb::CaptureStreamEndReason::kReconfigured;
+  if (!reb::IsValidEvent(StreamEnd(reconfigured))) {
+    std::cerr << "A reconfigured end was refused\n";
+    return false;
+  }
+  struct Case {
+    const char* name;
+    void (*mutate)(reb::CaptureStreamEndPayload&);
+  };
+  const Case payload_cases[] = {
+      {"version", [](reb::CaptureStreamEndPayload& p) { p.version = 2; }},
+      {"size", [](reb::CaptureStreamEndPayload& p) { p.size = 48; }},
+      {"unknown reason",
+       [](reb::CaptureStreamEndPayload& p) { p.reason = reb::CaptureStreamEndReason::kUnknown; }},
+      {"reason past the last",
+       [](reb::CaptureStreamEndPayload& p) {
+         p.reason = static_cast<reb::CaptureStreamEndReason>(7);
+       }},
+      {"no process", [](reb::CaptureStreamEndPayload& p) { p.stream_process_id = 0; }},
+      {"the broker's process",
+       [](reb::CaptureStreamEndPayload& p) { p.stream_process_id = reb::kBrokerProcessId; }},
+      {"first sequence zero", [](reb::CaptureStreamEndPayload& p) { p.first_sequence = 0; }},
+      {"last before first",
+       [](reb::CaptureStreamEndPayload& p) {
+         p.first_sequence = 5;
+         p.last_sequence = 3;
+       }},
+  };
+  for (const Case& refused : payload_cases) {
+    auto bad = good;
+    refused.mutate(bad);
+    if (reb::IsValidEvent(StreamEnd(bad))) {
+      std::cerr << "capture_stream_end with a bad " << refused.name << " was accepted\n";
+      return false;
+    }
+  }
+  auto wrong_category = event;
+  wrong_category.header.category = reb::EventCategory::kNetwork;
+  auto padded = event;
+  padded.inline_payload[6] = std::byte{1};
+  auto flagged = event;
+  flagged.header.flags = static_cast<std::uint16_t>(reb::EventFlag::kFromCache);
+  auto short_payload = event;
+  short_payload.header.payload_size = 48;
+  if (reb::IsValidEvent(wrong_category) || reb::IsValidEvent(padded) ||
+      reb::IsValidEvent(flagged) || reb::IsValidEvent(short_payload)) {
+    std::cerr << "capture_stream_end with a bad envelope or reserved byte was accepted\n";
+    return false;
+  }
+  std::string json;
+  reb::WriteEventJson(event, json);
+  if (json.find("\"category\":\"runtime\",\"type\":\"capture_stream_end\"") == std::string::npos ||
+      json.find("\"payload_size\":64") == std::string::npos) {
+    std::cerr << "capture_stream_end JSON name or size moved\n";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -472,7 +688,8 @@ int main() {
     return 1;
   }
   return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckScriptCompiledVersion3() &&
-                 CheckScriptCompiledWasmModule()
+                 CheckScriptCompiledWasmModule() && CheckCaptureStreamEnd() &&
+                 CheckCaptureStreamEndVectors()
              ? 0
              : 1;
 }

@@ -46,6 +46,7 @@ e2e: native-request-identity-check origin-trace-backend native-vm-fixture produc
 	python3 tools/check-native-request-identity.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-native-js-invocation.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-broker-refusals.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
+	python3 tools/check-capture-completeness.py --broker $(BROKER_BINARY) --receiver $(ARTIFACT_RECEIVER_BINARY) --artifact-producer $(ARTIFACT_PRODUCER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	node tools/check-evidence-names.mjs --persistence $(ORIGIN_TRACE_BACKEND)
 	node tools/check-source-search.mjs --backend $(ORIGIN_TRACE_BACKEND)
 	$(PRODUCER_BINARY) | $(BROKER_BINARY) \

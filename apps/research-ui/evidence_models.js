@@ -54,6 +54,7 @@
           'navigation_initiator_link', 'async_task_stack',
           'request_extension_link', 'request_watch_match', 'listener_dispatch', 'timer_observation',
           'csp_violation', 'exception_observation', 'dom_mutation', 'memory_cache_reuse', 'broker_refusal',
+          'capture_stream_end',
           'debugger_attached', 'debugger_paused', 'debugger_resumed', 'debugger_breakpoint'
         ])
       };

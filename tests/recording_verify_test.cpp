@@ -207,11 +207,17 @@ void TestInProgressWord(const std::vector<std::uint64_t>& good) {
   std::vector<std::uint64_t> zero_inside = good;
   Append(zero_inside, {0, 0b11, 0b1});
   ExpectFails("a 0 that is not the last word", gone, zero_inside, 4);
-  std::vector<std::uint64_t> bad_inside = Begin();
+  std::vector<std::uint64_t> bad_inside = Begin();  // an event holding 37 zero words
   Append(bad_inside, {Header(0x03, 0, 40), 7, 7, 7});
   bad_inside.resize(bad_inside.size() + 37, 0);
   Append(bad_inside, {kEmptyBits});
-  ExpectFails("zero words inside a record before the last word", gone, bad_inside, 4);
+  // Zero words among a record's own words are its data: an event has many.
+  ExpectWhole("zero words inside a record before the last word", gone, bad_inside);
+  std::vector<std::uint64_t> sparse_event = Begin();
+  Append(sparse_event, {Header(0x03, 0, 40), 7, 7, 7});
+  sparse_event.resize(sparse_event.size() + 37, 0);
+  ExpectWhole("an event of mostly zero words in an ended stream", StreamState::kEnded,
+              sparse_event);
   std::vector<std::uint64_t> wrong_index = Begin();
   Append(wrong_index, {Header(0x07, 0, 2), 99, 5, 0b1});
   ExpectFails("a checkpoint with a wrong index before the last word", gone, wrong_index, 3);

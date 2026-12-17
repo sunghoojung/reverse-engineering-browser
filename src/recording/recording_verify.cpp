@@ -92,11 +92,9 @@ class RecordScanner final {
         owed_ = std::max<std::uint64_t>(owed_, 1);
         return;
       }
-      if (word == 0) {
-        Fail(4, "a word is zero at index " + std::to_string(index) + ", and no word may be");
-        owed_ = 0;
-        return;
-      }
+      // A zero among a record's words is data: an event has many, a blob pads
+      // with them, and V8 stores each word before it counts it as finished.
+      // Only a word outside a record cannot be zero.
       if (position_ == 0 && (kind_ == kKindCheckpoint || kind_ == kKindStreamEnd) &&
           word != header_index_) {
         Fail(3, std::string(kind_ == kKindCheckpoint ? "a checkpoint" : "a stream_end") +

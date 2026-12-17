@@ -124,6 +124,7 @@ fn instructions_name_only_real_tools() {
     for tool in [
         "get_session_context",
         "get_session_summary",
+        "get_session_completeness",
         "get_events",
         "get_requests",
         "get_request_headers",

@@ -581,6 +581,23 @@ observer the Console installs only while exceptions are watched. Each hook
 costs one relaxed load while disarmed. See
 [native debugger observation v1](../../../protocol/native-debugger-observation-v1.md).
 
+## Stream end records (contract only)
+
+A stored session can say whether it is complete only if the browser reports,
+for each event stream it numbered, the first and last sequence number it
+issued and how many of those numbers stand for events that never reached the
+broker. The record is `capture_stream_end` (type 54, category `runtime`, a
+64-byte payload), written when a stream ends: by the producer at a clean stop,
+or by the browser process for a renderer that exited, from the renderer's
+shared memory, with `stream_process_id` naming that renderer. The layout, the
+ledger `issued = stored + queue_drops + burned + refused` and the reasons are in
+[capture completeness v1](../../../protocol/capture-completeness-v1.md); the
+overlay that writes it is not part of this tree yet. Until it is, a session
+from this browser reads `incomplete` with `browser_end_missing`, which is true.
+Each request body the browser reads burns one sequence number in builds
+through v0.6.0; a writer reports those in `burned_sequences` so they are not
+read as loss.
+
 ## Pausing debugger (experiment)
 
 These sources merged by maintainer decision without `make brave-probe-check`.

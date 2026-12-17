@@ -458,6 +458,122 @@
         }
       }
     },
+    "/api/session/completeness": {
+      "get": {
+        "operationId": "get_session_completeness",
+        "summary": "Say whether the stored session holds everything its capture produced",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), or incomplete. Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. The ledger issued = stored + queue_drops + burned + refused per stream sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and does not blame the one number each request body burns in browsers through v0.6.0. A stream the browser never reported the end of is unproven (browser_end_missing), never complete. A session recorded before these records existed is incomplete with causes that say so, not an error. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "tags": [
+          "health"
+        ],
+        "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "required": false,
+            "description": "Exact server ETag from a previous response.",
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful response.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionCompleteness"
+                }
+              }
+            },
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid, duplicate or unknown query parameter.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Host/Origin/Sec-Fetch-Site rejected.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "Store, read, validation, or internal failure.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "ETag unchanged; no response body.",
+            "headers": {
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the stored events through the event index, the stop records and configuration beside the stores, and probes the writers' lock files with a non-blocking shared lock released at once. No browser mutation is requested and nothing is written. Not one atomic snapshot.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/session_summary/completeness.rs",
+              "symbol": "completeness"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/session/actions": {
       "post": {
         "operationId": "session_action",
@@ -2557,7 +2673,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, gap. An unknown name matches nothing.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, gap. An unknown name matches nothing.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -3734,7 +3850,7 @@
             "name": "type",
             "in": "query",
             "required": false,
-            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, gap. An unknown name matches nothing.",
+            "description": "Comma-separated event types to keep, at most 16 exact names: api_call, property_read, module_compiled, module_instantiated, request_started, request_initiated, request_redirected, response_started, response_completed, request_completed, request_failed, request_body, request_target, artifact_captured, artifact_capture_failed, vm_finding, vm_dispatch_sample, wasm_dispatch_observation, wasm_indirect_observation, wasm_guest_dispatch, wasm_guest_invocation, js_dispatch_observation, js_invocation_start, js_invocation_settle, js_invocation_request, wasm_execution_outcome, wasm_dispatch_overflow, wasm_indirect_overflow, request_headers, response_headers, cookie_list, response_body, request_initiator_stack, script_identity, capture_exclusion, tab_set, request_tab_link, script_cookie, request_watch_match, listener_dispatch, timer_observation, csp_violation, exception_observation, dom_mutation, navigation_initiator_stack, navigation_initiator_link, async_task_stack, request_extension_link, script_compiled, memory_cache_reuse, broker_refusal, capture_stream_end, gap. An unknown name matches nothing.",
             "schema": {
               "type": "string",
               "maxLength": 1040
@@ -38942,7 +39058,8 @@
               "request_extension_link",
               "script_compiled",
               "memory_cache_reuse",
-              "broker_refusal"
+              "broker_refusal",
+              "capture_stream_end"
             ]
           },
           "status_code": {
@@ -46186,6 +46303,145 @@
             }
           }
         },
+      "CompletenessCause": {
+        "type": "object",
+        "required": [
+          "code",
+          "certainty",
+          "message"
+        ],
+        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end.",
+        "properties": {
+          "code": {
+            "type": "string",
+            "description": "Stable name of the cause, for example capture_running, broker_stop_missing, broker_not_stopped, store_write_failed, torn_last_record, store_truncated, evidence_cleared, browser_end_missing, stream_records_missing, queue_drops, receiver_not_stopped, artifact_streams_lost, captures_disabled. protocol/capture-completeness-v1.md lists them all."
+          },
+          "certainty": {
+            "type": "string",
+            "enum": [
+              "loss",
+              "unproven",
+              "exclusion"
+            ],
+            "description": "loss: evidence proven absent. unproven: a record needed to show completeness is missing, so no claim can be made. exclusion: left out on purpose and named."
+          },
+          "message": {
+            "type": "string"
+          },
+          "count": {
+            "$ref": "#/components/schemas/Uint64String"
+          }
+        }
+      },
+      "SessionCompleteness": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "protocol_version",
+          "schema",
+          "verdict",
+          "capture",
+          "summary",
+          "causes",
+          "streams"
+        ],
+        "properties": {
+          "protocol_version": {
+            "const": 1,
+            "type": "integer"
+          },
+          "schema": {
+            "const": "reb-capture-completeness-v1",
+            "type": "string"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "complete",
+              "complete_with_named_exclusions",
+              "incomplete"
+            ],
+            "description": "complete only when there is no cause at all. complete_with_named_exclusions when every cause is a named exclusion. incomplete when any cause is a loss or unproven."
+          },
+          "capture": {
+            "type": "string",
+            "enum": [
+              "live",
+              "ended_clean",
+              "ended_unclean",
+              "unknown"
+            ],
+            "description": "How the broker ended, from its stop record and the lock a running broker holds. live: counts are not final."
+          },
+          "summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "losses",
+              "unproven",
+              "exclusions"
+            ],
+            "properties": {
+              "losses": {
+                "$ref": "#/components/schemas/Uint64String"
+              },
+              "unproven": {
+                "$ref": "#/components/schemas/Uint64String"
+              },
+              "exclusions": {
+                "$ref": "#/components/schemas/Uint64String"
+              }
+            }
+          },
+          "causes": {
+            "type": "array",
+            "description": "Losses first, then unproven, then exclusions; each in code order.",
+            "items": {
+              "$ref": "#/components/schemas/CompletenessCause"
+            }
+          },
+          "streams": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "reported",
+              "unreported",
+              "listed",
+              "omitted"
+            ],
+            "description": "The browser's event streams: those whose end record was stored and those with none, at most 16 listed. A reported stream shows its first and last sequence, how many numbers it issued and how many the store holds, its own counts of dropped, burned and refused numbers, and how many are missing beyond them.",
+            "properties": {
+              "reported": {
+                "$ref": "#/components/schemas/Uint64String"
+              },
+              "unreported": {
+                "$ref": "#/components/schemas/Uint64String"
+              },
+              "listed": {
+                "type": "array",
+                "items": {
+                  "type": "object"
+                }
+              },
+              "omitted": {
+                "$ref": "#/components/schemas/Uint64String"
+              }
+            }
+          },
+          "broker": {
+            "type": "object",
+            "description": "The broker's stop record as far as the verdict reads it: state, reason, counters, durability and drain."
+          },
+          "receiver": {
+            "type": "object",
+            "description": "The artifact receiver's stop record as far as the verdict reads it, or its state when there is none."
+          },
+          "sources": {
+            "type": "object",
+            "description": "Whether each record the verdict reads is present, absent or unreadable: broker_stop, receiver_stop, configuration and clear_journal."
+          }
+        }
+      },
       "SessionSummary": {
         "type": "object",
         "additionalProperties": false,
@@ -46204,7 +46460,8 @@
           "capture_state",
           "exclusions",
           "request_tabs",
-          "response_bodies"
+          "response_bodies",
+          "completeness"
         ],
         "properties": {
           "protocol_version": {
@@ -46675,6 +46932,60 @@
               }
             }
           },
+            "completeness": {
+              "type": "object",
+              "additionalProperties": false,
+              "description": "The short form of get_session_completeness at the same index position: the verdict, how the capture ended and the cause codes that decide it. Read get_session_completeness for the counts, streams and evidence behind each cause.",
+              "required": [
+                "verdict",
+                "capture",
+                "losses",
+                "unproven",
+                "exclusions",
+                "read"
+              ],
+              "properties": {
+                "verdict": {
+                  "type": "string",
+                  "enum": [
+                    "complete",
+                    "complete_with_named_exclusions",
+                    "incomplete"
+                  ]
+                },
+                "capture": {
+                  "type": "string",
+                  "enum": [
+                    "live",
+                    "ended_clean",
+                    "ended_unclean",
+                    "unknown"
+                  ]
+                },
+                "losses": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "unproven": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "exclusions": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "read": {
+                  "const": "get_session_completeness",
+                  "type": "string"
+                }
+              }
+            },
             "response_bodies": {
               "type": "object",
               "additionalProperties": false,

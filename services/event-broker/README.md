@@ -157,6 +157,26 @@ Run `make e2e` to validate deterministic ingestion and evidence storage without
 launching Brave. Run `make live` after a complete custom
 Brave app build to start the broker, Origin Trace, and Brave as one session.
 
+## Stop record
+
+As its last act the broker rewrites `<event store>.broker-stop-v1.json`, a
+fixed 4096-byte file it created with its blocks allocated when it started, so a
+full disk cannot stop the final write and a killed broker leaves the
+`running` record it began with. It holds the final counters (received, stored,
+expired, category-rejected, queue drops, sequence gaps, evictions, saturation),
+how the broker ended, whether the data reached the medium, and the drain
+outcome. On SIGUSR1, SIGTERM, SIGINT or the session deadline the broker keeps
+reading its socket until end of stream, 250 ms of silence or a 2 second bound,
+so the browser's final `capture_stream_end` records are not lost to the stop.
+It syncs the event store at least once a second and uses `F_FULLFSYNC` once at
+the end on macOS. A store write error ends the broker with reason
+`store_write_error` in that record, not only on stderr. The format and how a
+reader uses it are in [capture completeness
+v1](../../protocol/capture-completeness-v1.md).
+
+The browser's `capture_stream_end` record (type 54) is stored like any valid
+record but is exempt from the category mask and the session deadline.
+
 ## Store ownership
 
 Every configured output has an immutable mode-0600 `<basename>.reb-lock-v1`

@@ -126,6 +126,18 @@ no newline, which only an interrupted append leaves and which was never
 acknowledged, is cut back to the last complete record. The receiver reports the
 removed byte count on stderr after `Artifact store ready`.
 
+## Stop record
+
+The receiver keeps `receiver-stop-v1.json` in its store: a fixed 4096-byte file
+created with its blocks allocated at start and rewritten in place as the last
+act, after a final `F_FULLFSYNC` of the manifest and the store directories. It
+counts the streams the receiver opened, finished, aborted and abandoned (and
+those dropped after a refused frame or still open at the stop), the artifacts
+accepted and refused by reason, and what it recovered from an earlier killed
+receiver. A killed receiver leaves the `running` record it began with and its
+half-written `artifact-<id>.part` streams, which a reader counts as lost. See
+[capture completeness v1](../../protocol/capture-completeness-v1.md).
+
 ## Store ownership
 
 `ArtifactReceiver` itself holds the immutable mode-0600 `evidence.reb-lock-v1`

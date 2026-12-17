@@ -95,6 +95,12 @@ interface NativeProbeClient {
   // The browser copied out a generated artifact's content, so the renderer may
   // send that many more bytes against kNativeRendererArtifactCreditBytes.
   ReleaseArtifactCredit(uint64 bytes);
+  // The answer for the script or module text sent as the artifact of the
+  // compiled-script record whose sequence number is creator_event_id: the
+  // receiver stored it (stored), or it was refused or lost. A later record may
+  // say its text is a duplicate only after a stored answer
+  // (protocol/native-compiled-scripts-v3.md).
+  NativeSourceArtifactSettled(uint64 creator_event_id, bool stored);
 };
 
 // One physical br_table execution (protocol/native-wasm-dispatch-v1.md).

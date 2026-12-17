@@ -1378,11 +1378,12 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifact(
     std::uint64_t parent_artifact_id,
     std::function<void()> on_refused,
     base::ScopedClosureRunner content_released,
-    std::uint32_t creator_process_id) {
+    std::uint32_t creator_process_id,
+    std::function<void()> on_stored) {
   const std::uint64_t artifact_id = CaptureGeneratedArtifactInternal(
       kind, capture_origin, creator_event_id, execution_context_id, frame_id, source_url,
       std::move(content), parent_artifact_id, false, on_refused, std::move(content_released),
-      creator_process_id);
+      creator_process_id, std::move(on_stored));
   if (artifact_id == 0 && on_refused) {
     on_refused();
   }
@@ -1401,7 +1402,8 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
     const bool native_wasm_runtime,
     std::function<void()> on_refused,
     base::ScopedClosureRunner content_released,
-    const std::uint32_t creator_process_id) {
+    const std::uint32_t creator_process_id,
+    std::function<void()> on_stored) {
   const bool is_runtime_typed_array =
       kind == NativeArtifactKind::kBytecodeBuffer &&
       capture_origin == NativeArtifactCaptureOrigin::kRuntimeTypedArray;
@@ -1531,7 +1533,8 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
                          .parent_event_id = parent_event,
                          .creator_process_id = creator_process_id,
                          .result_category = result_category,
-                         .on_refused = std::move(on_refused)};
+                         .on_refused = std::move(on_refused),
+                         .on_stored = std::move(on_stored)};
   if (content.size() > kNativeArtifactStreamChunkBytes) {
     // Larger content streams from the renderer's buffer as the pool drains,
     // so the browser holds that buffer, never a second whole copy. Each frame
@@ -1664,6 +1667,9 @@ void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,
                                                const std::string& detail) noexcept {
   if (context.on_refused && !accepted) {
     context.on_refused();
+  }
+  if (context.on_stored && accepted) {
+    context.on_stored();
   }
   if (context.shared_block) {
     NativeNetworkCaptureSink::Get().HeaderBlockSettled(artifact_id, accepted);

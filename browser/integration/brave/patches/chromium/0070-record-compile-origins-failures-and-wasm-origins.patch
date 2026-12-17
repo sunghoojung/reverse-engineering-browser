@@ -41,7 +41,7 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..6e31fa8 100644
+index 386d9fa..0c4ae0e 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -32,6 +32,7 @@
@@ -348,7 +348,7 @@ index 386d9fa..6e31fa8 100644
  }
  
  struct PendingRuntimeBuffer {
-@@ -1604,6 +1771,32 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
+@@ -1604,6 +1771,34 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
  
  }  // namespace
  
@@ -358,7 +358,8 @@ index 386d9fa..6e31fa8 100644
 +    const std::string_view script_url,
 +    const std::uint32_t start_line,
 +    const std::uint32_t start_column,
-+    const std::int32_t world_id) {
++    const std::int32_t world_id,
++    const bool is_module) {
 +  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
 +  if (!sink.IsArtifactCaptureEnabled()) {
 +    return;
@@ -371,17 +372,18 @@ index 386d9fa..6e31fa8 100644
 +                       facts.stack_creator_position);
 +  reb::NativeCompiledScript compiled;
 +  std::string handler_attribute;
-+  reb::NativeFillOversizedScript(compiled, source, script_url, start_line,
-+                                 start_column, facts,
-+                                 reb::NativeCompiledScriptScope::Current(),
-+                                 handler_attribute);
++  reb::NativeFillOversizedScript(
++      compiled, source, script_url, start_line, start_column, facts,
++      reb::NativeCompiledScriptScope::Current(), handler_attribute,
++      is_module ? reb::NativeCompiledScriptKind::kModule
++                : reb::NativeCompiledScriptKind::kScript);
 +  sink.RecordCompiledScript(compiled);
 +}
 +
  void V8Initializer::MessageHandlerInMainThread(v8::Local<v8::Message> message,
                                                 v8::Local<v8::Value> data) {
    DCHECK(IsMainThread());
-@@ -2243,7 +2436,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+@@ -2243,7 +2438,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
        CaptureWasmCallIndirectDispatch, NativeWasmCallIndirectDispatchEnabled);
    isolate->SetCompiledScriptCallback(CaptureCompiledScript,
                                       NativeCompiledScriptCaptureEnabled);
@@ -392,7 +394,7 @@ index 386d9fa..6e31fa8 100644
                                          NativeWasmBrTableDispatchEnabled);
    isolate->SetWasmGuestDispatchCallback(
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
-index 7a85620..92ef659 100644
+index 7a85620..81f941f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 @@ -26,11 +26,18 @@
@@ -414,7 +416,7 @@ index 7a85620..92ef659 100644
  namespace blink {
  
  class ExecutionContext;
-@@ -94,6 +101,17 @@ class CORE_EXPORT V8Initializer {
+@@ -94,6 +101,18 @@ class CORE_EXPORT V8Initializer {
        v8::Local<v8::Promise::Resolver> resolver,
        v8::Local<v8::Value> compilation_result,
        v8::WasmAsyncSuccess success);
@@ -428,12 +430,13 @@ index 7a85620..92ef659 100644
 +                                    std::string_view script_url,
 +                                    std::uint32_t start_line,
 +                                    std::uint32_t start_column,
-+                                    std::int32_t world_id);
++                                    std::int32_t world_id,
++                                    bool is_module = false);
  };
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
-index 6a843e5..3e03966 100644
+index 6a843e5..9357c4b 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 @@ -26,9 +26,16 @@
@@ -544,7 +547,7 @@ index 6a843e5..3e03966 100644
      V8ThrowException::ThrowError(isolate, "Source file too large.");
      return v8::Local<v8::Script>();
    }
-@@ -467,6 +550,10 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
+@@ -467,6 +550,29 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
      v8::ScriptCompiler::CompileOptions compile_options,
      v8::ScriptCompiler::NoCacheReason no_cache_reason,
      const ReferrerScriptInfo& referrer_info) {
@@ -552,6 +555,25 @@ index 6a843e5..3e03966 100644
 +  // body by its URL and digest.
 +  const reb::NativeCompiledScriptScope reb_origin_scope(
 +      NativeCompiledScriptOriginOf(params.SourceLocationType()));
++  if (params.GetSourceText().length() >= v8::String::kMaxLength) {
++    // V8 is never asked, so its compile callback never fires. The page still
++    // loaded a module, so the failure is recorded here with the whole text, as
++    // it is for a classic script.
++    ScriptState* script_state =
++        ScriptState::MaybeFrom(isolate, isolate->GetCurrentContext());
++    if (ExecutionContext* execution_context =
++            script_state ? ExecutionContext::From(script_state) : nullptr) {
++      NativeParkableStringSource source(params.GetSourceText());
++      const std::string url = params.SourceURL().Utf8();
++      V8Initializer::RecordOversizedScript(
++          *execution_context, source, url,
++          static_cast<std::uint32_t>(start_position.line_.ZeroBasedInt()),
++          static_cast<std::uint32_t>(start_position.column_.ZeroBasedInt()),
++          script_state->World().GetWorldId(), /*is_module=*/true);
++    }
++    V8ThrowException::ThrowError(isolate, "Source file too large.");
++    return v8::MaybeLocal<v8::Module>();
++  }
    const String file_name = params.SourceURL();
    constexpr const char* kTraceEventCategoryGroup = "v8,devtools.timeline";
    TRACE_EVENT_BEGIN(kTraceEventCategoryGroup, "v8.compileModule", "fileName",

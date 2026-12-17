@@ -19,6 +19,7 @@
 #include "base/location.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/task/single_thread_task_runner.h"
+#include "base/threading/platform_thread.h"
 #include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
@@ -88,6 +89,11 @@ void NativeProbeTransport::BindClient(
     mojo::PendingAssociatedReceiver<mojom::NativeProbeClient> receiver) {
   receiver_.reset();
   receiver_.Bind(std::move(receiver));
+  // The renderer's main thread handles the browser's answers, among them the
+  // return of artifact credit, so it is the one thread that never waits for
+  // credit (NativeProbeSink::SetCreditReceiverThread).
+  NativeProbeSink::Get().SetCreditReceiverThread(
+      static_cast<std::uint64_t>(base::PlatformThread::CurrentId().raw()));
 }
 
 void NativeProbeTransport::Configure(const std::uint64_t session_id,
@@ -224,6 +230,11 @@ void NativeProbeTransport::NativeStackArtifactRefused(const std::uint64_t creato
 
 void NativeProbeTransport::ReleaseArtifactCredit(const std::uint64_t bytes) {
   NativeProbeSink::Get().ReleaseArtifactCredit(bytes);
+}
+
+void NativeProbeTransport::NativeSourceArtifactSettled(const std::uint64_t creator_event_id,
+                                                       const bool stored) {
+  NativeProbeSink::Get().SourceArtifactSettled(creator_event_id, stored);
 }
 
 void NativeProbeTransport::NativeGuestModuleStatus(const std::uint64_t wasm_capture_epoch,

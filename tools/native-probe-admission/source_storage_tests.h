@@ -1,0 +1,366 @@
+// What a record may say about a text it did not send, and what a thread does
+// when the browser has not returned the credit for one it did.
+#pragma once
+
+#include <chrono>
+#include <thread>
+
+#include "compiled_script_tests.h"
+#include "refused_compile_tests.h"
+
+namespace {
+using SteadyClock = std::chrono::steady_clock;
+
+reb::CompiledScriptPayload LastScriptRecord() {
+  for (auto event = compiled_events.rbegin(); event != compiled_events.rend(); ++event) {
+    if (event->header.type == reb::NativeProbeType::kScriptCompiled) {
+      reb::CompiledScriptPayload payload;
+      assert(reb::DecodeCompiledScriptPayload(event->inline_payload, payload));
+      return payload;
+    }
+  }
+  assert(false);
+  return {};
+}
+std::size_t GapsNamed(std::string_view reason) {
+  return static_cast<std::size_t>(std::count_if(
+      compiled_events.begin(), compiled_events.end(), [reason](const NativeProbeEvent& event) {
+        return event.header.type == reb::NativeProbeType::kArtifactCaptureFailed &&
+               PayloadText(event) == reason;
+      }));
+}
+// A text that takes all the credit: one allocation for the whole run, read in
+// place, because the sink admits any one text when none is held.
+NativeCompiledScript CreditHog(std::uint32_t script_id) {
+  static const std::vector<std::uint8_t> bytes(kCredit, 'b');
+  auto script = CompiledScript(NativeCompiledScriptKind::kScript, script_id, ScriptBytes(1));
+  script.lazy_source = nullptr;
+  script.source = bytes;
+  script.source_length = bytes.size();
+  return script;
+}
+// Records one text on another thread, as a worker's compile does, and says how
+// long it took and what it was told.
+struct ThreadedRecord final {
+  std::uint8_t retention = 0;
+  std::chrono::milliseconds took{0};
+};
+ThreadedRecord RecordOnWorker(std::uint32_t script_id, std::span<const std::uint8_t> source) {
+  ThreadedRecord result;
+  std::thread worker([&] {
+    base::test_thread_id = 2;
+    const auto start = SteadyClock::now();
+    sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, script_id, source));
+    result.took = std::chrono::duration_cast<std::chrono::milliseconds>(SteadyClock::now() - start);
+  });
+  worker.join();
+  result.retention = RetentionOf(LastScriptRecord());
+  return result;
+}
+}  // namespace
+
+// `duplicate` names bytes the store holds. A text that was sent is stored only
+// when the browser says so, so until then a repeat is sent again, a refused
+// text is sent again, and an answer for nothing this renderer sent changes
+// nothing.
+void SourceDuplicateNeedsTheBrowsersAnswer() {
+  ConfigureCompiledScripts(true);
+  answer_compiled_sources_stored = false;
+  const auto text = ScriptBytes(41);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 700, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  // Sent, not answered: the same text is sent again, not called a duplicate.
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 701, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  assert(compiled_sources.size() == 2);
+  // The first one is refused: nothing is stored yet.
+  sink.SourceArtifactSettled(compiled_sources[0].creator_event_id, false);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 702, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  assert(compiled_sources.size() == 3);
+  // An answer for a record this renderer never sent, or for one already
+  // answered, is nothing.
+  sink.SourceArtifactSettled(0xFFFFFFFFULL, true);
+  sink.SourceArtifactSettled(compiled_sources[0].creator_event_id, true);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 703, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  assert(compiled_sources.size() == 4);
+  // The second is stored: now a repeat is a duplicate and sends nothing.
+  sink.SourceArtifactSettled(compiled_sources[1].creator_event_id, true);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 704, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kDuplicate));
+  assert(compiled_sources.size() == 4);
+  // Another text is not the stored one.
+  const auto other = ScriptBytes(42);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 705, other));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  // A text the transport dropped is not waiting for an answer.
+  refuse_compiled_sources = true;
+  const auto dropped = ScriptBytes(43);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 706, dropped));
+  refuse_compiled_sources = false;
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 707, dropped));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  // A new capture knows nothing the old one was told.
+  ReconfigureCompiledScripts(true);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 708, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+}
+
+// A complete recording uses the same rule, so a module of 30 MiB is sent once,
+// not every time, and is never called a duplicate before it is stored.
+void SourceCompleteRecordingSendsAStoredTextOnce() {
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  const auto text = ScriptBytes(51);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 710, text));
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 711, text));
+  assert(compiled_sources.size() == 2);
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  sink.SourceArtifactSettled(compiled_sources[0].creator_event_id, true);
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 712, text));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kDuplicate));
+  assert(compiled_sources.size() == 2);
+}
+
+// The table compares the whole digest, and never takes a slot another thread is
+// writing for a match.
+void SourceStoredTableComparesTheWholeDigest() {
+  static reb::NativeStoredSources table;
+  reb::NativeStoredSources::Digest a{};
+  for (std::size_t i = 0; i < a.size(); ++i) {
+    a[i] = static_cast<std::uint8_t>(i + 1);
+  }
+  assert(!table.IsStored(2, a));
+  table.Sent(2, 9, a);
+  assert(!table.IsStored(2, a));
+  table.Stored(2, 9);
+  assert(table.IsStored(2, a));
+  // Same first word, so the same slot, and any later byte different.
+  for (std::size_t i = 8; i < a.size(); ++i) {
+    auto b = a;
+    b[i] = static_cast<std::uint8_t>(b[i] ^ 0x80U);
+    assert(!table.IsStored(2, b));
+  }
+  // Another configuration, and another answer for the same record.
+  assert(!table.IsStored(4, a));
+  table.Stored(2, 9);
+  table.Forget(2, 9);
+  assert(table.IsStored(2, a));
+  // An answer under another generation is not this entry's.
+  reb::NativeStoredSources::Digest c = a;
+  c[31] = 0;
+  table.Sent(2, 10, c);
+  table.Stored(4, 10);
+  assert(!table.IsStored(2, c) && !table.IsStored(4, c));
+  table.Stored(2, 10);
+  assert(table.IsStored(2, c));
+}
+
+// Writers, answers and readers at once: a digest nobody stored is never found.
+void SourceStoredTableNeverClaimsAnUnstoredDigest() {
+  static reb::NativeStoredSources table;
+  std::atomic<bool> stop{false};
+  std::atomic<std::uint64_t> false_claims{0};
+  const auto digest_of = [](std::uint64_t value, std::uint8_t tail) {
+    reb::NativeStoredSources::Digest digest{};
+    for (std::size_t i = 0; i < 8; ++i) {
+      digest[i] = static_cast<std::uint8_t>(value >> (8 * i));
+    }
+    digest[31] = tail;
+    return digest;
+  };
+  std::vector<std::thread> threads;
+  for (std::uint64_t writer = 0; writer < 3; ++writer) {
+    threads.emplace_back([&, writer] {
+      for (std::uint64_t i = 0; i < 20000; ++i) {
+        // Only tail 7 is ever stored; the same first words are stored with it.
+        const auto digest = digest_of(i % 64, 7);
+        const std::uint64_t sequence = writer * 100000 + i;
+        table.Sent(2, sequence, digest);
+        table.Stored(2, sequence);
+      }
+    });
+  }
+  threads.emplace_back([&] {
+    while (!stop.load()) {
+      for (std::uint64_t i = 0; i < 64; ++i) {
+        if (table.IsStored(2, digest_of(i, 9))) {
+          false_claims.fetch_add(1);
+        }
+      }
+    }
+  });
+  for (std::size_t i = 0; i + 1 < threads.size(); ++i) {
+    threads[i].join();
+  }
+  stop.store(true);
+  threads.back().join();
+  assert(false_claims.load() == 0);
+  // What was stored is found, in the end.
+  assert(table.IsStored(2, digest_of(63, 7)) || table.IsStored(2, digest_of(0, 7)));
+}
+
+// In a complete recording a thread that is allowed to wait waits for the browser
+// to return credit, and gets it, instead of dropping the text.
+void SourceCompleteRecordingWaitsForCredit() {
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  // One text takes all the credit: the harness holds it, as a browser that has
+  // not copied it out yet does.
+  sink.RecordCompiledScript(CreditHog(720));
+  assert(RetentionOf(LastScriptRecord()) == Value(Retention::kQueued));
+  std::thread releaser([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(150));
+    sink.ReleaseArtifactCredit(kCredit);
+  });
+  const auto text = ScriptBytes(61, 1000);
+  const ThreadedRecord record = RecordOnWorker(721, text);
+  releaser.join();
+  assert(record.retention == Value(Retention::kQueued));
+  assert(record.took >= std::chrono::milliseconds(100));
+  assert(GapsNamed("compiled_script_source_backlog") == 0);
+}
+
+// The thread that handles the browser's answers is the one that returns credit,
+// so it never waits. A passive session never waits either, and a configuration
+// that ends the capture ends the wait.
+void SourceNoWaitWhereItCouldNotEnd() {
+  const auto text = ScriptBytes(62, 1000);
+  const auto backlog = Value(Retention::kTransferBacklog);
+  // The receiver thread, complete recording.
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  sink.RecordCompiledScript(CreditHog(730));
+  auto start = SteadyClock::now();
+  sink.RecordCompiledScript(CompiledScript(NativeCompiledScriptKind::kScript, 731, text));
+  assert(SteadyClock::now() - start < std::chrono::milliseconds(500));
+  assert(RetentionOf(LastScriptRecord()) == backlog);
+  assert(GapsNamed("compiled_script_source_backlog") == 1);
+  // A worker in a passive session.
+  ConfigureCompiledScripts(true, false);
+  answer_compiled_sources_stored = false;
+  sink.RecordCompiledScript(CreditHog(732));
+  ThreadedRecord record = RecordOnWorker(733, text);
+  assert(record.retention == backlog && record.took < std::chrono::milliseconds(500));
+  // A worker when the receiver thread is not known.
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  sink.SetCreditReceiverThread(0);
+  sink.RecordCompiledScript(CreditHog(734));
+  record = RecordOnWorker(735, text);
+  assert(record.retention == backlog && record.took < std::chrono::milliseconds(500));
+  sink.SetCreditReceiverThread(1);
+  // A worker whose capture is replaced while it waits stops waiting.
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  sink.RecordCompiledScript(CreditHog(736));
+  std::thread replacer([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    ReconfigureCompiledScripts(true, false);
+  });
+  record = RecordOnWorker(737, text);
+  replacer.join();
+  // The record belongs to the capture that ended, so none is made for it; what
+  // matters is that the thread was not held for the whole wait.
+  assert(record.took < std::chrono::milliseconds(2000));
+}
+
+// A browser that never returns the credit does not hold a thread forever, or
+// for every text: one wait runs out, the session is told, and no thread waits
+// again in that capture.
+void SourceCreditWaitEndsAndSaysSo() {
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  sink.RecordCompiledScript(CreditHog(740));
+  const auto text = ScriptBytes(63, 1000);
+  ThreadedRecord record = RecordOnWorker(741, text);
+  assert(record.retention == Value(Retention::kTransferBacklog));
+  assert(record.took >= std::chrono::milliseconds(2500) &&
+         record.took < std::chrono::milliseconds(6000));
+  assert(GapsNamed("complete_recording_credit_wait_expired") == 1);
+  record = RecordOnWorker(742, text);
+  assert(record.retention == Value(Retention::kTransferBacklog));
+  assert(record.took < std::chrono::milliseconds(500));
+  assert(GapsNamed("complete_recording_credit_wait_expired") == 1);
+  // The next capture may wait again.
+  ConfigureCompiledScripts(true, true);
+  answer_compiled_sources_stored = false;
+  sink.RecordCompiledScript(CreditHog(743));
+  std::thread releaser([] {
+    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+    sink.ReleaseArtifactCredit(kCredit);
+  });
+  record = RecordOnWorker(744, text);
+  releaser.join();
+  assert(record.retention == Value(Retention::kQueued));
+}
+
+// A page that retries the same refused text in a loop costs a few full reads,
+// not one each: after four, the same thread's refusals of a text of that length
+// and sample are recorded unread, and say so.
+void RefusedRepeatedTextIsReadOnlyAFewTimes() {
+  ConfigureCompiledScripts(true);
+  CountingText same(std::u16string(40000, u'x'));
+  const auto refuse = [&](CountingText& text) {
+    const auto before = text.reads;
+    sink.RecordCompiledScript(RefusedEvalOf(text, 5, 9));
+    return text.reads - before;
+  };
+  for (int i = 0; i < 4; ++i) {
+    assert(refuse(same) > 8);
+    const auto payload = LastScriptRecord();
+    assert(payload.flags == 0 && RetentionOf(payload) != Value(Retention::kUnavailable));
+    assert(payload.source_length == 40000);
+  }
+  // From the fifth on: eight small reads of a sample, nothing else.
+  for (int i = 0; i < 3; ++i) {
+    assert(refuse(same) == 8);
+    const auto payload = LastScriptRecord();
+    assert((payload.flags & reb::kCompiledScriptFlagTextNotRead) != 0);
+    assert(RetentionOf(payload) == Value(Retention::kUnavailable));
+    assert(payload.source_length == 40000 && payload.lone_surrogate_count == 0);
+    assert(std::all_of(payload.source_sha256.begin(), payload.source_sha256.end(),
+                       [](std::byte b) { return b == std::byte{0}; }));
+  }
+  // Another text of the same length, told apart by its sample, is read again.
+  CountingText other(std::u16string(40000, u'x'));
+  other.text_[0] = u'y';
+  assert(refuse(other) > 8);
+  assert((LastScriptRecord().flags & reb::kCompiledScriptFlagTextNotRead) == 0);
+  // A text that is short enough to be cheap is always read.
+  CountingText shorter(std::u16string(30000, u'x'));
+  for (int i = 0; i < 8; ++i) {
+    // Read whole each time: eight chunks at least, never a sample.
+    assert(refuse(shorter) >= 8);
+    assert((LastScriptRecord().flags & reb::kCompiledScriptFlagTextNotRead) == 0);
+  }
+  // A complete recording reads every text, every time.
+  ConfigureCompiledScripts(true, true);
+  for (int i = 0; i < 10; ++i) {
+    assert(refuse(same) > 8);
+    const auto payload = LastScriptRecord();
+    assert((payload.flags & reb::kCompiledScriptFlagTextNotRead) == 0);
+    assert(payload.source_length == 40000);
+  }
+}
+
+// A text too long for a V8 string never reaches V8, so Blink fills the record
+// itself, for a classic script and for a module alike.
+void OversizedScriptAndModuleAreRecords() {
+  ConfigureCompiledScripts(true);
+  CountingText text(std::u16string(100, u'a'));
+  for (const auto kind : {NativeCompiledScriptKind::kScript, NativeCompiledScriptKind::kModule}) {
+    NativeCompiledScript script;
+    std::string attribute;
+    reb::NativeFillOversizedScript(script, text, "https://owned.test/big.js", 3, 4,
+                                   TestCompileFacts(), reb::NativeCompiledScriptOriginInfo{},
+                                   attribute, kind);
+    sink.RecordCompiledScript(script);
+    const auto payload = LastScriptRecord();
+    assert(payload.kind == static_cast<std::uint8_t>(kind));
+    assert(payload.outcome == static_cast<std::uint8_t>(reb::CompiledScriptOutcome::kFailed));
+    assert(payload.start_line == 3 && payload.start_column == 4 && payload.script_id == 0);
+    assert(payload.source_length == 100);
+  }
+}

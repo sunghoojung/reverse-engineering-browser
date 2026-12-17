@@ -175,6 +175,9 @@ class NativeArtifactCaptureSink final {
                                 base::ScopedClosureRunner content_released);
   // `on_refused`, if set, runs once when the artifact is refused or lost, so a
   // renderer that claimed it captured can stop claiming it for later repeats.
+  // `on_stored`, if set, runs once when the receiver stored it: the one answer
+  // that lets a renderer call a later repeat a duplicate. Exactly one of the
+  // two runs for an artifact of a capture that is still current.
   // `content_released` runs once `content` is dropped, on every path.
   std::uint64_t CaptureGeneratedArtifact(NativeArtifactKind kind,
                                          NativeArtifactCaptureOrigin capture_origin,
@@ -186,7 +189,8 @@ class NativeArtifactCaptureSink final {
                                          std::uint64_t parent_artifact_id = 0,
                                          std::function<void()> on_refused = {},
                                          base::ScopedClosureRunner content_released = {},
-                                         std::uint32_t creator_process_id = 0);
+                                         std::uint32_t creator_process_id = 0,
+                                         std::function<void()> on_stored = {});
 
   // UI sequence. Queues a request target whole; every loss after that is one
   // event parented to the creator.
@@ -266,6 +270,7 @@ class NativeArtifactCaptureSink final {
     // can share it by artifact ID.
     bool shared_block = false;
     std::function<void()> on_refused = {};
+    std::function<void()> on_stored = {};
     // A request body still being read: no record exists yet to parent a loss
     // to, so a report sets read_lost and OnRequestBodyRead records it, naming
     // a disk reserve refusal (read_status) as its own state.
@@ -368,7 +373,8 @@ class NativeArtifactCaptureSink final {
                                                  bool native_wasm_runtime,
                                                  std::function<void()> on_refused = {},
                                                  base::ScopedClosureRunner content_released = {},
-                                                 std::uint32_t creator_process_id = 0);
+                                                 std::uint32_t creator_process_id = 0,
+                                                 std::function<void()> on_stored = {});
 
   // The tee's observer: takes what the pool has room for and waits for the rest.
   std::size_t OnBodyData(std::uint64_t artifact_id,

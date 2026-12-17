@@ -69,6 +69,7 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
   void Disable() override;
   void NativeStackArtifactRefused(std::uint64_t creator_event_id) override;
   void ReleaseArtifactCredit(std::uint64_t bytes) override;
+  void NativeSourceArtifactSettled(std::uint64_t creator_event_id, bool stored) override;
   void NativeGuestModuleStatus(std::uint64_t wasm_capture_epoch,
                                std::uint64_t module_token,
                                bool accepted) override;

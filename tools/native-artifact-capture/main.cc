@@ -601,6 +601,7 @@ int main(int argc, char** argv) {
     NativeProbeHostBrowserInternalScope();
     NativeProbeHostWorkerTabLinks();
     NativeProbeHostStackRefusal();
+    NativeProbeHostSourceSettled();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
     RequestBodyPolicy(output);

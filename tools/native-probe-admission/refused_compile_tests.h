@@ -142,10 +142,13 @@ void RefusedCompileCreatorIsInTheIdentity() {
   assert(compiled_sources.size() == 1);
 }
 
-// A complete recording sends the text of every refusal, as it does for every
-// compile, so no copy depends on an earlier one.
+// A complete recording sends the text of every refusal until the browser says
+// it stored it, as it does for every compile, so no copy depends on an earlier
+// one that may yet be refused.
 void RefusedCompileCompleteRecordingSendsEveryText() {
   ConfigureCompiledScripts(true, true);
+  // The browser has not said it stored the text, so each repeat sends it again.
+  answer_compiled_sources_stored = false;
   const auto source = ScriptBytes(22);
   auto refused = CompiledScript(NativeCompiledScriptKind::kEval, 0, source);
   refused.outcome = NativeCompiledScriptOutcome::kBlocked;
@@ -169,14 +172,19 @@ void RefusedCompileHashesInChunksAndCopiesOnce() {
   ConfigureCompiledScripts(true);
   constexpr std::size_t kUnits = 1U << 20;
   CountingText text(std::u16string(kUnits, u'a'));
-  constexpr int kRepeats = 6;
+  // The fifth repeat from one thread is recorded without reading the text: see
+  // RefusedRepeatedTextIsReadOnlyAFewTimes. These four are read in full.
+  constexpr int kRepeats = 4;
   for (int i = 0; i < kRepeats; ++i)
     sink.RecordCompiledScript(RefusedEvalOf(text, 4, 9));
   assert(compiled_events.size() == kRepeats && compiled_sources.size() == 1);
   assert(compiled_sources[0].size == kUnits && compiled_sources[0].credit == kUnits);
-  assert(text.units_read == static_cast<std::uint64_t>(kRepeats + 1) * kUnits);
+  // Each pass is one hash and the first is also the copy; each refusal of a text
+  // this long also reads its sample, eight windows of eight units.
+  assert(text.units_read == static_cast<std::uint64_t>(kRepeats + 1) * kUnits + kRepeats * 64ULL);
   assert(text.reads ==
-         static_cast<std::uint64_t>(kRepeats + 1) * (kUnits / reb::kNativeSourceChunkUnits));
+         static_cast<std::uint64_t>(kRepeats + 1) * (kUnits / reb::kNativeSourceChunkUnits) +
+             kRepeats * 8ULL);
   const auto first = LastCompiledScript();
   assert(first.source_length == kUnits && RetentionOf(first) == Value(Retention::kDuplicate));
   assert(DigestIs(std::vector<std::uint8_t>(kUnits, 'a'), first.source_sha256));

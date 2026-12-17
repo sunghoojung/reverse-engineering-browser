@@ -25,6 +25,8 @@ struct CapturedScriptSource final {
   std::vector<std::uint8_t> bytes;
   std::size_t size = 0;
   std::uint64_t credit = 0;
+  // Where the sent bytes were read from, to tell a copy from the caller's own memory.
+  const std::uint8_t* address = nullptr;
 };
 
 constexpr std::uint64_t kCompiledContext = 77;
@@ -36,6 +38,10 @@ std::vector<CapturedScriptSource> compiled_sources;
 bool refuse_compiled_events = false;
 // The transport dropped the text (no host, or the capture changed).
 bool refuse_compiled_sources = false;
+// The harness plays the browser: it says each text it was sent is stored, as
+// the receiver does when it accepts it. A test of the answer turns this off and
+// answers by hand.
+bool answer_compiled_sources_stored = true;
 
 reb::NativeProbeEmitStatus CaptureCompiledEvent(const NativeProbeEvent& event,
                                                 std::uint64_t) noexcept {
@@ -63,7 +69,10 @@ bool CaptureCompiledSource(reb::NativeArtifactKind kind,
       {kind, origin, creator_event_id, execution_context_id, frame_id, std::string(url),
        content.size() <= 4096 ? std::vector<std::uint8_t>(content.begin(), content.end())
                               : std::vector<std::uint8_t>(),
-       content.size(), credit});
+       content.size(), credit, content.data()});
+  if (answer_compiled_sources_stored) {
+    sink.SourceArtifactSettled(creator_event_id, true);
+  }
   return true;
 }
 // A new configuration alone returns no credit.
@@ -79,6 +88,9 @@ void ConfigureCompiledScripts(bool capture_sources, bool complete_recording = fa
   compiled_sources.clear();
   refuse_compiled_events = false;
   refuse_compiled_sources = false;
+  answer_compiled_sources_stored = true;
+  // The thread that runs the tests is the one that handles the browser's answers.
+  sink.SetCreditReceiverThread(1);
   // The harness plays the browser: everything sent before has been copied out.
   sink.ReleaseArtifactCredit(std::numeric_limits<std::uint64_t>::max());
   ReconfigureCompiledScripts(capture_sources, complete_recording);
@@ -394,6 +406,8 @@ NativeCompiledScript FetchedScript(std::uint32_t id,
 // copy, and the mode exists so no copy depends on one.
 void CompiledScriptCompleteRecordingSendsEveryText() {
   ConfigureCompiledScripts(true, true);
+  // No answer yet: a text the browser has not said it stored is sent again.
+  answer_compiled_sources_stored = false;
   assert(sink.IsCompleteRecording());
   const auto source = ScriptBytes(7);
   // A fetched script: a response body carries it, and the text is sent anyway.

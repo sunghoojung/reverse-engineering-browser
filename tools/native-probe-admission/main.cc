@@ -2613,6 +2613,7 @@ void NativeWasmExecutionOutcomes() {
 #include "refused_compile_tests.h"
 #include "request_stack_tests.h"
 #include "script_cookie_tests.h"
+#include "source_storage_tests.h"
 #include "wasm_backlog_tests.h"
 #include "wasm_module_record_tests.h"
 
@@ -2740,6 +2741,15 @@ int main() {
   Run<&CompiledScriptLargerThanTheCredit>();
   Run<&CompiledScriptRefusedRecordKeepsNothing>();
   Run<&CompiledScriptCompleteRecordingSendsEveryText>();
+  Run<&SourceDuplicateNeedsTheBrowsersAnswer>();
+  Run<&SourceCompleteRecordingSendsAStoredTextOnce>();
+  Run<&SourceStoredTableComparesTheWholeDigest>();
+  Run<&SourceStoredTableNeverClaimsAnUnstoredDigest>();
+  Run<&SourceCompleteRecordingWaitsForCredit>();
+  Run<&SourceNoWaitWhereItCouldNotEnd>();
+  Run<&SourceCreditWaitEndsAndSaysSo>();
+  Run<&RefusedRepeatedTextIsReadOnlyAFewTimes>();
+  Run<&OversizedScriptAndModuleAreRecords>();
   Run<&CompiledScriptOriginDecidesTheNetworkJoin>();
   Run<&CompiledScriptRecordsOriginWorldAndFlags>();
   Run<&CompiledScriptReportsLoneSurrogates>();
@@ -2754,6 +2764,8 @@ int main() {
   Run<&WasmModuleRecordsAValidatedModule>();
   Run<&WasmModuleSecondLoadIsAnotherRecord>();
   Run<&WasmModuleDigestMemoNamesTheModule>();
+  Run<&WasmModuleFailedCallBytesAreReadOnce>();
+  Run<&WasmModuleBytesPastTheLimitAreARecordAndAGap>();
   Run<&WasmModuleRefusedBytesAreOfferedAgain>();
   Run<&WasmModuleBytesNeedNoContentCapture>();
   Run<&WasmModuleErrorTextBacklogIsVisible>();

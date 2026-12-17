@@ -218,6 +218,62 @@ void WasmModuleDigestMemoNamesTheModule() {
   expect(a);
 }
 
+// The bytes of a call that failed are the page's own buffer, which another
+// thread may write while the sink reads it. They are read once, into the sink's
+// own copy: the digest, the length and the stored bytes are all of the copy.
+void WasmModuleFailedCallBytesAreReadOnce() {
+  ConfigureCompiledScripts(true);
+  auto bytes = MalformedModule();
+  sink.RecordCompiledScript(WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                                       NativeCompiledScriptOutcome::kSyntaxError, 0, bytes,
+                                       "expected a section"));
+  assert(compiled_events.size() == 1 && SourcesOfKind(NativeArtifactKind::kWasm) == 1);
+  const auto& stored = SourceOfKind(NativeArtifactKind::kWasm);
+  assert(stored.address != bytes.data() && stored.bytes == bytes);
+  // A module V8 compiled is V8's own copy and is read in place.
+  ConfigureCompiledScripts(true);
+  const auto valid = ValidModule();
+  sink.RecordCompiledScript(WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                                       NativeCompiledScriptOutcome::kCompiled, 30, valid));
+  assert(SourceOfKind(NativeArtifactKind::kWasm).address == valid.data());
+}
+
+// A buffer past V8's own module limit is neither copied, hashed nor stored,
+// and says so twice: the record has its length with retention 7 and a zero
+// digest, and a named gap puts the reason in the session's failure counts. The
+// bytes are never dereferenced: the pointer here points at nothing.
+void WasmModuleBytesPastTheLimitAreARecordAndAGap() {
+  ConfigureCompiledScripts(true);
+  const std::size_t size = (std::size_t{1} << 30) + 1;
+  const auto* nothing = reinterpret_cast<const std::uint8_t*>(std::uintptr_t{0x1000});
+  const std::span<const std::uint8_t> bytes(nothing, size);
+  sink.RecordCompiledScript(WasmReport(NativeCompiledScriptOrigin::kWasmCompile,
+                                       NativeCompiledScriptOutcome::kSyntaxError, 0, bytes,
+                                       "too large"));
+  // The record comes first; the gap is emitted after it, so it is not the last.
+  const NativeProbeEvent& record = compiled_events.front();
+  assert(record.header.type == reb::NativeProbeType::kScriptCompiled);
+  assert(reb::IsValidScriptCompiled(std::bit_cast<reb::EventRecord>(record)));
+  reb::CompiledScriptPayload script;
+  assert(reb::DecodeCompiledScriptPayload(record.inline_payload, script));
+  assert(RetentionOf(script) == Value(Retention::kUnavailable));
+  assert(script.source_length == size);
+  assert(std::all_of(script.source_sha256.begin(), script.source_sha256.end(),
+                     [](std::byte b) { return b == std::byte{0}; }));
+  assert(SourcesOfKind(NativeArtifactKind::kWasm) == 0);
+  std::size_t gaps = 0;
+  for (const auto& event : compiled_events) {
+    if (event.header.type == reb::NativeProbeType::kArtifactCaptureFailed &&
+        PayloadText(event) == "wasm_bytes_too_large_to_copy") {
+      ++gaps;
+      assert(event.header.parent_event_id == record.header.sequence_number);
+    }
+  }
+  assert(gaps == 1);
+  // The limit itself is still copied and read: one byte less than the limit
+  // is the largest buffer a call can hand over.
+}
+
 // A refusal by the sink or the transport is not a record that the bytes were
 // offered: the next report of the same module sends them again, and the one
 // that failed says so.

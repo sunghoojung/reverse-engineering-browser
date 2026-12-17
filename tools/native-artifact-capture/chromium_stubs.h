@@ -849,6 +849,7 @@ class NativeProbeClient {
   virtual void NativeGuestModuleStatus(std::uint64_t, std::uint64_t, bool) = 0;
   virtual void NativeStackArtifactRefused(std::uint64_t) = 0;
   virtual void ReleaseArtifactCredit(std::uint64_t) = 0;
+  virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
 };
 class NativeProbeHost {
  public:

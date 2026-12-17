@@ -90,6 +90,8 @@ inline constexpr std::uint32_t kNativeCompiledScriptFlagHandlerNameTruncated = 1
 // A Wasm module's record: V8 gave an error text for this outcome, which the
 // renderer sends as an artifact whose creator event is the record.
 inline constexpr std::uint32_t kNativeCompiledScriptFlagErrorText = 1U << 6;
+// The text was not read: see kCompiledScriptFlagTextNotRead.
+inline constexpr std::uint32_t kNativeCompiledScriptFlagTextNotRead = 1U << 7;
 inline constexpr std::uint32_t kNativeCompiledScriptHandlerFlags =
     kNativeCompiledScriptFlagHandlerElementScope | kNativeCompiledScriptFlagHandlerFormOwnerScope |
     kNativeCompiledScriptFlagHandlerSvgAlias | kNativeCompiledScriptFlagHandlerOnerrorSignature |

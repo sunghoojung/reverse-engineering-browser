@@ -33,6 +33,11 @@ inline constexpr std::uint32_t kNativeArtifactMaxMimeTypeBytes = 255;
 // and the bytes are not sent. One item larger than the bound goes when nothing
 // else is waiting.
 inline constexpr std::uint64_t kNativeRendererArtifactCreditBytes = 256ULL * 1024ULL * 1024ULL;
+// How long a thread of a complete recording waits for the browser to return
+// credit for a script or module text before the text is refused and the
+// session is told. The browser copies a buffer out in milliseconds; a wait
+// this long means it is not answering.
+inline constexpr std::uint64_t kNativeCompleteRecordingCreditWaitNs = 3'000'000'000ULL;
 inline constexpr std::uint16_t kNativeArtifactFlagSensitive = 1U << 0U;
 // Version 2 streams teed bodies: an open header, then stream frames.
 inline constexpr std::uint16_t kNativeArtifactStreamProtocolVersion = 2;

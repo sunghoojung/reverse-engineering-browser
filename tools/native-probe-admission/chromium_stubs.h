@@ -3,6 +3,7 @@
 #pragma once
 
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -12,6 +13,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -41,11 +43,26 @@ struct TimeTicks {
 inline int GetCurrentProcId() {
   return 1;
 }
+struct TimeDelta {
+  std::int64_t milliseconds = 0;
+  constexpr std::int64_t InMilliseconds() const { return milliseconds; }
+};
+constexpr TimeDelta Milliseconds(const std::int64_t value) {
+  return {value};
+}
+// A thread's id is 1 unless a test says otherwise, so one test can play both
+// the thread that handles the browser's answers and the threads that compile.
+inline thread_local int test_thread_id = 1;
 struct TestThreadId {
-  int raw() const { return 1; }
+  int raw() const { return test_thread_id; }
 };
 struct PlatformThread {
   static TestThreadId CurrentId() { return {}; }
+  // The test clock is fixed, so a sleeping thread moves it on by what it slept.
+  static void Sleep(TimeDelta delay) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(delay.InMilliseconds()));
+    test_now_ns.fetch_add(delay.InMilliseconds() * 1'000'000);
+  }
 };
 class WritableSharedMemoryMapping {
  public:
@@ -109,13 +126,6 @@ inline void RunPostedTasks() {
   test_posted_tasks.clear();
   for (auto& task : tasks)
     task();
-}
-struct TimeDelta {
-  std::int64_t milliseconds = 0;
-  constexpr std::int64_t InMilliseconds() const { return milliseconds; }
-};
-constexpr TimeDelta Milliseconds(const std::int64_t value) {
-  return {value};
 }
 // The process's IO thread: its delayed tasks wait until the test runs them, on
 // the thread that runs them, whatever the posting thread is doing.
@@ -236,6 +246,7 @@ struct NativeProbeClient {
   virtual void NativeGuestModuleStatus(std::uint64_t, std::uint64_t, bool) = 0;
   virtual void NativeStackArtifactRefused(std::uint64_t) = 0;
   virtual void ReleaseArtifactCredit(std::uint64_t) = 0;
+  virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
 };
 struct NativeProbeHost {
   inline static std::atomic<unsigned> notifications{0};

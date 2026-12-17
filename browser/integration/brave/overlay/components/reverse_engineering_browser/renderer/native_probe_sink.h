@@ -32,6 +32,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_wasm_sample_budget.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_fetch_owner.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_renderer_request.h"
+#include "brave/components/reverse_engineering_browser/renderer/native_stored_sources.h"
 
 namespace reb {
 
@@ -310,6 +311,18 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // The browser copied out bytes this renderer charged against
   // kNativeRendererArtifactCreditBytes. Any thread.
   void ReleaseArtifactCredit(std::uint64_t bytes) noexcept;
+  // The browser's answer for the script or module text sent with the record
+  // that has this sequence number: the evidence store holds it (`stored`), or
+  // the browser or receiver refused or lost it. A text is `duplicate` for later
+  // records only once it has been stored. Any thread.
+  void SourceArtifactSettled(std::uint64_t sequence, bool stored) noexcept;
+  // The thread that handles the browser's messages to this renderer. It is the
+  // one thread that must never wait for credit, because credit is returned by
+  // a message that thread has to handle. 0 while unknown, which also means no
+  // thread waits.
+  void SetCreditReceiverThread(std::uint64_t thread_id) noexcept {
+    credit_receiver_thread_.store(thread_id, std::memory_order_relaxed);
+  }
   void ConfigureNativeWasmGuest(std::shared_ptr<const NativeWasmGuestAdapter> adapter,
                                 NativeGuestCaptureEmitter capture,
                                 NativeGuestHostEmitter host) noexcept;
@@ -733,6 +746,10 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                        std::uint64_t generation) noexcept;
 
   [[nodiscard]] bool TryChargeArtifactCredit(std::uint64_t bytes) noexcept;
+  // The credit for a script or module text. In a complete recording a thread
+  // that may wait waits for credit, for a bounded time, instead of dropping the
+  // text; every other thread and every other session charges or refuses.
+  [[nodiscard]] bool ChargeSourceCredit(std::uint64_t bytes, std::uint64_t generation) noexcept;
   // CaptureGeneratedArtifact for content whose credit the caller already
   // charged: the content is sent, or its credit is returned.
   void CaptureChargedArtifact(NativeArtifactKind kind,
@@ -1114,6 +1131,14 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // Bytes sent to the browser and not yet released, across every thread and
   // configuration: a buffer of a replaced configuration still pins memory.
   std::atomic<std::uint64_t> artifact_credit_used_{0};
+  // Script and module texts the browser confirmed it stored, and the thread
+  // that handles the confirmations (see SetCreditReceiverThread).
+  NativeStoredSources stored_sources_;
+  std::atomic<std::uint64_t> credit_receiver_thread_{0};
+  // The configuration generation in which a wait for credit ran out. No thread
+  // waits again in it: a browser that has not returned credit in that time is
+  // not going to, and a renderer that is exiting must not be held up.
+  std::atomic<std::uint64_t> credit_wait_expired_generation_{0};
   // Monotonic generation claims are never reset: an old capture cannot spend
   // or release a replacement configuration's snapshot quota.
   std::array<std::atomic<std::uint64_t>, kRuntimeTypedArrayMaxSnapshots>

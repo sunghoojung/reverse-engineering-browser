@@ -231,15 +231,17 @@ inline void NativeFillWasmModule(NativeCompiledScript& out,
 
 // A classic script too long for a V8 string, which V8 is never asked to
 // compile: Blink records the failure itself, with the whole text.
-inline void NativeFillOversizedScript(NativeCompiledScript& out,
-                                      NativeLazyScriptSource& source,
-                                      const std::string_view script_url,
-                                      const std::uint32_t start_line,
-                                      const std::uint32_t start_column,
-                                      const NativeCompileFacts& facts,
-                                      const NativeCompiledScriptOriginInfo& scope,
-                                      std::string& attribute_storage) {
-  out.kind = NativeCompiledScriptKind::kScript;
+inline void NativeFillOversizedScript(
+    NativeCompiledScript& out,
+    NativeLazyScriptSource& source,
+    const std::string_view script_url,
+    const std::uint32_t start_line,
+    const std::uint32_t start_column,
+    const NativeCompileFacts& facts,
+    const NativeCompiledScriptOriginInfo& scope,
+    std::string& attribute_storage,
+    const NativeCompiledScriptKind kind = NativeCompiledScriptKind::kScript) {
+  out.kind = kind;
   out.outcome = NativeCompiledScriptOutcome::kFailed;
   native_compile_report_internal::SetContext(out, facts);
   out.start_line = start_line;

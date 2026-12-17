@@ -946,6 +946,32 @@ for the screenshot, Screen Recording); `state_conflict` on a ref means its
 element left the page, so take a new snapshot. Only act on the authorized
 target: these are real clicks and keys.
 
+## 34. Record a page completely (experiment)
+
+Needs `--allow-effects` and `--allow-session-start`, and a page the researcher
+owns or is authorized to test. Never use it to watch a public page you do not
+control ([SAFETY.md](../../SAFETY.md)). The page runs much slower, a script
+can notice that, and a busy page can fill the disk, so ask for it only when a
+sampled recording lost what you need.
+
+```text
+start_live_session {"url": "<the authorized page>", "complete_recording": true}
+get_session_context {}
+get_session_summary {}
+```
+
+`complete_recording` turns on request content, request stacks, Wasm dispatch
+sampling and every Wasm record. Name none of them `false`, and give no Wasm
+count, filter, module allowlist or `category_mask` other than 4095: the start
+is refused and the message names the option that contradicts it. A Brave that
+does not define `--reb-complete-recording` also refuses the start and says a
+newer build is needed, so a session never claims a recording it cannot make.
+Nothing turns it on for you: it is off unless you pass it, and an inherited
+`REB_COMPLETE_RECORDING` never reaches an agent session.
+`get_session_context` shows `capture_options.complete_recording: true`. That
+is a label, not a proof: read `get_session_summary` for gaps and drops, and
+treat the recording as complete only if it reports none.
+
 ## Response shapes at a glance
 
 | Tool | Look at |

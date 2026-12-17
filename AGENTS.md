@@ -141,7 +141,8 @@ native probe -> bounded renderer transport -> browser-process bridge
 Browser probes run in sensitive execution paths. They must remain disabled by
 default, allocation-free while inactive, bounded in memory and per-event work,
 non-blocking, and observational unless a visibly enabled experiment authorizes
-mutation.
+mutation. Only the opt-in complete recording mode may let a probe wait for
+room, and then only with a timed escape and a visible incomplete mark.
 
 Never lose evidence silently. A full queue must increment a visible drop
 counter or emit a gap marker as soon as capacity returns. Verify disabled,

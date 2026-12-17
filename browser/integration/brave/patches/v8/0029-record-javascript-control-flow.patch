@@ -784,7 +784,7 @@ index 9d7e4b9..960d006 100644
                                         Isolate* isolate,
                                         compiler::turboshaft::Graph& graph,
 diff --git a/src/interpreter/interpreter.cc b/src/interpreter/interpreter.cc
-index b9e514a..ca62920 100644
+index b9e514a..f9b32d1 100644
 --- a/src/interpreter/interpreter.cc
 +++ b/src/interpreter/interpreter.cc
 @@ -19,6 +19,7 @@
@@ -804,7 +804,7 @@ index b9e514a..ca62920 100644
  namespace {
  
  Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
-@@ -100,6 +103,32 @@ Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
+@@ -100,6 +103,34 @@ Builtin BuiltinIndexFromBytecode(Bytecode bytecode,
                             index);
  }
  
@@ -826,9 +826,11 @@ index b9e514a..ca62920 100644
 +    REB_TRACED_BYTECODE_LIST(REB_TRACED_CASE, _)
 +#undef REB_TRACED_CASE
 +    case Bytecode::kReturn:
-+      // The only traced bytecode without operands: it has one scale.
-+      DCHECK_EQ(operand_scale, OperandScale::kSingle);
-+      return Builtin::kRebTracedReturnHandler;
++      // The only traced bytecode without operands: it has one scale, and the
++      // table has no handler for its wide forms.
++      return operand_scale == OperandScale::kSingle
++                 ? Builtin::kRebTracedReturnHandler
++                 : Builtin::kNoBuiltinId;
 +    default:
 +      return Builtin::kNoBuiltinId;
 +  }
@@ -837,7 +839,7 @@ index b9e514a..ca62920 100644
  }  // namespace
  
  Tagged<Code> Interpreter::GetBytecodeHandler(Bytecode bytecode,
-@@ -403,6 +432,17 @@ void Interpreter::Initialize() {
+@@ -403,6 +434,17 @@ void Interpreter::Initialize() {
  
      SetBytecodeHandler(bytecode, operand_scale, handler);
    });

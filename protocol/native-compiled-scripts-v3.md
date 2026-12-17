@@ -37,6 +37,34 @@ exception around the callback, and does not report while it is terminating.
 The enabled callback is one atomic load. With capture off V8 creates no handle
 and Blink converts no string. The callback runs no JavaScript and never waits.
 
+## WebAssembly modules
+
+V8 patch `0027` moves the Wasm bytes callback to the one place every module
+object is created, `WasmEngine::GetOrCreateScript`, instead of the three API
+entry points that used to call it. Every module object V8 builds reaches it, so
+a module cannot arrive by a route nobody hooked. It reports the bytes once per
+module per isolate, keyed by the module's native identity: a second
+`new WebAssembly.Instance` of the same module, or a second `postMessage` of it
+inside one isolate, reports nothing new. The same bytes in another isolate are
+a new module there and are reported again, and the store keeps one copy.
+
+The callback names how V8 came by the bytes, and the browser stores that as the
+artifact's capture origin:
+
+| V8 origin | Capture origin | Meaning |
+| --- | --- | --- |
+| `kCompile` | `webassembly_compile` | `WebAssembly.compile` |
+| `kModule` | `webassembly_module` | `new WebAssembly.Module` |
+| `kInstantiate` | `webassembly_instantiate` | `WebAssembly.instantiate` with bytes |
+| `kStreaming` | `webassembly_streaming` | `compileStreaming` and `instantiateStreaming` |
+| `kEmbedderCompile` | `webassembly_embedder_compile` | A compile the embedder started, such as a `.wasm` module import |
+| `kImported` | `webassembly_imported` | A module another isolate made, received by structured clone or IndexedDB |
+| `kDeserialized` | `webassembly_deserialized` | A module object rebuilt from a compiled code cache |
+
+A module V8 rejects at validation never becomes a module object and is not
+reported. The callback fires once the context is entered, so a module created
+with no context entered, which no page can cause, is not reported.
+
 ## Record
 
 `script_compiled` is event type 51, category `artifact`, `artifact_id`,
@@ -315,9 +343,19 @@ bodies by SHA-256, and names the cause when it is not:
 | `network_body_missing` | Retention 3, and no response body has this digest |
 | `queued_text_missing` | Retention 1 or 2 and no artifact has this digest |
 
-The session summary reports the counts by outcome, origin and cause, and how
-many digests the join checked. `get_source_facts` and the artifact list carry
-the record's outcome, origin and flags with each script.
+The session summary's `script_sources` reports the counts by kind, outcome,
+origin and retention, the join's result and how many digests it checked
+([HTTP API](http-api.md)). The join looks a digest up in the session's stored
+sources and response bodies, so a text found only as a body says so
+(`network_body`). It cannot match a body whose bytes are not V8's UTF-8 text
+(a byte order mark, or a charset other than UTF-8), which is why
+`network_body_missing` lists that among its causes.
+
+An event page decodes each record as `compiled_script`, and a stored source's
+`creator_event_id` names the record that sent it, so
+`get_artifacts` then `get_events` joins the text to its outcome, origin and
+creator. `get_source_facts` analyses the text itself and carries no compile
+record.
 
 ## Validation
 
@@ -332,6 +370,15 @@ case above and needs a Brave built from this source.
 
 ## What this does not record
 
+- A script Blink refuses before it asks V8 to compile it: a classic `<script>`
+  its CSP blocks, a scheduled string (`setTimeout("...")`) its CSP check
+  refuses, a `javascript:` URL it blocks. V8 never saw that text, so there is
+  no compile to record. The CSP violation report is the evidence; this record
+  is not claimed to cover it.
+- Whether V8 consumed a code cache built from different text. The record's
+  digest is of the text V8 compiled, and a cache is checked against the source
+  length and flags, not its hash. V8's `--code-cache-source-hash-sha256` makes it
+  check the hash, and the launcher does not pass it yet.
 - A compile that returns an empty source: V8 compiles it and the renderer
   skips it, because a record with no text and no digest says nothing.
 - A failed compile whose source the page gave to a non-V8 path, such as a worker

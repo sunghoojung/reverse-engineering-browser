@@ -2,6 +2,12 @@
 
 ## Implementation status and scope
 
+**Superseded.** Dedicated, shared and service worker compiles are recorded
+through the V8 callback for every isolate, described in
+[native compiled scripts](native-compiled-scripts-v3.md), and no code calls the
+hooks below. They stay in the pinned tree only until a Brave patch removes them,
+and this contract is not a place to add behavior.
+
 This is a dormant renderer-side foundation, not a completed native extractor.
 There is no production configuration caller, IPC transport, browser worker
 authorization controller, artifact adapter, or UI/API cutover. The existing

@@ -2186,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..56b833f
+index 0000000..bbb154f
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1909 @@
+@@ -0,0 +1,1913 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2337,7 +2337,6 @@ index 0000000..56b833f
 +    // Made here, not in Isolate::Init, because it needs a heap.
 +    inputs = new RebHostInputs(isolate);
 +    isolate->set_reb_host_inputs(inputs);
-+    inputs->RecordConfiguration(false);
 +  }
 +  return inputs;
 +}
@@ -2369,6 +2368,9 @@ index 0000000..56b833f
 +
 +void RebHostInputs::Append(uint8_t kind, uint64_t payload, const Words& words) {
 +  if (!recorder_.recording()) return;
++  // The configuration stands before the first outside input of the stream: a
++  // stream that holds none has nothing that depends on it.
++  if (!configuration_written_) RecordConfiguration(false);
 +  size_t dropped = 0;
 +  const Words* out = &words;
 +  Words cut;
@@ -3391,8 +3393,10 @@ index 0000000..56b833f
 +}
 +
 +void RebHostInputs::RecordConfiguration(bool changed) {
++  configuration_written_ = true;
 +  Words words;
 +  HandleScope scope(isolate_);
++  const bool was_busy = busy_;
 +  busy_ = true;
 +  Handle<Object> undefined = isolate_->factory()->undefined_value();
 +  // Locale, time zone, ICU version, time zone data version.
@@ -3425,7 +3429,7 @@ index 0000000..56b833f
 +#endif  // V8_INTL_SUPPORT
 +  words.push_back(Int(1));
 +  RecordRead(6, changed ? 1 : 0, words);
-+  busy_ = false;
++  busy_ = was_busy;
 +}
 +
 +// static
@@ -4101,10 +4105,10 @@ index 0000000..56b833f
 +}  // namespace v8::internal
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
 new file mode 100644
-index 0000000..df70290
+index 0000000..484fb7c
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.h
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,298 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4374,6 +4378,8 @@ index 0000000..df70290
 +  RebRecorder& recorder_;
 +  RebSide side_ = RebSide::kEmbedder;
 +  bool busy_ = false;
++  // The configuration record stands before the first outside input.
++  bool configuration_written_ = false;
 +  int automatic_microtasks_ = 0;
 +  int api_write_depth_ = 0;
 +  v8::NativeInputSource* source_ = nullptr;

@@ -479,7 +479,7 @@ own.
 | 3 | `Atomics.wait` returned | none; flags bits 15..8 are 0 `"ok"`, 1 `"not-equal"`, 2 `"timed-out"` |
 | 4 | stack overflow thrown | the bytes of stack used, the stack limit in bytes |
 | 5 | a memory limit refused page code | 1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow; then the size asked for |
-| 6 | configuration, at the start of the stream and again when the embedder tells V8 it changed | flags bit 8 set for a change. Locale name, time zone name, ICU version, time zone data version: string cells, `undefined` when V8 has none; then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
+| 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Locale name, time zone name, ICU version, time zone data version: string cells, `undefined` when V8 has none; then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it |
 | 8 | `Temporal.Now` | the nanoseconds since the epoch, as a signed 64-bit integer |
 | 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |

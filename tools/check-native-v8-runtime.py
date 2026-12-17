@@ -188,6 +188,7 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
     "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
+    "test-reb-host-inputs/RebHostRefusedCodeGenerationIsReportedAfterItsQuestion",
     "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",
     "test-reb-host-inputs/RebHostModuleResolutionAndImportMetaAreAsked",
     "test-reb-host-inputs/RebHostReadsOfTheMachineAreRecordedAndAnswerable",

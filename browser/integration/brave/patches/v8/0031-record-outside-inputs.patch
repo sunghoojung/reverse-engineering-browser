@@ -6127,10 +6127,10 @@ index d4504df..e2a2748 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..d03433d
+index 0000000..2d15e61
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,4203 @@
+@@ -0,0 +1,4283 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -7863,6 +7863,86 @@ index 0000000..d03433d
 +  CHECK(Cells(stream, *asked[1]) ==
 +        (std::vector<std::string>{"\"2+2\"", "1", "undefined"}));
 +  CHECK_EQ(std::string("0"), Cells(stream, *asked[2])[1]);
++}
++
++namespace {
++
++// What the embedder was told of one compile, and how many questions of the
++// code generation callback (kind 1) the stream already held when it was told.
++struct CompileReport {
++  v8::CompiledScriptKind kind;
++  v8::CompiledScriptOutcome outcome;
++  size_t questions;
++};
++std::vector<CompileReport>* g_compile_reports = nullptr;
++
++bool CompileReportsEnabled() { return true; }
++
++void ObserveCompile(const v8::CompiledScript& script) {
++  const Stream so_far = DecodeStream(g_host->Words());
++  size_t questions = 0;
++  for (const HostRecord* record : OfKind(so_far, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 1) ++questions;
++  }
++  g_compile_reports->push_back({script.kind, script.outcome, questions});
++}
++
++}  // namespace
++
++// A refusal of code generation from strings is told to the embedder twice
++// over: as the answer to V8's question (a host_callback record) and as a
++// failed compile (the compiled-script callback). The report is made after the
++// record of the question is complete, so nothing the report causes stands
++// inside the record, and each refusal is reported once, whether V8 asked about
++// an object that Function was given or about the text it assembled.
++UNINITIALIZED_TEST(RebHostRefusedCodeGenerationIsReportedAfterItsQuestion) {
++  RebHost host;
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  std::vector<CompileReport> reports;
++  g_compile_reports = &reports;
++  {
++    v8::Isolate::Scope isolate_scope(host.isolate());
++    host.isolate()->SetModifyCodeGenerationFromStringsCallback(ModifyCode);
++    host.isolate()->SetCompiledScriptCallback(ObserveCompile,
++                                              CompileReportsEnabled);
++    v8::HandleScope handle_scope(host.isolate());
++    host.context()->AllowCodeGenerationFromStrings(false);
++  }
++  // The array is an object whose text has a 5, which ModifyCode refuses; the
++  // string is refused after V8 has built the function's text.
++  CHECK_EQ(std::string("denied,denied"),
++           host.Run("var out = [];\n"
++                    "try { Function([5]); } catch (e) { out.push('denied'); }\n"
++                    "try { Function('return 5'); } catch (e) {"
++                    " out.push('denied'); }\n"
++                    "out.join()"));
++  g_compile_reports = nullptr;
++  const Stream stream = host.Decode();
++  std::vector<const HostRecord*> asked;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 1) asked.push_back(record);
++  }
++  CHECK_EQ(2, asked.size());
++  // Each answer is the refusal and no other source, nothing more.
++  for (const HostRecord* record : asked) {
++    const std::vector<std::string> cells = Cells(stream, *record);
++    CHECK_EQ(3, cells.size());
++    CHECK_EQ(std::string("0"), cells[1]);
++    CHECK_EQ(std::string("undefined"), cells[2]);
++  }
++  std::vector<CompileReport> blocked;
++  for (const CompileReport& report : reports) {
++    if (report.outcome == v8::CompiledScriptOutcome::kBlocked) {
++      blocked.push_back(report);
++    }
++  }
++  // One report for each refusal, each made with its question already written.
++  CHECK_EQ(2, blocked.size());
++  for (size_t i = 0; i < blocked.size(); ++i) {
++    CHECK(blocked[i].kind == v8::CompiledScriptKind::kFunctionConstructor);
++    CHECK_EQ(i + 1, blocked[i].questions);
++  }
 +}
 +
 +UNINITIALIZED_TEST(RebHostDynamicImportAndStackTraceFormattingAreAsked) {

@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# Reads the recordings V8's own tests wrote back with the research backend's
+# reader. The V8 tests prove what V8 writes with a decoder that sits beside the
+# writer, and the reader's tests use streams this repository wrote. Only this
+# check has the real writer on one side and the real reader on the other.
+#
+# The folder holds what the cctests leave when both variables are set:
+#   REB_JS_STREAM_DIR=<folder>/javascript
+#   REB_WASM_FLOW_DUMP_DIR=<folder>/wasm
+# (browser/integration/brave/README.md). Nothing in it comes from a web page.
+set -euo pipefail
+
+if [[ $# -ne 1 || ! -d "$1" ]]; then
+  echo "usage: $0 <folder with javascript/ and wasm/>" >&2
+  exit 2
+fi
+folder="$(cd "$1" && pwd)"
+repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+
+# A V8 test that stops leaving its recording would shrink this check without a
+# failure, so the number of recordings has a floor. Raise it with new tests.
+readonly minimum_javascript=40
+readonly minimum_wasm=60
+javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
+wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"
+echo "Recordings from V8: ${javascript} JavaScript, ${wasm} Wasm."
+if ((javascript < minimum_javascript || wasm < minimum_wasm)); then
+  echo "Too few recordings: at least ${minimum_javascript} JavaScript and ${minimum_wasm} Wasm are expected." >&2
+  exit 1
+fi
+
+readonly tests=(
+  recording_stream::tests::js_folder_cases::the_javascript_streams_v8_dumped_match_their_scripts_and_marks
+  recording_stream::tests::dump::the_streams_v8_dumped_are_whole
+)
+log="$(mktemp)"
+trap 'rm -f "${log}"' EXIT
+status=0
+REB_JS_STREAM_DIR="${folder}/javascript" REB_WASM_FLOW_DUMP_DIR="${folder}/wasm" \
+  cargo test --locked --lib --no-fail-fast \
+  --manifest-path "${repository}/apps/origin-trace-backend/Cargo.toml" \
+  -- --exact --nocapture "${tests[@]}" 2>&1 | tee "${log}" || status=$?
+if ((status != 0)); then
+  echo "The reader does not read every recording V8 wrote." >&2
+  exit "${status}"
+fi
+# A renamed test would match nothing and pass.
+if ! grep -q "^test result: ok\. ${#tests[@]} passed" "${log}"; then
+  echo "The reader's two tests did not both run." >&2
+  exit 1
+fi

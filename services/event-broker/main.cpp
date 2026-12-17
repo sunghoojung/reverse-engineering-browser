@@ -467,13 +467,17 @@ StopSignal::Wait WaitReadable(const int descriptor, const int timeout_ms, const 
   return errno == EINTR ? StopSignal::Wait::kInterrupted : StopSignal::Wait::kFailed;
 }
 
+// Reads exactly `output.size()` bytes. `offset` is the caller's, so a read a
+// stop interrupted can be taken up again where it left off.
 TimedReadStatus ReadExactUntil(const int descriptor,
                                const std::span<std::byte> output,
                                const std::uint64_t deadline_ns,
-                               std::string& error) {
-  std::size_t offset = 0;
+                               std::string& error,
+                               std::size_t& offset,
+                               const bool honor_stop = true) {
   while (offset < output.size()) {
-    const StopSignal::Wait wait = StopSignal::Readable(descriptor, MillisecondsUntil(deadline_ns));
+    const StopSignal::Wait wait =
+        WaitReadable(descriptor, MillisecondsUntil(deadline_ns), honor_stop);
     if (wait == StopSignal::Wait::kStopped) {
       return TimedReadStatus::kStopped;
     }
@@ -668,9 +672,22 @@ Outcome IngestSocket(const int descriptor,
   Outcome outcome;
   reb::LocalIpcHello hello;
   std::string error;
-  const TimedReadStatus hello_status =
-      ReadExactUntil(descriptor, std::as_writable_bytes(std::span(&hello, 1)),
-                     policy.expires_at_monotonic_ns, error);
+  const std::span<std::byte> hello_bytes = std::as_writable_bytes(std::span(&hello, 1));
+  std::size_t hello_offset = 0;
+  TimedReadStatus hello_status =
+      ReadExactUntil(descriptor, hello_bytes, policy.expires_at_monotonic_ns, error, hello_offset);
+  if (hello_status == TimedReadStatus::kStopped) {
+    // A stop wins every wait, even when the browser connected and sent its
+    // hello first and the broker had not yet read it. Its records follow the
+    // hello, so the hello is read once more for a moment with the stop
+    // ignored: what is already in the socket arrives at once, and a browser
+    // that is connected and silent still cannot hold the broker for long.
+    hello_status = ReadExactUntil(descriptor, hello_bytes, MonotonicTimeNs() + kCaptureStopQuietNs,
+                                  error, hello_offset, false);
+    if (hello_status == TimedReadStatus::kExpired || hello_status == TimedReadStatus::kEndOfFile) {
+      hello_status = TimedReadStatus::kStopped;
+    }
+  }
   if (hello_status == TimedReadStatus::kExpired) {
     std::cerr << "Capture session expired\n";
     outcome.ending = Ending::kSessionExpired;
@@ -775,8 +792,19 @@ int AcceptUntil(const int listener, const std::uint64_t deadline_ns) {
     switch (StopSignal::Readable(listener, MillisecondsUntil(deadline_ns))) {
       case StopSignal::Wait::kReady:
         return accept(listener, nullptr, nullptr);
-      case StopSignal::Wait::kStopped:
+      case StopSignal::Wait::kStopped: {
+        // A stop wins every wait, so a browser that connected just before it
+        // is still in the backlog. Taking it in lets the broker read what the
+        // browser already sent; nothing is waited for.
+        pollfd pending{listener, static_cast<short>(POLLIN), 0};
+        if (poll(&pending, 1, 0) > 0) {
+          const int accepted = accept(listener, nullptr, nullptr);
+          if (accepted >= 0) {
+            return accepted;
+          }
+        }
         return kAcceptStopped;
+      }
       case StopSignal::Wait::kTimedOut:
         std::cerr << "Capture session expired\n";
         return kAcceptExpired;

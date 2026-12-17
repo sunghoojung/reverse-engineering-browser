@@ -605,6 +605,50 @@ def end_record_after_the_signal(tools, folder):
         broker.cleanup()
 
 
+def stop_before_the_connection_is_accepted(tools, folder):
+    """The browser connected and sent its hello and its records, and the stop reached the broker
+    before it had accepted the connection or read the hello. A stop wins every wait, so the
+    broker must still take the connection in and drain it, not leave what the browser sent in
+    the socket. The broker is held still with SIGSTOP so the order is the one wanted."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.child.send_signal(signal.SIGSTOP)
+        time.sleep(0.1)
+        broker.connect()
+        broker.send(whole_stream(1, 24) + stream_end(25, 1, 24))
+        broker.signal(signal.SIGTERM)
+        broker.child.send_signal(signal.SIGCONT)
+        time.sleep(0.3)
+        broker.close()
+        code, _ = broker.finish()
+        assert code == 0, broker.child.stderr.read()
+        assert lines(session) == 25, f"{lines(session)} of 25 records were stored"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["drain"]["attempted"] and stop["drain"]["completed"], stop
+        assert stop["connection"] == {"authenticated": True, "records_received": 25}, stop
+        session.receiver()
+        assert read(session)["verdict"] == "complete"
+    finally:
+        broker.cleanup()
+
+
+def silent_connection_does_not_hold_the_stop(tools, folder):
+    """A browser that connected and never sent its hello cannot hold a stopped broker: the
+    short wait for a hello that was already in the socket ends within a fraction of a second."""
+    session, broker = socket_session(tools, folder)
+    try:
+        broker.connect(hello=False)
+        time.sleep(0.2)
+        broker.signal(signal.SIGTERM)
+        code, took = broker.finish(timeout=10)
+        assert took < 3, f"the broker took {took:.1f} s to stop for a silent connection"
+        stop = session.stop_record("events.jsonl.broker-stop-v1.json")
+        assert stop["reason"] == "stop_signal", stop
+        assert stop["connection"]["authenticated"] is False, stop
+    finally:
+        broker.cleanup()
+
+
 def sender_continues_after_the_signal(tools, folder):
     """A producer that keeps sending through its own shutdown is read to its last record."""
     session, broker = socket_session(tools, folder)
@@ -984,7 +1028,8 @@ def main() -> int:
                  torn_last_line, missing_records, old_session, no_event_store, cleared_session,
                  full_disk, stop_record_that_lacks_a_group, broker_and_store_count_the_same_end_records,
                  two_spans_each_checked, drain_after_a_burst, end_record_after_the_signal,
-                 sender_continues_after_the_signal, silent_browser_is_bounded_and_named,
+                 sender_continues_after_the_signal, stop_before_the_connection_is_accepted,
+                 silent_connection_does_not_hold_the_stop, silent_browser_is_bounded_and_named,
                  connection_ends_inside_a_record, stop_with_a_partial_record_buffered,
                  capture_stop_with_the_browser_running, running_capture_is_live,
                  connection_that_delivered_nothing, deadline_judges_a_record_by_its_own_time,

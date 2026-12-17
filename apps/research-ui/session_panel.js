@@ -80,8 +80,10 @@
     // made before the page saw newer defaults from Settings.
     if (op === 'start') {
       body = {...body, options: {...session.options}, defaults: view.state?.defaults};
-      // Complete recording keeps request content, so a Metadata only start never names it.
+      // Complete recording keeps request content, so a Metadata only start
+      // never names it; a Content start names what it keeps on.
       if (body.mode !== 'content') body.options.complete_recording = false;
+      else for (const key of Object.keys(body.options)) body.options[key] = optionOn(key);
     }
     view.busy = true;
     view.notice = null;
@@ -208,10 +210,12 @@
   // Settings names the switch; the panel names none.
   const HELD_NOTE = 'Set for this app run when Origin Trace was opened; Settings shows how.';
   // Complete recording keeps these on, so while it is on they cannot be turned
-  // off one by one; turning it off frees them.
+  // off one by one. The choices made for them stay as they were underneath, so
+  // turning it off, or Metadata only, which does not have it, brings them back.
   const IMPLIED_NOTE = 'Part of complete recording; turn that off to change it.';
-  const impliedByComplete = key => session.options?.complete_recording === true
+  const impliedByComplete = key => view.mode === 'content' && session.options?.complete_recording === true
     && ADVANCED.find(option => option.key === 'complete_recording').implies.includes(key);
+  const optionOn = key => session.options?.[key] === true || impliedByComplete(key);
   function optionHeld(option) {
     const state = key => view.state?.options?.[key];
     const held = key => state(key)?.held === true;
@@ -227,7 +231,7 @@
     box.type = 'checkbox';
     box.id = `session-panel-option-${option.key.replaceAll('_', '-')}`;
     box.dataset.focusKey = `option:${option.key}`;
-    box.checked = session.options?.[option.key] === true;
+    box.checked = optionOn(option.key);
     const implied = impliedByComplete(option.key);
     const held = optionHeld(option) || implied;
     if (held) {
@@ -236,12 +240,10 @@
       box.addEventListener('click', event => event.preventDefault());
     }
     box.addEventListener('change', () => {
-      if (held) { box.checked = session.options[option.key] === true; return; }
+      if (held) { box.checked = optionOn(option.key); return; }
       session.options[option.key] = box.checked;
       // A dependent option turns on what it needs, and loses it with that.
       if (option.needs && box.checked) session.options[option.needs] = true;
-      // Complete recording turns on everything it implies.
-      if (option.implies && box.checked) for (const key of option.implies) session.options[key] = true;
       for (const dependent of ADVANCED) {
         if (dependent.needs === option.key && !box.checked) session.options[dependent.key] = false;
       }

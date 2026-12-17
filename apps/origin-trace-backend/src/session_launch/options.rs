@@ -35,7 +35,7 @@ pub struct StartOptions {
     /// request stacks, and lets the page wait for room instead of losing a
     /// record. It slows the page, a script can notice that, and a busy page can
     /// fill the disk. Off unless named, never inherited and never for passive
-    /// observation; it needs a browser that defines `--reb-complete-recording`.
+    /// observation; it needs a browser that has the recorder.
     pub complete_recording: bool,
     /// Set when a budget field was present but not the documented shape.
     pub wasm_budget_malformed: bool,

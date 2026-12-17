@@ -294,9 +294,9 @@ for (const phrase of ['Complete recording (experiment)',
     assert.equal(option(key).checked, true, `${key} cannot be turned off by itself`);
   }
   assert.equal(option('complete_recording').getAttribute('aria-disabled'), null);
-  // Turning it off frees them and leaves them as they were.
+  // Turning it off frees them and brings back what was chosen for them.
   toggle('complete_recording');
-  assert.deepEqual(implied.map(key => option(key).checked), [true, true, true]);
+  assert.deepEqual(implied.map(key => option(key).checked), [true, true, false], 'complete recording leaves no choice behind');
   for (const key of implied) assert.equal(option(key).getAttribute('aria-disabled'), null, `${key} is free again`);
   toggle('wasm_every_record');
 }
@@ -413,9 +413,14 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, complete_recording: true
 radio('metadata').checked = true;
 radio('metadata').dispatchEvent(new window.Event('change'));
 assert.equal(option('complete_recording'), null, 'Metadata only hides complete recording, which needs request content');
+for (const key of ['request_stacks', 'wasm_dispatch', 'wasm_every_record']) {
+  assert.equal(option(key).getAttribute('aria-disabled'), null, `nothing hidden holds ${key} in Metadata only`);
+}
+assert.equal(option('wasm_every_record').checked, false, 'Metadata only shows the choice made for it');
 buttonNamed('Start Session').click();
 await settle();
 assert.equal(startOptions.at(-1).complete_recording, false, 'a Metadata only start never names it');
+assert.equal(startOptions.at(-1).wasm_every_record, false, 'nor what it would have turned on');
 radio('content').checked = true;
 radio('content').dispatchEvent(new window.Event('change'));
 assert.equal(option('complete_recording').checked, true, 'the choice is kept for a Content start');

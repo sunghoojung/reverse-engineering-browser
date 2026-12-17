@@ -964,8 +964,8 @@ get_session_summary {}
 sampling and every Wasm record. Name none of them `false`, and give no Wasm
 count, filter, module allowlist or `category_mask` other than 4095: the start
 is refused and the message names the option that contradicts it. A Brave that
-does not define `--reb-complete-recording` also refuses the start and says a
-newer build is needed, so a session never claims a recording it cannot make.
+has no recorder (it does not define `--reb-recorder-socket`) also refuses the
+start and says a newer build is needed.
 Nothing turns it on for you: it is off unless you pass it, and an inherited
 `REB_COMPLETE_RECORDING` never reaches an agent session.
 `get_session_context` shows `capture_options.complete_recording: true`. That

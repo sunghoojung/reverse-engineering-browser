@@ -52,12 +52,10 @@ extension OriginTraceApp {
       selectedCaptureMode = mode
       // What the environment holds wins over the panel's choice.
       let options = LiveSessionOptions.configured(ProcessInfo.processInfo.environment, saved: chosen)
-      selectedOptions = options
-      // The pausing debugger and complete recording experiments hold for this
-      // session only, and a Retry of its start; the next panel and any reopen
-      // start without them.
-      selectedOptions.nativeDebugger = false
-      selectedOptions.completeRecording = false
+      // The pausing debugger and complete recording experiments, with what the
+      // latter turned on, hold for this session only, and a Retry of its start;
+      // the next panel and any reopen start without them.
+      selectedOptions = options.afterStart(previous: selectedOptions)
       panelChoseMode = true
       saveLiveSessionPreferences()
       let content = LiveCaptureContent.resolve(

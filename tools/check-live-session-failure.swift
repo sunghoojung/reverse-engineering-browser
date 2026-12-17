@@ -407,6 +407,21 @@ enum LiveSessionFailureChecks {
     precondition(LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"]) == optionDefaults
       && LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"], saved: LiveSessionOptions(stored: allOn.stored)) == allOnSaved,
       "an inherited REB_NATIVE_DEBUGGER seeds nothing")
+    // A complete recording start leaves the earlier choices for what it turned
+    // on, and any other choice made with it, for later sessions.
+    var completeStart = optionDefaults
+    completeStart.completeRecording = true
+    completeStart.nativeDebugger = true
+    completeStart.wasmEveryRecord = true
+    completeStart.extensionTraffic = true
+    var leftBehind = optionDefaults
+    leftBehind.extensionTraffic = true
+    precondition(completeStart.afterStart(previous: optionDefaults) == leftBehind,
+      "a complete recording start saves nothing it turned on")
+    var everyRecordStart = optionDefaults
+    everyRecordStart.wasmEveryRecord = true
+    precondition(everyRecordStart.afterStart(previous: optionDefaults) == everyRecordStart
+      && completeStart.afterStart(previous: everyRecordStart).wasmEveryRecord, "a choice of its own is kept")
     // Complete recording is held the same way: an inherited REB_COMPLETE_RECORDING
     // would slow every automatic session and keep all of it with no panel on screen.
     precondition(LiveSessionOptions.configured(["REB_COMPLETE_RECORDING": "1"]) == optionDefaults

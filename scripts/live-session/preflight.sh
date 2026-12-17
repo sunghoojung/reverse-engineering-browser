@@ -436,20 +436,22 @@ fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   require_brave_v8_flags
 fi
-# Complete recording (SAFETY.md). A Brave without the switch would ignore it and
-# record the lesser session this one claims not to be, so the start is refused
-# when the name is absent or the image cannot be read: never a guess.
+# Complete recording (SAFETY.md). Browsers knew --reb-complete-recording before
+# they had a recorder, so the name looked for is the recorder's own switch. A
+# Brave without it would record the lesser session this one claims not to be, so
+# the start is refused when the name is absent or the image cannot be read:
+# never a guess.
 complete_recording_state=off
 if [[ "${complete_recording}" == 1 ]]; then
   if ! complete_image="$(locate_brave_browser_image "${brave_binary}")"; then
-    fail_live_session 1 "Cannot locate the browser code of Brave at ${brave_binary}, so its support for complete recording cannot be checked, and a session is never started that claims complete recording without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or turn complete recording off with REB_COMPLETE_RECORDING=0."
+    fail_live_session 1 "Cannot locate the browser code of Brave at ${brave_binary}, so its support for complete recording cannot be checked, and a session is never started that claims complete recording without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or start without complete recording (REB_COMPLETE_RECORDING=0)."
   fi
   complete_scan_status=0
-  scan_brave_v8_image "${complete_image}" reb-complete-recording || complete_scan_status=$?
+  scan_brave_v8_image "${complete_image}" reb-recorder-socket || complete_scan_status=$?
   if (( complete_scan_status == 1 )); then
-    fail_live_session 1 "Brave at ${brave_binary} does not define --reb-complete-recording, so it cannot record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, or rebuild Brave from this checkout. Or turn complete recording off with REB_COMPLETE_RECORDING=0. No session was started."
+    fail_live_session 1 "Brave at ${brave_binary} does not define --reb-recorder-socket, so it has no recorder and cannot record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, or rebuild Brave from this checkout. Or start without complete recording (REB_COMPLETE_RECORDING=0). No session was started."
   elif (( complete_scan_status != 0 )); then
-    fail_live_session 1 "Could not inspect ${complete_image}, the browser code of Brave at ${brave_binary}, for --reb-complete-recording. Check that the file is readable."
+    fail_live_session 1 "Could not inspect ${complete_image}, the browser code of Brave at ${brave_binary}, for --reb-recorder-socket. Check that the file is readable."
   fi
   complete_recording_state=on
 fi

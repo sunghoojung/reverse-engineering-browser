@@ -89,7 +89,7 @@ readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 # script can notice that, and a busy page can fill the disk. Off unless a
 # session names it, only for a target the researcher owns or is authorized to
 # test, and never for passive observation. Brave gets --reb-complete-recording
-# only after preflight finds that this Brave defines it.
+# only after preflight finds that this Brave has a recorder.
 readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).

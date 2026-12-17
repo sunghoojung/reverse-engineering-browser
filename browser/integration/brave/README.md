@@ -610,11 +610,13 @@ switch is absent is one command-line check per frame.
 [the component README](overlay/components/reverse_engineering_browser/README.md)).
 `scripts/run-live-session.sh` passes it only for a session started with the
 "Complete recording (experiment)" option (`REB_COMPLETE_RECORDING=1`), and only
-after it finds the name `reb-complete-recording` in the browser code it is
-about to start: the framework in a release build, `libchrome_dll.dylib` in a
-component build. Chromium ignores a switch it does not know, so a Brave built
-before the switch would start a session that claims a recording it cannot
-make; the launcher refuses to start instead and says a newer build is needed.
+after it finds the name `reb-recorder-socket` in the browser code it is about
+to start: the framework in a release build, `libchrome_dll.dylib` in a
+component build. That is the recorder's own switch. A Brave built before the
+recorder can already know `--reb-complete-recording`, and Chromium ignores a
+switch it does not know, so either would start a session that claims a
+recording it cannot make; the launcher refuses instead and says a newer build
+is needed.
 
 `browser/native_debugger_pause_host.cc` serves the socket and routes each
 command to the one authorized document, and holds two deadlines the renderer

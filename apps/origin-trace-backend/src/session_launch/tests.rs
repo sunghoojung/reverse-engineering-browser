@@ -311,6 +311,16 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
         let error = StartOptions::from_json(&value).validate().unwrap_err();
         assert!(error.contains(message), "{value}: {error}");
     }
+    // Anything but a true boolean never turns it on.
+    for value in [json!(null), json!("true"), json!(1)] {
+        let options = StartOptions::from_json(
+            &json!({"complete_recording":value,"confirm_sensitive_capture":true}),
+        );
+        assert!(
+            !options.complete_recording && !options.wasm_every_record,
+            "{value}"
+        );
+    }
     // The default request stacks stay droppable by an older Brave; a complete
     // recording never is.
     assert!(StartOptions::from_json(&json!({})).request_stacks_if_supported);

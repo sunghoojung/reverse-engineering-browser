@@ -351,15 +351,17 @@ it.
   the page wait for room instead of dropping a record, so the page runs much
   slower, a script can notice that, and a busy page can fill the disk. It is
   for a target the researcher owns or is authorized to test, never for passive
-  observation of public pages. It is off unless one session turns it on by an
+  observation of public pages. An agent with Full access can turn it on for a
+  session it starts. It is off unless one session turns it on by an
   explicit, visible action: **Complete recording (experiment)** in the start
   panel's Advanced options, which applies to that one session and is never
   saved or read from the app's environment, `REB_COMPLETE_RECORDING=1` for
   `make live`, or `complete_recording` for an agent's `start_live_session` or
   `reb-api session start`, which never inherit it from their environment. The
   title bar says **Complete recording** while such a session runs, and
-  `get_session_context` reports it. A browser that cannot record completely
-  refuses the start, so no session claims a recording it cannot make.
+  `get_session_context` reports it. A browser without the recorder refuses the
+  start. The label says what was asked for; only the stored evidence says
+  whether anything was lost.
 - An agent starts, drives and ends a live capture session only through the
   session tools: `start_live_session` or `reb-api session start`,
   `session_action` with `open_url` or `end`, and the browser tools

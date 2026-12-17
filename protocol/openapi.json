@@ -37938,7 +37938,7 @@
               },
               "complete_recording": {
                 "type": "boolean",
-                "description": "The launcher started this session as a complete recording (--reb-complete-recording, which a Brave that does not define it refuses): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary. A session started for passive observation never turns it on."
+                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary. A session started for passive observation never turns it on."
               },
               "js_invocation": {
                 "type": "object",
@@ -49297,7 +49297,7 @@
           "complete_recording": {
             "type": "boolean",
             "default": false,
-            "description": "Complete recording, an experiment: keep request content, request stacks, Wasm dispatch and every Wasm record, and let the page wait for room instead of losing a record. It turns those four on, so naming request_content, request_stacks, wasm_dispatch, wasm_call_indirect or wasm_every_record false, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave that defines --reb-complete-recording: an older Brave refuses the start and says a newer build is needed, so a session never claims complete recording without it. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
+            "description": "Complete recording, an experiment: keep request content, request stacks, Wasm dispatch and every Wasm record, and let the page wait for room instead of losing a record. It turns those four on, so naming request_content, request_stacks, wasm_dispatch, wasm_call_indirect or wasm_every_record false, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave with the recorder (it defines --reb-recorder-socket): an older Brave refuses the start and says a newer build is needed. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
           },
           "document_start": {
             "type": "boolean",

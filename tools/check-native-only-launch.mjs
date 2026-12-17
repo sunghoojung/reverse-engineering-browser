@@ -818,20 +818,21 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   console.log('PASS request content capture validates its value and categories before any helper or browser');
 
   // Complete recording is a Chromium switch, which a Brave that does not define
-  // it ignores without a word, and that Brave would then record the lesser
-  // session this one claims not to be. So the launcher looks for the name in the
-  // browser code and refuses before any helper or browser starts: only a Brave
-  // that has it is started with the switch, and a session that did not ask never looks.
-  const completeName = 'reb-complete-recording';
+  // it ignores without a word, and one that defines it may still have no
+  // recorder. Either would record the lesser session this one claims not to be,
+  // so the launcher looks for the recorder's own switch in the browser code and
+  // refuses before any helper or browser starts: only a Brave that has it is
+  // started with the switch, and a session that did not ask never looks.
+  const completeName = 'reb-recorder-socket';
   const completeSwitches = {REB_COMPLETE_RECORDING:'1', REB_NATIVE_QUIET_MODE:'1', REB_NATIVE_WASM_DISPATCH:'',
     REB_NATIVE_WASM_CALL_INDIRECT:'', REB_NATIVE_REQUEST_STACKS:'', REB_CAPTURE_REQUEST_CONTENT:''};
-  const completeCause = executable => `${prefix}Brave at ${executable} does not define --${completeName}, so it cannot ` +
-    'record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, ' +
-    'or rebuild Brave from this checkout. Or turn complete recording off with REB_COMPLETE_RECORDING=0. No session was started.';
+  const completeCause = executable => `${prefix}Brave at ${executable} does not define --${completeName}, so it has no ` +
+    'recorder and cannot record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, ' +
+    'or rebuild Brave from this checkout. Or start without complete recording (REB_COMPLETE_RECORDING=0). No session was started.';
   const completeLocate = executable => `${prefix}Cannot locate the browser code of Brave at ${executable}, so its ` +
     'support for complete recording cannot be checked, and a session is never started that claims complete recording ' +
-    'without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or turn ' +
-    'complete recording off with REB_COMPLETE_RECORDING=0.';
+    'without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or start ' +
+    'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
   // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict.
@@ -847,6 +848,9 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   refused(releaseRefused, completeCause(releaseWithout.executable));
   assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
     'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // A Brave that only carries the switch to its pages has no recorder yet.
+  const switchOnly = await braveApp({framework: [...completeNames, 'reb-complete-recording']});
+  refused(await launchWith(switchOnly.executable, completeSwitches), completeCause(switchOnly.executable));
   // A name in a framework Chromium never loads, or only in the V8 library, is not the browser's.
   const decoyBrowser = await braveApp({framework: completeNames, other: [completeName], libv8: [completeName]});
   refused(await launchWith(decoyBrowser.executable, completeSwitches), completeCause(decoyBrowser.executable));
@@ -868,6 +872,8 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   assert.doesNotMatch(askedNot.stderr, /complete recording/i);
   // What complete recording implies is on whatever the mask or the inherited switches say, so a
   // setting that would narrow it is refused rather than started as a lesser recording.
+  const allowlist = join(dirname(releaseWith.executable), 'module-allowlist');
+  await writeFile(allowlist, `${'a'.repeat(64)}\n`);
   const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and ` +
     `every Wasm record, so it cannot start with ${variable}=0. Leave it unset.`;
   for (const [options, cause] of [
@@ -877,12 +883,14 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     [{REB_NATIVE_WASM_CALL_INDIRECT:'0'}, complete('REB_NATIVE_WASM_CALL_INDIRECT')],
     [{REB_NATIVE_WASM_EVERY_RECORD:'0'}, complete('REB_NATIVE_WASM_EVERY_RECORD')],
     [{REB_NATIVE_WASM_FUNCTION_DENY:'4'}, `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`],
+    ...[{REB_NATIVE_WASM_FUNCTION_ALLOW:'4'}, {REB_NATIVE_WASM_MODULE_ALLOWLIST:allowlist}].map(options => [options,
+      `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`]),
     [{REB_CAPTURE_CATEGORY_MASK:'1792'}, `${prefix}REB_COMPLETE_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset.`],
     [{REB_COMPLETE_RECORDING:'yes'}, `${prefix}REB_COMPLETE_RECORDING must be 0 or 1.`],
   ]) {
     misconfigured(await launchWith(releaseWith.executable, {...completeSwitches, ...options}), cause);
   }
-  console.log('PASS complete recording turns on what it implies, refuses what would narrow it, and starts only a Brave that defines its switch');
+  console.log('PASS complete recording turns on what it implies, refuses what would narrow it, and starts only a Brave that has the recorder');
 
   // The packaged app now sets REB_CONSOLE_DOCUMENT_START=1 and, in Content
   // mode, REB_CAPTURE_REQUEST_CONTENT=1 by default. Both are Chromium switches,

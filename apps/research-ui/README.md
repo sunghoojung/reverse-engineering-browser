@@ -1485,8 +1485,9 @@ record. Its row says in plain words that it is only for a page the researcher
 owns or may test, never for passive observation of public pages, that the page
 runs much slower, that a script can notice that, and that a recording can use
 many gigabytes of disk. Choosing it turns on and holds the options it keeps
-(they read "Part of complete recording; turn that off to change it."), and
-Metadata mode does not offer it. A Brave that cannot record completely
+(they read "Part of complete recording; turn that off to change it."). They are
+never saved: turning it off, or the next session, has the choices made before.
+Metadata mode does not offer it. A Brave without the recorder
 refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up

@@ -222,7 +222,7 @@ pub(super) enum SessionCommand {
         /// script can notice that, and a busy page can fill the disk. Only for
         /// a target you own or are authorized to test, never for passive
         /// observation. Needs --confirm-sensitive-capture and a Brave that
-        /// defines --reb-complete-recording. Default: off.
+        /// has the recorder. Default: off.
         #[arg(long, requires = "confirm_sensitive_capture")]
         complete_recording: bool,
         /// Record browser-internal pages (chrome:, devtools: and WebUI), which

@@ -2186,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..e0597a5
+index 0000000..56b833f
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1897 @@
+@@ -0,0 +1,1909 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2345,9 +2345,15 @@ index 0000000..e0597a5
 +RebHostInputs::RebHostInputs(Isolate* isolate)
 +    : isolate_(isolate), recorder_(isolate->reb_recorder()) {
 +  HandleScope scope(isolate);
++  // An ephemeron table, not a JSWeakMap: the first read of the machine can
++  // come while the isolate has no context yet, and a JSWeakMap is made in one.
 +  weak_map_ = isolate->global_handles()
-+                  ->Create(*isolate->factory()->NewJSWeakMap())
++                  ->Create(*EphemeronHashTable::New(isolate, 0))
 +                  .location();
++}
++
++Handle<EphemeronHashTable> RebHostInputs::EntityTable() {
++  return Handle<EphemeronHashTable>(weak_map_);
 +}
 +
 +RebHostInputs::~RebHostInputs() {
@@ -2419,9 +2425,8 @@ index 0000000..e0597a5
 +    registered_symbols_.emplace(std::move(key), identity.number);
 +    return identity;
 +  }
-+  Handle<JSWeakMap> map(weak_map_);
-+  Tagged<Object> found =
-+      Cast<EphemeronHashTable>(map->table())->Lookup(object);
++  Handle<EphemeronHashTable> table = EntityTable();
++  Tagged<Object> found = table->Lookup(object);
 +  if (!IsTheHole(found)) {
 +    const double packed = Object::NumberValue(found);
 +    const uint64_t value = static_cast<uint64_t>(packed);
@@ -2436,7 +2441,16 @@ index 0000000..e0597a5
 +      (static_cast<uint64_t>(identity.kind) << 40) | identity.number);
 +  Handle<Object> value = isolate_->factory()->NewNumber(packed);
 +  const int32_t hash = Object::GetOrCreateHash(*object, isolate_).value();
-+  JSWeakCollection::Set(map, object, value, hash);
++  Handle<EphemeronHashTable> grown =
++      EphemeronHashTable::Put(isolate_, table, object, value, hash);
++  if (*grown != *table) {
++    // A global handle's slot is only ever replaced through the handles, so the
++    // collector's list of young slots stays right.
++    GlobalHandles::Destroy(weak_map_);
++    weak_map_ = isolate_->global_handles()->Create(*grown).location();
++    // Zap the old table: its entries were not recorded as slots.
++    EphemeronHashTable::FillEntriesWithHoles(table);
++  }
 +  return identity;
 +}
 +
@@ -3275,9 +3289,7 @@ index 0000000..e0597a5
 +  if (!IsHeapObject(*object)) return false;
 +  if (!IsJSReceiver(*object) && !IsSymbol(*object)) return false;
 +  if (IsSymbol(*object) && !Object::CanBeHeldWeakly(*object)) return true;
-+  Handle<JSWeakMap> map(weak_map_);
-+  return !IsTheHole(
-+      Cast<EphemeronHashTable>(map->table())->Lookup(Cast<HeapObject>(object)));
++  return !IsTheHole(EntityTable()->Lookup(Cast<HeapObject>(object)));
 +}
 +
 +bool RebHostInputs::RecordWrite(uint32_t kind, Handle<Object> target,
@@ -4089,10 +4101,10 @@ index 0000000..e0597a5
 +}  // namespace v8::internal
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
 new file mode 100644
-index 0000000..b7b62f9
+index 0000000..df70290
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.h
-@@ -0,0 +1,292 @@
+@@ -0,0 +1,296 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4124,6 +4136,7 @@ index 0000000..b7b62f9
 +
 +namespace v8::internal {
 +
++class EphemeronHashTable;
 +class Isolate;
 +class JSArray;
 +class JSArrayBuffer;
@@ -4327,6 +4340,7 @@ index 0000000..b7b62f9
 +  };
 +
 +  Identity EntityOf(Handle<HeapObject> object);
++  Handle<EphemeronHashTable> EntityTable();
 +  reb_input::EntityKind Classify(Handle<HeapObject> object);
 +  uint64_t CallbackEntity(Address callback, uint32_t kind, Handle<Object> name);
 +  void DefineEntity(const Item& item);
@@ -4364,7 +4378,9 @@ index 0000000..b7b62f9
 +  int api_write_depth_ = 0;
 +  v8::NativeInputSource* source_ = nullptr;
 +
-+  // The weak map from an object to its entity: kind and number.
++  // The weak table from an object to its entity: kind and number. A global
++  // handle to an EphemeronHashTable; the slot is replaced when the table
++  // grows.
 +  Address* weak_map_ = nullptr;
 +  uint64_t next_entity_ = 1;
 +  std::map<std::pair<Address, uint32_t>, uint64_t> callbacks_;

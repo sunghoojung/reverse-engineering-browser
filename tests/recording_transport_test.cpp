@@ -539,7 +539,9 @@ void TestRelaunchedProcessIsJudgedByItsOwnRings() {
   Check(!names("7200"), "the one launched after it, which got a ring, is not");
   std::size_t process_reasons = 0;
   for (const std::string& reason : manifest.incomplete) {
-    process_reasons += reason.find("page process ") != std::string::npos ? 1 : 0;
+    if (reason.find("page process ") != std::string::npos) {
+      ++process_reasons;
+    }
   }
   Check(process_reasons == 2,
         "and no other process is named, " + std::to_string(process_reasons) + " are");

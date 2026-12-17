@@ -406,3 +406,88 @@ fn broker_refusals_match_the_window_and_fill_their_place() {
     assert_eq!(grown.broker_refusals[0].count, 2);
     assert_eq!(grown.sequence_gaps, 1);
 }
+
+/// The totals a verdict compares with the broker's stop record: every
+/// non-blank line, the records whose identity an earlier one held, the artifact
+/// ids the events name (and which of them a failure event names), and the
+/// exclusion records with the stream that carries each.
+#[test]
+fn lines_duplicates_named_artifacts_and_exclusion_carriers_are_kept() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let event = |process: u64, sequence: u64, category: &str, kind: &str, artifact: u64| {
+        json!({"protocol_version":3,"session_id":"1","sequence_number":sequence.to_string(),
+            "monotonic_time_ns":"1","navigation_id":"1","frame_id":"1",
+            "artifact_id":artifact.to_string(),"request_id":"1","process_id":process,
+            "category":category,"type":kind,"payload_encoding":"hex","payload":"",
+            "payload_size":0})
+    };
+    let exclusion = |carrier: u64, sequence: u64, initiator: u64, class: u8, count: u64| {
+        let mut payload = vec![1, 0, 16, 0, class, 0, 0, 0];
+        payload.extend_from_slice(&count.to_le_bytes());
+        let mut row = event(carrier, sequence, "network", "capture_exclusion", 0);
+        row["payload"] = json!(hex::encode(&payload));
+        row["payload_size"] = json!(16);
+        row["initiator_process_id"] = json!(initiator);
+        row
+    };
+    let rows = [
+        event(7, 1, "canvas", "api_call", 0),
+        event(7, 2, "canvas", "api_call", 41),
+        event(7, 3, "artifact", "artifact_captured", 41),
+        // Named only by its failure: the browser says it is not stored.
+        event(7, 4, "artifact", "artifact_capture_failed", 42),
+        // Named by a record and by its failure.
+        event(7, 5, "canvas", "api_call", 43),
+        event(7, 6, "artifact", "artifact_capture_failed", 43),
+        // The same identity twice.
+        event(7, 2, "canvas", "api_call", 44),
+        exclusion(1, 1, 7, 65, 3),
+        exclusion(1, 2, 7, 65, 9),
+        exclusion(7, 7, 7, 65, 5),
+    ];
+    let mut text = String::new();
+    for (index, row) in rows.iter().enumerate() {
+        text.push_str(&row.to_string());
+        text.push('\n');
+        if index == 1 {
+            text.push_str("   \n\n");
+            text.push_str("{\"not\":\"an event\"}\n");
+        }
+    }
+    std::fs::write(&store, &text).unwrap();
+    let mut indexes = Indexes::new(
+        &store,
+        &root.path().join("trace.jsonl"),
+        &root.path().join("signals.jsonl"),
+    );
+    let totals = indexes.event_totals(far()).unwrap().unwrap();
+    // Ten records and one that is not an event; the blank lines are no line.
+    assert_eq!(totals.lines, 11, "{totals:?}");
+    assert_eq!(totals.duplicate_identities, 1);
+    assert_eq!(totals.malformed_lines, 1);
+    let index = indexes.summary_index(far()).unwrap().unwrap();
+    let refs: Vec<(i64, i64)> = index
+        .connection
+        .prepare("SELECT artifact, failed FROM artifact_refs ORDER BY artifact")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    // The duplicate's own artifact is named too: it is a record the store holds.
+    assert_eq!(refs, [(41, 0), (42, 1), (43, 1), (44, 0)]);
+    let carriers: Vec<(i64, i64, i64, i64)> = index
+        .connection
+        .prepare("SELECT session, carrier, process, count FROM exclusion_records ORDER BY carrier")
+        .unwrap()
+        .query_map([], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?))
+        })
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap();
+    // The newest count of the browser's stream, and the page's own record
+    // apart from it.
+    assert_eq!(carriers, [(1, 1, 7, 9), (1, 7, 7, 5)]);
+}

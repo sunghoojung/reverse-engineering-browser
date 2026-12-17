@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "reb/broker_refusal.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/event.hpp"
 #include "reb/event_broker.hpp"
 
@@ -243,6 +244,83 @@ void CheckRefusals() {
          "the payload is exactly 128 bytes");
 }
 
+reb::EventRecord StreamEnd(const std::uint64_t sequence, const std::uint64_t last_sequence) {
+  reb::EventRecord event =
+      Make(reb::EventCategory::kRuntime, reb::EventType::kCaptureStreamEnd, sequence);
+  event.header.process_id = 11;
+  reb::CaptureStreamEndPayload payload;
+  payload.reason = reb::CaptureStreamEndReason::kCleanStop;
+  payload.stream_process_id = 11;
+  payload.first_sequence = 1;
+  payload.last_sequence = last_sequence;
+  static_cast<void>(reb::SetInlinePayload(event, reb::EncodeCaptureStreamEndPayload(payload)));
+  return event;
+}
+
+// A producer's account of its stream is stored whatever the session's mask
+// and deadline say about observations, because without it a masked or expired
+// session reads as one that never reported its final counts.
+void CheckStreamEnds() {
+  reb::SessionPolicy canvas_only;
+  canvas_only.category_mask = reb::EventCategoryMask(reb::EventCategory::kCanvas);
+  reb::EventBroker masked(8, canvas_only);
+  Expect(masked.Ingest(Refusable(1)) == reb::IngestStatus::kAccepted,
+         "canvas passes a canvas mask");
+  Expect(masked.Ingest(StreamEnd(2, 1)) == reb::IngestStatus::kAccepted,
+         "a stream end passes a mask that excludes runtime");
+  Expect(masked.Stats().category_rejected == 0 && masked.Stats().stream_ends == 1 &&
+             masked.Stats().accepted == 2,
+         "the stream end is counted and not category rejected");
+  auto web_audio = Make(reb::EventCategory::kWebAudio, reb::EventType::kApiCall, 3);
+  web_audio.header.process_id = 11;
+  Expect(masked.Ingest(web_audio) == reb::IngestStatus::kCategoryRejected,
+         "the mask still excludes other runtime categories");
+
+  reb::SessionPolicy short_session;
+  short_session.expires_at_monotonic_ns = 1000;
+  reb::EventBroker expired(8, short_session);
+  constexpr std::uint64_t kAllowance = reb::SessionPolicy::kExpiryAllowanceNs;
+  // An observation is judged by when it was made. One made before the
+  // deadline and flushed after it, as a browser does while it shuts down, is
+  // evidence of the session.
+  auto flushed = Refusable(1);
+  flushed.header.monotonic_time_ns = 900;
+  Expect(expired.IngestAt(flushed, 5000) == reb::IngestStatus::kAccepted,
+         "an observation made before the deadline is kept when it arrives after it");
+  auto inside = Refusable(2);
+  inside.header.monotonic_time_ns = 1000 + kAllowance - 1;
+  Expect(expired.IngestAt(inside, 5000) == reb::IngestStatus::kAccepted,
+         "an observation made within the allowance past the deadline is kept");
+  auto late = Refusable(3);
+  late.header.monotonic_time_ns = 1000 + kAllowance;
+  Expect(expired.IngestAt(late, 5000) == reb::IngestStatus::kSessionExpired,
+         "an observation made after the deadline and its allowance is expired");
+  // Arriving before the deadline is never expiry, whatever the record says.
+  auto early = Refusable(4);
+  early.header.monotonic_time_ns = 1000 + 10 * kAllowance;
+  Expect(expired.IngestAt(early, 999) == reb::IngestStatus::kAccepted,
+         "a record that arrives before the deadline is not expired");
+  Expect(expired.IngestAt(StreamEnd(5, 1), 5000) == reb::IngestStatus::kAccepted,
+         "a stream end after the deadline is stored");
+  Expect(expired.Stats().expired == 1 && expired.Stats().stream_ends == 1,
+         "expiry counts only the observation");
+  // The edge of the clock: a deadline near the maximum does not wrap.
+  reb::SessionPolicy last_moment;
+  last_moment.expires_at_monotonic_ns = std::numeric_limits<std::uint64_t>::max() - 10;
+  Expect(!last_moment.IsExpiredRecord(std::numeric_limits<std::uint64_t>::max(), 1) &&
+             last_moment.IsExpiredRecord(std::numeric_limits<std::uint64_t>::max(),
+                                         std::numeric_limits<std::uint64_t>::max()),
+         "the allowance saturates instead of wrapping");
+
+  // A malformed end is refused like any other record, never exempted.
+  auto malformed = StreamEnd(4, 1);
+  malformed.inline_payload[0] = std::byte{9};
+  reb::EventBroker strict(8);
+  Expect(strict.Ingest(malformed) == reb::IngestStatus::kRefused,
+         "a malformed stream end is a refusal");
+  Expect(strict.Stats().stream_ends == 0, "a refused stream end is not counted as one");
+}
+
 }  // namespace
 
 int main() {
@@ -390,6 +468,7 @@ int main() {
   }
 
   CheckRefusals();
+  CheckStreamEnds();
 
   if (failures != 0) {
     std::cerr << failures << " event broker window checks failed\n";

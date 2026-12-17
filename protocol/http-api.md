@@ -827,6 +827,54 @@ for a child frame name that frame's exact origin with `frame: child`;
 `add_document_start` and `remove_document_start` change the armed set one
 script at a time; see [Native Console v3](native-console-v3.md).
 
+## Session completeness
+
+`GET /api/session/completeness` (`get_session_completeness`) says whether the
+stored session holds everything its capture produced, from the files on disk
+([capture completeness v1](capture-completeness-v1.md)). It takes one query
+parameter, `verify=contents` (no other value or parameter is accepted), which
+reads every stored artifact blob back and compares its SHA-256 with its name,
+as much as 8 seconds allows and carrying on where it stopped in the next
+answer; without it the stored files are checked for presence and size only. It
+is tagged by its bytes, so `If-None-Match` answers 304 when nothing changed.
+`verdict` is `complete`, `complete_with_named_exclusions`, `unproven` (nothing
+is proven missing, and something cannot be proven present) or `incomplete`
+(something is proven missing). `qualifier` is `stored files present, contents
+not checked` when a `complete` answer rests on stored artifact files whose
+contents were not read back, and null otherwise. `capture` is `live`,
+`ended_clean`, `ended_unclean` or `unknown`.
+`summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
+`causes` lists losses first, then claims the files cannot prove, then named
+exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
+counts something, a decimal-string `count`, with the streams, categories or
+reasons it touches (at most 16 listed, then `streams_omitted`). `streams`
+reports `reported` (streams whose browser end record is stored), `unreported`
+(streams in the store with none), `end_records` (the end records the store
+holds, which the broker's own count must equal) and `listed` with, for each
+reported stream (`CompletenessStream`), one `spans` entry per end record: its
+reason, first and last sequence, `issued`, `stored`, `queue_drops`, `burned`,
+`refused`, `unpublished` and `excluded` counts, how many numbers are `missing` (neither
+stored nor explained) and how many are `overclaimed` (explained beyond what the
+span issued), and whether a later record `restated` it. The ledger of each span
+must close exactly. `broker` and `receiver` carry the stop records as the
+verdict read them, and `sources` says for each record (`broker_stop`,
+`receiver_stop`, `configuration`, `clear_journal`) whether it was `present`,
+`absent` or `unreadable`. `receiver.artifact_store` says what the manifest and
+blobs the receiver left held when they were compared with its record.
+
+`get_session_summary` carries a `completeness` member: the same `verdict` and
+`capture`, the `qualifier`, the cause codes by certainty (`losses`, `unproven`,
+`exclusions`) and `read`, which names this operation. The summary does not
+repeat the causes and does not read the stored contents.
+
+A session recorded before these records existed answers 200 with `unproven`
+and a cause for each missing record, never an error. A session with no event
+store answers `unproven` with `no_event_store`. A capture still running
+answers `unproven` with `capture_running`, or `incomplete` when a loss is
+already proven. The
+answer holds counts, identifiers and reasons only, never payloads, source or
+bodies.
+
 ## Session summary
 
 `GET /api/session/summary` (`get_session_summary`) answers "did this capture
@@ -1324,9 +1372,10 @@ offsets (end exclusive) of the summaries' scope, `scan_limit`, separate
 cut-through record prefix is omitted, not parsed as a new record.
 
 The summaries cover the whole store. The event index
-(`events.jsonl.events-v1`, layout `reb-event-index-v1/7`) folds every appended
+(`events.jsonl.events-v1`, layout `reb-event-index-v1/12`) folds every appended
 record into per-stream sequence bounds, the drop total, every named gap pair,
-every broker refusal pair and the unreadable-line count, so a poll reads them
+every broker refusal pair, every `capture_stream_end` record (one row each, so
+every span of a stream is kept) and the unreadable-line count, so a poll reads them
 without scanning the store. Once the index has caught up, `scope` is `"store"`, `scan_start` is
 `"0"` and `scan_end` is where the index ends, which can be far past
 `scan_limit`; both windows then end at that same record boundary, so a record

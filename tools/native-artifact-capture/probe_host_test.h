@@ -12,10 +12,12 @@ struct RecordingProbeClient final : reb::mojom::NativeProbeClient {
                  std::optional<mojo_base::BigBuffer> js_invocation_sites,
                  bool js_invocation_digests,
                  bool capture_request_content,
-                 bool capture_browser_internal) override {
+                 bool capture_browser_internal,
+                 bool complete_recording) override {
     ++configured;
     request_content = capture_request_content;
     browser_internal = capture_browser_internal;
+    recording = complete_recording;
     configured_epoch = epoch;
     region = std::move(queue_region);
     js_sites = js_dispatch_sites;
@@ -49,7 +51,7 @@ struct RecordingProbeClient final : reb::mojom::NativeProbeClient {
   };
   std::uint64_t configured_epoch = 0;
   unsigned configured = 0, disabled = 0, watch_scopes = 0;
-  bool request_content = false, browser_internal = false;
+  bool request_content = false, browser_internal = false, recording = false;
   std::vector<Verdict> verdicts;
   base::UnsafeSharedMemoryRegion region;
   std::vector<std::uint8_t> js_sites;

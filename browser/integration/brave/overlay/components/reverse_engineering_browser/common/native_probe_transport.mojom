@@ -63,7 +63,10 @@ interface NativeProbeClient {
             // (protocol/native-compiled-scripts-v2.md).
             bool capture_request_content,
             // --reb-capture-browser-internal: record internal schemes.
-            bool capture_browser_internal);
+            bool capture_browser_internal,
+            // --reb-complete-recording: the visibly enabled mode in which a
+            // page may wait for room instead of losing a record.
+            bool complete_recording);
   // Fixed 524-byte sample-budget policy, or empty for no per-function, per-site
   // or filter rule. The next Configure publishes it. It does not arm
   // compilation, so a later session may replace it.

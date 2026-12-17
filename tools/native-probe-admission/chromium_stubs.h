@@ -226,6 +226,7 @@ struct NativeProbeClient {
                          std::optional<mojo_base::BigBuffer>,
                          bool,
                          bool,
+                         bool,
                          bool) = 0;
   virtual void SetWasmSampleBudget(const std::vector<std::uint8_t>&) = 0;
   virtual void ResetWasmSampleBudgets() = 0;

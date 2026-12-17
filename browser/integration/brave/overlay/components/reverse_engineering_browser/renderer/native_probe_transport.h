@@ -60,7 +60,8 @@ class NativeProbeTransport final : public mojom::NativeProbeClient {
                  std::optional<mojo_base::BigBuffer> js_invocation_sites = {},
                  bool js_invocation_digests = false,
                  bool capture_request_content = false,
-                 bool capture_browser_internal = false) override;
+                 bool capture_browser_internal = false,
+                 bool complete_recording = false) override;
   void SetWasmSampleBudget(const std::vector<std::uint8_t>& policy) override;
   void ResetWasmSampleBudgets() override;
   void UpdateJsInvocationSites(mojo_base::BigBuffer js_invocation_sites) override;

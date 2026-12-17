@@ -1031,7 +1031,7 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
           ? std::make_optional<mojo_base::BigBuffer>(base::span(*session_->js_invocation_sites()))
           : std::nullopt,
       session_->js_invocation_digests(), capture_request_content,
-      session_->capture_browser_internal());
+      session_->capture_browser_internal(), session_->complete_recording());
 }
 
 void NativeProbeHost::Disable() {

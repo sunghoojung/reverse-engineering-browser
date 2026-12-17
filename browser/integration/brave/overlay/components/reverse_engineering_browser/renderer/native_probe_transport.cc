@@ -101,7 +101,8 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
                                      std::optional<mojo_base::BigBuffer> js_invocation_sites,
                                      const bool js_invocation_digests,
                                      const bool capture_request_content,
-                                     const bool capture_browser_internal) {
+                                     const bool capture_browser_internal,
+                                     const bool complete_recording) {
   Disable();
   const std::uint64_t now =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
@@ -133,7 +134,8 @@ void NativeProbeTransport::Configure(const std::uint64_t session_id,
       {.capture_request_content = capture_request_content,
        .capture_browser_internal = capture_browser_internal,
        .exclusion_counter = &NativeProbeTransport::CountExclusion,
-       .target_emitter = &NativeProbeTransport::EmitRendererTarget});
+       .target_emitter = &NativeProbeTransport::EmitRendererTarget,
+       .complete_recording = complete_recording});
   NativeScriptCookieSink::Get().Configure(capture_request_content, &CurrentNativeScriptFrame);
   if (!guest_adapter_json.empty())
     NativeProbeSink::Get().ConfigureNativeWasmGuest(ParseNativeWasmGuestAdapter(guest_adapter_json),

@@ -455,6 +455,14 @@ void NativeProbeHostBrowserInternalScope() {
         "--reb-capture-browser-internal keeps WebUI renderers");
   security.webui.clear();
   session.browser_internal = false;
+
+  session.recording = true;
+  RecordingProbeClient recorded;
+  reb::NativeProbeHost recorder(session, 1);
+  recorder.BindClient({&recorded});
+  Check(!web.recording && recorded.configured == 1 && recorded.recording,
+        "--reb-complete-recording reaches the renderer, and no other session sets it");
+  session.recording = false;
   session.active = false;
   session.emitted = {};
   std::cout << "PASS production NativeProbeHost reports cumulative exclusions and detaches "

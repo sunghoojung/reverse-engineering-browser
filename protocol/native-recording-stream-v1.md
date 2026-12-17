@@ -288,7 +288,7 @@ stands in for a value that was kept:
 | --- | --- |
 | 1 too large | its size in bytes, or its items for an array |
 | 2 too deep | the depth; never written, kept for a reader that meets an older stream |
-| 3 too many | the count of properties or elements |
+| 3 too many | the number of words a record had no room for. Written only as the last word of a record that is cut |
 | 4 accessor: reading it would run page code | 0 |
 | 5 proxy: reading it would run page code | 0 |
 | 6 unsupported: a kind of object this contract does not describe | V8's instance type |
@@ -391,17 +391,24 @@ start, because the page made its content.
 | `0x33` | `host_return` | bits 47..42 flags, 41..0 callback entity | the result cell, unless bit 1 or 2 is set |
 | `0x34` | `host_enter` | bits 7..0 entry kind, 15..8 flags | callee cell; receiver cell; the count of argument cells as one word; the argument cells |
 | `0x35` | `host_exit` | bits 7..0 flags | the result cell, unless bit 1 is set |
-| `0x36` | `host_buffer` | bits 47..42 flags, 41..0 buffer entity | offset; length; then the blob number of the new bytes, or with flag 1 the bytes themselves, padded with zeros, or with flag 2 the reason (a `not kept` reason) and no bytes |
+| `0x36` | `host_buffer` | bits 47..42 flags, 41..0 buffer entity | offset; length; then, by flag: 0 the blob number of the new bytes (the blob is exactly `length` bytes), 1 the bytes themselves in `ceil(length / 8)` words, padded with zeros, only when `length` is at most 64, 2 one word, the reason (1 to 9, as for a `not kept` cell), and no bytes. The three words offset, length and the reason or blob number are raw words, not cells |
 | `0x37` | `host_settle` | bit 0 set when rejected | promise cell; value cell |
 | `0x38` | `host_callback` | bits 15..0 callback kind | see below |
 | `0x39` | `host_read` | bits 7..0 read kind, 15..8 flags | see below |
 | `0x3a` | `host_label` | bits 7..0 label kind | name cell |
 | `0x3b` | `host_write` | bits 7..0 write kind | see below |
-| `0x3c` | `host_get` | bits 7..0 read kind | holder cell; key cell; result cell |
+| `0x3c` | `host_get` | bits 7..0 read kind | kinds 1 to 4: holder cell; key cell; result cell. Kind 5: the name of the API function as a string cell; holder cell; result cell |
 
-A record that names more cells than fit in 255 words ends with one `not kept`
-cell of reason 3 whose measure is the number of cells left out; its count word
-still counts the cells present.
+A word that is not a cell is a *raw word*, written above as a number or a count.
+The `count` of a record (the count of argument cells of `host_call` and
+`host_enter`, the count of cells of kind 14 of `host_callback`) is the number of
+cells the record would hold if it had room, and is never changed afterwards. A
+record that names more words than fit in 255 ends with one `not kept` cell of
+reason 3 whose measure is the number of words left out, in place of the words
+that did not fit. Such a record holds fewer cells than its count says, and its
+last word is that cell. A reader that finds the words of a record run out
+before its count, or a reason 3 cell anywhere, reports the stream as
+incomplete: a record this long is a defect of the recording, not a limit.
 
 **`host_call`.** Call kinds are V8's: 1 constructor, 2 operation (a function
 call), 3 attribute get, 4 attribute set, 5 indexed query, 6 indexed getter, 7
@@ -474,14 +481,14 @@ own.
 
 | Kind | Read | Words |
 | --- | --- | --- |
-| 1 | the clock: `Date.now()`, `new Date()` | the milliseconds as the 64 bits of a double; none when flag bit 0 says it is the value of the last clock read |
-| 2 | the seed of one realm's `Math.random` | the 64-bit seed V8 drew |
+| 1 | the clock: `Date.now()`, `new Date()` | one raw word, the milliseconds as the 64 bits of a double; none when flag bit 0 says it is the value of the last clock read |
+| 2 | the seed of one realm's `Math.random` | one raw word, the 64-bit seed V8 drew |
 | 3 | `Atomics.wait` returned | none; flags bits 15..8 are 0 `"ok"`, 1 `"not-equal"`, 2 `"timed-out"` |
-| 4 | stack overflow thrown | the bytes of stack used, the stack limit in bytes |
-| 5 | a memory limit refused page code | 1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow; then the size asked for |
-| 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Locale name, time zone name, ICU version, time zone data version: string cells, `undefined` when V8 has none; then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
+| 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes |
+| 5 | a memory limit refused page code | two raw words: what was refused (1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow), then the size asked for, 0 when V8 does not know it |
+| 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Five cells, one word each: locale name, time zone name, ICU version, time zone data version as string cells (`undefined` when V8 has none, always in a build without ICU), then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it |
-| 8 | `Temporal.Now` | the nanoseconds since the epoch, as a signed 64-bit integer |
+| 8 | `Temporal.Now` | one raw word, the nanoseconds since the epoch, as a signed 64-bit integer |
 | 9 | an `Atomics.waitAsync` promise was settled | flags bits 15..8 as for kind 3 (0 `"ok"`, 2 `"timed-out"`); the promise as an `object` cell |
 | 10 | the operating system was asked about local time (`Date` and `Temporal` in a time zone) | flags bits 9..8 which question (0 the offset of local time from UTC, 1 the daylight saving offset, 2 the name of the time zone), bit 10 set when the time asked about is on the UTC clock; the time in milliseconds as the 64 bits of a double; then the answer as the 64 bits of a double, or for question 2 a string cell |
 

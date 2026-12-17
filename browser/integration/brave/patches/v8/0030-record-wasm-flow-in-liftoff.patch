@@ -188,7 +188,7 @@ index 37a4484..c4477f5 100644
  DEFINE_EXPERIMENTAL_FEATURE(lazy_compile_dispatcher,
                              "enable compiler dispatcher")
 diff --git a/src/runtime/runtime-wasm.cc b/src/runtime/runtime-wasm.cc
-index 80160f9..87ad07c 100644
+index 80160f9..352f35b 100644
 --- a/src/runtime/runtime-wasm.cc
 +++ b/src/runtime/runtime-wasm.cc
 @@ -44,6 +44,7 @@
@@ -215,7 +215,7 @@ index 80160f9..87ad07c 100644
    int ret = WasmMemoryObject::Grow(isolate, memory_object, delta_pages);
 +  if (V8_UNLIKELY(v8_flags.reb_recording)) {
 +    const uint64_t pages_now =
-+        memory_object->array_buffer()->byte_length() / wasm::kWasmPageSize;
++        memory_object->backing_store()->byte_length() / wasm::kWasmPageSize;
 +    wasm::reb::RecordGrow(isolate, memory_index,
 +                          ret >= 0 ? static_cast<uint64_t>(ret) : pages_now,
 +                          ret >= 0 ? pages_now : ~uint64_t{0});
@@ -402,7 +402,7 @@ index feaba99..16c8d27 100644
  
    inline void AssertUnreachable(AbortReason reason);
 diff --git a/src/wasm/baseline/liftoff-compiler.cc b/src/wasm/baseline/liftoff-compiler.cc
-index 462d164..0f99451 100644
+index 462d164..f3145c1 100644
 --- a/src/wasm/baseline/liftoff-compiler.cc
 +++ b/src/wasm/baseline/liftoff-compiler.cc
 @@ -7,6 +7,7 @@
@@ -483,7 +483,7 @@ index 462d164..0f99451 100644
    };
  
    LiftoffCompiler(compiler::CallDescriptor* call_descriptor,
-@@ -1148,6 +1198,143 @@ class LiftoffCompiler {
+@@ -1148,6 +1198,144 @@ class LiftoffCompiler {
      LiftoffRegList param_regs_;
    };
  
@@ -599,7 +599,8 @@ index 462d164..0f99451 100644
 +    for (RebSymbol* symbol : reb_symbols_) {
 +      __ bind(&symbol->stub);
 +      const uint32_t clauses = symbol->try_info->reb_clauses;
-+      const int width = 32 - base::bits::CountLeadingZeros(clauses);
++      const int width =
++          32 - static_cast<int>(base::bits::CountLeadingZeros(clauses));
 +      CHECK_LE(width, 24);
 +      if (width > 0) {
 +        RebAppend* append = zone_->New<RebAppend>();
@@ -627,7 +628,7 @@ index 462d164..0f99451 100644
    void StackCheck(FullDecoder* decoder, WasmCodePosition position) {
      CODE_COMMENT("stack check");
      if (!v8_flags.wasm_stack_checks) return;
-@@ -1415,6 +1602,8 @@ class LiftoffCompiler {
+@@ -1415,6 +1603,8 @@ class LiftoffCompiler {
        __ bind(&ok);
      }
  
@@ -636,7 +637,7 @@ index 462d164..0f99451 100644
      // The function-prologue stack check is associated with position 0, which
      // is never a position of any instruction in the function.
      StackCheck(decoder, 0);
-@@ -1444,6 +1633,7 @@ class LiftoffCompiler {
+@@ -1444,6 +1634,7 @@ class LiftoffCompiler {
          ool->builtin == Builtin::kWasmStackGuard ||
          ool->builtin == Builtin::kWasmGrowableStackGuard;
      const bool is_tierup = ool->builtin == Builtin::kWasmTriggerTierUp;
@@ -644,7 +645,7 @@ index 462d164..0f99451 100644
  
      if (!ool->regs_to_save.is_empty()) {
        __ PushRegisters(ool->regs_to_save);
-@@ -1477,6 +1667,10 @@ class LiftoffCompiler {
+@@ -1477,6 +1668,10 @@ class LiftoffCompiler {
        DCHECK_EQ(1, descriptor.GetRegisterParameterCount());
        Register param_reg = descriptor.GetRegisterParameter(0);
        __ LoadConstant(LiftoffRegister(param_reg), WasmValue::ForUintPtr(0));
@@ -655,7 +656,7 @@ index 462d164..0f99451 100644
      }
  
      Builtin builtin = ool->builtin;
-@@ -1531,12 +1725,13 @@ class LiftoffCompiler {
+@@ -1531,12 +1726,13 @@ class LiftoffCompiler {
      if (V8_UNLIKELY(ool->debug_sidetable_entry_builder)) {
        ool->debug_sidetable_entry_builder->set_pc_offset(pc_offset_after_call);
      }
@@ -671,7 +672,7 @@ index 462d164..0f99451 100644
        if (V8_UNLIKELY(ool->spilled_registers != nullptr)) {
          DCHECK(for_debugging_);
          for (auto& entry : ool->spilled_registers->entries) {
-@@ -1592,6 +1787,7 @@ class LiftoffCompiler {
+@@ -1592,6 +1788,7 @@ class LiftoffCompiler {
        DCHECK_NULL(ool->safepoint_info);
        GenerateOutOfLineCode(ool);
      }
@@ -679,7 +680,7 @@ index 462d164..0f99451 100644
      DCHECK_EQ(frame_size, __ GetTotalFrameSize());
      __ PatchPrepareStackFrame(pc_offset_stack_frame_construction_,
                                &safepoint_table_builder_, v8_flags.wasm_inlining,
-@@ -1898,6 +2094,7 @@ class LiftoffCompiler {
+@@ -1898,6 +2095,7 @@ class LiftoffCompiler {
  
    void Try(FullDecoder* decoder, Control* block) {
      block->try_info = zone_->New<TryInfo>(zone_);
@@ -687,7 +688,7 @@ index 462d164..0f99451 100644
      PushControl(block);
    }
  
-@@ -2039,6 +2236,7 @@ class LiftoffCompiler {
+@@ -2039,6 +2237,7 @@ class LiftoffCompiler {
        GetExceptionValues(decoder, __ cache_state()->stack_state.back(),
                           imm.tag);
      }
@@ -695,7 +696,7 @@ index 462d164..0f99451 100644
      if (!block->try_info->in_handler) {
        block->try_info->in_handler = true;
        num_exceptions_++;
-@@ -2091,6 +2289,13 @@ class LiftoffCompiler {
+@@ -2091,6 +2290,13 @@ class LiftoffCompiler {
      DCHECK_EQ(decoder->control_at(0), block);
      __ bind(&block->try_info->catch_label);
      __ cache_state()->Split(block->try_info->catch_state);
@@ -709,7 +710,7 @@ index 462d164..0f99451 100644
      if (!block->try_info->in_handler) {
        block->try_info->in_handler = true;
        num_exceptions_++;
-@@ -2099,6 +2304,9 @@ class LiftoffCompiler {
+@@ -2099,6 +2305,9 @@ class LiftoffCompiler {
  
    void TryTable(FullDecoder* decoder, Control* block) {
      block->try_info = zone_->New<TryInfo>(zone_);
@@ -719,7 +720,7 @@ index 462d164..0f99451 100644
      PushControl(block);
    }
  
-@@ -2119,6 +2327,8 @@ class LiftoffCompiler {
+@@ -2119,6 +2328,8 @@ class LiftoffCompiler {
        if (catch_case.kind == kCatchAll) {
          __ DropValues(1);
        }
@@ -728,7 +729,7 @@ index 462d164..0f99451 100644
        BrOrRet(decoder, catch_case.br_imm.depth);
        return;
      }
-@@ -2246,11 +2456,14 @@ class LiftoffCompiler {
+@@ -2246,11 +2457,14 @@ class LiftoffCompiler {
      }
      // There is an extra copy of the exception at this point, below the unpacked
      // values (if any). It will be dropped in the branch below.
@@ -743,7 +744,7 @@ index 462d164..0f99451 100644
        ThrowRef(decoder, nullptr);
      }
    }
-@@ -2426,6 +2639,7 @@ class LiftoffCompiler {
+@@ -2426,6 +2640,7 @@ class LiftoffCompiler {
      // Test the condition on the value stack, jump to else if zero.
      std::optional<FreezeCacheState> frozen;
      JumpIfFalse(decoder, if_block->else_state->label.get(), frozen);
@@ -751,7 +752,7 @@ index 462d164..0f99451 100644
      frozen.reset();
  
      // Store the state (after popping the value) for executing the else branch.
-@@ -2461,6 +2675,7 @@ class LiftoffCompiler {
+@@ -2461,6 +2676,7 @@ class LiftoffCompiler {
        // state first so helper functions know which registers are in use.
        __ bind(c->else_state->label.get());
        __ cache_state()->Steal(c->else_state->state);
@@ -759,7 +760,7 @@ index 462d164..0f99451 100644
        __ MergeFullStackWith(c->label_state);
        __ cache_state()->Steal(c->label_state);
      } else if (c->reachable()) {
-@@ -2476,12 +2691,14 @@ class LiftoffCompiler {
+@@ -2476,12 +2692,14 @@ class LiftoffCompiler {
        // state first so helper functions know which registers are in use.
        __ bind(c->else_state->label.get());
        __ cache_state()->Steal(c->else_state->state);
@@ -774,7 +775,7 @@ index 462d164..0f99451 100644
      }
    }
  
-@@ -4011,6 +4228,13 @@ class LiftoffCompiler {
+@@ -4011,6 +4229,13 @@ class LiftoffCompiler {
    }
  
    void BrOrRet(FullDecoder* decoder, uint32_t depth) {
@@ -788,7 +789,7 @@ index 462d164..0f99451 100644
      if (depth != decoder->control_depth() - 1) {
        BrImpl(decoder, decoder->control_at(depth));
        return;
-@@ -4038,10 +4262,12 @@ class LiftoffCompiler {
+@@ -4038,10 +4263,12 @@ class LiftoffCompiler {
      // Test the condition on the value stack, jump to {cont_false} if zero.
      std::optional<FreezeCacheState> frozen;
      JumpIfFalse(decoder, &cont_false, frozen);
@@ -801,20 +802,21 @@ index 462d164..0f99451 100644
    }
  
    // Generate a branch table case, potentially reusing previously generated
-@@ -4215,6 +4441,12 @@ class LiftoffCompiler {
+@@ -4215,6 +4442,13 @@ class LiftoffCompiler {
      }
      LiftoffRegList pinned;
      LiftoffRegister value = pinned.set(__ PopToRegister());
 +    if (V8_UNLIKELY(reb_recording_)) {
 +      // The smallest width that holds 0..table_count, at least one bit.
-+      RebClamped(value.gp(), imm.table_count,
-+                 std::max(1, 32 - base::bits::CountLeadingZeros(
-+                                      static_cast<uint32_t>(imm.table_count))));
++      RebClamped(
++          value.gp(), imm.table_count,
++          std::max<int>(1, 32 - static_cast<int>(base::bits::CountLeadingZeros(
++                                    static_cast<uint32_t>(imm.table_count)))));
 +    }
  
      {
        // All targets must have the same arity (checked by validation), so
-@@ -4262,6 +4494,7 @@ class LiftoffCompiler {
+@@ -4262,6 +4496,7 @@ class LiftoffCompiler {
      }
      __ bind(c->else_state->label.get());
      __ cache_state()->Steal(c->else_state->state);
@@ -822,7 +824,7 @@ index 462d164..0f99451 100644
    }
  
    SpilledRegistersForInspection* GetSpilledRegistersForInspection() {
-@@ -5240,9 +5473,11 @@ class LiftoffCompiler {
+@@ -5240,9 +5475,11 @@ class LiftoffCompiler {
        FREEZE_STATE(frozen);
        __ emit_cond_jump(kNotEqual, &cont_false, ref_object.type.kind(),
                          ref.gp(), null, frozen);
@@ -834,7 +836,7 @@ index 462d164..0f99451 100644
      if (!pass_null_along_branch) {
        // We popped the value earlier, must push it back now.
        __ PushRegister(kRef, ref);
-@@ -5269,11 +5504,13 @@ class LiftoffCompiler {
+@@ -5269,11 +5506,13 @@ class LiftoffCompiler {
        __ emit_cond_jump(kEqual, &cont_false, ref_object.type.kind(), ref.gp(),
                          null, frozen);
  
@@ -848,7 +850,7 @@ index 462d164..0f99451 100644
    }
  
    template <ValueKind src_kind, ValueKind result_kind,
-@@ -6516,6 +6753,14 @@ class LiftoffCompiler {
+@@ -6516,6 +6755,14 @@ class LiftoffCompiler {
      // Handler: merge into the catch state, and jump to the catch body.
      CODE_COMMENT("-- landing pad --");
      __ bind(handler.get());
@@ -863,7 +865,7 @@ index 462d164..0f99451 100644
      __ ExceptionHandler();
      if (V8_UNLIKELY(for_debugging_)) {
        // Any pending OSR target was computed for the call's return continuation
-@@ -9391,9 +9636,11 @@ class LiftoffCompiler {
+@@ -9391,9 +9638,11 @@ class LiftoffCompiler {
                   scratch_null, scratch2, &cont_false, null_handling,
                   rtt_is_custom_descriptor, frozen);
  
@@ -875,7 +877,7 @@ index 462d164..0f99451 100644
    }
  
    void BrOnCastFail(FullDecoder* decoder, HeapType target_type,
-@@ -9442,9 +9689,11 @@ class LiftoffCompiler {
+@@ -9442,9 +9691,11 @@ class LiftoffCompiler {
      __ emit_jump(&fallthrough);
  
      __ bind(&cont_branch);
@@ -887,7 +889,7 @@ index 462d164..0f99451 100644
    }
  
    void BrOnCastAbstractFromAnyRejectShared(FullDecoder* decoder, uint32_t depth,
-@@ -9468,8 +9717,10 @@ class LiftoffCompiler {
+@@ -9468,8 +9719,10 @@ class LiftoffCompiler {
      Label no_match;
      __ emit_cond_jump(inverted ? kNotZero : kZero, &no_match, kI32,
                        kReturnRegister0, no_reg, frozen);
@@ -898,7 +900,7 @@ index 462d164..0f99451 100644
    }
  
    void BrOnCastAbstract(FullDecoder* decoder, const Value& obj, HeapType type,
-@@ -9778,9 +10029,11 @@ class LiftoffCompiler {
+@@ -9778,9 +10031,11 @@ class LiftoffCompiler {
        (this->*type_checker)(check, frozen);
        __ bind(&match);
      }
@@ -910,7 +912,7 @@ index 462d164..0f99451 100644
    }
  
    template <TypeChecker type_checker>
-@@ -9808,9 +10061,11 @@ class LiftoffCompiler {
+@@ -9808,9 +10063,11 @@ class LiftoffCompiler {
  
        __ bind(&no_match);
      }
@@ -922,7 +924,7 @@ index 462d164..0f99451 100644
    }
  
    void StringNewWtf8(FullDecoder* decoder, const MemoryIndexImmediate& imm,
-@@ -11040,6 +11295,7 @@ class LiftoffCompiler {
+@@ -11040,6 +11297,7 @@ class LiftoffCompiler {
            zone_, imm.sig, compiler::WasmCallKind::kWasmIndirectFunction);
        call_descriptor = GetLoweredCallDescriptor(zone_, call_descriptor);
  
@@ -930,7 +932,7 @@ index 462d164..0f99451 100644
        __ PrepareCall(&sig, call_descriptor, &target, implicit_arg);
        if (call_jump_mode == CallJumpMode::kTailCall) {
          __ PrepareTailCall(
-@@ -11196,6 +11452,7 @@ class LiftoffCompiler {
+@@ -11196,6 +11454,7 @@ class LiftoffCompiler {
        // {implicit_arg_reg}.
      }  // v8_flags.wasm_inlining
  
@@ -938,7 +940,7 @@ index 462d164..0f99451 100644
      __ PrepareCall(&sig, call_descriptor, &target_reg, implicit_arg_reg);
      if (call_jump_mode == CallJumpMode::kTailCall) {
        __ PrepareTailCall(
-@@ -11431,6 +11688,9 @@ class LiftoffCompiler {
+@@ -11431,6 +11690,9 @@ class LiftoffCompiler {
      MaybeOSR();
      EmitLandingPad(decoder, pc_offset_after_call);
      __ FinishCall(sig, call_descriptor);
@@ -948,7 +950,7 @@ index 462d164..0f99451 100644
    }
  
    void ArrayFillImpl(FullDecoder* decoder, LiftoffRegList pinned,
-@@ -11613,6 +11873,10 @@ class LiftoffCompiler {
+@@ -11613,6 +11875,10 @@ class LiftoffCompiler {
    // their contained Labels are stable.
    ZoneVector<OutOfLineCode*> out_of_line_code_;
    ZoneVector<OutOfLineCode*> out_of_line_code_without_safepoints_;
@@ -1098,7 +1100,7 @@ index ab0158e..82cc7c2 100644
    V(WasmTraceGlobal)                                                           \
    V(BigIntToI32Pair)                                                           \
 diff --git a/src/wasm/wasm-engine.cc b/src/wasm/wasm-engine.cc
-index f639d93..0729985 100644
+index f639d93..8f1ad18 100644
 --- a/src/wasm/wasm-engine.cc
 +++ b/src/wasm/wasm-engine.cc
 @@ -536,6 +536,14 @@ struct WasmEngine::IsolateInfo {
@@ -1158,6 +1160,24 @@ index f639d93..0729985 100644
      info->scripts.erase(native_module);
  
      // Flush the Wasm code lookup cache, since it may refer to some
+@@ -2076,7 +2112,7 @@ size_t WasmEngine::EstimateCurrentMemoryConsumption() const {
+ #else
+   UPDATE_WHEN_CLASS_CHANGES(WasmEngine, 8440);
+ #endif
+-  UPDATE_WHEN_CLASS_CHANGES(IsolateInfo, 168);
++  UPDATE_WHEN_CLASS_CHANGES(IsolateInfo, 256);
+   UPDATE_WHEN_CLASS_CHANGES(NativeModuleInfo, 56);
+   UPDATE_WHEN_CLASS_CHANGES(CurrentGCInfo, 96);
+   size_t result = sizeof(WasmEngine);
+@@ -2101,6 +2137,8 @@ size_t WasmEngine::EstimateCurrentMemoryConsumption() const {
+         result += ContentSize(script_handles);
+       }
+       result += ContentSize(isolate_info->code_to_log);
++      result += ContentSize(isolate_info->reb_module_numbers);
++      result += ContentSize(isolate_info->reb_stacks);
+     }
+ 
+     result += ContentSize(native_modules_);
 diff --git a/src/wasm/wasm-engine.h b/src/wasm/wasm-engine.h
 index 492a5eb..4f1609a 100644
 --- a/src/wasm/wasm-engine.h
@@ -7956,10 +7976,10 @@ index 0000000..98d3b9a
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..9faf451
+index 0000000..51c2884
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1087 @@
+@@ -0,0 +1,1088 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -8554,8 +8574,9 @@ index 0000000..9faf451
 +
 +void HostCallback(const v8::FunctionCallbackInfo<v8::Value>& info) {
 +  CHECK_NOT_NULL(g_run);
++  const v8::Local<v8::Value> number = info.DataV2().As<v8::Value>();
 +  g_run->HostCall(info.GetIsolate(),
-+                  static_cast<int>(info.Data().As<v8::Integer>()->Value()));
++                  static_cast<int>(number.As<v8::Integer>()->Value()));
 +}
 +
 +// A stack overflow ends where the machine says. What is fixed is the shape:

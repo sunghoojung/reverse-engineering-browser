@@ -190,6 +190,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
 	node tools/check-native-only-launch.mjs
+	node tools/check-recorder-launch.mjs
 	python3 tools/native-js-invocation-site.py --self-test
 
 owned-vm-helper-check: $(NATIVE_VM_FIXTURE_BINARY) $(OWNED_VM_FIXTURE_TEST)

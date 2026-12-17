@@ -65,6 +65,41 @@ void Append(std::vector<std::uint64_t>& words, const std::vector<std::uint64_t>&
   words.insert(words.end(), more.begin(), more.end());
 }
 
+// The words with the stream_end a producer writes before it says it ended: its
+// header, and the index of that header as the one payload word.
+std::vector<std::uint64_t> WithEnd(std::vector<std::uint64_t> words) {
+  const std::uint64_t index = words.size();
+  Append(words, {Header(0x08, 1, 1), index});
+  return words;
+}
+
+// Chunk file `number` of a stream, holding `words` that start at word
+// `first_word` of the stream, and the entry the manifest gives it.
+ChunkRecord WriteChunkFile(const std::string& directory,
+                           const std::uint64_t stream,
+                           const std::uint64_t number,
+                           const std::uint64_t first_word,
+                           const std::vector<std::uint64_t>& words) {
+  ChunkHeader header{};
+  std::memcpy(header.magic, kChunkMagic, sizeof(kChunkMagic));
+  header.version = kChunkVersion;
+  header.codec = kChunkCodecPlain;
+  header.stream = stream;
+  header.chunk = number;
+  header.first_word = first_word;
+  header.words = words.size();
+  std::string bytes(reinterpret_cast<const char*>(&header), sizeof(header));
+  bytes.append(reinterpret_cast<const char*>(words.data()), words.size() * sizeof(std::uint64_t));
+  WriteFile(ChunkPath(directory, stream, number), bytes);
+  reb::artifact_detail::Sha256 digest;
+  digest.Update(reinterpret_cast<const std::uint8_t*>(words.data()),
+                words.size() * sizeof(std::uint64_t));
+  ChunkRecord chunk;
+  chunk.words = words.size();
+  chunk.sha256 = HexDigest(digest.Final());
+  return chunk;
+}
+
 // Writes a manifest and chunk files whose digests are right for these words.
 void WriteRecording(const std::string& directory,
                     const bool closed,
@@ -85,25 +120,7 @@ void WriteRecording(const std::string& directory,
     record.state = spec.state;
     record.words = spec.words.size();
     if (!spec.words.empty()) {
-      ChunkHeader header{};
-      std::memcpy(header.magic, kChunkMagic, sizeof(kChunkMagic));
-      header.version = kChunkVersion;
-      header.codec = kChunkCodecPlain;
-      header.stream = spec.stream;
-      header.chunk = 0;
-      header.first_word = 0;
-      header.words = spec.words.size();
-      std::string bytes(reinterpret_cast<const char*>(&header), sizeof(header));
-      bytes.append(reinterpret_cast<const char*>(spec.words.data()),
-                   spec.words.size() * sizeof(std::uint64_t));
-      WriteFile(ChunkPath(directory, spec.stream, 0), bytes);
-      reb::artifact_detail::Sha256 digest;
-      digest.Update(reinterpret_cast<const std::uint8_t*>(spec.words.data()),
-                    spec.words.size() * sizeof(std::uint64_t));
-      ChunkRecord chunk;
-      chunk.words = spec.words.size();
-      chunk.sha256 = HexDigest(digest.Final());
-      record.chunks.push_back(chunk);
+      record.chunks.push_back(WriteChunkFile(directory, spec.stream, 0, 0, spec.words));
     }
     manifest.streams.push_back(record);
   }
@@ -160,16 +177,25 @@ void ExpectWhole(const std::string& name,
 // first.
 void TestInProgressWord(const std::vector<std::uint64_t>& good) {
   const StreamState gone = StreamState::kProducerGone;
+  // `good` ends with its stream_end; a stream the producer ended has the extra
+  // word before it.
+  const std::vector<std::uint64_t> body(good.begin(), good.end() - 2);
   // After whole records.
   std::vector<std::uint64_t> prepared = good;
   Append(prepared, {kEmptyBits});
   ExpectWhole("a killed producer's prepared 1 after whole records", gone, prepared);
   // A branch word of 1 holds no decision, and the grammar allows it anywhere.
-  ExpectWhole("the same 1 in a stream the producer ended", StreamState::kEnded, prepared);
+  std::vector<std::uint64_t> prepared_body = body;
+  Append(prepared_body, {kEmptyBits});
+  ExpectWhole("the same 1 in a stream the producer ended", StreamState::kEnded,
+              WithEnd(prepared_body));
   std::vector<std::uint64_t> nothing = good;
   Append(nothing, {0});
   ExpectWhole("a killed producer's 0 after whole records holds nothing", gone, nothing);
-  ExpectFails("the same 0 in a stream the producer ended", StreamState::kEnded, nothing, 4);
+  std::vector<std::uint64_t> nothing_body = body;
+  Append(nothing_body, {0});
+  ExpectFails("the same 0 in a stream the producer ended", StreamState::kEnded,
+              WithEnd(nothing_body), 4);
   std::vector<std::uint64_t> decisions = good;
   Append(decisions, {0b1011});
   ExpectWhole("a branch word with decisions as the last word", gone, decisions);
@@ -195,7 +221,10 @@ void TestInProgressWord(const std::vector<std::uint64_t>& good) {
   Append(last_named, {Header(0x02, 0, 1), kEmptyBits});
   ExpectWhole("a killed producer's prepared 1 where a time record's word belongs", gone,
               last_named);
-  ExpectWhole("the same words in a stream the producer ended", StreamState::kEnded, last_named);
+  std::vector<std::uint64_t> last_named_body = body;
+  Append(last_named_body, {Header(0x02, 0, 1), kEmptyBits});
+  ExpectWhole("the same words in a stream the producer ended", StreamState::kEnded,
+              WithEnd(last_named_body));
   // So a wrong own index there is not held against a killed producer's stream.
   std::vector<std::uint64_t> checkpoint = good;
   Append(checkpoint, {Header(0x07, 0, 2), 99});
@@ -217,7 +246,7 @@ void TestInProgressWord(const std::vector<std::uint64_t>& good) {
   Append(sparse_event, {Header(0x03, 0, 40), 7, 7, 7});
   sparse_event.resize(sparse_event.size() + 37, 0);
   ExpectWhole("an event of mostly zero words in an ended stream", StreamState::kEnded,
-              sparse_event);
+              WithEnd(sparse_event));
   std::vector<std::uint64_t> wrong_index = Begin();
   Append(wrong_index, {Header(0x07, 0, 2), 99, 5, 0b1});
   ExpectFails("a checkpoint with a wrong index before the last word", gone, wrong_index, 3);
@@ -247,10 +276,12 @@ void TestRecordRules() {
   ExpectWhole("a well formed stream", StreamState::kEnded, good);
 
   std::vector<std::uint64_t> coverage_all = Begin(7);
-  ExpectWhole("a stream that also covers outside inputs", StreamState::kEnded, coverage_all);
+  ExpectWhole("a stream that also covers outside inputs", StreamState::kEnded,
+              WithEnd(coverage_all));
   std::vector<std::uint64_t> unknown = Begin();
   Append(unknown, {Header(0x1f, 3, 5), 1, 2, 3, 4, 5, 0b1});
-  ExpectWhole("a kind this reader does not know is stepped over", StreamState::kEnded, unknown);
+  ExpectWhole("a kind this reader does not know is stepped over", StreamState::kEnded,
+              WithEnd(unknown));
 
   ExpectFails("an empty stream", StreamState::kEnded, {}, 3);
   ExpectFails("a stream whose first word is a branch word", StreamState::kEnded, {0b101}, 3);
@@ -325,7 +356,7 @@ void TestSessionRules() {
   {
     const TempDirectory directory("verify-reasons");
     WriteRecording(directory.path(), true, {"a ring was refused"},
-                   {{1, StreamState::kEnded, Begin()}});
+                   {{1, StreamState::kEnded, WithEnd(Begin())}});
     const VerifyReport report = VerifyRecording(directory.path());
     Check(report.streams[0].whole() && !report.complete(),
           "a recording whose manifest lists a reason is not complete though its stream is whole");
@@ -358,6 +389,99 @@ void TestSessionRules() {
     WriteFile(ManifestPath(directory.path()), "{\"schema\":\"reb-recording-manifest-v1\"}");
     report = VerifyRecording(directory.path());
     Check(!report.manifest_readable, "a manifest without its keys is refused");
+  }
+}
+
+// What a review of the verdict found: it said COMPLETE where it should not.
+void TestWhatIsNotComplete() {
+  {
+    const TempDirectory directory("verify-empty");
+    WriteRecording(directory.path(), true, {}, {});
+    const VerifyReport report = VerifyRecording(directory.path());
+    Check(report.manifest_readable && report.closed && report.incomplete.empty() &&
+              report.streams.empty() && report.unlisted_streams.empty(),
+          "a closed manifest of no stream has nothing wrong in it");
+    Check(!report.complete(), "a recording that holds no stream is not complete");
+    Check(FormatReport(report).find("holds no stream") != std::string::npos,
+          "and the report says why");
+    Check(ReportToJson(report).find("\"complete\":false") != std::string::npos, "the JSON agrees");
+  }
+  // An ended stream ends with its stream_end, whole, as its last record.
+  ExpectWhole("an ended stream with its stream_end", StreamState::kEnded, WithEnd(Begin()));
+  ExpectFails("an ended stream without a stream_end", StreamState::kEnded, Begin(), 3);
+  std::vector<std::uint64_t> after_end = WithEnd(Begin());
+  Append(after_end, {0b11});
+  ExpectFails("an ended stream with a word after its stream_end", StreamState::kEnded, after_end,
+              3);
+  std::vector<std::uint64_t> cut_end = Begin();
+  Append(cut_end, {Header(0x08, 1, 1)});
+  ExpectFails("an ended stream whose stream_end is cut short", StreamState::kEnded, cut_end, 4);
+  std::vector<std::uint64_t> early_end = WithEnd(Begin());
+  Append(early_end, {Header(0x02, 0, 1), 5});
+  ExpectFails("an ended stream that goes on after a stream_end", StreamState::kEnded, early_end, 3);
+  {
+    const TempDirectory directory("verify-duplicate");
+    WriteRecording(
+        directory.path(), true, {},
+        {{1, StreamState::kEnded, WithEnd(Begin())}, {1, StreamState::kEnded, WithEnd(Begin())}});
+    const VerifyReport report = VerifyRecording(directory.path());
+    Check(!report.manifest_readable && !report.complete() &&
+              report.manifest_error.find("more than once") != std::string::npos,
+          "a manifest that lists a stream twice is refused, not counted twice");
+  }
+  {
+    // Names that are no stream folder and no chunk file are not the recording's.
+    const TempDirectory directory("verify-strays");
+    WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, WithEnd(Begin())}});
+    WriteFile(directory.path() + "/streams/.DS_Store", "x");
+    WriteFile(directory.path() + "/streams/1/.DS_Store", "x");
+    WriteFile(directory.path() + "/streams/1/._0.rebr", "x");
+    WriteFile(directory.path() + "/streams/1/notes.txt", "x");
+    VerifyReport report = VerifyRecording(directory.path());
+    Check(report.complete() && report.unlisted_streams.empty(),
+          "stray files that look like neither a stream nor a chunk do not spoil a recording");
+    // What looks like one is never ignored.
+    std::filesystem::create_directories(directory.path() + "/streams/7");
+    report = VerifyRecording(directory.path());
+    Check(!report.complete() && report.unlisted_streams.size() == 1 &&
+              report.unlisted_streams[0] == "7",
+          "a stream folder the manifest lacks is still found among the strays");
+    std::filesystem::remove(directory.path() + "/streams/7");
+    WriteFile(directory.path() + "/streams/1/1.rebr", "x");
+    report = VerifyRecording(directory.path());
+    Check(!report.complete() && !report.streams[0].condition[2],
+          "a chunk file the manifest lacks is still found among the strays");
+    std::filesystem::remove(directory.path() + "/streams/1/1.rebr");
+    WriteFile(directory.path() + "/streams/1/00.rebr", "x");
+    report = VerifyRecording(directory.path());
+    Check(!report.complete() && !report.streams[0].condition[2],
+          "a name of digits and .rebr that is not a listed chunk is found too");
+  }
+  {
+    // Every chunk but the last is full. One that is not shifts every word after
+    // it from where the chunk numbers say it is.
+    const TempDirectory directory("verify-short");
+    const std::vector<std::uint64_t> words = WithEnd(Begin());
+    std::filesystem::create_directories(StreamDirectoryPath(directory.path(), 1));
+    Manifest manifest;
+    manifest.session_id = 4242;
+    manifest.closed = true;
+    StreamRecord record;
+    record.stream = 1;
+    record.process_id = 100;
+    record.thread_id = 1;
+    record.thread_kind = kThreadMain;
+    record.state = StreamState::kEnded;
+    record.words = words.size();
+    const std::vector<std::uint64_t> head(words.begin(), words.begin() + 3);
+    const std::vector<std::uint64_t> tail(words.begin() + 3, words.end());
+    record.chunks.push_back(WriteChunkFile(directory.path(), 1, 0, 0, head));
+    record.chunks.push_back(WriteChunkFile(directory.path(), 1, 1, head.size(), tail));
+    manifest.streams.push_back(record);
+    WriteFile(ManifestPath(directory.path()), ManifestToJson(manifest));
+    const VerifyReport report = VerifyRecording(directory.path());
+    Check(!report.complete() && !report.streams[0].condition[2],
+          "a chunk that is not the last and not full is a break of condition 2");
   }
 }
 
@@ -693,6 +817,7 @@ int main(const int, char* argv[]) {
   const std::uint64_t started = NowMs();
   TestRecordRules();
   TestSessionRules();
+  TestWhatIsNotComplete();
   TestDamageMatrix();
   std::cout << "verifier checks took " << (NowMs() - started) << " ms\n";
   if (failures != 0) {

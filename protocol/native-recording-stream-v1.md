@@ -254,7 +254,7 @@ the next one exists.
 | 16 | 8 | capacity in words | recorder |
 | 24 | 8 | stream number, from 1 in the session | recorder |
 | 32 | 8 | session ID | recorder |
-| 40 | 4 | process ID | producer |
+| 40 | 4 | process ID; 0 free, `0xFFFFFFFF` retired | producer, and the recorder once, to retire a ring |
 | 44 | 4 | thread ID | producer |
 | 48 | 4 | thread kind: 1 main, 2 dedicated worker, 3 shared worker, 4 service worker, 5 worklet, 6 audio worklet | producer |
 | 64 | 8 | `finished`: how many words will not change again | producer |
@@ -276,7 +276,27 @@ then stores its thread ID and kind, then state 1. A thread that finds no free
 ring leaves no stream; it adds 1 at offset 200 of a ring its process holds, so
 that the recording says it lost a thread. A producer that gives up stores
 `finished` before it stores state 3, so a recorder that reads state 3 reads the
-final count next, and a stream that gave up never changes its state again.
+final count next, and a stream that gave up never changes its state again: a
+producer that ends after it gave up leaves state 3 where it is.
+
+The recorder frees a ring nobody claimed with the same kind of swap, from 0 to
+`0xFFFFFFFF`, before it removes the file. A page that still holds the
+descriptor then fails to claim it and counts a thread without a stream, as for
+a full recorder. Reading the process ID as 0 and removing the file afterwards
+would let a page claim a ring that nobody reads.
+
+A page writes the whole header of a ring it holds, so the recorder believes a
+ring's process ID, thread ID and kind only as the claim it saw first, and takes
+a process ID that falls back to 0 or to the retired value after a claim as a
+stream it cannot trust (`lost`). It believes `finished` only within the ring:
+more than one word behind what it has stored, or further ahead than the
+capacity, seals the stream as `lost` with the reason that the counters are not
+believed. The recorder also expects a page to truncate its ring file: a fault
+inside a mapped ring seals that one stream as `lost`, and the file's size is
+checked on every beat.
+
+A recorder that adopts rings left by a recorder that stopped sets the recorder
+state to 0 and beats at once, so a producer that waited for it carries on.
 
 The word at index `finished` is always readable and holds the decisions taken
 since. So a killed producer loses no finished word and no decision. The recorder
@@ -363,6 +383,20 @@ still be written on a full disk. A ring file is removed once the manifest that
 lists its sealed stream is durable, and `reserve.bin` when the recording closes.
 A reader needs neither.
 
+Order matters for the ring: the chunk files of a stream are synced, then the
+manifest that lists the stream as sealed is written and synced, and only then
+the ring is removed. The recorder keeps the header page of a removed ring
+mapped to the end, because the count of threads that found no ring
+(`unserved_threads`, offset 200) lives in the first ring of a process and is
+summed over every ring, sealed or not, when the manifest closes. The count is
+not an event: a page can raise it until the recorder ends.
+
+A recorder started again over a folder that holds chunk files reads a sealed
+chunk again only when it differs from the digest in the manifest it replaces;
+the digest in that manifest is what the verifier compares with, so a chunk that
+changed while no recorder ran is named in the manifest's `incomplete` list and
+the stream is `lost`, never repaired.
+
 A chunk is a 64-byte header and then words without gaps. All of a stream's
 chunks but the last hold 2,097,152 words (16 MiB).
 
@@ -385,7 +419,8 @@ chunks but the last hold 2,097,152 words (16 MiB).
               {"words": 2848, "sha256": "..."}]}]}
 ```
 
-`state` is `writing`, `ended` (the producer finished the stream),
+The listed streams have distinct numbers; a manifest that lists one twice is
+refused. `state` is `writing`, `ended` (the producer finished the stream),
 `producer_gone` (the process died and every word it stored was kept), `gave_up`
 (the producer stopped waiting; the stream is whole up to `words`), `disk_full`
 or `lost` (a chunk file of the stream could not be written, closed or found, so
@@ -399,18 +434,27 @@ whole session.
 A stream is whole when all of this holds, and a reader checks it from the files
 alone:
 
-1. The manifest is closed and lists the stream as `ended` or `producer_gone`.
+1. The manifest is closed, lists the stream as `ended` or `producer_gone`, and
+   lists no reason, no unlisted stream folder and no thread that found no ring.
+   A recording that holds no stream is not complete: nothing was recorded.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.
 3. The first record is `stream_begin`, its coverage has bits 0 and 1, and every
    `checkpoint` and `stream_end` names its own index.
 4. Every record is whole. In a `producer_gone` stream the last may be cut short,
-   by the rule for its last word.
+   by the rule for its last word. An `ended` stream's last record is a whole
+   `stream_end`; a stream that says it ended and stops in any other place is not
+   whole.
 5. The decoder consumes every word and every decision, and finds every function,
    module and blob it needs.
 
 Conditions 1 to 4 say the recording kept everything it was given. Condition 5
 says it was given everything.
+
+A reader looks at folders under `streams/` named by digits and at files in them
+named by digits and `.rebr`. Any other name, such as the `.DS_Store` a file
+browser leaves behind, is not part of the recording and is ignored; a digit
+folder or a chunk file the manifest does not list is.
 
 A whole stream still does not tell: the order of racing accesses to shared
 memory, how long the page would have taken unrecorded, and what ran between the

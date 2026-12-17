@@ -43,7 +43,11 @@ build/reb-recorder --directory SESSION/recording --session-id 42 \
 | `--recover-only` | map the rings a dead recorder left, seal what they hold, write the manifest, end |
 | `--no-full-sync` | for measuring a commit's cost only |
 
-`SIGTERM` or `SIGINT` ends the recording. The exit status says how: 0 closed, 1
+`SIGTERM` or `SIGINT` ends the recording, except that a recorder started with
+`SIGINT` ignored keeps it ignored and only `SIGTERM` ends it: the launcher
+starts it so, because Ctrl-C in the terminal that runs a live session goes to
+the whole foreground process group, and the recorder must outlive the browser
+it records. The exit status says how: 0 closed, 1
 error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
 
 ## What the recorder does
@@ -64,8 +68,12 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   which the browser overlay compiles too.
 - **Commits.** Chunk files are fsynced as a group every 250 ms
   (`F_FULLFSYNC` on macOS, which reaches the drive), and the manifest is
-  replaced whole every 2 s and whenever a stream is sealed. A ring file is
-  removed only after the manifest that lists its sealed stream is durable.
+  replaced whole every 2 s and whenever a stream is sealed. The manifest grows
+  with the chunks, 98 bytes each: at 100 GB (6,400 chunks, in one stream or
+  spread over 1,024) it is 0.6 to 0.75 MB, and a rewrite took 2 ms to serialise,
+  under 1 ms to write and 5 ms to sync on an Apple laptop at load 36, so the
+  cost stays below 1% of a core. A ring file is removed only after the chunk
+  files and the manifest that lists its sealed stream are durable.
 - **Seals streams.** A stream the producer ended is `ended`. A producer whose
   process is gone leaves its finished words and the word it had in progress,
   which the recorder stores as the stream's last word without reading records
@@ -87,6 +95,29 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   once, seals every stream as `disk_full`, writes the manifest into a reserve of
   2 MiB it kept back for this, and exits with status 3. The recording says why
   in `incomplete`.
+- **Does not trust a page's header.** A page maps the ring read and write, so
+  it can write anything. The recorder keeps the process, thread and kind it saw
+  at the claim, treats a process ID that falls back to 0 or to the retired value
+  as a lost stream, believes `finished` only within the ring (not more than one
+  word below the words it has already stored, not more than the capacity above
+  them), checks the ring file's size on every beat,
+  and runs every touch of a ring under a fault guard
+  ([`fault_guard.hpp`](../../src/recording/fault_guard.hpp)): macOS has no file
+  seals and an immutable flag would stop the recorder from removing its own
+  rings, so a page that truncates its file raises SIGBUS in the recorder, which
+  seals that one stream as `lost` and goes on. A sanitizer build owns those
+  signals; the guard is absent there and its tests say so.
+- **Frees a ring once.** A ring nobody claimed is retired with a compare-and-swap
+  of its process ID from 0 to `0xFFFFFFFF`, then removed, so a page that still
+  holds the descriptor cannot claim a ring nobody reads. The count of threads
+  that found no ring is summed over every ring of a process, sealed ones
+  included, when the manifest closes.
+- **Counts what it was asked for.** Rings for one request are summed in 64 bits
+  and refused past the limit. The descriptor limit is raised to what
+  `--max-rings` needs (two descriptors a ring and a margin), capped by the hard
+  limit; when that is lower, `--max-rings` is lowered to fit and the reason the
+  manifest gives for a refused ring says so. The disk reserve is measured with `statvfs` before every batch, not
+  once, because another writer shares the volume.
 - **Keeps draining when the browser dies.** The control connection is only for
   grants. When it closes, the recorder drops the rings no thread claimed and
   keeps every claimed one until its producer ends or its process is gone.
@@ -114,7 +145,7 @@ recording and puts its verdict into the line that says why the session ended.
 
 ## Tests
 
-`make check` and `make sanitize` run three programs:
+`make check` and `make sanitize` run four programs:
 
 - `tests/recording_ring_test.cpp`: ring layout offsets, claims, wrap, waiting
   and giving up (silent heartbeat, 10 second bound, recorder stopped, no
@@ -127,7 +158,22 @@ recording and puts its verdict into the line that says why the session ended.
   full disk by the reserve and a real full volume (APFS image, macOS only).
 - `tests/recording_verify_test.cpp`: every kind of file damage is found by the
   condition it breaks and none is reported whole; the rules for the word in
-  progress, coverage and record shapes.
+  progress, coverage and record shapes; what is not complete (no stream, an
+  ended stream without its `stream_end`, a short chunk before the last, a
+  stream listed twice) and which stray names are ignored.
+- `tests/recording_hardening_test.cpp`: a hostile or unlucky page and a hostile
+  host. No page claims a ring; a ring claimed after the recorder gave it up;
+  `unserved_threads` of rings already sealed; counters that run backward or
+  past the ring; a ring file cut short; the descriptor limit raised and
+  clamped; Ctrl-C with SIGINT ignored; the order of the manifest, the syncs and
+  the ring unlink; a grant sum that overflows; a recorder adopting a ring and a
+  torn word; chunks that changed while no recorder ran; a producer still
+  running at the end; a disk reserve measured against another writer.
+
+The launcher's own start and restart of the recorder are checked by
+`tools/check-recorder-launch.mjs`, which cuts `start_recorder` and
+`restart_dead_recorder` out of the launcher and runs them against stand-in
+recorders: ready, exits at once, never ready, killed, ended on its own.
 
 The writer's own mechanics are checked in V8 by
 [`tools/check-native-recorder.sh`](../../tools/native-recorder/README.md).

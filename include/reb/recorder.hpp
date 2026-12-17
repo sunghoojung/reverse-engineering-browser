@@ -12,6 +12,8 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <functional>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -51,6 +53,10 @@ struct RecorderOptions final {
   // F_FULLFSYNC on macOS, which reaches the drive; fsync elsewhere. Off only for
   // tests that measure what the commit costs.
   bool full_sync = true;
+  // For tests: told, from the commit thread, of each step whose order is a rule
+  // of durability ("before-manifest", "synced:<chunk file>",
+  // "manifest-durable", "ring-unlinked:<stream>"). Empty in service.
+  std::function<void(const std::string&)> trace;
 };
 
 struct GrantedRing final {
@@ -90,7 +96,8 @@ class Recorder final {
 
   // Creates the folder, adopts rings a previous recorder left (a recorder that
   // died, or one stopped before its producers), and starts the drain and
-  // commit threads.
+  // commit threads. Raises the descriptor limit the streams need, or limits the
+  // rings to what it allows and says so in the manifest.
   [[nodiscard]] bool Start(std::string& error);
 
   // Creates rings for one page process. Thread safe. Never blocks on a page.
@@ -126,9 +133,27 @@ class Recorder final {
   bool DrainStream(detail::Stream& stream, bool check_liveness);
   bool StoreWords(detail::Stream& stream, std::uint64_t to);
   void PublishChunks(detail::Stream& stream);
-  // Whether `bytes` more can be stored and leave the disk reserve free.
+  // Whether `bytes` more can be stored and leave the disk reserve free, asked of
+  // the volume each time: another writer can take the space at any moment.
   bool HasSpaceFor(std::uint64_t bytes);
   void SealStream(detail::Stream& stream, StreamState state);
+  // Reads or writes the ring of `stream` inside `work`. A page that truncated
+  // its ring file faults there: the stream is then sealed as lost, with the
+  // reason, and false is returned. See fault_guard.hpp.
+  bool Touch(detail::Stream& stream, const std::function<void()>& work);
+  // Whether a thread has claimed the ring, as far as the recorder can tell.
+  bool HasClaim(detail::Stream& stream);
+  void RaiseDescriptorLimit();
+  // Keeps a ring nobody has claimed from being claimed later: true when it is
+  // closed to claims now. A ring a thread claimed first is a stream, and is
+  // left alone.
+  bool RetireIfFree(detail::Stream& stream);
+  void RetireUnclaimed(const std::vector<std::shared_ptr<detail::Stream>>& streams);
+  // "N threads of process P found no free ring": summed from every ring the
+  // recorder has mapped, the sealed ones included, because a thread can say so
+  // after its process's first stream ended.
+  [[nodiscard]] std::vector<std::string> UnservedReasons() const;
+  void Trace(const std::string& step) const;
   void StopForDiskFull(const std::string& reason);
   // Tells every producer the recorder stores nothing more (recorder state 1).
   void SayStopped();
@@ -146,8 +171,17 @@ class Recorder final {
   mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
   std::vector<std::shared_ptr<detail::Stream>> streams_;
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
+  // Sealed streams whose ring file is gone but whose mapping the recorder
+  // keeps, so that what a page writes into it afterwards is still read.
+  std::vector<std::shared_ptr<detail::Stream>> retired_streams_;
+  // The chunks, with their digests, that an earlier recorder's last manifest
+  // listed for each stream it was still storing, which `Resume` compares the
+  // files with.
+  std::map<std::uint64_t, std::vector<ChunkRecord>> previous_chunks_;
   std::set<std::string> reasons_;
   std::uint64_t next_stream_ = 1;
+  // Set when the descriptor limit holds `max_rings` below what was asked.
+  std::string limit_note_;
 
   std::mutex sync_mutex_;
   std::vector<std::shared_ptr<detail::SyncFile>> sync_files_;
@@ -164,8 +198,6 @@ class Recorder final {
   std::thread drain_thread_;
   std::thread sync_thread_;
   std::thread heartbeat_thread_;
-  // Drain thread only: space known free beyond the reserve.
-  std::uint64_t space_budget_ = 0;
   std::mutex wake_mutex_;
   std::condition_variable wake_;
   bool started_ = false;

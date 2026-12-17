@@ -239,9 +239,21 @@ embedded_session=${embedded}; complete_recording_state=${state}; ${summary}`], {
   const on = say('on', 0);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
-  assert.match(say('off', 0).stdout, /Complete recording: off; set REB_COMPLETE_RECORDING=1 to turn it on for one session/);
-  assert.match(say('off', 1).stdout, /Complete recording: off; turn on Complete recording \(experiment\) in New Live Session… Advanced options to turn it on for one session/);
-  console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs and how to turn it on');
+  // A session without the experiment prints what it printed before it existed: not a line about it, and
+  // not a key for it on the switches line.
+  for (const embedded of [0, 1]) {
+    const off = say('off', embedded);
+    assert.equal(off.status, 0, off.stderr);
+    assert.equal(off.stdout, '', 'the summary says nothing of a complete recording that is off');
+  }
+  const switchesLine = section('echo "Native switches:', 'echo "Wasm sample budgets:');
+  const switchesWith = state => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
+  const switchesOff = switchesWith('off');
+  assert.equal(switchesOff.status, 0, switchesOff.stderr);
+  assert.match(switchesOff.stdout, /native_debugger=0\n$/);
+  assert.doesNotMatch(switchesOff.stdout, /complete_recording/, 'the switches line gains no key while the experiment is off');
+  assert.match(switchesWith('on').stdout, / native_debugger=0 complete_recording=1\n$/);
+  console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs when it is on and nothing when it is off');
 }
 
 const adapterDirectory = await mkdtemp(join(tmpdir(), 'reb-native-adapter-'));

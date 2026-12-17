@@ -38,7 +38,18 @@ A parse error is a `SyntaxError` of whichever realm owns the `Function` that
 parsed, so it is told apart from other failures by the error's own
 constructor, not the realm the embedder named. A script too long for a V8
 string never reaches V8: Blink records that failure itself, before it throws
-"Source file too large.", with the whole text.
+"Source file too large.", with the whole text. That holds for a classic
+script and for a module (kind 2) alike.
+
+Chromium patch `0070` only reads values out of V8's report and Blink (the
+execution context and frame IDs, the world, the URL of the document, the
+calling script and the bytes) into plain structs and passes them to
+`renderer/native_compile_report.h`, which sets every field of the record. That
+code is in the overlay on purpose: `make native-probe-admission-check` compiles
+it and runs it against the real sink, and the record the tests build is the
+record the browser builds, so a field the patch forgot cannot be hidden by a
+test helper that sets it. The patch asserts at compile time that V8's enum
+values equal the overlay's, so a renumbered V8 enum fails the build.
 
 The enabled callback is one atomic load. With capture off V8 creates no handle
 and Blink converts no string. The callback runs no JavaScript and never waits.
@@ -59,9 +70,10 @@ a second `new WebAssembly.Module` of bytes the isolate already holds, a second
 frame's `WebAssembly.compile` of the same module, and a module imported
 twice. The record carries the module's V8 script ID, the same for a module
 that is still live, so the second load is tied to the first. The renderer
-sends the bytes once and every later record names that retention as
-`duplicate`, so a second load costs a record and no bytes. A complete recording
-sends them every time, as it does for JavaScript.
+sends the bytes, and a later record names that retention as `duplicate` only
+once the browser has said the evidence store holds them
+([retention](#retention)): until then the bytes are sent again. A second load
+of a stored module costs a record and no bytes, in a complete recording too.
 
 The sources of a report:
 
@@ -96,9 +108,18 @@ as the artifact's capture origin:
 | `kValidate` | 14 `webassembly_validate` | `webassembly_validate` | `WebAssembly.validate` |
 
 A module's bytes are kept without the content opt-in, as they always were:
-they are the module V8 loaded, not a page's data. When V8 gave an error text,
-the renderer sends it as a `wasm_error` artifact whose `creator_event_id` is
-the record, and sets flag bit 6. The text is V8's own wording, so it holds
+they are the module V8 loaded, not a page's data. That includes the bytes of a
+call that failed, was blocked or only validated, which are the buffer the page
+passed and not a module V8 loaded; [SAFETY.md](../SAFETY.md) says so. The bytes
+of a failed call are the page's own buffer, which another thread can write
+while the renderer reads it (a `SharedArrayBuffer`), so they are read once, into
+the renderer's own copy, and the digest, the length and the stored bytes are all
+of that copy. A buffer larger than V8's module limit (1 GiB) is neither copied
+nor hashed: its record has retention 7 and the buffer's length, and an
+`artifact_capture_failed` record, `wasm_bytes_too_large_to_copy`, names it with
+the record as its parent. When V8 gave an error text, the renderer sends it as
+a `wasm_error` artifact whose `creator_event_id` is the record, and sets flag
+bit 6. The text is V8's own wording, so it holds
 nothing of the page's. It is kept against the same credit as other artifacts,
 and when it is not sent the browser's `artifact_capture_failed` record names
 `wasm_error_text_backlog` or `wasm_error_text_not_delivered` with the record as
@@ -175,16 +196,16 @@ A source that fails to compile is the most useful kind of evidence about what a
 page tried to run, so it is stored under the same retention rules as one that
 compiled. Every failed or refused compile is a record: a loop that fails the
 same compile a million times leaves a million records, each with the creator
-script and position that made it, and the text is sent once (the repeats are
-retention `duplicate`, and a complete recording sends it each time). A record
+script and position that made it, and the text is sent until the browser says
+it holds it (the repeats after that are retention `duplicate`). A record
 refused by a full queue is a counted queue drop, as for any other event. A
-script of no text is a record too, with length 0.
+script of no text is a record too, with length 0, retention 7 and no digest.
 
 ### Origin
 
 | Value | Meaning |
 | ---: | --- |
-| 0 `unknown` | `eval` and `Function` text, which V8 compiles on its own, and records from older stores |
+| 0 `unknown` | `eval` and `Function` text, which V8 compiles on its own, a compile Blink did not wrap in a feature scope, and records from older stores |
 | 1 `fetched` | A script resource a request fetched; kinds 1 and 2 |
 | 2 `inline` | Text inside a script element, parser-made or inserted; kinds 1 and 2 |
 | 3 `scheduled_string` | A string passed to `setTimeout` or `setInterval`; kind 1 |
@@ -233,8 +254,11 @@ are in UTF-16 units of the original.
 Readers that decode a stored source as text must not assume valid UTF-8. They
 show one U+FFFD for each of these sequences, for display only, and say so
 ([HTTP API](http-api.md)); the stored bytes, and the digest the read verifies,
-are never changed. A name (a script's URL, a handler's attribute) stays valid
-UTF-8, with U+FFFD for an unpaired surrogate.
+are never changed. The swap is for stored JavaScript sources only: the same
+bytes in a response body or any other artifact are invalid UTF-8 like any
+others, and a reader counts them as damage. A name (a script's URL, a handler's
+attribute) stays valid UTF-8, with U+FFFD for an unpaired surrogate. Stored
+sources keep the exact three-byte form, never U+FFFD.
 
 ### Flags
 
@@ -247,6 +271,7 @@ UTF-8, with U+FFFD for an unpaired surrogate.
 | 4 | handler: the `onerror` signature |
 | 5 | handler: the attribute name was truncated |
 | 6 | module: V8's error text for this outcome was sent as a `wasm_error` artifact |
+| 7 | script: the text was not read (below); retention 7, no digest, length in UTF-16 units |
 
 ## Creator
 
@@ -286,10 +311,10 @@ learn why bytes are or are not stored.
 | Value | Meaning |
 | ---: | --- |
 | 1 `queued` | Sent as an artifact whose `creator_event_id` is this record |
-| 2 `duplicate` | The same digest was already queued on this thread in this configuration |
+| 2 `duplicate` | The browser said it stored a text with this digest in this configuration; nothing is sent again |
 | 3 `network_fetched` | A response body carries this source; join by SHA-256 |
 | 4 `not_permitted` | The session is not content capture |
-| 7 `unavailable` | V8 could not provide the text |
+| 7 `unavailable` | The text was not provided: V8 gave none, the text is empty, the buffer was too large to copy, or flag bit 7 says it was not read |
 | 8 `transfer_backlog` | The renderer's artifact credit was in use; the record, length and digest are kept, the text is not sent |
 
 Every source is hashed, at any length. A module's retention is 1, 2, 7 or 8:
@@ -317,21 +342,57 @@ mark. Nothing is inferred from a URL.
 Sources are stored as `javascript` artifacts. `eval` and `Function` text uses
 capture origin 2 `dynamic_javascript`; the rest use 14 `compiled_script`.
 
+### What `duplicate` means
+
+`duplicate` names bytes the evidence store holds. Sending a text is not enough:
+the browser or the receiver can still refuse it, and a refusal that happens
+after the record was written reaches the renderer only as an answer. So the
+renderer asks: the browser answers each source text it received with
+`NativeSourceArtifactSettled(creator_event_id, stored)` when the receiver has
+accepted it (`stored`) or refused or lost it, and only a digest the browser said
+it stored makes a later record `duplicate`. Until the answer, and after a
+refusal, the text is sent again. The answer is per configuration: a new capture
+starts with none. The table of stored digests compares all 32 bytes of a digest
+and is shared by every thread of the renderer, so a worker's text is a duplicate
+of the page's.
+
 ### Complete recording
 
 A session started with `complete_recording` keeps every source. The renderer
-does not skip a duplicate or a network-fetched source there: the text is
-queued whatever the retention class would have claimed, so the record, the
-text and the digest never depend on a network body the network service might
-not have shown. The only reasons text is not sent in that mode are 7
-(`unavailable`) and 8 (`transfer_backlog`). Retention 4 cannot occur there:
-complete recording requires content capture.
+does not skip a network-fetched source there: the text is queued whatever the
+retention class would have claimed, so the record, the text and the digest never
+depend on a network body the network service might not have shown. A text the
+browser confirmed it stored is not sent again, as in any session, so a 30 MiB
+module that loads many times is stored once. The only reasons text is not sent
+in that mode are 7 (`unavailable`) and 8 (`transfer_backlog`). Retention 4
+cannot occur there: complete recording requires content capture.
 
-A record is remembered as stored only after the renderer's transport and the
-browser accept it. A record the browser refuses is not remembered, so the next
-compile of the same text sends it again, and a refused or lost text is marked:
-the browser's `artifact_capture_failed` record names the failure with the
-compiled script record as its parent.
+In that mode a thread that compiles waits for credit when the credit is in use,
+instead of recording retention 8, so a burst of large texts is kept. The wait
+has these limits, each of which marks the session incomplete rather than hiding
+a loss:
+
+- The thread that handles the browser's messages to the renderer (its main
+  thread) never waits: the credit comes back in a message that thread must
+  handle. A source that finds no credit there is retention 8, and the first on
+  that thread in a configuration emits `compiled_script_source_backlog`.
+- A wait ends after 3 seconds, when the capture is replaced or ended, or never
+  starts when the receiving thread is not known. When it runs out the renderer
+  emits `complete_recording_credit_wait_expired` once for the configuration, the
+  text is retention 8, and no thread waits again in that configuration: a
+  browser that returned nothing in 3 seconds is not going to, and a renderer
+  that is exiting is not held up.
+- No lock is held while waiting, and a session that is not a complete recording
+  never waits.
+
+Both reasons are `artifact_capture_failed` records, which the session
+completeness verdict counts as a loss, as it does for a refused artifact.
+
+A record is remembered as sent only after the renderer's transport accepts the
+text, and as stored only after the browser's answer. A text the browser refuses
+is not remembered, so the next compile of the same text sends it again, and a
+refused or lost text is marked: the browser's `artifact_capture_failed` record
+names the failure with the compiled script record as its parent.
 
 ### Sensitive capture
 
@@ -386,9 +447,16 @@ source not sent says so.
 Hashing runs on the compiling thread and reads the text from V8 in chunks of
 4,096 UTF-16 units, so it takes constant memory however long the text is. A
 script V8 compiled is hashed once; a failed or refused compile has no script ID
-to skip it by, so it is hashed on every compile, in time linear in the source.
-That is the cost of recording every failure with its exact digest: a cheap key
-could miss that two texts differ, so none is used in its place. The text is
+to skip it by, so it is hashed on every compile, in time linear in the source,
+which is the cost of recording every failure with its exact digest. Outside a
+complete recording that cost is bounded for one case: a text of at least 32,768
+UTF-16 units that the same thread has refused four times, with the same length
+and the same sample of eight windows of eight units, is recorded the fifth time
+and after without reading it. That record has retention 7, no digest, flag bit 7,
+and a length in UTF-16 units (the one thing known without reading), and says so
+in the record itself. The sample never claims two texts are equal; it only
+decides that a fifth full read is not worth its price. A complete recording never
+skips: it reads every text. The text is
 copied out of V8 only when it is going to be sent: a refused compile of a very
 long string costs a pass over it and never a copy, and when it is sent the
 transport copies it once into shared memory. A script too long for a V8 string
@@ -408,7 +476,7 @@ bodies by SHA-256, and names the cause when it is not:
 | --- | --- |
 | `not_permitted` | The session was not content capture |
 | `transfer_backlog` | The renderer's credit was in use when the compile ran |
-| `unavailable` | V8 could not provide the text |
+| `unavailable` | The text was not provided (flag bit 7 names a text not read) |
 | `network_body_missing` | Retention 3, and no response body has this digest |
 | `queued_text_missing` | Retention 1 or 2 and no artifact has this digest |
 
@@ -454,7 +522,14 @@ case above and needs a Brave built from this source.
   its CSP blocks, a scheduled string (`setTimeout("...")`) its CSP check
   refuses, a `javascript:` URL it blocks. V8 never saw that text, so there is
   no compile to record. The CSP violation report is the evidence; this record
-  is not claimed to cover it.
+  is not claimed to cover it. Blink holds the text at those points, and a hook
+  there would be a change to code the checks cannot compile, so it is not made.
+  A reader who needs the text of a blocked inline script finds it in the
+  document the page was served, which `network_response` bodies keep.
+- A JSON, CSS or text module, an import map and a speculation rules script. V8
+  compiles none of them as JavaScript, so no compile exists; their text is the
+  fetched response body (`network_response` with content capture) or, for an
+  inline import map or rules script, the document's own body.
 - Whether V8 consumed a code cache built from different text, in a session that
   is not a complete recording. The record's digest is of the text V8 compiled,
   and V8 checks a cache against the source length and flags, not its hash. A

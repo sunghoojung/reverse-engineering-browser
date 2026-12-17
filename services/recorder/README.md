@@ -78,7 +78,12 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   and manifest. A recorder started again over the same folder maps the rings,
   resumes each stream's last chunk where its words end, frees the words the
   dead recorder stored but did not free, and goes on within the producers' 10
-  seconds without a loss. The launcher starts it again after a crash, up to
+  seconds without a loss. It reads back only the open chunk and the chunks
+  sealed after the manifest it finds: a sealed chunk that manifest lists keeps
+  the digest it was given when it was written, and is not read, because a
+  recording can hold tens of GB and a producer gives up when nothing is drained
+  for 30 seconds. A chunk damaged while no recorder ran still fails the
+  verifier, which is also why the restart must not hash it again. The launcher starts it again after a crash, up to
   three times. After a crash that nobody answered, `--recover-only` seals the
   streams from the rings and chunk files.
 - **Stops cleanly on a full disk.** Before it would leave less than the reserve

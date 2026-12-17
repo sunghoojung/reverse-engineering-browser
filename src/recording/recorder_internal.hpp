@@ -51,10 +51,16 @@ class ChunkWriter final {
   ChunkWriter& operator=(const ChunkWriter&) = delete;
   ~ChunkWriter();
 
-  // Takes up what an earlier recorder left: reads the stream's chunk files,
+  // Takes up what an earlier recorder left: finds the stream's chunk files,
   // checks they are contiguous and rebuilds the digest of the open one.
   // `damage` says why the stream is not whole up to the words it returns.
-  [[nodiscard]] std::uint64_t Resume(std::string& damage);
+  // `sealed_before` is what the earlier recorder's manifest listed for the
+  // stream. A full chunk it lists with a digest keeps that digest and is not
+  // read back, so a restart costs the open chunk and the chunks sealed after
+  // that manifest, not the whole recording. A chunk it does not list, or lists
+  // with another size, is read and hashed.
+  [[nodiscard]] std::uint64_t Resume(std::string& damage,
+                                     const std::vector<ChunkRecord>& sealed_before = {});
 
   // Appends words. 0 or an errno value; words before the failure are stored.
   [[nodiscard]] int Append(const std::uint64_t* words, std::uint64_t count);

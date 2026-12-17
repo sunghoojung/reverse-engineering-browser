@@ -150,6 +150,8 @@ bool Recorder::Start(std::string& error) {
         highest = std::max(highest, record.stream);
         if (record.state != StreamState::kWriting) {
           retired_records_.push_back(std::move(record));
+        } else {
+          previous_chunks_[record.stream] = std::move(record.chunks);
         }
       }
     }
@@ -248,7 +250,10 @@ void Recorder::AdoptRings() {
     const std::uint64_t number = stream->number;
     stream->writer = std::make_unique<ChunkWriter>(options_.directory, number);
     std::string damage;
-    stream->stored = stream->writer->Resume(damage);
+    const auto earlier = previous_chunks_.find(number);
+    stream->stored = earlier == previous_chunks_.end()
+                         ? stream->writer->Resume(damage)
+                         : stream->writer->Resume(damage, earlier->second);
     const std::uint64_t drained = stream->view.header().drained.load();
     if (damage.empty() && stream->stored < drained) {
       damage = "its chunk files end at word " + std::to_string(stream->stored) +

@@ -12,6 +12,7 @@
 #include <atomic>
 #include <condition_variable>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <set>
@@ -146,6 +147,15 @@ class Recorder final {
   mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
   std::vector<std::shared_ptr<detail::Stream>> streams_;
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
+  // The chunks, with their digests, that an earlier recorder's last manifest
+  // listed for each stream it was still storing. A recorder started again
+  // trusts the digest of a sealed chunk the manifest lists instead of reading
+  // the chunk back: the files can hold tens of GB, and a producer gives up when
+  // nothing is drained for 30 seconds. Only the open chunk and the few chunks
+  // sealed since that manifest are read, and a chunk damaged in between then
+  // still fails the verifier, because the digest is the one from when it was
+  // written.
+  std::map<std::uint64_t, std::vector<ChunkRecord>> previous_chunks_;
   std::set<std::string> reasons_;
   std::uint64_t next_stream_ = 1;
 

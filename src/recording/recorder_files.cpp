@@ -309,7 +309,8 @@ std::vector<ChunkRecord> ChunkWriter::Chunks(const bool include_open) const {
   return chunks;
 }
 
-std::uint64_t ChunkWriter::Resume(std::string& damage) {
+std::uint64_t ChunkWriter::Resume(std::string& damage,
+                                  const std::vector<ChunkRecord>& sealed_before) {
   const std::string stream_directory = StreamDirectoryPath(directory_, stream_);
   std::vector<std::uint64_t> numbers;
   if (DIR* directory = opendir(stream_directory.c_str())) {
@@ -354,8 +355,15 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
       words_ += std::min(in_file, kChunkWords);
       return words_;
     }
+    // A full chunk the earlier recorder's manifest lists with its digest was
+    // sealed and hashed when it was written. That digest stays the reference,
+    // so damage done to the file since is still found by the verifier.
+    const bool full = in_file == kChunkWords || !last;
+    const bool trusted = full && index < sealed_before.size() &&
+                         sealed_before[index].words == in_file && !sealed_before[index].sha256.empty();
     reb::artifact_detail::Sha256 digest;
-    if (!ReadRange(descriptor, kChunkHeaderBytes, in_file * 8U,
+    if (!trusted &&
+        !ReadRange(descriptor, kChunkHeaderBytes, in_file * 8U,
                    [&digest](const std::uint8_t* data, const std::size_t bytes) {
                      digest.Update(data, bytes);
                    })) {
@@ -363,10 +371,10 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
       close(descriptor);
       return words_;
     }
-    if (in_file == kChunkWords || !last) {
+    if (full) {
       ChunkRecord record;
       record.words = in_file;
-      record.sha256 = HexDigest(digest.Final());
+      record.sha256 = trusted ? sealed_before[index].sha256 : HexDigest(digest.Final());
       done_.push_back(std::move(record));
       if (header.words != in_file) {
         const ChunkHeader finished = MakeChunkHeader(stream_, index, words_, in_file);

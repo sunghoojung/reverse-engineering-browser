@@ -319,11 +319,9 @@ pub fn check_walk(
                 "the producer was killed before it stored its first word",
                 Some((0, 0)),
             ),
-            None if walked && state != "writing" => Condition::fail(
-                3,
-                "the stream holds no stream_begin",
-                Some((0, 0)),
-            ),
+            None if walked && state != "writing" => {
+                Condition::fail(3, "the stream holds no stream_begin", Some((0, 0)))
+            }
             None if stream_len == 0 => Condition::pending(3, "the stream holds no words yet"),
             None => Condition::pending(3, "the walk has not read stream_begin yet"),
             Some(c) if !c.javascript || !c.wasm => Condition::fail(
@@ -339,11 +337,15 @@ pub fn check_walk(
                 ),
                 Some((0, 0)),
             ),
-            Some(_) if state == "ended" && walked && report.ended.is_none() && report.cut.is_none() => Condition::fail(
-                3,
-                "the producer finished the stream and no stream_end stands in it",
-                Some((report.words_read, 0)),
-            ),
+            Some(_)
+                if state == "ended" && walked && report.ended.is_none() && report.cut.is_none() =>
+            {
+                Condition::fail(
+                    3,
+                    "the producer finished the stream and no stream_end stands in it",
+                    Some((report.words_read, 0)),
+                )
+            }
             Some(_) if walked => Condition::pass(3),
             Some(_) => Condition::pending(3, "the walk has not reached the end yet"),
         });

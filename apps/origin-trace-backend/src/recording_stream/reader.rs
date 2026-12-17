@@ -47,10 +47,10 @@ pub struct StreamReader {
     pub files: StreamFiles,
     pub codes: Arc<CodeCache>,
     index: Mutex<Index>,
-    manifest_present: bool,
-    manifest_closed: bool,
-    entry: Option<ManifestStream>,
-    manifest: Option<super::source::Manifest>,
+    session: PathBuf,
+    /// The manifest as it was last read: the recorder replaces it whole while
+    /// the stream is written.
+    manifest: Mutex<Option<super::source::Manifest>>,
     registry: Mutex<Option<(u64, Arc<Registry>)>>,
     /// Words between checkpoints; tests make it small.
     interval: std::sync::atomic::AtomicU64,
@@ -73,16 +73,16 @@ impl StreamReader {
         codes: Arc<CodeCache>,
     ) -> Result<Self> {
         let files = recording.files(number)?;
-        let manifest = recording.manifest.clone();
         Ok(Self {
             number,
             files,
             codes,
             index: Mutex::new(Index::open(index)?),
-            manifest_present: manifest.is_some(),
-            manifest_closed: manifest.as_ref().is_some_and(|m| m.closed),
-            entry: manifest.as_ref().and_then(|m| m.stream(number)).cloned(),
-            manifest,
+            session: recording
+                .dir
+                .parent()
+                .map_or_else(PathBuf::new, Path::to_path_buf),
+            manifest: Mutex::new(recording.manifest.clone()),
             registry: Mutex::new(None),
             interval: std::sync::atomic::AtomicU64::new(super::index::CHECKPOINT_WORDS),
         })
@@ -94,14 +94,39 @@ impl StreamReader {
             .store(words.max(1), std::sync::atomic::Ordering::Relaxed);
     }
 
-    pub fn entry(&self) -> Option<&ManifestStream> {
-        self.entry.as_ref()
+    /// Reads the manifest again, as the recorder may have replaced it.
+    pub fn refresh_manifest(&self) -> Result<()> {
+        let fresh = super::source::Manifest::read(&self.session.join("recording"))?;
+        let gone = fresh
+            .as_ref()
+            .and_then(|m| m.stream(self.number))
+            .is_some_and(|entry| entry.state == "producer_gone");
+        self.files.set_producer_gone(gone);
+        *self.manifest.lock().unwrap() = fresh;
+        Ok(())
     }
 
-    pub fn state(&self) -> &str {
-        self.entry
+    pub fn entry(&self) -> Option<ManifestStream> {
+        self.manifest
+            .lock()
+            .unwrap()
             .as_ref()
-            .map_or("unlisted", |entry| entry.state.as_str())
+            .and_then(|m| m.stream(self.number))
+            .cloned()
+    }
+
+    /// The manifest's state for the stream, or `unlisted`.
+    pub fn state(&self) -> String {
+        self.entry()
+            .map_or_else(|| "unlisted".to_string(), |entry| entry.state)
+    }
+
+    /// Whether the stream's files can still grow.
+    pub fn is_final(&self) -> bool {
+        let manifest = self.manifest.lock().unwrap();
+        manifest.as_ref().is_some_and(|m| {
+            m.closed && m.stream(self.number).is_some_and(|e| e.state != "writing")
+        })
     }
 
     pub fn with_index<T>(&self, f: impl FnOnce(&mut Index) -> Result<T>) -> Result<T> {
@@ -111,6 +136,7 @@ impl StreamReader {
     /// Walks the stream and indexes it, for at most `budget`. Safe to call
     /// again and again: it goes on from the last checkpoint.
     pub fn build(&self, budget: Option<Duration>) -> Result<BuildReport> {
+        self.refresh_manifest()?;
         self.files.refresh()?;
         let mut index = self.index.lock().unwrap();
         let interval = self.interval.load(std::sync::atomic::Ordering::Relaxed);
@@ -191,6 +217,8 @@ impl StreamReader {
     /// The verdict, built after indexing for up to `budget`.
     pub fn verdict(&self, budget: Option<Duration>) -> Result<Verdict> {
         let report = if budget == Some(Duration::ZERO) {
+            self.refresh_manifest()?;
+            self.files.refresh()?;
             let index = self.index.lock().unwrap();
             build::report(&index)?
         } else {
@@ -198,19 +226,23 @@ impl StreamReader {
         };
         let chunks = self.files.chunks();
         let words = self.files.contiguous_words();
+        let manifest = self.manifest.lock().unwrap().clone();
+        let entry = manifest
+            .as_ref()
+            .and_then(|m| m.stream(self.number))
+            .cloned();
+        let state = entry
+            .as_ref()
+            .map_or_else(|| "unlisted".to_string(), |e| e.state.clone());
         let index = self.index.lock().unwrap();
-        let (one, two) = verify::check_container(
-            self.manifest.as_ref().filter(|_| self.manifest_present),
-            self.entry.as_ref(),
-            &chunks,
-            Some(&index),
-        );
+        let (one, two) =
+            verify::check_container(manifest.as_ref(), entry.as_ref(), &chunks, Some(&index));
         let coverage = index.begin()?.map(|b| CoverageBits::new(b.coverage));
-        let [three, four, five] = verify::check_walk(&report, coverage, self.state(), words);
+        let [three, four, five] = verify::check_walk(&report, coverage, &state, words);
         Ok(verify::assemble(
             self.number,
-            self.state().to_string(),
-            self.manifest_closed,
+            state,
+            manifest.as_ref().is_some_and(|m| m.closed),
             words,
             vec![one, two, three, four, five],
             coverage,

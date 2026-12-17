@@ -19,6 +19,7 @@ pub mod js_code;
 pub mod query;
 pub mod reader;
 pub mod registry;
+pub mod service;
 pub mod source;
 pub mod stats;
 pub mod verify;

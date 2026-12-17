@@ -103,7 +103,7 @@ fn switches_constant_jumps_and_scaled_bytecodes() {
     agrees("switch again and again", w);
 }
 
-fn throwing(catches: bool) -> World {
+pub fn throwing_world(catches: bool) -> World {
     // outer calls middle calls inner; inner throws when its argument is not 0.
     let mut w = World::new();
     let mut outer = func(vec![
@@ -137,8 +137,8 @@ fn throwing(catches: bool) -> World {
 
 #[test]
 fn exceptions_unwind_through_javascript_frames() {
-    agrees("caught by the outer frame", throwing(true));
-    agrees("uncaught", throwing(false));
+    agrees("caught by the outer frame", throwing_world(true));
+    agrees("uncaught", throwing_world(false));
 }
 
 #[test]

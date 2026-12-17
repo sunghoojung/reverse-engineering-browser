@@ -24,7 +24,10 @@ fn every_prefix_of_a_stream_ends_cleanly() {
             let prefix = &words[..cut];
             for (source, decoded) in [
                 ("trusted", decode_source(&MemorySource(prefix.to_vec()))),
-                ("producer gone", decode_source(&ProducerGone(MemorySource(prefix.to_vec())))),
+                (
+                    "producer gone",
+                    decode_source(&ProducerGone(MemorySource(prefix.to_vec()))),
+                ),
             ] {
                 assert!(
                     decoded.is_end(),
@@ -86,6 +89,9 @@ fn damaged_streams_never_panic_or_hang() {
         }
         // Damage is mostly seen: a reader that decoded everything it was
         // given would be guessing.
-        assert!(errors > trials / 4, "{name}: only {errors} of {trials} were refused");
+        assert!(
+            errors > trials / 4,
+            "{name}: only {errors} of {trials} were refused"
+        );
     }
 }

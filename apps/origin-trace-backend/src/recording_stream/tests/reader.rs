@@ -8,7 +8,7 @@ use super::{
 };
 use crate::recording_stream::{
     code_cache::CodeCache,
-    query::{Detail, Item},
+    query::{Cursor, Detail, Item},
     reader::{Place, StreamReader},
     source::Recording,
     walk::FuncKey,
@@ -83,17 +83,54 @@ fn triple(item: &Item) -> (u32, u32, u32) {
     )
 }
 
-fn all_steps(reader: &StreamReader, detail: Detail, page: usize) -> Vec<Item> {
+const BUDGET: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn all_steps(reader: &StreamReader, detail: Detail, page: usize) -> Vec<Item> {
     let mut out = Vec::new();
-    let mut at = 0u64;
+    let mut at = Cursor { step: 0, skip: 0 };
     loop {
-        let got = reader.steps(Place::Step(at), detail, page).unwrap();
+        let got = reader
+            .steps(Place::Step(at.step), at.skip, detail, page, BUDGET)
+            .unwrap();
+        assert!(got.items.len() <= page);
         out.extend(got.items);
-        match got.next_step {
+        match got.next {
             Some(next) => at = next,
             None => return out,
         }
     }
+}
+
+/// The same items read backward from the end, page by page.
+pub fn all_back(reader: &StreamReader, detail: Detail, page: usize) -> Vec<Item> {
+    let end = reader
+        .steps(Place::Step(u64::MAX - 1), 0, Detail::Instruction, 1, BUDGET)
+        .unwrap();
+    assert!(end.at_end);
+    let total = reader.progress().unwrap().indexed_steps + 1_000_000;
+    let mut before = Cursor {
+        step: total,
+        skip: 0,
+    };
+    let mut out: Vec<Item> = Vec::new();
+    for _ in 0..100_000 {
+        let got = reader.steps_before(before, detail, page, BUDGET).unwrap();
+        assert!(got.items.len() <= page);
+        let mut joined = got.items;
+        joined.extend(out);
+        out = joined;
+        match got.previous {
+            Some(previous) => {
+                assert!(
+                    (previous.step, previous.skip) < (before.step, before.skip),
+                    "a backward page made no progress: {previous:?} after {before:?}"
+                );
+                before = previous;
+            }
+            None => return out,
+        }
+    }
+    panic!("a backward walk does not end");
 }
 
 #[test]
@@ -118,18 +155,43 @@ fn a_whole_stream_has_a_whole_verdict_and_every_answer_matches_the_executor() {
 
     // From the middle of the stream, forward and backward.
     let page = reader
-        .steps(Place::Step(1234), Detail::Instruction, 50)
+        .steps(Place::Step(1234), 0, Detail::Instruction, 50, BUDGET)
         .unwrap();
     assert_eq!(
         page.items.iter().map(triple).collect::<Vec<_>>(),
         truth[1234..1284]
     );
-    assert_eq!(page.next_step, Some(1284));
-    let back = reader.steps_before(5000, Detail::Instruction, 40).unwrap();
+    assert_eq!(
+        page.next,
+        Some(Cursor {
+            step: 1284,
+            skip: 0
+        })
+    );
+    let back = reader
+        .steps_before(
+            Cursor {
+                step: 5000,
+                skip: 0,
+            },
+            Detail::Instruction,
+            40,
+            BUDGET,
+        )
+        .unwrap();
     assert_eq!(
         back.items.iter().map(triple).collect::<Vec<_>>(),
         truth[4960..5000]
     );
+    assert_eq!(
+        back.previous,
+        Some(Cursor {
+            step: 4960,
+            skip: 0
+        })
+    );
+    let whole_back = all_back(&reader, Detail::Instruction, 333);
+    assert_eq!(whole_back.iter().map(triple).collect::<Vec<_>>(), truth);
 
     // Per-function counts.
     let key = FuncKey {
@@ -326,6 +388,54 @@ fn an_index_built_in_slices_or_while_the_stream_grows_is_one_index() {
         assert_eq!(verdict.whole, last, "cut at {cut}: {verdict:#?}");
         if last {
             assert_eq!(summary_text(&reader), wanted);
+        }
+    }
+}
+
+/// Items that share a step (a return and the next call, a long unwinding)
+/// are never lost or repeated at a page boundary, going either way.
+#[test]
+fn pages_of_any_size_cut_the_same_walk_in_both_directions() {
+    let worlds: Vec<(&str, World)> = vec![
+        ("loop", looped_world(30, 2)),
+        (
+            "js and wasm, both throw",
+            super::js_cases::wasm_and_js(true, true),
+        ),
+        ("js and wasm", super::js_cases::wasm_and_js(false, false)),
+        ("js unwinding", super::js_cases::throwing_world(true)),
+    ];
+    for (name, world) in worlds {
+        let (words, _) = world.finish();
+        let (_disk, reader) = whole(words);
+        assert!(reader.verdict(None).unwrap().whole, "{name}");
+        for detail in [Detail::Call, Detail::Branch, Detail::Instruction] {
+            let one = all_steps(&reader, detail, 1000);
+            // A world with no branch decision has no branch steps to page.
+            assert!(
+                detail == Detail::Branch || !one.is_empty(),
+                "{name} {detail:?}"
+            );
+            for page in [1usize, 2, 3, 7, 50] {
+                let forward = all_steps(&reader, detail, page);
+                assert_eq!(
+                    forward.len(),
+                    one.len(),
+                    "{name} {detail:?} forward page {page}"
+                );
+                let back = all_back(&reader, detail, page);
+                assert_eq!(
+                    back.len(),
+                    one.len(),
+                    "{name} {detail:?} backward page {page}"
+                );
+                for (a, b) in one.iter().zip(&back) {
+                    assert_eq!(
+                        (a.step, a.kind, a.depth, a.offset),
+                        (b.step, b.kind, b.depth, b.offset)
+                    );
+                }
+            }
         }
     }
 }

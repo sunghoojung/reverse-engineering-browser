@@ -25,7 +25,10 @@ fn base() -> Vec<u64> {
 }
 
 fn failure(v: &Verdict) -> (u8, Option<u64>) {
-    let f = v.first_failure.as_ref().unwrap_or_else(|| panic!("no failure: {v:#?}"));
+    let f = v
+        .first_failure
+        .as_ref()
+        .unwrap_or_else(|| panic!("no failure: {v:#?}"));
     (f.condition, f.word)
 }
 
@@ -56,7 +59,10 @@ fn a_whole_stream_reports_its_coverage() {
     let v = verdict(base(), "ended", true);
     assert!(v.whole && v.verdict == "whole", "{v:#?}");
     let c = v.coverage.unwrap();
-    assert_eq!((c.bits, c.javascript, c.wasm, c.outside_inputs), (3, true, true, false));
+    assert_eq!(
+        (c.bits, c.javascript, c.wasm, c.outside_inputs),
+        (3, true, true, false)
+    );
     let mut words = base();
     let at = record_at(&words, 0x01);
     words[at + 4] = 7;
@@ -66,14 +72,22 @@ fn a_whole_stream_reports_its_coverage() {
 
 #[test]
 fn a_stream_without_both_coverage_bits_is_not_whole() {
-    for (bits, missing) in [(1u64, "Wasm"), (2, "JavaScript"), (0, "JavaScript and Wasm"), (4, "JavaScript and Wasm")] {
+    for (bits, missing) in [
+        (1u64, "Wasm"),
+        (2, "JavaScript"),
+        (0, "JavaScript and Wasm"),
+        (4, "JavaScript and Wasm"),
+    ] {
         let mut words = base();
         let at = record_at(&words, 0x01);
         words[at + 4] = bits;
         let v = verdict(words, "ended", true);
         assert!(!v.whole && v.verdict == "not_whole");
         assert_eq!(failure(&v), (3, Some(0)), "coverage {bits}");
-        assert!(v.first_failure.unwrap().message.contains(missing), "coverage {bits}");
+        assert!(
+            v.first_failure.unwrap().message.contains(missing),
+            "coverage {bits}"
+        );
         assert_eq!(v.coverage.unwrap().bits, bits);
     }
 }
@@ -159,7 +173,10 @@ fn self_indexes_and_stream_end_are_checked() {
     let mut words = w.finish().0;
     let at = record_at(&words, 0x07);
     words[at + 1] = 99;
-    assert_eq!(failure(&verdict(words, "ended", true)), (3, Some(at as u64)));
+    assert_eq!(
+        failure(&verdict(words, "ended", true)),
+        (3, Some(at as u64))
+    );
 }
 
 #[test]
@@ -181,7 +198,12 @@ fn a_record_kind_the_reader_does_not_decode_makes_the_stream_not_understood() {
     let at = w.w.words.len() as u64 - 2;
     let v = verdict(w.finish().0, "ended", true);
     assert_eq!(failure(&v), (5, Some(at)), "{v:#?}");
-    assert!(v.first_failure.unwrap().message.contains("not fully understood"));
+    assert!(
+        v.first_failure
+            .unwrap()
+            .message
+            .contains("not fully understood")
+    );
     assert_eq!(v.unknown_records, 1);
 }
 
@@ -322,7 +344,12 @@ fn a_last_word_of_zero_holds_nothing_and_a_zero_elsewhere_is_damage() {
     assert!(u.is_end() && u.steps.is_empty());
     let v = verdict(vec![0], "producer_gone", true);
     assert_eq!(failure(&v), (3, Some(0)));
-    assert!(v.first_failure.unwrap().message.contains("before it stored its first word"));
+    assert!(
+        v.first_failure
+            .unwrap()
+            .message
+            .contains("before it stored its first word")
+    );
     // An ended stream with a lone zero is damaged, not killed.
     let v = verdict(vec![0], "ended", true);
     assert!(!v.whole);

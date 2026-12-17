@@ -121,15 +121,28 @@ pub struct Item {
     pub callee: Option<FnDesc>,
 }
 
+/// Where the next page of a forward walk starts: a step, and how many of the
+/// items that share it were already returned (a return and the next call
+/// both stand at one step).
+#[derive(Clone, Copy, Debug, Serialize, PartialEq, Eq)]
+pub struct Cursor {
+    pub step: u64,
+    pub skip: usize,
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Page {
     pub items: Vec<Item>,
-    /// Where the next page starts, when there is one: a step number.
-    pub next_step: Option<u64>,
-    /// Where the previous page ends, when going back found more.
-    pub previous_step: Option<u64>,
+    /// Where the next page starts, when there is one.
+    pub next: Option<Cursor>,
+    /// A backward page: where the page before it ends. Pass it as the
+    /// `before` cursor.
+    pub previous: Option<Cursor>,
     /// The walk stopped at the last word the stream holds now.
     pub at_end: bool,
+    /// The page was cut short by its time budget and holds fewer items than
+    /// were asked for; `next` continues it.
+    pub budget_exhausted: bool,
 }
 
 /// The place a frame is at, as offsets.
@@ -157,15 +170,24 @@ fn frame_site(w: &Walker, f: &Frame) -> (Option<u32>, Option<u32>) {
 struct PageSink {
     detail: Detail,
     place: Place,
-    /// Only steps below this are reported (a backward page).
-    upper: Option<u64>,
+    /// A backward page reports only what stands before this step, and at
+    /// the step itself only the first `cap` items.
+    upper: Option<(u64, usize)>,
+    /// The index each ring item had among the items of its step.
+    ring_index: VecDeque<usize>,
     /// Items wanted; one more is read to know where the next page starts.
     limit: usize,
     ring: bool,
     items: VecDeque<Item>,
     /// A word place has been reached.
     started: bool,
-    overflow: Option<u64>,
+    /// Items at the first step that an earlier page returned already.
+    skip: usize,
+    /// The last step seen and how many items stood at it.
+    last: (u64, usize),
+    next: Option<Cursor>,
+    deadline: Option<Instant>,
+    budget_hit: bool,
     done: bool,
 }
 
@@ -175,11 +197,16 @@ impl PageSink {
             detail,
             place,
             upper: None,
+            ring_index: VecDeque::new(),
             limit,
             ring: false,
             items: VecDeque::new(),
             started: false,
-            overflow: None,
+            skip: 0,
+            last: (u64::MAX, 0),
+            next: None,
+            deadline: None,
+            budget_hit: false,
             done: false,
         }
     }
@@ -189,11 +216,15 @@ impl PageSink {
         if self.done {
             return false;
         }
-        if let Some(upper) = self.upper
-            && step >= upper
-        {
-            self.done = true;
-            return false;
+        if let Some((at, cap)) = self.upper {
+            if step > at {
+                self.done = true;
+                return false;
+            }
+            let seen = if self.last.0 == step { self.last.1 } else { 0 };
+            if step == at && seen >= cap {
+                return false;
+            }
         }
         match self.place {
             Place::Step(from) => step >= from,
@@ -210,19 +241,36 @@ impl PageSink {
     }
 
     fn push(&mut self, item: Item) -> Flow {
+        let already = if self.last.0 == item.step {
+            self.last.1
+        } else {
+            0
+        };
         if self.ring {
             // A backward page keeps the last `limit` items it passes.
+            self.last = (item.step, already + 1);
             if self.items.len() == self.limit {
                 self.items.pop_front();
+                self.ring_index.pop_front();
             }
             self.items.push_back(item);
+            self.ring_index.push_back(already);
+            return Flow::Go;
+        }
+        if self.skip > 0 && matches!(self.place, Place::Step(from) if from == item.step) {
+            self.skip -= 1;
+            self.last = (item.step, already + 1);
             return Flow::Go;
         }
         if self.items.len() == self.limit {
-            self.overflow = Some(item.step);
+            self.next = Some(Cursor {
+                step: item.step,
+                skip: already,
+            });
             self.done = true;
             return Flow::Stop;
         }
+        self.last = (item.step, already + 1);
         self.items.push_back(item);
         Flow::Go
     }
@@ -248,8 +296,27 @@ impl PageSink {
 }
 
 impl Sink for PageSink {
-    fn boundary(&mut self, _w: &Walker) -> Flow {
-        if self.done { Flow::Stop } else { Flow::Go }
+    fn boundary(&mut self, w: &Walker) -> Flow {
+        if self.done {
+            return Flow::Stop;
+        }
+        if self.deadline.is_some_and(|d| Instant::now() >= d) && !self.ring {
+            // The walk has gone on long enough without filling a page: say
+            // where it is, and let the caller ask again from there.
+            let already = if self.last.0 == w.step {
+                self.last.1
+            } else {
+                0
+            };
+            self.next = Some(Cursor {
+                step: w.step,
+                skip: already,
+            });
+            self.budget_hit = true;
+            self.done = true;
+            return Flow::Stop;
+        }
+        Flow::Go
     }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         if self.detail != Detail::Instruction {
@@ -483,55 +550,106 @@ fn limit_of(limit: usize) -> usize {
 impl StreamReader {
     /// Steps from a place, forward. `place` picks the checkpoint to start
     /// from, so a place deep in a stream of gigabytes opens after reading
-    /// at most one stretch.
-    pub fn steps(&self, place: Place, detail: Detail, limit: usize) -> Result<Page> {
+    /// at most one stretch. `skip` is the cursor's count of items at the
+    /// first step that an earlier page returned.
+    pub fn steps(
+        &self,
+        place: Place,
+        skip: usize,
+        detail: Detail,
+        limit: usize,
+        budget: Duration,
+    ) -> Result<Page> {
         let limit = limit_of(limit);
         let start = self.start_for(place)?;
         let mut walker = self.walker_at(&start)?;
         let mut sink = PageSink::new(detail, place, limit);
+        sink.skip = skip;
+        sink.deadline = Some(Instant::now() + budget);
         let outcome = walker.run(&mut sink)?;
         let at_end = matches!(outcome, Prog::End);
         Ok(Page {
             items: sink.items.into_iter().collect(),
-            next_step: sink.overflow,
-            previous_step: None,
-            at_end: at_end && sink.overflow.is_none(),
+            at_end: at_end && sink.next.is_none(),
+            budget_exhausted: sink.budget_hit,
+            next: sink.next,
+            previous: None,
         })
     }
 
-    /// Steps that come before `step`, the last `limit` of them, oldest first.
-    pub fn steps_before(&self, step: u64, detail: Detail, limit: usize) -> Result<Page> {
+    /// The last `limit` items that stand before `before`, oldest first. A
+    /// cursor names a step and how many of that step's items come first, so
+    /// a step with many items (a long unwinding) is read in parts.
+    pub fn steps_before(
+        &self,
+        before: Cursor,
+        detail: Detail,
+        limit: usize,
+        budget: Duration,
+    ) -> Result<Page> {
         let limit = limit_of(limit);
-        let mut items: VecDeque<Item> = VecDeque::new();
-        let mut upper = step;
-        let mut stretches = 0;
-        while upper > 0 && items.len() < limit && stretches < MAX_STRETCHES {
-            stretches += 1;
-            let start = self.start_for(Place::Step(upper - 1))?;
-            let mut walker = self.walker_at(&start)?;
-            let mut sink = PageSink::new(detail, Place::Step(start.step()), limit);
-            sink.upper = Some(upper);
-            sink.ring = true;
-            walker.run(&mut sink)?;
-            let mut found: VecDeque<Item> = sink.items;
-            found.extend(items.drain(..));
-            items = found;
-            while items.len() > limit {
-                items.pop_front();
-            }
-            if start.step() >= upper {
+        let began = Instant::now();
+        // One more than a page, to know whether anything stands before it.
+        let want = limit + 1;
+        let mut items: VecDeque<(Item, usize)> = VecDeque::new();
+        let mut cap = (before.step, before.skip);
+        let mut upper = before.step + (before.skip > 0) as u64;
+        let (mut exhausted, mut complete) = (false, false);
+        while upper > 0 || cap.1 > 0 {
+            if began.elapsed() > budget {
+                exhausted = true;
                 break;
             }
-            upper = start.step();
+            let start = self.start_for(Place::Step(upper.saturating_sub(1)))?;
+            let mut walker = self.walker_at(&start)?;
+            let mut sink = PageSink::new(detail, Place::Step(start.step()), want);
+            sink.upper = Some(cap);
+            sink.ring = true;
+            walker.run(&mut sink)?;
+            let first = start.word() == 0;
+            let mut found: VecDeque<(Item, usize)> =
+                sink.items.into_iter().zip(sink.ring_index).collect();
+            if !first {
+                // Items at the checkpoint's own step may stand before the
+                // checkpoint too: the next scan finds all of them.
+                while found.front().is_some_and(|(i, _)| i.step <= start.step()) {
+                    found.pop_front();
+                }
+            }
+            found.extend(items.drain(..));
+            items = found;
+            while items.len() > want {
+                items.pop_front();
+            }
+            if first {
+                complete = true;
+                break;
+            }
+            if items.len() > limit {
+                break;
+            }
+            upper = start.step() + 1;
+            cap = (start.step(), usize::MAX);
         }
-        let previous = (items.len() >= limit)
-            .then(|| items.front().map(|i| i.step))
-            .flatten();
+        let _ = complete;
+        let more = items.len() > limit;
+        while items.len() > limit {
+            items.pop_front();
+        }
+        let previous = if more || exhausted {
+            Some(items.front().map_or(before, |(item, index)| Cursor {
+                step: item.step,
+                skip: *index,
+            }))
+        } else {
+            None
+        };
         Ok(Page {
-            items: items.into_iter().collect(),
-            next_step: Some(step),
-            previous_step: previous,
+            items: items.into_iter().map(|(item, _)| item).collect(),
+            next: Some(before),
+            previous,
             at_end: false,
+            budget_exhausted: exhausted,
         })
     }
 

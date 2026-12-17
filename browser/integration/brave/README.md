@@ -720,6 +720,11 @@ words stay in renderer memory, up to 64 MiB, so nothing that ran earlier is
 missing. Generated code appends through three `IsolateData` fields near the root
 register. Nothing appends branches and no embedder installs a sink yet. See the
 [stream, ring and file contract](../../../protocol/native-recording-stream-v1.md).
+The ring a sink will write to is already one header,
+`common/native_recording_ring.h`, which the
+[recorder service](../../../services/recorder/README.md) compiles as well, so
+that the layout has a single definition; `common/native_recording_protocol.h`
+is its control connection.
 The `test-reb-recording` cctests run in the native V8 CI job.
 
 ## Native JavaScript invocation identity (opt-in)

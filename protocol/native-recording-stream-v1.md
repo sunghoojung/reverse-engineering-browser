@@ -265,10 +265,18 @@ the next one exists.
 | 144 | 8 | recorder heartbeat, `t` | recorder |
 | 152 | 4 | recorder state: 0 storing, 1 stopped for good (session ended, disk full) | recorder |
 | 192 | 8 | words the producer discarded after it gave up | producer |
+| 200 | 4 | threads of this producer's process that found no free ring, added with an atomic increment into the first ring the process claimed | producer |
 
 Everything else in the header is reserved. `finished` and `drained` are stored
 with release order and read with acquire order. The producer may write word `i`
 only while `i < drained + capacity`.
+
+A thread claims a free ring with one compare-and-swap of the process ID from 0,
+then stores its thread ID and kind, then state 1. A thread that finds no free
+ring leaves no stream; it adds 1 at offset 200 of a ring its process holds, so
+that the recording says it lost a thread. A producer that gives up stores
+`finished` before it stores state 3, so a recorder that reads state 3 reads the
+final count next, and a stream that gave up never changes its state again.
 
 The word at index `finished` is always readable and holds the decisions taken
 since. So a killed producer loses no finished word and no decision. The recorder
@@ -312,6 +320,13 @@ the recorder stops with `disk_full` before it would leave less free disk than
 the artifact receiver's reserve. Over MCP, blobs and input values follow the
 content permission; counts, offsets and function numbers do not need it.
 
+While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of
+each stream the manifest does not yet list as sealed, which a recorder started
+again maps to go on, and `reserve.bin`, 2 MiB kept back so that the manifest can
+still be written on a full disk. A ring file is removed once the manifest that
+lists its sealed stream is durable, and `reserve.bin` when the recording closes.
+A reader needs neither.
+
 A chunk is a 64-byte header and then words without gaps. All of a stream's
 chunks but the last hold 2,097,152 words (16 MiB).
 
@@ -336,10 +351,12 @@ chunks but the last hold 2,097,152 words (16 MiB).
 
 `state` is `writing`, `ended` (the producer finished the stream),
 `producer_gone` (the process died and every word it stored was kept), `gave_up`
-(the producer stopped waiting; the stream is whole up to `words`) or
-`disk_full`. `sha256` covers a chunk's words. `closed` becomes true when the
-recorder has stored every stream of the session and synced the files to the
-drive. `incomplete` lists reasons that concern the whole session.
+(the producer stopped waiting; the stream is whole up to `words`), `disk_full`
+or `lost` (a chunk file of the stream could not be written, closed or found, so
+the stream is only what the manifest lists). `sha256` covers a chunk's words.
+`closed` becomes true when the recorder has stored every stream of the session
+and synced the files to the drive. `incomplete` lists reasons that concern the
+whole session.
 
 ## Complete
 

@@ -218,6 +218,9 @@ void NativeProbeTransport::Disable() {
   NativeProbeSink::Get().SetNativeWasmIndirectEmitter(nullptr);
   NativeProbeSink::Get().SetNativeWasmExecutionEmitter(nullptr);
   NativeProbeSink::Get().SetEmitters(nullptr, nullptr, 0, 0, 0, false);
+  // After the emitters: a probe that is still running takes its last number
+  // from the queue, and every number after this one is refused.
+  NativeProbeSink::Get().UnbindSequenceQueue();
   queue_.store(nullptr, std::memory_order_release);
 }
 
@@ -344,6 +347,10 @@ bool NativeProbeTransport::EmitNativeGuest(const NativeGuestCapture& capture,
   const auto invocation = EventRecordBytes(capture.invocation);
   const auto dispatch = EventRecordBytes(capture.dispatch);
   transport.FlushWasmRecords();
+  // The invocation marker repeats its number in each sample of an activation:
+  // only its first send is a new number.
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(capture.invocation_is_new ? 2 : 1);
   (*host)->CaptureNativeGuest(
       epoch, invocation, dispatch, capture.execution_context_id, capture.document_token_high,
       capture.document_token_low, std::string(capture.source_url),
@@ -363,6 +370,8 @@ bool NativeProbeTransport::EmitNativeGuestHost(const NativeProbeEvent& event,
       !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   transport.FlushWasmRecords();
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(1);
   (*host)->CaptureNativeGuestHost(epoch, EventRecordBytes(event));
   return true;
 }
@@ -383,6 +392,8 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
     return false;
   }
   transport.FlushWasmRecords();
+  if (NativeProbeQueue* const queue = transport.queue_.load(std::memory_order_acquire))
+    queue->NoteNumbersSentByMojo(1);
   (*host)->CaptureRendererTarget(EventRecordBytes(child), std::string(origin), std::string(target));
   return true;
 }
@@ -409,9 +420,17 @@ NativeProbeEmitStatus NativeProbeTransport::EmitEvent(
   // publishes that queue before enabling its new sink generation. A stale
   // producer can therefore finish only in the retained old mapping, never in
   // a replacement mapping (including reconfiguration with the same session ID).
-  if (!queue || !NativeProbeSink::Get().CanAdmitEvent(event, config_generation)) {
+  // Number 0: the stream ended and no successor is bound yet, so the record is
+  // in no stream and nothing counts it.
+  if (event.header.sequence_number == 0) {
     return NativeProbeEmitStatus::kRejected;
   }
+  if (!queue || !NativeProbeSink::Get().CanAdmitEvent(event, config_generation)) {
+    NativeProbeSink::Get().NoteSequenceUnadmitted();
+    return NativeProbeEmitStatus::kRejected;
+  }
+  // A full or closed queue counts the refusal itself, in records and in
+  // numbers (NativeProbeQueue::TryPush).
   if (!queue->TryPush(event, NativeProbeDropWeight(event))) {
     return NativeProbeEmitStatus::kQueueFull;
   }
@@ -488,8 +507,14 @@ void NativeProbeTransport::WasmRecordBatch::Send() {
 void NativeProbeTransport::WasmRecordBatch::SendLocked() {
   if (records.empty())
     return;
-  if (host)
+  // Before the send, so a number is never both in the browser's hands and
+  // missing from this count; a process killed between the two leaves a
+  // number the browser reads as missing and reports.
+  if (host) {
+    if (queue)
+      queue->NoteNumbersSentByMojo(records.size());
     host->CaptureWasmRecords(epoch, std::move(records));
+  }
   records.clear();
 }
 
@@ -525,8 +550,10 @@ void NativeProbeTransport::AppendWasmRecord(const mojo::SharedRemote<mojom::Nati
     if (batch.epoch != epoch)
       batch.SendLocked();
     // A batch goes to the remote its first record was recorded with.
-    if (batch.records.empty())
+    if (batch.records.empty()) {
       batch.host = host;
+      batch.queue = queue_.load(std::memory_order_acquire);
+    }
     batch.epoch = epoch;
     batch.records.push_back(std::move(record));
     if (batch.records.size() >= kWasmRecordsPerMessage) {

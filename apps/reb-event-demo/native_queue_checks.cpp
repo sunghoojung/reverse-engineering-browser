@@ -267,36 +267,90 @@ bool CheckNativeQueueClose() {
   return true;
 }
 
-// The producer says which sequence numbers it issued, so the consumer can name
-// the last one of a stream whose process died. The counter keeps handing out
-// each number once, from any thread, and tells the queue it is bound to.
+// The queue holds the stream's sequence numbers, so the consumer can name the
+// last one issued by a process that died. A number is taken by one atomic
+// exchange on the shared word, each once, from any thread; ending the stream
+// retires the word so no number is taken after it; what became of a number is
+// counted beside it.
 bool CheckNativeQueueSequences() {
   reb::NativeProbeQueue queue;
-  if (queue.FirstSequence() != 0 || queue.NextSequence() != 0) {
+  if (queue.FirstSequence() != 0 || queue.NextSequence() != 0 || queue.TakeSequences(1) != 0) {
+    return false;
+  }
+  // Zero is not a first number, and a word that never began issues none.
+  queue.BeginSequences(0);
+  if (queue.FirstSequence() != 0 || queue.TakeSequences(1) != 0) {
     return false;
   }
   queue.BeginSequences(5);
-  if (queue.FirstSequence() != 5 || queue.NextSequence() != 5) {
+  if (queue.FirstSequence() != 5 || queue.NextSequence() != 5 || queue.SequencesRetired()) {
     return false;
   }
-  // A maximum: out of order and repeated notes never move it backwards.
-  queue.NoteSequenceIssued(5);
-  const bool after_first = queue.NextSequence() == 6;
-  queue.NoteSequenceIssued(9);
-  queue.NoteSequenceIssued(7);
-  queue.NoteSequenceIssued(9);
-  if (!after_first || queue.NextSequence() != 10 || queue.FirstSequence() != 5) {
+  // Consecutive numbers, none twice; an empty or absurd request issues none.
+  if (queue.TakeSequences(1) != 5 || queue.NextSequence() != 6 || queue.TakeSequences(3) != 6 ||
+      queue.NextSequence() != 9 || queue.TakeSequences(0) != 0 ||
+      queue.TakeSequences(std::uint64_t{1} << 63) != 0 || queue.NextSequence() != 9) {
     return false;
   }
-  // A queue that is closed keeps its numbers: the browser reads them after.
-  queue.Close();
-  if (queue.NextSequence() != 10 || queue.FirstSequence() != 5) {
+  // Ending the numbering keeps the count, issues nothing more, and cannot be
+  // undone by a producer that begins again.
+  if (queue.RetireSequences() != 9 || !queue.SequencesRetired() || queue.RetireSequences() != 9 ||
+      queue.TakeSequences(1) != 0 || queue.NextSequence() != 9) {
+    return false;
+  }
+  queue.BeginSequences(40);
+  if (queue.TakeSequences(1) != 0 || queue.NextSequence() != 9 || !queue.SequencesRetired()) {
+    return false;
+  }
+  // Closing the queue retires the word too, in the order that leaves no number
+  // taken for a record that cannot be claimed.
+  reb::NativeProbeQueue closing;
+  closing.BeginSequences(1);
+  if (closing.TakeSequences(2) != 1) {
+    return false;
+  }
+  closing.Close();
+  if (!closing.SequencesRetired() || closing.TakeSequences(1) != 0 || closing.NextSequence() != 3) {
+    return false;
+  }
+  // A queue the browser retired before the renderer began it stays empty.
+  reb::NativeProbeQueue unbegun;
+  static_cast<void>(unbegun.RetireSequences());
+  unbegun.BeginSequences(7);
+  if (unbegun.TakeSequences(1) != 0 || unbegun.NextSequence() != 0 ||
+      unbegun.FirstSequence() != 7) {
+    return false;
+  }
+
+  // What became of numbers is counted in numbers, once each, beside them.
+  reb::NativeProbeQueue counted;
+  counted.BeginSequences(1);
+  reb::NativeProbeEvent numbered;
+  numbered.header.sequence_number = 1;
+  reb::NativeProbeEvent unnumbered;
+  for (std::size_t slot = 0; slot < reb::kNativeProbeQueueCapacity; ++slot) {
+    if (!counted.TryPush(numbered)) {
+      return false;
+    }
+  }
+  // A full queue refuses a numbered record and counts one number, whatever
+  // weight it stands for; a record with no number is not one of the stream's.
+  if (counted.TryPush(numbered, 7) || counted.NumbersDropped() != 1 ||
+      counted.DroppedCount() != 7 || counted.TryPush(unnumbered) || counted.NumbersDropped() != 1 ||
+      counted.DroppedCount() != 8) {
+    return false;
+  }
+  counted.NoteNumberUnadmitted();
+  counted.NoteNumbersSentByMojo(3);
+  if (counted.NumbersUnadmitted() != 1 || counted.NumbersSentByMojo() != 3 ||
+      counted.NumbersDropped() != 1) {
     return false;
   }
 
   reb::NativeSequenceCounter counter;
   const auto first_queue = std::make_unique<reb::NativeProbeQueue>();
   const auto second_queue = std::make_unique<reb::NativeProbeQueue>();
+  const auto third_queue = std::make_unique<reb::NativeProbeQueue>();
   // Numbers issued before any queue is bound are still issued, once each.
   for (std::uint64_t expected = 1; expected <= 3; ++expected) {
     if (counter.fetch_add(1, std::memory_order_relaxed) != expected) {
@@ -311,16 +365,35 @@ bool CheckNativeQueueSequences() {
       counter.fetch_add(3, std::memory_order_relaxed) != 5 || first_queue->NextSequence() != 8) {
     return false;
   }
-  // A new configuration begins a new stream where the numbering stands, and
-  // the old queue stops hearing about numbers.
+  // A new configuration ends the old queue's numbering where it stands and
+  // begins the next stream there: the spans touch and never overlap.
   counter.Bind(second_queue.get());
-  if (second_queue->FirstSequence() != 8 || second_queue->NextSequence() != 8 ||
+  if (!first_queue->SequencesRetired() || first_queue->NextSequence() != 8 ||
+      second_queue->FirstSequence() != 8 || second_queue->NextSequence() != 8 ||
       counter.fetch_add(1, std::memory_order_relaxed) != 8 || second_queue->NextSequence() != 9 ||
       first_queue->NextSequence() != 8) {
     return false;
   }
+  // The browser ends the stream first: no number is issued until the next
+  // queue is bound, and the record is in no stream.
+  second_queue->Close();
+  if (counter.fetch_add(1, std::memory_order_relaxed) != 0 || second_queue->NextSequence() != 9) {
+    return false;
+  }
+  // The next queue was retired by the browser before the renderer began it:
+  // numbering continues past it with the same rule, and issues nothing.
+  third_queue->Close();
+  counter.Bind(third_queue.get());
+  if (third_queue->FirstSequence() != 9 || counter.fetch_add(1, std::memory_order_relaxed) != 0) {
+    return false;
+  }
+  counter.NoteUnadmitted();
+  if (third_queue->NumbersUnadmitted() != 1 || first_queue->NumbersUnadmitted() != 0) {
+    return false;
+  }
+  // Binding nothing changes nothing.
   counter.Bind(nullptr);
-  if (counter.fetch_add(1, std::memory_order_relaxed) != 9 || second_queue->NextSequence() != 9) {
+  if (third_queue->NextSequence() != 0) {
     return false;
   }
 
@@ -357,8 +430,9 @@ bool CheckNativeQueueSequences() {
       shared_queue->NextSequence() != kThreads * kPerThread + 1) {
     return false;
   }
-  std::cout << "Native queue sequences: monotonic=passed rebind=passed threads=" << kThreads
-            << " numbers=" << kThreads * kPerThread << " duplicates=0 missing=0\n";
+  std::cout << "Native queue sequences: shared_word=passed retire=passed rebind=passed "
+               "counts=passed threads="
+            << kThreads << " numbers=" << kThreads * kPerThread << " duplicates=0 missing=0\n";
   return true;
 }
 

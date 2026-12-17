@@ -6,6 +6,7 @@
 #ifndef BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_SEQUENCE_COUNTER_H_
 #define BRAVE_COMPONENTS_REVERSE_ENGINEERING_BROWSER_COMMON_NATIVE_SEQUENCE_COUNTER_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 
@@ -17,45 +18,98 @@
 
 namespace reb {
 
-// A page process's sequence numbers: one counter for every record the process
-// issues, from any thread. Each number is also published to the shared queue
-// the browser reads, so that when the process dies the browser still knows the
-// last number it issued, including numbers whose record never reached the
-// queue. The counter itself stays process-local, so a number is never issued
-// twice, and publishing is a bounded, lock-free maximum: no thread waits for
-// another or for the browser.
+// A page process's sequence numbers. While a queue is bound the number source
+// is the queue's own word in shared memory (NativeProbeQueue::TakeSequences),
+// so a process killed at any instruction leaves the browser the exact last
+// number it issued. Before the first queue the source is a process-local word
+// with the same protocol, and Bind continues from wherever it ended.
+//
+// A number is taken only for a record that is then offered to the stream.
+// Takers get 0 when numbering has ended (the browser closed the stream, and no
+// successor is bound yet): the record is then in no stream and is not emitted.
+// Nothing here waits: a taker retries only when another thread took a number
+// in between, and never for the control thread.
 class NativeSequenceCounter final {
  public:
-  // Same contract as std::atomic<uint64_t>::fetch_add for the callers that
-  // take a number: returns the number issued.
-  std::uint64_t fetch_add(const std::uint64_t amount, const std::memory_order order) noexcept {
-    const std::uint64_t issued = local_.fetch_add(amount, order);
-    if (NativeProbeQueue* const queue = queue_.load(std::memory_order_relaxed)) {
-      queue->NoteSequenceIssued(issued + amount - 1);
+  // The same shape as std::atomic<uint64_t>::fetch_add for the callers that
+  // take a number: returns the first number issued, or 0 for none.
+  std::uint64_t fetch_add(const std::uint64_t amount, const std::memory_order) noexcept {
+    for (int attempt = 0; attempt < 3; ++attempt) {
+      NativeProbeQueue* const queue = queue_.load(std::memory_order_acquire);
+      const std::uint64_t number =
+          queue ? queue->TakeSequences(amount) : NativeTakeSequences(local_, amount);
+      if (number != 0) {
+        return number;
+      }
+      // Retired with no successor yet: the record is in no stream. A taker
+      // that raced the first Bind sees the new queue on its next attempt.
+      if (queue && queue_.load(std::memory_order_acquire) == queue) {
+        return 0;
+      }
     }
-    return issued;
+    return 0;
   }
 
-  // Starts publishing to `queue`, whose stream begins at the next number this
-  // counter issues. Called from the serialized control sequence that
-  // configures the process, before the configuration's emitters are set. The
-  // queue's mapping must stay valid for the life of the process: a thread that
-  // took a number just before the call may still publish to the queue it was
-  // bound to, and does no harm there.
+  // Ends the numbering of the current queue and begins `queue`, whose stream
+  // continues at the number after the last the previous one issued. Called
+  // from the serialized control sequence that configures the process, before
+  // the configuration's emitters are set. A queue's mapping stays valid for
+  // the life of the process: a thread that took a number from the old queue
+  // just before may still count its record there, and does no harm.
   void Bind(NativeProbeQueue* const queue) noexcept {
-    if (queue) {
-      queue->BeginSequences(local_.load(std::memory_order_relaxed));
+    if (!queue) {
+      return;
     }
-    queue_.store(queue, std::memory_order_seq_cst);
-    if (queue) {
-      // A thread that took a number after the load above and read the old
-      // queue before the store above would otherwise leave that number out.
-      queue->NoteSequenceIssued(local_.load(std::memory_order_seq_cst) - 1);
+    NativeProbeQueue* const previous = queue_.load(std::memory_order_acquire);
+    const std::uint64_t ended =
+        previous && previous != queue ? previous->RetireSequences() : NativeRetireSequences(local_);
+    // A previous queue the browser retired before the renderer began it reports
+    // 0: continue from where numbering last stood.
+    const std::uint64_t start = std::max(ended, next_start_.load(std::memory_order_relaxed));
+    next_start_.store(start, std::memory_order_relaxed);
+    queue->BeginSequences(start);
+    queue_.store(queue, std::memory_order_release);
+  }
+
+  // Ends numbering and detaches from the queue (the transport's Disable): no
+  // number is issued until the next Bind, which continues from here. The
+  // mapping outlives this call, so the queue is read once more, for its final
+  // number.
+  void Unbind() noexcept {
+    NativeProbeQueue* const previous = queue_.exchange(nullptr, std::memory_order_acq_rel);
+    if (previous) {
+      const std::uint64_t ended = previous->RetireSequences();
+      if (ended > next_start_.load(std::memory_order_relaxed)) {
+        next_start_.store(ended, std::memory_order_relaxed);
+      }
+    }
+  }
+
+  // For tests whose queues are destroyed while still bound: forgets the queue
+  // without reading it. Production queues are mapped for the life of the
+  // process and never need this.
+  void ForgetQueueForTesting() noexcept { queue_.store(nullptr, std::memory_order_release); }
+
+  // For tests that call SetEmitters without a transport: numbering starts over
+  // from the process-local word at `first`, as in a process that has not yet
+  // configured.
+  void ResetForTesting(const std::uint64_t first) noexcept {
+    queue_.store(nullptr, std::memory_order_release);
+    local_.store(first, std::memory_order_relaxed);
+    next_start_.store(first, std::memory_order_relaxed);
+  }
+
+  // A record of this process took a number and was turned away before the
+  // queue: counted in the stream that issued the number.
+  void NoteUnadmitted() const noexcept {
+    if (NativeProbeQueue* const queue = queue_.load(std::memory_order_acquire)) {
+      queue->NoteNumberUnadmitted();
     }
   }
 
  private:
   std::atomic<std::uint64_t> local_{1};
+  std::atomic<std::uint64_t> next_start_{1};
   std::atomic<NativeProbeQueue*> queue_{nullptr};
 };
 

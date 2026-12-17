@@ -22,7 +22,9 @@ prints the stream bytes per executed instruction; nothing asserts that number.
 
 The decoder reads a stream that holds Wasm records only. A stream that mixes in
 JavaScript decisions needs the JavaScript decoder too, because both share the
-branch words.
+branch words. The streams that the cctests dump (`REB_WASM_FLOW_DUMP_DIR`) are of
+that kind, since the isolate records JavaScript too, so this decoder does not
+read them.
 
 ## What the cctests add
 

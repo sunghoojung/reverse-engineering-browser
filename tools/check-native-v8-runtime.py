@@ -147,6 +147,7 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
+    "test-reb-wasm-flow/RebWasmSiteLoopEndJs",
     "test-reb-wasm-flow/RebWasmSiteBrTable",
     "test-reb-wasm-flow/RebWasmSiteBrTableWide",
     "test-reb-wasm-flow/RebWasmSiteCallReturn",

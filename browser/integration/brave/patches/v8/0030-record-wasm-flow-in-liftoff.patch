@@ -2208,19 +2208,21 @@ index f3658c2..d4504df 100644
        "wasm/test-run-wasm-atomics.cc",
        "wasm/test-run-wasm-atomics64.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index e0743a2..3026ad4 100644
+index e0743a2..232b41b 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -89,8 +89,16 @@ constexpr uint8_t kJsRealm = 0x15;
+@@ -89,8 +89,18 @@ constexpr uint8_t kJsRealm = 0x15;
  constexpr uint8_t kJsUncovered = 0x16;
  constexpr uint8_t kJsScript = 0x17;
  
 +// The Wasm records the decoder follows. The others (0x23 to 0x26 and 0x28 to
-+// 0x2b) are met as tokens it does not model, and it stops at the first.
++// 0x2b) are met as tokens it does not model, and it stops at the first, unless
++// it is told not to follow Wasm frames at all (see Decoder).
 +constexpr uint8_t kWasmModuleRecord = 0x20;
 +constexpr uint8_t kWasmInstanceRecord = 0x21;
 +constexpr uint8_t kWasmEnterRecord = 0x22;
 +constexpr uint8_t kWasmUnwindRecord = 0x27;
++constexpr uint8_t kWasmResumeRecord = 0x2b;
 +
  constexpr uint8_t kBlobBytecodeTable = 1;
  constexpr uint8_t kBlobFunctionCode = 2;
@@ -2228,7 +2230,7 @@ index e0743a2..3026ad4 100644
  constexpr uint8_t kBlobSourceText = 4;
  
  // js_script flags of the contract.
-@@ -150,6 +158,12 @@ enum class Tok : uint8_t {
+@@ -150,6 +160,12 @@ enum class Tok : uint8_t {
    kTaskBegin,
    kTaskEnd,
    kFunction,
@@ -2241,7 +2243,7 @@ index e0743a2..3026ad4 100644
  };
  
  struct Token {
-@@ -163,7 +177,9 @@ struct Token {
+@@ -163,10 +179,20 @@ struct Token {
    // the task kind.
    uint32_t aux = 0;
    // Bit: 0 or 1. Switch: the table index or 2^48 - 1. Realm: the debug
@@ -2250,9 +2252,20 @@ index e0743a2..3026ad4 100644
 +  // of the JavaScript frame below, or 2^32 - 1. Wasm unwind: the frames
 +  // removed. Wasm other: aux is the record kind.
    uint64_t value = 0;
++  // Bit: its number among the decisions of the stream, counted from 0.
++  uint64_t ordinal = 0;
  };
  
-@@ -288,8 +304,23 @@ std::vector<uint8_t> EncodeWtf8(const std::u16string& units) {
++// Whose a decision is, for a decoder that tells the JavaScript decisions from
++// the Wasm ones: the value that it leaves for the decision.
++constexpr uint8_t kOwnerWasm = 0;
++constexpr uint8_t kOwnerJsDecision = 1;
++constexpr uint8_t kOwnerJsReturn = 2;
++
+ struct FunctionDef {
+   uint32_t number = 0;
+   int32_t script_id = 0;
+@@ -288,8 +314,23 @@ std::vector<uint8_t> EncodeWtf8(const std::u16string& units) {
    return out;
  }
  
@@ -2276,7 +2289,13 @@ index e0743a2..3026ad4 100644
    std::map<uint32_t, FunctionDef> functions;
    std::map<uint64_t, Blob> blobs;
    // js_script records by script ID, in the order the stream wrote them.
-@@ -302,7 +333,7 @@ struct StreamData {
+@@ -298,11 +339,13 @@ struct StreamData {
+   uint64_t flag_hash = 0;
+   uint64_t coverage = 0;
+   uint64_t words = 0;
++  // The decisions of the branch words, all of them.
++  uint64_t decisions = 0;
+   // The reason of every js_uncovered record, in order.
    std::vector<uint64_t> uncovered;
    size_t records = 0;
    size_t unknown_records = 0;
@@ -2285,7 +2304,15 @@ index e0743a2..3026ad4 100644
    size_t wasm_records = 0;
    // The first thing wrong with the stream's structure, or empty.
    std::string problem;
-@@ -566,13 +597,69 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+@@ -340,6 +383,7 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+         Token token;
+         token.kind = Tok::kBit;
+         token.value = (word >> bit) & 1;
++        token.ordinal = out.decisions++;
+         out.tokens.push_back(token);
+       }
+       continue;
+@@ -566,13 +610,75 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
            problem("js_uncovered shape");
          out.uncovered.push_back(payload);
          break;
@@ -2301,6 +2328,9 @@ index e0743a2..3026ad4 100644
 +        def.length = body[4];
 +        def.blob = body[5];
 +        out.wasm_modules[payload] = def;
++        token.kind = Tok::kWasmOther;
++        token.aux = kWasmModuleRecord;
++        out.tokens.push_back(token);
 +        break;
 +      }
 +      case kWasmInstanceRecord: {
@@ -2316,6 +2346,9 @@ index e0743a2..3026ad4 100644
 +          problem("wasm_instance continues with another module");
 +        }
 +        for (size_t k = 1; k < count; ++k) def.imports.push_back(body[k]);
++        token.kind = Tok::kWasmOther;
++        token.aux = kWasmInstanceRecord;
++        out.tokens.push_back(token);
 +        break;
 +      }
 +      case kWasmEnterRecord:
@@ -2358,7 +2391,7 @@ index e0743a2..3026ad4 100644
          } else if (kind != 0x02 && kind != 0x03 && kind != 0x07 &&
                     kind != 0x08) {
            ++out.unknown_records;
-@@ -1100,6 +1187,16 @@ struct DecodeResult {
+@@ -1100,6 +1206,16 @@ struct DecodeResult {
    // prefix (TraceEnter's own prefix is not counted) in the functions that ran.
    uint64_t constant_jump_decisions = 0;
    uint64_t entries_from_wasm = 0;
@@ -2375,7 +2408,7 @@ index e0743a2..3026ad4 100644
    uint64_t wide_instructions = 0;
    uint64_t extra_wide_instructions = 0;
    // How often each (bytecode, operand scale, arm) was decided. The arm is 0
-@@ -1128,6 +1225,12 @@ struct DecodeResult {
+@@ -1128,6 +1244,12 @@ struct DecodeResult {
      catches += other.catches;
      constant_jump_decisions += other.constant_jump_decisions;
      entries_from_wasm += other.entries_from_wasm;
@@ -2388,7 +2421,7 @@ index e0743a2..3026ad4 100644
      wide_instructions += other.wide_instructions;
      extra_wide_instructions += other.extra_wide_instructions;
      max_depth = std::max(max_depth, other.max_depth);
-@@ -1161,11 +1264,241 @@ bool MarkAt(const std::string& source, uint32_t position, int32_t* number) {
+@@ -1161,11 +1283,277 @@ bool MarkAt(const std::string& source, uint32_t position, int32_t* number) {
    return true;
  }
  
@@ -2620,18 +2653,55 @@ index e0743a2..3026ad4 100644
 +  return false;
 +}
 +
++// Follows the JavaScript frames of a stream, and the Wasm frames too when the
++// stream holds the bytecode of the modules and the decoder knows enough Wasm to
++// read it.
++//
++// Both languages append to one sequence of decisions, so a decision belongs to
++// the frame on top, and that frame is only found by running both bytecodes: a
++// JavaScript frame that called Wasm and the Wasm that it called leave their
++// decisions side by side with no record between, and where the Wasm ends is a
++// fact of its bytecode. A reader that cannot run Wasm must stop at the first
++// Wasm entry that a JavaScript frame made instead of guessing.
++//
++// With |opaque_wasm| the decoder does not run Wasm. A decision with no
++// JavaScript frame on the stack is Wasm's (a JavaScript frame always starts
++// with an entry word, so there is none to take it), and one with JavaScript on
++// top is that frame's. What this cannot find is the end of the Wasm that a
++// JavaScript frame called: for it the decoder is given |wasm_decisions|, the
++// number of Wasm decisions that follow each Wasm record (the first number is
++// the one before any record), from a model that ran the Wasm. The decoder reads
++// those decisions as Wasm's, and then the frame's own. The numbers are per
++// record, so the shape that none of the tests has, a JavaScript frame that
++// Wasm called, that called Wasm again, and that returned before the first Wasm
++// run went on, is not told apart.
  class Decoder {
   public:
    Decoder(const StreamData& stream,
-           const std::map<int32_t, std::string>& sources)
+-          const std::map<int32_t, std::string>& sources)
 -      : stream_(stream), sources_(sources) {}
++          const std::map<int32_t, std::string>& sources,
++          bool opaque_wasm = false,
++          const std::vector<uint32_t>* wasm_decisions = nullptr)
 +      : stream_(stream),
 +        sources_(sources),
-+        covers_wasm_((stream.coverage & Recorder::kCoversWasm) != 0) {}
++        covers_wasm_((stream.coverage & Recorder::kCoversWasm) != 0),
++        opaque_(opaque_wasm),
++        slots_(wasm_decisions) {
++    if (opaque_)
++      owners_.assign(static_cast<size_t>(stream.decisions), kOwnerWasm);
++    if (slots_ != nullptr && !slots_->empty()) slot_left_ = (*slots_)[0];
++  }
++
++  // The owner of every decision, in the order of the stream. Only a decoder
++  // made with |opaque_wasm| keeps them.
++  const std::vector<uint8_t>& Owners() const { return owners_; }
++  // How many times a JavaScript frame stood at a call into Wasm.
++  uint64_t ParkedFrames() const { return parked_frames_; }
  
    DecodeResult Run() {
      result_ = DecodeResult();
-@@ -1191,9 +1524,19 @@ class Decoder {
+@@ -1191,9 +1579,23 @@ class Decoder {
    }
  
   private:
@@ -2650,10 +2720,32 @@ index e0743a2..3026ad4 100644
 +    uint32_t wasm_function = 0;
 +    size_t pc = 0;
 +    bool in_call = false;
++    // JavaScript frames only, and only when the decoder does not run Wasm: the
++    // frame stands at a call into Wasm, and the Wasm decisions that the model
++    // still has belong to what it called.
++    bool wasm_above = false;
    };
  
    // What the last steps were, for a failure report.
-@@ -1239,6 +1582,15 @@ class Decoder {
+@@ -1212,6 +1614,17 @@ class Decoder {
+         case Tok::kFunction:
+           ++next_;
+           continue;
++        case Tok::kWasmOther:
++          // The definitions of modules and instances hold no frame and no
++          // decision. A decoder that runs Wasm reads them from the tables of
++          // the stream; one that does not counts them as the records that
++          // its numbers lie between.
++          if (!opaque_ && (stream_.tokens[next_].aux == kWasmModuleRecord ||
++                           stream_.tokens[next_].aux == kWasmInstanceRecord)) {
++            ++next_;
++            continue;
++          }
++          return &stream_.tokens[next_];
+         default:
+           return &stream_.tokens[next_];
+       }
+@@ -1239,6 +1652,15 @@ class Decoder {
          return "js_catch function " + std::to_string(token->function) +
                 " handler " + std::to_string(token->offset) + " thrown at " +
                 std::to_string(token->aux);
@@ -2669,7 +2761,7 @@ index e0743a2..3026ad4 100644
        default:
          return "metadata";
      }
-@@ -1255,6 +1607,12 @@ class Decoder {
+@@ -1255,6 +1677,12 @@ class Decoder {
      text += "\n  frames: " + std::to_string(frames_.size());
      for (size_t i = frames_.size(); i > 0 && frames_.size() - i < 4; --i) {
        const Frame& frame = frames_[i - 1];
@@ -2682,7 +2774,7 @@ index e0743a2..3026ad4 100644
        const Instruction* at = frame.function->At(frame.offset);
        text += "\n    function " + std::to_string(frame.function->def.number) +
                " (script " + std::to_string(frame.function->def.script_id) +
-@@ -1435,6 +1793,9 @@ class Decoder {
+@@ -1435,6 +1863,9 @@ class Decoder {
          break;
        }
        const Frame& frame = frames_[at - 1];
@@ -2692,7 +2784,7 @@ index e0743a2..3026ad4 100644
        const uint32_t offset =
            at == frames_.size() ? instruction.offset : frame.offset;
        const auto& positions = frame.function->position_at;
-@@ -1546,6 +1907,11 @@ class Decoder {
+@@ -1546,6 +1977,11 @@ class Decoder {
    bool WouldHaveBeenAmbiguous(uint32_t offset) const {
      if (frames_.size() < 2)
        return false;
@@ -2704,7 +2796,7 @@ index e0743a2..3026ad4 100644
      bool unused = false;
      if (FollowStraight(frames_.back(), kNone32, &unused) !=
          StraightEnd::kReturns)
-@@ -1587,11 +1953,249 @@ class Decoder {
+@@ -1587,8 +2023,307 @@ class Decoder {
      ++result_.entries;
      ++result_.instructions;
      Consume();
@@ -2784,9 +2876,9 @@ index e0743a2..3026ad4 100644
 +      return Fail("a Wasm function has no prologue decision of 1");
 +    Consume();
 +    ++result_.wasm_bits;
-     return true;
-   }
- 
++    return true;
++  }
++
 +  // The call of the Wasm frame on top, at its op. A call to a Wasm function
 +  // puts that function's frame above it; a call to a host function (a
 +  // `wasm_instance` import with bit 63 clear) puts nothing there, and what the
@@ -2952,10 +3044,121 @@ index e0743a2..3026ad4 100644
 +    return Fail("a Wasm op the decoder does not know");
 +  }
 +
-   // One instruction of the top frame, taking its decision from the stream.
-   bool StepTop() {
-     Frame& frame = frames_.back();
-@@ -1725,10 +2329,25 @@ class Decoder {
++  // The decision |token| is the JavaScript frame on top's.
++  void JsOwns(const Token& token, uint8_t kind) {
++    if (opaque_) owners_[static_cast<size_t>(token.ordinal)] = kind;
++  }
++
++  // A Wasm record, in a decoder that does not run Wasm. The Wasm decisions
++  // that the model has before the record must all have been read, and the
++  // numbers go on with the ones after it.
++  bool OpaqueRecord(const Token& token) {
++    if (slots_ != nullptr) {
++      if (slot_left_ != 0) {
++        return Fail("the model has " + std::to_string(slot_left_) +
++                    " more Wasm decisions before this record, and the stream " +
++                    "has none");
++      }
++      if (slot_ + 1 >= slots_->size())
++        return Fail("the stream has more Wasm records than the model");
++      slot_left_ = (*slots_)[++slot_];
++    }
++    // A stack that resumes runs above the JavaScript frame that resumed it.
++    if (token.kind == Tok::kWasmOther && token.aux == kWasmResumeRecord &&
++        !frames_.empty()) {
++      frames_.back().wasm_above = true;
++    }
++    return true;
++  }
++
++  // A decision, in a decoder that does not run Wasm. Sets |*wasm| and takes it
++  // when it is Wasm's; leaves it to the frame on top when it is JavaScript's.
++  bool OpaqueBit(const Token& token, bool* wasm) {
++    *wasm = false;
++    if (!frames_.empty()) {
++      Frame& top = frames_.back();
++      if (!top.wasm_above) return true;
++      if (slots_ == nullptr) {
++        return Fail(
++            "a decision after JavaScript called Wasm: whose it is needs the "
++            "Wasm bytecode, and this reader has none");
++      }
++      // What the Wasm that the frame called has left to decide is the model's
++      // number. After it the frame goes on, and the decision is its own.
++      if (slot_left_ == 0) {
++        top.wasm_above = false;
++        return true;
++      }
++    }
++    if (slots_ != nullptr) {
++      if (slot_left_ == 0) {
++        return Fail(
++            "a decision that no JavaScript frame has, and the model has no "
++            "Wasm decision left for");
++      }
++      --slot_left_;
++    }
++    owners_[static_cast<size_t>(token.ordinal)] = kOwnerWasm;
++    ++result_.wasm_bits;
++    Consume();
++    *wasm = true;
+     return true;
+   }
+ 
+@@ -1618,6 +2353,7 @@ class Decoder {
+         const bool taken = token->value != 0;
+         ++result_.arms[DecodeResult::ArmIndex(
+             instruction->id, instruction->scale, taken ? 1 : 0)];
++        JsOwns(*token, kOwnerJsDecision);
+         Consume();
+         if (!taken) {
+           return SetOffset(&frame, int64_t{frame.offset} + instruction->size);
+@@ -1638,6 +2374,7 @@ class Decoder {
+         ++result_.bits;
+         ++result_.arms[DecodeResult::ArmIndex(instruction->id,
+                                               instruction->scale, 1)];
++        JsOwns(*token, kOwnerJsDecision);
+         Consume();
+         return SetOffset(&frame,
+                          int64_t{instruction->base} - instruction->operands[0]);
+@@ -1683,6 +2420,7 @@ class Decoder {
+         Remember(frame, *instruction);
+         ++result_.instructions;
+         ++result_.return_bits;
++        JsOwns(*token, kOwnerJsReturn);
+         Consume();
+         frames_.pop_back();
+         return true;
+@@ -1699,8 +2437,28 @@ class Decoder {
+   void Loop() {
+     for (;;) {
+       const Token* token = Peek();
++      if (opaque_ && token != nullptr) {
++        if (token->kind == Tok::kBit) {
++          bool wasm = false;
++          if (!OpaqueBit(*token, &wasm)) return;
++          if (wasm) continue;
++        } else if (token->kind == Tok::kWasmOther ||
++                   token->kind == Tok::kWasmUnwind) {
++          if (token->kind == Tok::kWasmUnwind) ++result_.wasm_unwinds;
++          if (!OpaqueRecord(*token)) return;
++          Consume();
++          continue;
++        }
++      }
+       if (frames_.empty()) {
+         if (token == nullptr) {
++          if (slots_ != nullptr &&
++              (slot_left_ != 0 || slot_ + 1 != slots_->size())) {
++            Fail(
++                "the model has Wasm records or decisions that the stream has "
++                "not");
++            return;
++          }
+           result_.ok = true;
+           return;
+         }
+@@ -1725,10 +2483,30 @@ class Decoder {
            Consume();
            continue;
          }
@@ -2966,6 +3169,11 @@ index e0743a2..3026ad4 100644
 +            return;
 +          }
 +          ++result_.wasm_enters;
++          if (opaque_) {
++            if (!OpaqueRecord(*token)) return;
++            Consume();
++            continue;
++          }
 +          Consume();
 +          if (!EnterWasmFunction(token->value)) return;
 +          continue;
@@ -2981,7 +3189,7 @@ index e0743a2..3026ad4 100644
        if (token != nullptr) {
          const Instruction* standing = top.function->At(top.offset);
          if (standing == nullptr) {
-@@ -1750,7 +2369,12 @@ class Decoder {
+@@ -1750,7 +2528,17 @@ class Decoder {
              // JavaScript called Wasm, which called JavaScript. The entry names
              // no offset: the top frame is parked at one of its calls, and a
              // reader of JavaScript records alone takes the first call it
@@ -2989,13 +3197,18 @@ index e0743a2..3026ad4 100644
 +            // reaches that can start JavaScript. A stream that covers Wasm has
 +            // the Wasm frames in it, and the entry comes from the one on top.
 +            if (covers_wasm_) {
++              if (opaque_ && top.wasm_above) {
++                ++result_.entries_from_wasm;
++                if (!Enter(*token)) return;
++                continue;
++              }
 +              Fail("an entry from Wasm with no Wasm frame on top");
 +              return;
 +            }
              if (CanHaveCalled(top, *standing, route)) {
                ++result_.entries_from_wasm;
                if (!Enter(*token))
-@@ -1791,6 +2415,42 @@ class Decoder {
+@@ -1791,6 +2579,63 @@ class Decoder {
              return;
            }
          }
@@ -3010,11 +3223,32 @@ index e0743a2..3026ad4 100644
 +              return;
 +            }
 +            ++result_.wasm_enters;
++            if (opaque_) {
++              if (slots_ == nullptr) {
++                Fail(
++                    "JavaScript called Wasm: telling the decisions of the two "
++                    "apart needs the Wasm bytecode, and this reader has none");
++                return;
++              }
++              if (!OpaqueRecord(*token)) return;
++              top.wasm_above = true;
++              ++parked_frames_;
++              Consume();
++              continue;
++            }
 +            Consume();
 +            if (!EnterWasmFunction(token->value)) return;
 +            continue;
 +          }
 +          if (token->offset == kNone32) {
++            // Wasm nearer than the JavaScript frame: a host function that the
++            // Wasm called has entered Wasm again.
++            if (opaque_ && top.wasm_above) {
++              ++result_.wasm_enters;
++              if (!OpaqueRecord(*token)) return;
++              Consume();
++              continue;
++            }
 +            Fail("wasm_enter names no caller while a JavaScript frame is live");
 +            return;
 +          }
@@ -3038,17 +3272,25 @@ index e0743a2..3026ad4 100644
          if (token->kind == Tok::kUnwind) {
            ++result_.unwinds;
            if ((token->aux & kUnwindEntered) == 0) {
-@@ -1836,6 +2496,9 @@ class Decoder {
+@@ -1836,6 +2681,17 @@ class Decoder {
    const std::map<int32_t, std::string>& sources_;
    std::unique_ptr<BytecodeTable> table_;
    std::map<uint32_t, std::unique_ptr<Function>> functions_;
 +  std::map<uint64_t, std::unique_ptr<WasmModuleInfo>> wasm_modules_;
 +  // Whether the stream says it covers Wasm, which puts the Wasm frames in it.
 +  const bool covers_wasm_;
++  // Whether the decoder leaves the Wasm frames alone (see the class comment),
++  // the model's numbers for it, or none, and where the numbers stand.
++  const bool opaque_;
++  const std::vector<uint32_t>* const slots_;
++  size_t slot_ = 0;
++  uint64_t slot_left_ = 0;
++  std::vector<uint8_t> owners_;
++  uint64_t parked_frames_ = 0;
    std::vector<Frame> frames_;
    size_t next_ = 0;
    uint64_t work_ = 0;
-@@ -1847,6 +2510,51 @@ class Decoder {
+@@ -1847,6 +2703,51 @@ class Decoder {
  // ---------------------------------------------------------------------------
  // Running programs in a recording isolate.
  
@@ -3100,7 +3342,7 @@ index e0743a2..3026ad4 100644
  struct RunOptions {
    bool recording = true;
    // The tiers a recording isolate must not have. A test that wants to see what
-@@ -1906,7 +2614,12 @@ class RebJsRun final {
+@@ -1906,7 +2807,12 @@ class RebJsRun final {
          flush_bytecode_(&i::v8_flags.flush_bytecode, options.flush_bytecode),
          lazy_source_positions_(&i::v8_flags.enable_lazy_source_positions,
                                 options.lazy_source_positions),
@@ -3114,7 +3356,7 @@ index e0743a2..3026ad4 100644
      v8::Isolate::CreateParams params;
      params.array_buffer_allocator = CcTest::array_buffer_allocator();
      if (options.snapshot != nullptr)
-@@ -2530,6 +3243,9 @@ class RebJsRun final {
+@@ -2530,6 +3436,9 @@ class RebJsRun final {
    // A stack trace that follows the awaiting async functions has frames that
    // are not on the stack.
    i::FlagScope<bool> async_stack_traces_;
@@ -3124,7 +3366,94 @@ index e0743a2..3026ad4 100644
    v8::Isolate* isolate_ = nullptr;
    std::vector<v8::Global<v8::Context>> contexts_;
    // Keep every script alive, so the end of a run can still read its source.
-@@ -4149,7 +4865,9 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
+@@ -3626,6 +4535,86 @@ class ProgramWriter {
+ 
+ }  // namespace
+ 
++// ---------------------------------------------------------------------------
++// What the Wasm tests ask of this reader (test-reb-wasm-flow.cc declares them).
++
++bool RebOwnDecisions(const std::vector<uint64_t>& words,
++                     const std::vector<uint32_t>* wasm_decisions,
++                     std::vector<uint8_t>* owners, uint64_t* parked_frames,
++                     std::string* failure);
++std::vector<uint64_t> RebEditDecision(const std::vector<uint64_t>& words,
++                                      uint64_t number, bool add, bool value);
++
++// Finds whose every decision of |words| is, by reading the JavaScript frames:
++// 0 for Wasm, 1 for a JavaScript decision, 2 for a JavaScript return. Wasm
++// frames are not run: |wasm_decisions| says how many Wasm decisions follow each
++// Wasm record (see Decoder), and is null for a stream in which no JavaScript
++// frame calls Wasm. False, and the reason, when the stream is not the one that
++// the numbers and the JavaScript bytecode describe.
++bool RebOwnDecisions(const std::vector<uint64_t>& words,
++                     const std::vector<uint32_t>* wasm_decisions,
++                     std::vector<uint8_t>* owners, uint64_t* parked_frames,
++                     std::string* failure) {
++  const StreamData stream = ParseStream(words);
++  static const std::map<int32_t, std::string> no_sources;
++  Decoder decoder(stream, no_sources, /*opaque_wasm=*/true, wasm_decisions);
++  const DecodeResult result = decoder.Run();
++  *owners = decoder.Owners();
++  *parked_frames = decoder.ParkedFrames();
++  *failure = result.ok                ? std::string()
++             : result.failure.empty() ? std::string("the decoder stopped")
++                                      : result.failure;
++  return result.ok;
++}
++
++// |words| with the decision |number| (counted over the whole stream) removed,
++// or, with |add|, with a decision of |value| put before it. For the tests that
++// a reader notices one decision too many or too few.
++std::vector<uint64_t> RebEditDecision(const std::vector<uint64_t>& words,
++                                      uint64_t number, bool add, bool value) {
++  std::vector<uint64_t> out;
++  uint64_t seen = 0;
++  for (size_t i = 0; i < words.size();) {
++    const uint64_t word = words[i];
++    if ((word & Recorder::kRecordBit) != 0) {
++      size_t take = 1;
++      if ((word & Recorder::kJsEntryBit) == 0) {
++        take +=
++            static_cast<size_t>((word >> Recorder::kRecordCountShift) & 0xff);
++      }
++      for (size_t k = 0; k < take && i + k < words.size(); ++k)
++        out.push_back(words[i + k]);
++      i += take;
++      continue;
++    }
++    ++i;
++    const int count = 63 - std::countl_zero(word);
++    if (number < seen || number >= seen + static_cast<uint64_t>(count)) {
++      out.push_back(word);
++      seen += static_cast<uint64_t>(count);
++      continue;
++    }
++    const int at = static_cast<int>(number - seen);
++    seen += static_cast<uint64_t>(count);
++    // The decisions [from, to) of the word, in a word of their own.
++    auto piece = [&](int from, int to) {
++      if (from >= to) return;
++      uint64_t part = 1;
++      for (int d = from; d < to; ++d)
++        part = (part << 1) | ((word >> (count - 1 - d)) & 1);
++      out.push_back(part);
++    };
++    piece(0, at);
++    if (add) {
++      out.push_back((uint64_t{1} << 1) | (value ? 1 : 0));
++      piece(at, count);
++    } else {
++      piece(at + 1, count);
++    }
++  }
++  return out;
++}
++
+ // ---------------------------------------------------------------------------
+ // The tests.
+ 
+@@ -4149,7 +5138,9 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
        "%s instructions=%llu entries=%llu decisions=%llu return_bits=%llu "
        "collisions=%llu "
        "switches=%llu fall_throughs=%llu unwinds=%llu unentered_unwinds=%llu "
@@ -3135,7 +3464,7 @@ index e0743a2..3026ad4 100644
        label, static_cast<unsigned long long>(total.instructions),
        static_cast<unsigned long long>(total.entries),
        static_cast<unsigned long long>(total.bits),
-@@ -4161,7 +4879,13 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
+@@ -4161,7 +5152,13 @@ void PrintCorpusTotal(const char* label, const DecodeResult& total) {
        static_cast<unsigned long long>(total.unentered_unwinds),
        static_cast<unsigned long long>(total.catches),
        static_cast<unsigned long long>(total.entries_from_wasm),
@@ -3150,7 +3479,7 @@ index e0743a2..3026ad4 100644
    PrintStackStats(label);
    PrintScriptStats(label);
    std::fflush(stdout);
-@@ -5107,6 +5831,197 @@ UNINITIALIZED_TEST(RebJsMoreCorpusDecodesToTheRealExecution) {
+@@ -5107,6 +6104,197 @@ UNINITIALIZED_TEST(RebJsMoreCorpusDecodesToTheRealExecution) {
    FailIfAny(failures);
  }
  
@@ -3350,10 +3679,10 @@ index e0743a2..3026ad4 100644
  
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
-index 0000000..668c9cd
+index 0000000..dea311b
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow-data.h
-@@ -0,0 +1,8565 @@
+@@ -0,0 +1,8597 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3576,6 +3905,37 @@ index 0000000..668c9cd
 +    "b:1010101",
 +    "stop:1.1:term@96:frames=1",
 +    "unwind:1",
++};
++const uint8_t ksite_loop_end_js_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x01, 0x00, 0x03,
++    0x02, 0x01, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00, 0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05,
++    0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x0c, 0x02, 0x02, 0x66, 0x30, 0x00, 0x00, 0x03, 0x6d, 0x65,
++    0x6d, 0x02, 0x00, 0x09, 0x05, 0x01, 0x03, 0x00, 0x01, 0x00, 0x0a, 0x1e, 0x01, 0x1c, 0x04, 0x04,
++    0x7f, 0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x03, 0x40, 0x20, 0x00, 0x41, 0x01, 0x6a, 0x21,
++    0x00, 0x20, 0x00, 0x41, 0x03, 0x49, 0x0d, 0x00, 0x0b, 0x0b,
++};
++const Segment ksite_loop_end_js_m0[] = {
++    {ksite_loop_end_js_m0_0, 106, 1},
++};
++const Module ksite_loop_end_js_modules[] = {
++    {ksite_loop_end_js_m0, 1, 0},
++};
++const Step ksite_loop_end_js_steps[] = {
++    {kNew, 0, 0, 0},
++    {kCallJs, 1, 0, 0},
++};
++const Import ksite_loop_end_js_imports[] = {
++    {0, 0, 0},
++};
++const HostCall ksite_loop_end_js_tape[] = {
++    {nullptr, 0},
++};
++const char* const ksite_loop_end_js_items[] = {
++    "module#1:sha=b5e3d3eb1cc1243fe7a4bc1d45f911b73dbe6367aba328fe49c5d8c6bebf9bc2:len=106",
++    "inst#1:mod=1:imports=",
++    "enter:1.0:caller=none",
++    "b:1110",
 +};
 +const uint8_t ksite_br_table_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
@@ -11829,6 +12189,7 @@ index 0000000..668c9cd
 +    {"site_if", ksite_if_modules, 1, ksite_if_steps, 5, ksite_if_imports, ksite_if_tape, 0, ksite_if_items, 10, 0, 16u, 8u},
 +    {"site_br_if", ksite_br_if_modules, 1, ksite_br_if_steps, 3, ksite_br_if_imports, ksite_br_if_tape, 0, ksite_br_if_items, 6, 0, 9u, 4u},
 +    {"site_br_loop", ksite_br_loop_modules, 1, ksite_br_loop_steps, 2, ksite_br_loop_imports, ksite_br_loop_tape, 3, ksite_br_loop_items, 6, 0, 7u, 7u},
++    {"site_loop_end_js", ksite_loop_end_js_modules, 1, ksite_loop_end_js_steps, 2, ksite_loop_end_js_imports, ksite_loop_end_js_tape, 0, ksite_loop_end_js_items, 4, 0, 27u, 4u},
 +    {"site_br_table", ksite_br_table_modules, 1, ksite_br_table_steps, 8, ksite_br_table_imports, ksite_br_table_tape, 0, ksite_br_table_items, 16, 0, 54u, 21u},
 +    {"site_call_return", ksite_call_return_modules, 1, ksite_call_return_steps, 3, ksite_call_return_imports, ksite_call_return_tape, 0, ksite_call_return_items, 8, 0, 17u, 16u},
 +    {"site_call_indirect", ksite_call_indirect_modules, 2, ksite_call_indirect_steps, 7, ksite_call_indirect_imports, ksite_call_indirect_tape, 0, ksite_call_indirect_items, 26, 0, 25u, 15u},
@@ -11913,18 +12274,18 @@ index 0000000..668c9cd
 +    {"fuzz_29", kfuzz_29_modules, 2, kfuzz_29_steps, 3, kfuzz_29_imports, kfuzz_29_tape, 0, kfuzz_29_items, 18, 0, 207u, 17u},
 +    {"fuzz_30", kfuzz_30_modules, 2, kfuzz_30_steps, 4, kfuzz_30_imports, kfuzz_30_tape, 4, kfuzz_30_items, 17, 0, 253u, 28u},
 +};
-+constexpr size_t kScenarioCount = 86;
-+constexpr size_t kHandScenarioCount = 62;
++constexpr size_t kScenarioCount = 87;
++constexpr size_t kHandScenarioCount = 63;
 +
 +}  // namespace v8::internal::reb_wasm_flow_data
 +
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..b52c6ca
+index 0000000..1be3892
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1682 @@
+@@ -0,0 +1,1890 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -11979,10 +12340,25 @@ index 0000000..b52c6ca
 +#include "test/common/wasm/test-signatures.h"
 +#include "test/common/wasm/wasm-macro-gen.h"
 +
++// test-reb-js-recording.cc reads the JavaScript frames of a stream. Both
++// languages append to the same branch words, so every decision of a stream that
++// JavaScript ran in must first be given to its owner, and these ask for that
++// (see Decoder there).
++bool RebOwnDecisions(const std::vector<uint64_t>& words,
++                     const std::vector<uint32_t>* wasm_decisions,
++                     std::vector<uint8_t>* owners, uint64_t* parked_frames,
++                     std::string* failure);
++std::vector<uint64_t> RebEditDecision(const std::vector<uint64_t>& words,
++                                      uint64_t number, bool add, bool value);
++
 +namespace {
 +
 +namespace data = v8::internal::reb_wasm_flow_data;
 +using Recorder = i::RebRecorder;
++
++// What RebOwnDecisions leaves for a decision.
++constexpr uint8_t kOwnerWasm = 0;
++constexpr uint8_t kOwnerJsReturn = 2;
 +
 +constexpr uint64_t kMask48 = (uint64_t{1} << 48) - 1;
 +constexpr uint32_t kNoCaller = 0xffffffffu;
@@ -12190,12 +12566,25 @@ index 0000000..b52c6ca
 +  }
 +}
 +
++// Whether decision number |ordinal| is Wasm's, when |owners| says whose each
++// is.
++bool IsWasm(const std::vector<uint8_t>* owners, uint64_t ordinal) {
++  if (owners == nullptr) return true;
++  CHECK_LT(ordinal, owners->size());
++  return (*owners)[ordinal] == kOwnerWasm;
++}
++
 +// The Wasm records and the decisions between them, as golden.py writes them.
 +// Records of other kinds are not Wasm and are left out; decisions on both
-+// sides of one are joined.
-+std::vector<std::string> WasmItems(const std::vector<uint64_t>& words) {
++// sides of one are joined. JavaScript appends to the same branch words, so
++// with |owners| (from RebOwnDecisions) the decisions that are JavaScript's are
++// left out too.
++std::vector<std::string> WasmItems(
++    const std::vector<uint64_t>& words,
++    const std::vector<uint8_t>* owners = nullptr) {
 +  std::vector<std::string> items;
 +  std::string run;
++  uint64_t ordinal = 0;
 +  auto flush = [&] {
 +    if (!run.empty()) items.push_back("b:" + run);
 +    run.clear();
@@ -12205,7 +12594,8 @@ index 0000000..b52c6ca
 +    CHECK_NE(uint64_t{0}, word);
 +    if ((word & Recorder::kRecordBit) == 0) {
 +      for (int bit = DecisionsIn(word) - 1; bit >= 0; --bit) {
-+        run += ((word >> bit) & 1) != 0 ? '1' : '0';
++        if (IsWasm(owners, ordinal++))
++          run += ((word >> bit) & 1) != 0 ? '1' : '0';
 +      }
 +      continue;
 +    }
@@ -12224,19 +12614,130 @@ index 0000000..b52c6ca
 +  return items;
 +}
 +
-+// The decisions in a stream: the bits of every branch word, not the words
-+// that a record holds.
-+uint64_t DecisionCount(const std::vector<uint64_t>& words) {
++// The Wasm decisions in a stream: the bits of every branch word, not the words
++// that a record holds, and not the JavaScript decisions that |owners| names.
++uint64_t DecisionCount(const std::vector<uint64_t>& words,
++                       const std::vector<uint8_t>* owners = nullptr) {
 +  uint64_t bits = 0;
++  uint64_t ordinal = 0;
 +  for (size_t i = 0; i < words.size(); ++i) {
 +    const uint64_t word = words[i];
 +    if ((word & Recorder::kRecordBit) == 0) {
-+      bits += DecisionsIn(word);
++      for (int k = 0; k < DecisionsIn(word); ++k) {
++        if (IsWasm(owners, ordinal++)) ++bits;
++      }
 +    } else if ((word & Recorder::kJsEntryBit) == 0) {
 +      i += (word >> Recorder::kRecordCountShift) & 0xff;
 +    }
 +  }
 +  return bits;
++}
++
++// Whose every decision of |words| is. |wasm_decisions| is the model's number of
++// Wasm decisions after each Wasm record, the first being those before any
++// (null where no JavaScript frame calls Wasm). Stops the test when the stream
++// is not what the JavaScript bytecode and the numbers describe.
++std::vector<uint8_t> OwnersOf(const std::vector<uint64_t>& words,
++                              const std::vector<uint32_t>* wasm_decisions) {
++  std::vector<uint8_t> owners;
++  uint64_t parked = 0;
++  std::string failure;
++  if (!RebOwnDecisions(words, wasm_decisions, &owners, &parked, &failure)) {
++    FATAL("reb-wasm-flow: the decisions of this stream have no owners: %s",
++          failure.c_str());
++  }
++  return owners;
++}
++
++// The model's numbers for |items|, the Wasm records and the decisions between
++// them as golden.py writes them: how many decisions follow each record, and
++// how many come before the first.
++std::vector<uint32_t> DecisionsAfterRecords(
++    const std::vector<std::string>& items) {
++  std::vector<uint32_t> counts = {0};
++  for (const std::string& item : items) {
++    if (item.rfind("b:", 0) == 0) {
++      counts.back() += static_cast<uint32_t>(item.size() - 2);
++    } else {
++      counts.push_back(0);
++    }
++  }
++  return counts;
++}
++
++// Whether the comparison with the model fails for |words|: the reader of the
++// frames refuses the stream, or the Wasm items it leaves are not |baseline|.
++bool ComparisonFails(const std::vector<uint64_t>& words,
++                     const std::vector<uint32_t>* wasm_decisions,
++                     const std::vector<std::string>& baseline) {
++  std::vector<uint8_t> owners;
++  uint64_t parked = 0;
++  std::string failure;
++  if (!RebOwnDecisions(words, wasm_decisions, &owners, &parked, &failure))
++    return true;
++  return WasmItems(words, &owners) != baseline;
++}
++
++// A stream in which a JavaScript frame called Wasm: the last Wasm decision of
++// the run and the return of that frame sit side by side, and a 0 can be either.
++// The reading that tells them apart takes the model's number of Wasm decisions
++// for the run, so this shows that the number is not a free parameter: the
++// comparison fails when
++// - the reader has no numbers (it must stop at the first Wasm entry that
++//   JavaScript made, not guess);
++// - any number is one too many, or one too few;
++// - one JavaScript return is missing from the stream, or one is added, with
++//   either value.
++void CheckOwnersAreNotGuessed(const char* name,
++                              const std::vector<uint64_t>& words,
++                              const std::vector<uint32_t>& wasm_decisions) {
++  std::vector<uint8_t> owners;
++  uint64_t parked = 0;
++  std::string failure;
++  if (!RebOwnDecisions(words, &wasm_decisions, &owners, &parked, &failure)) {
++    FATAL("%s: the decisions of the stream have no owners: %s", name,
++          failure.c_str());
++  }
++  const std::vector<std::string> baseline = WasmItems(words, &owners);
++  // Without a JavaScript frame at a call into Wasm there is nothing to tell
++  // apart, and this would check nothing.
++  CHECK_GT(parked, 0u);
++  if (!ComparisonFails(words, nullptr, baseline))
++    FATAL("%s: a reader with no numbers did not stop at the Wasm entry", name);
++  for (size_t k = 0; k < wasm_decisions.size(); ++k) {
++    for (int delta : {-1, 1}) {
++      if (delta < 0 && wasm_decisions[k] == 0) continue;
++      std::vector<uint32_t> off = wasm_decisions;
++      off[k] = static_cast<uint32_t>(static_cast<int64_t>(off[k]) + delta);
++      if (!ComparisonFails(words, &off, baseline)) {
++        FATAL("%s: the number after record %zu, off by %d, was not noticed",
++              name, k, delta);
++      }
++    }
++  }
++  uint64_t returns = 0;
++  for (uint64_t at = 0; at < owners.size(); ++at) {
++    if (owners[at] != kOwnerJsReturn) continue;
++    ++returns;
++    if (!ComparisonFails(RebEditDecision(words, at, false, false),
++                         &wasm_decisions, baseline)) {
++      FATAL("%s: a JavaScript return that is missing was not noticed (%llu)",
++            name, static_cast<unsigned long long>(at));
++    }
++    for (bool value : {false, true}) {
++      if (!ComparisonFails(RebEditDecision(words, at, true, value),
++                           &wasm_decisions, baseline)) {
++        FATAL("%s: an added JavaScript return of %d was not noticed (%llu)",
++              name, value ? 1 : 0, static_cast<unsigned long long>(at));
++      }
++    }
++  }
++  CHECK_GT(returns, 0u);
++  fprintf(stderr,
++          "reb-wasm-flow: %s: %llu JavaScript frames called Wasm, %zu numbers "
++          "and %llu JavaScript returns, each off by one and noticed\n",
++          name, static_cast<unsigned long long>(parked), wasm_decisions.size(),
++          static_cast<unsigned long long>(returns));
 +}
 +
 +void PrintItems(const char* title, const std::vector<std::string>& items,
@@ -12312,7 +12813,16 @@ index 0000000..b52c6ca
 +  RebRing& ring() { return ring_; }
 +  bool recording() const { return recording_; }
 +
-+  std::vector<std::string> Items() { return WasmItems(ring_.Words()); }
++  // The Wasm items of the stream so far. JavaScript ran in this session too,
++  // and its decisions are in the same words: they are left out by reading the
++  // JavaScript frames, which need |wasm_decisions| (see DecisionsAfterRecords)
++  // where a JavaScript frame called Wasm.
++  std::vector<std::string> Items(
++      const std::vector<uint32_t>* wasm_decisions = nullptr) {
++    const std::vector<uint64_t> words = ring_.Words();
++    const std::vector<uint8_t> owners = OwnersOf(words, wasm_decisions);
++    return WasmItems(words, &owners);
++  }
 +
 +  v8::Local<v8::String> Str(const char* text) {
 +    return v8::String::NewFromUtf8(isolate(), text).ToLocalChecked();
@@ -12581,7 +13091,7 @@ index 0000000..b52c6ca
 +    if (k >= pending_.size()) {
 +      fprintf(stderr,
 +              "reb-wasm-flow: promise %zu was never returned; V8 wrote:", k);
-+      for (const std::string& item : session_.Items()) {
++      for (const std::string& item : WasmItems(session_.ring().Words())) {
 +        fprintf(stderr, " %s", item.c_str());
 +      }
 +      fprintf(stderr, "\n");
@@ -12752,6 +13262,18 @@ index 0000000..b52c6ca
 +  run->session().ring().DumpWhenDone(base + ".words");
 +}
 +
++// The same for a test that builds its modules itself.
++void DumpStandalone(const std::string& name, RebSession* session,
++                    const std::vector<std::vector<uint8_t>>& modules) {
++  const char* dir = std::getenv("REB_WASM_FLOW_DUMP_DIR");
++  if (dir == nullptr || dir[0] == '\0') return;
++  const std::string base = std::string(dir) + "/" + name;
++  for (size_t i = 0; i < modules.size(); ++i) {
++    WriteFile(base + ".module" + std::to_string(i) + ".wasm", modules[i]);
++  }
++  session->ring().DumpWhenDone(base + ".words");
++}
++
 +// Whether a scenario needs JSPI: a suspending or promising import, or a call
 +// through WebAssembly.promising.
 +bool UsesJspi(const data::Scenario& scenario) {
@@ -12798,13 +13320,29 @@ index 0000000..b52c6ca
 +  }
 +  DumpScenario(scenario, &run);
 +  run.Execute();
-+  std::vector<std::string> actual = run.session().Items();
++  // The model's items say how many Wasm decisions follow each Wasm record,
++  // which is what tells the decisions of a JavaScript frame that called Wasm
++  // from those of the Wasm (see CheckOwnersAreNotGuessed).
++  const bool listed = scenario.check == data::kCheckItems;
++  const std::vector<std::string> expected =
++      listed ? std::vector<std::string>(scenario.items,
++                                        scenario.items + scenario.item_count)
++             : std::vector<std::string>();
++  const std::vector<uint32_t> wasm_decisions = DecisionsAfterRecords(expected);
++  std::vector<std::string> actual =
++      run.session().Items(listed ? &wasm_decisions : nullptr);
++  bool from_javascript = false;
 +  for (size_t i = 0; i < scenario.step_count; ++i) {
 +    if (scenario.steps[i].kind == data::kCallJs ||
 +        scenario.steps[i].kind == data::kCallPromisingJs) {
 +      ReadJavaScriptCallersAsNone(&actual);
++      from_javascript = true;
 +      break;
 +    }
++  }
++  if (from_javascript && listed) {
++    CheckOwnersAreNotGuessed(name, run.session().ring().Words(),
++                             wasm_decisions);
 +  }
 +  if (scenario.check == data::kCheckOverflow) {
 +    CheckOverflowShape(name, actual, 100u);
@@ -12816,8 +13354,6 @@ index 0000000..b52c6ca
 +    return;
 +  }
 +  CHECK_EQ(data::kCheckItems, scenario.check);
-+  const std::vector<std::string> expected(scenario.items,
-+                                          scenario.items + scenario.item_count);
 +  ExpectItems(name, expected, actual);
 +}
 +
@@ -12828,6 +13364,11 @@ index 0000000..b52c6ca
 +UNINITIALIZED_TEST(RebWasmSiteIf) { RunScenarioNamed("site_if"); }
 +UNINITIALIZED_TEST(RebWasmSiteBrIf) { RunScenarioNamed("site_br_if"); }
 +UNINITIALIZED_TEST(RebWasmSiteBrLoop) { RunScenarioNamed("site_br_loop"); }
++// The loop that ends the run, called from JavaScript: its last decision is a 0
++// and so is the return of the JavaScript function.
++UNINITIALIZED_TEST(RebWasmSiteLoopEndJs) {
++  RunScenarioNamed("site_loop_end_js");
++}
 +UNINITIALIZED_TEST(RebWasmSiteBrTable) { RunScenarioNamed("site_br_table"); }
 +UNINITIALIZED_TEST(RebWasmSiteBrTableWide) {
 +  RunScenarioNamed("site_br_table_wide");
@@ -13204,7 +13745,15 @@ index 0000000..b52c6ca
 +      "call(); call(); call();\n"
 +      "%GetOptimizationStatus(call);");
 +  const int calls = 5;
-+  const std::vector<std::string> items = session.Items();
++  // The model's numbers: none before the module, the instance and the first
++  // call, and then the prologue and the one decision of f0 after every call.
++  std::vector<uint32_t> wasm_decisions = {0, 0, 0};
++  for (int call = 0; call < calls; ++call) wasm_decisions.push_back(2);
++  const std::vector<std::string> items = session.Items(&wasm_decisions);
++  DumpStandalone("optimized_js_caller", &session,
++                 {Assemble(scenario.modules[0])});
++  CheckOwnersAreNotGuessed("optimized_js_caller", session.ring().Words(),
++                           wasm_decisions);
 +  fprintf(stderr, "reb-wasm-flow: optimization status of the caller: %d\n",
 +          status->Int32Value(session.context()).FromMaybe(-1));
 +  CHECK_EQ(static_cast<size_t>(2 + 2 * calls), items.size());
@@ -13252,7 +13801,13 @@ index 0000000..b52c6ca
 +  session.isolate()->PerformMicrotaskCheckpoint();
 +  CHECK_EQ(42,
 +           session.Eval("result")->Int32Value(session.context()).FromJust());
-+  const std::vector<std::string> items = session.Items();
++  // The model's numbers: the module, the instance, the enter and the prologue,
++  // the suspension, and the resumption with the call's return bit.
++  const std::vector<uint32_t> wasm_decisions = {0, 0, 0, 1, 0, 1};
++  const std::vector<std::string> items = session.Items(&wasm_decisions);
++  DumpStandalone("jspi_suspend_resume", &session, {bytes});
++  CheckOwnersAreNotGuessed("jspi_suspend_resume", session.ring().Words(),
++                           wasm_decisions);
 +  fprintf(stderr, "reb-wasm-flow: JSPI items:");
 +  for (const std::string& item : items) fprintf(stderr, " %s", item.c_str());
 +  fprintf(stderr, "\n");
@@ -13376,9 +13931,11 @@ index 0000000..b52c6ca
 +    0x00, 0x00, 0x0b, 0x04, 0x00, 0x10, 0x01, 0x0b,
 +};
 +
-+// Runs one export through WebAssembly.promising. Returns how the promise ended,
-+// or "no JSPI"; the items of the stream are left in |items|.
++// Runs one export through WebAssembly.promising. |wasm_decisions| is the
++// model's number of Wasm decisions after each Wasm record. Returns how the
++// promise ended, or "no JSPI"; the items of the stream are left in |items|.
 +std::string RunJspiExport(const char* export_name,
++                          const std::vector<uint32_t>& wasm_decisions,
 +                          std::vector<std::string>* items) {
 +  RebSession session;
 +  if (!session
@@ -13406,7 +13963,11 @@ index 0000000..b52c6ca
 +  session.Eval(source.c_str());
 +  session.isolate()->PerformMicrotaskCheckpoint();
 +  v8::String::Utf8Value outcome(session.isolate(), session.Eval("outcome"));
-+  *items = session.Items();
++  *items = session.Items(&wasm_decisions);
++  const std::string name = std::string("jspi_") + export_name;
++  DumpStandalone(name, &session, {kJspiExceptionModule});
++  CheckOwnersAreNotGuessed(name.c_str(), session.ring().Words(),
++                           wasm_decisions);
 +  fprintf(stderr, "reb-wasm-flow: JSPI %s: %s, items:", export_name, *outcome);
 +  for (const std::string& item : *items) fprintf(stderr, " %s", item.c_str());
 +  fprintf(stderr, "\n");
@@ -13420,7 +13981,9 @@ index 0000000..b52c6ca
 +
 +UNINITIALIZED_TEST(RebWasmJspiTrapUnwindsItsStack) {
 +  std::vector<std::string> items;
-+  const std::string outcome = RunJspiExport("trap", &items);
++  // The module, the instance, the enter and the prologue, the trap and the
++  // unwind of the one frame.
++  const std::string outcome = RunJspiExport("trap", {0, 0, 0, 1, 0, 0}, &items);
 +  if (outcome == "no JSPI") {
 +    fprintf(stderr, "reb-wasm-flow: this build has no JSPI: NOT tested\n");
 +    return;
@@ -13436,7 +13999,8 @@ index 0000000..b52c6ca
 +
 +UNINITIALIZED_TEST(RebWasmJspiThrowUnwindsItsStack) {
 +  std::vector<std::string> items;
-+  const std::string outcome = RunJspiExport("boom", &items);
++  // The module, the instance, the enter and the prologue, and the unwind.
++  const std::string outcome = RunJspiExport("boom", {0, 0, 0, 1, 0}, &items);
 +  if (outcome == "no JSPI") {
 +    fprintf(stderr, "reb-wasm-flow: this build has no JSPI: NOT tested\n");
 +    return;
@@ -13450,7 +14014,10 @@ index 0000000..b52c6ca
 +
 +UNINITIALIZED_TEST(RebWasmJspiSuspendThenThrow) {
 +  std::vector<std::string> items;
-+  const std::string outcome = RunJspiExport("main", &items);
++  // The module, the instance, the enter and the prologue, the suspension,
++  // the resumption and the unwind.
++  const std::string outcome =
++      RunJspiExport("main", {0, 0, 0, 1, 0, 0, 0}, &items);
 +  if (outcome == "no JSPI") {
 +    fprintf(stderr, "reb-wasm-flow: this build has no JSPI: NOT tested\n");
 +    return;
@@ -13584,7 +14151,9 @@ index 0000000..b52c6ca
 +    recorded_ns = run.Execute();
 +    const std::vector<uint64_t> words = run.session().ring().Words();
 +    const uint64_t bytes = 8 * words.size();
-+    const uint64_t decisions = DecisionCount(words);
++    // The harness's own JavaScript decides too, and is not Wasm.
++    const std::vector<uint8_t> owners = OwnersOf(words, nullptr);
++    const uint64_t decisions = DecisionCount(words, &owners);
 +    CHECK_GT(scenario.instructions, 0u);
 +    fprintf(stderr,
 +            "reb-wasm-flow: %llu executed instructions, %llu decisions, "

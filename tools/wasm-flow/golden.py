@@ -258,6 +258,12 @@ def hand_scenarios():
     out.append(Scenario('site_br_loop', [m], [('new', 0, [HOST])] + calls(1, 1),
                         [[], [], [('terminate',)]]))
 
+    # A counted loop ends the run, called from a JavaScript function: the last decision of the loop
+    # is a 0, and so is the return bit of the JavaScript function that follows it, so no value tells
+    # the two apart. Only the number of decisions that the model has for the run does.
+    m = module(0, [Asm().loop().lget(0).const(1).raw(0x6A).lset(0).lget(0).const(3).raw(0x49).br_if(0).end()])
+    out.append(Scenario('site_loop_end_js', [m], [('new', 0, []), ('calljs', 1, 0)]))
+
     # br_table: no target but the default, one target, three targets; the default and a target
     def table_body(n, pick):
         a = Asm()

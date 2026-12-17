@@ -849,6 +849,25 @@ recording isolate claims both coverage bits and that a `js_uncovered` takes back
 the JavaScript bit alone. The JavaScript runs of that file set the Wasm flags
 that `--reb-recording` implies, as they do for the JavaScript tiers.
 
+The Wasm cctests read their streams through that decoder too, because
+JavaScript runs in the same sessions and its decisions are in the same branch
+words. A decision with no JavaScript frame on the stack is Wasm's. Where a
+JavaScript frame called Wasm, its own return bit follows the last Wasm decision
+with no record between, and only the bytecode of both languages says where the
+Wasm ends; the cctest decoder does not run Wasm, so there it takes the model's
+number of Wasm decisions after each Wasm record, and the comparison with the
+model is made on what is left. For every scenario that a JavaScript function
+calls, and for the standalone JSPI and optimized-caller tests, the run
+also checks that the number is not a free parameter: a reader with no numbers
+refuses the stream, any number off by one in either direction is refused, and so
+is a stream with one JavaScript return removed or added. `site_loop_end_js` is the
+scenario in which the last Wasm decision and the return that follows are both 0.
+Every scenario, and every test that takes numbers from the model, is also written
+by `REB_WASM_FLOW_DUMP_DIR` (`<name>.words` and `<name>.module<i>.wasm`), so that
+a reader that has both bytecodes can read the same streams without the numbers.
+`tools/wasm-flow/decoder.py` cannot follow JavaScript frames, so it does not read
+these dumps; a reader that follows both languages does.
+
 ## Native JavaScript invocation identity (opt-in)
 
 Rebuilt browsers can give each call of every armed function (for example

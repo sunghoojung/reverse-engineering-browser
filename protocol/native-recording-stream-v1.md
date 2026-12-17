@@ -461,7 +461,9 @@ follows it. JavaScript that a Wasm frame calls is the next `js_entry`, of route
 the Wasm frame on top. The `0` that a JavaScript frame appends as it returns
 comes before the return bit of the Wasm frame that called it, and a Wasm frame
 that JavaScript entered leaves with no bit: the JavaScript frame goes on from
-the call it was parked at. An exception walks the frames from the innermost, so
+the call it was parked at. Reading Wasm and JavaScript decisions apart needs both
+bytecodes, and a reader without Wasm support must stop at the first Wasm entry
+instead of guessing. An exception walks the frames from the innermost, so
 what it removes is told in stack order, callee first: each JavaScript frame
 appends its own `js_unwind` (or `js_catch`), and each unbroken run of Wasm
 frames between them one `wasm_unwind`, before the record of the frame that ends

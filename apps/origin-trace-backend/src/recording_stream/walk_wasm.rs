@@ -21,7 +21,6 @@ struct Halting {
     stop: bool,
     /// `None` for the function prologue.
     ordinal: Option<u32>,
-    frames: u64,
 }
 
 /// Where a call lands.
@@ -159,14 +158,15 @@ impl<'a> Walker<'a> {
                 "a trap names two words",
             ));
         }
+        // The trap belongs to this frame when it names this function and
+        // counts the frames this stack holds. A frame that has not yet run to
+        // its end, or an outer activation of the same function, is not it.
         let (instance, function) = fn_ref(h.payload);
-        if (instance, function) != (f.id, f.func) {
-            return Err(desync(
-                self,
-                format!(
-                    "a trap names function {function} of instance {instance}, which is not the top frame"
-                ),
-            ));
+        let frames = self.rec.words[1];
+        if (instance, function) != (f.id, f.func)
+            || (frames != self.wasm_frames as u64 && frames != self.run_of_wasm() as u64)
+        {
+            return Ok(None);
         }
         let word = self.rec.words[0];
         let (offset, reason) = (word as u32, (word >> 32) as u32);
@@ -188,11 +188,7 @@ impl<'a> Walker<'a> {
                 )
             })?)
         };
-        Ok(Some(Halting {
-            stop,
-            ordinal,
-            frames: self.rec.words[1],
-        }))
+        Ok(Some(Halting { stop, ordinal }))
     }
 
     /// A trap (the instruction ran and failed) or a stop (it did not run).
@@ -203,15 +199,6 @@ impl<'a> Walker<'a> {
         code: &WasmFn,
         h: Halting,
     ) -> Result<Prog> {
-        if h.frames != self.wasm_frames as u64 && h.frames != self.run_of_wasm() as u64 {
-            return Err(desync(
-                self,
-                format!(
-                    "a trap counts {} Wasm frames and the stack holds {}",
-                    h.frames, self.wasm_frames
-                ),
-            ));
-        }
         if let Some(at) = h.ordinal {
             let op = code.ops[at as usize];
             if !h.stop {

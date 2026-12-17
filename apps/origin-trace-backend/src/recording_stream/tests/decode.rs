@@ -22,6 +22,8 @@ pub struct Decoded {
 pub struct Collect {
     pub steps: Vec<(u32, u32, u32)>,
     pub outcomes: Vec<(u64, u32)>,
+    /// Walker turns left before the test gives up: a hang is a failure.
+    pub turns: u64,
 }
 
 impl Collect {
@@ -48,6 +50,13 @@ impl Collect {
 }
 
 impl Sink for Collect {
+    fn boundary(&mut self, _w: &Walker) -> Flow {
+        if self.turns == 0 {
+            return Flow::Stop;
+        }
+        self.turns -= 1;
+        Flow::Go
+    }
     fn run(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         self.push(w, f, from, to);
         Flow::Go
@@ -68,6 +77,7 @@ pub fn decode_source(src: &dyn WordSource) -> Decoded {
     let mut sink = Collect {
         steps: Vec::new(),
         outcomes: Vec::new(),
+        turns: 5_000_000,
     };
     let status = walker.run(&mut sink);
     Decoded {

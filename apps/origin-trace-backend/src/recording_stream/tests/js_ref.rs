@@ -1,0 +1,463 @@
+//! JavaScript for tests: a bytecode table and functions written by hand, an
+//! encoder that lays them out and stores them as the contract says, and a
+//! small executor that runs them and writes the stream.
+//!
+//! The functions run on an accumulator and four registers. They stand in for
+//! V8's: the reader needs only how long each bytecode is, where it jumps and
+//! which ones take a decision, and the table in the stream says all three.
+use super::reference::{Exc, NO_CALLER, World};
+use std::{collections::HashMap, rc::Rc};
+
+const TABLE: &[(u8, &str, &[&str])] = &[
+    (0, "Wide", &[]),
+    (1, "ExtraWide", &[]),
+    (2, "TraceEnter", &[]),
+    (3, "LdaSmi", &["Imm"]),
+    (4, "Star", &["Reg"]),
+    (5, "Ldar", &["Reg"]),
+    (6, "Add", &["Reg"]),
+    (7, "Sub", &["Reg"]),
+    (8, "Jump", &["UImm"]),
+    (9, "JumpIfTrue", &["UImm"]),
+    (10, "JumpIfFalse", &["UImm"]),
+    (11, "JumpLoop", &["UImm", "UImm"]),
+    (12, "JumpConstant", &["ConstantPoolIndex"]),
+    (13, "JumpIfTrueConstant", &["ConstantPoolIndex"]),
+    (14, "JumpIfFalseConstant", &["ConstantPoolIndex"]),
+    (
+        15,
+        "SwitchOnSmiNoFeedback",
+        &["ConstantPoolIndex", "UImm", "Imm"],
+    ),
+    (16, "Return", &[]),
+    (17, "Throw", &[]),
+    (18, "CallFn", &["UImm"]),
+    (19, "CallVia", &["UImm"]),
+    (20, "CallHost", &["UImm"]),
+    (21, "CallWasm", &["UImm", "UImm"]),
+    (22, "Inc", &[]),
+];
+
+pub fn table_json() -> String {
+    let rows: Vec<String> = TABLE
+        .iter()
+        .map(|(id, name, operands)| {
+            let ops: Vec<String> = operands.iter().map(|o| format!("\"{o}\"")).collect();
+            let size = |bytes: u8| -> String {
+                let sizes: Vec<String> = operands.iter().map(|_| bytes.to_string()).collect();
+                format!("[{}]", sizes.join(","))
+            };
+            format!(
+                "{{\"id\":{id},\"name\":\"{name}\",\"operands\":[{}],\"sizes\":[{},{},{}]}}",
+                ops.join(","),
+                size(1),
+                size(2),
+                size(4)
+            )
+        })
+        .collect();
+    format!(
+        "{{\"schema\":\"reb-js-bytecode-table-v1\",\"v8\":\"15.7.1.2\",\"bytecodes\":[{}]}}",
+        rows.join(",")
+    )
+}
+
+#[derive(Clone, Debug)]
+pub enum JI {
+    /// Where the next bytecode is, for jumps and handler ranges.
+    Label(usize),
+    Smi(i64),
+    Star(u8),
+    Ldar(u8),
+    Add(u8),
+    Sub(u8),
+    Inc,
+    Jump(usize),
+    JumpIfTrue(usize),
+    JumpIfFalse(usize),
+    JumpLoop(usize),
+    JumpConst(usize),
+    JumpIfTrueConst(usize),
+    JumpIfFalseConst(usize),
+    /// Targets by value, then the value of the first.
+    Switch(Vec<usize>, i32),
+    Return,
+    Throw,
+    CallFn(u32),
+    CallVia(u32),
+    CallHost(u32),
+    CallWasm(u32, u32),
+}
+
+#[derive(Clone, Debug)]
+pub struct Ins {
+    pub op: JI,
+    /// 0 single, 1 `Wide`, 2 `ExtraWide`.
+    pub scale: u8,
+}
+
+pub fn i(op: JI) -> Ins {
+    Ins { op, scale: 0 }
+}
+pub fn wide(op: JI) -> Ins {
+    Ins { op, scale: 1 }
+}
+pub fn extra(op: JI) -> Ins {
+    Ins { op, scale: 2 }
+}
+
+#[derive(Clone, Debug)]
+pub struct JsFn {
+    pub ins: Vec<Ins>,
+    /// (first label, end label, handler label) of each range.
+    pub handlers: Vec<(usize, usize, usize)>,
+    pub realm: u64,
+}
+
+pub fn func(ins: Vec<Ins>) -> JsFn {
+    JsFn {
+        ins,
+        handlers: Vec::new(),
+        realm: 7,
+    }
+}
+
+struct Flat {
+    id: u8,
+    scale: u8,
+    op: JI,
+}
+
+pub struct Encoded {
+    pub code: Vec<u8>,
+    /// Where each bytecode starts (a prefix included) and where its opcode is.
+    pub starts: Vec<u32>,
+    pub op_offs: Vec<u32>,
+    flat: Vec<Flat>,
+    label: HashMap<usize, usize>,
+    handlers: Vec<(usize, usize, usize)>,
+}
+
+fn id_of(op: &JI) -> u8 {
+    match op {
+        JI::Smi(_) => 3,
+        JI::Star(_) => 4,
+        JI::Ldar(_) => 5,
+        JI::Add(_) => 6,
+        JI::Sub(_) => 7,
+        JI::Jump(_) => 8,
+        JI::JumpIfTrue(_) => 9,
+        JI::JumpIfFalse(_) => 10,
+        JI::JumpLoop(_) => 11,
+        JI::JumpConst(_) => 12,
+        JI::JumpIfTrueConst(_) => 13,
+        JI::JumpIfFalseConst(_) => 14,
+        JI::Switch(..) => 15,
+        JI::Return => 16,
+        JI::Throw => 17,
+        JI::CallFn(_) => 18,
+        JI::CallVia(_) => 19,
+        JI::CallHost(_) => 20,
+        JI::CallWasm(..) => 21,
+        JI::Inc => 22,
+        JI::Label(_) => unreachable!(),
+    }
+}
+
+fn operand_count(id: u8) -> usize {
+    TABLE[id as usize].2.len()
+}
+
+fn pad8(v: &mut Vec<u8>) {
+    while v.len() % 8 != 0 {
+        v.push(0);
+    }
+}
+
+pub fn encode(f: &JsFn) -> Encoded {
+    let mut flat = vec![Flat {
+        id: 2,
+        scale: 0,
+        op: JI::Inc,
+    }];
+    let mut label = HashMap::new();
+    for ins in &f.ins {
+        if let JI::Label(l) = ins.op {
+            label.insert(l, flat.len());
+        } else {
+            flat.push(Flat {
+                id: id_of(&ins.op),
+                scale: ins.scale,
+                op: ins.op.clone(),
+            });
+        }
+    }
+    // Layout.
+    let (mut starts, mut op_offs) = (Vec::new(), Vec::new());
+    let mut at = 0u32;
+    for op in &flat {
+        let prefix = (op.scale > 0) as u32;
+        starts.push(at);
+        op_offs.push(at + prefix);
+        let width = [1u32, 2, 4][op.scale as usize];
+        at += prefix + 1 + operand_count(op.id) as u32 * width;
+    }
+    let total = at;
+    // Operands and constants.
+    let mut code = Vec::new();
+    let mut constants: Vec<i64> = Vec::new();
+    for (n, op) in flat.iter().enumerate() {
+        if op.scale > 0 {
+            code.push(op.scale - 1);
+        }
+        code.push(op.id);
+        let width = [1usize, 2, 4][op.scale as usize];
+        let rel = |l: &usize| starts[label[l]] as i64 - op_offs[n] as i64;
+        let values: Vec<i64> = match &op.op {
+            JI::Smi(v) => vec![*v],
+            JI::Star(r) | JI::Ldar(r) | JI::Add(r) | JI::Sub(r) => vec![*r as i64],
+            JI::Jump(l) | JI::JumpIfTrue(l) | JI::JumpIfFalse(l) => vec![rel(l)],
+            JI::JumpLoop(l) => vec![-rel(l), 0],
+            JI::JumpConst(l) | JI::JumpIfTrueConst(l) | JI::JumpIfFalseConst(l) => {
+                constants.push(rel(l));
+                vec![constants.len() as i64 - 1]
+            }
+            JI::Switch(labels, base) => {
+                let start = constants.len() as i64;
+                constants.extend(labels.iter().map(rel));
+                vec![start, labels.len() as i64, *base as i64]
+            }
+            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => vec![*g as i64],
+            JI::CallWasm(a, b) => vec![*a as i64, *b as i64],
+            _ => vec![],
+        };
+        for v in values {
+            let bytes = v.to_le_bytes();
+            let fits = if v < 0 {
+                v >= -(1i64 << (8 * width - 1))
+            } else {
+                v < 1i64 << (8 * width)
+            };
+            assert!(
+                fits,
+                "operand {v} of {:?} does not fit {width} bytes",
+                op.op
+            );
+            code.extend_from_slice(&bytes[..width]);
+        }
+    }
+    assert_eq!(code.len() as u32, total);
+    let handlers: Vec<(usize, usize, usize)> = f
+        .handlers
+        .iter()
+        .map(|(a, b, c)| {
+            (
+                label[a],
+                label.get(b).copied().unwrap_or(flat.len()),
+                label[c],
+            )
+        })
+        .collect();
+    // The blob: header, bytecode, handlers, positions, constants.
+    let mut blob = Vec::new();
+    for v in [
+        1u32,
+        total,
+        handlers.len() as u32,
+        flat.len() as u32,
+        constants.len() as u32,
+        1,
+        4,
+        u32::MAX,
+    ] {
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
+    blob.extend_from_slice(&code);
+    pad8(&mut blob);
+    let end_of = |at: usize| starts.get(at).copied().unwrap_or(total);
+    for (a, b, c) in &handlers {
+        for v in [end_of(*a), end_of(*b), end_of(*c), 0] {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    pad8(&mut blob);
+    for (n, start) in starts.iter().enumerate() {
+        for v in [*start, 10 + 2 * n as u32, 1] {
+            blob.extend_from_slice(&v.to_le_bytes());
+        }
+    }
+    pad8(&mut blob);
+    for v in &constants {
+        blob.extend_from_slice(&1u32.to_le_bytes());
+        blob.extend_from_slice(&8u32.to_le_bytes());
+        blob.extend_from_slice(&v.to_le_bytes());
+    }
+    pad8(&mut blob);
+    Encoded {
+        code: blob,
+        starts,
+        op_offs,
+        flat,
+        label,
+        handlers,
+    }
+}
+
+#[derive(Default)]
+pub struct JsState {
+    pub fns: Vec<Rc<(JsFn, Encoded)>>,
+    /// The realm the last `js_realm` named.
+    pub realm: Option<u64>,
+}
+
+const NONE: u64 = (1 << 48) - 1;
+
+enum After {
+    Next(usize),
+    Fail(Exc),
+}
+
+impl World {
+    /// Stores the bytecode table and then each function; returns their
+    /// numbers.
+    pub fn define_js(&mut self, fns: Vec<JsFn>) -> Vec<u32> {
+        self.w.blob(1, table_json().as_bytes());
+        fns.into_iter()
+            .map(|f| {
+                let enc = encode(&f);
+                let blob = self.w.blob(2, &enc.code);
+                let number = self.js.fns.len() as u32;
+                self.w.record(
+                    0x10,
+                    number as u64,
+                    &[number as u64 | 1 << 32, 0 | 100 << 32, blob, 0],
+                );
+                self.js.fns.push(Rc::new((f, enc)));
+                number
+            })
+            .collect()
+    }
+
+    /// The host calls a JavaScript function: the entry, then its bytecodes.
+    pub fn js_call(&mut self, f: u32, route: u8, caller: u32, arg: i64) -> Result<i64, Exc> {
+        if self.exec_from.is_none() {
+            self.w.flush();
+            self.exec_from = Some(self.w.words.len());
+        }
+        let code = self.js.fns[f as usize].clone();
+        let realm = code.0.realm;
+        if self.js.realm != Some(realm) {
+            self.w.record(0x15, realm, &[]);
+            self.js.realm = Some(realm);
+        }
+        self.w.entry(route, f, caller);
+        let enc = &code.1;
+        let (mut acc, mut regs, mut pc) = (arg, [0i64; 4], 1usize);
+        regs[0] = arg;
+        // The `TraceEnter` that the entry word stands for.
+        self.truth.push((u32::MAX, f, 0));
+        loop {
+            let op = &enc.flat[pc];
+            self.truth.push((u32::MAX, f, enc.starts[pc]));
+            let after = if self.fuel == 0 {
+                After::Fail(Exc::Stop)
+            } else {
+                self.fuel -= 1;
+                self.js_op(f, enc, pc, op, &mut acc, &mut regs)
+            };
+            match after {
+                After::Next(next) if matches!(op.op, JI::Return) => {
+                    let _ = next;
+                    return Ok(acc);
+                }
+                After::Next(next) => pc = next,
+                After::Fail(e) => match self.js_raise(f, enc, pc, e)? {
+                    handler => pc = handler,
+                },
+            }
+        }
+    }
+
+    fn js_raise(&mut self, f: u32, enc: &Encoded, pc: usize, e: Exc) -> Result<usize, Exc> {
+        self.flush_unwound();
+        let at = enc.starts[pc];
+        if e != Exc::Stop {
+            let found = enc.handlers.iter().find(|(a, b, _)| {
+                let end = enc.starts.get(*b).copied().unwrap_or(u32::MAX);
+                enc.starts[*a] <= at && at < end
+            });
+            if let Some((_, _, h)) = found {
+                self.w.record(
+                    0x14,
+                    enc.starts[*h] as u64,
+                    &[f as u64, enc.op_offs[pc] as u64],
+                );
+                return Ok(*h);
+            }
+        }
+        let flags: u64 = 1 | if e == Exc::Stop { 4 } else { 0 };
+        self.w
+            .record(0x13, enc.op_offs[pc] as u64, &[f as u64 | flags << 32]);
+        if e == Exc::Stop {
+            self.stopped = true;
+        }
+        Err(e)
+    }
+
+    fn js_op(
+        &mut self,
+        f: u32,
+        enc: &Encoded,
+        pc: usize,
+        op: &Flat,
+        acc: &mut i64,
+        regs: &mut [i64; 4],
+    ) -> After {
+        let to = |l: &usize| enc.label[l];
+        let branch = |w: &mut World, taken: bool, l: &usize| {
+            w.w.bit(taken);
+            After::Next(if taken { to(l) } else { pc + 1 })
+        };
+        match &op.op {
+            JI::Smi(v) => *acc = *v,
+            JI::Star(r) => regs[*r as usize] = *acc,
+            JI::Ldar(r) => *acc = regs[*r as usize],
+            JI::Add(r) => *acc += regs[*r as usize],
+            JI::Sub(r) => *acc -= regs[*r as usize],
+            JI::Inc => *acc += 1,
+            JI::Jump(l) | JI::JumpConst(l) => return After::Next(to(l)),
+            JI::JumpIfTrue(l) | JI::JumpIfTrueConst(l) => return branch(self, *acc != 0, l),
+            JI::JumpIfFalse(l) | JI::JumpIfFalseConst(l) => return branch(self, *acc == 0, l),
+            JI::JumpLoop(l) => return branch(self, true, l),
+            JI::Switch(labels, base) => {
+                let v = *acc - *base as i64;
+                if (0..labels.len() as i64).contains(&v) {
+                    self.w.record(0x12, v as u64, &[]);
+                    return After::Next(to(&labels[v as usize]));
+                }
+                self.w.record(0x12, NONE, &[]);
+            }
+            JI::Return => return After::Next(pc),
+            JI::Throw => return After::Fail(Exc::Js),
+            JI::CallFn(g) | JI::CallVia(g) | JI::CallHost(g) => {
+                let route = match op.op {
+                    JI::CallFn(_) => 0,
+                    JI::CallVia(_) => 1,
+                    _ => 2,
+                };
+                match self.js_call(*g, route, enc.op_offs[pc], *acc) {
+                    Ok(v) => *acc = v,
+                    Err(e) => return After::Fail(e),
+                }
+            }
+            JI::CallWasm(inst, func) => {
+                if let Err(e) = self.enter(*inst, *func, enc.op_offs[pc]) {
+                    return After::Fail(e);
+                }
+            }
+            JI::Label(_) => unreachable!(),
+        }
+        let _ = (f, NO_CALLER);
+        After::Next(pc + 1)
+    }
+}

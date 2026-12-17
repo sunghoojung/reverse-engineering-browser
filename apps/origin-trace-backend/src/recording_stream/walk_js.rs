@@ -34,6 +34,17 @@ impl Goal {
 }
 
 impl<'a> Walker<'a> {
+    /// One unit of work towards `goal`; `None` when the goal is reached,
+    /// otherwise what the walk should return.
+    pub(super) fn js_drive<S: Sink>(&mut self, s: &mut S, goal: Goal) -> Result<Option<Prog>> {
+        Ok(match self.js_micro(s, goal)? {
+            Micro::Done => None,
+            Micro::Progress => Some(Prog::Go),
+            Micro::End => Some(Prog::End),
+            Micro::Halt => Some(Prog::Halt),
+        })
+    }
+
     pub(super) fn js_step<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         let f = *self.frames.last().expect("a frame is on the stack");
         if f.flags & FLIGHT != 0 {
@@ -56,7 +67,19 @@ impl<'a> Walker<'a> {
     pub(super) fn js_micro<S: Sink>(&mut self, s: &mut S, goal: Goal) -> Result<Micro> {
         let mut f = *self.frames.last().expect("a frame is on the stack");
         let code = self.js_code(&f)?;
+        // A frame that is already past the bytecode named is not the frame
+        // the stream means: it returns first, and the one below gets there.
         let target = goal.ordinal();
+        let (target, goal) = match goal {
+            Goal::Call(t) if t < f.pc => (None, Goal::Free),
+            Goal::Throw(t) if t < f.pc => {
+                return Err(desync(
+                    self,
+                    "an exception names a bytecode the frame is already past",
+                ));
+            }
+            _ => (target, goal),
+        };
         if f.flags & EMITTED != 0 {
             if target == Some(f.pc) {
                 return Ok(Micro::Done);
@@ -67,12 +90,6 @@ impl<'a> Walker<'a> {
             f.flags &= !EMITTED;
             f.pc += 1;
             self.set_top(f);
-        }
-        if target.is_some_and(|t| t < f.pc) {
-            return Err(desync(
-                self,
-                "a call or an exception names a bytecode the frame is already past",
-            ));
         }
         let pc = f.pc;
         let end = code.run_end[pc as usize];

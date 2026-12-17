@@ -31,6 +31,8 @@ pub struct Ablate {
 #[derive(Clone, Debug, PartialEq)]
 pub enum Exc {
     Throw(u32),
+    /// A JavaScript exception: `catch_all` takes it, a tag does not.
+    Js,
     Trap,
     Stop,
 }
@@ -127,8 +129,9 @@ pub struct World {
     pub fuel: u64,
     pub max_depth: u32,
     frames: u32,
-    unwound: u32,
+    pub(super) unwound: u32,
     pub stopped: bool,
+    pub js: super::js_ref::JsState,
     /// Index of the first word written by an execution.
     pub exec_from: Option<usize>,
 }
@@ -164,6 +167,7 @@ impl World {
             frames: 0,
             unwound: 0,
             stopped: false,
+            js: Default::default(),
             exec_from: None,
         }
     }
@@ -285,7 +289,7 @@ impl World {
         Err(Exc::Trap)
     }
 
-    fn flush_unwound(&mut self) {
+    pub(super) fn flush_unwound(&mut self) {
         if self.unwound > 0 {
             self.w.record(0x27, self.counted(self.unwound), &[]);
             self.unwound = 0;
@@ -515,7 +519,7 @@ impl World {
                         }
                         Ok(Self::after_block(flow))
                     }
-                    Err(Exc::Throw(tag)) => {
+                    Err(exc @ (Exc::Throw(_) | Exc::Js)) => {
                         let Op::TryTable(catches) = &self.func(fr.inst, fr.func).ops[*start] else {
                             unreachable!()
                         };
@@ -527,14 +531,14 @@ impl World {
                             &[start_off as u64, self.counted(removed)],
                         );
                         let taken = catches.iter().position(|c| match c {
-                            Catch::Tag(t, _) => *t == tag,
+                            Catch::Tag(t, _) => exc == Exc::Throw(*t),
                             Catch::All(_) => true,
                         });
                         let n = catches.len() as u32;
                         self.w
                             .symbol(symbol_width(n), taken.map_or(n, |t| t as u32));
                         match taken {
-                            None => Err(Exc::Throw(tag)),
+                            None => Err(exc),
                             Some(t) => match catches[t] {
                                 Catch::Tag(_, label) | Catch::All(label) => Ok(Flow::Br(label)),
                             },

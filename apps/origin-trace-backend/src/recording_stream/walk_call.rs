@@ -3,6 +3,7 @@
 use super::{
     cursor::Item,
     error::{Reason, Result, StreamError},
+    js_code::JClass,
     walk::{
         CALLING, EMITTED, FLIGHT, FRESH, Frame, FrameKind, HOST, Leave, Micro, Prog, RET_BIT, Sink,
         TAIL, Walker, desync, halt_on, route,
@@ -172,6 +173,50 @@ impl<'a> Walker<'a> {
 
     /// A call that starts a frame: the top frame is brought to the bytecode it
     /// calls from, then the callee is pushed.
+    /// Which way a call from `at` reaches `top`, the frame on the stack.
+    ///
+    /// A return is not recorded, so `top` may be a callee that has returned
+    /// and whose own caller is the frame the call names. A call needs no
+    /// decision to be made by `top` only when `at` is a bytecode it reaches;
+    /// a bytecode that jumps or returns makes no call, and one `top` is
+    /// already past was not its. In the remaining case both readings agree
+    /// with the stream, and the nearer frame is taken: the stream holds no
+    /// more, so the count of such calls is kept and the verdict reports it.
+    fn caller_goal(&mut self, top: &Frame, at: u32) -> Result<Goal> {
+        if at == NO_CALLER {
+            return Ok(Goal::Free);
+        }
+        let code = self.js_code(top)?;
+        let Some(target) = code.ordinal(at) else {
+            return Ok(Goal::Free);
+        };
+        let calls = matches!(
+            code.insns[target as usize].class,
+            JClass::Plain | JClass::TraceEnter | JClass::Throw
+        );
+        if !calls || target < top.pc {
+            return Ok(Goal::Free);
+        }
+        let returns_unaided =
+            code.insns[code.run_end[top.pc as usize] as usize].class == JClass::Return;
+        if returns_unaided && top.flags & FLIGHT == 0 && self.frames.len() >= 2 {
+            let below = self.frames[self.frames.len() - 2];
+            if below.kind == FrameKind::Js {
+                let upper = self.js_code(&below)?;
+                if upper.ordinal(at).is_some_and(|o| {
+                    o >= below.pc
+                        && matches!(
+                            upper.insns[o as usize].class,
+                            JClass::Plain | JClass::TraceEnter | JClass::Throw
+                        )
+                }) {
+                    self.ambiguous_callers += 1;
+                }
+            }
+        }
+        Ok(Goal::Call(target))
+    }
+
     pub(super) fn call_out<S: Sink>(&mut self, s: &mut S, c: Callout) -> Result<Prog> {
         match self.frames.last().copied() {
             None => {
@@ -186,35 +231,18 @@ impl<'a> Walker<'a> {
                 }
             }
             Some(top) if top.kind == FrameKind::Js => {
+                // A call that cannot come from this frame means it has only
+                // its straight-line end left: returns are not recorded, so it
+                // returns first and the frame below makes the call.
                 let at = match c {
                     Callout::Js {
                         route: route::WASM, ..
-                    } => {
-                        return Err(desync(self, "a call from Wasm above a JavaScript frame"));
-                    }
+                    } => NO_CALLER,
                     Callout::Js { caller, .. } | Callout::Wasm { caller, .. } => caller,
                 };
-                if at == NO_CALLER {
-                    return Err(desync(
-                        self,
-                        "a call from a JavaScript frame names no bytecode",
-                    ));
-                }
-                let code = self.js_code(&top)?;
-                let target = code.ordinal(at).ok_or_else(|| {
-                    desync(
-                        self,
-                        format!(
-                            "the caller offset {at} is not a bytecode of function {}",
-                            top.id
-                        ),
-                    )
-                })?;
-                match self.js_micro(s, Goal::Call(target))? {
-                    Micro::Done => {}
-                    Micro::Progress => return Ok(Prog::Go),
-                    Micro::End => return Ok(Prog::End),
-                    Micro::Halt => return Ok(Prog::Halt),
+                let goal = self.caller_goal(&top, at)?;
+                if let Some(prog) = self.js_drive(s, goal)? {
+                    return Ok(prog);
                 }
             }
             Some(top) => {
@@ -440,13 +468,17 @@ impl<'a> Walker<'a> {
             .frames
             .last()
             .copied()
-            .filter(|f| f.kind == FrameKind::Js && f.id == function)
+            .filter(|f| f.kind == FrameKind::Js)
         else {
             return Err(desync(
                 self,
                 format!("js_unwind removes function {function}, which is not the top frame"),
             ));
         };
+        if top.id != function {
+            // The frame on top has returned: finish it, the next one is it.
+            return Ok(self.js_drive(s, Goal::Free)?.unwrap_or(Prog::Go));
+        }
         let code = self.js_code(&top)?;
         let target = code.ordinal(payload as u32).ok_or_else(|| {
             desync(
@@ -483,13 +515,16 @@ impl<'a> Walker<'a> {
             .frames
             .last()
             .copied()
-            .filter(|f| f.kind == FrameKind::Js && f.id == function as u32)
+            .filter(|f| f.kind == FrameKind::Js)
         else {
             return Err(desync(
                 self,
                 format!("js_catch names function {function}, which is not the top frame"),
             ));
         };
+        if top.id != function as u32 {
+            return Ok(self.js_drive(s, Goal::Free)?.unwrap_or(Prog::Go));
+        }
         let code = self.js_code(&top)?;
         let target = code.ordinal(at as u32).ok_or_else(|| {
             desync(

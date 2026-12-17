@@ -181,6 +181,8 @@ pub struct Snapshot {
     pub step: u64,
     pub last_realm: u64,
     pub realm_named: bool,
+    /// Calls whose caller frame the stream does not settle (see `call_out`).
+    pub ambiguous_callers: u64,
     pub ended: Option<u64>,
     pub frames: Vec<Frame>,
 }
@@ -204,6 +206,8 @@ pub struct Walker<'a> {
     pub last_realm: u64,
     /// Whether a `js_realm` has been read: one stands before the first entry.
     pub realm_named: bool,
+    /// Calls whose caller frame the stream does not settle (see `call_out`).
+    pub ambiguous_callers: u64,
     /// Wasm frames on the stack.
     pub wasm_frames: u32,
     /// Index of `stream_end`, once read.
@@ -252,6 +256,7 @@ impl<'a> Walker<'a> {
             step: 0,
             last_realm: 0,
             realm_named: false,
+            ambiguous_callers: 0,
             wasm_frames: 0,
             ended: None,
             skipped: Skipped::default(),
@@ -277,6 +282,7 @@ impl<'a> Walker<'a> {
         walker.step = snapshot.step;
         walker.last_realm = snapshot.last_realm;
         walker.realm_named = snapshot.realm_named;
+        walker.ambiguous_callers = snapshot.ambiguous_callers;
         walker.ended = snapshot.ended;
         walker.frames = snapshot.frames.clone();
         walker.wasm_frames = walker
@@ -293,6 +299,7 @@ impl<'a> Walker<'a> {
             step: self.step,
             last_realm: self.last_realm,
             realm_named: self.realm_named,
+            ambiguous_callers: self.ambiguous_callers,
             ended: self.ended,
             frames: self.frames.clone(),
         }

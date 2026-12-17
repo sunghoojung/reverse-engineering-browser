@@ -62,6 +62,21 @@ class NativeProbeSocketClient final {
   // and read how many chunks the spill holds.
   [[nodiscard]] std::size_t SetSpillChunkLimitForTesting(std::size_t chunks);
   [[nodiscard]] std::size_t SpillChunkCountForTesting();
+  // Where a test holds the writer thread: before its next pass, right after a
+  // pass took the spill out, or right after it popped a batch of the ring, in
+  // each case before anything is sent. A test fills the ring and the spill
+  // while the writer waits at the first, ends the connection or asks the quit
+  // for its count at the others, so each moment it reasons about is one it
+  // chose and not one the scheduler happened to give.
+  enum class WriterHoldPoint : int {
+    kNone = 0,
+    kBeforePass = 1,
+    kAfterSpillTaken = 2,
+    kAfterBatchTaken = 3
+  };
+  void HoldWriterForTesting(WriterHoldPoint point);
+  // The point the writer is waiting at now, kNone if it is not waiting.
+  [[nodiscard]] WriterHoldPoint WriterWaitingForTesting() const;
 
  private:
   friend class base::NoDestructor<NativeProbeSocketClient>;
@@ -142,6 +157,7 @@ class NativeProbeSocketClient final {
   [[nodiscard]] NativeProbeEvent MakeTransportGap(std::uint64_t dropped) const noexcept;
   void Run();
   [[nodiscard]] bool SendQueued();
+  void WaitWhileHeldForTesting(WriterHoldPoint point);
   [[nodiscard]] bool SendRing(std::uint64_t fence);
   void PollWasmBudgetReset();
   void PollJsInvocationSites();
@@ -184,9 +200,13 @@ class NativeProbeSocketClient final {
   std::uint64_t unsent_in_flight_ = 0;
   // Records the writer has taken out of the ring or the spill and the socket
   // has not accepted whole yet. While the writer may still be running, a quit
-  // that gives up counts these as unsent: an upper bound, by at most one
-  // batch the socket already took.
+  // that gives up counts these as unsent. They are raised before the ring
+  // slots or the spill are taken (SendRing, SendQueued), so a record is always
+  // in the ring, the spill or here: the count can read a batch twice, or one
+  // the socket already took, and never too few.
   std::atomic<std::uint64_t> writer_holds_{0};
+  std::atomic<WriterHoldPoint> hold_point_for_testing_{WriterHoldPoint::kNone};
+  std::atomic<WriterHoldPoint> waiting_point_for_testing_{WriterHoldPoint::kNone};
   std::atomic<std::uint64_t> reported_spill_dropped_{0};
   // Records the writer wrote to the broker, the browser stream's own count.
   std::uint64_t sent_records_ = 0;

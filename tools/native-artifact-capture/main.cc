@@ -3,17 +3,24 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
+#include <condition_variable>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
+#include <mutex>
 #include <ranges>
 #include <set>
 #include <span>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
@@ -28,6 +35,8 @@
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "brave/components/reverse_engineering_browser/common/native_sequence_counter.h"
+#include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
+#include "brave/components/reverse_engineering_browser/common/native_stream_ledger.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
@@ -96,7 +105,8 @@ bool IsStreamEnd(const NativeProbeEvent& event,
                  std::uint64_t queue_drops,
                  std::uint64_t refused_events,
                  std::uint64_t unpublished_events,
-                 std::uint32_t stream_pid) {
+                 std::uint32_t stream_pid,
+                 std::uint64_t excluded_events = 0) {
   static_assert(sizeof(NativeProbeEvent) == sizeof(reb::EventRecord));
   const auto record = std::bit_cast<reb::EventRecord>(event);
   reb::CaptureStreamEndPayload payload;
@@ -109,6 +119,7 @@ bool IsStreamEnd(const NativeProbeEvent& event,
          payload.last_sequence == last_sequence && payload.queue_drops == queue_drops &&
          payload.burned_sequences == 0 && payload.refused_events == refused_events &&
          payload.unpublished_events == unpublished_events &&
+         payload.excluded_events == excluded_events &&
          event.header.category == reb::NativeProbeCategory::kRuntime &&
          event.header.initiator_process_id == 0;
 }
@@ -622,6 +633,8 @@ int main(int argc, char** argv) {
     NativeProbeHostWorkerTabLinks();
     NativeProbeHostStackRefusal();
     NativeProbeHostStreamEnd();
+    NativeProbeHostHostilePage();
+    SessionDeadlineEndsStreams();
     NativeProbeHostRendererTargets();
     NativeProbeHostArtifactCredit();
     RequestBodyPolicy(output);

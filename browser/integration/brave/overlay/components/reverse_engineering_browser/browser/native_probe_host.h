@@ -195,6 +195,22 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // so, and counts the slot.
   [[nodiscard]] bool PopNext(NativeProbeEvent& event);
   [[nodiscard]] bool PopFromQueue(NativeProbeEvent& event);
+  // Reads the words a page process wrote that the stream end record is made
+  // from, and keeps the browser's own record of what they said: the lowest
+  // first number and the highest next number it has seen. A page that lowers
+  // them later hides only what it issued since the last reading.
+  void ReadQueueClaims();
+  // Whether a popped record names this renderer's own process. A record that
+  // names another one is refused and counted: a page cannot fill a hole in
+  // the stream of any other process, the browser's included.
+  [[nodiscard]] bool IsOwnRecord(const NativeProbeEvent& event);
+  // One drop gap for `weight` records, in this stream when it has a retained
+  // record and in the browser's own sequence when it has none.
+  void EmitQueueDropGap(std::uint64_t weight);
+  // Reports the records that fell between this stream's previous span and its
+  // new one (the producer's takes the closed queue refused), then lets the old
+  // mapping go. See ReconfiguredAway.
+  void ReportClosedTakes(bool final);
   void NoteNumberReceived(const NativeProbeEvent& event);
   void NoteMojoNumbersReceived(std::uint64_t capture_epoch, std::uint64_t count);
   // A record this host popped and left out on purpose; it is the stream's
@@ -210,6 +226,10 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // This host's one process, by the pid it had: a process that ended has none
   // to compare with the records it sent.
   [[nodiscard]] std::uint32_t RendererOsPid();
+  // The process whose stream this host's records are: the renderer's pid, or
+  // the pid its first record carried when the pid was never known. The end
+  // record and every exclusion record name the stream by this one id.
+  [[nodiscard]] std::uint32_t StreamProcessId();
   // WebUI bindings can be granted after the renderer bound.
   [[nodiscard]] bool IsBrowserInternal();
   // The document a physical Wasm record names.
@@ -272,6 +292,14 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   base::WritableSharedMemoryMapping queue_mapping_;
   raw_ptr<NativeProbeQueue> queue_ = nullptr;
   std::uint64_t reported_dropped_events_ = 0;
+  // A closed queue's mapping, kept after a reconfiguration until the renderer
+  // binds the new queue: the producer's takes between the two spans have no
+  // number, and only this queue's header counts them (ClosedTakes).
+  base::WritableSharedMemoryMapping retired_mapping_;
+  raw_ptr<NativeProbeQueue> retired_queue_ = nullptr;
+  // The number the stream's next span starts at, the final number of the queue
+  // this host closed last; it is written into the next queue's start hint.
+  std::uint64_t next_span_start_ = 0;
   // The last record this queue's stream delivered, kept across drain passes.
   // A drop gap names it, so it sits in the same stream as the records it
   // follows and never takes a sequence number a record could hold
@@ -294,8 +322,22 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   std::uint64_t popped_records_ = 0;
   std::uint64_t mojo_received_ = 0;
   std::uint64_t excluded_records_ = 0;
+  // Popped records that named another process (IsOwnRecord).
+  std::uint64_t foreign_records_ = 0;
   std::uint64_t lowest_number_seen_ = 0;
   std::uint64_t highest_number_seen_ = 0;
+  // The browser's own readings of the page's sequence words (ReadQueueClaims)
+  // and the final number Close() returned.
+  std::uint64_t first_sequence_seen_ = 0;
+  std::uint64_t next_sequence_seen_ = 0;
+  std::uint64_t closed_next_ = 0;
+  // How many more slots a closed stream's drain may look at: the slots the
+  // page claimed before the close, at most the queue's capacity, whatever the
+  // page's own words say. Zero outside a closing drain.
+  std::uint64_t closed_slots_left_ = 0;
+  // The yields a closing drain has left for slots whose producers have not
+  // published (kClosedDrainYieldBudget).
+  std::uint32_t closed_yields_left_ = 0;
   // Set by CloseStream until Disable unmaps the queue.
   bool closing_ = false;
   std::array<std::uint64_t, kNativeRendererExclusionSlots> reported_exclusions_{};

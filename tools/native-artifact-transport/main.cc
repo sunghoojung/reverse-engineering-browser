@@ -893,6 +893,8 @@ int main(const int argc, char** argv) {
   WriteToken(root + "/token");
   if (scenario == "lost-broker" || scenario == "lost-broker-bounded") {
     CheckLostBroker(root, scenario == "lost-broker-bounded");
+  } else if (scenario == "lost-broker-spill-taken") {
+    CheckLostBrokerAfterSpillTaken(root);
   } else if (scenario == "quit-flush") {
     CheckQuitFlush(root);
   } else if (scenario == "quit-bounded") {

@@ -26,9 +26,9 @@ namespace reb {
 //
 // A number is taken only for a record that is then offered to the stream.
 // Takers get 0 when numbering has ended (the browser closed the stream, and no
-// successor is bound yet): the record is then in no stream and is not emitted.
-// Nothing here waits: a taker retries only when another thread took a number
-// in between, and never for the control thread.
+// successor is bound yet): the record is then in no stream and is not emitted,
+// and the queue counts it (NativeProbeQueue::ClosedTakes) so the browser can
+// report it. Nothing here waits or retries: a take is one fetch_add.
 class NativeSequenceCounter final {
  public:
   // The same shape as std::atomic<uint64_t>::fetch_add for the callers that
@@ -44,6 +44,11 @@ class NativeSequenceCounter final {
       // Retired with no successor yet: the record is in no stream. A taker
       // that raced the first Bind sees the new queue on its next attempt.
       if (queue && queue_.load(std::memory_order_acquire) == queue) {
+        // The browser ended this stream: these records fell between two
+        // spans, and the queue says how many.
+        if (queue->SequencesRetired()) {
+          queue->NoteClosedTakes(amount);
+        }
         return 0;
       }
     }
@@ -56,16 +61,24 @@ class NativeSequenceCounter final {
   // the configuration's emitters are set. A queue's mapping stays valid for
   // the life of the process: a thread that took a number from the old queue
   // just before may still count its record there, and does no harm.
+  //
+  // Where the stream continues is the largest of three: what this process
+  // read when it retired the previous queue itself (exact only if it was the
+  // one that retired it), the start the browser wrote into `queue` (the final
+  // number of the queue it closed, which only it can read exactly), and where
+  // this process last knew numbering stood.
   void Bind(NativeProbeQueue* const queue) noexcept {
     if (!queue) {
       return;
     }
     NativeProbeQueue* const previous = queue_.load(std::memory_order_acquire);
-    const std::uint64_t ended =
-        previous && previous != queue ? previous->RetireSequences() : NativeRetireSequences(local_);
-    // A previous queue the browser retired before the renderer began it reports
-    // 0: continue from where numbering last stood.
-    const std::uint64_t start = std::max(ended, next_start_.load(std::memory_order_relaxed));
+    bool exact = true;
+    const std::uint64_t ended = previous && previous != queue
+                                    ? previous->RetireSequences(&exact)
+                                    : NativeRetireSequences(local_, &exact);
+    std::uint64_t start = next_start_.load(std::memory_order_relaxed);
+    start = std::max(start, exact ? ended : 0);
+    start = std::max(start, std::min(queue->StartHint(), kNativeSequenceLimit));
     next_start_.store(start, std::memory_order_relaxed);
     queue->BeginSequences(start);
     queue_.store(queue, std::memory_order_release);
@@ -74,12 +87,13 @@ class NativeSequenceCounter final {
   // Ends numbering and detaches from the queue (the transport's Disable): no
   // number is issued until the next Bind, which continues from here. The
   // mapping outlives this call, so the queue is read once more, for its final
-  // number.
+  // number when this call retires it.
   void Unbind() noexcept {
     NativeProbeQueue* const previous = queue_.exchange(nullptr, std::memory_order_acq_rel);
     if (previous) {
-      const std::uint64_t ended = previous->RetireSequences();
-      if (ended > next_start_.load(std::memory_order_relaxed)) {
+      bool exact = true;
+      const std::uint64_t ended = previous->RetireSequences(&exact);
+      if (exact && ended > next_start_.load(std::memory_order_relaxed)) {
         next_start_.store(ended, std::memory_order_relaxed);
       }
     }

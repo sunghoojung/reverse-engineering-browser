@@ -21,25 +21,37 @@
 namespace reb {
 
 // What the browser itself saw of one renderer stream while it drained it:
-// every figure is the browser's own count, which a page process cannot change.
+// every figure is the browser's own count or reading, which a page process
+// cannot change after the fact.
 struct NativeStreamObserved final {
   // Records popped from the queue, and numbered records received over Mojo.
   std::uint64_t popped_records = 0;
   std::uint64_t mojo_received = 0;
-  // Of those, records this host left out on purpose, and records the session
-  // turned away at admission.
+  // Of those popped, records this host left out on purpose (a session rule),
+  // records that named another process, and records the session turned away
+  // at admission.
   std::uint64_t excluded_records = 0;
+  std::uint64_t foreign_records = 0;
   std::uint64_t session_refused = 0;
-  // The lowest and highest sequence number a popped record carried; 0 if none.
+  // The lowest and highest sequence number a popped record of this process
+  // carried; 0 if none.
   std::uint64_t lowest_number = 0;
   std::uint64_t highest_number = 0;
+  // The browser's readings of the page's sequence words: the lowest non-zero
+  // first number and the highest next number it read at any drain pass, and
+  // the final number Close() returned (the only exact one). 0 if never read.
+  std::uint64_t first_sequence_seen = 0;
+  std::uint64_t next_sequence_seen = 0;
+  std::uint64_t closed_next = 0;
 };
 
 // A renderer stream's end record counts (protocol/native-stream-end-v1.md),
 // from the queue's shared words after Close() retired its number word and the
 // final drain. The words were written by a page process, so each is a claim:
 //   issued      the numbers first to last the renderer says it took, widened
-//               to cover every number the browser received;
+//               to cover every number the browser received and to the
+//               highest next number the browser ever read, then cut to the
+//               largest number a stream can issue;
 //   handed over popped records and the numbers received over Mojo, up to what the
 //               renderer says it sent;
 //   queue_drops and unadmitted: numbers the renderer says a full queue or
@@ -55,18 +67,33 @@ struct NativeStreamObserved final {
     const NativeProbeQueue& queue,
     const NativeStreamObserved& observed) noexcept {
   NativeStreamEndCounts counts;
-  const std::uint64_t claimed_first = queue.FirstSequence();
-  if (claimed_first == 0) {
+  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
+  // The page can lower or zero these words at any time; the browser's own
+  // earlier readings keep what it had seen.
+  std::uint64_t first = queue.FirstSequence();
+  if (observed.first_sequence_seen != 0) {
+    first =
+        first == 0 ? observed.first_sequence_seen : std::min(first, observed.first_sequence_seen);
+  }
+  const std::uint64_t next = std::max(observed.closed_next, observed.next_sequence_seen);
+  const bool evidence = observed.lowest_number != 0 || observed.mojo_received != 0 || next != 0;
+  if (first == 0 && !evidence) {
     counts.first_sequence = 0;
     counts.last_sequence = 0;
     return counts;
   }
-  constexpr std::uint64_t kMax = std::numeric_limits<std::uint64_t>::max();
-  std::uint64_t first = claimed_first;
-  std::uint64_t last = std::max(queue.NextSequence(), first) - 1;
+  if (first == 0) {
+    first = observed.lowest_number != 0 ? observed.lowest_number : 1;
+  }
+  std::uint64_t last = std::max(next, first) - 1;
   if (observed.lowest_number != 0) {
     first = std::min(first, observed.lowest_number);
     last = std::max(last, observed.highest_number);
+  }
+  first = std::clamp<std::uint64_t>(first, 1, kNativeSequenceLimit);
+  last = std::min(last, kNativeSequenceLimit);
+  if (last < first - 1) {
+    last = first - 1;
   }
   const std::uint64_t issued = last - first + 1;
   const auto add = [](const std::uint64_t a, const std::uint64_t b) {
@@ -86,7 +113,11 @@ struct NativeStreamObserved final {
   counts.last_sequence = last;
   counts.queue_drops = claim(queue.NumbersDropped());
   const std::uint64_t unadmitted = claim(queue.NumbersUnadmitted());
-  counts.refused_events = add(add(unadmitted, observed.excluded_records), observed.session_refused);
+  // Left out on purpose goes in the record's own field as far as it fits; the
+  // rest is refused, so a count can never hide a loss.
+  const std::uint64_t excluded_overflow = SplitExcluded(observed.excluded_records, counts);
+  counts.refused_events = add(
+      add(add(unadmitted, observed.foreign_records), observed.session_refused), excluded_overflow);
   counts.unpublished_events = room;
   return counts;
 }

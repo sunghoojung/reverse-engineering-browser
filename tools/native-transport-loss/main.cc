@@ -217,7 +217,7 @@ Trial RunTrial(const int producers, const std::chrono::microseconds live) {
 
   // After: the same queue, closed and drained the way the host does it. The
   // writer is dead, so there is nobody to wait for at an unpublished slot.
-  queue->Close();
+  const std::uint64_t closed_next = queue->Close();
   Require(queue->IsClosed(), "Close marks the queue closed");
   Require(queue->EnqueuePosition() == trial.claimed, "Close claims no slot");
   for (bool done = false; !done;) {
@@ -257,10 +257,11 @@ Trial RunTrial(const int producers, const std::chrono::microseconds live) {
   observed.popped_records = popped_total;
   observed.lowest_number = writers.Lowest();
   observed.highest_number = writers.Highest();
+  observed.closed_next = closed_next;
   const reb::NativeStreamEndCounts counts = reb::RendererStreamEndCounts(*queue, observed);
-  Require(counts.first_sequence == 1 && counts.last_sequence + 1 == queue->NextSequence() &&
+  Require(counts.first_sequence == 1 && counts.last_sequence + 1 == closed_next &&
               queue->SequencesRetired(),
-          "the queue holds the last number issued, and Close() ended the numbering");
+          "Close() returned the last number issued, and ended the numbering");
   trial.issued = counts.last_sequence - counts.first_sequence + 1;
   trial.drops = counts.queue_drops;
   trial.refused = counts.refused_events;
@@ -468,7 +469,7 @@ void EveryStep() {
         waitpid(child, &status, 0) == child && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL,
         "the writer was killed at its step");
     // The browser: close, drain, count, as the host does for an exited process.
-    queue->Close();
+    const std::uint64_t closed_next = queue->Close();
     NativeProbeEvent event;
     Writers writers(1);
     std::uint64_t popped = 0;
@@ -501,6 +502,7 @@ void EveryStep() {
     observed.mojo_received = mojo_received;
     observed.lowest_number = writers.Lowest();
     observed.highest_number = writers.Highest();
+    observed.closed_next = closed_next;
     const reb::NativeStreamEndCounts counts = reb::RendererStreamEndCounts(*queue, observed);
     const std::uint64_t issued = counts.last_sequence - counts.first_sequence + 1;
     const Expected expected = ExpectedAt(step);

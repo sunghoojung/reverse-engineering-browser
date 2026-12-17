@@ -254,7 +254,11 @@ bool NativeProbeTransport::EmitWasmDispatch(const NativeWasmDispatchObservation&
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -281,7 +285,11 @@ bool NativeProbeTransport::EmitWasmIndirect(const NativeWasmIndirectObservation&
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -308,7 +316,11 @@ bool NativeProbeTransport::EmitWasmExecution(const NativeWasmExecutionObservatio
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
   NativeProbeEvent event;
   event.header = observation.header;
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(event, generation))
+  // Number 0 is a take the retired word refused: the stream ended and no
+  // successor is bound, so the record is in no stream (the sequence counter
+  // counted it). Sending it would make the browser store an unnumbered record.
+  if (!epoch || event.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
   if (!*host || !NativeProbeSink::Get().CanAdmitEvent(event, generation) ||
@@ -336,7 +348,9 @@ bool NativeProbeTransport::EmitNativeGuest(const NativeGuestCapture& capture,
                                            std::uint64_t generation) noexcept {
   auto& transport = Get();
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
-  if (!epoch || !NativeProbeSink::Get().CanAdmitEvent(capture.dispatch, generation) ||
+  if (!epoch || capture.dispatch.header.sequence_number == 0 ||
+      capture.invocation.header.sequence_number == 0 ||
+      !NativeProbeSink::Get().CanAdmitEvent(capture.dispatch, generation) ||
       capture.bytecode_bytes.size() > kNativeGuestSnapshotLimit ||
       capture.adapter_json.size() > kNativeGuestAdapterLimit)
     return false;
@@ -362,7 +376,7 @@ bool NativeProbeTransport::EmitNativeGuestHost(const NativeProbeEvent& event,
                                                std::uint64_t generation) noexcept {
   auto& transport = Get();
   const auto epoch = transport.wasm_capture_epoch_.load(std::memory_order_acquire);
-  if (!epoch || !event.header.parent_event_id ||
+  if (!epoch || !event.header.parent_event_id || event.header.sequence_number == 0 ||
       !NativeProbeSink::Get().CanAdmitEvent(event, generation))
     return false;
   auto* host = transport.HostForCurrentSequence();
@@ -383,7 +397,7 @@ bool NativeProbeTransport::EmitRendererTarget(const NativeProbeEvent& child,
                                               const std::string_view target,
                                               const std::uint64_t generation) noexcept {
   auto& transport = Get();
-  if (!transport.queue_.load(std::memory_order_acquire) ||
+  if (!transport.queue_.load(std::memory_order_acquire) || child.header.sequence_number == 0 ||
       !NativeProbeSink::Get().CanAdmitEvent(child, generation)) {
     return false;
   }

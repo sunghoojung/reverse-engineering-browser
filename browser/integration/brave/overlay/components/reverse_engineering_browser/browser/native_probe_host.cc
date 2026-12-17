@@ -125,6 +125,17 @@ content::RenderFrameHost* ActiveDocumentOwner(content::RenderProcessHost& proces
 // one preempted between the two. A count, not a time, so the bound is the same
 // on a loaded machine and the browser thread never waits on a clock.
 constexpr std::uint32_t kUnpublishedSlotYields = 256;
+// All the yields one closing drain may spend on slots whose producers have not
+// published, however many such slots the page claims. A page can claim every
+// slot of its queue and publish none; without this the drain would yield
+// kUnpublishedSlotYields times for each of them. A handful of producers
+// preempted mid-publish need a few yields each, so this leaves them what they
+// need and no more.
+constexpr std::uint32_t kClosedDrainYieldBudget = 4096;
+// The most records one Drain call pops before it hands the thread back and
+// continues on a later task. A page that publishes as fast as the browser pops
+// would otherwise decide how long this loop runs.
+constexpr std::uint64_t kDrainPopLimit = 2 * kNativeProbeQueueCapacity;
 
 // The category an end record and an anchorless gap use: one the session
 // admits, so the record is not refused for its category.
@@ -694,8 +705,6 @@ void NativeProbeHost::CaptureNativeGuest(const std::uint64_t capture_epoch,
   const auto& h = capture.dispatch.header;
   const bool own_identity = h.session_id == session_->session_id() && h.sequence_number &&
                             h.process_id && h.process_id == RendererOsPid();
-  if (own_identity) {
-  }
   const bool carries_module = wasm_module.size() != 0;
   // Every refusal is explicit: the dispatch slot becomes a gap and a refused
   // module transfer is reported so the renderer can resend those bytes.
@@ -835,8 +844,6 @@ void NativeProbeHost::CaptureNativeGuestHost(const std::uint64_t capture_epoch,
   const bool own_identity = event.header.session_id == session_->session_id() &&
                             event.header.sequence_number && event.header.process_id &&
                             event.header.process_id == RendererOsPid();
-  if (own_identity) {
-  }
   if (own_identity && (!event.header.monotonic_time_ns || event.header.monotonic_time_ns > now)) {
     session_->Emit(RendererGap(event, "native_guest_host_malformed"));
     return;
@@ -1050,14 +1057,22 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
   }
 
   queue_ = std::construct_at(static_cast<NativeProbeQueue*>(queue_mapping_.memory()));
+  // The span this queue carries starts where the last one ended: the browser
+  // is the only one that can read that number exactly (NativeRetireSequences).
+  queue_->SetStartHint(next_span_start_);
   reported_dropped_events_ = 0;
   anchor_ = {};
   unpublished_total_ = 0;
   popped_records_ = 0;
   excluded_records_ = 0;
+  foreign_records_ = 0;
   mojo_received_ = 0;
   lowest_number_seen_ = 0;
   highest_number_seen_ = 0;
+  first_sequence_seen_ = 0;
+  next_sequence_seen_ = 0;
+  closed_next_ = 0;
+  closed_slots_left_ = 0;
   closing_ = false;
   base::UnsafeSharedMemoryRegion renderer_region = queue_region_.Duplicate();
   if (!renderer_region.IsValid()) {
@@ -1085,18 +1100,35 @@ void NativeProbeHost::CloseStream() {
   if (!queue_ || closing_) {
     return;
   }
+  // The last live reading of the page's words, before they can stop moving.
+  ReadQueueClaims();
   // After this no producer claims a slot: a push is refused and counted, so
   // the slots the drain below must reach are exactly those claimed before it,
   // and a record pushed after it is a counted drop instead of a write into a
-  // mapping nobody reads.
-  queue_->Close();
+  // mapping nobody reads. The number it returns is the only exact end of the
+  // stream's numbers.
+  closed_next_ = queue_->Close();
   closing_ = true;
+  // How many slots the page says it claimed. An honest producer is never more
+  // than a queue's capacity ahead of the browser, so the drain looks at no more
+  // than that however large the page's words say the backlog is, and counts
+  // the rest as unpublished slots.
+  const std::uint64_t claimed = queue_->ClaimedSlots();
+  closed_slots_left_ = std::min<std::uint64_t>(claimed, kNativeProbeQueueCapacity);
+  const std::uint64_t excess = claimed - closed_slots_left_;
+  unpublished_total_ = excess > std::numeric_limits<std::uint64_t>::max() - unpublished_total_
+                           ? std::numeric_limits<std::uint64_t>::max()
+                           : unpublished_total_ + excess;
+  closed_yields_left_ = kClosedDrainYieldBudget;
 }
 
 void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   // Records the renderer already queued, and drops it has not reported, are
   // this configuration's evidence: publish them before the mapping goes.
   disabling_ = true;
+  // Records the previous span's closed queue refused a number: reported if the
+  // renderer got as far as the queue this one replaces, and then let go.
+  ReportClosedTakes(/*final=*/true);
   CloseStream();
   Drain();
   disabling_ = false;
@@ -1106,6 +1138,15 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   // Last, so it counts everything this configuration's stream carried. A
   // browser-internal renderer's host cleared its queue in the drain above.
   EmitStreamEnd(*renderer_exited_ ? NativeStreamEndReason::kProcessExit : reason);
+  // The queue this host just ended keeps its mapping when the stream goes on
+  // in another span (the renderer takes its new queue some time after the
+  // browser made it, and the records it takes numbers for in between are
+  // counted only in this header).
+  if (queue_ && reason == NativeStreamEndReason::kReconfigured && !*renderer_exited_ &&
+      closed_next_ != 0 && queue_mapping_.IsValid()) {
+    retired_mapping_ = std::move(queue_mapping_);
+    retired_queue_ = queue_;
+  }
   wasm_epoch_lifetime_.reset();
   if (wasm_capture_epoch_ != std::numeric_limits<std::uint64_t>::max())
     ++wasm_capture_epoch_;
@@ -1126,9 +1167,15 @@ void NativeProbeHost::Disable(const NativeStreamEndReason reason) {
   unpublished_total_ = 0;
   popped_records_ = 0;
   excluded_records_ = 0;
+  foreign_records_ = 0;
   mojo_received_ = 0;
   lowest_number_seen_ = 0;
   highest_number_seen_ = 0;
+  first_sequence_seen_ = 0;
+  next_sequence_seen_ = 0;
+  closed_next_ = 0;
+  closed_slots_left_ = 0;
+  closed_yields_left_ = 0;
   closing_ = false;
   queue_mapping_ = base::WritableSharedMemoryMapping();
   queue_region_ = base::UnsafeSharedMemoryRegion();
@@ -1167,6 +1214,11 @@ std::uint32_t NativeProbeHost::RendererOsPid() {
   return renderer_os_pid_;
 }
 
+std::uint32_t NativeProbeHost::StreamProcessId() {
+  const std::uint32_t pid = RendererOsPid();
+  return pid ? pid : anchor_.process_id;
+}
+
 bool NativeProbeHost::IsBrowserInternal() {
   if (!browser_internal_ && !session_->capture_browser_internal() &&
       IsNativeBrowserInternalProcess(renderer_process_id_)) {
@@ -1181,7 +1233,7 @@ void NativeProbeHost::ReportExclusions() {
     const std::uint64_t count = queue_->ExclusionCount(slot);
     if (count > reported_exclusions_[slot]) {
       reported_exclusions_[slot] = count;
-      session_->EmitExclusion(RendererOsPid(), NativeRendererExclusionClass(slot), count);
+      session_->EmitExclusion(StreamProcessId(), NativeRendererExclusionClass(slot), count);
     }
   }
 }
@@ -1231,14 +1283,14 @@ void NativeProbeHost::EmitWorkerRequest(NativeProbeEvent& event) {
   const bool extension = resolution.status == NativeTabResolution::Status::kExtension;
   if (extension && !(session_->capture_extension_traffic() && resolution.extension)) {
     excluded_requests_[excluded_next_++ % excluded_requests_.size()] = event.header.request_id;
-    session_->EmitExclusion(RendererOsPid(), kNativeExtensionWorkerExclusion,
+    session_->EmitExclusion(StreamProcessId(), kNativeExtensionWorkerExclusion,
                             ++extension_requests_excluded_);
     CountExcluded(event);
     return;
   }
   if (resolution.status == NativeTabResolution::Status::kNoPage) {
     excluded_requests_[excluded_next_++ % excluded_requests_.size()] = event.header.request_id;
-    session_->EmitExclusion(RendererOsPid(), kNativeServiceWorkerNoPageExclusion,
+    session_->EmitExclusion(StreamProcessId(), kNativeServiceWorkerNoPageExclusion,
                             ++no_page_requests_excluded_);
     CountExcluded(event);
     return;
@@ -1286,10 +1338,11 @@ void NativeProbeHost::Drain() {
   if (!queue_) {
     return;
   }
+  ReportClosedTakes(/*final=*/false);
   // The renderer is counted once as excluded; what it queued leaves with it.
   if (browser_internal_ || IsBrowserInternal()) {
     NativeProbeEvent discarded;
-    while (queue_->TryPop(discarded)) {
+    for (std::uint64_t popped = 0; popped < kDrainPopLimit && queue_->TryPop(discarded); ++popped) {
     }
     queue_->ClearNotificationPending();
     if (!disabling_) {
@@ -1299,9 +1352,12 @@ void NativeProbeHost::Drain() {
   }
 
   const auto frame_tabs = CurrentFrameTabs(renderer_process_id_);
+  std::uint64_t popped = 0;
   for (;;) {
+    ReadQueueClaims();
     NativeProbeEvent event;
-    while (PopNext(event)) {
+    while (popped < kDrainPopLimit && PopNext(event)) {
+      ++popped;
       anchor_ = {.valid = true,
                  .category = event.header.category,
                  .sequence_number = event.header.sequence_number,
@@ -1328,6 +1384,26 @@ void NativeProbeHost::Drain() {
     queue_->ClearNotificationPending();
     // After the clear, so a later count either is read here or wakes again.
     ReportExclusions();
+    // A closed stream has no later pass, and the page's words say nothing
+    // about whether it is empty: its drain ended at its own budget.
+    if (closing_) {
+      return;
+    }
+    if (popped >= kDrainPopLimit) {
+      // The page kept the queue full for as long as this call was allowed to
+      // run: go on in a task of its own, after whatever else is waiting.
+      if (!queue_->Empty()) {
+        base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+            FROM_HERE, base::BindOnce(
+                           [](const base::WeakPtr<NativeProbeHost>& host) {
+                             if (host) {
+                               host->Drain();
+                             }
+                           },
+                           weak_factory_.GetWeakPtr()));
+      }
+      return;
+    }
     if (queue_->Empty() || !queue_->MarkNotificationPending()) {
       return;
     }
@@ -1335,27 +1411,35 @@ void NativeProbeHost::Drain() {
 }
 
 bool NativeProbeHost::PopNext(NativeProbeEvent& event) {
-  if (PopFromQueue(event)) {
+  while (PopFromQueue(event)) {
     NoteNumberReceived(event);
-    return true;
+    if (IsOwnRecord(event)) {
+      return true;
+    }
+    // Counted as popped and refused; it is not emitted, and its number is not
+    // part of any range this stream reports.
+    ++foreign_records_;
   }
   return false;
+}
+
+bool NativeProbeHost::IsOwnRecord(const NativeProbeEvent& event) {
+  const std::uint32_t expected = StreamProcessId();
+  return expected == 0 ? event.header.process_id != 0 : event.header.process_id == expected;
 }
 
 void NativeProbeHost::NoteNumberReceived(const NativeProbeEvent& event) {
   ++popped_records_;
   const std::uint64_t number = event.header.sequence_number;
-  if (number == 0) {
+  // A record that names another process says nothing about this stream's
+  // numbers (PopNext counts it apart), and neither does one without a number.
+  if (number == 0 || !IsOwnRecord(event)) {
     return;
   }
   lowest_number_seen_ = lowest_number_seen_ ? std::min(lowest_number_seen_, number) : number;
   highest_number_seen_ = std::max(highest_number_seen_, number);
 }
 
-// Numbered records that arrived over Mojo for this configuration. The renderer
-// counts what it sent before sending, so the browser believes the smaller of
-// the two: a number the renderer claimed and the browser never received is
-// missing, not handed over.
 void NativeProbeHost::NoteMojoNumbersReceived(const std::uint64_t capture_epoch,
                                               const std::uint64_t count) {
   if (queue_ && capture_epoch && capture_epoch == wasm_capture_epoch_) {
@@ -1375,27 +1459,51 @@ bool NativeProbeHost::PopFromQueue(NativeProbeEvent& event) {
     return queue_->TryPop(event);
   }
   // A renderer that exited has no producer left that could still publish.
-  const std::uint32_t patience = *renderer_exited_ ? 0 : kUnpublishedSlotYields;
-  std::uint32_t waited = 0;
   for (;;) {
-    switch (queue_->TryPopClosed(event)) {
-      case NativeProbeQueue::ClosedPop::kPopped:
-        return true;
-      case NativeProbeQueue::ClosedPop::kDone:
-        return false;
-      case NativeProbeQueue::ClosedPop::kUnpublished:
-        if (waited < patience) {
-          ++waited;
-          base::PlatformThread::YieldCurrentThread();
-          continue;
-        }
-        // Its producer claimed it and never published it. The records behind
-        // it are published; the slot's own record is lost, and counted.
-        queue_->SkipUnpublished();
-        ++unpublished_total_;
-        waited = 0;
-        break;
+    // The browser's own count of slots left to look at, not the page's words:
+    // whatever they say, the drain ends here.
+    if (closed_slots_left_ == 0) {
+      return false;
     }
+    std::uint32_t waited = 0;
+    const std::uint32_t patience =
+        *renderer_exited_ ? 0 : std::min(kUnpublishedSlotYields, closed_yields_left_);
+    for (;;) {
+      switch (queue_->TryPopClosed(event)) {
+        case NativeProbeQueue::ClosedPop::kPopped:
+          --closed_slots_left_;
+          return true;
+        case NativeProbeQueue::ClosedPop::kDone:
+          closed_slots_left_ = 0;
+          return false;
+        case NativeProbeQueue::ClosedPop::kUnpublished:
+          if (waited < patience) {
+            ++waited;
+            --closed_yields_left_;
+            base::PlatformThread::YieldCurrentThread();
+            continue;
+          }
+          // Its producer claimed it and never published it. The records behind
+          // it are published; the slot's own record is lost, and counted.
+          queue_->SkipUnpublished();
+          ++unpublished_total_;
+          --closed_slots_left_;
+          break;
+      }
+      break;
+    }
+  }
+}
+
+void NativeProbeHost::ReadQueueClaims() {
+  const std::uint64_t first = queue_->FirstSequence();
+  if (first != 0 && (first_sequence_seen_ == 0 || first < first_sequence_seen_)) {
+    first_sequence_seen_ = first;
+  }
+  // A retired word keeps growing with the takes it refuses, so only a live
+  // reading says how far numbering had got.
+  if (!queue_->SequencesRetired()) {
+    next_sequence_seen_ = std::max(next_sequence_seen_, queue_->NextSequence());
   }
 }
 
@@ -1408,6 +1516,11 @@ void NativeProbeHost::ReportQueueDrops() {
   if (lost <= reported_dropped_events_ || !session_->IsActive()) {
     return;
   }
+  EmitQueueDropGap(lost - reported_dropped_events_);
+  reported_dropped_events_ = lost;
+}
+
+void NativeProbeHost::EmitQueueDropGap(const std::uint64_t weight) {
   NativeProbeEvent reference;
   if (anchor_.valid) {
     // The renderer's own stream: the gap repeats the last sequence number it
@@ -1430,31 +1543,64 @@ void NativeProbeHost::ReportQueueDrops() {
         static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw());
   }
   reference.header.session_id = session_->session_id();
-  session_->Emit(MakeNativeProbeGapEvent(reference, lost - reported_dropped_events_));
-  reported_dropped_events_ = lost;
+  session_->Emit(MakeNativeProbeGapEvent(reference, weight));
+}
+
+// The producer's takes the closed queue refused have no number, so no span
+// accounts for them: they are records that happened between this stream's
+// previous span and its new one. They are reported only once the renderer has
+// bound the new queue, which is when the stream went on and the interval
+// closed; a stream that never went on has no such interval to report.
+void NativeProbeHost::ReportClosedTakes(const bool final) {
+  if (!retired_queue_) {
+    return;
+  }
+  const bool continued = queue_ && queue_->FirstSequence() != 0;
+  if (!continued && !final) {
+    return;
+  }
+  if (continued && session_->IsActive()) {
+    const std::uint64_t unnumbered = retired_queue_->ClosedTakes();
+    if (unnumbered != 0) {
+      EmitQueueDropGap(unnumbered);
+    }
+  }
+  retired_queue_ = nullptr;
+  retired_mapping_ = base::WritableSharedMemoryMapping();
 }
 
 // What a stream end record says (protocol/native-stream-end-v1.md): the
 // renderer's shared words, each a claim, against what this host saw popped.
 // RendererStreamEndCounts holds the arithmetic.
 void NativeProbeHost::EmitStreamEnd(const NativeStreamEndReason reason) {
-  if (!queue_ || browser_internal_ || !session_->IsActive()) {
+  if (!queue_ || browser_internal_) {
     return;
   }
   // The stream this record ends is named by the pid its records carry. A host
   // that never saw one cannot name its stream.
-  const std::uint32_t stream_process_id = RendererOsPid() ? RendererOsPid() : anchor_.process_id;
+  const std::uint32_t stream_process_id = StreamProcessId();
   // After the closing drain, and after Close() retired the number word.
   NativeStreamObserved observed;
   observed.popped_records = popped_records_;
   observed.mojo_received = mojo_received_;
   observed.excluded_records = excluded_records_;
-  observed.session_refused = session_->TakeRefusedEvents(stream_process_id);
+  observed.foreign_records = foreign_records_;
+  observed.session_refused =
+      session_->IsActive() ? session_->TakeRefusedEvents(stream_process_id) : 0;
   observed.lowest_number = lowest_number_seen_;
   observed.highest_number = highest_number_seen_;
+  observed.first_sequence_seen = first_sequence_seen_;
+  observed.next_sequence_seen = next_sequence_seen_;
+  observed.closed_next = closed_next_;
   const NativeStreamEndCounts counts = RendererStreamEndCounts(*queue_, observed);
   if (!stream_process_id || counts.first_sequence == 0) {
     // The renderer never bound this queue, so it issued no number against it.
+    return;
+  }
+  // The next span of this stream starts right after this one, whether or not
+  // a session is there to be told.
+  next_span_start_ = std::min(counts.last_sequence + 1, kNativeSequenceLimit);
+  if (!session_->IsActive()) {
     return;
   }
   session_->Emit(MakeNativeCaptureStreamEndEvent(

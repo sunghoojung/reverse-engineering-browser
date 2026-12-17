@@ -296,6 +296,8 @@ source_set("browser") {
     "common/native_probe_ipc.h",
     "common/native_request_stack.h",
     "common/native_runtime_snapshot_queue.h",
+    "common/native_session_expiry.h",
+    "common/native_session_expiry.h",
     "common/native_stream_ledger.h",
     "common/native_tab_link.h",
     "common/native_vm_dispatch.h",

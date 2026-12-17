@@ -52,11 +52,26 @@ struct NativeStreamEndCounts final {
   std::uint64_t burned_sequences = 0;
   // Events turned away at admission after taking a number.
   std::uint64_t refused_events = 0;
+  // Numbers whose records the browser left out on purpose by a session rule
+  // (extension workers and service workers no page used), counted by the
+  // browser alone. The field is 32 bits wide: what does not fit is refused,
+  // never excluded, so it cannot hide a loss (SplitExcluded).
+  std::uint32_t excluded_events = 0;
   // Numbers issued for events the process never handed over: it died with a
   // slot claimed and unwritten, or between taking a number and offering the
   // record.
   std::uint64_t unpublished_events = 0;
 };
+
+// Splits the numbers a stream left out on purpose into the 32-bit field the
+// record has for them and the rest, which the record counts as refused. The
+// caller adds the rest to refused_events.
+[[nodiscard]] inline std::uint64_t SplitExcluded(const std::uint64_t excluded,
+                                                 NativeStreamEndCounts& counts) noexcept {
+  constexpr std::uint64_t kField = 0xffffffffULL;
+  counts.excluded_events = static_cast<std::uint32_t>(excluded < kField ? excluded : kField);
+  return excluded - counts.excluded_events;
+}
 
 // The browser's own stream as its end record counts it. The browser takes the
 // numbers `first` to `next - 1` and every one is a record it sent (`sent`, of
@@ -114,6 +129,7 @@ struct NativeStreamEndCounts final {
   put(2, kNativeCaptureStreamEndPayloadSize, 2);
   put(4, static_cast<std::uint16_t>(reason), 2);
   put(8, stream_process_id, 4);
+  put(12, counts.excluded_events, 4);
   put(16, counts.first_sequence, 8);
   put(24, counts.last_sequence, 8);
   put(32, counts.queue_drops, 8);

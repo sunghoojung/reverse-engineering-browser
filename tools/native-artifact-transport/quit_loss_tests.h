@@ -63,10 +63,16 @@ std::uint64_t Number(const std::map<std::string, std::string>& fields, const std
 // Starts the broker client against a scripted broker that reads and then
 // stalls, and returns the emitter the session handed it.
 struct BrokerScenario {
-  BrokerScenario(const std::string& root, const std::string& name)
+  using HoldPoint = reb::NativeProbeSocketClient::WriterHoldPoint;
+  // `hold` keeps the writer from its first pass until the test moves or lifts
+  // it, so the test decides what the ring and the spill hold when it starts.
+  BrokerScenario(const std::string& root,
+                 const std::string& name,
+                 const HoldPoint hold = HoldPoint::kNone)
       : broker(root + "/" + name + ".sock") {
     ConfigureBrokerSwitches(root, root + "/" + name + ".sock",
                             reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kCanvas));
+    reb::NativeProbeSocketClient::Get().HoldWriterForTesting(hold);
     Require(reb::NativeProbeSocketClient::Get().StartFromCommandLine(), "session start");
     broker.Accept();
     broker.StartReading();
@@ -316,9 +322,21 @@ void CheckQuitBoundedSpill(const std::string& root) {
 // says what it could not send, and the page is never asked to wait.
 void CheckQuitStalled(const std::string& root) {
   StderrCapture capture(root + "/stderr.txt");
-  BrokerScenario scenario(root, "stalled");
+  auto& client = reb::NativeProbeSocketClient::Get();
+  using Hold = BrokerScenario::HoldPoint;
+  BrokerScenario scenario(root, "stalled", Hold::kBeforePass);
   scenario.broker.Pause();
+  // The writer is held, so the ring fills and the rest spills, as a page that
+  // outruns the broker leaves them. Then its first pass takes the spill out and
+  // pops a batch of the ring, and stops there before it sends anything: the
+  // records are in the ring, in the batch and in the spill the pass took out,
+  // which is where a pass that is blocked on a full socket holds them.
   EmitFromThreads(scenario.emit, 60, 3, 10'000);
+  Require(client.SpillChunkCountForTesting() > 0,
+          "the spill holds records the ring had no room for");
+  client.HoldWriterForTesting(Hold::kAfterBatchTaken);
+  Require(WaitFor([&] { return client.WriterWaitingForTesting() == Hold::kAfterBatchTaken; }),
+          "the writer's pass took the spill and a batch out");
   const auto started = Clock::now();
   reb::NativeProbeSocketClient::Get().FlushAtQuit(base::Milliseconds(500));
   const auto waited = std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - started);
@@ -327,21 +345,63 @@ void CheckQuitStalled(const std::string& root) {
   Require(
       !loss.empty() && loss.at("reason") == "quit_flush_timeout" && loss.at("sent") == "unknown",
       "a quit that gave up says so on stderr");
-  // Everything offered was held by the ring, the spill or the writer's batch,
-  // so the count is the whole of it, short only by what the two socket buffers
-  // had already taken. Those hold a few hundred kilobytes at most and their
-  // size varies from run to run (and with load), so the bound is generous: a
-  // count that forgot the ring (8,160 records) or the spill (about 20,000)
-  // would miss by far more.
-  constexpr std::uint64_t kSocketBufferRecords = 4096;
-  Require(Number(loss, "lost") <= 30'000 && Number(loss, "lost") >= 30'000 - kSocketBufferRecords,
+  // Nothing was sent: every record offered was in the ring, in the batch the
+  // pass popped or in the spill it took out, and the count is the whole of it,
+  // to the record. A count that read the ring after the batch was popped but
+  // before the batch was counted would be a batch short, and one that forgot
+  // the spill the pass held would be about 21,000 short.
+  Require(Number(loss, "lost") == 30'000,
           "it counts what it could not send: lost=" + loss.at("lost") + " ring=" + loss.at("ring") +
               " spill=" + loss.at("spill") + " in_flight=" + loss.at("in_flight"));
   // Let the writer finish before the process goes.
+  client.HoldWriterForTesting(Hold::kNone);
   scenario.broker.Resume();
   Require(WaitFor([&] { return scenario.broker.Eof(); }), "the writer ends once the broker reads");
   std::cout << "PASS broker writer: a quit against a stalled broker returns after "
             << waited.count() << " ms and counts " << loss.at("lost") << " unsent records\n";
+}
+
+// The broker dies after the writer's pass took the spill out and before it sent
+// anything. The spill the pass holds is counted with the rest: a failed ring
+// send does not forget the records it took out of the spill.
+void CheckLostBrokerAfterSpillTaken(const std::string& root) {
+  StderrCapture capture(root + "/stderr.txt");
+  auto& client = reb::NativeProbeSocketClient::Get();
+  using Hold = BrokerScenario::HoldPoint;
+  BrokerScenario scenario(root, "taken", Hold::kBeforePass);
+  auto& session = reb::NativeProbeSession::Get();
+  scenario.broker.Pause();
+  constexpr std::uint32_t kThreads = 3;
+  constexpr std::uint64_t kPerThread = 10'000;
+  EmitFromThreads(scenario.emit, 60, kThreads, kPerThread);
+  const std::size_t chunks = client.SpillChunkCountForTesting();
+  Require(chunks > 0, "the spill holds records the ring had no room for");
+  client.HoldWriterForTesting(Hold::kAfterSpillTaken);
+  Require(WaitFor([&] { return client.WriterWaitingForTesting() == Hold::kAfterSpillTaken; }),
+          "the writer's pass took the spill out");
+  scenario.broker.Kill();
+  client.HoldWriterForTesting(Hold::kNone);
+  Require(RunBrowserUntil([&session] { return session.stop_calls.load() == 1; }),
+          "the lost broker stops the session");
+  const auto line = FieldsOf(capture.Finish(), "REB_TRANSPORT_LOSS ");
+  Require(!line.empty() && line.at("reason") == "broker_disconnected",
+          "the loss is written to stderr");
+  // The stopping session also writes the browser stream's end record, which
+  // has nowhere to go either.
+  const std::uint64_t offered = kThreads * kPerThread + 1;
+  const std::uint64_t lost = Number(line, "lost");
+  const std::uint64_t sent = Number(line, "sent");
+  Require(sent + lost == offered,
+          "every record offered was sent or counted as lost: sent=" + line.at("sent") +
+              " lost=" + line.at("lost") + " ring=" + line.at("ring") +
+              " spill=" + line.at("spill") + " in_flight=" + line.at("in_flight"));
+  // The ring holds at most 8,160 of them: what the pass took out of the spill
+  // is counted as unsent, in the writer's hands.
+  Require(Number(line, "in_flight") >= (kThreads * kPerThread - 8'160) - 4096,
+          "the spill the failed pass held is counted: in_flight=" + line.at("in_flight"));
+  std::cout << "PASS broker writer: a broker lost after the pass took the spill out counts "
+               "everything it held: sent="
+            << sent << " lost=" << lost << " in_flight=" << line.at("in_flight") << "\n";
 }
 
 // Nothing was started: a quit has nothing to flush and writes nothing.

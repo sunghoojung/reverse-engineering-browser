@@ -496,6 +496,8 @@ void NativeProbeHostGuestBoundary(reb::ArtifactReceiver& receiver) {
 }
 
 #include "probe_host_exit_test.h"
+#include "probe_host_hostile_test.h"
 #include "probe_host_renderer_test.h"
 #include "probe_host_stream_end_test.h"
 #include "probe_host_tab_links_test.h"
+#include "session_expiry_test.h"

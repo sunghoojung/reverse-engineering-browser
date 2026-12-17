@@ -26,7 +26,8 @@ inline constexpr std::uint32_t kNativeProbeQueueMagic = 0x52454251;
 // Version 4 adds the memory-cache counter after the scheme counters. Version 5
 // gives the enqueue position a closed bit: the browser ends a stream by setting
 // it, and no producer claims a slot afterwards, and puts the stream's sequence
-// numbers and their counts in the header's spare words. The size is unchanged.
+// numbers, their counts and the records a closed queue refused a number in the
+// header's spare words. The size is unchanged.
 inline constexpr std::uint16_t kNativeProbeQueueVersion = 5;
 // More headroom for bursts that overflowed 1,024 slots; not a no-loss guarantee.
 // A producer that stays ahead of the consumer can still drop.
@@ -77,31 +78,58 @@ inline std::uint64_t NativeProbeDropWeight(const NativeProbeEvent& event) noexce
   return count == 0 ? 1 : count;
 }
 
-// The top bit of a sequence word: set when numbering ended. Numbers never
-// reach it.
+// Bits of a sequence word. The low 62 bits are the next number to issue; no
+// stream gets near them (2^62 numbers), and a word a page process sets to
+// anything is only a claim about its own stream.
+//   not begun  the producer has not started numbering (a new word's state);
+//              takes are refused;
+//   retired    numbering ended (the browser closed the stream): takes are
+//              refused for good.
 inline constexpr std::uint64_t kNativeSequenceRetiredBit = std::uint64_t{1} << 63;
+inline constexpr std::uint64_t kNativeSequenceNotBegunBit = std::uint64_t{1} << 62;
+inline constexpr std::uint64_t kNativeSequenceFlags =
+    kNativeSequenceRetiredBit | kNativeSequenceNotBegunBit;
+// The largest number a stream can issue; a count a page reports beyond it is
+// cut to it.
+inline constexpr std::uint64_t kNativeSequenceLimit = kNativeSequenceNotBegunBit - 1;
 
-// One word of sequence numbers: 0 before it begins, the next number to issue
-// while it runs, that number with the retired bit once it ends.
-[[nodiscard]] inline std::uint64_t NativeTakeSequences(std::atomic<std::uint64_t>& word,
-                                                       const std::uint64_t amount) noexcept {
-  std::uint64_t current = word.load(std::memory_order_relaxed);
-  for (;;) {
-    if (current == 0 || (current & kNativeSequenceRetiredBit) != 0 || amount == 0 ||
-        amount >= kNativeSequenceRetiredBit - current) {
-      return 0;
-    }
-    if (word.compare_exchange_weak(current, current + amount, std::memory_order_relaxed,
-                                   std::memory_order_relaxed)) {
-      return current;
-    }
+// Takes `amount` consecutive numbers from one word of sequence numbers and
+// returns the first, or 0 when the word has not begun or is retired. One
+// fetch_add: wait-free for every thread of the page, with no retry loop. A
+// take that finds a flag set is refused but has still added to the word, so
+// the word's low bits are final only in the value the retiring fetch_or
+// returned (NativeRetireSequences), never when read later. `previous` receives
+// what the word held, so the caller can tell a retired word from one that
+// never began.
+[[nodiscard]] inline std::uint64_t NativeTakeSequences(
+    std::atomic<std::uint64_t>& word,
+    const std::uint64_t amount,
+    std::uint64_t* const previous = nullptr) noexcept {
+  if (amount == 0 || amount >= kNativeSequenceNotBegunBit) {
+    return 0;
   }
+  const std::uint64_t first = word.fetch_add(amount, std::memory_order_relaxed);
+  if (previous) {
+    *previous = first;
+  }
+  return (first & kNativeSequenceFlags) != 0 ? 0 : first;
 }
 
+// Retires a word and returns the first number it had not issued, exactly: it
+// is the value of the RMW that set the bit, so every take before it counted
+// and every take after it saw the bit. `retired_here` is false when the word
+// was already retired, and then the number returned also holds the takes
+// refused since: it can only be too large, never too small. A word that never
+// began returns 0.
 [[nodiscard]] inline std::uint64_t NativeRetireSequences(
-    std::atomic<std::uint64_t>& word) noexcept {
-  return word.fetch_or(kNativeSequenceRetiredBit, std::memory_order_acq_rel) &
-         ~kNativeSequenceRetiredBit;
+    std::atomic<std::uint64_t>& word,
+    bool* const retired_here = nullptr) noexcept {
+  const std::uint64_t previous =
+      word.fetch_or(kNativeSequenceRetiredBit, std::memory_order_acq_rel);
+  if (retired_here) {
+    *retired_here = (previous & kNativeSequenceRetiredBit) == 0;
+  }
+  return (previous & kNativeSequenceNotBegunBit) != 0 ? 0 : previous & ~kNativeSequenceFlags;
 }
 
 // A bounded multi-producer, single-consumer queue stored directly in shared
@@ -172,14 +200,29 @@ class alignas(64) NativeProbeQueue final {
   // and counted as a drop, so what was claimed before Close() is exactly what
   // TryPopClosed() can reach. A producer that claimed a slot before it
   // publishes it as usual. Numbers first, so no number is taken for a record
-  // that can no longer be claimed. Idempotent.
-  void Close() noexcept {
-    static_cast<void>(RetireSequences());
+  // that can no longer be claimed. Idempotent. Returns the first number the
+  // producer had not issued: exact when this call retired the word (the value
+  // of the fetch_or that did it), and the only place that number can be read,
+  // because a take refused after it still adds to the word.
+  std::uint64_t Close() noexcept {
+    const std::uint64_t next = RetireSequences();
     static_cast<void>(enqueue_position_.fetch_or(kClosedBit, std::memory_order_acq_rel));
+    return next;
   }
 
   [[nodiscard]] bool IsClosed() const noexcept {
     return (enqueue_position_.load(std::memory_order_acquire) & kClosedBit) != 0;
+  }
+
+  // The slots the producer's own enqueue word says were claimed and not yet
+  // popped, read once when the browser closes the stream. Both words can be
+  // written by a page process, so this is a claim: an honest producer is never
+  // more than kNativeProbeQueueCapacity slots ahead of the consumer, and the
+  // host's drain stops there whatever this says.
+  [[nodiscard]] std::uint64_t ClaimedSlots() const noexcept {
+    const std::uint64_t claimed = enqueue_position_.load(std::memory_order_acquire) & ~kClosedBit;
+    const std::uint64_t popped = dequeue_position_.load(std::memory_order_relaxed);
+    return claimed > popped ? claimed - popped : 0;
   }
 
   // What TryPopClosed found at the head of a closed queue.
@@ -235,6 +278,25 @@ class alignas(64) NativeProbeQueue final {
     return TryClaim(position) != nullptr;
   }
 
+  // The words a page process can write, written as a hostile page would. For
+  // tests of what the browser does with a claim that has nothing behind it.
+  void PageWritesPositionsForTesting(const std::uint64_t enqueue,
+                                     const std::uint64_t dequeue) noexcept {
+    enqueue_position_.store(enqueue, std::memory_order_release);
+    dequeue_position_.store(dequeue, std::memory_order_relaxed);
+  }
+  void PageWritesSequenceWordsForTesting(const std::uint64_t first,
+                                         const std::uint64_t next_word) noexcept {
+    first_sequence_.store(first, std::memory_order_relaxed);
+    next_sequence_.store(next_word, std::memory_order_release);
+  }
+  void PagePublishesSlotForTesting(const std::uint64_t position,
+                                   const NativeProbeEvent& event) noexcept {
+    Slot& slot = slots_[static_cast<std::size_t>(position) & kIndexMask];
+    slot.event = event;
+    slot.sequence.store(position + 1, std::memory_order_release);
+  }
+
   // Returns true only for the producer that changes the queue from an
   // unannounced to an announced state. That producer should send one Mojo
   // wake-up. Every producer must release-publish its slot through this RMW,
@@ -278,58 +340,98 @@ class alignas(64) NativeProbeQueue final {
   // The stream's sequence numbers live here, in shared memory, because the
   // process that issues them can die and the browser must still know the last
   // one it issued. The producer calls BeginSequences once, then takes every
-  // number with TakeSequences, from any thread; the browser reads FirstSequence
-  // and NextSequence after Close() has retired the word, when no taker can move
-  // it. A number is taken only for a record that is then offered to the
-  // stream, so the numbers of one span are first to NextSequence() - 1 and
-  // each is stored, counted below, or lost with the process.
+  // number with TakeSequences, from any thread. The browser reads FirstSequence
+  // and NextSequence at every drain pass while the stream is open, and takes
+  // the number the stream ended at from what Close() returns: a take refused
+  // after the word is retired still adds to it, so a later reading is only an
+  // upper bound. A number is taken only for a record that is then offered to
+  // the stream, so the numbers of one span are first to that end - 1 and each
+  // is stored, counted below, or lost with the process.
   //
   // The words are written by a page process, so the browser treats every one
   // as a claim: it cannot make a stream read complete (a stream end record
   // that disagrees with what was stored reads incomplete), only incomplete.
   // first == 0 means no producer ever began.
   void BeginSequences(const std::uint64_t first) noexcept {
-    if (first == 0) {
+    if (first == 0 || first > kNativeSequenceLimit) {
       return;
     }
     first_sequence_.store(first, std::memory_order_relaxed);
     // Only from "never begun": a word the browser already retired stays
-    // retired, and the producer's takers get no number.
-    std::uint64_t expected = 0;
-    static_cast<void>(next_sequence_.compare_exchange_strong(
-        expected, first, std::memory_order_release, std::memory_order_relaxed));
+    // retired, and the producer's takers get no number. Takes refused before
+    // this have added to the low bits, which this replaces.
+    std::uint64_t current = next_sequence_.load(std::memory_order_relaxed);
+    while ((current & kNativeSequenceNotBegunBit) != 0 &&
+           (current & kNativeSequenceRetiredBit) == 0) {
+      if (next_sequence_.compare_exchange_weak(current, first, std::memory_order_release,
+                                               std::memory_order_relaxed)) {
+        return;
+      }
+    }
   }
 
   // Takes `amount` consecutive numbers and returns the first, or 0 when the
-  // stream has not begun or is retired. Lock-free: a thread retries only when
-  // another took a number between its read and its exchange.
+  // stream has not begun or is retired. Wait-free: one fetch_add, with no
+  // retry loop in the page.
   [[nodiscard]] std::uint64_t TakeSequences(const std::uint64_t amount) noexcept {
     return NativeTakeSequences(next_sequence_, amount);
   }
 
+  // A producer whose take the retired word refused, and that has no later
+  // queue to retry on, counts the records it lost here (the counter does,
+  // once, so a take that moved to the next queue is not counted twice).
+  void NoteClosedTakes(const std::uint64_t amount) noexcept {
+    static_cast<void>(closed_takes_.fetch_add(amount, std::memory_order_relaxed));
+  }
+
   // Ends numbering and returns the first number not issued, 0 if none began.
-  // Idempotent: a later call returns the same value.
-  [[nodiscard]] std::uint64_t RetireSequences() noexcept {
-    return NativeRetireSequences(next_sequence_);
+  // Exact only for the call that retired the word (`retired_here`); a later
+  // call also counts the takes refused since, so it can be too large.
+  [[nodiscard]] std::uint64_t RetireSequences(bool* const retired_here = nullptr) noexcept {
+    return NativeRetireSequences(next_sequence_, retired_here);
   }
 
   // For host tests that hand one queue object to a second configuration, which
   // the browser never does (every configuration has a new queue): numbering
   // begins again, and the ring keeps what it holds.
-  void ReopenSequencesForTesting() noexcept { next_sequence_.store(0, std::memory_order_release); }
+  void ReopenSequencesForTesting() noexcept {
+    next_sequence_.store(kNativeSequenceNotBegunBit, std::memory_order_release);
+  }
 
   [[nodiscard]] std::uint64_t FirstSequence() const noexcept {
     return first_sequence_.load(std::memory_order_relaxed);
   }
 
-  // The first number the producer had not issued when this was read; final
-  // once the word is retired.
+  // The first number the producer had not issued when this was read, 0 if it
+  // had not begun. Live only: after the word is retired, refused takes keep
+  // adding to it, and the number that ended the stream is the one Close()
+  // returned. The browser reads this at every drain pass, so its own highest
+  // reading survives a page that lowers the word later.
   [[nodiscard]] std::uint64_t NextSequence() const noexcept {
-    return next_sequence_.load(std::memory_order_acquire) & ~kNativeSequenceRetiredBit;
+    const std::uint64_t word = next_sequence_.load(std::memory_order_acquire);
+    return (word & kNativeSequenceNotBegunBit) != 0 ? 0 : word & ~kNativeSequenceFlags;
   }
 
   [[nodiscard]] bool SequencesRetired() const noexcept {
     return (next_sequence_.load(std::memory_order_acquire) & kNativeSequenceRetiredBit) != 0;
+  }
+
+  // Records the retired word refused a number: events that happened after the
+  // browser ended this queue's stream and before the producer bound the next
+  // one (or never). In records, not numbers: they have none.
+  [[nodiscard]] std::uint64_t ClosedTakes() const noexcept {
+    return closed_takes_.load(std::memory_order_relaxed);
+  }
+
+  // The number the browser says the stream after this one starts at: written
+  // by the browser, before it shares the queue, to the final number of the
+  // queue it replaces. A producer that finds its previous queue already retired
+  // cannot read that number from it (see NativeRetireSequences).
+  void SetStartHint(const std::uint64_t first) noexcept {
+    start_hint_.store(first, std::memory_order_relaxed);
+  }
+  [[nodiscard]] std::uint64_t StartHint() const noexcept {
+    return start_hint_.load(std::memory_order_relaxed);
   }
 
   // What the producer did with numbers it took, in numbers, each counted once
@@ -447,7 +549,7 @@ class alignas(64) NativeProbeQueue final {
   // line with fields no one writes after construction, so a reader of those
   // pays nothing.
   std::atomic<std::uint64_t> first_sequence_{0};
-  std::atomic<std::uint64_t> next_sequence_{0};
+  std::atomic<std::uint64_t> next_sequence_{kNativeSequenceNotBegunBit};
   std::atomic<std::uint64_t> dropped_numbers_{0};
   std::atomic<std::uint64_t> refused_numbers_{0};
   std::atomic<std::uint64_t> mojo_numbers_{0};
@@ -458,7 +560,11 @@ class alignas(64) NativeProbeQueue final {
   alignas(64) std::atomic<std::uint64_t> dequeue_position_{0};
   [[maybe_unused]] std::array<std::byte, 56> dequeue_padding_{};
   alignas(64) std::atomic<std::uint64_t> dropped_{0};
-  [[maybe_unused]] std::array<std::byte, 56> dropped_padding_{};
+  // Beside the drop count because both are written only on a refusal or at
+  // configuration, never on the path that takes a number.
+  std::atomic<std::uint64_t> closed_takes_{0};
+  std::atomic<std::uint64_t> start_hint_{0};
+  [[maybe_unused]] std::array<std::byte, 40> dropped_padding_{};
   alignas(64) std::atomic<bool> notification_pending_{false};
   [[maybe_unused]] std::array<std::byte, 63> notification_padding_{};
   alignas(64) std::array<std::atomic<std::uint64_t>, kNativeRendererExclusionSlots> excluded_{};

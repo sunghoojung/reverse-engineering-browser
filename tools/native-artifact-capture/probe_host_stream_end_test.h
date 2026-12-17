@@ -99,7 +99,9 @@ void NativeProbeHostStreamEnd() {
           "The end record gives the numbers 1 to 4: 3 stored and the slot's as unpublished");
     Check(base::test_yields - yields == 256,
           "A producer that may still publish gets a bounded number of yields, then is skipped");
-    Check(stream->Take() == 0 && stream->queue->NextSequence() == 5,
+    // The refused take still adds to the word, so the record's count is the
+    // number the close returned, never a later reading.
+    Check(stream->Take() == 0 && stream->queue->NextSequence() == 6,
           "No number is taken after the close, so the count the record gave is final");
     stream->host.reset();
     Check(events.size() == 5, "A host that already ended its stream writes no second end record");

@@ -309,6 +309,29 @@ std::size_t NativeProbeSocketClient::SpillChunkCountForTesting() {
   return spill_chunks_;
 }
 
+void NativeProbeSocketClient::HoldWriterForTesting(const WriterHoldPoint point) {
+  hold_point_for_testing_.store(point, std::memory_order_release);
+  if (point == WriterHoldPoint::kNone) {
+    wakeup_.Signal();
+  }
+}
+
+NativeProbeSocketClient::WriterHoldPoint NativeProbeSocketClient::WriterWaitingForTesting() const {
+  return waiting_point_for_testing_.load(std::memory_order_acquire);
+}
+
+void NativeProbeSocketClient::WaitWhileHeldForTesting(const WriterHoldPoint point) {
+  if (hold_point_for_testing_.load(std::memory_order_acquire) != point) {
+    return;
+  }
+  waiting_point_for_testing_.store(point, std::memory_order_release);
+  while (hold_point_for_testing_.load(std::memory_order_acquire) == point &&
+         connected_.load(std::memory_order_acquire)) {
+    base::PlatformThread::Sleep(base::Milliseconds(1));
+  }
+  waiting_point_for_testing_.store(WriterHoldPoint::kNone, std::memory_order_release);
+}
+
 void NativeProbeSocketClient::CountLostAfterClose(const NativeProbeEvent& event) noexcept {
   const std::uint64_t weight = NativeProbeDropWeight(event);
   std::uint64_t lost = lost_after_close_.load(std::memory_order_relaxed);
@@ -415,6 +438,7 @@ NativeProbeEvent NativeProbeSocketClient::MakeTransportGap(
 void NativeProbeSocketClient::Run() {
   base::TimeTicks next_file_poll;
   while (connected_.load(std::memory_order_acquire)) {
+    WaitWhileHeldForTesting(WriterHoldPoint::kBeforePass);
     wakeup_.TimedWait(base::Milliseconds(250));
     pollfd connection{socket_descriptor_, static_cast<short>(POLLIN), 0};
     const int connection_status = poll(&connection, 1, 0);
@@ -510,10 +534,20 @@ bool NativeProbeSocketClient::SendQueued() {
   {
     base::AutoLock lock(spill_lock_);
     spill.swap(spill_);
+    // The records leave the spill and enter the writer's hands in one step
+    // under the lock, so a quit that gives up while the ring send below is
+    // blocked counts them (CollectUnsent reads the spill under this lock, the
+    // holds after it): a record is never in neither.
+    std::uint64_t taken = 0;
+    for (const SpillChunkPointer& chunk : spill) {
+      taken += chunk->size;
+    }
+    writer_holds_.fetch_add(taken, std::memory_order_release);
     // Each spilled record's producer released this lock after claiming its
     // earlier ring slots, so the position read here lies past all of them.
     fence = queue_.EnqueuePosition();
   }
+  WaitWhileHeldForTesting(WriterHoldPoint::kAfterSpillTaken);
   if (!SendRing(fence)) {
     // The spill taken above was not sent either, and this pass owns it now:
     // count it, or the records in it would vanish with the connection.
@@ -522,11 +556,6 @@ bool NativeProbeSocketClient::SendQueued() {
     }
     return false;
   }
-  std::uint64_t taken = 0;
-  for (const SpillChunkPointer& chunk : spill) {
-    taken += chunk->size;
-  }
-  writer_holds_.fetch_add(taken, std::memory_order_relaxed);
   for (std::size_t index = 0; index < spill.size(); ++index) {
     const SpillChunk& chunk = *spill[index];
     std::size_t sent_bytes = 0;
@@ -565,11 +594,21 @@ bool NativeProbeSocketClient::SendRing(const std::uint64_t fence) {
   const std::uint64_t limit = std::max(fence, queue_.DequeuePosition() + kNativeProbeQueueCapacity);
   std::array<NativeProbeEvent, kSocketBatchCapacity> batch;
   for (;;) {
+    // The holds are raised for a whole batch before any slot is popped and cut
+    // back to what was popped, so a quit that gives up reads every popped
+    // record either in the ring (before the pop) or in the holds (after it),
+    // never in neither. It may read a batch twice for a moment, and never
+    // too few. The fence orders the raise before every pop's position store
+    // that CollectUnsent reads.
+    writer_holds_.fetch_add(kSocketBatchCapacity, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
     std::size_t batch_size = 0;
     while (batch_size < batch.size() && queue_.DequeuePosition() < limit &&
            queue_.TryPop(batch[batch_size])) {
       ++batch_size;
     }
+    WaitWhileHeldForTesting(WriterHoldPoint::kAfterBatchTaken);
+    writer_holds_.fetch_sub(kSocketBatchCapacity - batch_size, std::memory_order_relaxed);
     if (batch_size == 0) {
       if (queue_.DequeuePosition() >= fence) {
         return true;
@@ -579,7 +618,6 @@ bool NativeProbeSocketClient::SendRing(const std::uint64_t fence) {
       continue;
     }
     std::size_t sent_bytes = 0;
-    writer_holds_.fetch_add(batch_size, std::memory_order_relaxed);
     if (!SendAll(socket_descriptor_, base::as_bytes(base::span(batch).first(batch_size)), true,
                  &sent_bytes)) {
       const std::size_t whole = sent_bytes / sizeof(NativeProbeEvent);
@@ -706,7 +744,10 @@ NativeProbeSocketClient::TransportLoss NativeProbeSocketClient::CollectUnsent(
     const std::uint64_t enqueued = queue_.EnqueuePosition();
     const std::uint64_t dequeued = queue_.DequeuePosition();
     loss.ring = enqueued > dequeued ? enqueued - dequeued : 0;
-    loss.in_flight = writer_holds_.load(std::memory_order_relaxed);
+    // After the position: a record popped before it was read had its batch
+    // added to the holds first (SendRing), so none falls between the two.
+    std::atomic_thread_fence(std::memory_order_acquire);
+    loss.in_flight = writer_holds_.load(std::memory_order_acquire);
   }
   loss.after_close = lost_after_close_.load(std::memory_order_relaxed);
   return loss;
@@ -837,6 +878,11 @@ std::size_t NativeProbeSocketClient::SetSpillChunkLimitForTesting(std::size_t) {
 std::size_t NativeProbeSocketClient::SpillChunkCountForTesting() {
   return 0;
 }
+void NativeProbeSocketClient::HoldWriterForTesting(WriterHoldPoint) {}
+NativeProbeSocketClient::WriterHoldPoint NativeProbeSocketClient::WriterWaitingForTesting() const {
+  return WriterHoldPoint::kNone;
+}
+void NativeProbeSocketClient::WaitWhileHeldForTesting(WriterHoldPoint) {}
 void NativeProbeSocketClient::Emit(const NativeProbeEvent&) noexcept {}
 void NativeProbeSocketClient::ArtifactChannelLost() noexcept {}
 void NativeProbeSocketClient::Enqueue(const NativeProbeEvent&) noexcept {}

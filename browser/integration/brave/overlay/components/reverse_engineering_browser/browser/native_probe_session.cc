@@ -15,6 +15,7 @@
 #include "base/no_destructor.h"
 #include "base/process/process_handle.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
@@ -27,6 +28,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
+#include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest_adapter.h"
 #include "content/public/browser/render_process_host.h"
 #include "ipc/ipc_channel_proxy.h"
@@ -284,7 +286,24 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
     host->Configure(session_id, category_mask, expires_at_monotonic_ns, capture_canvas_images,
                     capture_request_content_.load());
   }
+  // The deadline ends the session here too: the broker stops reading shortly
+  // after it while this browser runs on, so every stream says it ended.
+  if (const auto delay = NativeSessionExpiryDelayNs(now, expires_at_monotonic_ns);
+      delay && base::SequencedTaskRunner::HasCurrentDefault()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce([](const std::uint64_t id) { NativeProbeSession::Get().ExpireSession(id); },
+                       session_id),
+        base::Nanoseconds(static_cast<std::int64_t>(*delay)));
+  }
   return true;
+}
+
+void NativeProbeSession::ExpireSession(const std::uint64_t session_id) noexcept {
+  if (!IsActive() || this->session_id() != session_id) {
+    return;
+  }
+  StopSession(NativeStreamEndReason::kSessionExpired);
 }
 
 bool NativeProbeSession::KeepsJsInvocationSlots(

@@ -113,7 +113,9 @@ bool CheckNativeConsoleMessages() {
 }
 
 bool CheckNativeQueueLimits() {
-  reb::NativeProbeQueue queue;
+  // Three megabytes: on the heap, not the stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
   reb::NativeProbeEvent event;
   for (std::uint64_t sequence = 1; sequence <= reb::kNativeProbeQueueCapacity; ++sequence) {
     event.header.sequence_number = sequence;
@@ -273,7 +275,9 @@ bool CheckNativeQueueClose() {
 // retires the word so no number is taken after it; what became of a number is
 // counted beside it.
 bool CheckNativeQueueSequences() {
-  reb::NativeProbeQueue queue;
+  // Three megabytes: on the heap, not the stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
   if (queue.FirstSequence() != 0 || queue.NextSequence() != 0 || queue.TakeSequences(1) != 0) {
     return false;
   }
@@ -293,28 +297,50 @@ bool CheckNativeQueueSequences() {
     return false;
   }
   // Ending the numbering keeps the count, issues nothing more, and cannot be
-  // undone by a producer that begins again.
-  if (queue.RetireSequences() != 9 || !queue.SequencesRetired() || queue.RetireSequences() != 9 ||
-      queue.TakeSequences(1) != 0 || queue.NextSequence() != 9) {
+  // undone by a producer that begins again. The number it returns is exact for
+  // the call that retired the word. A take refused afterwards still adds to the
+  // word, so a later reading is too large and says so (retired_here false): the
+  // browser keeps the number its own retiring call returned.
+  bool retired_here = false;
+  if (queue.RetireSequences(&retired_here) != 9 || !retired_here || !queue.SequencesRetired() ||
+      queue.RetireSequences(&retired_here) != 9 || retired_here || queue.TakeSequences(1) != 0 ||
+      queue.NextSequence() != 10 || queue.RetireSequences(&retired_here) != 10 || retired_here) {
     return false;
   }
   queue.BeginSequences(40);
-  if (queue.TakeSequences(1) != 0 || queue.NextSequence() != 9 || !queue.SequencesRetired()) {
+  if (queue.TakeSequences(1) != 0 || !queue.SequencesRetired()) {
+    return false;
+  }
+  // The refused takes are the producer's own count to report, apart from the
+  // word: a record with no number is one nothing else counts.
+  if (queue.ClosedTakes() != 0) {
+    return false;
+  }
+  queue.NoteClosedTakes(3);
+  if (queue.ClosedTakes() != 3) {
     return false;
   }
   // Closing the queue retires the word too, in the order that leaves no number
   // taken for a record that cannot be claimed.
-  reb::NativeProbeQueue closing;
+  // Three megabytes: on the heap, not the stack.
+  const auto closing_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& closing = *closing_owner;
   closing.BeginSequences(1);
   if (closing.TakeSequences(2) != 1) {
     return false;
   }
-  closing.Close();
-  if (!closing.SequencesRetired() || closing.TakeSequences(1) != 0 || closing.NextSequence() != 3) {
+  if (closing.Close() != 3 || !closing.SequencesRetired() || closing.TakeSequences(1) != 0) {
+    return false;
+  }
+  // A second close also counts the take refused since, so it is one too large:
+  // the number the first close returned is the exact one, and the one to keep.
+  if (closing.Close() != 4) {
     return false;
   }
   // A queue the browser retired before the renderer began it stays empty.
-  reb::NativeProbeQueue unbegun;
+  // Three megabytes: on the heap, not the stack.
+  const auto unbegun_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& unbegun = *unbegun_owner;
   static_cast<void>(unbegun.RetireSequences());
   unbegun.BeginSequences(7);
   if (unbegun.TakeSequences(1) != 0 || unbegun.NextSequence() != 0 ||
@@ -323,7 +349,9 @@ bool CheckNativeQueueSequences() {
   }
 
   // What became of numbers is counted in numbers, once each, beside them.
-  reb::NativeProbeQueue counted;
+  // Three megabytes: on the heap, not the stack.
+  const auto counted_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& counted = *counted_owner;
   counted.BeginSequences(1);
   reb::NativeProbeEvent numbered;
   numbered.header.sequence_number = 1;
@@ -375,16 +403,22 @@ bool CheckNativeQueueSequences() {
     return false;
   }
   // The browser ends the stream first: no number is issued until the next
-  // queue is bound, and the record is in no stream.
-  second_queue->Close();
-  if (counter.fetch_add(1, std::memory_order_relaxed) != 0 || second_queue->NextSequence() != 9) {
+  // queue is bound, and the record is in no stream. The queue counts it, once,
+  // for the browser to report; the number the close returned is the exact end.
+  const std::uint64_t second_final = second_queue->Close();
+  if (second_final != 9 || counter.fetch_add(1, std::memory_order_relaxed) != 0 ||
+      second_queue->ClosedTakes() != 1 || first_queue->ClosedTakes() != 0) {
     return false;
   }
-  // The next queue was retired by the browser before the renderer began it:
+  // The browser tells the next queue where the stream goes on: the page cannot
+  // read that from the queue it finds already retired (the refused take
+  // moved its word). The next queue was retired before the renderer began it:
   // numbering continues past it with the same rule, and issues nothing.
-  third_queue->Close();
+  third_queue->SetStartHint(second_final);
+  static_cast<void>(third_queue->Close());
   counter.Bind(third_queue.get());
-  if (third_queue->FirstSequence() != 9 || counter.fetch_add(1, std::memory_order_relaxed) != 0) {
+  if (third_queue->FirstSequence() != 9 || counter.fetch_add(1, std::memory_order_relaxed) != 0 ||
+      third_queue->ClosedTakes() != 1) {
     return false;
   }
   counter.NoteUnadmitted();
@@ -394,6 +428,20 @@ bool CheckNativeQueueSequences() {
   // Binding nothing changes nothing.
   counter.Bind(nullptr);
   if (third_queue->NextSequence() != 0) {
+    return false;
+  }
+  // A page that retires its own queue (the browser has not) reads the exact
+  // end itself, hint or not; one that finds it retired without a hint starts
+  // where it last knew numbering stood, and the hint corrects that.
+  reb::NativeSequenceCounter alone;
+  const auto own_queue = std::make_unique<reb::NativeProbeQueue>();
+  const auto next_queue = std::make_unique<reb::NativeProbeQueue>();
+  alone.Bind(own_queue.get());
+  if (alone.fetch_add(5, std::memory_order_relaxed) != 1) {
+    return false;
+  }
+  alone.Bind(next_queue.get());
+  if (next_queue->FirstSequence() != 6) {
     return false;
   }
 
@@ -437,7 +485,9 @@ bool CheckNativeQueueSequences() {
 }
 
 bool CheckNativeQueueNotifications(const std::uint64_t iterations) {
-  reb::NativeProbeQueue queue;
+  // Three megabytes: on the heap, not the stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
   std::barrier iteration_barrier(2);
   // The end barrier publishes these results; the next start barrier prevents
   // the producer from changing them until the consumer has inspected them.
@@ -483,7 +533,9 @@ bool CheckNativeQueueNotifications(const std::uint64_t iterations) {
 }
 
 bool CheckNativeQueueProducers() {
-  reb::NativeProbeQueue queue;
+  // Three megabytes: on the heap, not the stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
   constexpr std::size_t kProducerCount = 4;
   constexpr std::uint64_t kEventsPerProducer = 100'000;
   std::atomic<std::size_t> producers_done{0};
@@ -529,7 +581,9 @@ bool CheckNativeQueueProducers() {
 }
 
 bool MeasureNativeQueueReuse(const std::uint64_t iterations) {
-  reb::NativeProbeQueue queue;
+  // Three megabytes: on the heap, not the stack.
+  const auto queue_owner = std::make_unique<reb::NativeProbeQueue>();
+  reb::NativeProbeQueue& queue = *queue_owner;
   reb::NativeProbeEvent event;
   constexpr std::uint64_t kBatchSize = 32;
   std::uint64_t produced = 0;

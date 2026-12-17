@@ -1062,6 +1062,13 @@ void NativeArtifactCaptureSink::FlushPendingWork(const std::string_view guest_re
 }
 
 void NativeArtifactCaptureSink::FailArtifactsInFlight(const std::string& detail) {
+  // The receiver has not answered these, and the session that can record them
+  // ends now, so the record is written while it can be: it says the verdict
+  // had not arrived (`detail`), which is all the browser knows. The receiver
+  // may still store the artifact, so a later accepted verdict is not reported
+  // (nothing is settled twice) and the artifact store is what says whether
+  // the artifact is there. Waiting for the answer would hold the browser
+  // sequence for as long as the receiver takes.
   // Settling can run a hook that offers another transfer, so the map is taken
   // first and the hooks see an empty one.
   std::map<std::uint64_t, PendingContext> ending;

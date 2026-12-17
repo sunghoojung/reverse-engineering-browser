@@ -51,6 +51,7 @@ void StreamEndMatchesContractVectors() {
       counts.queue_drops = number("queue_drops");
       counts.burned_sequences = number("burned_sequences");
       counts.refused_events = number("refused_events");
+      counts.excluded_events = static_cast<std::uint32_t>(number("excluded_events"));
       counts.unpublished_events = number("unpublished_events");
       const NativeProbeEvent made = reb::MakeNativeCaptureStreamEndEvent(
           kSession, 9, 10, 41, 3, static_cast<std::uint32_t>(number("stream_process_id")),
@@ -74,7 +75,7 @@ void StreamEndMatchesContractVectors() {
           ("The core refuses the vector the contract says to refuse: " + name).c_str());
     ++refused;
   }
-  Check(reproduced >= 10 && refused >= 8,
+  Check(reproduced >= 11 && refused >= 8,
         "The overlay test reads every vector of the contract file");
   std::cout << "PASS the overlay's capture_stream_end encoder reproduces " << reproduced
             << " fixed vectors byte for byte and the core refuses the " << refused

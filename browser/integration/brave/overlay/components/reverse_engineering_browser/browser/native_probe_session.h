@@ -74,6 +74,11 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   // final drops are known.
   void StopSession(NativeStreamEndReason reason = NativeStreamEndReason::kCleanStop,
                    bool write_browser_end = true) noexcept;
+  // The session's time is over: ends every stream with reason session_expired
+  // (the broker waits for those records, which a session that ends by its
+  // deadline otherwise never gets). Does nothing for a session that already
+  // ended, or a later one. Run by the timer StartSession arms.
+  void ExpireSession(std::uint64_t session_id) noexcept;
   // The browser stream's end record was written, or taken for the writer to
   // send: a stream ends once.
   [[nodiscard]] bool BrowserEndWritten() const noexcept {

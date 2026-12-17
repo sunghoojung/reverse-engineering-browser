@@ -1090,6 +1090,123 @@ def receiver_with_open_streams(session, artifact_ids):
     return child
 
 
+class SocketReceiver:
+    """The real receiver in socket mode, as the launcher runs it, and the browser's end of it."""
+
+    def __init__(self, session):
+        self.session = session
+        self.directory = tempfile.mkdtemp(prefix="reb-r-", dir="/tmp")
+        self.path = os.path.join(self.directory, "r.sock")
+        self.token = os.path.join(self.directory, "token")
+        descriptor = os.open(self.token, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        os.write(descriptor, (os.urandom(32).hex() + "\n").encode())
+        os.close(descriptor)
+        self.child = subprocess.Popen(
+            [session.tools.receiver, "--store", str(session.artifacts), "--socket", self.path,
+             "--token-file", self.token, "--session-id", str(SESSION)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        deadline = time.monotonic() + 10
+        while not os.path.exists(self.path):
+            assert self.child.poll() is None, self.child.stderr.read()
+            assert time.monotonic() < deadline, "the receiver did not listen"
+            time.sleep(0.01)
+
+    def send_and_close(self, data):
+        """The browser's last artifacts: connect, authenticate, send and go away without reading
+        one acknowledgment."""
+        client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        client.connect(self.path)
+        token = bytes.fromhex(Path(self.token).read_text().strip())
+        client.sendall(struct.pack("<IHHQ32s16s", SocketBroker.HELLO_MAGIC, 1, 64, SESSION, token,
+                                   bytes(16)))
+        client.sendall(data)
+        client.close()
+
+    def wait_until_stopped_by_the_system(self):
+        """SIGSTOP is asynchronous: a connection sent before the process stopped may be accepted."""
+        deadline = time.monotonic() + 10
+        while True:
+            state = subprocess.run(["ps", "-o", "stat=", "-p", str(self.child.pid)],
+                                   capture_output=True, text=True, check=False).stdout.strip()
+            if state.startswith("T"):
+                return
+            assert time.monotonic() < deadline, f"the receiver did not stop (state {state!r})"
+            time.sleep(0.01)
+
+    def finish(self, timeout=20):
+        try:
+            self.child.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            raise AssertionError("the receiver did not stop") from None
+        finally:
+            if self.child.poll() is None:
+                self.child.kill()
+        return self.child.returncode
+
+    def cleanup(self):
+        if self.child.poll() is None:
+            self.child.kill()
+            self.child.wait(timeout=10)
+        shutil.rmtree(self.directory, ignore_errors=True)
+
+
+def browser_frames(tools):
+    """Three artifacts for the session, as the browser writes them to the receiver."""
+    return subprocess.run([tools.artifact_producer, "--session-id", str(SESSION)], capture_output=True,
+                          timeout=30, check=True).stdout
+
+
+def receiver_serves_a_connection_it_had_not_accepted(tools, folder):
+    """The browser connected and sent its last three artifacts, then SIGTERM reached a receiver
+    that had not accepted the connection yet. Dropping it lost three artifacts with a clean stop
+    record, which the verdict could not see; the receiver now serves it before it stops."""
+    session = Session(tools, folder)
+    session.configure()
+    assert session.broker(stream(1, 24)) == 0
+    receiver = SocketReceiver(session)
+    try:
+        receiver.child.send_signal(signal.SIGSTOP)
+        receiver.wait_until_stopped_by_the_system()
+        receiver.send_and_close(browser_frames(tools))
+        receiver.child.send_signal(signal.SIGTERM)
+        receiver.child.send_signal(signal.SIGCONT)
+        assert receiver.finish() == 0
+    finally:
+        receiver.cleanup()
+    manifest = (session.artifacts / "manifest.jsonl").read_text().splitlines()
+    assert len(manifest) == 3, manifest
+    stop = session.stop_record("artifacts/receiver-stop-v1.json")
+    assert (stop["state"], stop["reason"], stop["artifacts"]["accepted"]) == \
+        ("stopped", "stop_signal", 3), stop
+    assert stop["connections"] == 1, stop
+    verdict = read(session)
+    assert verdict["verdict"] == "complete", verdict["causes"]
+
+
+def receiver_reads_what_a_closed_connection_sent(tools, folder):
+    """A browser that wrote three artifacts and was killed cannot read acknowledgments. The
+    frames are in the connection, so the receiver reads them all, whatever the first
+    acknowledgment did."""
+    session = Session(tools, folder)
+    session.configure()
+    assert session.broker(stream(1, 24)) == 0
+    receiver = SocketReceiver(session)
+    try:
+        receiver.send_and_close(browser_frames(tools))
+        manifest = session.artifacts / "manifest.jsonl"
+        deadline = time.monotonic() + 10
+        while not (manifest.exists() and len(manifest.read_text().splitlines()) == 3):
+            assert time.monotonic() < deadline, "the receiver stored fewer than three artifacts"
+            time.sleep(0.02)
+        receiver.child.send_signal(signal.SIGTERM)
+        assert receiver.finish() == 0
+    finally:
+        receiver.cleanup()
+    stop = session.stop_record("artifacts/receiver-stop-v1.json")
+    assert (stop["state"], stop["artifacts"]["accepted"]) == ("stopped", 3), stop
+    assert read(session)["verdict"] == "complete"
+
+
 def restarted_receiver_keeps_what_an_earlier_run_lost(tools, folder):
     """A receiver killed with streams open, restarted and killed again, then restarted once more:
     the streams the second removed and the kills are still in the record the third writes."""
@@ -1304,6 +1421,8 @@ def main() -> int:
                  excluded_events_are_a_named_exclusion_only_with_a_record,
                  connection_that_delivered_nothing, deadline_judges_a_record_by_its_own_time,
                  restarted_receiver_keeps_what_an_earlier_run_lost,
+                 receiver_serves_a_connection_it_had_not_accepted,
+                 receiver_reads_what_a_closed_connection_sent,
                  killed_receivers_partial_streams_are_counted]
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="reb-completeness-") as folder:

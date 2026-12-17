@@ -64,9 +64,14 @@ connection. Socket mode then keeps the listener and
 accepts a later authenticated connection; the browser reconnects within a
 bounded budget and records an `artifact_channel_lost` gap if it cannot. The live
 launcher stops the listener explicitly when the browser session ends.
-`SIGTERM` or `SIGINT` stops it at once, even while the browser's authenticated
-connection stays open and idle, which has no receive timeout; an artifact still
-arriving is not stored.
+`SIGTERM` or `SIGINT` stops it even while the browser's authenticated
+connection stays open and idle, which has no receive timeout, but not before it
+has read what the browser already sent: a connection that is waiting to be
+accepted is accepted, and each connection is read to its end or until the
+browser has been quiet for 250 ms, within 3 s of the signal (the launcher gives
+the receiver 5 s). A browser that was killed after it wrote its artifacts can no
+longer read acknowledgments; the receiver stops acknowledging and still reads
+and stores the rest, then counts the connection as not clean in its stop record.
 
 Response bodies, request bodies, full request targets and Canvas data URLs are
 rejected by default.

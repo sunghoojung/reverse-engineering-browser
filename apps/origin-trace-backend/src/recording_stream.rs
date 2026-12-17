@@ -32,4 +32,4 @@ pub mod wasm_map;
 pub mod words;
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

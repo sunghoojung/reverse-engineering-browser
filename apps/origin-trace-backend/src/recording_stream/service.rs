@@ -208,11 +208,8 @@ fn work(inner: Weak<Inner>) {
             {
                 continue;
             }
-            match reader.build(Some(SLICE)) {
-                Ok(report) => {
-                    worked |= !report.reached_end && report.error.is_none();
-                }
-                Err(_) => {}
+            if let Ok(report) = reader.build(Some(SLICE)) {
+                worked |= !report.reached_end && report.error.is_none();
             }
         }
         drop(inner);

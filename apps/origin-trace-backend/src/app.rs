@@ -17,6 +17,9 @@ mod invocation_sites;
 mod library;
 mod native;
 mod query;
+mod recording;
+#[cfg(test)]
+mod recording_tests;
 mod requests;
 mod response;
 mod session;
@@ -320,6 +323,9 @@ pub struct App {
     gaps: Arc<crate::gap_tally::GapTally>,
     /// Each kept session's flow graph fold, advanced as the stores grow.
     flow_graph: Arc<crate::flow_graph::Graphs>,
+    /// The recording streams of the session, one reader each and one index
+    /// worker; `capture clear` removes them with the evidence.
+    recordings: Arc<crate::recording_stream::service::Service>,
     /// Researcher Wasm function names, reread only when the library changes.
     wasm_names: Arc<crate::wasm_names::Cache>,
     /// The Analyst library's last ETag and the file state it was computed
@@ -434,6 +440,7 @@ impl App {
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
+            recordings: Arc::default(),
             wasm_names: Arc::default(),
             analyst_etag: Arc::default(),
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
@@ -586,6 +593,11 @@ impl App {
             "/api/events" => return self.events_route(q, headers).await,
             "/api/requests" => return self.requests_route(q, raw_query, headers).await,
             "/api/backend-map" => return self.backend_map_route(q, raw_query, headers).await,
+            "/api/recording/streams" => self.recording_streams_route(q).await?,
+            "/api/recording/functions" => self.recording_functions_route(q).await?,
+            "/api/recording/steps" => self.recording_steps_route(q).await?,
+            "/api/recording/site" => self.recording_site_route(q).await?,
+            "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;
                 let query = request_index::RequestQuery::parse_export(
@@ -839,6 +851,12 @@ impl App {
             let mut index = self.requests.clone().lock_owned().await;
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
+            // A recording is captured evidence: it goes with the events, and
+            // so does the index built from it.
+            let (recordings, folder) = (
+                self.recordings.clone(),
+                self.options.store.parent().map(std::path::PathBuf::from),
+            );
             self.blocking(move || {
                 index.discard()?;
                 indexes
@@ -851,7 +869,13 @@ impl App {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clear();
-                evidence::clear_stores(&paths)
+                evidence::clear_stores(&paths)?;
+                if let Some(folder) = folder {
+                    recordings.clear(&folder).map_err(|error| {
+                        Error::new(500, format!("Clear removed the events but not the recording: {error}. Clear again to finish."))
+                    })?;
+                }
+                Ok(())
             })
             .await?;
         } else {

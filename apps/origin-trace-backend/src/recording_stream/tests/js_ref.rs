@@ -169,7 +169,7 @@ fn operand_count(id: u8) -> usize {
 }
 
 fn pad8(v: &mut Vec<u8>) {
-    while v.len() % 8 != 0 {
+    while !v.len().is_multiple_of(8) {
         v.push(0);
     }
 }
@@ -334,7 +334,7 @@ impl World {
                 self.w.record(
                     0x10,
                     number as u64,
-                    &[number as u64 | 1 << 32, 0 | 100 << 32, blob, 0],
+                    &[number as u64 | 1 << 32, 100 << 32, blob, 0],
                 );
                 self.js.fns.push(Rc::new((f, enc)));
                 number
@@ -375,9 +375,7 @@ impl World {
                     return Ok(acc);
                 }
                 After::Next(next) => pc = next,
-                After::Fail(e) => match self.js_raise(f, enc, pc, e)? {
-                    handler => pc = handler,
-                },
+                After::Fail(e) => pc = self.js_raise(f, enc, pc, e)?,
             }
         }
     }

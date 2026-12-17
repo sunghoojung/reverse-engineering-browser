@@ -325,7 +325,7 @@ fn javascript_streams_answer_the_same_questions() {
     assert_eq!(looping[0].outcomes, [(1, 40)]);
     assert_eq!(summary.callees.len(), 1);
     assert_eq!(summary.callees[0].count, 40);
-    assert_eq!(summary.function.script_id.is_some(), true);
+    assert!(summary.function.script_id.is_some());
 }
 
 fn summary_text(reader: &StreamReader) -> String {

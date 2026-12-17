@@ -116,6 +116,22 @@ a synthetic browser peer. The
 recipes are in the [agent cookbook](../../docs/development/agent-cookbook.md)
 and the [`reb-api-workflow` skill](../../.agents/skills/reb-api-workflow/SKILL.md).
 
+## Recording streams
+
+`src/recording_stream/` reads `recording/` of a session
+([contract](../../protocol/native-recording-stream-v1.md)): the container
+(`source`, chunks of 2,097,152 words with bounded memory), the cursor and
+registry (`cursor`, `registry`), the walker that runs the stored Wasm and
+JavaScript against the stream (`walk*`, with `wasm_map` and `js_code` decoding
+the stored code), the outside input records (`inputs`), the index
+(`index`, `build`: SQLite checkpoints of the frame stack beside the stream in
+`recording-index/`), the verifier (`verify`) and the queries (`query`,
+`service`). `src/app/recording.rs` serves them; see
+[Recording streams](../../protocol/http-api.md). The stream stays the only
+authority: an index that is missing, damaged or from another version is
+rebuilt, and a stream is never changed. Tests carry their own stream writer and
+executor (`src/recording_stream/tests/`) and share no code with the reader.
+
 ## Native Wasm observations
 
 See [native-wasm-dispatch-v1](../../protocol/native-wasm-dispatch-v1.md). Runtime

@@ -639,7 +639,8 @@ fn damaged_records_are_refused_at_the_word() {
 /// decoded past; the stream is then not fully understood.
 #[test]
 fn an_unknown_sub_kind_is_visible_and_decoding_goes_on() {
-    let cases: Vec<(&str, Box<dyn Fn(&mut S)>)> = vec![
+    type Case = (&'static str, Box<dyn Fn(&mut S)>);
+    let cases: Vec<Case> = vec![
         (
             "host_write sub-kind 40",
             Box::new(|s| {

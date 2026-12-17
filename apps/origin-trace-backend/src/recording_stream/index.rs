@@ -347,9 +347,11 @@ impl Index {
             .query_map([], |r| {
                 let bytes: Vec<u8> = r.get(2)?;
                 let imports = bytes
-                    .chunks_exact(8)
+                    .as_chunks::<8>()
+                    .0
+                    .iter()
                     .map(|c| {
-                        let word = u64::from_le_bytes(c.try_into().unwrap());
+                        let word = u64::from_le_bytes(*c);
                         if word == u64::MAX {
                             Import::Host
                         } else {
@@ -803,7 +805,7 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
     out.extend_from_slice(&s.last_realm.to_le_bytes());
     out.push(s.realm_named as u8);
     out.extend_from_slice(&s.ambiguous_callers.to_le_bytes());
-    out.extend_from_slice(&s.ended.map_or(u64::MAX, |e| e).to_le_bytes());
+    out.extend_from_slice(&s.ended.unwrap_or(u64::MAX).to_le_bytes());
     out.extend_from_slice(&(s.frames.len() as u32).to_le_bytes());
     for f in &s.frames {
         out.push((f.kind == FrameKind::Js) as u8);

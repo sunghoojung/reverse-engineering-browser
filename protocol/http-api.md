@@ -1629,6 +1629,64 @@ access, `--omit-content` keeps every field and, as for every result, replaces
 strings longer than the summary limit, such as `limitations` and a very long
 route template.
 
+## Recording streams
+
+A session started with `complete_recording` keeps `recording/` beside its event
+store ([contract](native-recording-stream-v1.md)). Five read-only operations
+(effect `analysis`, listed at every permission level) read it through the
+reader in `apps/origin-trace-backend/src/recording_stream/`. The answers carry
+no source, bytecode, module bytes or values. A Wasm function is named by its
+module's SHA-256 (`get_artifacts` filters on `sha256`), module number, function
+index and module offset; a JavaScript function by its number, script, literal
+and source range, a step by bytecode offset and source position. The stream
+keeps the values behind the content permission, and a step list never shows one.
+
+A request never waits for an index. The reader indexes each stream in the
+background (`recording-index/<stream>.sqlite` beside `recording/`, user-only,
+rebuilt from the stream when it is missing or from another version) and every
+answer carries `index` (`words`, `indexed_words`, `indexed_steps`, `checkpoints`,
+`complete`) so a caller sees how much of the stream the counts cover. A stream
+still being written is read up to the last word it holds.
+
+- `GET /api/recording/streams` (`list_recording_streams`): each stream with the
+  manifest state and the verdict of the five conditions of a whole stream, each
+  with its state and the first failing word and bit; coverage bits (JavaScript,
+  Wasm, outside inputs: whole needs the first two); `ambiguous_callers`; counts
+  of outside input records, crossings left open and values lost, no value.
+  `recorded: false` for a session without a recording. A reason a stream is not
+  whole names the place. A kind or sub-kind of record this reader does not
+  decode is a failure of condition 5 ("this reader is older than the recording"),
+  never a skip.
+- `GET /api/recording/functions` (`get_recording_functions`): the functions a
+  stream ran with entry and step counts, paged by `next_cursor`, filtered by
+  `kind` and `id`; with `kind=wasm&id=&function=` or `kind=js&id=`, one function's
+  summary: every branch site with the count of each outcome (a loop's back edge
+  count is its iterations), callers and callees with counts.
+- `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
+  `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
+  `instruction`, with `next` (a step and how many of its items were returned)
+  to continue, or backward from `before_step` and `before_skip` with `previous`.
+  A start deep in a multi-gigabyte stream opens from the nearest checkpoint.
+  `limit` is 1 to 1000 and `budget_ms` 1 to 10000 (default 2000); a page the
+  budget cut short says `budget_exhausted` and `next` continues it.
+- `GET /api/recording/site` (`get_recording_site_executions`): every execution
+  of the instruction at one `offset` of one function (`kind`, `id`, `function`),
+  in order after `after_step`, with the decision a branch took. The index
+  says which stretches the function ran in; `exhausted` says every one was read,
+  otherwise `next_after_step` continues.
+- `GET /api/recording/locate` (`locate_recording_event`): the step, word and
+  frames at which the stream holds a copy of the event with `process_id` and
+  `sequence`. A Wasm frame whose function has returned to the embedder is not
+  shown; a JavaScript frame shows as the last entry words leave it, because the
+  stream records no JavaScript return.
+
+Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
+404 for a session without a recording, a stream not in it, or a function, site
+or event it does not show; 422 for a stream the reader cannot decode (the
+message names the reason, word and bit); 500 when the recording or the index
+cannot be read. `capture clear` removes `recording/` and `recording-index/`
+with the events; an evidence package never contains either.
+
 ## Cross-references
 
 `get_xrefs` (`GET /api/xrefs`) lists, for one selection, the evidence that points

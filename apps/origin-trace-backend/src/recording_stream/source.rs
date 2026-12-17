@@ -385,8 +385,8 @@ impl WordSource for StreamFiles {
                         format!("{}: {error}", chunk.path.display()),
                     )
                 })?;
-            for (slot, raw) in out[done..done + n].iter_mut().zip(bytes.chunks_exact(8)) {
-                *slot = u64::from_le_bytes(raw.try_into().unwrap());
+            for (slot, raw) in out[done..done + n].iter_mut().zip(bytes.as_chunks::<8>().0) {
+                *slot = u64::from_le_bytes(*raw);
             }
             done += n;
             at += n as u64;

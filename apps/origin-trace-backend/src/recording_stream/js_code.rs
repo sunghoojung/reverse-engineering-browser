@@ -309,7 +309,6 @@ impl JsCode {
             // Operand values of the first operands we use.
             let mut pos = op_off + 1;
             let mut first_value = 0i64;
-            let mut second_value = 0u32;
             let mut seen_const = false;
             let (mut table_start, mut table_len) = (0u32, 0u32);
             for (k, size) in sizes.iter().enumerate() {
@@ -336,10 +335,8 @@ impl JsCode {
                     Operand::UImm if info.class == JClass::Switch => table_len = word as u32,
                     _ => {}
                 }
-                second_value = second_value.max(0);
                 pos += *size as usize;
             }
-            let _ = second_value;
             ord_of[off] = insns.len() as u32;
             let (a, b) = if info.class == JClass::Switch {
                 (table_start, table_len)

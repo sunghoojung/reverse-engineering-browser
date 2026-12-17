@@ -91,7 +91,7 @@ pub struct InputSummary {
 }
 
 impl InputSummary {
-    pub fn to_text(&self) -> String {
+    pub fn to_text(self) -> String {
         let (word, reason) = self.first_lost.map_or((-1, 0), |(w, r)| (w as i64, r));
         format!(
             "{},{},{},{},{},{word},{reason}",

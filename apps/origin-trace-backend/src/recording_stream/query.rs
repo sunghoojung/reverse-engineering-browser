@@ -771,6 +771,7 @@ impl StreamReader {
             }
         }
         walker.run(&mut Stop(row.word))?;
+        walker.settle_returned_wasm()?;
         let stack = walker
             .frames
             .iter()

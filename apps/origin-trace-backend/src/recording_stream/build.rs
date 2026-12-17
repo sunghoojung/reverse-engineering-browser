@@ -12,7 +12,7 @@ use super::{
     inputs::InputSummary,
     registry::Registry,
     source::WordSource,
-    stats::{Bloom, EventRow, FnStat, Stats},
+    stats::{Bloom, EventRow, Stats},
     walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
     words::{Pos, kind},
 };
@@ -148,11 +148,12 @@ impl Sink for BuildSink<'_> {
             || self.events.len() > MAX_EVENTS;
         let late =
             self.deadline.is_some_and(|d| Instant::now() >= d) && (now, w.step) != self.began;
-        if (due || late) && (now != self.committed || w.step != self.committed_step) {
-            if let Err(error) = self.flush(w) {
-                self.failed = Some(error);
-                return Flow::Stop;
-            }
+        if (due || late)
+            && (now != self.committed || w.step != self.committed_step)
+            && let Err(error) = self.flush(w)
+        {
+            self.failed = Some(error);
+            return Flow::Stop;
         }
         if late {
             return Flow::Stop;
@@ -201,11 +202,7 @@ impl Sink for BuildSink<'_> {
             .edges
             .entry((caller_key, callee_key))
             .or_default() += 1;
-        self.stats
-            .funcs
-            .entry(callee_key)
-            .or_insert_with(FnStat::default)
-            .entered += 1;
+        self.stats.funcs.entry(callee_key).or_default().entered += 1;
         self.bloom.add(callee_key);
         Flow::Go
     }

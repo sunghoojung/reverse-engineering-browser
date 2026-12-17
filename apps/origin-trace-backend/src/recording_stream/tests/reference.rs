@@ -311,10 +311,7 @@ impl World {
         }
         self.w.record(0x22, fn_ref(inst, func), &[caller as u64]);
         let r = self.call(inst, func, Some(caller));
-        r.map_err(|e| {
-            self.flush_unwound();
-            e
-        })
+        r.inspect_err(|_| self.flush_unwound())
     }
 
     /// Runs one call from outside; the harness's own end of an exception.
@@ -650,7 +647,7 @@ impl World {
                 let v = Self::pop(fr) as u32;
                 let index = v.min(n);
                 let width = if self.ablate.table_min_one_bit {
-                    (32 - n.leading_zeros()).max(0)
+                    32 - n.leading_zeros()
                 } else {
                     symbol_width(n)
                 };

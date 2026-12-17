@@ -216,6 +216,9 @@ enum Patch {
     After(usize, usize),
 }
 
+/// A `br_table`-like op and the (kind, label depth, arena) targets it names.
+type TableTargets = (usize, Vec<(u8, u32, usize)>);
+
 fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
     let mut f = WasmFn {
         offsets: Vec::new(),
@@ -235,7 +238,7 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
     let mut patches: Vec<Patch> = Vec::new();
     let mut try_clauses: Vec<(usize, usize)> = Vec::new(); // (op ordinal, arena)
     let mut table_ops: Vec<(usize, Vec<usize>)> = Vec::new();
-    let mut tt_ops: Vec<(usize, Vec<(u8, u32, usize)>)> = Vec::new();
+    let mut tt_ops: Vec<TableTargets> = Vec::new();
     let err = |error: wasmparser::BinaryReaderError| bad(format!("function {index}: {error}"));
 
     let label = |stack: &[usize], depth: u32| -> Result<usize> {
@@ -447,10 +450,10 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
     }
     // An `if` without `else` goes to its `end` when false; with one, past the
     // `else`.
-    for at in 0..arena.len() {
-        if arena[at].kind == CtlKind::If {
-            let target = arena[at].else_ord.map_or(arena[at].end, |e| e + 1);
-            f.ops[arena[at].start as usize].a = target;
+    for ctl in &arena {
+        if ctl.kind == CtlKind::If {
+            let target = ctl.else_ord.map_or(ctl.end, |e| e + 1);
+            f.ops[ctl.start as usize].a = target;
         }
     }
     let n = f.ops.len();

@@ -3379,6 +3379,751 @@
         }
       }
     },
+    "/api/recording/streams": {
+      "get": {
+        "operationId": "list_recording_streams",
+        "summary": "List the recording streams of the session with their verdicts",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. ambiguous_callers counts JavaScript calls whose caller frame the stream does not settle. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [],
+        "responses": {
+          "200": {
+            "description": "The streams and their verdicts.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingStreams"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/service.rs",
+              "symbol": "list"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/functions": {
+      "get": {
+        "operationId": "get_recording_functions",
+        "summary": "List the functions a recording stream ran, or summarize one",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "wasm or js.",
+            "schema": {
+              "enum": [
+                "wasm",
+                "js"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Wasm: the module number the stream gives. JavaScript: the function number.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "function",
+            "in": "query",
+            "required": false,
+            "description": "Wasm function index; with kind wasm and id it asks for that function's summary.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "required": false,
+            "description": "The previous page's next_cursor.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[01]:[0-9]+:[0-9]+$"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of functions, or one function's summary (RecordingFunctionSummary).",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingFunctions"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/query.rs",
+              "symbol": "function_summary"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/steps": {
+      "get": {
+        "operationId": "get_recording_steps",
+        "summary": "Read the steps a recording stream executed, from any place",
+        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "detail",
+            "in": "query",
+            "required": false,
+            "description": "call, branch or instruction (default call).",
+            "schema": {
+              "enum": [
+                "call",
+                "branch",
+                "instruction"
+              ]
+            }
+          },
+          {
+            "name": "from_step",
+            "in": "query",
+            "required": false,
+            "description": "First step of a forward read (default 0). Not with from_word or before_step.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "from_word",
+            "in": "query",
+            "required": false,
+            "description": "Start at this stream word instead of a step. Not with from_step or before_step.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "skip",
+            "in": "query",
+            "required": false,
+            "description": "Items at from_step an earlier page returned already; copy next.skip.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "before_step",
+            "in": "query",
+            "required": false,
+            "description": "Read backward: the last items that stand before this step.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "before_skip",
+            "in": "query",
+            "required": false,
+            "description": "With before_step: items at that step that come first; copy previous.skip.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the read may walk, 1 to 10000 milliseconds (default 2000). A page the budget cut short says so and names where it goes on.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of steps with the cursors that continue it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingSteps"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/query.rs",
+              "symbol": "steps"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/site": {
+      "get": {
+        "operationId": "get_recording_site_executions",
+        "summary": "Find every execution of one instruction in a recording stream",
+        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": true,
+            "description": "wasm or js.",
+            "schema": {
+              "enum": [
+                "wasm",
+                "js"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": true,
+            "description": "Wasm: the module number the stream gives. JavaScript: the function number.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "function",
+            "in": "query",
+            "required": false,
+            "description": "Wasm function index (required for wasm, not allowed for js).",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": true,
+            "description": "Module offset or bytecode offset of the instruction.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "after_step",
+            "in": "query",
+            "required": false,
+            "description": "Only executions after this step.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Items wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long the read may walk, 1 to 10000 milliseconds (default 2000). A page the budget cut short says so and names where it goes on.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The executions of the site.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingSite"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/query.rs",
+              "symbol": "site"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
+    "/api/recording/locate": {
+      "get": {
+        "operationId": "locate_recording_event",
+        "summary": "Find where an event happened in a recording stream's execution",
+        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "process_id",
+            "in": "query",
+            "required": true,
+            "description": "The event's process ID.",
+            "schema": {
+              "type": "string",
+              "pattern": "^(0|[1-9][0-9]{0,9})$"
+            }
+          },
+          {
+            "name": "sequence",
+            "in": "query",
+            "required": true,
+            "description": "The event's sequence number.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Where the event stands.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingLocate"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/query.rs",
+              "symbol": "locate"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/requests/har": {
       "get": {
         "operationId": "export_requests_har",
@@ -27683,6 +28428,1171 @@
           },
           "notice": {
             "type": "string"
+          }
+        }
+      },
+      "RecordingFunction": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "kind",
+          "id",
+          "function",
+          "module_sha256",
+          "script_id",
+          "literal_id",
+          "source_start",
+          "source_end"
+        ],
+        "properties": {
+          "kind": {
+            "enum": [
+              "wasm",
+              "js"
+            ]
+          },
+          "id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "function": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "module_sha256": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[a-f0-9]{64}$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "script_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "literal_id": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_start": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "source_end": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "RecordingIndex": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "words",
+          "indexed_words",
+          "indexed_steps",
+          "checkpoints",
+          "complete"
+        ],
+        "properties": {
+          "words": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "indexed_words": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "indexed_steps": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "checkpoints": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "complete": {
+            "type": "boolean"
+          }
+        }
+      },
+      "RecordingVerdict": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "stream",
+          "verdict",
+          "whole",
+          "state",
+          "manifest_closed",
+          "words",
+          "conditions",
+          "first_failure",
+          "coverage",
+          "ambiguous_callers",
+          "frames_left",
+          "cut_at",
+          "ended_at",
+          "unknown_records",
+          "outside_inputs"
+        ],
+        "properties": {
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "verdict": {
+            "enum": [
+              "whole",
+              "not_whole",
+              "pending"
+            ]
+          },
+          "whole": {
+            "type": "boolean"
+          },
+          "state": {
+            "type": "string"
+          },
+          "manifest_closed": {
+            "type": "boolean"
+          },
+          "words": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "conditions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "number",
+                "name",
+                "state",
+                "message",
+                "word",
+                "bits"
+              ],
+              "properties": {
+                "number": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 5
+                },
+                "name": {
+                  "type": "string"
+                },
+                "state": {
+                  "enum": [
+                    "pass",
+                    "fail",
+                    "pending"
+                  ]
+                },
+                "message": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "word": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "bits": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "first_failure": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "condition",
+                  "word",
+                  "bits",
+                  "message"
+                ],
+                "properties": {
+                  "condition": {
+                    "type": "integer"
+                  },
+                  "word": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "bits": {
+                    "anyOf": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "message": {
+                    "type": "string"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "coverage": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "bits",
+                  "javascript",
+                  "wasm",
+                  "outside_inputs"
+                ],
+                "properties": {
+                  "bits": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "javascript": {
+                    "type": "boolean"
+                  },
+                  "wasm": {
+                    "type": "boolean"
+                  },
+                  "outside_inputs": {
+                    "type": "boolean"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ambiguous_callers": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "frames_left": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cut_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "ended_at": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unknown_records": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "outside_inputs": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "records",
+              "entities",
+              "crossings",
+              "open_crossings",
+              "values_lost",
+              "first_lost"
+            ],
+            "properties": {
+              "records": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "entities": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "crossings": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "open_crossings": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "values_lost": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "first_lost": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "prefixItems": [
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    ],
+                    "items": false,
+                    "minItems": 2
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        }
+      },
+      "RecordingStreams": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "recorded",
+          "streams"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-streams-v1"
+          },
+          "recorded": {
+            "type": "boolean"
+          },
+          "streams": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "stream",
+                "process_id",
+                "thread_id",
+                "thread_kind",
+                "state",
+                "manifest_words",
+                "verdict",
+                "progress",
+                "error"
+              ],
+              "properties": {
+                "stream": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "process_id": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thread_id": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "thread_kind": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "state": {
+                  "type": "string"
+                },
+                "manifest_words": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "verdict": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingVerdict"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "progress": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingIndex"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "error": {
+                  "anyOf": [
+                    {
+                      "type": "string"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          }
+        }
+      },
+      "RecordingFunctions": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "functions",
+          "next_cursor",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-functions-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "functions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "entered",
+                "steps"
+              ],
+              "properties": {
+                "function": {
+                  "$ref": "#/components/schemas/RecordingFunction"
+                },
+                "entered": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "steps": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            }
+          },
+          "next_cursor": {
+            "anyOf": [
+              {
+                "type": "string",
+                "pattern": "^[01]:[0-9]+:[0-9]+$"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingFunctionSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "summary",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-function-summary-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "summary": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function",
+              "entered",
+              "steps",
+              "branches",
+              "callers",
+              "callees",
+              "indexed_words"
+            ],
+            "properties": {
+              "function": {
+                "$ref": "#/components/schemas/RecordingFunction"
+              },
+              "entered": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "steps": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "branches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "offset",
+                    "outcomes",
+                    "loop_site",
+                    "source_position"
+                  ],
+                  "properties": {
+                    "offset": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "outcomes": {
+                      "type": "array",
+                      "items": {
+                        "type": "array",
+                        "prefixItems": [
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          },
+                          {
+                            "type": "integer",
+                            "minimum": 0
+                          }
+                        ],
+                        "items": false,
+                        "minItems": 2
+                      }
+                    },
+                    "loop_site": {
+                      "type": "boolean"
+                    },
+                    "source_position": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "callers": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "function",
+                    "count"
+                  ],
+                  "properties": {
+                    "function": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/RecordingFunction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              },
+              "callees": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "function",
+                    "count"
+                  ],
+                  "properties": {
+                    "function": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/components/schemas/RecordingFunction"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "count": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              },
+              "indexed_words": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingSteps": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "detail",
+          "items",
+          "next",
+          "previous",
+          "at_end",
+          "budget_exhausted",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-steps-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "detail": {
+            "enum": [
+              "call",
+              "branch",
+              "instruction"
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "step",
+                "word",
+                "bits",
+                "kind",
+                "depth",
+                "function",
+                "instance",
+                "offset",
+                "source_position",
+                "outcome",
+                "callee"
+              ],
+              "properties": {
+                "step": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "word": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "bits": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "kind": {
+                  "enum": [
+                    "instruction",
+                    "branch",
+                    "call",
+                    "return",
+                    "unwind",
+                    "tail_call"
+                  ]
+                },
+                "depth": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "function": {
+                  "$ref": "#/components/schemas/RecordingFunction"
+                },
+                "instance": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "offset": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "source_position": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "outcome": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "callee": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingFunction"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "next": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "step",
+                  "skip"
+                ],
+                "properties": {
+                  "step": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "skip": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "previous": {
+            "anyOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "step",
+                  "skip"
+                ],
+                "properties": {
+                  "step": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "skip": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "at_end": {
+            "type": "boolean"
+          },
+          "budget_exhausted": {
+            "type": "boolean"
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingSite": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "site",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-site-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "site": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function",
+              "offset",
+              "hits",
+              "next_after_step",
+              "exhausted",
+              "index_complete"
+            ],
+            "properties": {
+              "function": {
+                "$ref": "#/components/schemas/RecordingFunction"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "hits": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "step",
+                    "word",
+                    "bits",
+                    "depth",
+                    "outcome"
+                  ],
+                  "properties": {
+                    "step": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "word": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "bits": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "depth": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "outcome": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "next_after_step": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "exhausted": {
+                "type": "boolean"
+              },
+              "index_complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingLocate": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "located",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-locate-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "located": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "event",
+              "step",
+              "word",
+              "bits",
+              "stack"
+            ],
+            "properties": {
+              "event": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "process_id",
+                  "thread_id",
+                  "sequence",
+                  "category",
+                  "kind",
+                  "time_ns"
+                ],
+                "properties": {
+                  "process_id": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "thread_id": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "sequence": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "category": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "kind": {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  "time_ns": {
+                    "type": "integer",
+                    "minimum": 0
+                  }
+                }
+              },
+              "step": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "word": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "bits": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "stack": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "function",
+                    "instance",
+                    "offset",
+                    "source_position"
+                  ],
+                  "properties": {
+                    "function": {
+                      "$ref": "#/components/schemas/RecordingFunction"
+                    },
+                    "instance": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "offset": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "source_position": {
+                      "anyOf": [
+                        {
+                          "type": "integer",
+                          "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
           }
         }
       },

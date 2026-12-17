@@ -1,0 +1,366 @@
+//! The recording routes against a recording written beside the event store:
+//! each answer fits its contract schema, paging walks the executed
+//! instructions the independent writer recorded, errors say what is missing,
+//! and no answer carries a key that names content.
+
+use super::*;
+use crate::recording_stream::tests::{
+    files::{Disk, StreamSpec},
+    reader::looped,
+};
+use crate::validation;
+use clap::Parser;
+use serde_json::Value;
+
+async fn app_in(folder: &std::path::Path) -> Arc<App> {
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = folder.join("events.jsonl");
+    options.trace_store = folder.join("trace.jsonl");
+    options.signal_store = folder.join("signals.jsonl");
+    options.artifacts = folder.join("artifacts");
+    options.api_collection = folder.join("collection.json");
+    options.local_analyst = folder.join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    App::new(options, 0).await
+}
+
+/// The route, the schema its answer must fit, and the query.
+async fn ask(app: &App, route: &str, query: &str) -> Result<Value> {
+    let q = Query::new(query);
+    let (answer, schema) = match route {
+        "streams" => (
+            app.recording_streams_route(q).await,
+            "RecordingStreams".to_owned(),
+        ),
+        "functions" => {
+            let schema = if query.contains("&function=") || query.contains("kind=js&id=") {
+                "RecordingFunctionSummary"
+            } else {
+                "RecordingFunctions"
+            };
+            (app.recording_functions_route(q).await, schema.to_owned())
+        }
+        "steps" => (
+            app.recording_steps_route(q).await,
+            "RecordingSteps".to_owned(),
+        ),
+        "site" => (
+            app.recording_site_route(q).await,
+            "RecordingSite".to_owned(),
+        ),
+        "locate" => (
+            app.recording_locate_route(q).await,
+            "RecordingLocate".to_owned(),
+        ),
+        _ => unreachable!(),
+    };
+    let value = answer?;
+    validation::schema(&schema, &value, 500).unwrap_or_else(|error| {
+        panic!("{route}?{query} does not fit {schema}: {error:?}\n{value:#}")
+    });
+    keys_name_no_content(&value);
+    Ok(value)
+}
+
+/// The keys an MCP client withholds as content: none may name a field here.
+fn keys_name_no_content(value: &Value) {
+    const CONTENT: [&str; 23] = [
+        "original_source",
+        "transformed_source",
+        "deobfuscated_source",
+        "source_text",
+        "representation",
+        "bytecode",
+        "bytecode_preview",
+        "module_bytes",
+        "base64",
+        "disassembly",
+        "text",
+        "body",
+        "source",
+        "code",
+        "script",
+        "payload",
+        "content",
+        "hex",
+        "preview",
+        "literal",
+        "expression",
+        "raw",
+        "value",
+    ];
+    match value {
+        Value::Object(fields) => {
+            for (key, inner) in fields {
+                assert!(!CONTENT.contains(&key.as_str()), "{key} names content");
+                keys_name_no_content(inner);
+            }
+        }
+        Value::Array(items) => items.iter().for_each(keys_name_no_content),
+        _ => {}
+    }
+}
+
+fn status(result: Result<Value>) -> u16 {
+    result.expect_err("an error answer").status
+}
+
+#[tokio::test]
+async fn a_session_without_a_recording_says_so_and_names_no_stream() {
+    let folder = tempfile::tempdir().unwrap();
+    let app = app_in(folder.path()).await;
+    let streams = ask(&app, "streams", "").await.unwrap();
+    assert_eq!(streams["recorded"], false);
+    assert_eq!(streams["streams"], json!([]));
+    for (route, query) in [
+        ("functions", "stream=1"),
+        ("steps", "stream=1"),
+        ("site", "stream=1&kind=wasm&id=1&function=0&offset=0"),
+        ("locate", "stream=1&process_id=1&sequence=1"),
+    ] {
+        let answer = app_route(&app, route, query).await;
+        assert_eq!(status(answer), 404, "{route}");
+    }
+    app.stop().await;
+}
+
+/// The route without the schema check, for answers that are errors.
+async fn app_route(app: &App, route: &str, query: &str) -> Result<Value> {
+    let q = Query::new(query);
+    match route {
+        "streams" => app.recording_streams_route(q).await,
+        "functions" => app.recording_functions_route(q).await,
+        "steps" => app.recording_steps_route(q).await,
+        "site" => app.recording_site_route(q).await,
+        "locate" => app.recording_locate_route(q).await,
+        _ => unreachable!(),
+    }
+}
+
+#[tokio::test]
+async fn the_routes_walk_the_recorded_execution_and_refuse_what_is_not_asked_well() {
+    let (words, truth) = looped(3, 2);
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    let app = app_in(disk.session()).await;
+    // The index is built here, in small stretches, so a later read opens at a
+    // checkpoint and not at the start.
+    let reader = app.recordings.reader(disk.session(), 1).unwrap();
+    reader.set_checkpoint_interval(8);
+    reader.build(None).unwrap();
+
+    let streams = ask(&app, "streams", "").await.unwrap();
+    assert_eq!(streams["recorded"], true);
+    assert_eq!(streams["streams"].as_array().unwrap().len(), 1);
+    let stream = &streams["streams"][0];
+    assert_eq!(stream["stream"], 1);
+    assert_eq!(stream["verdict"]["verdict"], "whole", "{stream:#}");
+    assert_eq!(stream["progress"]["complete"], true);
+
+    // The functions the stream ran, then one function's counts.
+    let listed = ask(&app, "functions", "stream=1").await.unwrap();
+    let functions = listed["functions"].as_array().unwrap();
+    assert_eq!(functions.len(), 2, "{listed:#}");
+    assert!(listed["next_cursor"].is_null());
+    let module = functions[0]["function"]["id"].as_u64().unwrap();
+    let looping = functions
+        .iter()
+        .find(|f| f["function"]["function"] == 1)
+        .expect("the looping function");
+    assert_eq!(looping["entered"], 2);
+    let summary = ask(
+        &app,
+        "functions",
+        &format!("stream=1&kind=wasm&id={module}&function=1"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(summary["summary"]["entered"], 2);
+    let branches = summary["summary"]["branches"].as_array().unwrap();
+    let site = branches
+        .iter()
+        .find(|b| b["loop_site"] == true)
+        .expect("the loop's branch");
+    // Two entries of a loop that runs three times take its back edge twice.
+    assert_eq!(site["outcomes"], json!([[0, 2], [1, 4]]), "{site:#}");
+    assert_eq!(summary["summary"]["callees"][0]["function"]["function"], 0);
+    // A page of one function lists the rest by cursor.
+    let first = ask(&app, "functions", "stream=1&limit=1").await.unwrap();
+    assert_eq!(first["functions"].as_array().unwrap().len(), 1);
+    let cursor = first["next_cursor"].as_str().expect("a second page");
+    let second = ask(
+        &app,
+        "functions",
+        &format!("stream=1&limit=1&cursor={cursor}"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(second["functions"].as_array().unwrap().len(), 1);
+    assert_ne!(first["functions"][0], second["functions"][0]);
+
+    // Every executed instruction, in pages, equals what the writer ran.
+    let mut seen = Vec::new();
+    let mut query = "stream=1&detail=instruction&limit=7".to_owned();
+    loop {
+        let page = ask(&app, "steps", &query).await.unwrap();
+        for item in page["items"].as_array().unwrap() {
+            if item["kind"] == "instruction" {
+                seen.push((
+                    item["instance"].as_u64().unwrap() as u32,
+                    item["function"]["function"].as_u64().unwrap() as u32,
+                    item["offset"].as_u64().unwrap() as u32,
+                ));
+            }
+        }
+        match page["next"].as_object() {
+            Some(next) => {
+                query = format!(
+                    "stream=1&detail=instruction&limit=7&from_step={}&skip={}",
+                    next["step"], next["skip"]
+                )
+            }
+            None => break,
+        }
+    }
+    assert_eq!(seen, truth);
+
+    // The same walk backward from the end reads the same last page.
+    let back = ask(
+        &app,
+        "steps",
+        &format!(
+            "stream=1&detail=instruction&limit=5&before_step={}",
+            truth.len() + 10
+        ),
+    )
+    .await
+    .unwrap();
+    let last: Vec<_> = back["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["kind"] == "instruction")
+        .map(|i| i["offset"].as_u64().unwrap() as u32)
+        .collect();
+    assert!(!last.is_empty() && last.len() <= 5);
+    assert_eq!(
+        last,
+        truth[truth.len() - last.len()..]
+            .iter()
+            .map(|t| t.2)
+            .collect::<Vec<_>>()
+    );
+
+    // Calls and branches are coarser readings of the same walk.
+    let calls = ask(&app, "steps", "stream=1&detail=call&limit=1000")
+        .await
+        .unwrap();
+    assert_eq!(
+        calls["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|i| i["kind"] == "call")
+            .count(),
+        8
+    );
+    let branches = ask(&app, "steps", "stream=1&detail=branch&limit=1000")
+        .await
+        .unwrap();
+    assert!(
+        branches["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|i| i["kind"] == "branch")
+    );
+
+    // Every execution of one site, and the place of an event.
+    let hits = ask(
+        &app,
+        "site",
+        &format!(
+            "stream=1&kind=wasm&id={module}&function=1&offset={}&limit=2",
+            site["offset"]
+        ),
+    )
+    .await
+    .unwrap();
+    assert_eq!(hits["site"]["hits"].as_array().unwrap().len(), 2);
+    assert_eq!(hits["site"]["hits"][0]["outcome"], 1);
+    let located = ask(&app, "locate", "stream=1&process_id=501&sequence=101")
+        .await
+        .unwrap();
+    assert_eq!(located["located"]["event"]["sequence"], 101);
+    assert!(
+        located["located"]["stack"].as_array().unwrap().is_empty(),
+        "{located:#}"
+    );
+
+    // What is not asked well, and what is not there.
+    let bad = [
+        ("steps", "stream=1&detail=bytes"),
+        ("steps", "stream=1&before_step=5&from_step=2"),
+        ("steps", "stream=1&before_skip=1"),
+        ("steps", "stream=1&from_step=1&from_word=2"),
+        ("steps", "stream=1&budget_ms=0"),
+        ("steps", "stream=1&budget_ms=10001"),
+        ("steps", "stream=1&nonsense=1"),
+        ("steps", "stream=1&limit=nope"),
+        ("steps", ""),
+        ("functions", "stream=1&function=1"),
+        ("functions", "stream=1&kind=js&id=1&function=0"),
+        ("functions", "stream=1&cursor=bogus"),
+        ("functions", "stream=1&kind=x"),
+        ("site", "stream=1&id=1&function=0&offset=0"),
+        ("site", "stream=1&kind=js&id=1&function=0&offset=0"),
+        ("locate", "stream=1&process_id=1"),
+        ("streams", "stream=1"),
+    ];
+    for (route, query) in bad {
+        let answer = app_route(&app, route, query).await;
+        assert_eq!(status(answer), 400, "{route}?{query}");
+    }
+    let missing = [
+        ("steps", "stream=2"),
+        (
+            "functions",
+            &format!("stream=1&kind=wasm&id={module}&function=99"),
+        ),
+        ("locate", "stream=1&process_id=501&sequence=999"),
+        (
+            "site",
+            &format!("stream=1&kind=wasm&id={module}&function=1&offset=1"),
+        ),
+    ];
+    for (route, query) in missing {
+        let answer = app_route(&app, route, query).await;
+        assert_eq!(status(answer), 404, "{route}?{query}");
+    }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn a_stream_the_reader_cannot_decode_is_an_error_about_the_recording() {
+    let (words, _) = looped(3, 1);
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    // A flipped byte in a chunk no longer matches the digest the manifest holds.
+    let chunk = disk.chunk_path(1, 0);
+    let mut bytes = std::fs::read(&chunk).unwrap();
+    let last = bytes.len() - 20;
+    bytes[last] ^= 0x40;
+    std::fs::write(&chunk, bytes).unwrap();
+    let app = app_in(disk.session()).await;
+    let listed = ask(&app, "streams", "").await.unwrap();
+    let verdict = &listed["streams"][0]["verdict"];
+    assert_ne!(verdict["verdict"], "whole", "{verdict:#}");
+    assert_eq!(verdict["first_failure"]["condition"], 2, "{verdict:#}");
+    // Steps over damaged words are an answer about the recording or end at
+    // the damage; never a page that hides it.
+    match app_route(&app, "steps", "stream=1&detail=instruction&limit=1000").await {
+        Err(error) => assert!(matches!(error.status, 422 | 500), "{}", error.message),
+        Ok(page) => assert_eq!(page["at_end"], false, "{page:#}"),
+    }
+    app.stop().await;
+}

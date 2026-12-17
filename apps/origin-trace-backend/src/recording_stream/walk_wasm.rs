@@ -30,6 +30,28 @@ enum Callee {
 }
 
 impl<'a> Walker<'a> {
+    /// Takes off the stack the Wasm frames that have already returned though
+    /// the stream shows nothing yet: a frame is left at its last instruction
+    /// until the next word needs it. At an annotation that is not a host
+    /// call's own, such a frame cannot still run: Wasm code cannot emit a
+    /// record, so a record after its last instruction means it returned. No
+    /// word is consumed. JavaScript frames are not settled: a run of
+    /// bytecode includes calls into the runtime, which do emit records.
+    pub fn settle_returned_wasm(&mut self) -> Result<()> {
+        while let Some(f) = self.frames.last().copied() {
+            if f.kind != super::walk::FrameKind::Wasm || f.flags & (FRESH | CALLING | FLIGHT) != 0 {
+                return Ok(());
+            }
+            let code = self.wasm_code(&f)?;
+            let stopper = code.ops[code.run_end[f.pc as usize] as usize].kind;
+            if !matches!(stopper, WKind::Return | WKind::FuncEnd) {
+                return Ok(());
+            }
+            self.pop(&mut super::walk::NoSink, Leave::Return)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn wasm_step<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         let f = *self.frames.last().expect("a frame is on the stack");
         if f.flags & FRESH != 0 {

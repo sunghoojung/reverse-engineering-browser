@@ -2,6 +2,7 @@
 #include <bit>
 #include <cassert>
 #include <iostream>
+#include <set>
 #include <string>
 #include <tuple>
 #include <vector>
@@ -28,10 +29,17 @@
 namespace {
 std::vector<reb::NativeProbeEvent> events;
 reb::NativeProbeQueue queue;
+// Every number any record offered to the session carried, kept for the whole
+// run: a number the browser takes and never uses is "burned", which a
+// completeness reader cannot tell from loss, so each taken number must be one
+// of these.
+std::set<std::uint64_t> offered_numbers;
 void Emit(const reb::NativeProbeEvent& event) noexcept {
+  offered_numbers.insert(event.header.sequence_number);
   events.push_back(event);
 }
 void Queue(const reb::NativeProbeEvent& event) noexcept {
+  offered_numbers.insert(event.header.sequence_number);
   static_cast<void>(queue.TryPush(event));
 }
 std::string Payload(const reb::NativeProbeEvent& event) {
@@ -442,4 +450,13 @@ int main() {
   CookieLists();
   NavigationLinks();
   FactoryOwners();
+  // No path of the network sink, the response body capture or the tab links
+  // took a browser sequence number it did not put on a record.
+  const std::uint64_t taken = reb::NativeProbeSession::Get().Taken();
+  assert(taken > 0);
+  for (std::uint64_t number = 1; number <= taken; ++number) {
+    assert(offered_numbers.contains(number));
+  }
+  std::cout << "PASS every one of the " << taken
+            << " browser sequence numbers the network capture took is on a record it offered\n";
 }

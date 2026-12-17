@@ -306,6 +306,15 @@ setInterval(() => {}, 1000);
     // The browser fixture exits 0 on SIGTERM, as a Brave the researcher
     // closes does: an end they chose, reported with status 0.
     {name: "responsive-browser-exit", stubborn: [], signal: "browser", code: 0},
+    // The browser's transport says what it could not deliver, or what it
+    // flushed at a clean quit, on its own stderr; the end report carries it.
+    {name: "browser-reports-lost-records", stubborn: [], signal: "browser", code: 0,
+      log: "REB_TRANSPORT_LOSS session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0\n" +
+        "[1:2:ERROR:native_probe_socket_client.cc(1)] REB_TRANSPORT_LOSS session=7 chromium copy\n",
+      note: " The browser reported records it could not deliver to the broker: session=7 reason=quit_flush_timeout lost=12 ring=4 spill=8 sent=100 in_flight=0 after_close=0 unreported_drops=0 unsent_artifacts=0."},
+    {name: "browser-flushed-at-quit", stubborn: [], signal: "browser", code: 0,
+      log: "REB_TRANSPORT_FLUSH session=7 sent=5000 spill_dropped=0 after_close=0\n",
+      note: " The browser delivered its queue to the broker at quit: session=7 sent=5000 spill_dropped=0 after_close=0."},
     {name: "shared-grace-and-analyzer-worker", stubborn: ["broker", "ui", "analyzer"], signal: "browser", code: 0},
     // The browser quits slowly after SIGTERM. The broker and the receiver must
     // not hear of the stop until it has gone: they read its last records and
@@ -350,6 +359,7 @@ recording_verification_text=${quote(join(directory, "recording-verification.txt"
 recording_verification_json=${quote(join(directory, "recording-verification.json"))}
 recording_browser_status=${quote(join(directory, "recording-browser-status.json"))}` : "complete_recording=0";
     const handshake = join(directory, "handshake");
+    if (scenario.log) await writeFile(join(directory, "brave.log"), scenario.log);
     const launch = role => `${quote(process.execPath)} ${quote(helper)} ${role}`;
     const script = join(directory, "coordinator.sh");
     await writeFile(script, `#!/bin/bash
@@ -471,7 +481,7 @@ ${monitor}`);
           new RegExp(`--browser-status ${join(directory, "recording-browser-status.json").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")} `));
         await access(join(directory, "recording-verification.json"));
       } else if (scenario.signal === "browser") {
-        assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}.`]);
+        assert.deepEqual(markedFailures, [`REB_LIVE_SESSION_FAILURE: Brave was closed, so the live session ended. Its evidence stays in ${directory}.${scenario.note ?? ""}`]);
         assert(output.indexOf(markedFailures[0]) < output.indexOf("Live session cleanup started:"),
           "The actionable cause must be recorded before teardown diagnostics");
       } else if (!embedded) {

@@ -103,6 +103,7 @@ void ConfigureInvocation(NativeProbeQueue& queue,
                          bool digests = false,
                          std::uint64_t mask = reb::kAllNativeProbeCategoryMask,
                          std::uint64_t expires = kForever) {
+  RenewQueue(queue);
   transport.Configure(42, mask, expires, false, {&queue, sizeof(queue)}, 0, {}, {},
                       InvocationRecords(kInvocationSites), digests);
 }
@@ -297,6 +298,7 @@ reb::NativeProbeEmitStatus CaptureInvocationEvent(const NativeProbeEvent& event,
   base::test_now_ns = 100;
 
   // Slots keep their sites: a shorter list disarms the slots it omits...
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {},
                       InvocationRecords(std::span(kInvocationSites).first(1)), false);
@@ -310,10 +312,12 @@ reb::NativeProbeEmitStatus CaptureInvocationEvent(const NativeProbeEvent& event,
   // arms nothing.
   auto moved = kInvocationSites;
   std::swap(moved[0], moved[1]);
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {}, InvocationRecords(moved), false);
   assert(sink.NativeJsInvocationEpoch() == 0);
   assert(InvocationGap(One(queue)) == "native_js_invocation_input_unavailable");
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {}, std::vector<std::uint8_t>(43, 1), false);
   assert(sink.NativeJsInvocationEpoch() == 0);
@@ -336,6 +340,7 @@ reb::NativeProbeEmitStatus CaptureInvocationEvent(const NativeProbeEvent& event,
   transport.Disable();
   sink.SetNativeJsInvocationContextProvider(&ReadInvocation);
   // Tracking functions before any is armed: no epoch, so V8 stays inactive.
+  RenewQueue(queue);
   transport.Configure(42, reb::kAllNativeProbeCategoryMask, kForever, false,
                       {&queue, sizeof(queue)}, 0, {}, {}, std::vector<std::uint8_t>{}, true);
   assert(sink.NativeJsInvocationEpoch() == 0 && Drain(queue) == 0);

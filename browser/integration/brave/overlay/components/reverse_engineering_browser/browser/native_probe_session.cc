@@ -15,6 +15,7 @@
 #include "base/no_destructor.h"
 #include "base/process/process_handle.h"
 #include "base/strings/string_number_conversions.h"
+#include "base/task/sequenced_task_runner.h"
 #include "base/task/thread_pool.h"
 #include "base/threading/platform_thread.h"
 #include "base/time/time.h"
@@ -23,9 +24,11 @@
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
+#include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation_sites.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_scope.h"
+#include "brave/components/reverse_engineering_browser/common/native_session_expiry.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest_adapter.h"
 #include "content/public/browser/render_process_host.h"
 #include "ipc/ipc_channel_proxy.h"
@@ -260,8 +263,12 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
                                    std::memory_order_relaxed);
   webui_renderers_excluded_ = 0;
   browser_requests_excluded_.clear();
+  refused_.Clear();
   NativeTabResolver::Get().ResetSharedDecisions();
   next_browser_sequence_.store(1, std::memory_order_relaxed);
+  browser_end_written_.store(false, std::memory_order_release);
+  browser_sent_.store(0, std::memory_order_relaxed);
+  browser_dropped_.store(0, std::memory_order_relaxed);
   downstream_.store(downstream, std::memory_order_release);
   session_id_.store(session_id, std::memory_order_release);
   NativeNetworkCaptureSink::Get().SetEmitter(&NativeProbeSession::EmitBrowserEvent, session_id,
@@ -279,7 +286,24 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
     host->Configure(session_id, category_mask, expires_at_monotonic_ns, capture_canvas_images,
                     capture_request_content_.load());
   }
+  // The deadline ends the session here too: the broker stops reading shortly
+  // after it while this browser runs on, so every stream says it ended.
+  if (const auto delay = NativeSessionExpiryDelayNs(now, expires_at_monotonic_ns);
+      delay && base::SequencedTaskRunner::HasCurrentDefault()) {
+    base::SequencedTaskRunner::GetCurrentDefault()->PostDelayedTask(
+        FROM_HERE,
+        base::BindOnce([](const std::uint64_t id) { NativeProbeSession::Get().ExpireSession(id); },
+                       session_id),
+        base::Nanoseconds(static_cast<std::int64_t>(*delay)));
+  }
   return true;
+}
+
+void NativeProbeSession::ExpireSession(const std::uint64_t session_id) noexcept {
+  if (!IsActive() || this->session_id() != session_id) {
+    return;
+  }
+  StopSession(NativeStreamEndReason::kSessionExpired);
 }
 
 bool NativeProbeSession::KeepsJsInvocationSlots(
@@ -337,7 +361,8 @@ void NativeProbeSession::ResetWasmSampleBudgets() noexcept {
     host->ResetWasmSampleBudgets();
 }
 
-void NativeProbeSession::StopSession() noexcept {
+void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
+                                     const bool write_browser_end) noexcept {
   guest_adapter_json_.clear();
   js_dispatch_sites_.clear();
   js_invocation_sites_.reset();
@@ -346,10 +371,15 @@ void NativeProbeSession::StopSession() noexcept {
   // Hosts drain records their renderers already queued, and the artifact sink
   // turns unresolved work into gaps, while the session can still record them.
   for (NativeProbeHost* const host : hosts_) {
-    host->Disable();
+    host->Disable(reason);
   }
   NativeArtifactCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
   NativeNetworkCaptureSink::Get().SetEmitter(nullptr, 0, 0, 0);
+  // Last: the browser's own stream ends after every record this session wrote,
+  // including the page processes' end records, which the hosts wrote above.
+  if (write_browser_end && IsActive()) {
+    Emit(MakeBrowserStreamEnd(session_id(), reason));
+  }
   session_id_.store(0, std::memory_order_release);
   category_mask_.store(0, std::memory_order_release);
   expires_at_monotonic_ns_.store(0, std::memory_order_release);
@@ -375,6 +405,19 @@ std::uint64_t NativeProbeSession::category_mask() const noexcept {
 
 std::uint64_t NativeProbeSession::expires_at_monotonic_ns() const noexcept {
   return expires_at_monotonic_ns_.load(std::memory_order_acquire);
+}
+
+bool NativeProbeSession::IsExpiredAt(const std::uint64_t record_time_ns,
+                                     const std::uint64_t now_ns) const noexcept {
+  const std::uint64_t expires = expires_at_monotonic_ns_.load(std::memory_order_acquire);
+  // Whatever time a record claims, nothing is admitted once the grace for a
+  // backlog has run out.
+  if (now_ns >= expires && now_ns - expires >= kNativeExpiryBacklogGraceNs) {
+    return true;
+  }
+  // A record without a time, or one that claims the future, is judged now.
+  const std::uint64_t judged = record_time_ns == 0 ? now_ns : std::min(record_time_ns, now_ns);
+  return judged >= expires;
 }
 
 bool NativeProbeSession::capture_canvas_images() const noexcept {
@@ -456,14 +499,54 @@ void NativeProbeSession::Emit(const NativeProbeEvent& event) const noexcept {
   if (!downstream) {
     return;
   }
-  const std::uint64_t category_bit = NativeProbeCategoryMask(event.header.category);
   const std::uint64_t now =
       static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds());
-  if (event.header.session_id == session_id_.load(std::memory_order_acquire) && category_bit != 0 &&
-      (category_mask_.load(std::memory_order_relaxed) & category_bit) != 0 &&
-      now < expires_at_monotonic_ns_.load(std::memory_order_relaxed)) {
-    downstream(event);
+  switch (AdmitNativeEvent(event,
+                           event.header.session_id == session_id_.load(std::memory_order_acquire),
+                           category_mask_.load(std::memory_order_relaxed),
+                           IsExpiredAt(event.header.monotonic_time_ns, now))) {
+    case NativeEmitAdmission::kForward:
+      if (event.header.process_id == static_cast<std::uint32_t>(base::GetCurrentProcId())) {
+        NoteBrowserRecordSent();
+      }
+      downstream(event);
+      return;
+    case NativeEmitAdmission::kRefused:
+      refused_.Add(event.header.process_id);
+      return;
+    case NativeEmitAdmission::kOtherSession:
+      return;
   }
+}
+
+std::uint64_t NativeProbeSession::TakeRefusedEvents(const std::uint32_t process_id) noexcept {
+  return refused_.Take(process_id);
+}
+
+void NativeProbeSession::NoteBrowserRecordSent() noexcept {
+  static_cast<void>(browser_sent_.fetch_add(1, std::memory_order_relaxed));
+}
+
+void NativeProbeSession::NoteBrowserRecordDropped() noexcept {
+  static_cast<void>(browser_dropped_.fetch_add(1, std::memory_order_relaxed));
+}
+
+NativeProbeEvent NativeProbeSession::MakeBrowserStreamEnd(
+    const std::uint64_t session_id,
+    const NativeStreamEndReason reason) noexcept {
+  const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  // A stream ends once; this record's number is the one after the last the
+  // stream issued.
+  browser_end_written_.store(true, std::memory_order_release);
+  const std::uint64_t sequence = NextBrowserSequence();
+  const NativeStreamEndCounts counts = BrowserStreamEndCounts(
+      1, sequence, browser_sent_.load(std::memory_order_relaxed),
+      browser_dropped_.load(std::memory_order_relaxed), refused_.Peek(process_id));
+  return MakeNativeCaptureStreamEndEvent(
+      session_id, sequence,
+      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds()), process_id,
+      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), process_id, reason,
+      counts);
 }
 
 void NativeProbeSession::SetDebuggerWatchScope(mojom::NativeWatchScopePtr scope) {

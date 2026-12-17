@@ -1707,11 +1707,15 @@ must agree with.
   count is its iterations), callers and callees with counts. A JavaScript
   function also has `text_location` from the `js_script` record of its script:
   the blob number and SHA-256 of the whole source and of its name or URL, the
-  length in UTF-16 units (which the reader checked against the bytes of the
-  blob), and `missing` for a script V8 had no text for, which fails condition 3
-  at that record, so the stream is not whole in its JavaScript. The text itself
-  is never in an answer, and a `js_function` whose script has no `js_script`
-  before it is a stream the reader refuses.
+  length in UTF-16 units and the lone surrogate flag (both checked against the
+  bytes of the blob), and `missing` for a script with flag 8, V8 had no source
+  for it, which fails condition 3 at that record, so the stream is not whole in
+  its JavaScript. The text itself is never in an answer. A `js_function` whose
+  script (other than 0, which is no script) has no `js_script` before it, a
+  second `js_script` for one script, a length or flag 4 that the blob does not
+  bear out, and text that is not UTF-8 with a lone surrogate in its three-byte
+  form are streams the reader refuses; a flag it does not know is shown as a
+  record it does not understand.
 - `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
   `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
   `instruction`, with `next` (a step and how many of its items were returned)

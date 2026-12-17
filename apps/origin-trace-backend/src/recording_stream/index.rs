@@ -33,7 +33,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 4;
+const VERSION: i64 = 5;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -46,7 +46,7 @@ CREATE TABLE checkpoint(word INTEGER PRIMARY KEY, bits INTEGER NOT NULL,
 CREATE INDEX checkpoint_step ON checkpoint(step);
 CREATE TABLE blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
   len INTEGER NOT NULL, begin INTEGER NOT NULL, sha BLOB NOT NULL,
-  units INTEGER);
+  units INTEGER, lone INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
   blob INTEGER NOT NULL, units INTEGER NOT NULL, name_blob INTEGER NOT NULL,
   flags INTEGER NOT NULL, word INTEGER NOT NULL);
@@ -331,7 +331,7 @@ impl Index {
         };
         let mut stmt = self
             .conn
-            .prepare("SELECT number, kind, len, begin, sha, units FROM blob ORDER BY number")
+            .prepare("SELECT number, kind, len, begin, sha, units, lone FROM blob ORDER BY number")
             .map_err(sql)?;
         let rows = stmt
             .query_map([], |r| {
@@ -342,6 +342,7 @@ impl Index {
                     begin: r.get::<_, i64>(3)? as u64,
                     sha256: digest(r.get(4)?),
                     units: r.get::<_, Option<i64>>(5)?.map(|u| u as u64),
+                    lone_surrogate: r.get::<_, i64>(6)? != 0,
                 })
             })
             .map_err(sql)?;
@@ -464,14 +465,15 @@ impl Index {
         .map_err(sql)?;
         for blob in &reg.blobs[self.stored.blobs.min(reg.blobs.len())..] {
             tx.execute(
-                "INSERT OR REPLACE INTO blob VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT OR REPLACE INTO blob VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
                 params![
                     blob.number as i64,
                     blob.kind as i64,
                     blob.len as i64,
                     blob.begin as i64,
                     &blob.sha256[..],
-                    blob.units.map(|u| u as i64)
+                    blob.units.map(|u| u as i64),
+                    blob.lone_surrogate as i64
                 ],
             )
             .map_err(sql)?;

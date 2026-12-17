@@ -679,8 +679,19 @@ impl<'a> Walker<'a> {
             | kind::BLOB_END
             | kind::WASM_MODULE
             | kind::WASM_INSTANCE
-            | kind::JS_FUNCTION
-            | kind::JS_SCRIPT => {}
+            | kind::JS_FUNCTION => {}
+            kind::JS_SCRIPT => {
+                // A flag later than this reader knows: the record is read and
+                // the stream is shown as not fully understood.
+                let flags = self.rec.words.get(3).copied().unwrap_or(0);
+                let unknown = flags & !super::registry::script_flag::KNOWN;
+                if unknown != 0 {
+                    self.skipped.records += 1;
+                    self.skipped
+                        .first
+                        .get_or_insert((index, k, Some(unknown.trailing_zeros())));
+                }
+            }
             _ => {
                 // A kind this reader does not decode: its words are stepped over
                 // and the stream is reported as not fully understood.

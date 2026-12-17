@@ -355,17 +355,16 @@ impl World {
                 let enc = encode(&f);
                 let blob = self.w.blob(2, &enc.code);
                 let number = self.js.fns.len() as u32;
+                // Script ID 0 is no script, so the scripts count from 1.
+                let script = number as u64 + 1;
                 self.w.script(
-                    number as u64,
+                    script,
                     &format!("function f{number}(a) {{ return a + {number}; }}"),
                     Some(&format!("https://example.test/f{number}.js")),
                     0,
                 );
-                self.w.record(
-                    0x10,
-                    number as u64,
-                    &[number as u64 | 1 << 32, 100 << 32, blob, 0],
-                );
+                self.w
+                    .record(0x10, number as u64, &[script | 1 << 32, 100 << 32, blob, 0]);
                 self.js.fns.push(Rc::new((f, enc)));
                 number
             })

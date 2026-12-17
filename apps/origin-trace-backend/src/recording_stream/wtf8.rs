@@ -17,6 +17,8 @@ pub struct Utf16Count {
     after_high: bool,
     /// UTF-16 units of the sequences that are complete.
     pub units: u64,
+    /// A surrogate stands alone somewhere in the text.
+    pub lone: bool,
 }
 
 impl Utf16Count {
@@ -59,17 +61,21 @@ impl Utf16Count {
                 return Err("a surrogate pair written as two three-byte sequences");
             }
             self.after_high = three && (0xd800..=0xdbff).contains(&cp);
+            // A pair is one four-byte form and a pair in two three-byte forms
+            // was refused above, so a surrogate in three bytes is alone.
+            self.lone |= three && (0xd800..=0xdfff).contains(&cp);
             self.units += if cp >= 0x1_0000 { 2 } else { 1 };
         }
         Ok(())
     }
 
-    /// Whether the bytes ended between sequences.
-    pub fn finish(&self) -> Result<u64, &'static str> {
+    /// Whether the bytes ended between sequences: the length in UTF-16 units
+    /// and whether a surrogate stands alone.
+    pub fn finish(&self) -> Result<(u64, bool), &'static str> {
         if self.need != 0 {
             return Err("the blob ends inside a UTF-8 sequence");
         }
-        Ok(self.units)
+        Ok((self.units, self.lone))
     }
 }
 
@@ -80,7 +86,7 @@ mod tests {
     fn count(bytes: &[u8]) -> Result<u64, &'static str> {
         let mut c = Utf16Count::default();
         c.feed(bytes)?;
-        c.finish()
+        c.finish().map(|(units, _)| units)
     }
 
     #[test]
@@ -115,6 +121,19 @@ mod tests {
         for b in "a€😀".as_bytes() {
             c.feed(&[*b]).unwrap();
         }
-        assert_eq!(c.finish(), Ok(4));
+        assert_eq!(c.finish(), Ok((4, false)));
+    }
+
+    #[test]
+    fn says_whether_a_surrogate_stands_alone() {
+        let lone = |bytes: &[u8]| {
+            let mut c = Utf16Count::default();
+            c.feed(bytes).unwrap();
+            c.finish().unwrap().1
+        };
+        assert!(!lone("a😀€".as_bytes()));
+        assert!(lone(&[b'a', 0xed, 0xa0, 0x80]));
+        assert!(lone(&[0xed, 0xb0, 0x80]));
+        assert!(lone(&[0xed, 0xb0, 0x80, 0xed, 0xa0, 0x80]));
     }
 }

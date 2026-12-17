@@ -45,6 +45,8 @@ pub struct BlobInfo {
     /// For a `source_text` blob, its length in UTF-16 units, counted by this
     /// reader from the bytes.
     pub units: Option<u64>,
+    /// For a `source_text` blob, whether a surrogate stands alone in it.
+    pub lone_surrogate: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,11 +84,21 @@ pub struct JsFunction {
     pub flags: u64,
 }
 
+/// `js_script` flags: 1 compiled by eval, 2 a module, 4 the source has a lone
+/// surrogate, 8 V8 has no source for the script, 16 compiled by the Function
+/// constructor.
+pub mod script_flag {
+    pub const LONE_SURROGATE: u64 = 4;
+    pub const NO_SOURCE: u64 = 8;
+    /// Every bit this reader knows.
+    pub const KNOWN: u64 = 1 | 2 | 4 | 8 | 16;
+}
+
 /// What a `js_script` record says: where the text of one script is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct JsScript {
     pub id: u32,
-    /// The blob number of the whole source, 0 when V8 had no text.
+    /// The blob number of the whole source, 0 when V8 had no text (flag 8).
     pub blob: u64,
     /// Its length in UTF-16 units, as the record says; checked against the
     /// blob when there is one.
@@ -242,7 +254,9 @@ impl Registry {
     }
     /// The first script V8 had no text for.
     pub fn first_script_without_text(&self) -> Option<&JsScript> {
-        self.scripts.iter().find(|s| s.blob == 0)
+        self.scripts
+            .iter()
+            .find(|s| s.flags & script_flag::NO_SOURCE != 0)
     }
     /// Takes a script the index stored back in, in stream order.
     pub fn push_script(&mut self, script: JsScript) {
@@ -374,15 +388,18 @@ impl Registry {
                     ));
                 }
                 let open = *open;
-                let units = match open.text {
-                    Some(text) => Some(text.finish().map_err(|why| {
-                        bad(
-                            Reason::BadBlob,
-                            record,
-                            format!("source text blob {} holds {why}", open.number),
-                        )
-                    })?),
-                    None => None,
+                let (units, lone_surrogate) = match open.text {
+                    Some(text) => {
+                        let (units, lone) = text.finish().map_err(|why| {
+                            bad(
+                                Reason::BadBlob,
+                                record,
+                                format!("source text blob {} holds {why}", open.number),
+                            )
+                        })?;
+                        (Some(units), lone)
+                    }
+                    None => (None, false),
                 };
                 if open.kind == blob::JS_BYTECODE_TABLE && self.bytecode_table.is_none() {
                     self.bytecode_table = Some(open.number);
@@ -394,6 +411,7 @@ impl Registry {
                     begin: open.begin,
                     sha256: open.hasher.finalize().into(),
                     units,
+                    lone_surrogate,
                 });
             }
             kind::WASM_MODULE => {
@@ -568,7 +586,8 @@ impl Registry {
                     ));
                 }
                 let script = w[0] as u32;
-                if !self.script_at.contains_key(&script) {
+                // Script ID 0 is no script, so no `js_script` stands for it.
+                if script != 0 && !self.script_at.contains_key(&script) {
                     return Err(bad(
                         Reason::Undefined,
                         record,
@@ -640,16 +659,26 @@ impl Registry {
         if self.scripts.len() >= MAX_DEFINITIONS {
             return Err(bad(Reason::Limit, record, "too many scripts"));
         }
-        if blob_number == 0 {
-            // V8 had no text for it: the flags say why, and a script with
-            // neither text nor reason says nothing at all.
-            if flags == 0 {
+        let lone_flag = flags & script_flag::LONE_SURROGATE != 0;
+        if flags & script_flag::NO_SOURCE != 0 {
+            // V8 had no source for the script: the blob and the length are 0,
+            // and there is no text for a lone surrogate to stand in.
+            if blob_number != 0 || units != 0 || lone_flag {
                 return Err(bad(
-                    Reason::BadWord,
+                    Reason::Inconsistent,
                     record,
-                    format!("script {id} has no source text and no flag that says why"),
+                    format!(
+                        "script {id} has no source (flag 8) and names blob {blob_number}, length {units} and flags {flags:#x}"
+                    ),
                 ));
             }
+        } else if blob_number == 0 {
+            // An empty source is a blob of no bytes, never blob 0.
+            return Err(bad(
+                Reason::BadWord,
+                record,
+                format!("script {id} names no source blob and has no flag 8 that says V8 had none"),
+            ));
         } else {
             let Some(blob) = self.blob(blob_number) else {
                 return Err(bad(
@@ -672,6 +701,28 @@ impl Registry {
                     format!(
                         "script {id} says {units} UTF-16 units and blob {blob_number} holds {held}"
                     ),
+                ));
+            }
+            if lone_flag != blob.lone_surrogate {
+                return Err(bad(
+                    Reason::Inconsistent,
+                    record,
+                    format!(
+                        "script {id} {} a lone surrogate (flag 4) and blob {blob_number} {}",
+                        if lone_flag { "has" } else { "has none of" },
+                        if blob.lone_surrogate {
+                            "holds one"
+                        } else {
+                            "holds none"
+                        }
+                    ),
+                ));
+            }
+            if name_blob == blob_number {
+                return Err(bad(
+                    Reason::Inconsistent,
+                    record,
+                    format!("script {id} has one blob for its source and its name"),
                 ));
             }
         }

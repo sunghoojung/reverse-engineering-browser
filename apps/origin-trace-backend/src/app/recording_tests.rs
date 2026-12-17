@@ -137,7 +137,7 @@ async fn a_javascript_function_says_where_the_text_of_its_script_is() {
     assert_eq!(functions.len(), 2, "{listed:#}");
     for (n, row) in functions.iter().enumerate() {
         let location = &row["function"]["text_location"];
-        assert_eq!(location["script_id"], n, "{row:#}");
+        assert_eq!(location["script_id"], n + 1, "{row:#}");
         assert_eq!(location["missing"], false);
         assert!(location["blob"].as_u64().unwrap() > 0, "{row:#}");
         assert_eq!(location["sha256"].as_str().unwrap().len(), 64);

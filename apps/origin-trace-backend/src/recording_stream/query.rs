@@ -11,7 +11,7 @@ use super::{
     error::{Reason, Result, StreamError},
     js_code::JClass,
     reader::{Place, StreamReader},
-    registry::Registry,
+    registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
     walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Walker, counts_as_wasm},
@@ -103,7 +103,7 @@ pub fn describe_with_text(reg: &Registry, key: FuncKey) -> FnDesc {
             name_blob: (script.name_blob != 0).then_some(script.name_blob),
             name_sha256: sha(script.name_blob),
             flags: script.flags,
-            missing: script.blob == 0,
+            missing: script.flags & script_flag::NO_SOURCE != 0,
         });
     }
     desc

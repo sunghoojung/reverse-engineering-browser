@@ -295,7 +295,7 @@ index d94d60b..1dda4d0 100644
    template <bool is_construct, typename ArgT>
      requires(std::is_same_v<ArgT, DirectHandle<Object>> ||
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 7249852..0489d0f 100644
+index 655b57c..5c6b3cc 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
 @@ -69,6 +69,9 @@
@@ -494,7 +494,7 @@ index 7249852..0489d0f 100644
    if (i::SyntheticModule::SetExport(i_isolate,
                                      i::Cast<i::SyntheticModule>(self),
                                      i_export_name, i_export_value)
-@@ -4700,6 +4868,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
+@@ -4730,6 +4898,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
    auto value_obj = Utils::OpenDirectHandle(*value);
@@ -503,7 +503,7 @@ index 7249852..0489d0f 100644
    if (i::Runtime::SetObjectProperty(i_isolate, self, key_obj, value_obj,
                                      i::StoreOrigin::kMaybeKeyed,
                                      Just(i::ShouldThrow::kDontThrow))
-@@ -4721,6 +4891,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
+@@ -4751,6 +4921,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
    if (!receiver.IsEmpty()) {
      receiver_obj = Utils::OpenDirectHandle(*receiver.ToLocalChecked());
    }
@@ -512,7 +512,7 @@ index 7249852..0489d0f 100644
    if (i::Runtime::SetObjectProperty(i_isolate, self, key_obj, value_obj,
                                      receiver_obj, i::StoreOrigin::kMaybeKeyed,
                                      Just(i::ShouldThrow::kDontThrow))
-@@ -4736,6 +4908,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context, uint32_t index,
+@@ -4766,6 +4938,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context, uint32_t index,
    EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Set};
    auto self = Utils::OpenDirectHandle(this);
    auto value_obj = Utils::OpenHandle(*value);
@@ -521,7 +521,7 @@ index 7249852..0489d0f 100644
    if (i::Object::SetElement(i_isolate, self, index, value_obj,
                              i::ShouldThrow::kDontThrow)
            .is_null()) {
-@@ -4751,6 +4925,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
+@@ -4781,6 +4955,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
    auto value_obj = Utils::OpenDirectHandle(*value);
@@ -530,7 +530,7 @@ index 7249852..0489d0f 100644
  
    i::PropertyKey lookup_key(i_isolate, key_obj);
    if (i::IsJSObject(*self)) {
-@@ -4773,6 +4949,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
+@@ -4803,6 +4979,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
    auto i_isolate = i::Isolate::Current();
    auto self = Utils::OpenDirectHandle(this);
    auto value_obj = Utils::OpenDirectHandle(*value);
@@ -539,7 +539,7 @@ index 7249852..0489d0f 100644
  
    i::PropertyKey lookup_key(i_isolate, index);
    if (i::IsJSObject(*self)) {
-@@ -4899,6 +5077,14 @@ Maybe<bool> v8::Object::DefineOwnProperty(v8::Local<v8::Context> context,
+@@ -4929,6 +5107,14 @@ Maybe<bool> v8::Object::DefineOwnProperty(v8::Local<v8::Context> context,
    desc.set_configurable(!(attributes & v8::DontDelete));
    desc.set_value(i::Cast<i::JSAny>(value_obj));
  
@@ -554,7 +554,7 @@ index 7249852..0489d0f 100644
    if (i::IsJSObject(*self)) {
      // If it's not a JSProxy, i::JSReceiver::DefineOwnProperty should never run
      // a script.
-@@ -4923,6 +5109,8 @@ Maybe<bool> v8::Object::DefineProperty(v8::Local<v8::Context> context,
+@@ -4953,6 +5139,8 @@ Maybe<bool> v8::Object::DefineProperty(v8::Local<v8::Context> context,
                             RCCId::kAPI_Object_DefineOwnProperty};
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -563,7 +563,7 @@ index 7249852..0489d0f 100644
  
    return i::JSReceiver::DefineOwnProperty(i_isolate, self, key_obj,
                                            &descriptor.get_private()->desc,
-@@ -4937,6 +5125,8 @@ Maybe<bool> v8::Object::SetPrivate(Local<Context> context, Local<Private> key,
+@@ -4967,6 +5155,8 @@ Maybe<bool> v8::Object::SetPrivate(Local<Context> context, Local<Private> key,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(reinterpret_cast<Name*>(*key));
    auto value_obj = Utils::OpenDirectHandle(*value);
@@ -572,7 +572,7 @@ index 7249852..0489d0f 100644
    if (i::IsJSObject(*self)) {
      auto js_object = i::Cast<i::JSObject>(self);
      i::LookupIterator it(i_isolate, js_object, key_obj, js_object);
-@@ -4967,8 +5157,10 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context,
+@@ -4997,8 +5187,10 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context,
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -585,7 +585,7 @@ index 7249852..0489d0f 100644
  }
  
  MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
-@@ -4981,16 +5173,21 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
+@@ -5011,16 +5203,21 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
    if (!receiver.IsEmpty()) {
      receiver_obj = Utils::OpenDirectHandle(*receiver.ToLocalChecked());
    }
@@ -611,7 +611,7 @@ index 7249852..0489d0f 100644
  }
  
  MaybeLocal<Value> v8::Object::GetPrivate(Local<Context> context,
-@@ -5043,7 +5240,11 @@ MaybeLocal<Value> v8::Object::GetOwnPropertyDescriptor(Local<Context> context,
+@@ -5073,7 +5270,11 @@ MaybeLocal<Value> v8::Object::GetOwnPropertyDescriptor(Local<Context> context,
    if (!found.FromJust()) {
      return v8::Undefined(reinterpret_cast<v8::Isolate*>(i_isolate));
    }
@@ -624,7 +624,7 @@ index 7249852..0489d0f 100644
  }
  
  Local<Value> v8::Object::GetPrototype() {
-@@ -5055,7 +5256,13 @@ Local<Value> v8::Object::GetPrototype() {
+@@ -5085,7 +5286,13 @@ Local<Value> v8::Object::GetPrototype() {
      iter.Advance();
    }
    DCHECK(!i::IsJSGlobalObject(*i::PrototypeIterator::GetCurrent(iter)));
@@ -639,7 +639,7 @@ index 7249852..0489d0f 100644
  }
  
  namespace {
-@@ -5103,6 +5310,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
+@@ -5133,6 +5340,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
  Maybe<bool> v8::Object::SetPrototype(Local<Context> context,
                                       Local<Value> value) {
    static constexpr bool from_javascript = true;
@@ -649,7 +649,7 @@ index 7249852..0489d0f 100644
    return SetPrototypeImpl(this, context, value, from_javascript);
  }
  
-@@ -5116,8 +5326,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
+@@ -5146,8 +5356,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
         !iter.IsAtEnd(); iter.Advance()) {
      if (IsJSObject(iter.GetCurrent()) &&
          tmpl_info->IsTemplateFor(iter.GetCurrent<i::JSObject>())) {
@@ -664,7 +664,7 @@ index 7249852..0489d0f 100644
      }
    }
    return {};
-@@ -5150,7 +5365,10 @@ MaybeLocal<Array> v8::Object::GetPropertyNames(
+@@ -5180,7 +5395,10 @@ MaybeLocal<Array> v8::Object::GetPropertyNames(
           self->map()->EnumLength() == 0 ||
           self->map()->instance_descriptors()->enum_cache()->keys() != *value);
    auto result = i_isolate->factory()->NewJSArrayWithElements(value);
@@ -676,7 +676,7 @@ index 7249852..0489d0f 100644
  }
  
  MaybeLocal<Array> v8::Object::GetOwnPropertyNames(Local<Context> context) {
-@@ -5196,6 +5414,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
+@@ -5226,6 +5444,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
    auto self = Utils::OpenDirectHandle(this);
    i::JSReceiver::IntegrityLevel i_level =
        level == IntegrityLevel::kFrozen ? i::FROZEN : i::SEALED;
@@ -688,7 +688,7 @@ index 7249852..0489d0f 100644
    return i::JSReceiver::SetIntegrityLevel(i_isolate, self, i_level,
                                            i::kThrowOnError);
  }
-@@ -5204,6 +5427,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
+@@ -5234,6 +5457,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
    auto i_isolate = i::Isolate::Current();
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -697,7 +697,7 @@ index 7249852..0489d0f 100644
    if (i::IsJSProxy(*self)) {
      EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
      return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
-@@ -5228,6 +5453,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
+@@ -5258,6 +5483,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
                                     RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
@@ -706,7 +706,7 @@ index 7249852..0489d0f 100644
    return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
                                            i::LanguageMode::kSloppy);
  }
-@@ -5258,6 +5485,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
+@@ -5288,6 +5515,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
    auto i_isolate = i::Isolate::Current();
    EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
@@ -715,7 +715,7 @@ index 7249852..0489d0f 100644
    return i::JSReceiver::DeleteElement(i_isolate, self, index);
  }
  
-@@ -5323,6 +5552,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
+@@ -5353,6 +5582,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
    desc.set_set(setter_i);
  
    auto name_i = v8::Utils::OpenDirectHandle(*name);
@@ -725,7 +725,7 @@ index 7249852..0489d0f 100644
    // DefineOwnProperty might still throw if the receiver is a JSProxy and it
    // might fail if the receiver is non-extensible or already has this property
    // as non-configurable.
-@@ -5337,6 +5569,13 @@ Maybe<bool> Object::SetNativeDataProperty(
+@@ -5367,6 +5599,13 @@ Maybe<bool> Object::SetNativeDataProperty(
      v8::Local<Value> data, PropertyAttribute attributes,
      SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
@@ -739,7 +739,7 @@ index 7249852..0489d0f 100644
    return ObjectSetAccessor(context, this, name, getter, setter, data,
                             attributes, false, getter_side_effect_type,
                             setter_side_effect_type);
-@@ -5347,6 +5586,12 @@ Maybe<bool> Object::SetLazyDataProperty(
+@@ -5377,6 +5616,12 @@ Maybe<bool> Object::SetLazyDataProperty(
      AccessorNameGetterCallback getter, v8::Local<Value> data,
      PropertyAttribute attributes, SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
@@ -752,7 +752,7 @@ index 7249852..0489d0f 100644
    return ObjectSetAccessor(context, this, name, getter,
                             static_cast<AccessorNameSetterCallbackV2>(nullptr),
                             data, attributes, true, getter_side_effect_type,
-@@ -5435,7 +5680,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
+@@ -5465,7 +5710,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
@@ -763,7 +763,7 @@ index 7249852..0489d0f 100644
  }
  
  Maybe<PropertyAttribute>
-@@ -5475,7 +5722,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
+@@ -5505,7 +5752,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
@@ -773,7 +773,7 @@ index 7249852..0489d0f 100644
  }
  
  Maybe<PropertyAttribute> v8::Object::GetRealNamedPropertyAttributes(
-@@ -5787,6 +6035,8 @@ void Function::SetName(v8::Local<v8::String> name) {
+@@ -5817,6 +6065,8 @@ void Function::SetName(v8::Local<v8::String> name) {
    auto self = Utils::OpenDirectHandle(this);
    if (!IsJSFunction(*self)) return;
    auto func = i::Cast<i::JSFunction>(self);
@@ -782,7 +782,7 @@ index 7249852..0489d0f 100644
    i::DisallowJavascriptExecutionDebugOnly no_execution;
    i::DisallowExceptionsDebugOnly no_exceptions;
    func->shared()->SetName(*Utils::OpenDirectHandle(*name));
-@@ -5922,6 +6172,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
+@@ -5952,6 +6202,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
      auto bound_function = i::Cast<i::JSBoundFunction>(self);
      auto bound_target_function = i::direct_handle(
          bound_function->bound_target_function(), i::Isolate::Current());
@@ -791,7 +791,7 @@ index 7249852..0489d0f 100644
      return Utils::CallableToLocal(bound_target_function);
    }
    return v8::Undefined(reinterpret_cast<v8::Isolate*>(i::Isolate::Current()));
-@@ -6910,6 +7162,7 @@ Local<Context> v8::Context::New(
+@@ -6940,6 +7192,7 @@ Local<Context> v8::Context::New(
      v8::MicrotaskQueue* microtask_queue,
      v8::DeserializeContextDataCallback context_callback_deserializer,
      v8::DeserializeAPIWrapperCallback api_wrapper_deserializer) {
@@ -799,7 +799,7 @@ index 7249852..0489d0f 100644
    return NewContext(
        external_isolate, extensions, global_template, global_object, 0,
        i::DeserializeEmbedderFieldsCallback(internal_fields_deserializer,
-@@ -6931,6 +7184,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
+@@ -6961,6 +7214,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
            index_including_default_context)) {
      return {};
    }
@@ -807,7 +807,7 @@ index 7249852..0489d0f 100644
    return NewContext(
        external_isolate, extensions, MaybeLocal<ObjectTemplate>(), global_object,
        index_including_default_context,
-@@ -6973,11 +7227,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
+@@ -7003,11 +7257,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
  void v8::Context::SetSecurityToken(Local<Value> token) {
    auto env = Utils::OpenDirectHandle(this);
    auto token_handle = Utils::OpenDirectHandle(*token);
@@ -821,7 +821,7 @@ index 7249852..0489d0f 100644
    env->set_security_token(env->global_object());
  }
  
-@@ -6985,7 +7241,11 @@ Local<Value> v8::Context::GetSecurityToken() {
+@@ -7015,7 +7271,11 @@ Local<Value> v8::Context::GetSecurityToken() {
    auto env = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    i::Tagged<i::Object> security_token = env->security_token();
@@ -834,7 +834,7 @@ index 7249852..0489d0f 100644
  }
  
  namespace {
-@@ -7298,6 +7558,7 @@ Maybe<void> Context::DeepFreeze(DeepFreezeDelegate* delegate) {
+@@ -7328,6 +7588,7 @@ Maybe<void> Context::DeepFreeze(DeepFreezeDelegate* delegate) {
    Local<Context> context = Utils::ToLocal(env);
    EnterV8NoScriptScope<> api_scope{i_isolate, context,
                                     RCCId::kAPI_Context_DeepFreeze};
@@ -842,7 +842,7 @@ index 7249852..0489d0f 100644
    ObjectVisitorDeepFreezer vfreezer(i_isolate, delegate);
    if (!vfreezer.DeepFreeze(env)) return {};
    return JustVoid();
-@@ -7338,6 +7599,8 @@ v8::Local<v8::Object> Context::Global() {
+@@ -7368,6 +7629,8 @@ v8::Local<v8::Object> Context::Global() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    i::DirectHandle<i::JSObject> global(context->global_proxy(), i_isolate);
@@ -851,7 +851,7 @@ index 7249852..0489d0f 100644
    return Utils::ToLocal(global);
  }
  
-@@ -7345,6 +7608,7 @@ void Context::DetachGlobal() {
+@@ -7375,6 +7638,7 @@ void Context::DetachGlobal() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -859,7 +859,7 @@ index 7249852..0489d0f 100644
    i_isolate->DetachGlobal(context);
  }
  
-@@ -7359,6 +7623,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
+@@ -7389,6 +7653,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -868,7 +868,7 @@ index 7249852..0489d0f 100644
    context->set_allow_code_gen_from_strings(
        i::ReadOnlyRoots(i_isolate).boolean_value(allow));
  }
-@@ -7371,12 +7637,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
+@@ -7401,12 +7667,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
  void Context::SetErrorMessageForCodeGenerationFromStrings(Local<String> error) {
    auto context = Utils::OpenDirectHandle(this);
    auto error_handle = Utils::OpenDirectHandle(*error);
@@ -885,7 +885,7 @@ index 7249852..0489d0f 100644
    context->set_error_message_for_wasm_code_gen(*error_handle);
  }
  
-@@ -8265,6 +8535,9 @@ MaybeLocal<v8::Object> v8::RegExp::Exec(Local<Context> context,
+@@ -8295,6 +8565,9 @@ MaybeLocal<v8::Object> v8::RegExp::Exec(Local<Context> context,
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto regexp = Utils::OpenHandle(this);
    auto subject_string = Utils::OpenDirectHandle(*subject);
@@ -895,7 +895,7 @@ index 7249852..0489d0f 100644
  
    // TODO(jgruber): regexp::Utils::RegExpExec was not written with efficiency in
    // mind. It fetches the 'exec' property and then calls it through JSEntry.
-@@ -8509,6 +8782,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
+@@ -8539,6 +8812,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
                                 void* callback_data) {
    auto array = Utils::OpenDirectHandle(this);
    i::Isolate* isolate = i::Isolate::Current();
@@ -908,7 +908,7 @@ index 7249852..0489d0f 100644
    i::FastIterateResult fast_result =
        i::FastIterateArray(array, isolate, callback, callback_data);
    if (fast_result == i::FastIterateResult::kException) return {};
-@@ -8586,6 +8865,8 @@ void Map::Clear() {
+@@ -8616,6 +8895,8 @@ void Map::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -917,7 +917,7 @@ index 7249852..0489d0f 100644
    i::JSMap::Clear(i_isolate, self);
  }
  
-@@ -8594,8 +8875,11 @@ MaybeLocal<Value> Map::Get(Local<Context> context, Local<Value> key) {
+@@ -8624,8 +8905,11 @@ MaybeLocal<Value> Map::Get(Local<Context> context, Local<Value> key) {
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -931,7 +931,7 @@ index 7249852..0489d0f 100644
  }
  
  MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
-@@ -8605,6 +8889,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
+@@ -8635,6 +8919,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key),
                                         Utils::OpenDirectHandle(*value)};
@@ -940,7 +940,7 @@ index 7249852..0489d0f 100644
    return api_scope.EscapeMaybe(i::Cast<i::JSMap>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->map_set(), self, base::VectorOf(args))));
  }
-@@ -8629,6 +8915,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
+@@ -8659,6 +8945,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -949,7 +949,7 @@ index 7249852..0489d0f 100644
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->map_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8691,8 +8979,11 @@ Local<Array> Map::AsArray() const {
+@@ -8721,8 +9009,11 @@ Local<Array> Map::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -962,7 +962,7 @@ index 7249852..0489d0f 100644
  }
  
  Local<v8::Set> v8::Set::New(Isolate* v8_isolate) {
-@@ -8713,6 +9004,8 @@ void Set::Clear() {
+@@ -8743,6 +9034,8 @@ void Set::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -971,7 +971,7 @@ index 7249852..0489d0f 100644
    i::JSSet::Clear(i_isolate, self);
  }
  
-@@ -8721,6 +9014,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
+@@ -8751,6 +9044,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -980,7 +980,7 @@ index 7249852..0489d0f 100644
    return api_scope.EscapeMaybe(i::Cast<i::JSSet>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->set_add(), self, base::VectorOf(args))));
  }
-@@ -8745,6 +9040,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
+@@ -8775,6 +9070,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
@@ -989,7 +989,7 @@ index 7249852..0489d0f 100644
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->set_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8792,8 +9089,11 @@ Local<Array> Set::AsArray() const {
+@@ -8822,8 +9119,11 @@ Local<Array> Set::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -1002,7 +1002,7 @@ index 7249852..0489d0f 100644
  }
  
  MaybeLocal<Promise::Resolver> Promise::Resolver::New(Local<Context> context) {
-@@ -8834,6 +9134,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
+@@ -8864,6 +9164,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -1014,7 +1014,7 @@ index 7249852..0489d0f 100644
  
    // TODO(434637746): Drop this CHECK when the bug is fixed.
    CHECK(!value.IsEmpty());
-@@ -8865,6 +9170,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
+@@ -8895,6 +9200,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -1026,7 +1026,7 @@ index 7249852..0489d0f 100644
  
    if (i::JSPromise::Reject(promise, Utils::OpenDirectHandle(*value))
            .is_null()) {
-@@ -8883,6 +9193,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
+@@ -8913,6 +9223,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {i_isolate->factory()->undefined_value(),
                                         Utils::OpenDirectHandle(*handler),
                                         return_promise};
@@ -1035,7 +1035,7 @@ index 7249852..0489d0f 100644
    // Do not call the built-in Promise.prototype.catch!
    // v8::Promise should not call out to a monkeypatched Promise.prototype.then
    // as the implementation of Promise.prototype.catch does.
-@@ -8903,6 +9215,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8933,6 +9245,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*handler),
                                         i_isolate->factory()->undefined_value(),
                                         return_promise};
@@ -1044,7 +1044,7 @@ index 7249852..0489d0f 100644
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8924,6 +9238,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8954,6 +9268,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*on_fulfilled),
                                         Utils::OpenDirectHandle(*on_rejected),
                                         return_promise};
@@ -1053,7 +1053,7 @@ index 7249852..0489d0f 100644
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8951,7 +9267,10 @@ Local<Value> Promise::Result() {
+@@ -8981,7 +9297,10 @@ Local<Value> Promise::Result() {
    auto js_promise = i::Cast<i::JSPromise>(promise);
    Utils::ApiCheck(js_promise->status() != kPending, "v8_Promise_Result",
                    "Promise is still pending");
@@ -1065,7 +1065,7 @@ index 7249852..0489d0f 100644
  }
  
  Promise::PromiseState Promise::State() {
-@@ -8980,13 +9299,19 @@ void Promise::MarkAsSilent() {
+@@ -9010,13 +9329,19 @@ void Promise::MarkAsSilent() {
  Local<Value> Proxy::GetTarget() {
    auto self = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
@@ -1087,7 +1087,7 @@ index 7249852..0489d0f 100644
  }
  
  bool Proxy::IsRevoked() const {
-@@ -8995,6 +9320,8 @@ bool Proxy::IsRevoked() const {
+@@ -9025,6 +9350,8 @@ bool Proxy::IsRevoked() const {
  
  void Proxy::Revoke() {
    auto self = Utils::OpenDirectHandle(this);
@@ -1096,7 +1096,7 @@ index 7249852..0489d0f 100644
    i::JSProxy::Revoke(self);
  }
  
-@@ -9047,7 +9374,11 @@ Local<ArrayBuffer> v8::WasmMemoryObject::Buffer() {
+@@ -9077,7 +9404,11 @@ Local<ArrayBuffer> v8::WasmMemoryObject::Buffer() {
  #if V8_ENABLE_WEBASSEMBLY
    i::DirectHandle<i::WasmMemoryObject> obj = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
@@ -1109,7 +1109,7 @@ index 7249852..0489d0f 100644
  #else
    UNREACHABLE();
  #endif  // V8_ENABLE_WEBASSEMBLY
-@@ -9238,6 +9569,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
+@@ -9268,6 +9599,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
    i::Isolate* i_isolate = i::Isolate::Current();
    Utils::ApiCheck(obj->is_detachable(), "v8::ArrayBuffer::Detach",
                    "Only detachable ArrayBuffers can be detached");
@@ -1131,7 +1131,7 @@ index 7249852..0489d0f 100644
    Local<Context> context =
        reinterpret_cast<v8::Isolate*>(i_isolate)->GetCurrentContext();
    // TODO(verwaest): Remove this case after forcing the embedder to enter the
-@@ -9251,14 +9597,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
+@@ -9281,14 +9627,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
        constexpr bool kForceForWasmMemory = false;
        i::JSArrayBuffer::Detach(obj, kForceForWasmMemory, i_key).Check();
      }
@@ -1157,7 +1157,7 @@ index 7249852..0489d0f 100644
  }
  
  void v8::ArrayBuffer::Detach() { Detach(Local<Value>()).Check(); }
-@@ -9268,6 +9621,8 @@ void v8::ArrayBuffer::SetDetachKey(v8::Local<v8::Value> key) {
+@@ -9298,6 +9651,8 @@ void v8::ArrayBuffer::SetDetachKey(v8::Local<v8::Value> key) {
    i::HandleScope scope(i_isolate);
    auto obj = Utils::OpenDirectHandle(this);
    auto i_key = Utils::OpenDirectHandle(*key);
@@ -1166,7 +1166,7 @@ index 7249852..0489d0f 100644
    i::JSArrayBuffer::SetDetachKey(obj, i_key, i_isolate);
  }
  
-@@ -9458,22 +9813,28 @@ std::unique_ptr<BackingStore> v8::ArrayBuffer::NewResizableBackingStore(
+@@ -9488,22 +9843,28 @@ std::unique_ptr<BackingStore> v8::ArrayBuffer::NewResizableBackingStore(
  Local<ArrayBuffer> v8::ArrayBufferView::Buffer() {
    auto obj = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
@@ -1198,7 +1198,7 @@ index 7249852..0489d0f 100644
  }
  
  size_t v8::ArrayBufferView::CopyContents(void* dest, size_t byte_length) {
-@@ -11300,6 +11661,9 @@ void Isolate::InstallConditionalFeatures(Local<Context> context) {
+@@ -11334,6 +11695,9 @@ void Isolate::InstallConditionalFeatures(Local<Context> context) {
    v8::Context::Scope context_scope(context);
    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(this);
    if (i_isolate->is_execution_terminating()) return;
@@ -1208,7 +1208,7 @@ index 7249852..0489d0f 100644
    i_isolate->InstallConditionalFeatures(Utils::OpenDirectHandle(*context));
    if (i_isolate->has_exception()) return;
  #if V8_ENABLE_WEBASSEMBLY
-@@ -11438,6 +11802,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
+@@ -11472,6 +11836,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
    i_isolate->clear_cached_icu_object(
        i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForDate);
  #endif  // V8_INTL_SUPPORT
@@ -1218,7 +1218,7 @@ index 7249852..0489d0f 100644
  }
  
  void v8::Isolate::LocaleConfigurationChangeNotification() {
-@@ -11449,6 +11816,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
+@@ -11483,6 +11850,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
  #ifdef V8_INTL_SUPPORT
    i_isolate->ResetDefaultLocale();
  #endif  // V8_INTL_SUPPORT
@@ -1228,7 +1228,7 @@ index 7249852..0489d0f 100644
  }
  
  std::string Isolate::GetDefaultLocale() {
-@@ -11537,6 +11907,7 @@ MicrotasksScope::~MicrotasksScope() {
+@@ -11571,6 +11941,7 @@ MicrotasksScope::~MicrotasksScope() {
      microtask_queue_->DecrementMicrotasksScopeDepth();
      if (MicrotasksPolicy::kScoped == microtask_queue_->microtasks_policy() &&
          !i_isolate_->has_exception()) {
@@ -1236,7 +1236,7 @@ index 7249852..0489d0f 100644
        microtask_queue_->PerformCheckpoint(
            reinterpret_cast<Isolate*>(i_isolate_));
        DCHECK_IMPLIES(i_isolate_->has_exception(),
-@@ -11723,6 +12094,9 @@ Maybe<bool> Exception::CaptureStackTrace(Local<Context> context,
+@@ -11757,6 +12128,9 @@ Maybe<bool> Exception::CaptureStackTrace(Local<Context> context,
    if (!IsJSObject(*obj)) return Just(false);
  
    auto js_obj = i::Cast<i::JSObject>(obj);
@@ -1246,7 +1246,7 @@ index 7249852..0489d0f 100644
  
    i::FrameSkipMode mode = i::FrameSkipMode::SKIP_FIRST;
  
-@@ -11750,8 +12124,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11784,8 +12158,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
    if (i::IsJSWeakCollection(*object)) {
      *is_key_value = IsJSWeakMap(*object);
@@ -1259,7 +1259,7 @@ index 7249852..0489d0f 100644
    }
    if (i::IsJSMapIterator(*object)) {
      auto it = i::Cast<i::JSMapIterator>(object);
-@@ -11759,8 +12136,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11793,8 +12170,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
          static_cast<MapAsArrayKind>(it->map()->instance_type());
      *is_key_value = kind == MapAsArrayKind::kEntries;
      if (!it->HasMore()) return v8::Array::New(v8_isolate);
@@ -1272,7 +1272,7 @@ index 7249852..0489d0f 100644
    }
    if (i::IsJSSetIterator(*object)) {
      auto it = i::Cast<i::JSSetIterator>(object);
-@@ -11768,8 +12148,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11802,8 +12182,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
          static_cast<SetAsArrayKind>(it->map()->instance_type());
      *is_key_value = kind == SetAsArrayKind::kEntries;
      if (!it->HasMore()) return v8::Array::New(v8_isolate);
@@ -1285,7 +1285,7 @@ index 7249852..0489d0f 100644
    }
    return {};
  }
-@@ -12597,6 +12980,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
+@@ -12631,6 +13014,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(getter),
                                     v8::ExceptionContext::kNamedGetter, &info);
    v8::Intercepted intercepted = getter(property, info);
@@ -1294,7 +1294,7 @@ index 7249852..0489d0f 100644
    return intercepted;
  }
  
-@@ -12622,7 +13007,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
+@@ -12656,7 +13041,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
    }
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(setter),
                                     v8::ExceptionContext::kNamedSetter, &info);
@@ -1366,7 +1366,7 @@ index 8a80ffc..ff2ba72 100644
    static constexpr int kAccessorInfoCount =
        ACCESSOR_INFO_LIST_GENERATOR(COUNT_ACCESSOR, /* not used */);
 diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
-index c001e37..29e8de0 100644
+index 3f11f6d..33aed06 100644
 --- a/src/builtins/builtins-function.cc
 +++ b/src/builtins/builtins-function.cc
 @@ -7,6 +7,7 @@
@@ -1377,7 +1377,17 @@ index c001e37..29e8de0 100644
  #include "src/handles/handle-scope-implementer-inl.h"
  #include "src/logging/counters.h"
  #include "src/logging/runtime-call-stats-scope.h"
-@@ -35,9 +36,14 @@ MaybeDirectHandle<String> GetDynamicFunctionArgumentString(
+@@ -31,30 +32,49 @@ MaybeDirectHandle<String> GetDynamicFunctionArgumentString(
+     bool is_code_like,
+     v8::ModifyCodeGenerationFromStringsCallback2 modify_callback,
+     v8::Local<v8::Context> v8_context) {
++  // Set when the embedder refuses the argument. The refusal is reported to the
++  // embedder, and thrown, after the recorded question below has ended: the
++  // report is a call of the embedder of its own, not part of the answer to
++  // this question, and a record of the question must hold its own answer and
++  // nothing the report causes.
++  bool refused = false;
+   if (IsJSReceiver(*arg) && modify_callback) {
      v8::Local<v8::Value> v8_arg = Utils::ToLocal(arg);
      RCS_SCOPE(isolate,
                RuntimeCallCounterId::kCodeGenerationFromStringsCallbacks);
@@ -1388,26 +1398,52 @@ index c001e37..29e8de0 100644
      if (isolate->has_exception()) return {};
 +    reb_scope.AddInt(result.codegen_allowed ? 1 : 0);
      if (!result.codegen_allowed) {
-+      reb_scope.AddUndefined();
-       Handle<Object> error_message =
-           target->native_context()->ErrorMessageForCodeGenerationFromStrings();
-       THROW_NEW_ERROR(
-@@ -45,8 +51,12 @@ MaybeDirectHandle<String> GetDynamicFunctionArgumentString(
-           NewEvalError(MessageTemplate::kCodeGenFromStrings, error_message));
-     }
-     if (!result.modified_source.IsEmpty()) {
+-      // The refused argument is an object, not text, so the embedder learns
+-      // of the refusal with no source. A string is refused later, with the
+-      // whole function's text, by the check on the assembled source.
+-      Compiler::ObserveFailedCompile(
+-          isolate, arg, isolate->factory()->undefined_value(), 0, 0,
+-          target->native_context(),
+-          v8::CompiledScriptKind::kFunctionConstructor, /*blocked=*/true);
+-      Handle<Object> error_message =
+-          target->native_context()->ErrorMessageForCodeGenerationFromStrings();
+-      THROW_NEW_ERROR(
+-          isolate,
+-          NewEvalError(MessageTemplate::kCodeGenFromStrings, error_message));
+-    }
+-    if (!result.modified_source.IsEmpty()) {
 -      return Utils::OpenDirectHandle(*result.modified_source.ToLocalChecked());
-+      DirectHandle<String> modified =
-+          Utils::OpenDirectHandle(*result.modified_source.ToLocalChecked());
-+      reb_scope.AddValue(modified, true);
-+      return modified;
++      reb_scope.AddUndefined();
++      refused = true;
++    } else {
++      if (!result.modified_source.IsEmpty()) {
++        DirectHandle<String> modified =
++            Utils::OpenDirectHandle(*result.modified_source.ToLocalChecked());
++        reb_scope.AddValue(modified, true);
++        return modified;
++      }
++      reb_scope.AddUndefined();
      }
-+    reb_scope.AddUndefined();
    }
++  if (refused) {
++    // The refused argument is an object, not text, so the embedder learns
++    // of the refusal with no source. A string is refused later, with the
++    // whole function's text, by the check on the assembled source.
++    Compiler::ObserveFailedCompile(
++        isolate, arg, isolate->factory()->undefined_value(), 0, 0,
++        target->native_context(), v8::CompiledScriptKind::kFunctionConstructor,
++        /*blocked=*/true);
++    Handle<Object> error_message =
++        target->native_context()->ErrorMessageForCodeGenerationFromStrings();
++    THROW_NEW_ERROR(
++        isolate,
++        NewEvalError(MessageTemplate::kCodeGenFromStrings, error_message));
++  }
  
    return Object::ToString(isolate, arg);
+ }
 diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
-index ac7ba07..06d24a2 100644
+index 08b3d51..c037885 100644
 --- a/src/codegen/compiler.cc
 +++ b/src/codegen/compiler.cc
 @@ -3,6 +3,7 @@
@@ -1418,7 +1454,7 @@ index ac7ba07..06d24a2 100644
  
  #include <memory>
  #include <optional>
-@@ -3614,14 +3615,20 @@ bool ModifyCodeGenerationFromStrings(Isolate* isolate,
+@@ -3718,14 +3719,20 @@ bool ModifyCodeGenerationFromStrings(Isolate* isolate,
    // execution if it's not set.
    VMState<EXTERNAL> state(isolate);
    RCS_SCOPE(isolate, RuntimeCallCounterId::kCodeGenerationFromStringsCallbacks);
@@ -1973,7 +2009,7 @@ index c7b7256..125aacc 100644
    return reinterpret_cast<i::Isolate*>(isolate)->reb_recorder().SetSink(sink);
  }
 diff --git a/src/execution/isolate.h b/src/execution/isolate.h
-index 1941b72..48039b3 100644
+index 5cf9a72..9da6ce5 100644
 --- a/src/execution/isolate.h
 +++ b/src/execution/isolate.h
 @@ -137,6 +137,7 @@ class CommonFrame;
@@ -1984,7 +2020,7 @@ index 1941b72..48039b3 100644
  class Debug;
  class Deoptimizer;
  class DescriptorLookupCache;
-@@ -2174,6 +2175,14 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -2176,6 +2177,14 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
  
    // The isolate's recording stream (--reb-recording); isolate thread only.
    RebRecorder& reb_recorder() { return reb_recorder_; }
@@ -1999,7 +2035,7 @@ index 1941b72..48039b3 100644
    // Called by generated code through reb_recording_next_word.
    static void RebRecordingNextWord(Isolate* isolate) {
      isolate->reb_recorder_.NextWord();
-@@ -2940,6 +2949,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
+@@ -2942,6 +2951,7 @@ class V8_EXPORT_PRIVATE Isolate final : private HiddenFactory {
    interpreter::RebJsDispatch reb_js_dispatch_;
    interpreter::RebJsInvocation reb_js_invocation_;
    RebRecorder reb_recorder_{&isolate_data_.reb_recording_cursor_};
@@ -5868,10 +5904,10 @@ index ef3afe3..b55d5b5 100644
    native_module_->SetWasmSourceMapIfUnset(
        std::make_unique<WasmModuleSourceMap>(v8_isolate, source_map_str));
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index e930200..66671e1 100644
+index 8679bc3..57b2b51 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
-@@ -13,6 +13,7 @@
+@@ -15,6 +15,7 @@
  #include "include/v8-promise.h"
  #include "include/v8-wasm.h"
  #include "src/api/api-inl.h"
@@ -5879,7 +5915,7 @@ index e930200..66671e1 100644
  #include "src/api/api-natives.h"
  #include "src/base/fpu.h"
  #include "src/base/logging.h"
-@@ -20,6 +21,8 @@
+@@ -22,6 +23,8 @@
  #include "src/execution/execution.h"
  #include "src/execution/isolate.h"
  #include "src/execution/messages.h"
@@ -5888,7 +5924,7 @@ index e930200..66671e1 100644
  #include "src/flags/flags.h"
  #include "src/handles/handles.h"
  #include "src/heap/factory.h"
-@@ -76,17 +79,42 @@ class WasmStreaming::WasmStreamingImpl {
+@@ -78,17 +81,42 @@ class WasmStreaming::WasmStreamingImpl {
      streaming_decoder_->InitializeIsolateSpecificInfo(isolate);
    }
  
@@ -5931,7 +5967,7 @@ index e930200..66671e1 100644
      streaming_decoder_->Abort();
  
      // If no exception value is provided, we do not reject the promise. This can
-@@ -108,15 +136,22 @@ class WasmStreaming::WasmStreamingImpl {
+@@ -110,15 +138,22 @@ class WasmStreaming::WasmStreamingImpl {
    }
  
    void SetHasCompiledModuleBytes() {
@@ -5955,7 +5991,7 @@ index e930200..66671e1 100644
  };
  
  WasmStreaming::WasmStreaming(std::unique_ptr<WasmStreamingImpl> impl)
-@@ -264,6 +299,15 @@ void WasmModuleCompilation::Finish(
+@@ -266,6 +301,15 @@ void WasmModuleCompilation::Finish(
      const std::function<void(std::variant<Local<WasmModuleObject>, Local<Value>>
                                   module_or_error)>& resolution_callback) {
    TRACE_EVENT("v8.wasm", "wasm.FinishModuleCompilation");
@@ -5971,7 +6007,7 @@ index e930200..66671e1 100644
    impl_->Finish(isolate, caching_callback, resolution_callback);
  }
  
-@@ -986,7 +1030,19 @@ bool TransferPrototype(i::Isolate* isolate,
+@@ -1053,7 +1097,19 @@ bool TransferPrototype(i::Isolate* isolate,
  void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    WasmJSApiScope js_api_scope{info, "WebAssembly.Module()"};
    auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
@@ -5992,7 +6028,7 @@ index e930200..66671e1 100644
    RecordCompilationMethod(i_isolate, kSyncCompilation);
  
    if (!info.IsConstructCall()) {
-@@ -1105,7 +1161,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -1179,7 +1235,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    i_isolate->CountUsage(
        v8::Isolate::UseCounterFeature::kWebAssemblyInstantiation);
  
@@ -6013,7 +6049,7 @@ index e930200..66671e1 100644
  
    i::DirectHandle<i::JSObject> instance_obj;
    {
-@@ -3031,8 +3099,15 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
+@@ -3114,8 +3182,15 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
    Isolate* isolate = reinterpret_cast<Isolate*>(i_isolate);
    ConstructorBehavior behavior =
        has_prototype ? ConstructorBehavior::kAllow : ConstructorBehavior::kThrow;

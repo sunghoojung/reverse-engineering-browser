@@ -885,6 +885,14 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   refused(releaseRefused, completeCause(releaseWithout.executable));
   assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
     'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // A Brave whose V8 does not define the code cache hash flag is refused for it, by name, though it has the recorder and
+  // every other flag: a code cache that is accepted for any text of the same length would run a script other than the
+  // text its record digests.
+  const releaseNoHash = await braveApp({framework: [...completeNames.filter(name => name !== 'code_cache_source_hash_sha256'), completeName]});
+  const releaseNoHashResult = await launchWith(releaseNoHash.executable, completeSwitches);
+  refused(releaseNoHashResult, undefinedCause(releaseNoHash.executable, releaseNoHash.framework, ['--code-cache-source-hash-sha256']));
+  assert.deepEqual([...releaseNoHashResult.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseNoHash.framework)).sort(),
+    'every V8 flag is checked, and only the missing one is named');
   // A Brave that only carries the switch to its pages has no recorder yet.
   const switchOnly = await braveApp({framework: [...completeNames, 'reb-complete-recording']});
   refused(await launchWith(switchOnly.executable, completeSwitches), completeCause(switchOnly.executable));

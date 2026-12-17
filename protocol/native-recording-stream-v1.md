@@ -212,6 +212,21 @@ reader refuses any other count.
   constructor script, whose name word is 0.
 - The caller of an eval is not in the record: the first function of the eval
   script has an entry whose caller is the frame that called `eval`.
+- The script ID is the one V8 gave the script in the isolate the stream
+  belongs to, which is the script ID that the `script_compiled` record of
+  [native compiled scripts](native-compiled-scripts-v3.md) carries, so a script
+  that compiled and ran is told once by each: one `script_compiled` record (an
+  event of the store) and one `js_script` (the stream). A script that compiled
+  and never ran has the first only. A compile that failed or that the embedder
+  refused (a `SyntaxError`, code generation from strings refused) made no code
+  that could run, so it has no `js_script`: its one record is the `script_compiled`
+  record of the failed or blocked outcome, which has no script ID and is joined
+  by its text. A refused `Function` argument that is an object is both a
+  `host_callback` of kind 1 (the question V8 asked and the answer) and that
+  `script_compiled` record, and they are two records of two different things.
+  The embedder's report of the failure is made after the `host_callback` record
+  is complete, so nothing the report causes stands inside the record of the
+  question.
 - The blobs wait for room like every other word, so a source is never cut to fit
   and a stream that is full loses it whole and visibly, in the lost words. V8
   reads the text through a small window, twice (once for the size, once for the
@@ -522,6 +537,19 @@ throwing call, and never the target. What follows depends on the target:
 
 The `try_table` instruction has no `delegate`; its landing names the
 `try_table` and is followed by its own symbol as the Decisions table says.
+
+**Relation to the module records.** The compiled-script records of
+[native compiled scripts](native-compiled-scripts-v3.md) (V8 patch `0027`) report
+each module object when V8 makes it, with the module's script ID, and the same
+bytes again for every module object made from them. `wasm_module` is written
+once for each native module of V8 in a stream, at the first instance made from
+it, and holds the SHA-256 and length of the same wire bytes. Several module
+objects (each with its own script ID and report) can share one native module,
+and two native modules of the same bytes have the same digest, so the stream
+and the store are joined by digest and length, not by script ID, which the
+stream does not carry. A module that was compiled and never instantiated has
+the store's record and no `wasm_module`: no code of it ran. A module that failed
+to compile or was refused has only the store's record.
 
 ## What the Wasm records do not carry
 

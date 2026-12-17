@@ -215,12 +215,11 @@ the part gives up and the loss is written to stderr
 - The host leaves out records on purpose (extension and no-page worker requests)
   and counts them as `refused_events`, which the reader reads as loss. The record
   has no field for numbers excluded on purpose.
-- The broker judges expiry when a record arrives, not when it happened, and
-  ends ingest for the session at its deadline. A record queued before the
-  deadline and read after it is refused there. The overlay judges it by its
-  own time with a grace of five seconds
-  (`NativeProbeSession::IsExpiredAt`); the broker should do the same
-  (`src/evidence/event_broker.cpp`, `services/event-broker/main.cpp`).
+- Expiry is judged by a record's own time, with a grace of five seconds, in
+  the overlay (`NativeProbeSession::IsExpiredAt`) and in the broker
+  (`SessionPolicy::IsExpiredRecord`), so a record queued before the deadline
+  and read after it is kept. A record made more than five seconds past the
+  deadline is refused by both and counted.
 - Only a Brave build proves the shutdown hook, the thread restrictions at that
   point of the quit, and how many page processes are still alive when it runs.
   The overlay is checked against stand-ins for those boundaries, not against

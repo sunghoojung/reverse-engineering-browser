@@ -1,5 +1,6 @@
 #include "reb/event.hpp"
 #include "reb/broker_refusal.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/compiled_script.hpp"
 #include "reb/debugger_observation.hpp"
 #include "reb/debugger_pause.hpp"
@@ -110,6 +111,7 @@ bool IsKnownType(const EventType type) noexcept {
     case EventType::kScriptCompiled:
     case EventType::kMemoryCacheReuse:
     case EventType::kBrokerRefusal:
+    case EventType::kCaptureStreamEnd:
     case EventType::kDebuggerAttached:
     case EventType::kDebuggerPaused:
     case EventType::kDebuggerResumed:
@@ -251,6 +253,8 @@ bool TypedPayloadValid(const EventRecord& event) noexcept {
     return false;
   if (event.header.type == EventType::kMemoryCacheReuse && !IsValidMemoryCacheReuseEvent(event))
     return false;
+  if (event.header.type == EventType::kCaptureStreamEnd && !IsValidCaptureStreamEnd(event))
+    return false;
   return true;
 }
 
@@ -365,6 +369,26 @@ EventRecord MakeBrokerRefusal(const EventRecord& refused,
   }
   static_cast<void>(SetInlinePayload(event, EncodeBrokerRefusalPayload(payload)));
   return event;
+}
+
+bool IsValidCaptureStreamEnd(const EventRecord& event) noexcept {
+  const EventHeader& h = event.header;
+  CaptureStreamEndPayload p;
+  // The envelope carries nothing a stream end could use, so a field set to
+  // anything else says the producer meant another record.
+  if (h.type != EventType::kCaptureStreamEnd || h.category != EventCategory::kRuntime ||
+      h.payload_size != kCaptureStreamEndPayloadSize || h.flags != 0 || h.reserved2 != 0 ||
+      h.scheme_class != 0 || h.loader_kind != 0 || h.encoded_data_length != 0 ||
+      h.decoded_body_length != 0 || h.status_code != 0 || h.error_code != 0 ||
+      h.resource_type != 0 || h.initiator_request_id != 0 || h.initiator_process_id != 0 ||
+      !DecodeCaptureStreamEndPayload(InlinePayload(event), p) ||
+      p.version != kCaptureStreamEndPayloadVersion || p.size != kCaptureStreamEndPayloadSize ||
+      p.reason == CaptureStreamEndReason::kUnknown ||
+      static_cast<std::uint16_t>(p.reason) > kCaptureStreamEndReasonLast ||
+      p.stream_process_id == 0 || p.stream_process_id == kBrokerProcessId ||
+      p.first_sequence == 0 || p.last_sequence < p.first_sequence - 1)
+    return false;
+  return true;
 }
 
 bool IsValidBrokerRefusal(const EventRecord& event) noexcept {
@@ -636,6 +660,8 @@ std::string_view EventTypeName(const EventType type) noexcept {
       return "memory_cache_reuse";
     case EventType::kBrokerRefusal:
       return "broker_refusal";
+    case EventType::kCaptureStreamEnd:
+      return "capture_stream_end";
     case EventType::kDebuggerAttached:
       return "debugger_attached";
     case EventType::kDebuggerPaused:

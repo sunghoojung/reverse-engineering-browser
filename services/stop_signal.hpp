@@ -61,6 +61,12 @@ class StopSignal final {
 
   [[nodiscard]] static bool Requested() noexcept { return requested_ != 0; }
 
+  // The signal that made the first stop request, 0 before any. A service that
+  // is stopped for two reasons reads which one it was: the same stop can mean
+  // "the session is ending and the peer is going away" or "stop recording
+  // while the peer carries on".
+  [[nodiscard]] static int Signal() noexcept { return static_cast<int>(signal_); }
+
   // Waits until `descriptor` is readable or has hung up, `timeout_ms` passes
   // (-1 waits without a deadline) or a stop is requested. A stop wins when
   // both are ready. kInterrupted lets the caller recompute its deadline.
@@ -81,8 +87,11 @@ class StopSignal final {
   }
 
  private:
-  static void Request(int) noexcept {
+  static void Request(const int number) noexcept {
     const int saved = errno;
+    if (requested_ == 0) {
+      signal_ = number;
+    }
     requested_ = 1;
     // The write end is nonblocking: a full pipe already wakes every wait, so
     // the result needs no check. GCC warns on a void cast of glibc's write.
@@ -95,6 +104,7 @@ class StopSignal final {
   // handler may read. Install stores both before it installs the handler.
   static_assert(std::atomic<int>::is_always_lock_free);
   static inline volatile std::sig_atomic_t requested_ = 0;
+  static inline volatile std::sig_atomic_t signal_ = 0;
   static inline std::atomic<int> read_end_{-1};
   static inline std::atomic<int> write_end_{-1};
 };

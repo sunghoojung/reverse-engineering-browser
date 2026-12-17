@@ -134,6 +134,7 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveStreamFrame(std::istream& stream,
     stream_position_ = ArtifactStreamPosition::kFrameBoundary;
     if (frame.op == ArtifactStreamOp::kAbort) {
       DropStream(frame.artifact_id);
+      SaturatingAdd(stats_.streams_aborted, 1);
       return ArtifactReceiveStatus::kAccepted;
     }
     return frame.op == ArtifactStreamOp::kCheckpoint ? Checkpoint(open, frame)
@@ -250,7 +251,12 @@ ArtifactReceiveStatus ArtifactReceiver::End(const std::uint64_t artifact_id,
   }
   const std::unique_ptr<Stream> ended = std::move(found->second);
   streams_.erase(found);
-  return Publish(header, ended->url, ended->mime_type, ended->temporary_name, digest);
+  const ArtifactReceiveStatus published =
+      Publish(header, ended->url, ended->mime_type, ended->temporary_name, digest);
+  if (published == ArtifactReceiveStatus::kAccepted) {
+    SaturatingAdd(stats_.streams_finished, 1);
+  }
+  return published;
 }
 
 void ArtifactReceiver::DropStream(const std::uint64_t artifact_id) noexcept {

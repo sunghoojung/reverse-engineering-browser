@@ -193,6 +193,13 @@ struct ArtifactReceiverStats final {
   std::uint64_t disk_reserve = 0;
   // Streams still open when their connection closed.
   std::uint64_t streams_abandoned = 0;
+  // Every stream the receiver accepted the open header of, and how each one
+  // ended: published as an artifact, aborted by its sender, or abandoned. A
+  // stream dropped after a refused frame is counted by the refusal and is
+  // neither: opened - finished - aborted - abandoned - OpenStreams() of them.
+  std::uint64_t streams_opened = 0;
+  std::uint64_t streams_finished = 0;
+  std::uint64_t streams_aborted = 0;
 };
 
 struct ArtifactReceiverLimits final {
@@ -218,6 +225,15 @@ class ArtifactReceiver final {
   [[nodiscard]] std::size_t OpenStreams() const noexcept;
   [[nodiscard]] ArtifactReceiverStats Stats() const noexcept;
   [[nodiscard]] std::uint64_t StoredBytes() const noexcept;
+  // The manifest's size, which mirrors the file on disk.
+  [[nodiscard]] std::uint64_t ManifestBytes() const noexcept;
+  // The descriptor of the pinned store directory that holds the evidence guard:
+  // where the service keeps its own stop record. Valid for the receiver's life.
+  [[nodiscard]] int StoreDirectoryDescriptor() const noexcept;
+  // Writes the manifest, the store directory and the blobs directory to the
+  // medium, with the drive's cache asked where the platform has F_FULLFSYNC.
+  // For the end of a session, once. False when a sync failed.
+  [[nodiscard]] bool SyncStore(bool full) noexcept;
   [[nodiscard]] std::uint64_t LastArtifactId() const noexcept;
   [[nodiscard]] const std::string& LastError() const noexcept;
   // Set by every ReceiveOne call.

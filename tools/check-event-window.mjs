@@ -615,6 +615,14 @@ for (const [name, broken] of [
   assert.equal(api.decodeBrokerRefusal(broken), null, name);
   assert.equal(api.isBrokerEvent(broken), false, name);
 }
+// protocol/capture-completeness-v1.md: the browser's end record of one stream
+// is an ordinary runtime record, so a store that holds one is not malformed.
+{
+  const end = {...request(9, 'capture_stream_end'), category: 'runtime', request_id: '0', resource_type: 0,
+    payload_truncated: false, payload: '00'.repeat(64), payload_size: 64};
+  assert.equal(api.isBrokerEvent(end), true, 'a stream end record is a known type');
+  assert.equal(api.isBrokerEvent({...end, type: 'capture_stream_ends'}), false);
+}
 const refusals = [{category: 'canvas', reason: 'reserved', count: '2'}, {category: 'canvas', reason: 'protocol_version', count: '1'}];
 const refusedResponse = {...liveResponse, events: [placed, own], count: 2, named_gaps: [], queue_drops: '0', broker_refusals: refusals};
 assert.equal(api.isBrokerResponse(refusedResponse), true);

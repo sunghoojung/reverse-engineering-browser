@@ -237,6 +237,89 @@ fn options_reject_unsafe_or_incomplete_combinations() {
 }
 
 #[test]
+fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
+    // Off unless a start names it.
+    let plain = StartOptions::from_json(&json!({}));
+    assert_eq!(plain.effective()["complete_recording"], false);
+    assert!(!plain.wasm_every_record);
+    // Named with the consent, it turns on request content, request stacks,
+    // Wasm dispatch and every Wasm record, and its request stacks are strict.
+    let complete = StartOptions::from_json(
+        &json!({"complete_recording":true,"confirm_sensitive_capture":true}),
+    );
+    assert!(
+        complete.validate().is_ok(),
+        "{}",
+        complete.validate().unwrap_err()
+    );
+    for key in [
+        "complete_recording",
+        "request_content",
+        "request_stacks",
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "wasm_every_record",
+    ] {
+        assert_eq!(complete.effective()[key], true, "{key}");
+    }
+    assert!(!complete.request_stacks_if_supported);
+    // Named alone it still turns request content on, so the missing consent is
+    // the refusal, and it names the mode and the passive-observation rule.
+    for (value, message) in [
+        (json!({"complete_recording":true}), "passive observation"),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"request_content":false}),
+            "cannot start with request_content false",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"request_stacks":false}),
+            "cannot start with request_stacks false",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_dispatch":false}),
+            "cannot start with wasm_dispatch false",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_call_indirect":false}),
+            "cannot start with wasm_call_indirect false",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_every_record":false}),
+            "cannot start with wasm_every_record false",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_samples_per_function":4}),
+            "keeps every Wasm record",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_function_deny":[4]}),
+            "keeps every Wasm record",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"wasm_module_allowlist":["a".repeat(64)]}),
+            "keeps every Wasm record",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"category_mask":1792}),
+            "category_mask must be 4095",
+        ),
+        (
+            json!({"complete_recording":true,"confirm_sensitive_capture":true,"category_mask":1280}),
+            "category_mask must be 4095",
+        ),
+    ] {
+        let error = StartOptions::from_json(&value).validate().unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+    // The default request stacks stay droppable by an older Brave; a complete
+    // recording never is.
+    assert!(
+        StartOptions::from_json(&json!({}))
+            .request_stacks_if_supported
+    );
+}
+
+#[test]
 fn launcher_refusals_name_the_option_to_change() {
     let cause = "Brave does not define --reb-js-invocation-capture (from REB_NATIVE_JS_INVOCATION_SITES); turn it off with unset REB_NATIVE_JS_INVOCATION_SITES.";
     let named = with_option_names(cause);
@@ -250,6 +333,10 @@ fn launcher_refusals_name_the_option_to_change() {
         "REB_NATIVE_WASM_DISPATCH_EXTRA is unknown"
     );
     assert_eq!(with_option_names("Brave is missing"), "Brave is missing");
+    assert!(
+        with_option_names("turn it off with REB_COMPLETE_RECORDING=0.")
+            .ends_with("(For this start: REB_COMPLETE_RECORDING is the option complete_recording.)")
+    );
     assert!(
         with_option_names("turn that capture off with REB_NATIVE_REQUEST_STACKS=0.")
             .ends_with("(For this start: REB_NATIVE_REQUEST_STACKS is the option request_stacks.)")

@@ -163,7 +163,7 @@ console.log('PASS native Wasm launch is explicit opt-in, category-gated, and com
 {
   const labels = section('# Labels for the session context; they enable nothing in the backend.', '# The session header says');
   const run = variables => {
-    const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off;
+    const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off;
       native_wasm_dispatch=0; native_wasm_call_indirect=0; native_wasm_samples_per_function=; native_wasm_samples_per_indirect_site=;
       native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; ${variables}; ${labels}
 printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
@@ -172,6 +172,8 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
   };
   assert.deepEqual(run('capture_request_content=1'), ['--session-request-content']);
   assert.deepEqual(run('capture_request_content=0'), [], 'a metadata session names no content');
+  assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
+    ['--session-request-content', '--session-complete-recording'], 'a complete recording is labeled, only once the launcher verified the browser');
   // The Wasm sampling labels name the streams and the allowances and filters
   // the launcher passes Brave, counted rather than listed.
   const quiet = 'capture_request_content=0';
@@ -211,6 +213,34 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     assert(!safety.includes(removed), `SAFETY.md no longer names ${removed}`);
   }
   console.log('PASS content sessions without limits: the launcher labels request content and no limit, names no removed budget, media switch or store size, and refuses an unreadable disk reserve; the Wasm sampling labels count allowances and filters; SAFETY.md says so');
+}
+
+// Complete recording reaches Brave only as the launcher's verified state, never as the setting alone, and only
+// beside the request content it needs. A summary names it on and off, and what turning it on costs.
+{
+  const switches = section('if [[ "${capture_canvas_images}" == 1 ]]; then\n  brave_arguments+=(--reb-capture-canvas-images)',
+    'if [[ "${use_system_keychain}" == 0 ]]; then');
+  const run = variables => {
+    const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); capture_canvas_images=0; capture_request_content=0;
+      capture_browser_internal=0; capture_extension_traffic=0; native_debugger=0; ${variables}; ${switches}
+printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
+    assert.equal(result.status, 0, result.stderr);
+    return result.stdout.trimEnd().split('\n').filter(Boolean);
+  };
+  assert.deepEqual(run('complete_recording_state=off'), []);
+  assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; complete_recording=1'), ['--reb-capture-request-content'],
+    'the setting alone passes nothing: only a Brave found to define the switch gets it');
+  assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
+    ['--reb-capture-request-content', '--reb-complete-recording']);
+  const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
+  const say = (state, embedded) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
+embedded_session=${embedded}; complete_recording_state=${state}; ${summary}`], {encoding:'utf8'});
+  const on = say('on', 0);
+  assert.equal(on.status, 0, on.stderr);
+  assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
+  assert.match(say('off', 0).stdout, /Complete recording: off; set REB_COMPLETE_RECORDING=1 to turn it on for one session/);
+  assert.match(say('off', 1).stdout, /Complete recording: off; turn on Complete recording \(experiment\) in New Live Session… Advanced options to turn it on for one session/);
+  console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs and how to turn it on');
 }
 
 const adapterDirectory = await mkdtemp(join(tmpdir(), 'reb-native-adapter-'));
@@ -547,7 +577,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   let fixtures = 0;
   // Like the real executable, the stand-in names the framework version it loads.
   // A newer version can sit beside it as Versions/Current without being loaded.
-  const braveApp = async ({framework = [], marker = null, libv8 = null, other = null, frameworks = true,
+  const braveApp = async ({framework = [], marker = null, libv8 = null, chromeDll = null, other = null, frameworks = true,
     loads = version, newer = null} = {}) => {
     const output = at(`output ${fixtures++}`);
     const bundle = join(output, `${appName}.app`);
@@ -572,6 +602,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
       await writeFile(join(bundle, 'Contents/Frameworks/Other.framework/Other'), image({names:other}));
     }
     if (libv8) await writeFile(join(output, 'libv8.dylib'), image({names:libv8}));
+    if (chromeDll) await writeFile(join(output, 'libchrome_dll.dylib'), image({names:chromeDll}));
     return {executable, output, bundle, libv8: join(output, 'libv8.dylib'),
       framework: join(frameworkDirectory, 'Versions', version, `${appName} Framework`)};
   };
@@ -785,6 +816,73 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   const contentAccepted = await launchWith(content.executable, {REB_CAPTURE_REQUEST_CONTENT:'1'});
   accepted(contentAccepted, [], content.framework);
   console.log('PASS request content capture validates its value and categories before any helper or browser');
+
+  // Complete recording is a Chromium switch, which a Brave that does not define
+  // it ignores without a word, and that Brave would then record the lesser
+  // session this one claims not to be. So the launcher looks for the name in the
+  // browser code and refuses before any helper or browser starts: only a Brave
+  // that has it is started with the switch, and a session that did not ask never looks.
+  const completeName = 'reb-complete-recording';
+  const completeSwitches = {REB_COMPLETE_RECORDING:'1', REB_NATIVE_QUIET_MODE:'1', REB_NATIVE_WASM_DISPATCH:'',
+    REB_NATIVE_WASM_CALL_INDIRECT:'', REB_NATIVE_REQUEST_STACKS:'', REB_CAPTURE_REQUEST_CONTENT:''};
+  const completeCause = executable => `${prefix}Brave at ${executable} does not define --${completeName}, so it cannot ` +
+    'record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, ' +
+    'or rebuild Brave from this checkout. Or turn complete recording off with REB_COMPLETE_RECORDING=0. No session was started.';
+  const completeLocate = executable => `${prefix}Cannot locate the browser code of Brave at ${executable}, so its ` +
+    'support for complete recording cannot be checked, and a session is never started that claims complete recording ' +
+    'without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or turn ' +
+    'complete recording off with REB_COMPLETE_RECORDING=0.';
+  const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
+  const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
+  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict.
+  const completeFlags = [...packaged, '--reb-request-stacks'];
+  const completeNames = [...allNames, 'reb_request_stacks'];
+  const releaseWith = await braveApp({framework: [...completeNames, completeName]});
+  const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
+  accepted(releaseResult, completeFlags, releaseWith.framework);
+  assert.deepEqual(completeScans(releaseResult), [completeScan(releaseWith.framework)],
+    'the name is looked for once, in the framework Brave loads');
+  const releaseWithout = await braveApp({framework: completeNames});
+  const releaseRefused = await launchWith(releaseWithout.executable, completeSwitches);
+  refused(releaseRefused, completeCause(releaseWithout.executable));
+  assert.deepEqual([...releaseRefused.scans].sort(), completeFlags.map(flag => scanOf(flag, releaseWithout.framework)).sort(),
+    'the V8 flags are checked first and the switch last, each in the one file that holds it');
+  // A name in a framework Chromium never loads, or only in the V8 library, is not the browser's.
+  const decoyBrowser = await braveApp({framework: completeNames, other: [completeName], libv8: [completeName]});
+  refused(await launchWith(decoyBrowser.executable, completeSwitches), completeCause(decoyBrowser.executable));
+  // A component build keeps the browser code in libchrome_dll.dylib and V8 in libv8.dylib.
+  const componentWith = await braveApp({marker: '@rpath/libchrome_dll.dylib', libv8: completeNames, chromeDll: [completeName]});
+  const componentResult = await launchWith(componentWith.executable, completeSwitches);
+  accepted(componentResult, completeFlags, componentWith.libv8);
+  assert.deepEqual(completeScans(componentResult), [completeScan(join(componentWith.output, 'libchrome_dll.dylib'))]);
+  const componentWithout = await braveApp({marker: '@rpath/libchrome_dll.dylib', libv8: completeNames, chromeDll: []});
+  refused(await launchWith(componentWithout.executable, completeSwitches), completeCause(componentWithout.executable));
+  const componentMissing = await braveApp({marker: '@rpath/libchrome_dll.dylib', libv8: [...completeNames, completeName]});
+  refused(await launchWith(componentMissing.executable, completeSwitches), completeLocate(componentMissing.executable));
+  const unlocatable = await braveApp({frameworks: false});
+  // The V8 flags it implies are read first, so an app without its framework is refused for that.
+  refused(await launchWith(unlocatable.executable, completeSwitches), locateCause(unlocatable.executable, completeFlags));
+  // A session that did not ask for it never looks for the name, and a Brave without it starts as before.
+  const askedNot = await launchWith(releaseWithout.executable, switches.packaged);
+  assert.deepEqual(completeScans(askedNot), []);
+  assert.doesNotMatch(askedNot.stderr, /complete recording/i);
+  // What complete recording implies is on whatever the mask or the inherited switches say, so a
+  // setting that would narrow it is refused rather than started as a lesser recording.
+  const complete = variable => `${prefix}REB_COMPLETE_RECORDING keeps request content, request stacks, Wasm dispatch and ` +
+    `every Wasm record, so it cannot start with ${variable}=0. Leave it unset.`;
+  for (const [options, cause] of [
+    [{REB_CAPTURE_REQUEST_CONTENT:'0'}, complete('REB_CAPTURE_REQUEST_CONTENT')],
+    [{REB_NATIVE_REQUEST_STACKS:'0'}, complete('REB_NATIVE_REQUEST_STACKS')],
+    [{REB_NATIVE_WASM_DISPATCH:'0'}, complete('REB_NATIVE_WASM_DISPATCH')],
+    [{REB_NATIVE_WASM_CALL_INDIRECT:'0'}, complete('REB_NATIVE_WASM_CALL_INDIRECT')],
+    [{REB_NATIVE_WASM_EVERY_RECORD:'0'}, complete('REB_NATIVE_WASM_EVERY_RECORD')],
+    [{REB_NATIVE_WASM_FUNCTION_DENY:'4'}, `${prefix}REB_COMPLETE_RECORDING keeps every Wasm record, so it takes no Wasm sample count, function filter or module allowlist.`],
+    [{REB_CAPTURE_CATEGORY_MASK:'1792'}, `${prefix}REB_COMPLETE_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset.`],
+    [{REB_COMPLETE_RECORDING:'yes'}, `${prefix}REB_COMPLETE_RECORDING must be 0 or 1.`],
+  ]) {
+    misconfigured(await launchWith(releaseWith.executable, {...completeSwitches, ...options}), cause);
+  }
+  console.log('PASS complete recording turns on what it implies, refuses what would narrow it, and starts only a Brave that defines its switch');
 
   // The packaged app now sets REB_CONSOLE_DOCUMENT_START=1 and, in Content
   // mode, REB_CAPTURE_REQUEST_CONTENT=1 by default. Both are Chromium switches,

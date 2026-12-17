@@ -15,6 +15,7 @@ use sha2::{Digest, Sha256};
 
 const VECTORS: &str = include_str!("vectors/wasm-flow-golden.txt");
 const REVIEW_VECTORS: &str = include_str!("vectors/review-wasm.txt");
+const HAND_VECTORS: &str = include_str!("vectors/wasm-flow-hand.txt");
 
 struct Vector {
     name: String,
@@ -126,5 +127,41 @@ fn the_models_streams_index_without_a_complaint() {
             report.error
         );
         assert_eq!(report.step, v.count as u64, "{}", v.name);
+    }
+}
+
+/// The scenarios the model does not run, whose items its V8 cctest compares
+/// with what V8 writes: legacy exceptions, `call_ref`, `br_on_*`, multi-value,
+/// live values across calls, a refused `memory.grow`, a terminated atomic wait
+/// and stack overflows. There is no model sequence to hold the decode to, so it
+/// is held to a clean decode that leaves no frame, and for the two scenarios of
+/// legacy exceptions to the number of instructions derived by hand from their
+/// functions:
+///
+/// - `hand_legacy_exceptions`: `try throw catch 0` 4, `try throw catch_all` 4,
+///   `try throw 1 catch 0 catch_all` 4, `try throw 1 catch 0` (no clause) 2,
+///   `try (try throw 0 delegate 0) catch_all` 5, and `try (try throw 0 catch 0
+///   rethrow 0) catch_all` 6: 25.
+/// - `hand_legacy_nest`: the delegate that skips a `try` 6, a rethrow through
+///   three `try`s 7, a delegate to the caller 2: 15.
+#[test]
+fn the_hand_built_scenarios_of_the_model_decode_cleanly() {
+    let derived = [("hand_legacy_exceptions", 25), ("hand_legacy_nest", 15)];
+    let vectors = parse(HAND_VECTORS);
+    assert!(vectors.len() >= 12, "{} scenarios", vectors.len());
+    for v in &vectors {
+        let got = decode(v.words.clone());
+        assert!(got.is_end(), "{}: ended with {:?}", v.name, got.status);
+        assert_eq!(
+            got.frames_left, got.stand_ins,
+            "{}: frames are left",
+            v.name
+        );
+        if let Some((_, steps)) = derived.iter().find(|(name, _)| *name == v.name) {
+            assert_eq!(got.steps.len(), *steps, "{}: the instruction count", v.name);
+        }
+    }
+    for (name, _) in derived {
+        assert!(vectors.iter().any(|v| v.name == name), "{name} is missing");
     }
 }

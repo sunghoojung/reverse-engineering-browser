@@ -444,3 +444,55 @@ fn a_rethrow_goes_to_the_try_around_the_catch_it_is_in() {
     ];
     expect("rethrow", r.words(), &steps);
 }
+
+/// A target that a `delegate` ends hands the exception on the same way: the
+/// exception reaches the first target no `delegate` ends, and the landing still
+/// names the innermost `try`.
+#[test]
+fn a_delegate_to_a_try_that_a_delegate_ends_goes_on_to_that_target() {
+    // try (try (try throw 0 delegate 0) delegate 0) catch_all end
+    let b = body(&[
+        TRY,
+        TRY,
+        TRY,
+        &throw(0),
+        &delegate(0),
+        &delegate(0),
+        CATCH_ALL,
+        END,
+    ]);
+    // 0 try, 1 try, 2 try, 3 throw, 4 delegate, 5 delegate, 6 catch_all,
+    // 7 end, 8 function end.
+    let mut r = Run::new(&[b]);
+    r.enter(0);
+    r.land(0, 2, 0);
+    // The symbol is the outer try's: one clause, taken.
+    r.w.symbol(1, 0);
+    let steps = [
+        r.at(0, 0),
+        r.at(0, 1),
+        r.at(0, 2),
+        r.at(0, 3),
+        r.at(0, 7),
+        r.at(0, 8),
+    ];
+    expect("a chain to a try", r.words(), &steps);
+
+    // try (try (try throw 0 delegate 0) delegate 0) delegate 0: the chain
+    // ends at the caller, and no symbol follows.
+    let b = body(&[
+        TRY,
+        TRY,
+        TRY,
+        &throw(0),
+        &delegate(0),
+        &delegate(0),
+        &delegate(0),
+    ]);
+    let mut r = Run::new(&[b]);
+    r.enter(0);
+    r.land(0, 2, 0);
+    r.unwind(1);
+    let steps = [r.at(0, 0), r.at(0, 1), r.at(0, 2), r.at(0, 3)];
+    expect("a chain to the caller", r.words(), &steps);
+}

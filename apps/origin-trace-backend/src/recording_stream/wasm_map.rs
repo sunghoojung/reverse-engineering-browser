@@ -478,14 +478,30 @@ fn build(reader: &mut OperatorsReader<'_>, index: u32) -> Result<WasmFn> {
     for (ord, at) in try_clauses {
         // The landing of a `delegate` names its own `try`; the exception is
         // then judged by the handlers of the `try` the delegate names.
-        let at = match delegates.get(&ord) {
-            Some(&Some(target)) => target,
-            Some(&None) => {
-                f.ops[ord].kind = WKind::TryToCaller;
-                usize::MAX
-            }
-            None => at,
-        };
+        // A target that a `delegate` ends too hands the exception on, so the
+        // handlers are those of the first target no `delegate` ends, or none
+        // when the chain ends at the caller.
+        let mut at = at;
+        let mut hops = 0;
+        if let Some(&first) = delegates.get(&ord) {
+            let mut next = first;
+            at = loop {
+                match next {
+                    None => {
+                        f.ops[ord].kind = WKind::TryToCaller;
+                        break usize::MAX;
+                    }
+                    Some(target) => match delegates.get(&(arena[target].start as usize)) {
+                        Some(&onward) if hops <= arena.len() => {
+                            hops += 1;
+                            next = onward;
+                        }
+                        Some(_) => return Err(bad(format!("function {index}: delegates loop"))),
+                        None => break target,
+                    },
+                }
+            };
+        }
         let catches: &[(u32, Option<u32>)] = arena.get(at).map_or(&[], |c| &c.catches);
         f.ops[ord].a = f.clauses.len() as u32;
         f.ops[ord].b = catches.len() as u32;

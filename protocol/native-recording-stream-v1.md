@@ -158,10 +158,11 @@ bytecode's own decision. Every bytecode offset in the stream is the one an
 interpreter frame holds: the offset of the first byte of the instruction, so of
 its `Wide` or `ExtraWide` prefix when it has one. V8 takes the prefix into
 account when it saves the offset of a frame. Jump distances count from the
-bytecode proper, one byte after such a prefix. A frame whose bytecode has no `TraceEnter` is named by function number
-2^32 - 1 in `js_unwind` and `js_catch`. `js_realm` stands just before the first entry of a
-stream, and before every entry whose native context differs from the one the
-last `js_realm` named. Returning from another realm records nothing, so the next
+bytecode proper, one byte after such a prefix. A frame whose bytecode has no
+`TraceEnter` is named by function number 2^32 - 1 in `js_unwind` and
+`js_catch`. `js_realm` stands just before the first entry of a stream, and
+before every entry whose native context differs from the one the last
+`js_realm` named. Returning from another realm records nothing, so the next
 entry in the caller's realm names it again.
 
 **Leaving.** A return is not recorded: the decoder reaches the `Return` or

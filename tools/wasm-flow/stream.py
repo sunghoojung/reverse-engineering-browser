@@ -19,6 +19,7 @@ KIND_WASM_LAND, KIND_WASM_UNWIND, KIND_WASM_STOP = 0x26, 0x27, 0x28
 KIND_WASM_GROW, KIND_WASM_SUSPEND, KIND_WASM_RESUME = 0x29, 0x2A, 0x2B
 
 BLOB_WASM_MODULE_BYTES = 3
+COVERS_WASM = 2     # stream_begin coverage, bit 1: Wasm cannot run unrecorded
 MASK48 = (1 << 48) - 1
 FULL = 1 << 62      # a branch word with its marker here holds 62 decisions
 BLOB_DATA_MAX = 2040
@@ -37,7 +38,7 @@ class Stream:
         s.decisions = 0
         s.records = 0
         s.blobs = 0
-        s.record(KIND_STREAM_BEGIN, 1, [0, 0, 0])
+        s.record(KIND_STREAM_BEGIN, 1, [0, 0, 0, COVERS_WASM])
 
     def bit(s, v):
         if s.cur >= FULL:
@@ -96,6 +97,8 @@ class Reader:
 
     def __init__(s, words):
         s.w = list(words)
+        if s.w and s.w[-1] == 0:
+            s.w.pop()       # the only word of a writer killed before its first holds nothing
         s.i = 0
         s.bits = []
 

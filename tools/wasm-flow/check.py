@@ -21,6 +21,9 @@ import fuzz
 from stream import Stream, decisions_of, is_record
 
 
+HEADER_WORDS = len(Stream().final())     # stream_begin: its header and four words
+
+
 def check_writer():
     """The word layout against a plain list of bits, for every width and around every boundary."""
     rng = random.Random(7)
@@ -36,11 +39,11 @@ def check_writer():
                 ref += [v >> i & 1 for i in range(w - 1, -1, -1)]
                 n += w
             got = []
-            for word in s.final()[4:]:          # stream_begin is the header and three words
+            for word in s.final()[HEADER_WORDS:]:
                 assert not is_record(word)
                 got += decisions_of(word)
             assert got == ref, (width, total)
-            body = s.final()[4:]
+            body = s.final()[HEADER_WORDS:]
             for word in body[:-1]:
                 assert word >> 62 == 1, 'a stored word but the last holds 62 decisions'
             if total and total % 62 == 0:
@@ -49,7 +52,7 @@ def check_writer():
     s.bit(1)
     s.record(0x02, 0, [5])
     s.bit(0)
-    assert s.final()[4:] == [0b11, 1 << 63 | 0x02 << 56 | 1 << 48, 5, 0b10], s.final()
+    assert s.final()[HEADER_WORDS:] == [0b11, 1 << 63 | 0x02 << 56 | 1 << 48, 5, 0b10], s.final()
     print('writer: word layout, boundaries at 62 decisions for widths 1 to 24: ok')
 
 

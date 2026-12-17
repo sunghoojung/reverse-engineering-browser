@@ -133,6 +133,12 @@ one piece of memory), the index
 authority: an index that is missing, damaged, from another version or built from
 other words (its source's name, first words, words before the last checkpoint,
 every closed chunk's digest, length) is rebuilt, and a stream is never changed.
+A `js_script` record has five words and the reader refuses any other count, as
+the contract says; a record of four, which a recorder wrote before the origin
+word existed, is refused too and is not read as a script with no origin. The
+queries give the origin raw (`line_offset`, `column_offset`) beside where the
+text is stored. They give no file, line or column of a position and do not scan
+the text for a `sourceURL` comment, so nothing here shows a place as V8 does.
 The definition tables of the registry are bounded in bytes (`registry.rs`), and
 the index of a definition-heavy stream weighs about as much as the stream, 1.03
 times at the default checkpoint cadence (`tests/definitions.rs` measures both). Tests carry their own stream writer and

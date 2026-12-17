@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 8;
+const VERSION: i64 = 9;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -53,7 +53,7 @@ CREATE TABLE blob(number INTEGER PRIMARY KEY, kind INTEGER NOT NULL,
 CREATE TABLE jsscript(ord INTEGER PRIMARY KEY, id INTEGER NOT NULL,
   blob INTEGER NOT NULL, units INTEGER NOT NULL, name_blob INTEGER NOT NULL,
   flags INTEGER NOT NULL, word INTEGER NOT NULL,
-  origin INTEGER);
+  origin INTEGER NOT NULL);
 CREATE TABLE module(number INTEGER PRIMARY KEY, sha BLOB NOT NULL,
   len INTEGER NOT NULL, blob INTEGER NOT NULL);
 CREATE TABLE instance(number INTEGER PRIMARY KEY, module INTEGER NOT NULL,
@@ -445,9 +445,7 @@ impl Index {
                     name_blob: r.get::<_, i64>(3)? as u64,
                     flags: r.get::<_, i64>(4)? as u64,
                     word: r.get::<_, i64>(5)? as u64,
-                    origin: r
-                        .get::<_, Option<i64>>(6)?
-                        .map(|word| ScriptOrigin::from_word(word as u64)),
+                    origin: ScriptOrigin::from_word(r.get::<_, i64>(6)? as u64),
                 })
             })
             .map_err(sql)?;
@@ -499,7 +497,7 @@ impl Index {
                     script.name_blob as i64,
                     script.flags as i64,
                     script.word as i64,
-                    script.origin.map(|o| o.to_word() as i64)
+                    script.origin.to_word() as i64
                 ],
             )
             .map_err(sql)?;

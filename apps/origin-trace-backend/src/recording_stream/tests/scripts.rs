@@ -499,9 +499,8 @@ fn a_script_of_five_words_says_where_its_text_starts_in_its_resource() {
         ((i32::MAX, i32::MIN), (1, -1)),
         ((7, 3), (0, 1)),
     ] {
-        let at = locations(scripted_at([Some(first), Some(second)]));
+        let at = locations(scripted_at([first, second]));
         for (location, (line, column)) in at.iter().zip([first, second]) {
-            assert_eq!(location["origin_recorded"], true, "{location:#}");
             assert_eq!(location["line_offset"], line, "{location:#}");
             assert_eq!(location["column_offset"], column, "{location:#}");
         }
@@ -509,50 +508,44 @@ fn a_script_of_five_words_says_where_its_text_starts_in_its_resource() {
 }
 
 #[test]
-fn a_script_of_four_words_has_no_origin_recorded_which_is_not_0() {
-    // A recorder of the JavaScript patch alone writes four words, and a stream
-    // may hold both kinds of record.
-    for origins in [[None, None], [None, Some((0, 0))], [Some((0, 0)), None]] {
-        let at = locations(scripted_at(origins));
-        for (location, origin) in at.iter().zip(origins) {
-            match origin {
-                None => {
-                    assert_eq!(location["origin_recorded"], false, "{location:#}");
-                    assert!(location["line_offset"].is_null(), "{location:#}");
-                    assert!(location["column_offset"].is_null(), "{location:#}");
-                }
-                Some(_) => {
-                    assert_eq!(location["origin_recorded"], true, "{location:#}");
-                    assert_eq!(location["line_offset"], 0, "{location:#}");
-                    assert_eq!(location["column_offset"], 0, "{location:#}");
-                }
-            }
-        }
-    }
-}
-
-#[test]
-fn a_script_record_of_another_length_is_refused() {
-    for words in [vec![0, 0, 0], vec![0, 0, 0, 8, 0, 0], vec![]] {
+fn a_script_record_of_any_length_but_five_is_refused() {
+    // The contract says five words and that a reader refuses any other count.
+    // A record of four is the shape a recorder wrote before the origin was
+    // part of it: it is refused too, with text that is there or without.
+    for words in [
+        vec![0, 0, 0],
+        vec![0, 0, 0, 0],
+        vec![0, 0, 0, NO_SOURCE],
+        vec![0, 0, 0, 8, 0, 0],
+        vec![],
+    ] {
         let (mut w, _) = base();
         w.w.record(0x17, 3, &words);
         let (reason, word, message) = refused(finish(w));
         assert_eq!(reason, Reason::BadWord, "{} words", words.len());
-        assert!(message.contains("4 or 5 words"), "{message}");
+        assert!(message.contains("5 words"), "{message}");
         assert!(word > 0);
     }
-    // Five words, with flag 8 (no source) and any origin, are whole.
+    // A four-word record of a script whose text is stored is refused as well:
+    // the reader does not read it as a script with no origin.
+    let (mut w, _) = base();
+    let text = w.w.blob(4, b"a");
+    w.w.record(0x17, 3, &[text, 1, 0, 0]);
+    let (reason, _, message) = refused(finish(w));
+    assert_eq!(reason, Reason::BadWord);
+    assert!(message.contains("5 words, not 4"), "{message}");
+    // Five words, with flag 8 (no source) and any origin, are read.
     let (mut w, _) = base();
     w.w.script_record_five(9, [0, 0, 0, NO_SOURCE, origin_word((4, -4))]);
     let (verdict, report) = read(finish(w));
     assert!(report.error.is_none(), "{:?}", report.error);
-    // The script has no text, so condition 3 fails, as it does with four words.
+    // The script has no text, so condition 3 fails.
     assert!(!verdict.whole);
 }
 
 #[test]
 fn the_index_keeps_the_origin_of_a_script() {
-    let words = scripted_at([Some((-5, 9)), None]);
+    let words = scripted_at([(-5, 9), (0, 0)]);
     let disk = Disk::new();
     disk.write(&[StreamSpec::new(1, words, "ended")], true);
     open(&disk, 1).build(None).unwrap();
@@ -561,10 +554,16 @@ fn the_index_keeps_the_origin_of_a_script() {
     let registry = again.registry().unwrap();
     assert_eq!(
         registry.script(1).unwrap().origin,
-        Some(crate::recording_stream::registry::ScriptOrigin {
+        crate::recording_stream::registry::ScriptOrigin {
             line_offset: -5,
             column_offset: 9
-        })
+        }
     );
-    assert_eq!(registry.script(2).unwrap().origin, None);
+    assert_eq!(
+        registry.script(2).unwrap().origin,
+        crate::recording_stream::registry::ScriptOrigin {
+            line_offset: 0,
+            column_offset: 0
+        }
+    );
 }

@@ -98,8 +98,10 @@ pub mod script_flag {
 /// gave it: the lines and columns before it (a script inside an HTML page
 /// starts below the page's first line and to the right of its first column).
 /// Each is a 32-bit two's complement number, so a negative offset is possible.
-/// A line and column made from a source position of the script must add them;
-/// this reader turns no position into a line and column, and only reports the
+/// A line and column made from a source position of the script must add them,
+/// by the rules of the contract's "Scripts" section (the column offset only on
+/// the first line, and not at all for a script with a `sourceURL` comment).
+/// This reader turns no position into a line and column, and only reports the
 /// offsets, beside the script, for a consumer that does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ScriptOrigin {
@@ -134,10 +136,8 @@ pub struct JsScript {
     /// The blob number of the name or URL, 0 for none.
     pub name_blob: u64,
     pub flags: u64,
-    /// Where the text starts in its resource. `None` when the record had four
-    /// words (a recorder of patch 0029 alone): the offsets were not recorded,
-    /// which is not the same as 0.
-    pub origin: Option<ScriptOrigin>,
+    /// Where the text starts in its resource, from the fifth word.
+    pub origin: ScriptOrigin,
     /// Index of the `js_script` record.
     pub word: u64,
 }
@@ -670,16 +670,18 @@ impl Registry {
     /// and stream, before the first function that names it.
     fn apply_script(&mut self, record: &Record) -> Result<()> {
         let w = record.words();
-        // Four words: the record of the JavaScript recorder alone. Five: the
-        // fifth is where the text starts in its resource (`ScriptOrigin`).
-        if !matches!(w.len(), 4 | 5) {
+        // Five words, and no other count: the fifth is where the text starts
+        // in its resource (`ScriptOrigin`). A record of four came from a
+        // recorder before the origin was recorded, which the contract does not
+        // describe and no recording outside the build checks holds.
+        if w.len() != 5 {
             return Err(bad(
                 Reason::BadWord,
                 record,
-                format!("js_script names 4 or 5 words, not {}", w.len()),
+                format!("js_script names 5 words, not {}", w.len()),
             ));
         }
-        let origin = w.get(4).copied().map(ScriptOrigin::from_word);
+        let origin = ScriptOrigin::from_word(w[4]);
         let id = u32::try_from(record.header.payload).map_err(|_| {
             bad(
                 Reason::BadWord,

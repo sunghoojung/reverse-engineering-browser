@@ -234,7 +234,7 @@ fn a_difference_in_a_script_is_found() {
     let report = only(root.path());
     assert_problem(
         &report,
-        "script 1 (origin not recorded): the stream's text and V8's differ: first difference at byte 40",
+        "script 1 (starts at line offset 0, column offset 0): the stream's text and V8's differ: first difference at byte 40",
     );
     // The marks come from the stream's own text, so they still agree.
     assert_eq!(report.problems.len(), 1, "{report:#?}");

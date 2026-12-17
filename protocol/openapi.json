@@ -28656,7 +28656,7 @@
       },
       "RecordingTextLocation": {
         "type": "object",
-        "description": "Where the source text of a JavaScript function's script is stored in the stream, from its js_script record: the blob that holds it and the SHA-256 of that blob, never the text. get_recording_functions reads say it; steps do not. The length was checked by the reader against the bytes of the blob. A script with flag 8 (V8 had no source for it) has missing true and no blob; the stream is then not whole in its JavaScript. line_offset and column_offset say where the text starts in the resource the embedder took it from (the lines before it, and the columns before it on its first line), and a line and column made from a source position of the script must add them. A js_script record of four words (a recorder with the JavaScript patch alone) holds no offsets: origin_recorded is then false and both offsets are null, which is not 0.",
+        "description": "Where the source text of a JavaScript function's script is stored in the stream, from its js_script record: the blob that holds it and the SHA-256 of that blob, never the text. get_recording_functions reads say it; steps do not. The length was checked by the reader against the bytes of the blob. A script with flag 8 (V8 had no source for it) has missing true and no blob; the stream is then not whole in its JavaScript. line_offset and column_offset are the origin the embedder gave the script, raw as the record holds them: the lines before the text in the resource it was taken from, and the columns before it on its first line, each a 32-bit signed number. This answer gives only those offsets and where the text is. It gives no file, line or column of any source position, and does not look for a sourceURL comment in the text. A consumer that shows a place the way V8 does must follow the Scripts paragraph of the JavaScript section of protocol/native-recording-stream-v1.md: the line counts \\n, \\r, \\r\\n as one, U+2028 and U+2029; the line offset is added to the line and the column offset only on line 0; 1 is added to both; and a sourceURL comment in the source, found by scanning it as JavaScript and not as text, replaces the name and takes the offsets off again.",
         "additionalProperties": false,
         "required": [
           "script_id",
@@ -28667,7 +28667,6 @@
           "name_sha256",
           "flags",
           "missing",
-          "origin_recorded",
           "line_offset",
           "column_offset"
         ],
@@ -28731,32 +28730,15 @@
           "missing": {
             "type": "boolean"
           },
-          "origin_recorded": {
-            "type": "boolean"
-          },
           "line_offset": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": -2147483648,
-                "maximum": 2147483647
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
           },
           "column_offset": {
-            "anyOf": [
-              {
-                "type": "integer",
-                "minimum": -2147483648,
-                "maximum": 2147483647
-              },
-              {
-                "type": "null"
-              }
-            ]
+            "type": "integer",
+            "minimum": -2147483648,
+            "maximum": 2147483647
           }
         }
       },

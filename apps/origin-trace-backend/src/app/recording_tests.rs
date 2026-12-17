@@ -169,15 +169,10 @@ async fn a_javascript_function_says_where_the_text_of_its_script_is() {
 
 #[tokio::test]
 async fn where_a_scripts_text_starts_is_in_the_answer_and_fits_the_schema() {
-    // One script of five words (negative offsets) and one of four: the first
-    // says where its text starts, the second says it was not recorded.
+    // Two scripts: the first with negative offsets, the second with both 0.
     let disk = Disk::new();
     disk.write(
-        &[StreamSpec::new(
-            1,
-            scripted_at([Some((-5, 9)), None]),
-            "ended",
-        )],
+        &[StreamSpec::new(1, scripted_at([(-5, 9), (0, 0)]), "ended")],
         true,
     );
     let app = app_in(disk.session()).await;
@@ -187,12 +182,14 @@ async fn where_a_scripts_text_starts_is_in_the_answer_and_fits_the_schema() {
     let listed = ask(&app, "functions", "stream=1&kind=js").await.unwrap();
     let rows = listed["functions"].as_array().unwrap();
     let location = |n: usize| &rows[n]["function"]["text_location"];
-    assert_eq!(location(0)["origin_recorded"], true, "{listed:#}");
-    assert_eq!(location(0)["line_offset"], -5);
+    assert_eq!(location(0)["line_offset"], -5, "{listed:#}");
     assert_eq!(location(0)["column_offset"], 9);
-    assert_eq!(location(1)["origin_recorded"], false, "{listed:#}");
-    assert!(location(1)["line_offset"].is_null());
-    assert!(location(1)["column_offset"].is_null());
+    assert_eq!(location(1)["line_offset"], 0);
+    assert_eq!(location(1)["column_offset"], 0);
+    // No file, line or column of a position is in the answer.
+    for key in ["file", "line", "column", "source_url"] {
+        assert!(location(0).get(key).is_none(), "{key} is in {listed:#}");
+    }
     // One function's summary says the same.
     let one = ask(&app, "functions", "stream=1&kind=js&id=0")
         .await

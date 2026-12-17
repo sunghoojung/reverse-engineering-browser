@@ -74,9 +74,8 @@ pub fn scripted() -> Vec<u64> {
 }
 
 /// As `scripted`, with the scripts of the two functions written with a fifth
-/// word that says where their text starts in its resource (`None`: a record
-/// of four words).
-pub fn scripted_at(origins: [Option<(i32, i32)>; 2]) -> Vec<u64> {
+/// word that says where their text starts in its resource.
+pub fn scripted_at(origins: [(i32, i32); 2]) -> Vec<u64> {
     use super::{
         js_ref::{JI::*, func, i},
         reference::NO_CALLER,
@@ -87,7 +86,7 @@ pub fn scripted_at(origins: [Option<(i32, i32)>; 2]) -> Vec<u64> {
             func(vec![i(Ldar(0)), i(Return)]),
             func(vec![i(Ldar(0)), i(Return)]),
         ],
-        |number| origins[number as usize].map(origin_word),
+        |number| origin_word(origins[number as usize]),
     );
     for f in fns {
         let _ = w.js_call(f, 2, NO_CALLER, 5);

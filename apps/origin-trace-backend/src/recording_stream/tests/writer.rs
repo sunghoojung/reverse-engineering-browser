@@ -107,32 +107,30 @@ impl Writer {
     /// text, by a count that shares nothing with the reader. Returns the
     /// blob number of the text.
     pub fn script(&mut self, id: u64, text: &str, name: Option<&str>, flags: u64) -> u64 {
-        self.script_at(id, text, name, flags, None)
+        self.script_at(id, text, name, flags, 0)
     }
 
-    /// As `script`, with the fifth word of the record when `origin` has one:
-    /// the line offset in bits 31..0 and the column offset in bits 63..32.
+    /// As `script`, with the fifth word of the record: the line offset in bits
+    /// 31..0 and the column offset in bits 63..32.
     pub fn script_at(
         &mut self,
         id: u64,
         text: &str,
         name: Option<&str>,
         flags: u64,
-        origin: Option<u64>,
+        origin: u64,
     ) -> u64 {
         let units = text.encode_utf16().count() as u64;
         let blob = self.blob(4, text.as_bytes());
         let name_blob = name.map_or(0, |n| self.blob(4, n.as_bytes()));
-        let mut words = vec![blob, units, name_blob, flags];
-        words.extend(origin);
-        self.record(0x17, id, &words);
+        self.record(0x17, id, &[blob, units, name_blob, flags, origin]);
         blob
     }
 
-    /// A `js_script` record with every word given, for the streams that get
-    /// it wrong.
+    /// A `js_script` record with the four words that name its text and flags,
+    /// and an origin of 0, for the streams that get the text wrong.
     pub fn script_record(&mut self, id: u64, words: [u64; 4]) {
-        self.record(0x17, id, &words);
+        self.script_record_five(id, [words[0], words[1], words[2], words[3], 0]);
     }
 
     /// A `js_script` record of five words, with the blobs left to the caller.

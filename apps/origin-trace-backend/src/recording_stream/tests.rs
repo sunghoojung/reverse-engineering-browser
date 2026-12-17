@@ -26,4 +26,5 @@ mod scripts;
 mod service;
 mod stale;
 mod verdicts;
+mod wasm_js_wasm;
 mod writer;

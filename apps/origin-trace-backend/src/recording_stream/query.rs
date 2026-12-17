@@ -71,7 +71,11 @@ pub struct FnDesc {
 }
 
 /// Where the source text of a script is in the stream: the blob that holds it
-/// and its SHA-256, never the text. A script V8 had no text for says so.
+/// and its SHA-256, never the text. A script V8 had no text for says so. The
+/// offsets are the raw origin of the record. This gives no file, line or
+/// column of a position and does not look for a `sourceURL` comment: V8's
+/// shown place follows the rules of the contract's "Scripts" paragraph, which
+/// a consumer that shows one must apply itself.
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct TextLocation {
     pub script_id: u32,
@@ -88,15 +92,11 @@ pub struct TextLocation {
     /// V8 had no text for the script, so the stream is not whole in its
     /// JavaScript.
     pub missing: bool,
-    /// The record said where the text starts in its resource. False for a
-    /// record of four words (a recorder of patch 0029 alone): the offsets are
-    /// then not recorded, which is not 0.
-    pub origin_recorded: bool,
-    /// Lines before the text in its resource (a 32-bit two's complement
-    /// number, so possibly negative); `None` when not recorded.
-    pub line_offset: Option<i32>,
-    /// Columns before the text on its first line; `None` when not recorded.
-    pub column_offset: Option<i32>,
+    /// Lines before the text in its resource, from the fifth word of the
+    /// record (a 32-bit two's complement number, so possibly negative).
+    pub line_offset: i32,
+    /// Columns before the text on its first line, from the same word.
+    pub column_offset: i32,
 }
 
 /// `describe` for a function read, which adds where its script's text is.
@@ -113,9 +113,8 @@ pub fn describe_with_text(reg: &Registry, key: FuncKey) -> FnDesc {
             name_sha256: sha(script.name_blob),
             flags: script.flags,
             missing: script.flags & script_flag::NO_SOURCE != 0,
-            origin_recorded: script.origin.is_some(),
-            line_offset: script.origin.map(|o| o.line_offset),
-            column_offset: script.origin.map(|o| o.column_offset),
+            line_offset: script.origin.line_offset,
+            column_offset: script.origin.column_offset,
         });
     }
     desc

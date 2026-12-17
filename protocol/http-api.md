@@ -1793,12 +1793,21 @@ must agree with.
   length in UTF-16 units and the lone surrogate flag (both checked against the
   bytes of the blob), and `missing` for a script with flag 8, V8 had no source
   for it, which fails condition 3 at that record, so the stream is not whole in
-  its JavaScript. The text itself is never in an answer. A `js_function` whose
-  script (other than 0, which is no script) has no `js_script` before it, a
-  second `js_script` for one script, a length or flag 4 that the blob does not
-  bear out, and text that is not UTF-8 with a lone surrogate in its three-byte
-  form are streams the reader refuses; a flag it does not know is shown as a
-  record it does not understand.
+  its JavaScript. The text itself is never in an answer. `line_offset` and
+  `column_offset` are the origin the embedder gave the script, raw, from the
+  fifth word of its record. The answer gives no file, line or column of any
+  source position and does not look for a `sourceURL` comment in the text, so a
+  consumer that shows a place the way V8 does applies the rules of the
+  contract's "Scripts" paragraph itself: the offsets are added (the column
+  offset only on line 0), and a `sourceURL` comment, found by scanning the
+  source as JavaScript, replaces the name and takes the offsets off again. A
+  `js_function` whose script (other than 0, which is no script) has no
+  `js_script` before it, a second `js_script` for one script, a `js_script` of
+  any count of words but five (a record of four, from a recorder that did not
+  write the origin yet, is refused as the contract says), a length or flag 4
+  that the blob does not bear out, and text that is not UTF-8 with a lone
+  surrogate in its three-byte form are streams the reader refuses; a flag it
+  does not know is shown as a record it does not understand.
 - `GET /api/recording/steps` (`get_recording_steps`): the executed steps from
   `from_step` or `from_word` (default step 0), at `detail` `call`, `branch` or
   `instruction`, with `next` (a step and how many of its items were returned)

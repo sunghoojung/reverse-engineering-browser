@@ -1280,10 +1280,10 @@ index a79a8c4..d730cd4 100644
    V(kHeaderPaddingOffset, POINTER_SIZE_PADDING(kHeaderPaddingOffset))     \
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 new file mode 100644
-index 0000000..561c8b7
+index 0000000..939828c
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.cc
-@@ -0,0 +1,416 @@
+@@ -0,0 +1,421 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1507,7 +1507,12 @@ index 0000000..561c8b7
 +      seen_wasm = true;
 +      continue;
 +    }
-+    if (!seen_wasm || !frame->is_javascript()) continue;
++    // Builtin frames also count as JavaScript frames, but their position is a
++    // pc offset in the builtin and no bytecode offset: skip them.
++    if (!seen_wasm ||
++        !(frame->is_unoptimized_js() || frame->is_optimized_js())) {
++      continue;
++    }
 +    FrameSummaries summaries = JavaScriptFrame::cast(frame)->Summarize();
 +    if (summaries.frames.empty()) return kNoJavaScriptCaller;
 +    // The last summary is the innermost function of an optimized frame.

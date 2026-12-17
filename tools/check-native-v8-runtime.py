@@ -674,13 +674,22 @@ def main():
         run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest"], v8)
         binary = v8 / "out/native-runtime/cctest"
         listed = run([str(binary), "--list"], v8, True)
+        failed_tests = []
         for name in TEST_NAMES:
             test = cctest_name(name)
             if test not in listed.split():
                 raise RuntimeError("Expected compiled test missing: " + test)
-            run([str(binary), test], v8)
+            # Each cctest runs in its own process, so one failure cannot hide
+            # the others: run them all and report every failing name at the end.
+            try:
+                run([str(binary), test], v8)
+            except subprocess.CalledProcessError:
+                failed_tests.append(test)
+                continue
             receipt["tests"][test] = "passed"
             save_receipt()
+        if failed_tests:
+            raise RuntimeError("cctests failed: " + ", ".join(failed_tests))
         if PUBLIC_TEST not in listed.split():
             raise RuntimeError("Expected public native test missing: " + PUBLIC_TEST)
         env["REB_PUBLIC_QUICKJS_WASM"] = str(public_inputs / "quickjs.wasm")

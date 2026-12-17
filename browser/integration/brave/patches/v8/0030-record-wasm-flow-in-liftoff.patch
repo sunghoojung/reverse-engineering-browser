@@ -1280,7 +1280,7 @@ index a79a8c4..d730cd4 100644
    V(kHeaderPaddingOffset, POINTER_SIZE_PADDING(kHeaderPaddingOffset))     \
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 new file mode 100644
-index 0000000..808b2d6
+index 0000000..03bd471
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.cc
 @@ -0,0 +1,427 @@
@@ -1301,6 +1301,8 @@ index 0000000..808b2d6
 +#include "src/execution/reb-recorder.h"
 +#include "src/flags/flags.h"
 +#include "src/handles/handles-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/shared-function-info-inl.h"
 +#include "src/wasm/wasm-code-manager.h"
 +#include "src/wasm/wasm-code-pointer-table-inl.h"
 +#include "src/wasm/wasm-engine.h"
@@ -1500,8 +1502,6 @@ index 0000000..808b2d6
 +  bool seen_wasm = false;
 +  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
 +    StackFrame* frame = it.frame();
-+    PrintF("REBDEBUG frame type %d seen_wasm %d\n",
-+           static_cast<int>(frame->type()), seen_wasm);  // TEMPORARY
 +    if (frame->type() == StackFrame::WASM) {
 +      // A second Wasm frame before any JavaScript one: the Wasm frame is
 +      // nearer.
@@ -1509,20 +1509,20 @@ index 0000000..808b2d6
 +      seen_wasm = true;
 +      continue;
 +    }
-+    // Builtin frames also count as JavaScript frames, but their position is a
-+    // pc offset in the builtin and no bytecode offset: skip them.
-+    if (!seen_wasm ||
-+        !(frame->is_unoptimized_js() || frame->is_optimized_js())) {
++    if (!seen_wasm || !frame->is_javascript()) continue;
++    // The JS-to-Wasm wrapper of an export is optimized code that has a JS
++    // frame too, but no bytecode: its position is a pc offset, and the caller
++    // that the contract names is the JavaScript below it.
++    if (!JavaScriptFrame::cast(frame)
++             ->function()
++             ->shared()
++             ->HasBytecodeArray()) {
 +      continue;
 +    }
 +    FrameSummaries summaries = JavaScriptFrame::cast(frame)->Summarize();
 +    if (summaries.frames.empty()) return kNoJavaScriptCaller;
 +    // The last summary is the innermost function of an optimized frame.
 +    const FrameSummary& innermost = summaries.frames.back();
-+    PrintF("REBDEBUG summary js %d count %zu offset %d\n",
-+           innermost.IsJavaScript(), summaries.frames.size(),
-+           innermost.IsJavaScript() ? innermost.AsJavaScript().code_offset()
-+                                    : -1);  // TEMPORARY
 +    if (!innermost.IsJavaScript()) return kNoJavaScriptCaller;
 +    return static_cast<uint32_t>(innermost.AsJavaScript().code_offset());
 +  }

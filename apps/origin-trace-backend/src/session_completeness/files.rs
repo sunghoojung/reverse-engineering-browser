@@ -4,6 +4,7 @@
 //! never followed through a symlink, and bounded, so a folder someone else
 //! wrote cannot make the read large.
 use super::artifact_store::{self, Store};
+use super::recording::{self, RecordingFiles};
 use crate::index_db::sidecar_path;
 use serde_json::Value;
 use std::{
@@ -69,10 +70,12 @@ pub struct Files {
     pub partial_streams: u64,
     /// The manifest and the blobs it names, as they are on disk.
     pub artifact_store: Store,
+    /// The complete recording and the verifier's report of it, beside the store.
+    pub recording: RecordingFiles,
 }
 
 /// Reads at most `limit` bytes of a regular file without following a symlink.
-fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
+pub(super) fn read_regular(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, String> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -147,7 +150,7 @@ fn clears(path: &Path) -> Option<Clears> {
 /// whole life. A shared, non-blocking request is refused only while a writer
 /// holds it, and is released at once.
 #[cfg(unix)]
-fn writer_active(lock: &Path) -> Option<bool> {
+pub(super) fn writer_active(lock: &Path) -> Option<bool> {
     use std::os::fd::AsRawFd;
     use std::os::unix::fs::OpenOptionsExt;
     let file = OpenOptions::new()
@@ -168,7 +171,7 @@ fn writer_active(lock: &Path) -> Option<bool> {
 }
 
 #[cfg(not(unix))]
-fn writer_active(_lock: &Path) -> Option<bool> {
+pub(super) fn writer_active(_lock: &Path) -> Option<bool> {
     None
 }
 
@@ -214,6 +217,7 @@ pub fn read(store: &Path, artifacts: &Path, verify: bool, deadline: Instant) -> 
         receiver_active: lock(artifacts, RECEIVER_LOCK_FILE),
         partial_streams: partial_streams(artifacts),
         artifact_store: artifact_store::read(artifacts, verify, deadline),
+        recording: recording::read(directory),
     }
 }
 

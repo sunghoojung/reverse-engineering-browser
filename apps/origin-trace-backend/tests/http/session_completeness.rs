@@ -939,3 +939,57 @@ async fn a_capture_the_browser_does_not_support_is_named_and_one_unconfirmed_is_
         "unproven"
     );
 }
+
+// A complete recording is judged from the verification report the launcher
+// leaves beside the store (protocol/capture-completeness-v1.md). The reports
+// of the real verifier are the unit tests'; this is the route and the summary
+// reading the file from the session folder.
+
+#[tokio::test]
+async fn a_complete_recording_is_judged_from_the_report_beside_the_store() {
+    let server = Server::start().await;
+    let mut session = Session::honest();
+    session.configuration["complete_recording"] = json!(true);
+    session.write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    assert_eq!(
+        cause(&verdict, "recording_report_missing")["certainty"],
+        "unproven"
+    );
+    assert_eq!(verdict["recording"]["state"], "report_missing");
+    assert_eq!(verdict["sources"]["recording_report"]["state"], "absent");
+
+    // The report of a recording whose manifest the verifier could not read.
+    server.file(
+        "recording-verification.json",
+        &serde_json::to_vec(&json!({
+            "schema": "reb-recording-verification-v1", "directory": "recording",
+            "browser_reasons": [], "manifest_readable": false,
+            "manifest_error": "no such file", "condition_5_checked": false,
+            "complete": false}))
+        .unwrap(),
+    );
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(cause(&verdict, "recording_incomplete")["certainty"], "loss");
+    assert_eq!(verdict["recording"]["state"], "judged");
+    assert_eq!(verdict["sources"]["recording_report"]["state"], "present");
+    let summary = server.get("/api/session/summary").await;
+    let bytes = assert_contract_response(summary, "get", "/api/session/summary", 200).await;
+    let summary: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(
+        summary["completeness"]["losses"],
+        json!(["recording_incomplete"])
+    );
+
+    // The same files under a configuration that says there was no recording.
+    session.configuration["complete_recording"] = json!(false);
+    session.write(&server);
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    assert!(
+        codes(&verdict).contains(&"configuration_contradicts_store"),
+        "{verdict:#}"
+    );
+}

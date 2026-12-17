@@ -54,6 +54,8 @@ check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check nativ
 		REB_SOURCE_FACTS_TEST_WORKER="$(abspath $(or $(CARGO_TARGET_DIR),apps/deobfuscator-worker/target))/debug/reb-deobfuscator-worker")
 	$(call ignored-rust-test,--test http,decoder::decoder_real_worker_holds_inputs_of_any_size_over_http_and_cli,\
 		REB_DECODER_TEST_WORKER="$(abspath $(DECODER_BINARY))")
+	$(call ignored-rust-test,--lib,session_completeness::tests::recording::real_reports_of_the_verifier_decide_the_verdict,\
+		REB_RECORDING_VERIFY="$(abspath $(RECORDING_VERIFY_BINARY))")
 
 # Owned dispatch-shape fixtures: each checked-in .wasm must be exactly what the
 # pinned wat development dependency builds from its .wat source, and every

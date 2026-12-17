@@ -7,7 +7,11 @@
 // how much it carried.
 //
 //   recording-throughput [--seconds N] [--producers P] [--words-per-producer W]
-//                        [--main-ring-words R] [--no-full-sync]
+//                        [--main-ring-words R] [--no-full-sync] [--recording-directory D]
+//
+// --recording-directory keeps the closed recording in D (which must not hold one), so that
+// tools/check-capture-completeness.py can give a recording the real recorder made to the real
+// verifier and to the backend; without it the recording goes with the scratch directory.
 #include <sys/stat.h>
 #include <sys/statvfs.h>
 
@@ -36,6 +40,7 @@ struct Config {
   std::uint64_t words_per_producer = 25'000'000;
   std::uint64_t main_ring_words = std::uint64_t{1} << 22;
   bool full_sync = true;
+  std::string recording_directory;
 };
 
 struct Outcome {
@@ -101,6 +106,8 @@ bool ParseArguments(const int argc, char* argv[], Config& config) {
       config.words_per_producer = std::strtoull(argv[++index], nullptr, 10);
     } else if (argument == "--main-ring-words" && has_value) {
       config.main_ring_words = std::strtoull(argv[++index], nullptr, 10);
+    } else if (argument == "--recording-directory" && has_value) {
+      config.recording_directory = argv[++index];
     } else if (argument == "--no-full-sync") {
       config.full_sync = false;
     } else {
@@ -119,7 +126,7 @@ int main(const int argc, char* argv[]) {
   if (!ParseArguments(argc, argv, config)) {
     std::cerr << "usage: " << argv[0]
               << " [--seconds N] [--producers 1..16] [--words-per-producer W]"
-                 " [--main-ring-words R] [--no-full-sync]\n";
+                 " [--main-ring-words R] [--no-full-sync] [--recording-directory D]\n";
     return 2;
   }
   const TempDirectory directory("throughput");
@@ -129,7 +136,8 @@ int main(const int argc, char* argv[]) {
               << " bytes are free and the run can write " << needed / 2 << " more than 1 GiB\n";
     return 0;
   }
-  const std::string recording = directory.path() + "/recording";
+  const std::string recording = config.recording_directory.empty() ? directory.path() + "/recording"
+                                                                   : config.recording_directory;
   std::vector<std::string> extra = {"--main-ring-words", std::to_string(config.main_ring_words)};
   if (!config.full_sync) {
     extra.emplace_back("--no-full-sync");

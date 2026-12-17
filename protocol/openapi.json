@@ -462,7 +462,7 @@
       "get": {
         "operationId": "get_session_completeness",
         "summary": "Say whether the stored session holds everything its capture produced",
-        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
+        "description": "Decides once, from the files on disk, whether this session is complete (every record that could prove it is present and agrees), complete_with_named_exclusions (everything that was captured is here and the captures switched off are named), unproven (nothing is proven lost, but a record needed to show completeness is missing or disagrees) or incomplete (evidence is proven lost). Each cause names its certainty (loss: evidence proven absent; unproven: a record needed to show completeness is missing, so nothing can be claimed; exclusion: left out on purpose), a count, the process or stream, and the evidence it touches. It reads the broker's and the artifact receiver's stop records (a killed service leaves the running record it started with), the launcher's capture configuration, the clear journal, a lock probe for a writer still running, the store's size against what the broker wrote, a torn last record, and the browser's capture_stream_end records. Every end record of a stream is checked, not only the last: the ledger issued = stored + queue_drops + burned + refused + unpublished + excluded must close exactly for each span, so it sees loss at the start or end of a stream, which the sequence gaps in get_session_summary cannot, and a sum that is too high is as suspect as one that is too low. Numbers the browser left out by a session rule (excluded_events) are a named exclusion when the session holds an exclusion record for that process and unproven when it does not. Overlapping or missing spans and stored events outside every span are causes, and so is a stream whose last span says it was reconfigured and went on with no later record that closes it, or an end record that did not take the number after its last one. The receiver's stop record is checked against the store: the manifest's length and entries against what the receiver accepted, and every blob the manifest names must be there with the size it names (a short or missing manifest or a missing blob is a loss, an unreadable or damaged manifest is unproven). The blobs' contents are read back only on request: verify=contents hashes every blob and compares it with its name and the manifest's digest, and until that has been done an answer that would read complete or complete_with_named_exclusions carries the qualifier \"stored files present, contents not checked\". A read that runs out of time reports how far it got and the next request carries on from there. The broker's records read must equal the records it accepted, refused, rejected or expired, and its stop record must be for the session the store holds. A burned number cannot be told from a lost event, so any burned number (the one each request body burns in browsers through v0.6.0) leaves the session unproven (burned_numbers_unverified). A stop record that lacks a group or field, or a broker that stopped before it had drained the browser's connection to its end, is never complete, nor is a session with a capture limit: sample counts, function or module lists and the time limit are named exclusions. A stream the browser never reported the end of is unproven (browser_end_missing), never complete, unless capture was stopped on purpose while the browser kept running (stop capture, or the session's deadline) and the stream starts at sequence number 1 with no hole: that is a named exclusion (browser_running_at_stop, and streams_open_at_stop with the highest number it is whole up to), while a stream with a hole or a later start stays unproven. A capture the browser was asked for but does not report supporting is a named exclusion when it says it lacks it (captures_unsupported) and unproven when the configuration does not confirm it (capture_support_unconfirmed). A session recorded before these records existed is unproven with causes that say so, not an error. Events must agree with the stores: every artifact id an event names must be in the manifest or be explained (artifact_ids_unaccounted), the store's lines must equal the broker's count of lines it wrote (store_lines_missing), a record identity that appears twice is never complete (duplicate_event_identity), and while the event index is behind nothing computed from the events is reported (index_behind). A capture configuration is read whole: a missing or mistyped key is configuration_unreadable, never an empty list of limits. A session whose configuration says complete_recording is judged by its recording as well, from the verification report the launcher stores beside the recording folder (recording-verification.json, written by reb-recording-verify): a report that says the recording is complete adds no cause, only a qualifier (the verifier does not run the decoder); a report that says it is not complete, a recording that holds no stream, or a recording gap event of the browser (recording_rings_unavailable, recording_ring_limit_reached, recording_process_without_probe) is one loss, recording_incomplete, that lists the report's reasons and counts and the events together; a report that is missing (recording_report_missing), unreadable (recording_report_unreadable), of another session (recording_of_another_session) or not the report of the recording on disk (recording_report_stale) leaves the session unproven; while the session or its recorder runs the recording is not judged yet (recording_not_judged_yet), never a loss; the browser's own pages, which get no ring, are a named exclusion (recording_renderers_excluded); and a recording folder or report beside a configuration that says there was none is configuration_contradicts_store. Counts, identifiers and reasons only: no payloads. Next: get_session_summary for the counts behind a cause, get_events with type capture_stream_end for the browser's own records.",
         "tags": [
           "health"
         ],
@@ -40361,7 +40361,7 @@
               },
               "complete_recording": {
                 "type": "boolean",
-                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary. A session started for passive observation never turns it on."
+                "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary, and get_session_completeness judges the recording from the launcher's verification report. A session started for passive observation never turns it on."
               },
               "js_invocation": {
                 "type": "object",
@@ -48622,7 +48622,7 @@
           "certainty",
           "message"
         ],
-        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end.",
+        "description": "One reason the verdict is not complete. Further members depend on the code: streams (process_id and session_id of each stream, at most 16, with streams_omitted), reasons, category, kind, captures, indexed_to, file_end; for recording_incomplete also events (the browser's recording gap events with their counts), streams_not_whole (the streams the verifier finds not whole, at most 16, with streams_not_whole_omitted) and the report's streams and whole_streams.",
         "properties": {
           "code": {
             "type": "string",
@@ -48688,7 +48688,7 @@
               "string",
               "null"
             ],
-            "description": "Set when the verdict is complete or complete_with_named_exclusions and the stored artifact files were looked at but not read back: \"stored files present, contents not checked\". verify=contents reads them back; null once it has, and when nothing is stored."
+            "description": "Set when the verdict is complete or complete_with_named_exclusions and the stored artifact files were looked at but not read back: \"stored files present, contents not checked\". verify=contents reads them back; null once it has, and when nothing is stored. A complete recording whose verification report says it is complete adds \"recording checked by conditions 1 to 4 of its contract, not by the decoder\", joined by a semicolon: the verifier does not run the decoder (condition 5)."
           },
           "capture": {
             "type": "string",
@@ -48774,9 +48774,94 @@
             "type": "object",
             "description": "The artifact receiver's stop record as far as the verdict reads it, or its state when there is none, with artifact_store: the manifest as read (state, bytes, entries, damaged_lines, read_to_end), the blobs missing or changed, and contents (nothing_stored, not_checked, checking with how many of how many, checked or mismatch)."
           },
+          "recording": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "complete_recording"
+            ],
+            "description": "The complete recording of a session whose configuration says complete_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless it is true.",
+            "properties": {
+              "complete_recording": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "What the capture configuration says; null when it does not say, and then no recording is judged."
+              },
+              "state": {
+                "type": "string",
+                "enum": [
+                  "judged",
+                  "not_judged_yet",
+                  "report_missing",
+                  "report_unreadable",
+                  "of_another_session",
+                  "report_stale"
+                ],
+                "description": "judged: the verification report is the report of this session's recording on disk and decides. Every other state leaves the recording unproven, with a cause of its own: not_judged_yet while the session or its recorder runs, report_missing, report_unreadable (not valid JSON, or not what reb-recording-verify writes), of_another_session, report_stale (older than the manifest, or counting a different number of streams)."
+              },
+              "complete": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "What the report says of the recording; null unless state is judged."
+              },
+              "streams": {
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Streams the report counts. Present only when state is judged."
+              },
+              "whole_streams": {
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Of them, the streams the verifier finds whole. Present only when state is judged."
+              },
+              "words": {
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Words the recording's streams hold. Present only when state is judged."
+              },
+              "conditions_checked": {
+                "type": "string",
+                "enum": [
+                  "1 to 4",
+                  "1 to 5"
+                ],
+                "description": "The conditions of the recording's contract the report checked: 1 to 4 from its files alone; 5 is the decoder, which reb-recording-verify does not run. Present only when state is judged."
+              },
+              "gap_events": {
+                "type": "array",
+                "description": "The browser's own events about a renderer it could not record, with how many of each the store holds.",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "reason",
+                    "count"
+                  ],
+                  "properties": {
+                    "reason": {
+                      "type": "string",
+                      "enum": [
+                        "recording_rings_unavailable",
+                        "recording_ring_limit_reached",
+                        "recording_process_without_probe"
+                      ]
+                    },
+                    "count": {
+                      "$ref": "#/components/schemas/Uint64String"
+                    }
+                  }
+                }
+              },
+              "excluded_renderers": {
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Renderer processes of the browser's own pages the browser counted as left out on purpose; they get no ring."
+              }
+            }
+          },
           "sources": {
             "type": "object",
-            "description": "Whether each record the verdict reads is present, absent or unreadable: broker_stop, receiver_stop, configuration and clear_journal."
+            "description": "Whether each record the verdict reads is present, absent or unreadable: broker_stop, receiver_stop, configuration, recording_report and clear_journal."
           }
         }
       },

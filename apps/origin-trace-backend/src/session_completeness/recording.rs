@@ -1,0 +1,754 @@
+//! A session started with `complete_recording` is only complete if its
+//! recording is (protocol/capture-completeness-v1.md, "The complete
+//! recording"). The recorder and `reb-recording-verify` decide that: the
+//! launcher stores the verifier's JSON report beside the recording folder, and
+//! this reads it, never the recording's streams. What is judged here is the
+//! report, whether it is about this session, and whether it is still the
+//! report of the recording that is on disk.
+use super::{
+    Cause, Certainty, Inputs,
+    broker::{BrokerView, Ending},
+    files::{self, Files, Record},
+    listed, plural, text,
+};
+use crate::{event_window::NamedGap, recording_stream::source::Manifest};
+use serde_json::{Value, json};
+use std::{
+    path::{Path, PathBuf},
+    sync::Mutex,
+    time::SystemTime,
+};
+
+/// The launcher's names, beside the event store (scripts/live-session/preflight.sh).
+pub const FOLDER: &str = "recording";
+pub const REPORT_FILE: &str = "recording-verification.json";
+const MANIFEST_FILE: &str = "manifest.json";
+/// A running recorder holds this lock (`kRecorderLockName`).
+const LOCK_FILE: &str = "recorder.lock";
+const SCHEMA: &str = "reb-recording-verification-v1";
+/// A report names every stream, and a manifest every chunk of every stream.
+const REPORT_BYTES: u64 = 32 * 1024 * 1024;
+const MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
+/// Reasons and streams kept from a report; a cause says how many it left out.
+const KEPT: usize = 64;
+
+/// The gap events with which the browser says a renderer ran without a ring or
+/// without a probe, so its page script was not recorded
+/// (protocol/native-recording-stream-v1.md, "What says so when a thread or
+/// process could not be recorded"). They are in the artifact category.
+pub const GAP_CATEGORY: &str = "artifact";
+pub const GAP_REASONS: [&str; 3] = [
+    "recording_rings_unavailable",
+    "recording_ring_limit_reached",
+    "recording_process_without_probe",
+];
+
+/// What a verified recording says of the verifier's own limit.
+pub const QUALIFIER: &str =
+    "recording checked by conditions 1 to 4 of its contract, not by the decoder";
+
+/// A stream the report says is not whole.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NotWhole {
+    pub stream: u64,
+    pub process_id: u64,
+    pub thread_id: u64,
+    pub thread_kind: u64,
+    pub state: String,
+    /// The first condition it fails, as the verifier words it.
+    pub failure: String,
+}
+
+/// What a well-formed report says, bounded.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Verification {
+    pub complete: bool,
+    /// The session the recording's manifest names; None when it was not read.
+    pub session_id: Option<String>,
+    pub manifest_readable: bool,
+    pub closed: bool,
+    pub streams: u64,
+    pub whole_streams: u64,
+    pub words: u64,
+    /// Why it is not complete, in words, in the order the verifier checks.
+    pub reasons: Vec<String>,
+    pub reasons_total: u64,
+    pub not_whole: Vec<NotWhole>,
+    /// The decoder did not run (condition 5 of the recording's contract).
+    pub condition_5_checked: bool,
+}
+
+/// The verification report as it is on disk.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum Report {
+    #[default]
+    Absent,
+    /// A file that cannot be used, and why.
+    Unreadable(String),
+    /// JSON that is not what the verifier writes, each problem in words.
+    Malformed(Vec<String>),
+    Present(Box<Verification>),
+}
+
+/// The recording's manifest as far as the verdict compares it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ManifestFacts {
+    pub session_id: String,
+    pub streams: u64,
+    pub modified: Option<SystemTime>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+pub enum ManifestRead {
+    #[default]
+    Absent,
+    Unreadable(String),
+    Present(ManifestFacts),
+}
+
+/// What the session folder holds of the recording.
+#[derive(Clone, Debug, Default)]
+pub struct RecordingFiles {
+    /// There is a `recording` entry in the session folder.
+    pub folder: bool,
+    pub manifest: ManifestRead,
+    pub report: Report,
+    pub report_modified: Option<SystemTime>,
+    /// Some(true) while a recorder holds `recording/recorder.lock`.
+    pub recorder_active: Option<bool>,
+}
+
+/// A file's identity for the one-entry caches below: size, modification time
+/// and inode. A recording's manifest and report are written once and read at
+/// every request, so they are parsed once.
+type Key = (u64, i64, i64, u64);
+type Slot<T> = Mutex<Option<(PathBuf, Key, T)>>;
+static MANIFESTS: Slot<ManifestRead> = Mutex::new(None);
+static REPORTS: Slot<Report> = Mutex::new(None);
+
+fn key(metadata: &std::fs::Metadata) -> Key {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        (
+            metadata.len(),
+            metadata.mtime(),
+            metadata.mtime_nsec(),
+            metadata.ino(),
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        (metadata.len(), 0, 0, 0)
+    }
+}
+
+fn cached<T: Clone>(slot: &Slot<T>, path: &Path, load: impl FnOnce() -> T) -> T {
+    let Ok(metadata) = std::fs::symlink_metadata(path) else {
+        return load();
+    };
+    if !metadata.is_file() {
+        return load();
+    }
+    let identity = key(&metadata);
+    let mut held = slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    if let Some((held_path, held_key, value)) = held.as_ref()
+        && held_path == path
+        && *held_key == identity
+    {
+        return value.clone();
+    }
+    let value = load();
+    *held = Some((path.to_owned(), identity, value.clone()));
+    value
+}
+
+fn modified(path: &Path) -> Option<SystemTime> {
+    std::fs::metadata(path)
+        .ok()
+        .and_then(|metadata| metadata.modified().ok())
+}
+
+fn read_manifest(path: &Path) -> ManifestRead {
+    match files::read_regular(path, MANIFEST_BYTES) {
+        Ok(None) => ManifestRead::Absent,
+        Err(why) => ManifestRead::Unreadable(why),
+        Ok(Some(bytes)) => match Manifest::parse(&bytes) {
+            Ok(manifest) => ManifestRead::Present(ManifestFacts {
+                session_id: manifest.session_id,
+                streams: manifest.streams.len() as u64,
+                modified: modified(path),
+            }),
+            Err(why) => ManifestRead::Unreadable(why),
+        },
+    }
+}
+
+fn read_report(path: &Path) -> Report {
+    match files::read_regular(path, REPORT_BYTES) {
+        Ok(None) => Report::Absent,
+        Err(why) => Report::Unreadable(why),
+        Ok(Some(bytes)) => match serde_json::from_slice::<Value>(&bytes) {
+            Ok(value) => Report::parse(&value),
+            Err(_) => Report::Unreadable("it is not valid JSON".to_owned()),
+        },
+    }
+}
+
+/// The recording and its report in the session folder `directory`.
+pub fn read(directory: &Path) -> RecordingFiles {
+    let folder = directory.join(FOLDER);
+    let report = directory.join(REPORT_FILE);
+    let manifest = folder.join(MANIFEST_FILE);
+    RecordingFiles {
+        folder: std::fs::symlink_metadata(&folder).is_ok(),
+        manifest: cached(&MANIFESTS, &manifest, || read_manifest(&manifest)),
+        report: cached(&REPORTS, &report, || read_report(&report)),
+        report_modified: modified(&report),
+        recorder_active: files::writer_active(&folder.join(LOCK_FILE)),
+    }
+}
+
+fn whole_number(value: &Value, name: &str, problems: &mut Vec<String>) -> u64 {
+    value[name].as_u64().unwrap_or_else(|| {
+        problems.push(format!("{name} is not a whole number"));
+        0
+    })
+}
+
+fn flag(value: &Value, name: &str, problems: &mut Vec<String>) -> bool {
+    value[name].as_bool().unwrap_or_else(|| {
+        problems.push(format!("{name} is not true or false"));
+        false
+    })
+}
+
+fn sentences(value: &Value, name: &str, problems: &mut Vec<String>) -> Vec<String> {
+    let Some(list) = value[name].as_array() else {
+        problems.push(format!("{name} is not a list"));
+        return Vec::new();
+    };
+    let mut found = Vec::with_capacity(list.len().min(KEPT));
+    let mut bad = false;
+    for entry in list {
+        match entry.as_str() {
+            Some(text) => found.push(text.to_owned()),
+            None => bad = true,
+        }
+    }
+    if bad {
+        problems.push(format!("{name} holds an entry that is not text"));
+    }
+    found
+}
+
+impl Report {
+    /// The report `value` is, or why it is not one the verifier writes. A
+    /// report that lacks a field, holds one of the wrong type, or says it is
+    /// complete while its own parts say otherwise is not read for its numbers:
+    /// a missing count is never zero.
+    pub fn parse(value: &Value) -> Self {
+        if !value.is_object() {
+            return Self::Malformed(vec!["it is not one JSON object".to_owned()]);
+        }
+        let mut problems = Vec::new();
+        if value["schema"] != SCHEMA {
+            problems.push(format!("its schema is not {SCHEMA}"));
+        }
+        let complete = flag(value, "complete", &mut problems);
+        let manifest_readable = flag(value, "manifest_readable", &mut problems);
+        let condition_5_checked = flag(value, "condition_5_checked", &mut problems);
+        let browser = sentences(value, "browser_reasons", &mut problems);
+        let mut reasons = browser.clone();
+        let mut verification = Verification {
+            complete,
+            session_id: None,
+            manifest_readable,
+            closed: false,
+            streams: 0,
+            whole_streams: 0,
+            words: 0,
+            reasons: Vec::new(),
+            reasons_total: 0,
+            not_whole: Vec::new(),
+            condition_5_checked,
+        };
+        let mut derived = manifest_readable && browser.is_empty();
+        if value["manifest_readable"] == false {
+            match value["manifest_error"].as_str() {
+                Some(error) => reasons.push(format!(
+                    "the manifest cannot be read ({error}), so nothing in the recording can be said to be whole"
+                )),
+                None => problems.push("manifest_error is not text".to_owned()),
+            }
+        } else if manifest_readable {
+            verification.closed = flag(value, "closed", &mut problems);
+            verification.words = whole_number(value, "words", &mut problems);
+            match value["session_id"].as_str() {
+                Some(id) if !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit()) => {
+                    verification.session_id = Some(id.to_owned());
+                }
+                _ => problems.push("session_id is not a decimal string".to_owned()),
+            }
+            if !verification.closed {
+                reasons.push(
+                    "the manifest is not closed, so the recorder had not stored every stream"
+                        .to_owned(),
+                );
+            }
+            let incomplete = sentences(value, "incomplete", &mut problems);
+            let unlisted = sentences(value, "unlisted_streams", &mut problems);
+            derived =
+                derived && verification.closed && incomplete.is_empty() && unlisted.is_empty();
+            reasons.extend(incomplete);
+            reasons.extend(
+                unlisted
+                    .iter()
+                    .map(|name| format!("the folder of stream {name} is not in the manifest")),
+            );
+            streams(value, &mut verification, &mut problems);
+            if verification.streams == 0 {
+                reasons.push(
+                    "it holds no stream, so nothing was recorded; the browser may not have reached the recorder"
+                        .to_owned(),
+                );
+            }
+            derived = derived
+                && verification.streams > 0
+                && verification.whole_streams == verification.streams;
+        }
+        if problems.is_empty() && complete != derived {
+            problems.push("complete disagrees with the rest of the report".to_owned());
+        }
+        if !problems.is_empty() {
+            return Self::Malformed(problems);
+        }
+        verification.reasons_total = reasons.len() as u64;
+        reasons.truncate(KEPT);
+        verification.reasons = reasons;
+        Self::Present(Box::new(verification))
+    }
+}
+
+/// The report's streams: how many, how many are whole, and the first that are
+/// not, with the first condition each fails.
+fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<String>) {
+    let Some(list) = value["streams"].as_array() else {
+        problems.push("streams is not a list".to_owned());
+        return;
+    };
+    let mut whole = 0u64;
+    let mut malformed = false;
+    for entry in list {
+        let mut own = Vec::new();
+        let stream = whole_number(entry, "stream", &mut own);
+        let process_id = whole_number(entry, "process_id", &mut own);
+        let thread_id = whole_number(entry, "thread_id", &mut own);
+        let thread_kind = whole_number(entry, "thread_kind", &mut own);
+        let _ = whole_number(entry, "words", &mut own);
+        let _ = whole_number(entry, "records", &mut own);
+        let is_whole = flag(entry, "whole", &mut own);
+        let failures = sentences(entry, "failures", &mut own);
+        let state = entry["state"].as_str().map(str::to_owned);
+        if state.is_none() {
+            own.push("state is not text".to_owned());
+        }
+        let conditions = entry["conditions"]
+            .as_array()
+            .and_then(|list| list.iter().map(Value::as_bool).collect::<Option<Vec<_>>>())
+            .filter(|list| list.len() == 4);
+        match conditions {
+            None => own.push("conditions is not four true or false".to_owned()),
+            Some(held) if is_whole != held.iter().all(|one| *one) => {
+                own.push("whole disagrees with its conditions".to_owned());
+            }
+            Some(_) => {}
+        }
+        if !own.is_empty() {
+            malformed = true;
+            continue;
+        }
+        if is_whole {
+            whole += 1;
+        } else if verification.not_whole.len() < KEPT {
+            verification.not_whole.push(NotWhole {
+                stream,
+                process_id,
+                thread_id,
+                thread_kind,
+                state: state.unwrap_or_default(),
+                failure: failures.into_iter().next().unwrap_or_default(),
+            });
+        }
+    }
+    if malformed {
+        problems.push("a stream entry is not one the verifier writes".to_owned());
+    }
+    verification.streams = list.len() as u64;
+    verification.whole_streams = whole;
+    if value["whole_streams"].as_u64() != Some(whole) && !malformed {
+        problems.push("whole_streams disagrees with the streams".to_owned());
+    }
+}
+
+fn thread_kind(kind: u64) -> &'static str {
+    match kind {
+        1 => "main thread",
+        2 => "dedicated worker",
+        3 => "shared worker",
+        4 => "service worker",
+        5 => "worklet",
+        6 => "audio worklet",
+        _ => "unknown thread",
+    }
+}
+
+/// The `complete_recording` the configuration records, when it records one.
+pub fn complete_recording(files: &Files) -> Option<bool> {
+    match &files.configuration {
+        Record::Present(configuration) => configuration["complete_recording"].as_bool(),
+        _ => None,
+    }
+}
+
+/// A gap event that names a renderer the recording could not hold.
+pub fn is_recording_gap(gap: &NamedGap) -> bool {
+    gap.category == GAP_CATEGORY && GAP_REASONS.contains(&gap.reason.as_str())
+}
+
+/// The report's account of the session, from the broker's stop record and the
+/// manifest: the first identity that differs from the report's, if any.
+fn other_session(files: &Files, report: &Verification) -> Option<Cause> {
+    let ours = report.session_id.as_deref()?;
+    let broker = match &files.broker_stop {
+        Record::Present(record) if record["mode"] == "socket" => record["session_id"].as_str(),
+        _ => None,
+    };
+    let manifest = match &files.recording.manifest {
+        ManifestRead::Present(facts) => Some(facts.session_id.as_str()),
+        _ => None,
+    };
+    let (who, theirs) = [
+        ("the broker's stop record", broker),
+        ("the recording's manifest", manifest),
+    ]
+    .into_iter()
+    .find_map(|(who, theirs)| theirs.filter(|id| *id != ours).map(|id| (who, id)))?;
+    Some(
+        Cause::new(
+            "recording_of_another_session",
+            Certainty::Unproven,
+            format!(
+                "The recording's verification report is for session {ours} and {who} is for session {theirs}, so the report does not describe this session's recording and nothing is judged from it."
+            ),
+        )
+        .with("report_session_id", json!(ours))
+        .with("other_session_id", json!(theirs)),
+    )
+}
+
+/// Whether the report is still about the recording on disk: it was written
+/// after the manifest, read a manifest of the same number of streams, and read
+/// one at all exactly when the folder holds one.
+fn stale(files: &Files, report: &Verification) -> Option<Cause> {
+    let recording = &files.recording;
+    let why = match &recording.manifest {
+        ManifestRead::Present(facts) => {
+            if !report.manifest_readable {
+                "the report could not read a manifest and the folder holds one now".to_owned()
+            } else if report.streams != facts.streams {
+                format!(
+                    "the report counts {} but the manifest lists {}",
+                    plural(report.streams, "stream", "streams"),
+                    plural(facts.streams, "stream", "streams")
+                )
+            } else if let (Some(written), Some(replaced)) =
+                (recording.report_modified, facts.modified)
+                && written < replaced
+            {
+                "the report is older than the manifest".to_owned()
+            } else {
+                return None;
+            }
+        }
+        ManifestRead::Absent | ManifestRead::Unreadable(_) if report.manifest_readable => {
+            "the report read a manifest that the folder does not hold or cannot be read now"
+                .to_owned()
+        }
+        _ => return None,
+    };
+    Some(Cause::new(
+        "recording_report_stale",
+        Certainty::Unproven,
+        format!(
+            "The recording's verification report is not the report of the recording on disk ({why}), so nothing is judged from it. The launcher writes the report once, after the recorder has closed the recording."
+        ),
+    ))
+}
+
+/// The report's reasons and counts in words.
+fn account(report: &Verification) -> String {
+    let mut parts = report.reasons.clone();
+    if report.streams > 0 && report.whole_streams < report.streams {
+        let first = report.not_whole.first().map(|stream| {
+            format!(
+                " (first: stream {}, {} of process {}, {}{}{})",
+                stream.stream,
+                thread_kind(stream.thread_kind),
+                stream.process_id,
+                stream.state,
+                if stream.failure.is_empty() { "" } else { ": " },
+                stream.failure
+            )
+        });
+        parts.push(format!(
+            "{} of {} streams are not whole{}",
+            report.streams - report.whole_streams,
+            report.streams,
+            first.unwrap_or_default()
+        ));
+    }
+    parts.join("; ")
+}
+
+/// The gap events the browser wrote about the recording, with their counts.
+fn gap_events<'a>(inputs: &Inputs<'a>) -> Vec<(&'a str, u64)> {
+    if inputs.index.behind() {
+        return Vec::new();
+    }
+    inputs
+        .totals
+        .named_gaps
+        .iter()
+        .filter(|gap| is_recording_gap(gap))
+        .map(|gap| (gap.reason.as_str(), gap.count))
+        .collect()
+}
+
+/// The renderer processes the browser counted as left out on purpose: the
+/// browser's own pages, which run no code of the target and get no ring.
+fn excluded_renderers(inputs: &Inputs<'_>) -> u64 {
+    if inputs.index.behind() {
+        return 0;
+    }
+    inputs
+        .exclusion_records
+        .values()
+        .flatten()
+        .filter(|record| record.class == "webui_renderer")
+        .fold(0u64, |sum, record| sum.saturating_add(record.count))
+}
+
+/// The loss of page execution the recording suffered, from the two places
+/// that say so: the verifier's report, when it was judged and says the
+/// recording is not complete, and the browser's gap events. One cause lists
+/// both, so a renderer that is named by each is one loss told twice.
+fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
+    let report = judged.filter(|report| !report.complete);
+    let mut parts = Vec::new();
+    if let Some(report) = report {
+        parts.push(format!("the verifier reports: {}", account(report)));
+    }
+    let named: u64 = events.iter().map(|(_, count)| *count).sum();
+    if named > 0 {
+        parts.push(format!(
+            "the browser reported {} that a renderer ran without a ring or a probe ({})",
+            plural(named, "gap event", "gap events"),
+            events
+                .iter()
+                .map(|(reason, count)| format!("{reason} {count}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    let mut cause = Cause::new(
+        "recording_incomplete",
+        Certainty::Loss,
+        format!(
+            "The complete recording lost page execution: {}. Nothing a missing renderer or stream ran is in it.",
+            parts.join("; ")
+        ),
+    )
+    .with(
+        "events",
+        json!(
+            events
+                .iter()
+                .map(|(reason, count)| json!({"reason": reason, "count": text(*count)}))
+                .collect::<Vec<_>>()
+        ),
+    );
+    let Some(report) = report else {
+        return cause.count(named);
+    };
+    let (reasons, omitted) = listed(report.reasons.iter().map(|reason| json!(reason)).collect());
+    let (streams, streams_omitted) = listed(
+        report
+            .not_whole
+            .iter()
+            .map(|stream| {
+                json!({"stream": text(stream.stream), "process_id": text(stream.process_id),
+                    "thread_id": text(stream.thread_id),
+                    "thread_kind": thread_kind(stream.thread_kind), "state": stream.state,
+                    "failure": stream.failure})
+            })
+            .collect(),
+    );
+    let hidden = report
+        .reasons_total
+        .saturating_sub(report.reasons.len() as u64);
+    cause = cause
+        .count(
+            report
+                .streams
+                .saturating_sub(report.whole_streams)
+                .max(report.reasons_total),
+        )
+        .with("reasons", reasons)
+        .with("reasons_omitted", json!(text(omitted + hidden)))
+        .with("streams_not_whole", streams)
+        .with("streams_not_whole_omitted", json!(text(streams_omitted)))
+        .with("streams", json!(text(report.streams)))
+        .with("whole_streams", json!(text(report.whole_streams)));
+    cause
+}
+
+/// What the recording adds to the verdict, and the answer's `recording` part.
+/// The qualifier is the one a verdict that holds carries because the report
+/// does not say the decoder ran.
+pub(super) fn assess(
+    inputs: &Inputs<'_>,
+    broker: &BrokerView,
+    causes: &mut Vec<Cause>,
+) -> (Value, Option<&'static str>) {
+    let files = inputs.files;
+    let recording = &files.recording;
+    let said = complete_recording(files);
+    if said != Some(true) {
+        // A configuration that is missing or unreadable is its own cause.
+        let readable = matches!(files.configuration, Record::Present(_));
+        if readable && (recording.folder || recording.report != Report::Absent) {
+            causes.push(Cause::new(
+                "configuration_contradicts_store",
+                Certainty::Unproven,
+                format!(
+                    "The capture configuration {}, but the session folder holds a recording folder or its verification report. One of them does not describe this session, so neither is taken as its recording.",
+                    if said.is_some() {
+                        "says the session was not a complete recording"
+                    } else {
+                        "does not say whether the session was a complete recording"
+                    }
+                ),
+            ));
+        }
+        return (json!({"complete_recording": said}), None);
+    }
+    let events = gap_events(inputs);
+    let live = broker.ending == Ending::Live || recording.recorder_active == Some(true);
+    let mut state = "judged";
+    let mut judged: Option<&Verification> = None;
+    if live {
+        state = "not_judged_yet";
+        causes.push(Cause::new(
+            "recording_not_judged_yet",
+            Certainty::Unproven,
+            "The recording is not judged yet: the session or its recorder is still running, and the launcher verifies the recording only after both have stopped. Nothing can be shown complete until its report exists.",
+        ));
+    } else {
+        match &recording.report {
+            Report::Absent => {
+                state = "report_missing";
+                causes.push(Cause::new(
+                    "recording_report_missing",
+                    Certainty::Unproven,
+                    "The session has no recording verification report, so the recording is not judged. The launcher writes it when the session ends, after it has stopped the recorder: it may still be checking the files, it stops after 15 minutes, it may have been killed, or the session ended before a recorder was ready.",
+                ));
+            }
+            Report::Unreadable(why) => {
+                state = "report_unreadable";
+                causes.push(Cause::new(
+                    "recording_report_unreadable",
+                    Certainty::Unproven,
+                    format!("The recording's verification report cannot be used: {why}, so the recording is not judged."),
+                ));
+            }
+            Report::Malformed(problems) => {
+                state = "report_unreadable";
+                causes.push(
+                    Cause::new(
+                        "recording_report_unreadable",
+                        Certainty::Unproven,
+                        format!(
+                            "The recording's verification report is not one the verifier writes ({}), so none of its numbers is read and the recording is not judged.",
+                            problems.join("; ")
+                        ),
+                    )
+                    .with("problems", json!(problems)),
+                );
+            }
+            Report::Present(report) => {
+                if let Some(cause) = other_session(files, report) {
+                    state = "of_another_session";
+                    causes.push(cause);
+                } else if let Some(cause) = stale(files, report) {
+                    state = "report_stale";
+                    causes.push(cause);
+                } else {
+                    judged = Some(report);
+                }
+            }
+        }
+    }
+    if judged.is_some_and(|report| !report.complete) || !events.is_empty() {
+        causes.push(lost(judged, &events));
+    }
+    let renderers = excluded_renderers(inputs);
+    if renderers > 0 {
+        causes.push(
+            Cause::new(
+                "recording_renderers_excluded",
+                Certainty::Exclusion,
+                format!(
+                    "{} have no recording stream, on purpose: they are the browser's own pages and run no code of the target. The browser counted each one. This is a named exclusion, not a loss.",
+                    plural(renderers, "renderer process", "renderer processes")
+                ),
+            )
+            .count(renderers),
+        );
+    }
+    let mut answer = json!({
+        "complete_recording": true,
+        "state": state,
+        "complete": judged.map(|report| report.complete),
+        "gap_events": events.iter()
+            .map(|(reason, count)| json!({"reason": reason, "count": text(*count)}))
+            .collect::<Vec<_>>(),
+        "excluded_renderers": text(renderers),
+    });
+    if let Some(report) = judged {
+        answer["streams"] = json!(text(report.streams));
+        answer["whole_streams"] = json!(text(report.whole_streams));
+        answer["words"] = json!(text(report.words));
+        answer["conditions_checked"] = json!(if report.condition_5_checked {
+            "1 to 5"
+        } else {
+            "1 to 4"
+        });
+    }
+    let qualifier = judged
+        .is_some_and(|report| report.complete && !report.condition_5_checked)
+        .then_some(QUALIFIER);
+    (answer, qualifier)
+}
+
+/// The report as `sources` shows every record the verdict reads.
+pub(super) fn source(report: &Report) -> Value {
+    match report {
+        Report::Absent => json!({"state": "absent"}),
+        Report::Unreadable(why) => json!({"state": "unreadable", "reason": why}),
+        Report::Malformed(problems) => {
+            json!({"state": "unreadable", "reason": problems.join("; ")})
+        }
+        Report::Present(_) => json!({"state": "present"}),
+    }
+}

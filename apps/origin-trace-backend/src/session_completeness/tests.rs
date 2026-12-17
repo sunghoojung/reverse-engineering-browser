@@ -80,6 +80,7 @@ fn clean_files() -> Files {
         receiver_active: Some(false),
         partial_streams: 0,
         artifact_store: stored(2, 1000),
+        recording: Default::default(),
     }
 }
 
@@ -1087,5 +1088,6 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
 }
 
 mod excluded_events;
+mod recording;
 mod second_review;
 mod third_review;

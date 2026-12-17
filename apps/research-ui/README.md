@@ -269,7 +269,14 @@ missing or left out, one row per cause, losses first, then what is not shown,
 then what was left out on purpose, each row labeled with that class (**Lost**,
 **Not shown**, **Left out**) so the tone is never the only channel, with the
 cause's exact count and the backend's own sentence as text. **Left out** rows
-carry no warning tone. The first twelve causes are
+carry no warning tone. A session started as a complete recording adds its own
+rows with no new code in the page: **Lost: recording incomplete** (the verifier's
+reasons and counts, and the browser's recording gap events, in one row), **Not
+shown: recording not judged yet**, **recording report missing**, **recording
+report unreadable**, **recording of another session** and **recording report
+stale**, and **Left out: recording renderers excluded** for the browser's own
+pages. A complete recording that is whole adds no row, only the chip's note that
+the decoder was not run. The first twelve causes are
 listed and the rest are counted. When the answer did not read the stored files
 back, its qualifier is the panel's note. In the packaged app the stored window (`reb://`) sends this read, and the
 session summary the page also reads, to the bundled backend

@@ -119,6 +119,12 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsUncoveredRecordReplacesTheChecks",
     "test-reb-js-recording/RebJsSnapshotCodeIsCompiledAgain",
     "test-reb-js-recording/RebJsRealmsWithoutAnIdAreToldApart",
+    "test-reb-js-recording/RebJsEveryDecisionSeesBothArms",
+    "test-reb-js-recording/RebJsMoreCorpusDecodesToTheRealExecution",
+    "test-reb-js-recording/RebJsExtendedRandomProgramsDecodeToTheRealExecution",
+    "test-reb-js-recording/RebJsAHundredThousandFunctionsFromEval",
+    "test-reb-js-recording/RebJsHugeStringConstantIsRecordedWhole",
+    "test-reb-js-recording/RebJsDebuggerBreaksDoNotChangeTheStream",
 ]
 
 

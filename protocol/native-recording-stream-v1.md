@@ -211,6 +211,13 @@ innermost first, then `js_catch` if a JavaScript handler takes it. A suspended
 generator leaves through `SuspendGenerator`, which returns from the frame itself;
 its resume is an entry followed by `js_switch` from `SwitchOnGeneratorState`.
 
+**Under a debugger.** A breakpoint replaces a bytecode in a copy of the
+function's bytecode with `DebugBreak`, and the interpreter runs the original
+bytecode's handler after the pause. The stream does not change: frames hold the
+offsets of the original, the code blob describes the bytecode as generated, and
+the function's number is in the `TraceEnter` of both arrays. A reader sees no
+sign of a breakpoint, and none of the stream's decisions move.
+
 **`js_bytecode_table`** is JSON, once per stream before the first `js_function`:
 
 ```json

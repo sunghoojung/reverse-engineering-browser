@@ -748,8 +748,17 @@ evaluation, interrupt callbacks) append `task_begin` and `task_end`. The
 `test-reb-js-recording` cctests decode the stream of a broad corpus and of
 generated programs and compare it with the calls the programs really made and
 with V8's own block coverage counters; they also print the recording overhead
-and bytes per executed bytecode. The patch has no per-architecture code, and
-CI compiles x64 only.
+and bytes per executed bytecode. They count the arms of each jump and switch
+bytecode at each operand scale and fail unless every one that JavaScript can
+reach sees both, run the decoder over programs that put a mark in every arm,
+over JavaScript entered from Wasm and from a host function above a Wasm frame,
+over a debugger that stops at every location and with a `DebugBreak` on every
+jump, and over a hundred thousand functions from one eval. Code that a
+snapshot made without the flag holds has no `TraceEnter`: it is dropped when
+the snapshot loads and compiles again with one, and a function met without it
+anyway puts a `js_uncovered` record in the stream, which clears the JavaScript
+coverage bit, instead of stopping the page. The patch has no per-architecture
+code, and CI compiles x64 only.
 
 ## Native JavaScript invocation identity (opt-in)
 

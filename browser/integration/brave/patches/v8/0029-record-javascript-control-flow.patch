@@ -866,10 +866,10 @@ index 94908f6..9ba66e8 100644
           isolate->reb_js_invocation().HoldsArmed(isolate, script);
 diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
 new file mode 100644
-index 0000000..3951bf1
+index 0000000..ea569a0
 --- /dev/null
 +++ b/src/interpreter/reb-js-recording.cc
-@@ -0,0 +1,823 @@
+@@ -0,0 +1,828 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1091,10 +1091,15 @@ index 0000000..3951bf1
 +  return out;
 +}
 +
-+// Whether |code| starts with the six bytes of a TraceEnter.
++// Whether |code| starts with the six bytes of a TraceEnter. In the debug copy
++// of the bytecode a breakpoint on the first instruction replaces the prefix
++// with its debug-break form and leaves the rest, so that form counts too.
 +bool StartsWithTraceEnter(Tagged<BytecodeArray> code) {
-+  return code->length() >= kRebTraceEnterSize &&
-+         code->get(0) == static_cast<uint8_t>(Bytecode::kExtraWide) &&
++  if (code->length() < kRebTraceEnterSize)
++    return false;
++  const uint8_t prefix = code->get(0);
++  return (prefix == static_cast<uint8_t>(Bytecode::kExtraWide) ||
++          prefix == static_cast<uint8_t>(Bytecode::kDebugBreakExtraWide)) &&
 +         code->get(1) == static_cast<uint8_t>(Bytecode::kTraceEnter);
 +}
 +
@@ -2165,10 +2170,10 @@ index cb53138..f3658c2 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
 new file mode 100644
-index 0000000..8402374
+index 0000000..3dd8b81
 --- /dev/null
 +++ b/test/cctest/test-reb-js-recording.cc
-@@ -0,0 +1,3404 @@
+@@ -0,0 +1,4513 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2207,7 +2212,9 @@ index 0000000..8402374
 +#include "include/v8-native-recording.h"
 +#include "include/v8.h"
 +#include "src/api/api-inl.h"
++#include "src/codegen/compiler.h"
 +#include "src/debug/debug-interface.h"
++#include "src/debug/debug.h"
 +#include "src/debug/interface-types.h"
 +#include "src/execution/isolate.h"
 +#include "src/execution/reb-recorder.h"
@@ -2346,6 +2353,8 @@ index 0000000..8402374
 +  std::vector<uint64_t> uncovered;
 +  size_t records = 0;
 +  size_t unknown_records = 0;
++  // Records of the Wasm kinds: none until the patch that records Wasm is in.
++  size_t wasm_records = 0;
 +  // The first thing wrong with the stream's structure, or empty.
 +  std::string problem;
 +};
@@ -2545,9 +2554,13 @@ index 0000000..8402374
 +        break;
 +      default:
 +        // The time, event, checkpoint and end records carry nothing the
-+        // decoder needs. Anything else is a record this stream should not
-+        // hold: no Wasm runs in these tests.
-+        if (kind != 0x02 && kind != 0x03 && kind != 0x07 && kind != 0x08) {
++        // decoder needs, and neither do the Wasm records (0x20 to 0x2b): the
++        // JavaScript frames that stand around Wasm are in the JavaScript
++        // records. Anything else is a record this stream should not hold.
++        if (kind >= 0x20 && kind <= 0x2b) {
++          ++out.wasm_records;
++        } else if (kind != 0x02 && kind != 0x03 && kind != 0x07 &&
++                   kind != 0x08) {
 +          ++out.unknown_records;
 +        }
 +        break;
@@ -3722,6 +3735,21 @@ index 0000000..8402374
 +        ->Set(context, v8_str(isolate_, "mark"),
 +              mark->GetFunction(context).ToLocalChecked())
 +        .Check();
++    // Native callbacks that run JavaScript or the microtask queue in the
++    // middle of a script: checkpoint() runs the microtasks queued so far and
++    // hostcall() calls the global hostTarget with no TryCatch.
++    context->Global()
++        ->Set(context, v8_str(isolate_, "checkpoint"),
++              v8::FunctionTemplate::New(isolate_, &RebJsRun::Checkpoint)
++                  ->GetFunction(context)
++                  .ToLocalChecked())
++        .Check();
++    context->Global()
++        ->Set(context, v8_str(isolate_, "hostcall"),
++              v8::FunctionTemplate::New(isolate_, &RebJsRun::HostCall)
++                  ->GetFunction(context)
++                  .ToLocalChecked())
++        .Check();
 +    if (debug_id != 0)
 +      v8::debug::SetContextId(context, debug_id);
 +    contexts_.emplace_back(isolate_, context);
@@ -3809,11 +3837,103 @@ index 0000000..8402374
 +        .FromMaybe(false);
 +  }
 +
++  // Compiles every function of every script so far, gives each a debug copy
++  // of its bytecode, and puts a DebugBreak on every jump and switch of that
++  // copy: the instruction a breakpoint on it would replace. Returns the
++  // bytecodes it replaced, by name.
++  std::map<std::string, unsigned> BreakOnEveryJump() {
++    std::map<std::string, unsigned> replaced;
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope scope(isolate_);
++    v8::Context::Scope context_scope(contexts_[0].Get(isolate_));
++    i::Isolate* isolate = internal();
++    i::HandleScope handles(isolate);
++    for (const i::Handle<i::SharedFunctionInfo>& shared : CompileEverything()) {
++      if (!isolate->debug()->EnsureBreakInfo(shared))
++        continue;
++      isolate->debug()->PrepareFunctionForDebugExecution(shared);
++      i::Handle<i::DebugInfo> info(shared->GetDebugInfo(isolate), isolate);
++      i::Handle<i::BytecodeArray> debug_code(info->DebugBytecodeArray(isolate),
++                                             isolate);
++      for (i::interpreter::BytecodeArrayIterator iterator(debug_code);
++           !iterator.done(); iterator.Advance()) {
++        const i::interpreter::Bytecode bytecode = iterator.current_bytecode();
++        if (!i::interpreter::Bytecodes::IsJump(bytecode) &&
++            !i::interpreter::Bytecodes::IsSwitch(bytecode)) {
++          continue;
++        }
++        ++replaced[i::interpreter::Bytecodes::ToString(bytecode)];
++        iterator.ApplyDebugBreak();
++      }
++    }
++    return replaced;
++  }
++
++  // Sets an inspector breakpoint at every place V8 offers one, and returns how
++  // many it set.
++  unsigned BreakAtEveryLocation() {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope scope(isolate_);
++    v8::Context::Scope context_scope(contexts_[0].Get(isolate_));
++    {
++      i::HandleScope handles(internal());
++      CompileEverything();
++    }
++    std::vector<v8::Global<v8::debug::Script>> scripts;
++    v8::debug::GetLoadedScripts(isolate_, scripts);
++    unsigned set = 0;
++    for (v8::Global<v8::debug::Script>& global : scripts) {
++      v8::Local<v8::debug::Script> script = global.Get(isolate_);
++      if (script->IsEmbedded())
++        continue;
++      std::vector<v8::debug::BreakLocation> locations;
++      if (!script->GetPossibleBreakpoints(v8::debug::Location(0, 0),
++                                          v8::debug::Location(), false,
++                                          &locations)) {
++        continue;
++      }
++      for (const v8::debug::BreakLocation& location : locations) {
++        v8::debug::Location at(location.GetLineNumber(),
++                               location.GetColumnNumber());
++        v8::debug::BreakpointId id = 0;
++        if (script->SetBreakpoint(v8_str(isolate_, ""), &at, &id))
++          ++set;
++      }
++    }
++    return set;
++  }
++
 +  // What mark() was called with, in order.
 +  std::vector<int32_t> marks;
 +
 + private:
 +  static void NativeMicrotask(v8::Local<v8::Data>) {}
++
++  // Runs the microtasks queued so far inside the script that called it. Inside
++  // a microtask it does nothing: V8 does not nest checkpoints.
++  static void Checkpoint(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    info.GetIsolate()->PerformMicrotaskCheckpoint();
++  }
++
++  // Calls the global hostTarget the way an embedder does, with no TryCatch:
++  // when it throws, the exception stays pending and goes on up through the
++  // callers of this callback.
++  static void HostCall(const v8::FunctionCallbackInfo<v8::Value>& info) {
++    v8::Isolate* isolate = info.GetIsolate();
++    v8::Local<v8::Context> context = isolate->GetCurrentContext();
++    v8::Local<v8::Value> target;
++    if (!context->Global()
++             ->Get(context, v8_str(isolate, "hostTarget"))
++             .ToLocal(&target) ||
++        !target->IsFunction()) {
++      return;
++    }
++    if (target.As<v8::Function>()
++            ->Call(context, context->Global(), 0, nullptr)
++            .IsEmpty()) {
++      return;
++    }
++  }
 +
 +  static void Mark(const v8::FunctionCallbackInfo<v8::Value>& info) {
 +    v8::Isolate* isolate = info.GetIsolate();
@@ -3883,6 +4003,55 @@ index 0000000..8402374
 +                                              v8::Local<v8::Module>) {
 +    CHECK_WITH_MSG(false, "the module imports nothing");
 +    return {};
++  }
++
++  // Compiles every function of every script with a source, the functions
++  // inside them too, and returns those that have bytecode. The caller holds
++  // the handle scope.
++  std::vector<i::Handle<i::SharedFunctionInfo>> CompileEverything() {
++    i::Isolate* isolate = internal();
++    std::set<std::pair<int, int>> seen;
++    std::vector<i::Handle<i::SharedFunctionInfo>> compiled;
++    // A function inside another has no SharedFunctionInfo before the outer one
++    // is compiled, so go on until a round finds none that is new.
++    for (bool found = true; found;) {
++      found = false;
++      std::vector<i::Handle<i::SharedFunctionInfo>> fresh;
++      {
++        i::Script::Iterator scripts(isolate);
++        for (i::Tagged<i::Script> script = scripts.Next(); !script.is_null();
++             script = scripts.Next()) {
++          if (!i::IsString(script->source()))
++            continue;
++          const int script_id = script->id();
++          i::SharedFunctionInfo::ScriptIterator functions(isolate, script);
++          for (i::Tagged<i::SharedFunctionInfo> shared = functions.Next();
++               !shared.is_null(); shared = functions.Next()) {
++            if (!shared->IsSubjectToDebugging())
++              continue;
++            const std::pair<int, int> key{
++                script_id, shared->function_literal_id(v8::kRelaxedLoad)};
++            if (seen.insert(key).second)
++              fresh.push_back(i::handle(shared, isolate));
++          }
++        }
++      }
++      for (const i::Handle<i::SharedFunctionInfo>& shared : fresh) {
++        found = true;
++        i::IsCompiledScope is_compiled(shared->is_compiled_scope(isolate));
++        if (!is_compiled.is_compiled()) {
++          if (!shared->allows_lazy_compilation() ||
++              !i::Compiler::Compile(isolate, shared,
++                                    i::Compiler::CLEAR_EXCEPTION,
++                                    &is_compiled)) {
++            continue;
++          }
++        }
++        if (shared->HasBytecodeArray())
++          compiled.push_back(shared);
++      }
++    }
++    return compiled;
 +  }
 +
 +  void Inspect(Capture* capture) {
@@ -4472,10 +4641,20 @@ index 0000000..8402374
 +// labels, short circuits and callbacks, with mark() before each statement.
 +// They always end: loops count to at most 3, a function calls only the ones
 +// after it, and a global counter stops runaway calls.
++//
++// The default mode leaves some arms with no mark: an operand a short circuit
++// skips, the comparison of a condition, the key a for-in filters. Whether the
++// decoder took the right arm there shows only later, if at all. The extended
++// mode closes that: every operand of a condition has a mark of its own, and
++// the statements it adds (default parameters, destructuring defaults, typeof
++// chains, for-in over keys deleted in the loop, iterator results that are no
++// object, optional calls, logical assignments, switches on strings) put a mark
++// in the arm that runs, so the arm that did not run is the missing mark. The
++// default mode makes the same programs it always did: seed 22 is one of them.
 +class ProgramWriter {
 + public:
-+  explicit ProgramWriter(uint64_t seed)
-+      : state_(((seed + 1) * 0x9E3779B97F4A7C15ull) | 1) {}
++  explicit ProgramWriter(uint64_t seed, bool extended = false)
++      : state_(((seed + 1) * 0x9E3779B97F4A7C15ull) | 1), extended_(extended) {}
 +
 +  std::string Write() {
 +    const int functions = 3 + static_cast<int>(Next(3));
@@ -4504,20 +4683,28 @@ index 0000000..8402374
 +  std::string Mark() { return MarkExpression() + ";"; }
 +  std::string Id() { return std::to_string(++ids_); }
 +
++  // |test| as an operand of a condition: in the extended mode it comes after a
++  // mark, so a decision that skips or runs it shows in the marks.
++  std::string Operand(const std::string& test) {
++    if (!extended_)
++      return test;
++    return "(" + MarkExpression() + ", " + test + ")";
++  }
++
 +  std::string Condition() {
 +    switch (Next(8)) {
 +      case 0:
-+        return "a < " + Number(12);
++        return Operand("a < " + Number(12));
 +      case 1:
-+        return "(a & " + std::to_string(1 + Next(7)) + ") == 0";
++        return Operand("(a & " + std::to_string(1 + Next(7)) + ") == 0");
 +      case 2:
-+        return "b % 3 == " + Number(3);
++        return Operand("b % 3 == " + Number(3));
 +      case 3:
-+        return "a > b";
++        return Operand("a > b");
 +      case 4:
-+        return "!(c > " + Number(10) + ")";
++        return Operand("!(c > " + Number(10) + ")");
 +      case 5:
-+        return "(a + b) % 2 == 1";
++        return Operand("(a + b) % 2 == 1");
 +      case 6:
 +        return "(" + Condition() + " && " + Condition() + ")";
 +      default:
@@ -4549,7 +4736,7 @@ index 0000000..8402374
 +  }
 +
 +  std::string Statement(int function, int count, int depth, bool in_loop) {
-+    const uint32_t kinds = depth >= 3 ? 4 : 18;
++    const uint32_t kinds = depth >= 3 ? 4 : (extended_ ? 25 : 18);
 +    const std::string mark = Mark();
 +    switch (Next(kinds)) {
 +      case 0:
@@ -4662,15 +4849,91 @@ index 0000000..8402374
 +      case 16:
 +        return mark + " try { [1].forEach(function() { " + Mark() +
 +               " throw 5; }); } catch (e) { " + Mark() + " }\n";
-+      default: {
++      case 17: {
 +        const std::string g = "g" + Id();
 +        return mark + " var " + g + " = function(q) { " + Mark() +
 +               " return q + a; }; c = " + g + "(1) % 7;\n";
++      }
++      // From here on only the extended mode.
++      case 18: {
++        // A default parameter: the argument is given, or it is not.
++        const std::string h = "h" + Id();
++        const std::string call = Next(2) == 0 ? "(a)" : "(a, b)";
++        return mark + " var " + h + " = function(p, q = (" + MarkExpression() +
++               ", 5)) { " + Mark() + " return p + q; }; c = " + h + call +
++               " % 7;\n";
++      }
++      case 19: {
++        // Defaults in an object pattern and in an array pattern.
++        const std::string o = "o" + Id();
++        const std::string object = Condition();
++        const std::string first = MarkExpression();
++        const std::string array = Condition();
++        const std::string second = MarkExpression();
++        return mark + " var " + o + " = " + object +
++               " ? {} : { u: a }; var { u: u" + o + " = (" + first +
++               ", 1) } = " + o + "; var [ p" + o + " = (" + second +
++               ", 2) ] = " + array + " ? [] : [b]; c = (u" + o + " + p" + o +
++               ") % 5;\n";
++      }
++      case 20: {
++        // A chain of typeof tests, with a mark in each arm.
++        const std::string t = "t" + Id();
++        const std::string first = Condition();
++        const std::string second = Condition();
++        return mark + " var " + t + " = " + first + " ? a : (" + second +
++               " ? 'x' : null); c = typeof " + t + " === 'number' ? (" +
++               MarkExpression() + ", 1) : typeof " + t + " === 'string' ? (" +
++               MarkExpression() + ", 2) : (" + MarkExpression() + ", 3);\n";
++      }
++      case 21: {
++        // For-in over keys, one of which the loop deletes before it gets there:
++        // the loop skips it, and the mark in the body does not run for it.
++        const std::string o = "o" + Id();
++        const std::string k = "k" + Id();
++        const std::string gone = Next(2) == 0 ? "q" : "r";
++        return mark + " var " + o + " = { p: 1, q: 2, r: 3 }; for (var " + k +
++               " in " + o + ") { " + Mark() + " delete " + o + "." + gone +
++               "; }\n";
++      }
++      case 22: {
++        // An iterator whose result is no object ends the loop with a TypeError:
++        // the one arm of an iterator result check that throws.
++        const std::string x = "x" + Id();
++        const std::string result = Condition();
++        return mark + " try { for (var " + x +
++               " of { [Symbol.iterator]() { var n = 0; return { next() { "
++               "return " +
++               result + " ? 1 : { done: ++n > 2 }; } }; } }) { " + Mark() +
++               " } " + Mark() + " } catch (e) { " + Mark() + " }\n";
++      }
++      case 23: {
++        // An optional call, then the three logical assignments.
++        const std::string fn = "fn" + Id();
++        const std::string z = "z" + Id();
++        const std::string first = Condition();
++        const std::string second = Condition();
++        return mark + " var " + fn + " = " + first +
++               " ? null : function() { return a; }; c = " + fn + "?.() ?? (" +
++               MarkExpression() + ", 1); var " + z + " = " + second +
++               " ? null : 0; " + z + " ??= (" + MarkExpression() + ", 2); " +
++               z + " ||= (" + MarkExpression() + ", 3); " + z + " &&= (" +
++               MarkExpression() + ", 4);\n";
++      }
++      default: {
++        // A switch on strings: a chain of strict comparisons and jumps.
++        const std::string first = Condition();
++        const std::string second = Condition();
++        return mark + " switch (" + first + " ? 'p' : (" + second +
++               " ? 'q' : 'r')) { case 'p': " + Mark() +
++               " break; case 'q': " + Mark() + " case 'r': " + Mark() +
++               " break; default: " + Mark() + " }\n";
 +      }
 +    }
 +  }
 +
 +  uint64_t state_;
++  bool extended_;
 +  int marks_ = 0;
 +  int ids_ = 0;
 +};
@@ -5145,10 +5408,17 @@ index 0000000..8402374
 +  CHECK_NE(functions.at(1).literal_id, functions.at(2).literal_id);
 +}
 +
-+UNINITIALIZED_TEST(RebJsCorpusDecodesToTheRealExecution) {
++namespace {
++
++// Runs each program of |programs| in a recording isolate of its own, decodes
++// the stream and compares it with what really happened. Adds what the decoder
++// saw to |total| and returns the problems found, empty when there are none.
++std::string RunCorpus(const Program* programs,
++                      size_t count,
++                      DecodeResult* total) {
 +  std::string failures;
-+  DecodeResult total;
-+  for (const Program& program : kCorpus) {
++  for (size_t index = 0; index < count; ++index) {
++    const Program& program = programs[index];
 +    RebJsRun run;
 +    const RunResult outcome = program.is_module ? run.Module(program.source)
 +                                                : run.Script(program.source);
@@ -5165,24 +5435,40 @@ index 0000000..8402374
 +    if (run.marks.empty())
 +      problems += "  no mark() call happened\n";
 +    if (problems.empty()) {
-+      const DecodeResult& decoded = verdict.decoded;
-+      total.instructions += decoded.instructions;
-+      total.entries += decoded.entries;
-+      total.bits += decoded.bits;
-+      total.switches += decoded.switches;
-+      total.switch_fall_throughs += decoded.switch_fall_throughs;
-+      total.unwinds += decoded.unwinds;
-+      total.unentered_unwinds += decoded.unentered_unwinds;
-+      total.catches += decoded.catches;
-+      total.constant_jump_decisions += decoded.constant_jump_decisions;
-+      total.max_depth = std::max(total.max_depth, decoded.max_depth);
++      total->Add(verdict.decoded);
 +      std::printf("REB_JS_CORPUS %s marks=%zu instructions=%llu words=%llu\n",
 +                  program.name, run.marks.size(),
-+                  static_cast<unsigned long long>(decoded.instructions),
++                  static_cast<unsigned long long>(verdict.decoded.instructions),
 +                  static_cast<unsigned long long>(verdict.stream.words));
 +    }
 +    Report(program.name, problems, &failures);
 +  }
++  return failures;
++}
++
++void PrintCorpusTotal(const char* label, const DecodeResult& total) {
++  std::printf(
++      "%s instructions=%llu entries=%llu decisions=%llu "
++      "switches=%llu fall_throughs=%llu unwinds=%llu unentered_unwinds=%llu "
++      "catches=%llu entries_from_wasm=%llu max_depth=%llu\n",
++      label, static_cast<unsigned long long>(total.instructions),
++      static_cast<unsigned long long>(total.entries),
++      static_cast<unsigned long long>(total.bits),
++      static_cast<unsigned long long>(total.switches),
++      static_cast<unsigned long long>(total.switch_fall_throughs),
++      static_cast<unsigned long long>(total.unwinds),
++      static_cast<unsigned long long>(total.unentered_unwinds),
++      static_cast<unsigned long long>(total.catches),
++      static_cast<unsigned long long>(total.entries_from_wasm),
++      static_cast<unsigned long long>(total.max_depth));
++  std::fflush(stdout);
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebJsCorpusDecodesToTheRealExecution) {
++  DecodeResult total;
++  std::string failures = RunCorpus(kCorpus, std::size(kCorpus), &total);
 +  // The corpus must reach each kind of record, or the decoder proved nothing
 +  // about it.
 +  std::string coverage;
@@ -5201,20 +5487,7 @@ index 0000000..8402374
 +  if (total.max_depth < 100)
 +    coverage += "  no deep recursion\n";
 +  Report("corpus coverage", coverage, &failures);
-+  std::printf(
-+      "REB_JS_CORPUS_TOTAL instructions=%llu entries=%llu decisions=%llu "
-+      "switches=%llu fall_throughs=%llu unwinds=%llu unentered_unwinds=%llu "
-+      "catches=%llu max_depth=%llu\n",
-+      static_cast<unsigned long long>(total.instructions),
-+      static_cast<unsigned long long>(total.entries),
-+      static_cast<unsigned long long>(total.bits),
-+      static_cast<unsigned long long>(total.switches),
-+      static_cast<unsigned long long>(total.switch_fall_throughs),
-+      static_cast<unsigned long long>(total.unwinds),
-+      static_cast<unsigned long long>(total.unentered_unwinds),
-+      static_cast<unsigned long long>(total.catches),
-+      static_cast<unsigned long long>(total.max_depth));
-+  std::fflush(stdout);
++  PrintCorpusTotal("REB_JS_CORPUS_TOTAL", total);
 +  FailIfAny(failures);
 +}
 +
@@ -5572,4 +5845,845 @@ index 0000000..8402374
 +                                          base + 1, base + 2, base + 1,
 +                                          77,       base + 2, base + 1};
 +  CHECK(realms == expected);
++}
++
++// ---------------------------------------------------------------------------
++// Both arms of every decision.
++
++namespace {
++
++std::string ReplaceAll(std::string text,
++                       const std::string& from,
++                       const std::string& to) {
++  size_t at = 0;
++  while ((at = text.find(from, at)) != std::string::npos) {
++    text.replace(at, from.size(), to);
++    at += to.size();
++  }
++  return text;
++}
++
++// |count| statements that add to the local v: bytecode to jump over.
++std::string PadStatements(int count) {
++  std::string out;
++  for (int i = 0; i < count; ++i)
++    out += "v += " + std::to_string(i % 5 + 1) + "; ";
++  return out;
++}
++
++// The same as the head of a comma expression, each followed by a comma.
++std::string PadExpressions(int count) {
++  std::string out;
++  for (int i = 0; i < count; ++i)
++    out += "(v += " + std::to_string(i % 5 + 1) + "), ";
++  return out;
++}
++
++struct ArmTemplate {
++  const char* name;
++  // @PAD@ is a run of statements and @PADX@ a run of comma-expression heads.
++  // Every arm calls mark(), which is the oracle of which arm ran.
++  const char* source;
++  const char* calls;
++  // The padded form is the one with the jump over 100 statements, which does
++  // not fit an immediate operand and goes through the constant pool.
++  bool padded;
++};
++
++const ArmTemplate kArmTemplates[] = {
++    {"tobool_false",
++     "function T(x) { var v = 0; if (x) { @PAD@ mark(1); return 1; } mark(2); "
++     "return 2; }",
++     "T(1); T(0);", true},
++    {"tobool_true",
++     "function T(x) { var v = 0; if (!x) { @PAD@ mark(1); return 1; } "
++     "mark(2); return 2; }",
++     "T(1); T(0);", true},
++    {"true",
++     "function T(x) { var v = 0; if (x != null) { @PAD@ mark(1); return 1; } "
++     "mark(2); return 2; }",
++     "T(1); T(null);", true},
++    {"false",
++     "function T(x) { var v = 0; if (x < 3) { @PAD@ mark(1); return 1; } "
++     "mark(2); return 2; }",
++     "T(1); T(5);", true},
++    {"null",
++     "function T(x) { var v = 0; if (x !== null) { @PAD@ mark(1); return 1; } "
++     "mark(2); return 2; }",
++     "T(1); T(null);", true},
++    {"not_null",
++     "function T(x) { var v = 0; if (x === null) { @PAD@ mark(1); return 1; } "
++     "mark(2); return 2; }",
++     "T(1); T(null);", true},
++    {"undefined",
++     "function T(x) { var v = 0; if (x !== undefined) { @PAD@ mark(1); return "
++     "1; } mark(2); return 2; }",
++     "T(1); T(undefined);", true},
++    {"not_undefined",
++     "function T(x) { var v = 0; if (x === undefined) { @PAD@ mark(1); return "
++     "1; } mark(2); return 2; }",
++     "T(1); T(undefined);", true},
++    {"undefined_or_null",
++     "function T(x) { var v = 0; return x?.[@PADX@ (mark(1), 0)]; }",
++     "T({}); T(null); T(undefined);", true},
++    {"for_in_done",
++     "function T(o) { var v = 0; for (var k in o) { @PAD@ mark(1); } mark(2); "
++     "return v; }",
++     "T({a: 1, b: 2}); T({});", true},
++    // The rest have no padded form: the generator jumps over a few bytes.
++    {"js_receiver_for_of",
++     "function T(it) { try { for (var q of it) { mark(1); break; } } catch (e) "
++     "{ mark(2); } mark(3); }\n"
++     "var good = {[Symbol.iterator]() { return { next() { return {done: "
++     "false, value: 1}; }, return() { return {}; } }; }};\n"
++     "var bad = {[Symbol.iterator]() { return { next() { return 5; } }; }};\n"
++     "var badReturn = {[Symbol.iterator]() { return { next() { return {done: "
++     "false}; }, return() { return 5; } }; }};",
++     "T(good); T(bad); T(badReturn);", false},
++    {"js_receiver_destructuring",
++     "function D(it) { try { var [a, b] = it; } catch (e) { mark(2); } "
++     "mark(3); }\n"
++     "var good = {[Symbol.iterator]() { return { next() { return {done: "
++     "false, value: 1}; }, return() { return {}; } }; }};\n"
++     "var bad = {[Symbol.iterator]() { return { next() { return 5; } }; }};",
++     "D(good); D(bad); D([1, 2]);", false},
++    {"switch_smi",
++     "function S(w) { switch (w) { case 0: mark(1); break; case 1: mark(2); "
++     "break; case 2: mark(3); break; case 3: mark(4); break; case 4: mark(5); "
++     "break; case 5: mark(6); break; case 6: mark(7); break; case 7: "
++     "mark(8); break; default: mark(9); } }",
++     "S(3); S(99); S(0); S(7);", false},
++    {"switch_generator",
++     "function* G() { mark(1); yield 1; mark(2); yield 2; mark(3); }",
++     "var g = G(); g.next(); g.next(); g.next(); g.next();", false},
++};
++
++std::string ArmSource(const ArmTemplate& arm, bool padded) {
++  const int pad = padded ? 100 : 0;
++  std::string source = arm.source;
++  source = ReplaceAll(source, "@PAD@", PadStatements(pad));
++  source = ReplaceAll(source, "@PADX@", PadExpressions(pad));
++  return source + "\n" + arm.calls + "\n";
++}
++
++// One function whose jumps carry operands of the scale the number of names
++// before them forces: a name is a constant, and past 255 of them (Wide) or
++// 65535 (ExtraWide) every constant index and every reserved jump operand grows.
++// The two calls take opposite arms at every decision.
++std::string WideArmsProgram(int names) {
++  std::string pad = PadStatements(100);
++  std::string padx = PadExpressions(100);
++  int mark = 0;
++  auto next = [&mark]() { return "mark(" + std::to_string(++mark) + ")"; };
++  std::string body;
++  body += "if (p) { " + pad + next() + "; }\n";
++  body += "if (!p) { " + pad + next() + "; }\n";
++  body += "if (q != null) { " + pad + next() + "; }\n";
++  body += "if (s < 3) { " + pad + next() + "; }\n";
++  body += "if (q !== null) { " + pad + next() + "; }\n";
++  body += "if (q === null) { " + pad + next() + "; }\n";
++  body += "if (r !== undefined) { " + pad + next() + "; }\n";
++  body += "if (r === undefined) { " + pad + next() + "; }\n";
++  body += "q?.[" + padx + "(" + next() + ", 0)];\n";
++  body += "for (var k in o) { " + pad + next() + "; }\n";
++  body += "switch (w) {";
++  for (int i = 0; i < 8; ++i)
++    body += " case " + std::to_string(i) + ": " + next() + "; break;";
++  body += " default: " + next() + "; }\n";
++  std::string out =
++      "function wj(p, q, r, s, o, w) {\n  var x = {}; var v = 0;\n";
++  for (int i = 0; i < names; ++i)
++    out += "  x.p" + std::to_string(i) + " = 0;\n";
++  out += body + "  return v;\n}\n";
++  out += "wj(1, {}, undefined, 1, {a: 1, b: 2}, 3);\n";
++  out += "wj(0, null, 5, 5, {}, 99);\n";
++  return out;
++}
++
++// A generator with |yields| suspend points: its SwitchOnGeneratorState has a
++// table of that many entries, and the table's length is an operand that
++// outgrows a byte at 255 and two bytes at 65535.
++std::string WideGeneratorProgram(int yields) {
++  std::string out = "function* gw() {\n  mark(1);\n";
++  for (int i = 0; i < yields; ++i)
++    out += "  yield " + std::to_string(i % 7) + ";\n";
++  out += "  mark(2);\n}\nvar g = gw(); g.next(); g.next(); g.next();\n";
++  return out;
++}
++
++void PrintArms(const char* label, const DecodeResult& total) {
++  using i::interpreter::Bytecode;
++  using i::interpreter::Bytecodes;
++  static const char* kScaleNames[] = {"single", "wide", "extra_wide"};
++  for (int id = 0; id <= static_cast<int>(Bytecode::kLast); ++id) {
++    const Bytecode bytecode = Bytecodes::FromByte(static_cast<uint8_t>(id));
++    if (!Bytecodes::IsJump(bytecode) && !Bytecodes::IsSwitch(bytecode))
++      continue;
++    for (uint8_t scale = 0; scale < 3; ++scale) {
++      const uint64_t not_taken = total.Arm(static_cast<uint8_t>(id), scale, 0);
++      const uint64_t taken = total.Arm(static_cast<uint8_t>(id), scale, 1);
++      if (not_taken == 0 && taken == 0 && scale != 0)
++        continue;
++      std::printf("REB_JS_ARMS %s %s %s not_taken=%llu taken=%llu\n", label,
++                  Bytecodes::ToString(bytecode), kScaleNames[scale],
++                  static_cast<unsigned long long>(not_taken),
++                  static_cast<unsigned long long>(taken));
++    }
++  }
++  std::fflush(stdout);
++}
++
++// Runs |source| in a fresh recording isolate and adds what the decoder saw.
++void RunForArms(const std::string& name,
++                const std::string& source,
++                DecodeResult* total,
++                std::string* failures) {
++  RebJsRun run;
++  const RunResult outcome = run.Script(source);
++  std::string problems;
++  if (!outcome.ok)
++    problems += "  the program failed: " + outcome.error + "\n";
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  if (problems.empty())
++    total->Add(verdict.decoded);
++  Report(name, problems, failures);
++}
++
++}  // namespace
++
++// The decoder counts each (bytecode, operand scale, arm) it decides. Every
++// conditional jump bytecode and both switches must see both arms, at the
++// single scale the generator normally uses, and at Wide and ExtraWide where a
++// program of the right size makes V8 emit them. The marks in every arm are the
++// oracle: they are the same in the real run and in the decoder, so a decision
++// that the stream got wrong would send the decoder down the other arm.
++UNINITIALIZED_TEST(RebJsEveryDecisionSeesBothArms) {
++  std::string failures;
++  DecodeResult total;
++  for (const ArmTemplate& arm : kArmTemplates) {
++    RunForArms(std::string(arm.name) + " (immediate)", ArmSource(arm, false),
++               &total, &failures);
++    if (arm.padded) {
++      RunForArms(std::string(arm.name) + " (constant pool)",
++                 ArmSource(arm, true), &total, &failures);
++    }
++  }
++  RunForArms("wide jumps", WideArmsProgram(300), &total, &failures);
++  RunForArms("extra wide jumps", WideArmsProgram(66000), &total, &failures);
++  RunForArms("wide generator", WideGeneratorProgram(300), &total, &failures);
++  RunForArms("extra wide generator", WideGeneratorProgram(66000), &total,
++             &failures);
++  FailIfAny(failures);
++
++  PrintArms("templates", total);
++
++  using i::interpreter::Bytecode;
++  using i::interpreter::Bytecodes;
++  std::string missing;
++  const auto id_of = [](const char* name) {
++    for (int id = 0; id <= static_cast<int>(Bytecode::kLast); ++id) {
++      if (std::string(Bytecodes::ToString(
++              Bytecodes::FromByte(static_cast<uint8_t>(id)))) == name) {
++        return static_cast<uint8_t>(id);
++      }
++    }
++    FATAL("no bytecode named %s", name);
++  };
++  const auto need = [&](const char* name, uint8_t scale) {
++    const uint8_t id = id_of(name);
++    if (total.Arm(id, scale, 0) == 0 || total.Arm(id, scale, 1) == 0) {
++      missing += std::string("  ") + name + " at scale " +
++                 std::to_string(scale) +
++                 " saw not_taken=" + std::to_string(total.Arm(id, scale, 0)) +
++                 " taken=" + std::to_string(total.Arm(id, scale, 1)) + "\n";
++    }
++  };
++  // JumpIfJSReceiverConstant is the one conditional jump no JavaScript seems
++  // to reach: the generator uses JumpIfJSReceiver only over a few bytes (the
++  // throw of an iterator result that is no object), and a jump takes its
++  // constant form only past 255 bytes. Its handler is the same code as its
++  // immediate form's, but if no run reaches it nothing proves that, and the
++  // output says so. If a run does reach it, it must see both arms like the
++  // rest.
++  const uint8_t unreachable = id_of("JumpIfJSReceiverConstant");
++  const bool receiver_constant_reached =
++      total.Arm(unreachable, 0, 0) + total.Arm(unreachable, 0, 1) != 0;
++  const char* const kJumps[] = {
++      "JumpIfNullConstant",
++      "JumpIfNotNullConstant",
++      "JumpIfUndefinedConstant",
++      "JumpIfNotUndefinedConstant",
++      "JumpIfUndefinedOrNullConstant",
++      "JumpIfTrueConstant",
++      "JumpIfFalseConstant",
++      "JumpIfForInDoneConstant",
++      "JumpIfToBooleanTrueConstant",
++      "JumpIfToBooleanFalseConstant",
++      "JumpIfToBooleanTrue",
++      "JumpIfToBooleanFalse",
++      "JumpIfTrue",
++      "JumpIfFalse",
++      "JumpIfNull",
++      "JumpIfNotNull",
++      "JumpIfUndefined",
++      "JumpIfNotUndefined",
++      "JumpIfUndefinedOrNull",
++      "JumpIfJSReceiver",
++      "JumpIfForInDone",
++  };
++  for (const char* name : kJumps)
++    need(name, 0);
++  if (receiver_constant_reached)
++    need("JumpIfJSReceiverConstant", 0);
++  need("SwitchOnSmiNoFeedback", 0);
++  need("SwitchOnGeneratorState", 0);
++  // Past 255 and 65535 names the generator emits the immediate jumps with Wide
++  // and ExtraWide operands.
++  for (const char* name :
++       {"JumpIfToBooleanTrue", "JumpIfToBooleanFalse", "JumpIfTrue",
++        "JumpIfFalse", "JumpIfNull", "JumpIfNotNull", "JumpIfUndefined",
++        "JumpIfNotUndefined", "JumpIfUndefinedOrNull", "JumpIfForInDone",
++        "SwitchOnSmiNoFeedback", "SwitchOnGeneratorState"}) {
++    need(name, 1);
++    need(name, 2);
++  }
++  std::printf("REB_JS_ARMS_UNREACHED JumpIfJSReceiverConstant %s\n",
++              receiver_constant_reached ? "reached" : "not reachable");
++  std::fflush(stdout);
++  CHECK_WITH_MSG(missing.empty(), missing.c_str());
++}
++
++// ---------------------------------------------------------------------------
++// More of the corpus: the ways control leaves and re-enters JavaScript that
++// the first programs leave out.
++
++namespace {
++
++const Program kMoreCorpus[] = {
++    {"derived-constructors-and-fields", R"JS(
++class A { constructor(x) { mark(2); this.x = x; } }
++class B extends A { f = (mark(3), 1); g = this.f + 1; }
++class C extends B { h = (mark(4), 2); constructor() { mark(5); super(9); mark(6); } }
++class D extends Object { z = (mark(7), 3); }
++var b = new B(1); var c = new C(); var d = new D();
++mark(8);
++function NT() {}
++var r = Reflect.construct(B, [5], NT);
++mark(9);
++class E extends A { constructor() { mark(10); return {custom: 1}; } }
++var e = new E();
++class F extends A { constructor() { try { mark(11); this.q = 1; } catch (err) { mark(12); } super(1); } }
++new F();
++class G extends A { constructor() { mark(13); } }
++try { new G(); } catch (err) { mark(14); }
++mark(15);
++)JS",
++     false, false},
++    {"generators-closed-into-finally", R"JS(
++function* g1() {
++  try { try { mark(1); yield 1; mark(2); yield 2; } finally { mark(3); yield 3; mark(4); } }
++  finally { mark(5); yield 4; mark(6); }
++}
++var it = g1(); it.next();
++var r = it.return(7);
++mark(7);
++r = it.next();
++r = it.next();
++mark(8);
++var it2 = g1(); it2.next();
++try { it2.throw(new Error('x')); } catch (e) { mark(9); }
++try { it2.next(); it2.next(); it2.next(); } catch (e) { mark(10); }
++var it3 = g1();
++it3.return(1);
++mark(11);
++var it4 = g1(); it4.next(); it4.next();
++try { it4.throw(1); it4.next(); it4.next(); it4.next(); } catch (e) { mark(12); }
++mark(13);
++)JS",
++     false, false},
++    {"async-generators", R"JS(
++async function* ag() {
++  try { mark(1); yield 1; mark(2); yield 2; }
++  finally { mark(3); await null; mark(4); }
++}
++async function main() {
++  mark(5);
++  for await (var v of ag()) { mark(6); break; }
++  mark(7);
++  var bad = { [Symbol.asyncIterator]() { return {
++    next() { return Promise.resolve({done: false, value: 1}); },
++    return() { return Promise.reject(new Error('r')); } }; } };
++  try { for await (var w of bad) { mark(8); break; } } catch (e) { mark(9); }
++  mark(10);
++  try { for await (var z of ag()) { mark(11); throw 1; } } catch (e) { mark(12); }
++  mark(13);
++}
++main().then(function() { mark(14); }, function() { mark(15); });
++mark(16);
++)JS",
++     false, false},
++    {"iterators-that-throw", R"JS(
++function mk(throwAt) {
++  var n = 0;
++  return { [Symbol.iterator]() { return {
++    next() { if (n++ == throwAt) throw 'next'; return {done: n > 3, value: n}; },
++    return() { mark(1); throw 'return'; } }; } };
++}
++try { var [a, b] = mk(1); } catch (e) { mark(2); }
++try { var [c] = mk(5); } catch (e) { mark(3); }
++try { var arr = [...mk(0)]; } catch (e) { mark(4); }
++try { Array.from(mk(2)); } catch (e) { mark(5); }
++try { new Map(mk(1)); } catch (e) { mark(6); }
++try { for (var x of mk(1)) { mark(7); } } catch (e) { mark(8); }
++try { for (var y of mk(9)) { mark(9); break; } } catch (e) { mark(10); }
++mark(11);
++)JS",
++     false, false},
++    {"for-in-over-a-proxy", R"JS(
++var target = {a: 1, b: 2, c: 3, d: 4};
++var p = new Proxy(target, {
++  ownKeys(t) { mark(1); return Reflect.ownKeys(t); },
++  getOwnPropertyDescriptor(t, k) { mark(2); return Reflect.getOwnPropertyDescriptor(t, k); },
++  has(t, k) { mark(3); return k in t; },
++  deleteProperty(t, k) { return delete t[k]; } });
++for (var k in p) { mark(4); if (k === 'a') { delete target.c; delete target.d; } }
++mark(5);
++var q = new Proxy({x: 1, y: 2}, { ownKeys() { throw 'keys'; } });
++try { for (var k2 in q) { mark(6); } } catch (e) { mark(7); }
++var r = new Proxy({m: 1, n: 2}, { getPrototypeOf() { mark(8); return null; } });
++for (var k3 in r) { mark(9); }
++mark(10);
++)JS",
++     false, false},
++    {"throws-across-builtins", R"JS(
++try { [3, 1, 2].sort(function(a, b) { mark(1); throw 'sort'; }); } catch (e) { mark(2); }
++try { JSON.parse('{"a":[1,2]}', function(k, v) { mark(3); if (k === '1') throw 'rev'; return v; }); } catch (e) { mark(4); }
++try { new Promise(function(res, rej) { mark(5); throw 'exec'; }).catch(function() { mark(6); }); } catch (e) { mark(7); }
++function bound(a, b) { mark(8); throw 'b' + a + b; }
++try { Reflect.apply(bound.bind(null, 1), null, [2]); } catch (e) { mark(9); }
++try { [1, 2].map(function(x) { mark(10); throw x; }); } catch (e) { mark(11); }
++try { 'abc'.replace(/b/, function() { mark(12); throw 'rep'; }); } catch (e) { mark(13); }
++try { Array.from({length: 2}, function() { mark(14); throw 'af'; }); } catch (e) { mark(15); }
++mark(16);
++)JS",
++     false, false},
++    {"static-block-that-throws", R"JS(
++try { class S { static x = (mark(1), 1); static { mark(2); throw 'static'; } static y = (mark(3), 2); } } catch (e) { mark(4); }
++class T2 { static { mark(5); } static m() { mark(6); } }
++T2.m();
++mark(7);
++)JS",
++     false, false},
++    {"finally-overrides-control", R"JS(
++function f1() { for (var i = 0; i < 3; i++) { try { mark(1); throw 'x'; } finally { mark(2); continue; } } mark(3); return 'f1'; }
++function f2() { try { mark(4); return 'a'; } finally { mark(5); return 'b'; } }
++function f3() { l: for (var i = 0; i < 2; i++) { for (var j = 0; j < 2; j++) { try { mark(6); return 'x'; } finally { mark(7); continue l; } } } mark(8); return 'f3'; }
++function f4() { try { try { throw 1; } finally { mark(9); } } catch (e) { mark(10); return e; } finally { mark(11); } }
++function f5() { do { try { mark(12); break; } finally { mark(13); } } while (true); return 5; }
++f1(); f2(); f3(); f4(); f5();
++mark(14);
++)JS",
++     false, false},
++    {"switch-with-default-in-the-middle", R"JS(
++function s1(x) {
++  switch (x) {
++    case 1: mark(1); break;
++    default: mark(2);
++    case 3: mark(3); break;
++    case 'a': mark(4);
++    case 4.5: mark(5); break;
++    case null: mark(6); break;
++    case undefined: mark(7); break;
++  }
++}
++[1, 2, 3, 'a', 4.5, null, undefined, 9, 'zz', {}].forEach(function(v) { mark(8); s1(v); });
++function s2(x) { switch (true) { case x > 5: mark(9); break; default: mark(10); break; case x < 0: mark(11); } }
++s2(10); s2(-1); s2(2);
++function s3(x) {
++  switch (x) {
++    case 0: case 1: case 2: case 3: case 4: case 5: case 6: case 7: mark(12); break;
++    default: mark(13);
++    case 100: mark(14);
++  }
++}
++s3(3); s3(100); s3(55); s3(0.5);
++mark(15);
++)JS",
++     false, false},
++    {"stack-overflow-in-a-getter-and-a-callback", R"JS(
++var depth = 0;
++var o = { get deep() { depth++; return this.deep; } };
++try { o.deep; } catch (e) { mark(1); }
++try { [1].forEach(function r() { depth++; [1].forEach(r); }); } catch (e) { mark(2); }
++try { (function rr() { rr(); })(); } catch (e) { mark(3); }
++mark(4);
++)JS",
++     false, false},
++    {"nested-microtask-checkpoint", R"JS(
++Promise.resolve(1).then(function() {
++  mark(1);
++  Promise.resolve(2).then(function() { mark(2); checkpoint(); mark(3); });
++  checkpoint();
++  mark(4);
++});
++mark(5);
++checkpoint();
++mark(6);
++Promise.resolve(3).then(function() { mark(7); });
++checkpoint();
++mark(8);
++)JS",
++     false, false},
++    {"termination-in-a-generator-finally-loop", R"JS(
++function tick() { mark(4); }
++function* g() {
++  for (var i = 0; i < 5; i++) {
++    try { mark(1); if (i == 2) { mark(-1); tick(); } yield i; }
++    finally { mark(2); }
++  }
++}
++var it = g(); var r;
++while (!(r = it.next()).done) { mark(3); tick(); }
++)JS",
++     true, false},
++    {"javascript-from-wasm-and-from-a-host-function", R"JS(
++// (module (import "env" "f" (func)) (func (export "run") call 0))
++var bytes = new Uint8Array([0,0x61,0x73,0x6d,1,0,0,0, 1,4,1,0x60,0,0,
++  2,9,1,3,0x65,0x6e,0x76,1,0x66,0,0, 3,2,1,0, 7,7,1,3,0x72,0x75,0x6e,0,1,
++  10,6,1,4,0,0x10,0,0x0b]);
++var wasm = new WebAssembly.Module(bytes);
++function make(f) { return new WebAssembly.Instance(wasm, {env: {f: f}}); }
++function B() { mark(1); throw new Error('b'); }
++function A() {
++  var inst = make(B);
++  try { mark(2); inst.exports.run(); mark(3); } catch (e) { mark(4); }
++  mark(5);
++  var ok = make(function() { mark(6); });
++  ok.exports.run();
++  mark(7);
++  var h = make(hostcall);
++  hostTarget = function() { mark(8); };
++  h.exports.run();
++  mark(9);
++  hostTarget = function() { mark(10); throw 1; };
++  try { h.exports.run(); } catch (e) { mark(11); }
++  mark(12);
++  for (var i = 0; i < 3; i++) { ok.exports.run(); }
++  mark(13);
++}
++A();
++)JS",
++     false, false},
++};
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebJsMoreCorpusDecodesToTheRealExecution) {
++  DecodeResult total;
++  std::string failures = RunCorpus(kMoreCorpus, std::size(kMoreCorpus), &total);
++  std::string coverage;
++  if (total.entries_from_wasm == 0)
++    coverage += "  no entry from Wasm\n";
++  if (total.unwinds == 0)
++    coverage += "  no js_unwind\n";
++  if (total.catches == 0)
++    coverage += "  no js_catch\n";
++  if (total.unentered_unwinds == 0)
++    coverage += "  no stack overflow before a first bytecode\n";
++  if (total.switches == 0 || total.switch_fall_throughs == 0)
++    coverage += "  the switches did not fall through\n";
++  Report("more corpus coverage", coverage, &failures);
++  PrintCorpusTotal("REB_JS_MORE_CORPUS_TOTAL", total);
++  PrintArms("more_corpus", total);
++  FailIfAny(failures);
++}
++
++// ---------------------------------------------------------------------------
++// Programs with a mark in every arm.
++
++UNINITIALIZED_TEST(RebJsExtendedRandomProgramsDecodeToTheRealExecution) {
++  constexpr uint64_t kFirstSeed = 101;
++  constexpr uint64_t kLastSeed = 140;
++  std::string failures;
++  DecodeResult total;
++  for (uint64_t seed = kFirstSeed; seed <= kLastSeed; ++seed) {
++    const std::string source = ProgramWriter(seed, true).Write();
++    RebJsRun run;
++    const RunResult outcome = run.Script(source);
++    std::string problems;
++    if (!outcome.ok)
++      problems += "  the program failed: " + outcome.error + "\n";
++    const Capture capture = run.Finish();
++    const Verdict verdict = Verify(run, capture);
++    problems += verdict.problems;
++    if (run.marks.size() < 3)
++      problems += "  almost nothing ran\n";
++    if (problems.empty()) {
++      total.Add(verdict.decoded);
++    } else {
++      problems += "  program:\n" + source;
++    }
++    Report("seed " + std::to_string(seed), problems, &failures);
++  }
++  std::printf("REB_JS_RANDOM_EXTENDED programs=%llu instructions=%llu\n",
++              static_cast<unsigned long long>(kLastSeed - kFirstSeed + 1),
++              static_cast<unsigned long long>(total.instructions));
++  PrintArms("random_extended", total);
++  FailIfAny(failures);
++}
++
++// ---------------------------------------------------------------------------
++// Constants and counts that outgrow a record.
++
++namespace {
++
++// The string constants of every function of |stream|, as bytes.
++std::vector<std::vector<uint8_t>> StringConstants(const StreamData& stream) {
++  std::vector<std::vector<uint8_t>> strings;
++  for (const auto& entry : stream.functions) {
++    const auto blob = stream.blobs.find(entry.second.blob);
++    CHECK(blob != stream.blobs.end());
++    const CodeBlob code = ParseCode(blob->second.bytes);
++    for (const CodeBlob::Constant& constant : code.constants) {
++      if (constant.type == 3)
++        strings.push_back(constant.bytes);
++    }
++  }
++  return strings;
++}
++
++}  // namespace
++
++// A hundred thousand functions from one eval: the function numbers and the
++// function literal IDs pass 65535, so the constant-pool indexes and feedback
++// slots of the script's own bytecode need ExtraWide operands. Some functions
++// hold lone surrogates and BigInt constants.
++UNINITIALIZED_TEST(RebJsAHundredThousandFunctionsFromEval) {
++  RebJsRun run;
++  const RunResult outcome = run.Script(R"JS(
++var fs = [];
++var parts = [];
++for (var i = 0; i < 100000; i++) {
++  var m = 1 + i % 5;
++  if (i % 997 == 0) {
++    parts.push('fs.push(function(a) { var s = "\\ud800x\\udc00"; ' +
++               'var b = 123456789012345678901234567890n; ' +
++               'return a ? mark(' + m + ') : mark(' + (m + 5) + '); });');
++  } else {
++    parts.push('fs.push(function(a) { return a ? mark(' + m +
++               ') : mark(' + (m + 5) + '); });');
++  }
++}
++eval(parts.join('\n'));
++for (var j = 0; j < fs.length; j++) fs[j](j & 1);
++mark(100);
++)JS");
++  CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++  const StreamData& stream = verdict.stream;
++  int32_t highest_literal = 0;
++  for (const auto& entry : stream.functions) {
++    highest_literal = std::max(highest_literal, entry.second.literal_id);
++  }
++  std::printf(
++      "REB_JS_MANY_FUNCTIONS functions=%zu highest_literal=%d marks=%zu "
++      "extra_wide=%llu\n",
++      stream.functions.size(), static_cast<int>(highest_literal),
++      run.marks.size(),
++      static_cast<unsigned long long>(verdict.decoded.extra_wide_instructions));
++  std::fflush(stdout);
++  CHECK_LE(100000u, stream.functions.size());
++  CHECK_LT(65535, highest_literal);
++  CHECK_LT(0u, verdict.decoded.extra_wide_instructions);
++  CHECK_EQ(100001u, run.marks.size());
++  // The lone surrogates of the functions that hold them reached the stream as
++  // three-byte sequences of their own, not as a replacement character.
++  const std::vector<uint8_t> expected = {0xED, 0xA0, 0x80, 'x',
++                                         0xED, 0xB0, 0x80};
++  size_t found = 0;
++  for (const std::vector<uint8_t>& text : StringConstants(stream)) {
++    if (text == expected)
++      ++found;
++  }
++  CHECK_LE(100u, found);
++}
++
++// One string of three million characters, a lone surrogate at each end and a
++// pair and a CJK character between: the blob of the function that holds it
++// has all of it, in UTF-8 with the lone surrogates as three bytes each, in
++// records of their own.
++UNINITIALIZED_TEST(RebJsHugeStringConstantIsRecordedWhole) {
++  const size_t kCharacters = 3 * 1000 * 1000;
++  const std::string body(kCharacters, 'x');
++  const std::string source =
++      "function huge(a) { var s = \"\\ud800" + body +
++      "\\ud83d\\ude00\\u4e2d\\udc00\"; var b = 98765432109876543210n; "
++      "return a ? (mark(1), s.length) : (mark(2), b); }\n"
++      "huge(1); huge(0);\nmark(3);\n";
++  RebJsRun run;
++  const RunResult outcome = run.Script(source);
++  CHECK_WITH_MSG(outcome.ok, outcome.error.c_str());
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  CHECK_WITH_MSG(verdict.problems.empty(), verdict.problems.c_str());
++  std::vector<uint8_t> expected = {0xED, 0xA0, 0x80};
++  expected.insert(expected.end(), body.begin(), body.end());
++  // U+1F600 as a pair, U+4E2D, and the lone U+DC00.
++  const uint8_t tail[] = {0xF0, 0x9F, 0x98, 0x80, 0xE4,
++                          0xB8, 0xAD, 0xED, 0xB0, 0x80};
++  expected.insert(expected.end(), std::begin(tail), std::end(tail));
++  size_t found = 0;
++  for (const std::vector<uint8_t>& text : StringConstants(verdict.stream)) {
++    if (text == expected)
++      ++found;
++  }
++  std::printf("REB_JS_HUGE_CONSTANT bytes=%zu found=%zu\n", expected.size(),
++              found);
++  std::fflush(stdout);
++  CHECK_EQ(1u, found);
++  const std::vector<int32_t> marks = {1, 2, 3};
++  CHECK(run.marks == marks);
++}
++
++// ---------------------------------------------------------------------------
++// Under a debugger.
++
++namespace {
++
++// Pauses wherever V8 asks and steps into the next statement, so every break
++// location of every function takes its turn.
++class SteppingDelegate final : public v8::debug::DebugDelegate {
++ public:
++  explicit SteppingDelegate(v8::Isolate* isolate) : isolate_(isolate) {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::debug::SetDebugDelegate(isolate_, this);
++  }
++  ~SteppingDelegate() override {
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::debug::SetDebugDelegate(isolate_, nullptr);
++  }
++
++  void BreakProgramRequested(
++      v8::Local<v8::Context>,
++      const std::vector<v8::debug::BreakpointId>& breakpoints_hit,
++      v8::debug::BreakReasons) override {
++    ++breaks;
++    breakpoint_hits += breakpoints_hit.size();
++    v8::debug::PrepareStep(isolate_, v8::debug::StepInto);
++  }
++
++  unsigned breaks = 0;
++  size_t breakpoint_hits = 0;
++
++ private:
++  v8::Isolate* isolate_;
++};
++
++const char kDebuggedFunctions[] = R"JS(
++function sw(x) {
++  switch (x) {
++    case 0: mark(1); break;
++    case 1: mark(2); break;
++    case 2: case 3: mark(3); break;
++    case 4: mark(4); break;
++    case 5: mark(5); break;
++    case 6: mark(6); break;
++    case 7: mark(7); break;
++    default: mark(8);
++  }
++  return x;
++}
++function br(a, b) {
++  if (a) { mark(9); } else { mark(10); }
++  while (b > 0) { b--; if (b == 1) continue; mark(11); }
++  for (var i = 0; i < 3; i++) { if (i == 1) break; mark(12); }
++  do { mark(13); } while (false);
++  return a ? 1 : 2;
++}
++function* gen() { try { yield 1; mark(14); } finally { mark(15); } }
++function ex(v) {
++  var r = v ?? 3;
++  var o = v?.x;
++  for (var k in {p: 1, q: 2}) { if (k == 'p') continue; mark(16); }
++  return r || o;
++}
++function thrower(n) { try { if (n) throw n; mark(17); } catch (e) { mark(18); } }
++)JS";
++
++const char kDebuggedDriver[] = R"JS(
++debugger;
++for (var n = 0; n < 10; n++) sw(n);
++br(1, 4); br(0, 0);
++var g = gen(); g.next(); g.next(); g.next();
++ex(null); ex({x: 1});
++thrower(0); thrower(1);
++mark(99);
++)JS";
++
++enum class Breaks { kEveryLocation, kEveryJump };
++
++void RunDebugged(Breaks mode, std::string* failures) {
++  RebJsRun run;
++  SteppingDelegate delegate(run.isolate());
++  RunResult defined = run.Script(kDebuggedFunctions);
++  std::string problems;
++  if (!defined.ok)
++    problems += "  the definitions failed: " + defined.error + "\n";
++  unsigned set = 0;
++  std::map<std::string, unsigned> replaced;
++  if (mode == Breaks::kEveryLocation) {
++    set = run.BreakAtEveryLocation();
++    if (set == 0)
++      problems += "  no breakpoint could be set\n";
++  } else {
++    replaced = run.BreakOnEveryJump();
++    for (const char* name :
++         {"JumpIfFalse", "JumpIfToBooleanFalse", "JumpLoop", "Jump",
++          "SwitchOnSmiNoFeedback", "SwitchOnGeneratorState",
++          "JumpIfUndefinedOrNull", "JumpIfForInDone"}) {
++      if (replaced[name] == 0)
++        problems += std::string("  no ") + name + " was replaced\n";
++    }
++  }
++  const RunResult driven = run.Script(kDebuggedDriver);
++  if (!driven.ok)
++    problems += "  the program failed: " + driven.error + "\n";
++  const Capture capture = run.Finish();
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  if (delegate.breaks < 2)
++    problems += "  the debugger broke only " + std::to_string(delegate.breaks) +
++                " times\n";
++  const char* name =
++      mode == Breaks::kEveryLocation ? "every location" : "every jump";
++  std::string summary;
++  for (const auto& entry : replaced)
++    summary += " " + entry.first + "=" + std::to_string(entry.second);
++  std::printf(
++      "REB_JS_DEBUGGED %s breaks=%u breakpoints_set=%u breakpoint_hits=%zu "
++      "marks=%zu replaced:%s\n",
++      name, delegate.breaks, set, delegate.breakpoint_hits, run.marks.size(),
++      summary.c_str());
++  std::fflush(stdout);
++  Report(name, problems, failures);
++}
++
++}  // namespace
++
++// A breakpoint replaces a bytecode of a debug copy of the function's bytecode
++// with DebugBreak, and the interpreter runs the original bytecode's handler
++// after the pause. The stream must be the same as without a debugger: the
++// frames hold the offsets of the original, and the function's number is in the
++// TraceEnter of both arrays. Once with an inspector breakpoint at every
++// location V8 offers, and once with a DebugBreak on every conditional jump,
++// loop jump and switch, the instructions no inspector breakpoint reaches.
++UNINITIALIZED_TEST(RebJsDebuggerBreaksDoNotChangeTheStream) {
++  std::string failures;
++  RunDebugged(Breaks::kEveryLocation, &failures);
++  RunDebugged(Breaks::kEveryJump, &failures);
++  FailIfAny(failures);
 +}

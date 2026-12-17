@@ -213,3 +213,64 @@ fn a_session_with_no_compiled_script_has_nothing_to_join() {
             .any(|check| check["code"] == "script_text_missing")
     );
 }
+
+/// Every reason the sources lane gives for a text or module that was not kept
+/// is a failure the completeness verdict counts as a loss, and has a meaning
+/// of its own: none is left to the unnamed ending or to a named exclusion.
+#[test]
+fn every_reason_a_source_was_not_kept_is_a_named_loss_in_the_verdict() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let reasons = [
+        "compiled_script_source_backlog",
+        "compiled_script_source_not_delivered",
+        "complete_recording_credit_wait_expired",
+        "wasm_bytes_too_large_to_copy",
+        "wasm_error_text_backlog",
+        "wasm_error_text_not_delivered",
+        "wasm_module_backlog",
+    ];
+    let mut backlog = payload(A);
+    backlog[7] = 8;
+    backlog[80..88].fill(0);
+    let mut lines = vec![event(1, &backlog).to_string()];
+    lines.extend(reasons.iter().zip(2u64..).map(|(reason, sequence)| {
+        super::event(sequence, "artifact", "artifact_capture_failed", 5, reason).to_string()
+    }));
+    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let summary = summarize(&store, &artifacts, &state(&store));
+    assert!(
+        summary["completeness"]["losses"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("artifact_capture_failed")),
+        "{}",
+        summary["completeness"]
+    );
+    assert!(
+        !summary["completeness"]["exclusions"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("buffers_left_out")),
+        "{}",
+        summary["completeness"]
+    );
+    for reason in reasons {
+        let check = summary["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["reason"] == reason)
+            .unwrap_or_else(|| panic!("{reason}: {}", summary["checks"]));
+        assert_eq!(check["code"], "artifact_capture_failed");
+        assert_eq!(check["severity"], "warning", "{check}");
+        let message = check["message"].as_str().unwrap();
+        assert!(
+            message.contains(&format!("({reason}): ")),
+            "{reason} has no meaning: {message}"
+        );
+        assert!(message.contains("not stored"), "{message}");
+    }
+}

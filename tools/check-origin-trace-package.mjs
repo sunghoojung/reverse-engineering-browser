@@ -226,6 +226,12 @@ function nativeClientProjectDiagnostics(output){
     'App failure: '+(errors.join('\n')||'none recorded'),'Recent app lines:',...lines.slice(-60)].join('\n');
 }
 
+// The code and constant strings of a Mach-O file, without its signature.
+function machoCode(file) {
+  return ['__text', '__cstring', '__const'].map(section =>
+    execFileSync('otool', ['-X', '-s', '__TEXT', section, file], {encoding: 'latin1', maxBuffer: 1 << 28}).split('\n').slice(1).join('\n')).join('\0');
+}
+
 // The recorder and its verifier: build output, bundle name, and the launcher
 // variable that points at the bundled copy.
 const PACKAGED_RECORDING_HELPERS = [
@@ -358,7 +364,12 @@ async function main() {
     for (const [, built, packaged] of PACKAGED_RECORDING_HELPERS) {
       const bundled = join(app, 'Contents/MacOS', packaged);
       await access(bundled, constants.X_OK);
-      assert.deepEqual(await readFile(bundled), await readFile(join(root, 'build', built)), `${packaged} is the ${built} of this build`);
+      // Signing the bundle gives each helper a new code signature, so the files
+      // differ in their signed bytes: the machine code and the constant strings
+      // are what must be this build's. (A byte comparison with assert.deepEqual
+      // would also run out of memory building its diff.)
+      const bundledCode = machoCode(bundled);
+      assert(bundledCode.length > 1000 && bundledCode === machoCode(join(root, 'build', built)), `${packaged} holds the code of the ${built} of this build`);
       execFileSync('codesign', ['--verify', '--strict', bundled], {cwd: temporary, stdio: 'pipe'});
     }
     const entitlements = binary => execFileSync('codesign', ['-d', '--entitlements', '-', '--xml', join(app, 'Contents/MacOS', binary)],

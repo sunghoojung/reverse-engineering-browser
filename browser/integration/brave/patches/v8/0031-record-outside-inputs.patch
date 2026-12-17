@@ -295,7 +295,7 @@ index d94d60b..1dda4d0 100644
    template <bool is_construct, typename ArgT>
      requires(std::is_same_v<ArgT, DirectHandle<Object>> ||
 diff --git a/src/api/api.cc b/src/api/api.cc
-index 7249852..aa649aa 100644
+index 7249852..16c27e3 100644
 --- a/src/api/api.cc
 +++ b/src/api/api.cc
 @@ -69,6 +69,9 @@
@@ -308,18 +308,74 @@ index 7249852..aa649aa 100644
  #include "src/execution/simulator.h"
  #include "src/execution/v8threads.h"
  #include "src/execution/vm-state-inl.h"
-@@ -210,6 +213,104 @@
+@@ -210,6 +213,160 @@
  
  namespace v8 {
  
 +namespace {
 +
++// The recording's scope for one API function. While the isolate does not record
++// it is one flag test and nothing else: no call, no handle, no scope object.
++class RebApi {
++ public:
++  RebApi(i::Isolate* isolate, const char* name) {
++    if (V8_UNLIKELY(isolate->reb_recorder().recording())) {
++      scope_.emplace(isolate, name);
++    }
++  }
++  RebApi(const RebApi&) = delete;
++  RebApi& operator=(const RebApi&) = delete;
++
++  bool active() const { return V8_UNLIKELY(scope_.has_value()) && scope_->active(); }
++  template <typename... Args>
++  void Write(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->Write(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void WriteAt(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->WriteAt(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void WriteDescriptor(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) {
++      scope_->WriteDescriptor(std::forward<Args>(args)...);
++    }
++  }
++  template <typename... Args>
++  void WriteNative(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->WriteNative(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void WriteOther(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->WriteOther(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void WriteInput(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->WriteInput(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void Get(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->Get(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void GetAt(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->GetAt(std::forward<Args>(args)...);
++  }
++  template <typename... Args>
++  void GetOther(Args&&... args) {
++    if (V8_UNLIKELY(scope_.has_value())) scope_->GetOther(std::forward<Args>(args)...);
++  }
++
++ private:
++  std::optional<i::RebApiScope> scope_;
++};
++
 +// Outside input records (src/execution/reb-host-inputs.h): an API function that
 +// changes the page's objects, or returns one the embedder had not reached,
-+// opens an i::RebApiScope named `Class::Method`, and tells it what it did.
++// opens a RebApi named `Class::Method`, and tells it what it did.
 +// tools/check-native-api-classification.py finds every such function by name.
 +template <typename T>
-+MaybeLocal<T> RebNoteGet(i::RebApiScope& scope, uint32_t kind,
++MaybeLocal<T> RebNoteGet(RebApi& scope, uint32_t kind,
 +                         i::DirectHandle<i::Object> holder,
 +                         i::DirectHandle<i::Object> key,
 +                         MaybeLocal<T> result) {
@@ -331,7 +387,7 @@ index 7249852..aa649aa 100644
 +}
 +
 +template <typename T>
-+MaybeLocal<T> RebNoteGetAt(i::RebApiScope& scope, uint32_t kind,
++MaybeLocal<T> RebNoteGetAt(RebApi& scope, uint32_t kind,
 +                           i::DirectHandle<i::Object> holder, uint32_t index,
 +                           MaybeLocal<T> result) {
 +  Local<T> local;
@@ -342,7 +398,7 @@ index 7249852..aa649aa 100644
 +}
 +
 +template <typename T>
-+MaybeLocal<T> RebNoteGetOther(i::RebApiScope& scope,
++MaybeLocal<T> RebNoteGetOther(RebApi& scope,
 +                              i::DirectHandle<i::Object> holder,
 +                              MaybeLocal<T> result) {
 +  Local<T> local;
@@ -359,14 +415,14 @@ index 7249852..aa649aa 100644
 +                         i::DirectHandle<i::Object> value =
 +                             i::DirectHandle<i::Object>()) {
 +  i::Isolate* i_isolate = i::Isolate::Current();
-+  i::RebApiScope scope(i_isolate, name);
++  RebApi scope(i_isolate, name);
 +  if (!scope.active()) return;
 +  scope.WriteOther(i::direct_handle(context->global_proxy(), i_isolate), value);
 +}
 +
 +// The elements of the array an API function made from the page's own objects
 +// (Map::AsArray and the like): each is one the embedder reached from |holder|.
-+void RebNoteArrayElements(i::RebApiScope& scope,
++void RebNoteArrayElements(RebApi& scope,
 +                          i::DirectHandle<i::Object> holder,
 +                          Local<Array> array) {
 +  if (!scope.active()) return;
@@ -388,13 +444,13 @@ index 7249852..aa649aa 100644
 +                        MaybeLocal<Value> global_object) {
 +  Local<Value> global;
 +  if (!global_object.ToLocal(&global)) return;
-+  i::RebApiScope scope(reinterpret_cast<i::Isolate*>(external_isolate), name);
++  RebApi scope(reinterpret_cast<i::Isolate*>(external_isolate), name);
 +  if (scope.active()) scope.WriteOther(Utils::OpenDirectHandle(*global));
 +}
 +
 +// Array::Iterate hands the callback the elements, one by one.
 +struct RebIterateState {
-+  i::RebApiScope* scope;
++  RebApi* scope;
 +  i::DirectHandle<i::Object> array;
 +  v8::Array::IterationCallback callback;
 +  void* data;
@@ -413,69 +469,69 @@ index 7249852..aa649aa 100644
  static_assert(static_cast<uint32_t>(Intercepted::kNo) == i::kInterceptedNo);
  static_assert(static_cast<uint32_t>(Intercepted::kYes) == i::kInterceptedYes);
  static_assert(sizeof(Intercepted) == i::kInterceptedSize);
-@@ -2607,6 +2708,12 @@ Maybe<bool> Module::SetSyntheticModuleExport(Isolate* v8_isolate,
+@@ -2607,6 +2764,12 @@ Maybe<bool> Module::SetSyntheticModuleExport(Isolate* v8_isolate,
                    "a SyntheticModule");
    EnterV8NoScriptScope<> api_scope{i_isolate, v8_isolate->GetCurrentContext(),
                                     RCCId::kAPI_Module_SetSyntheticModuleExport};
 +  // The value a page's code reads from the module later comes from the
 +  // embedder: a write (kind 14), named by the module's name.
-+  i::RebApiScope reb_scope(i_isolate, "Module::SetSyntheticModuleExport");
++  RebApi reb_scope(i_isolate, "Module::SetSyntheticModuleExport");
 +  reb_scope.WriteOther(
 +      i::direct_handle(i::Cast<i::SyntheticModule>(self)->name(), i_isolate),
 +      i_export_name, i_export_value);
    if (i::SyntheticModule::SetExport(i_isolate,
                                      i::Cast<i::SyntheticModule>(self),
                                      i_export_name, i_export_value)
-@@ -4700,6 +4807,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
+@@ -4700,6 +4863,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
    auto value_obj = Utils::OpenDirectHandle(*value);
-+  i::RebApiScope reb_scope(i_isolate, "Object::Set");
++  RebApi reb_scope(i_isolate, "Object::Set");
 +  reb_scope.Write(1, self, key_obj, value_obj);
    if (i::Runtime::SetObjectProperty(i_isolate, self, key_obj, value_obj,
                                      i::StoreOrigin::kMaybeKeyed,
                                      Just(i::ShouldThrow::kDontThrow))
-@@ -4721,6 +4830,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
+@@ -4721,6 +4886,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context,
    if (!receiver.IsEmpty()) {
      receiver_obj = Utils::OpenDirectHandle(*receiver.ToLocalChecked());
    }
-+  i::RebApiScope reb_scope(i_isolate, "Object::Set");
++  RebApi reb_scope(i_isolate, "Object::Set");
 +  reb_scope.Write(1, self, key_obj, value_obj);
    if (i::Runtime::SetObjectProperty(i_isolate, self, key_obj, value_obj,
                                      receiver_obj, i::StoreOrigin::kMaybeKeyed,
                                      Just(i::ShouldThrow::kDontThrow))
-@@ -4736,6 +4847,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context, uint32_t index,
+@@ -4736,6 +4903,8 @@ Maybe<bool> v8::Object::Set(v8::Local<v8::Context> context, uint32_t index,
    EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Set};
    auto self = Utils::OpenDirectHandle(this);
    auto value_obj = Utils::OpenHandle(*value);
-+  i::RebApiScope reb_scope(i_isolate, "Object::Set");
++  RebApi reb_scope(i_isolate, "Object::Set");
 +  reb_scope.WriteAt(1, self, index, value_obj);
    if (i::Object::SetElement(i_isolate, self, index, value_obj,
                              i::ShouldThrow::kDontThrow)
            .is_null()) {
-@@ -4751,6 +4864,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
+@@ -4751,6 +4920,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
    auto value_obj = Utils::OpenDirectHandle(*value);
-+  i::RebApiScope reb_scope(i_isolate, "Object::CreateDataProperty");
++  RebApi reb_scope(i_isolate, "Object::CreateDataProperty");
 +  reb_scope.Write(2, self, key_obj, value_obj);
  
    i::PropertyKey lookup_key(i_isolate, key_obj);
    if (i::IsJSObject(*self)) {
-@@ -4773,6 +4888,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
+@@ -4773,6 +4944,8 @@ Maybe<bool> v8::Object::CreateDataProperty(v8::Local<v8::Context> context,
    auto i_isolate = i::Isolate::Current();
    auto self = Utils::OpenDirectHandle(this);
    auto value_obj = Utils::OpenDirectHandle(*value);
-+  i::RebApiScope reb_scope(i_isolate, "Object::CreateDataProperty");
++  RebApi reb_scope(i_isolate, "Object::CreateDataProperty");
 +  reb_scope.WriteAt(2, self, index, value_obj);
  
    i::PropertyKey lookup_key(i_isolate, index);
    if (i::IsJSObject(*self)) {
-@@ -4899,6 +5016,14 @@ Maybe<bool> v8::Object::DefineOwnProperty(v8::Local<v8::Context> context,
+@@ -4899,6 +5072,14 @@ Maybe<bool> v8::Object::DefineOwnProperty(v8::Local<v8::Context> context,
    desc.set_configurable(!(attributes & v8::DontDelete));
    desc.set_value(i::Cast<i::JSAny>(value_obj));
  
-+  i::RebApiScope reb_scope(i_isolate, "Object::DefineOwnProperty");
++  RebApi reb_scope(i_isolate, "Object::DefineOwnProperty");
 +  reb_scope.Write(3, self, key_obj, value_obj,
 +                  i_isolate->factory()->undefined_value(),
 +                  i_isolate->factory()->undefined_value(),
@@ -486,44 +542,44 @@ index 7249852..aa649aa 100644
    if (i::IsJSObject(*self)) {
      // If it's not a JSProxy, i::JSReceiver::DefineOwnProperty should never run
      // a script.
-@@ -4923,6 +5048,8 @@ Maybe<bool> v8::Object::DefineProperty(v8::Local<v8::Context> context,
+@@ -4923,6 +5104,8 @@ Maybe<bool> v8::Object::DefineProperty(v8::Local<v8::Context> context,
                             RCCId::kAPI_Object_DefineOwnProperty};
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
-+  i::RebApiScope reb_scope(i_isolate, "Object::DefineProperty");
++  RebApi reb_scope(i_isolate, "Object::DefineProperty");
 +  reb_scope.WriteDescriptor(self, key_obj, descriptor);
  
    return i::JSReceiver::DefineOwnProperty(i_isolate, self, key_obj,
                                            &descriptor.get_private()->desc,
-@@ -4937,6 +5064,8 @@ Maybe<bool> v8::Object::SetPrivate(Local<Context> context, Local<Private> key,
+@@ -4937,6 +5120,8 @@ Maybe<bool> v8::Object::SetPrivate(Local<Context> context, Local<Private> key,
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(reinterpret_cast<Name*>(*key));
    auto value_obj = Utils::OpenDirectHandle(*value);
-+  i::RebApiScope reb_scope(i_isolate, "Object::SetPrivate");
++  RebApi reb_scope(i_isolate, "Object::SetPrivate");
 +  reb_scope.Write(7, self, key_obj, value_obj);
    if (i::IsJSObject(*self)) {
      auto js_object = i::Cast<i::JSObject>(self);
      i::LookupIterator it(i_isolate, js_object, key_obj, js_object);
-@@ -4967,8 +5096,10 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context,
+@@ -4967,8 +5152,10 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context,
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
 -  return api_scope.EscapeMaybe(
 -      i::Runtime::GetObjectProperty(i_isolate, self, key_obj));
-+  i::RebApiScope reb_scope(i_isolate, "Object::Get");
++  RebApi reb_scope(i_isolate, "Object::Get");
 +  return RebNoteGet(reb_scope, 1, self, key_obj,
 +                    api_scope.EscapeMaybe(
 +                        i::Runtime::GetObjectProperty(i_isolate, self, key_obj)));
  }
  
  MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
-@@ -4981,16 +5112,21 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
+@@ -4981,16 +5168,21 @@ MaybeLocal<Value> v8::Object::Get(Local<v8::Context> context, Local<Value> key,
    if (!receiver.IsEmpty()) {
      receiver_obj = Utils::OpenDirectHandle(*receiver.ToLocalChecked());
    }
 -  return api_scope.EscapeMaybe(
 -      i::Runtime::GetObjectProperty(i_isolate, self, key_obj, receiver_obj));
-+  i::RebApiScope reb_scope(i_isolate, "Object::Get");
++  RebApi reb_scope(i_isolate, "Object::Get");
 +  return RebNoteGet(
 +      reb_scope, 1, self, key_obj,
 +      api_scope.EscapeMaybe(i::Runtime::GetObjectProperty(
@@ -536,19 +592,19 @@ index 7249852..aa649aa 100644
    auto self = Utils::OpenDirectHandle(this);
 -  return api_scope.EscapeMaybe(
 -      i::JSReceiver::GetElement(i_isolate, self, index));
-+  i::RebApiScope reb_scope(i_isolate, "Object::Get");
++  RebApi reb_scope(i_isolate, "Object::Get");
 +  return RebNoteGetAt(reb_scope, 2, self, index,
 +                      api_scope.EscapeMaybe(
 +                          i::JSReceiver::GetElement(i_isolate, self, index)));
  }
  
  MaybeLocal<Value> v8::Object::GetPrivate(Local<Context> context,
-@@ -5043,7 +5179,11 @@ MaybeLocal<Value> v8::Object::GetOwnPropertyDescriptor(Local<Context> context,
+@@ -5043,7 +5235,11 @@ MaybeLocal<Value> v8::Object::GetOwnPropertyDescriptor(Local<Context> context,
    if (!found.FromJust()) {
      return v8::Undefined(reinterpret_cast<v8::Isolate*>(i_isolate));
    }
 -  return api_scope.Escape(Utils::ToLocal(desc.ToObject(i_isolate)));
-+  i::RebApiScope reb_scope(i_isolate, "Object::GetOwnPropertyDescriptor");
++  RebApi reb_scope(i_isolate, "Object::GetOwnPropertyDescriptor");
 +  return RebNoteGetOther(
 +      reb_scope, obj,
 +      api_scope.EscapeMaybe(MaybeLocal<Value>(
@@ -556,12 +612,12 @@ index 7249852..aa649aa 100644
  }
  
  Local<Value> v8::Object::GetPrototype() {
-@@ -5055,7 +5195,13 @@ Local<Value> v8::Object::GetPrototype() {
+@@ -5055,7 +5251,13 @@ Local<Value> v8::Object::GetPrototype() {
      iter.Advance();
    }
    DCHECK(!i::IsJSGlobalObject(*i::PrototypeIterator::GetCurrent(iter)));
 -  return Utils::ToLocal(i::PrototypeIterator::GetCurrent(iter));
-+  i::RebApiScope reb_scope(i_isolate, "Object::GetPrototype");
++  RebApi reb_scope(i_isolate, "Object::GetPrototype");
 +  Local<Value> result = Utils::ToLocal(i::PrototypeIterator::GetCurrent(iter));
 +  if (reb_scope.active()) {
 +    reb_scope.Get(4, self, i::DirectHandle<i::Object>(),
@@ -571,24 +627,24 @@ index 7249852..aa649aa 100644
  }
  
  namespace {
-@@ -5103,6 +5249,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
+@@ -5103,6 +5305,9 @@ Maybe<bool> SetPrototypeImpl(v8::Object* this_, Local<Context> context,
  Maybe<bool> v8::Object::SetPrototype(Local<Context> context,
                                       Local<Value> value) {
    static constexpr bool from_javascript = true;
-+  i::RebApiScope reb_scope(i::Isolate::Current(), "Object::SetPrototype");
++  RebApi reb_scope(i::Isolate::Current(), "Object::SetPrototype");
 +  reb_scope.Write(5, Utils::OpenDirectHandle(this), i::DirectHandle<i::Object>(),
 +                  Utils::OpenDirectHandle(*value));
    return SetPrototypeImpl(this, context, value, from_javascript);
  }
  
-@@ -5116,8 +5265,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
+@@ -5116,8 +5321,13 @@ Local<Object> v8::Object::FindInstanceInPrototypeChain(
         !iter.IsAtEnd(); iter.Advance()) {
      if (IsJSObject(iter.GetCurrent()) &&
          tmpl_info->IsTemplateFor(iter.GetCurrent<i::JSObject>())) {
 -      return Utils::ToLocal(
 +      Local<Object> found = Utils::ToLocal(
            i::direct_handle(iter.GetCurrent<i::JSObject>(), i_isolate));
-+      i::RebApiScope reb_scope(i_isolate, "Object::FindInstanceInPrototypeChain");
++      RebApi reb_scope(i_isolate, "Object::FindInstanceInPrototypeChain");
 +      if (reb_scope.active()) {
 +        reb_scope.GetOther(self, Utils::OpenDirectHandle(*found));
 +      }
@@ -596,23 +652,23 @@ index 7249852..aa649aa 100644
      }
    }
    return {};
-@@ -5150,7 +5304,10 @@ MaybeLocal<Array> v8::Object::GetPropertyNames(
+@@ -5150,7 +5360,10 @@ MaybeLocal<Array> v8::Object::GetPropertyNames(
           self->map()->EnumLength() == 0 ||
           self->map()->instance_descriptors()->enum_cache()->keys() != *value);
    auto result = i_isolate->factory()->NewJSArrayWithElements(value);
 -  return api_scope.Escape(Utils::ToLocal(result));
 +  Local<Array> names = api_scope.Escape(Utils::ToLocal(result));
-+  i::RebApiScope reb_scope(i_isolate, "Object::GetPropertyNames");
++  RebApi reb_scope(i_isolate, "Object::GetPropertyNames");
 +  RebNoteArrayElements(reb_scope, self, names);
 +  return names;
  }
  
  MaybeLocal<Array> v8::Object::GetOwnPropertyNames(Local<Context> context) {
-@@ -5196,6 +5353,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
+@@ -5196,6 +5409,11 @@ Maybe<bool> v8::Object::SetIntegrityLevel(Local<Context> context,
    auto self = Utils::OpenDirectHandle(this);
    i::JSReceiver::IntegrityLevel i_level =
        level == IntegrityLevel::kFrozen ? i::FROZEN : i::SEALED;
-+  i::RebApiScope reb_scope(i_isolate, "Object::SetIntegrityLevel");
++  RebApi reb_scope(i_isolate, "Object::SetIntegrityLevel");
 +  reb_scope.Write(6, self, i::DirectHandle<i::Object>(),
 +                  i::DirectHandle<i::Object>(), i::DirectHandle<i::Object>(),
 +                  i::DirectHandle<i::Object>(),
@@ -620,49 +676,49 @@ index 7249852..aa649aa 100644
    return i::JSReceiver::SetIntegrityLevel(i_isolate, self, i_level,
                                            i::kThrowOnError);
  }
-@@ -5204,6 +5366,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
+@@ -5204,6 +5422,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, Local<Value> key) {
    auto i_isolate = i::Isolate::Current();
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
-+  i::RebApiScope reb_scope(i_isolate, "Object::Delete");
++  RebApi reb_scope(i_isolate, "Object::Delete");
 +  reb_scope.Write(4, self, key_obj);
    if (i::IsJSProxy(*self)) {
      EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
      return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
-@@ -5228,6 +5392,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
+@@ -5228,6 +5448,8 @@ Maybe<bool> v8::Object::DeletePrivate(Local<Context> context,
                                     RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
    auto key_obj = Utils::OpenDirectHandle(*key);
-+  i::RebApiScope reb_scope(i_isolate, "Object::DeletePrivate");
++  RebApi reb_scope(i_isolate, "Object::DeletePrivate");
 +  reb_scope.Write(4, self, key_obj);
    return i::Runtime::DeleteObjectProperty(i_isolate, self, key_obj,
                                            i::LanguageMode::kSloppy);
  }
-@@ -5258,6 +5424,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
+@@ -5258,6 +5480,8 @@ Maybe<bool> v8::Object::Delete(Local<Context> context, uint32_t index) {
    auto i_isolate = i::Isolate::Current();
    EnterV8Scope<> api_scope{i_isolate, context, RCCId::kAPI_Object_Delete};
    auto self = Utils::OpenDirectHandle(this);
-+  i::RebApiScope reb_scope(i_isolate, "Object::Delete");
++  RebApi reb_scope(i_isolate, "Object::Delete");
 +  reb_scope.WriteAt(4, self, index);
    return i::JSReceiver::DeleteElement(i_isolate, self, index);
  }
  
-@@ -5323,6 +5491,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
+@@ -5323,6 +5547,9 @@ void Object::SetAccessorProperty(Local<Name> name, Local<Function> getter,
    desc.set_set(setter_i);
  
    auto name_i = v8::Utils::OpenDirectHandle(*name);
-+  i::RebApiScope reb_scope(i_isolate, "Object::SetAccessorProperty");
++  RebApi reb_scope(i_isolate, "Object::SetAccessorProperty");
 +  reb_scope.Write(15, self, name_i, getter_i, setter_i, i::DirectHandle<i::Object>(),
 +                  static_cast<int>(attributes));
    // DefineOwnProperty might still throw if the receiver is a JSProxy and it
    // might fail if the receiver is non-extensible or already has this property
    // as non-configurable.
-@@ -5337,6 +5508,13 @@ Maybe<bool> Object::SetNativeDataProperty(
+@@ -5337,6 +5564,13 @@ Maybe<bool> Object::SetNativeDataProperty(
      v8::Local<Value> data, PropertyAttribute attributes,
      SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
 +  i::Isolate* reb_isolate = i::Isolate::Current();
-+  i::RebApiScope reb_scope(reb_isolate, "Object::SetNativeDataProperty");
++  RebApi reb_scope(reb_isolate, "Object::SetNativeDataProperty");
 +  reb_scope.WriteNative(16, Utils::OpenDirectHandle(this),
 +                        Utils::OpenDirectHandle(*name),
 +                        static_cast<int>(attributes),
@@ -671,12 +727,12 @@ index 7249852..aa649aa 100644
    return ObjectSetAccessor(context, this, name, getter, setter, data,
                             attributes, false, getter_side_effect_type,
                             setter_side_effect_type);
-@@ -5347,6 +5525,12 @@ Maybe<bool> Object::SetLazyDataProperty(
+@@ -5347,6 +5581,12 @@ Maybe<bool> Object::SetLazyDataProperty(
      AccessorNameGetterCallback getter, v8::Local<Value> data,
      PropertyAttribute attributes, SideEffectType getter_side_effect_type,
      SideEffectType setter_side_effect_type) {
 +  i::Isolate* reb_isolate = i::Isolate::Current();
-+  i::RebApiScope reb_scope(reb_isolate, "Object::SetLazyDataProperty");
++  RebApi reb_scope(reb_isolate, "Object::SetLazyDataProperty");
 +  reb_scope.WriteNative(17, Utils::OpenDirectHandle(this),
 +                        Utils::OpenDirectHandle(*name),
 +                        static_cast<int>(attributes),
@@ -684,46 +740,46 @@ index 7249852..aa649aa 100644
    return ObjectSetAccessor(context, this, name, getter,
                             static_cast<AccessorNameSetterCallbackV2>(nullptr),
                             data, attributes, true, getter_side_effect_type,
-@@ -5435,7 +5619,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
+@@ -5435,7 +5675,9 @@ MaybeLocal<Value> v8::Object::GetRealNamedPropertyInPrototypeChain(
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
 -  return api_scope.EscapeMaybe(result);
-+  i::RebApiScope reb_scope(i_isolate,
++  RebApi reb_scope(i_isolate,
 +                           "Object::GetRealNamedPropertyInPrototypeChain");
 +  return RebNoteGet(reb_scope, 1, self, key_obj, api_scope.EscapeMaybe(result));
  }
  
  Maybe<PropertyAttribute>
-@@ -5475,7 +5661,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
+@@ -5475,7 +5717,8 @@ MaybeLocal<Value> v8::Object::GetRealNamedProperty(Local<Context> context,
                         i::LookupIterator::PROTOTYPE_CHAIN_SKIP_INTERCEPTOR);
    MaybeLocal<Value> result = Utils::ToMaybeLocal(i::Object::GetProperty(&it));
    if (!it.IsFound()) return {};
 -  return api_scope.EscapeMaybe(result);
-+  i::RebApiScope reb_scope(i_isolate, "Object::GetRealNamedProperty");
++  RebApi reb_scope(i_isolate, "Object::GetRealNamedProperty");
 +  return RebNoteGet(reb_scope, 1, self, key_obj, api_scope.EscapeMaybe(result));
  }
  
  Maybe<PropertyAttribute> v8::Object::GetRealNamedPropertyAttributes(
-@@ -5787,6 +5974,8 @@ void Function::SetName(v8::Local<v8::String> name) {
+@@ -5787,6 +6030,8 @@ void Function::SetName(v8::Local<v8::String> name) {
    auto self = Utils::OpenDirectHandle(this);
    if (!IsJSFunction(*self)) return;
    auto func = i::Cast<i::JSFunction>(self);
-+  i::RebApiScope reb_scope(i::Isolate::Current(), "Function::SetName");
++  RebApi reb_scope(i::Isolate::Current(), "Function::SetName");
 +  reb_scope.WriteOther(self, Utils::OpenDirectHandle(*name));
    i::DisallowJavascriptExecutionDebugOnly no_execution;
    i::DisallowExceptionsDebugOnly no_exceptions;
    func->shared()->SetName(*Utils::OpenDirectHandle(*name));
-@@ -5922,6 +6111,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
+@@ -5922,6 +6167,8 @@ Local<v8::Value> Function::GetBoundFunction() const {
      auto bound_function = i::Cast<i::JSBoundFunction>(self);
      auto bound_target_function = i::direct_handle(
          bound_function->bound_target_function(), i::Isolate::Current());
-+    i::RebApiScope reb_scope(i::Isolate::Current(), "Function::GetBoundFunction");
++    RebApi reb_scope(i::Isolate::Current(), "Function::GetBoundFunction");
 +    reb_scope.GetOther(self, bound_target_function);
      return Utils::CallableToLocal(bound_target_function);
    }
    return v8::Undefined(reinterpret_cast<v8::Isolate*>(i::Isolate::Current()));
-@@ -6910,6 +7101,7 @@ Local<Context> v8::Context::New(
+@@ -6910,6 +7157,7 @@ Local<Context> v8::Context::New(
      v8::MicrotaskQueue* microtask_queue,
      v8::DeserializeContextDataCallback context_callback_deserializer,
      v8::DeserializeAPIWrapperCallback api_wrapper_deserializer) {
@@ -731,7 +787,7 @@ index 7249852..aa649aa 100644
    return NewContext(
        external_isolate, extensions, global_template, global_object, 0,
        i::DeserializeEmbedderFieldsCallback(internal_fields_deserializer,
-@@ -6931,6 +7123,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
+@@ -6931,6 +7179,7 @@ MaybeLocal<Context> v8::Context::FromSnapshot(
            index_including_default_context)) {
      return {};
    }
@@ -739,7 +795,7 @@ index 7249852..aa649aa 100644
    return NewContext(
        external_isolate, extensions, MaybeLocal<ObjectTemplate>(), global_object,
        index_including_default_context,
-@@ -6973,11 +7166,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
+@@ -6973,11 +7222,13 @@ MaybeLocal<Object> v8::Context::NewRemoteContext(
  void v8::Context::SetSecurityToken(Local<Value> token) {
    auto env = Utils::OpenDirectHandle(this);
    auto token_handle = Utils::OpenDirectHandle(*token);
@@ -753,20 +809,20 @@ index 7249852..aa649aa 100644
    env->set_security_token(env->global_object());
  }
  
-@@ -6985,7 +7180,11 @@ Local<Value> v8::Context::GetSecurityToken() {
+@@ -6985,7 +7236,11 @@ Local<Value> v8::Context::GetSecurityToken() {
    auto env = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    i::Tagged<i::Object> security_token = env->security_token();
 -  return Utils::ToLocal(i::direct_handle(security_token, i_isolate));
 +  i::DirectHandle<i::Object> token = i::direct_handle(security_token, i_isolate);
 +  // The default token is the global object, which the embedder reaches here.
-+  i::RebApiScope reb_scope(i_isolate, "Context::GetSecurityToken");
++  RebApi reb_scope(i_isolate, "Context::GetSecurityToken");
 +  reb_scope.GetOther(i::direct_handle(env->global_proxy(), i_isolate), token);
 +  return Utils::ToLocal(token);
  }
  
  namespace {
-@@ -7298,6 +7497,7 @@ Maybe<void> Context::DeepFreeze(DeepFreezeDelegate* delegate) {
+@@ -7298,6 +7553,7 @@ Maybe<void> Context::DeepFreeze(DeepFreezeDelegate* delegate) {
    Local<Context> context = Utils::ToLocal(env);
    EnterV8NoScriptScope<> api_scope{i_isolate, context,
                                     RCCId::kAPI_Context_DeepFreeze};
@@ -774,16 +830,16 @@ index 7249852..aa649aa 100644
    ObjectVisitorDeepFreezer vfreezer(i_isolate, delegate);
    if (!vfreezer.DeepFreeze(env)) return {};
    return JustVoid();
-@@ -7338,6 +7538,8 @@ v8::Local<v8::Object> Context::Global() {
+@@ -7338,6 +7594,8 @@ v8::Local<v8::Object> Context::Global() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    i::DirectHandle<i::JSObject> global(context->global_proxy(), i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Context::Global");
++  RebApi reb_scope(i_isolate, "Context::Global");
 +  reb_scope.GetOther(i::DirectHandle<i::Object>(), global);
    return Utils::ToLocal(global);
  }
  
-@@ -7345,6 +7547,7 @@ void Context::DetachGlobal() {
+@@ -7345,6 +7603,7 @@ void Context::DetachGlobal() {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -791,7 +847,7 @@ index 7249852..aa649aa 100644
    i_isolate->DetachGlobal(context);
  }
  
-@@ -7359,6 +7562,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
+@@ -7359,6 +7618,8 @@ void Context::AllowCodeGenerationFromStrings(bool allow) {
    auto context = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
@@ -800,7 +856,7 @@ index 7249852..aa649aa 100644
    context->set_allow_code_gen_from_strings(
        i::ReadOnlyRoots(i_isolate).boolean_value(allow));
  }
-@@ -7371,12 +7576,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
+@@ -7371,12 +7632,16 @@ bool Context::IsCodeGenerationFromStringsAllowed() const {
  void Context::SetErrorMessageForCodeGenerationFromStrings(Local<String> error) {
    auto context = Utils::OpenDirectHandle(this);
    auto error_handle = Utils::OpenDirectHandle(*error);
@@ -817,11 +873,11 @@ index 7249852..aa649aa 100644
    context->set_error_message_for_wasm_code_gen(*error_handle);
  }
  
-@@ -8509,6 +8718,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
+@@ -8509,6 +8774,12 @@ Maybe<void> v8::Array::Iterate(Local<Context> context,
                                 void* callback_data) {
    auto array = Utils::OpenDirectHandle(this);
    i::Isolate* isolate = i::Isolate::Current();
-+  i::RebApiScope reb_scope(isolate, "Array::Iterate");
++  RebApi reb_scope(isolate, "Array::Iterate");
 +  RebIterateState reb_state{&reb_scope, array, callback, callback_data};
 +  if (reb_scope.active()) {
 +    callback = RebIterateCallback;
@@ -830,22 +886,22 @@ index 7249852..aa649aa 100644
    i::FastIterateResult fast_result =
        i::FastIterateArray(array, isolate, callback, callback_data);
    if (fast_result == i::FastIterateResult::kException) return {};
-@@ -8586,6 +8801,8 @@ void Map::Clear() {
+@@ -8586,6 +8857,8 @@ void Map::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Map::Clear");
++  RebApi reb_scope(i_isolate, "Map::Clear");
 +  reb_scope.Write(10, self);
    i::JSMap::Clear(i_isolate, self);
  }
  
-@@ -8594,8 +8811,11 @@ MaybeLocal<Value> Map::Get(Local<Context> context, Local<Value> key) {
+@@ -8594,8 +8867,11 @@ MaybeLocal<Value> Map::Get(Local<Context> context, Local<Value> key) {
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
 -  return api_scope.EscapeMaybe(i::Execution::CallBuiltin(
 -      i_isolate, i_isolate->map_get(), self, base::VectorOf(args)));
-+  i::RebApiScope reb_scope(i_isolate, "Map::Get");
++  RebApi reb_scope(i_isolate, "Map::Get");
 +  return RebNoteGetOther(
 +      reb_scope, self,
 +      api_scope.EscapeMaybe(i::Execution::CallBuiltin(
@@ -853,78 +909,78 @@ index 7249852..aa649aa 100644
  }
  
  MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
-@@ -8605,6 +8825,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
+@@ -8605,6 +8881,8 @@ MaybeLocal<Map> Map::Set(Local<Context> context, Local<Value> key,
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key),
                                         Utils::OpenDirectHandle(*value)};
-+  i::RebApiScope reb_scope(i_isolate, "Map::Set");
++  RebApi reb_scope(i_isolate, "Map::Set");
 +  reb_scope.Write(8, self, args[0], args[1]);
    return api_scope.EscapeMaybe(i::Cast<i::JSMap>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->map_set(), self, base::VectorOf(args))));
  }
-@@ -8629,6 +8851,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
+@@ -8629,6 +8907,8 @@ Maybe<bool> Map::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
-+  i::RebApiScope reb_scope(i_isolate, "Map::Delete");
++  RebApi reb_scope(i_isolate, "Map::Delete");
 +  reb_scope.Write(9, self, args[0]);
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->map_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8691,8 +8915,11 @@ Local<Array> Map::AsArray() const {
+@@ -8691,8 +8971,11 @@ Local<Array> Map::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Map_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
 -  return Utils::ToLocal(
 +  Local<Array> result = Utils::ToLocal(
        MapAsArray(i_isolate, obj->table(), 0, MapAsArrayKind::kEntries));
-+  i::RebApiScope reb_scope(i_isolate, "Map::AsArray");
++  RebApi reb_scope(i_isolate, "Map::AsArray");
 +  RebNoteArrayElements(reb_scope, obj, result);
 +  return result;
  }
  
  Local<v8::Set> v8::Set::New(Isolate* v8_isolate) {
-@@ -8713,6 +8940,8 @@ void Set::Clear() {
+@@ -8713,6 +8996,8 @@ void Set::Clear() {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_Clear);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Set::Clear");
++  RebApi reb_scope(i_isolate, "Set::Clear");
 +  reb_scope.Write(13, self);
    i::JSSet::Clear(i_isolate, self);
  }
  
-@@ -8721,6 +8950,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
+@@ -8721,6 +9006,8 @@ MaybeLocal<Set> Set::Add(Local<Context> context, Local<Value> key) {
    i::Isolate* i_isolate = api_scope.i_isolate();
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
-+  i::RebApiScope reb_scope(i_isolate, "Set::Add");
++  RebApi reb_scope(i_isolate, "Set::Add");
 +  reb_scope.Write(11, self, i::DirectHandle<i::Object>(), args[0]);
    return api_scope.EscapeMaybe(i::Cast<i::JSSet>(i::Execution::CallBuiltin(
        i_isolate, i_isolate->set_add(), self, base::VectorOf(args))));
  }
-@@ -8745,6 +8976,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
+@@ -8745,6 +9032,8 @@ Maybe<bool> Set::Delete(Local<Context> context, Local<Value> key) {
    auto self = Utils::OpenDirectHandle(this);
    i::DirectHandle<i::Object> result;
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*key)};
-+  i::RebApiScope reb_scope(i_isolate, "Set::Delete");
++  RebApi reb_scope(i_isolate, "Set::Delete");
 +  reb_scope.Write(12, self, i::DirectHandle<i::Object>(), args[0]);
    if (!i::Execution::CallBuiltin(i_isolate, i_isolate->set_delete(), self,
                                   base::VectorOf(args))
             .ToHandle(&result)) {
-@@ -8792,8 +9025,11 @@ Local<Array> Set::AsArray() const {
+@@ -8792,8 +9081,11 @@ Local<Array> Set::AsArray() const {
    i::Isolate* i_isolate = i::Isolate::Current();
    ApiRuntimeCallStatsScope rcs_scope(i_isolate, RCCId::kAPI_Set_AsArray);
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
 -  return Utils::ToLocal(
 +  Local<Array> result = Utils::ToLocal(
        SetAsArray(i_isolate, obj->table(), 0, SetAsArrayKind::kValues));
-+  i::RebApiScope reb_scope(i_isolate, "Set::AsArray");
++  RebApi reb_scope(i_isolate, "Set::AsArray");
 +  RebNoteArrayElements(reb_scope, obj, result);
 +  return result;
  }
  
  MaybeLocal<Promise::Resolver> Promise::Resolver::New(Local<Context> context) {
-@@ -8834,6 +9070,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
+@@ -8834,6 +9126,11 @@ Maybe<bool> Promise::Resolver::Resolve(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -936,7 +992,7 @@ index 7249852..aa649aa 100644
  
    // TODO(434637746): Drop this CHECK when the bug is fixed.
    CHECK(!value.IsEmpty());
-@@ -8865,6 +9106,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
+@@ -8865,6 +9162,11 @@ Maybe<bool> Promise::Resolver::Reject(Local<Context> context,
      return Just(true);
    }
    promise->set_is_native_resolver_invoked(true);
@@ -948,52 +1004,52 @@ index 7249852..aa649aa 100644
  
    if (i::JSPromise::Reject(promise, Utils::OpenDirectHandle(*value))
            .is_null()) {
-@@ -8883,6 +9129,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
+@@ -8883,6 +9185,8 @@ MaybeLocal<Promise> Promise::Catch(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {i_isolate->factory()->undefined_value(),
                                         Utils::OpenDirectHandle(*handler),
                                         return_promise};
-+  i::RebApiScope reb_scope(i_isolate, "Promise::Catch");
++  RebApi reb_scope(i_isolate, "Promise::Catch");
 +  reb_scope.WriteOther(self, args[1]);
    // Do not call the built-in Promise.prototype.catch!
    // v8::Promise should not call out to a monkeypatched Promise.prototype.then
    // as the implementation of Promise.prototype.catch does.
-@@ -8903,6 +9151,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8903,6 +9207,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*handler),
                                         i_isolate->factory()->undefined_value(),
                                         return_promise};
-+  i::RebApiScope reb_scope(i_isolate, "Promise::Then");
++  RebApi reb_scope(i_isolate, "Promise::Then");
 +  reb_scope.WriteOther(self, args[0]);
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8924,6 +9174,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
+@@ -8924,6 +9230,8 @@ MaybeLocal<Promise> Promise::Then(Local<Context> context,
    i::DirectHandle<i::Object> args[] = {Utils::OpenDirectHandle(*on_fulfilled),
                                         Utils::OpenDirectHandle(*on_rejected),
                                         return_promise};
-+  i::RebApiScope reb_scope(i_isolate, "Promise::Then");
++  RebApi reb_scope(i_isolate, "Promise::Then");
 +  reb_scope.WriteOther(self, args[0], args[1]);
    // Do not call the built-in Promise.prototype.then!
    // v8::Promise should not trigger species lookup on a monkeypatched Promise
    // as the implementation of Promise.prototype.then does.
-@@ -8951,7 +9203,10 @@ Local<Value> Promise::Result() {
+@@ -8951,7 +9259,10 @@ Local<Value> Promise::Result() {
    auto js_promise = i::Cast<i::JSPromise>(promise);
    Utils::ApiCheck(js_promise->status() != kPending, "v8_Promise_Result",
                    "Promise is still pending");
 -  return Utils::ToLocal(i::direct_handle(js_promise->result(), i_isolate));
 +  auto promise_result = i::direct_handle(js_promise->result(), i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Promise::Result");
++  RebApi reb_scope(i_isolate, "Promise::Result");
 +  reb_scope.GetOther(promise, promise_result);
 +  return Utils::ToLocal(promise_result);
  }
  
  Promise::PromiseState Promise::State() {
-@@ -8980,13 +9235,19 @@ void Promise::MarkAsSilent() {
+@@ -8980,13 +9291,19 @@ void Promise::MarkAsSilent() {
  Local<Value> Proxy::GetTarget() {
    auto self = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
 -  return Utils::ToLocal(i::direct_handle(self->target(), i_isolate));
 +  auto target = i::direct_handle(self->target(), i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Proxy::GetTarget");
++  RebApi reb_scope(i_isolate, "Proxy::GetTarget");
 +  reb_scope.GetOther(self, target);
 +  return Utils::ToLocal(target);
  }
@@ -1003,31 +1059,79 @@ index 7249852..aa649aa 100644
    i::Isolate* i_isolate = i::Isolate::Current();
 -  return Utils::ToLocal(i::direct_handle(self->handler(), i_isolate));
 +  auto handler = i::direct_handle(self->handler(), i_isolate);
-+  i::RebApiScope reb_scope(i_isolate, "Proxy::GetHandler");
++  RebApi reb_scope(i_isolate, "Proxy::GetHandler");
 +  reb_scope.GetOther(self, handler);
 +  return Utils::ToLocal(handler);
  }
  
  bool Proxy::IsRevoked() const {
-@@ -8995,6 +9256,8 @@ bool Proxy::IsRevoked() const {
+@@ -8995,6 +9312,8 @@ bool Proxy::IsRevoked() const {
  
  void Proxy::Revoke() {
    auto self = Utils::OpenDirectHandle(this);
-+  i::RebApiScope reb_scope(i::Isolate::Current(), "Proxy::Revoke");
++  RebApi reb_scope(i::Isolate::Current(), "Proxy::Revoke");
 +  reb_scope.WriteOther(self);
    i::JSProxy::Revoke(self);
  }
  
-@@ -9268,6 +9531,8 @@ void v8::ArrayBuffer::SetDetachKey(v8::Local<v8::Value> key) {
+@@ -9238,6 +9557,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
+   i::Isolate* i_isolate = i::Isolate::Current();
+   Utils::ApiCheck(obj->is_detachable(), "v8::ArrayBuffer::Detach",
+                   "Only detachable ArrayBuffers can be detached");
++  // The embedder detaches a buffer (postMessage, structuredClone, a transfer):
++  // the page sees its length drop to 0, so it is a record (host_write 18),
++  // whether or not the buffer crossed before. Only a detach that happened is
++  // one: a key that does not match throws and changes nothing.
++  const bool reb_recording = V8_UNLIKELY(i_isolate->reb_recorder().recording());
++  const bool reb_was_detached = reb_recording && obj->was_detached();
++  auto reb_note = [&] {
++    if (!reb_recording || reb_was_detached) return;
++    i::HandleScope reb_handles(i_isolate);
++    i::RebHostInputs::NoteBufferDetach(
++        i_isolate, i::indirect_handle(obj, i_isolate),
++        key.IsEmpty() ? i::Handle<i::Object>()
++                      : i::indirect_handle(Utils::OpenDirectHandle(*key),
++                                           i_isolate));
++  };
+   Local<Context> context =
+       reinterpret_cast<v8::Isolate*>(i_isolate)->GetCurrentContext();
+   // TODO(verwaest): Remove this case after forcing the embedder to enter the
+@@ -9251,14 +9585,21 @@ Maybe<bool> v8::ArrayBuffer::Detach(v8::Local<v8::Value> key) {
+       constexpr bool kForceForWasmMemory = false;
+       i::JSArrayBuffer::Detach(obj, kForceForWasmMemory, i_key).Check();
+     }
++    reb_note();
+     return Just(true);
+   }
+   EnterV8NoScriptScope<> api_scope{i_isolate, context,
+                                    RCCId::kAPI_ArrayBuffer_Detach};
+-  if (key.IsEmpty()) return i::JSArrayBuffer::Detach(obj);
+-  auto i_key = Utils::OpenDirectHandle(*key);
+-  constexpr bool kForceForWasmMemory = false;
+-  return i::JSArrayBuffer::Detach(obj, kForceForWasmMemory, i_key);
++  Maybe<bool> result = Nothing<bool>();
++  if (key.IsEmpty()) {
++    result = i::JSArrayBuffer::Detach(obj);
++  } else {
++    auto i_key = Utils::OpenDirectHandle(*key);
++    constexpr bool kForceForWasmMemory = false;
++    result = i::JSArrayBuffer::Detach(obj, kForceForWasmMemory, i_key);
++  }
++  if (result.FromMaybe(false)) reb_note();
++  return result;
+ }
+ 
+ void v8::ArrayBuffer::Detach() { Detach(Local<Value>()).Check(); }
+@@ -9268,6 +9609,8 @@ void v8::ArrayBuffer::SetDetachKey(v8::Local<v8::Value> key) {
    i::HandleScope scope(i_isolate);
    auto obj = Utils::OpenDirectHandle(this);
    auto i_key = Utils::OpenDirectHandle(*key);
-+  i::RebApiScope reb_scope(i_isolate, "ArrayBuffer::SetDetachKey");
++  RebApi reb_scope(i_isolate, "ArrayBuffer::SetDetachKey");
 +  reb_scope.WriteOther(obj, i_key);
    i::JSArrayBuffer::SetDetachKey(obj, i_key, i_isolate);
  }
  
-@@ -9458,22 +9723,28 @@ std::unique_ptr<BackingStore> v8::ArrayBuffer::NewResizableBackingStore(
+@@ -9458,22 +9801,28 @@ std::unique_ptr<BackingStore> v8::ArrayBuffer::NewResizableBackingStore(
  Local<ArrayBuffer> v8::ArrayBufferView::Buffer() {
    auto obj = Utils::OpenDirectHandle(this);
    i::Isolate* i_isolate = i::Isolate::Current();
@@ -1053,13 +1157,13 @@ index 7249852..aa649aa 100644
    }
 +  // The buffer of a view is a page object the embedder reached; an on-heap
 +  // typed array has none until this call makes it.
-+  i::RebApiScope reb_scope(i_isolate, "ArrayBufferView::Buffer");
++  RebApi reb_scope(i_isolate, "ArrayBufferView::Buffer");
 +  reb_scope.GetOther(obj, Utils::OpenDirectHandle(*buffer));
 +  return buffer;
  }
  
  size_t v8::ArrayBufferView::CopyContents(void* dest, size_t byte_length) {
-@@ -11438,6 +11709,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
+@@ -11438,6 +11787,9 @@ void v8::Isolate::DateTimeConfigurationChangeNotification(
    i_isolate->clear_cached_icu_object(
        i::Isolate::ICUObjectCacheType::kDefaultSimpleDateFormatForDate);
  #endif  // V8_INTL_SUPPORT
@@ -1069,7 +1173,7 @@ index 7249852..aa649aa 100644
  }
  
  void v8::Isolate::LocaleConfigurationChangeNotification() {
-@@ -11449,6 +11723,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
+@@ -11449,6 +11801,9 @@ void v8::Isolate::LocaleConfigurationChangeNotification() {
  #ifdef V8_INTL_SUPPORT
    i_isolate->ResetDefaultLocale();
  #endif  // V8_INTL_SUPPORT
@@ -1079,7 +1183,7 @@ index 7249852..aa649aa 100644
  }
  
  std::string Isolate::GetDefaultLocale() {
-@@ -11537,6 +11814,7 @@ MicrotasksScope::~MicrotasksScope() {
+@@ -11537,6 +11892,7 @@ MicrotasksScope::~MicrotasksScope() {
      microtask_queue_->DecrementMicrotasksScopeDepth();
      if (MicrotasksPolicy::kScoped == microtask_queue_->microtasks_policy() &&
          !i_isolate_->has_exception()) {
@@ -1087,46 +1191,46 @@ index 7249852..aa649aa 100644
        microtask_queue_->PerformCheckpoint(
            reinterpret_cast<Isolate*>(i_isolate_));
        DCHECK_IMPLIES(i_isolate_->has_exception(),
-@@ -11750,8 +12028,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11750,8 +12106,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
    EnterV8NoScriptNoExceptionScope api_scope(i_isolate);
    if (i::IsJSWeakCollection(*object)) {
      *is_key_value = IsJSWeakMap(*object);
 -    return Utils::ToLocal(i::JSWeakCollection::GetEntries(
 +    Local<Array> entries = Utils::ToLocal(i::JSWeakCollection::GetEntries(
          i::Cast<i::JSWeakCollection>(object), 0));
-+    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebApi reb_scope(i_isolate, "Object::PreviewEntries");
 +    RebNoteArrayElements(reb_scope, object, entries);
 +    return entries;
    }
    if (i::IsJSMapIterator(*object)) {
      auto it = i::Cast<i::JSMapIterator>(object);
-@@ -11759,8 +12040,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11759,8 +12118,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
          static_cast<MapAsArrayKind>(it->map()->instance_type());
      *is_key_value = kind == MapAsArrayKind::kEntries;
      if (!it->HasMore()) return v8::Array::New(v8_isolate);
 -    return Utils::ToLocal(
 +    Local<Array> entries = Utils::ToLocal(
          MapAsArray(i_isolate, it->table(), i::Smi::ToInt(it->index()), kind));
-+    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebApi reb_scope(i_isolate, "Object::PreviewEntries");
 +    RebNoteArrayElements(reb_scope, object, entries);
 +    return entries;
    }
    if (i::IsJSSetIterator(*object)) {
      auto it = i::Cast<i::JSSetIterator>(object);
-@@ -11768,8 +12052,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
+@@ -11768,8 +12130,11 @@ v8::MaybeLocal<v8::Array> v8::Object::PreviewEntries(bool* is_key_value) {
          static_cast<SetAsArrayKind>(it->map()->instance_type());
      *is_key_value = kind == SetAsArrayKind::kEntries;
      if (!it->HasMore()) return v8::Array::New(v8_isolate);
 -    return Utils::ToLocal(
 +    Local<Array> entries = Utils::ToLocal(
          SetAsArray(i_isolate, it->table(), i::Smi::ToInt(it->index()), kind));
-+    i::RebApiScope reb_scope(i_isolate, "Object::PreviewEntries");
++    RebApi reb_scope(i_isolate, "Object::PreviewEntries");
 +    RebNoteArrayElements(reb_scope, object, entries);
 +    return entries;
    }
    return {};
  }
-@@ -12597,6 +12884,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
+@@ -12597,6 +12962,8 @@ v8::Intercepted InvokeNamedInterceptorGetterCallback(
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(getter),
                                     v8::ExceptionContext::kNamedGetter, &info);
    v8::Intercepted intercepted = getter(property, info);
@@ -1135,7 +1239,7 @@ index 7249852..aa649aa 100644
    return intercepted;
  }
  
-@@ -12622,7 +12911,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
+@@ -12622,7 +12989,10 @@ v8::Intercepted InvokeNamedInterceptorSetterCallback(
    }
    ExternalCallbackScope call_scope(i_isolate, FUNCTION_ADDR(setter),
                                     v8::ExceptionContext::kNamedSetter, &info);
@@ -1437,7 +1541,7 @@ index e30542e..bd7f74e 100644
          JSPromise::Resolve(promise, result_string);
      DCHECK(!resolve_result.is_null());
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index dec3a45..609c181 100644
+index dec3a45..b8b14b6 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -3,6 +3,8 @@
@@ -1466,7 +1570,26 @@ index dec3a45..609c181 100644
    }
    RETURN_VALUE_IF_EXCEPTION(this, {});
    // Throw exception even the callback forgot to do so.
-@@ -2753,6 +2763,16 @@ Tagged<Object> Isolate::StackOverflow() {
+@@ -2719,8 +2729,16 @@ bool Isolate::MayAccess(DirectHandle<NativeContext> accessing_context,
+   {
+     // Leaving JavaScript.
+     VMState<EXTERNAL> state(this);
+-    return callback(v8::Utils::ToLocal(accessing_context),
+-                    v8::Utils::ToLocal(receiver), v8::Utils::ToLocal(data));
++    // The answer decides what the page may read (error.stack, the keys of an
++    // object, a lookup), so it is a record: host_callback kind 16, the object
++    // asked about and the answer.
++    RebHostCallbackScope reb_scope(this, 16);
++    reb_scope.AddValue(receiver);
++    const bool allowed =
++        callback(v8::Utils::ToLocal(accessing_context),
++                 v8::Utils::ToLocal(receiver), v8::Utils::ToLocal(data));
++    reb_scope.AddInt(allowed ? 1 : 0);
++    return allowed;
+   }
+ }
+ 
+@@ -2753,6 +2771,16 @@ Tagged<Object> Isolate::StackOverflow() {
      FATAL("Aborting on stack overflow");
    }
  
@@ -1483,7 +1606,7 @@ index dec3a45..609c181 100644
  #if USE_SIMULATOR
    // Adjust the stack limit back to the real limit in case it was temporarily
    // modified to reflect an overflow in the C stack (see
-@@ -4611,7 +4631,11 @@ bool Isolate::IsSharedArrayBufferConstructorEnabled(
+@@ -4611,7 +4639,11 @@ bool Isolate::IsSharedArrayBufferConstructorEnabled(
  
    if (sharedarraybuffer_constructor_enabled_callback()) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(context);
@@ -1496,7 +1619,7 @@ index dec3a45..609c181 100644
    }
    return false;
  }
-@@ -4626,7 +4650,10 @@ bool Isolate::IsWasmCustomDescriptorsEnabled(
+@@ -4626,7 +4658,10 @@ bool Isolate::IsWasmCustomDescriptorsEnabled(
        wasm_custom_descriptors_enabled_callback();
    if (callback) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(context);
@@ -1508,7 +1631,7 @@ index dec3a45..609c181 100644
    }
    return v8_flags.wasm_custom_descriptors;
  #else
-@@ -5322,9 +5349,21 @@ void Isolate::RegisterMicrotaskQueue(MicrotaskQueue* queue) {
+@@ -5322,9 +5357,21 @@ void Isolate::RegisterMicrotaskQueue(MicrotaskQueue* queue) {
    microtask_queues_.push_back(queue);
  }
  
@@ -1530,7 +1653,7 @@ index dec3a45..609c181 100644
  #ifdef V8_ENABLE_REGEXP_DIAGNOSTICS
    PrintAndClearRegExpSubjectStrings();
  #endif  // V8_ENABLE_REGEXP_DIAGNOSTICS
-@@ -6455,7 +6494,15 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6455,7 +6502,15 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
              base::TimeTicks::Now().since_origin().InNanoseconds()),
          (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
              (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
@@ -1547,7 +1670,7 @@ index dec3a45..609c181 100644
    }
  
    task_runner_ = V8::GetCurrentPlatform()->GetForegroundTaskRunner(
-@@ -6925,6 +6972,11 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+@@ -6925,6 +6980,11 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
    PerfettoLogger::RegisterIsolate(this);
  #endif  // defined(V8_USE_PERFETTO)
  
@@ -1559,7 +1682,7 @@ index dec3a45..609c181 100644
    initialized_ = true;
  
    return true;
-@@ -7491,12 +7543,16 @@ void Isolate::FireCallCompletedCallbackInternal(
+@@ -7491,12 +7551,16 @@ void Isolate::FireCallCompletedCallbackInternal(
        !is_execution_terminating();
  
    v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(this);
@@ -1577,7 +1700,7 @@ index dec3a45..609c181 100644
    for (auto& callback : callbacks) {
      callback(reinterpret_cast<v8::Isolate*>(this));
    }
-@@ -7620,6 +7676,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+@@ -7620,6 +7684,21 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
      resource_name = direct_handle(referrer->name(), this);
    }
  
@@ -1599,7 +1722,7 @@ index dec3a45..609c181 100644
    switch (phase) {
      case ModuleImportPhase::kEvaluation:
        // TODO(42204365): Deprecate HostImportModuleDynamicallyCallback once
-@@ -7661,6 +7732,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
+@@ -7661,6 +7740,9 @@ MaybeDirectHandle<JSPromise> Isolate::RunHostImportModuleDynamicallyCallback(
        UNREACHABLE();
    }
  
@@ -1609,7 +1732,7 @@ index dec3a45..609c181 100644
    return v8::Utils::OpenDirectHandle(*promise);
  }
  
-@@ -7780,9 +7854,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
+@@ -7780,9 +7862,11 @@ MaybeHandle<JSObject> Isolate::RunHostInitializeImportMetaObjectCallback(
    Handle<JSObject> import_meta = factory()->NewJSObjectWithNullProto();
    if (host_initialize_import_meta_object_callback_ != nullptr) {
      v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
@@ -1621,7 +1744,7 @@ index dec3a45..609c181 100644
      if (has_exception()) return {};
    }
    return import_meta;
-@@ -7809,12 +7885,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
+@@ -7809,12 +7893,18 @@ Isolate::RunHostCreateShadowRealmContextCallback() {
  
    v8::Local<v8::Context> api_context = v8::Utils::ToLocal(native_context());
    v8::Local<v8::Context> shadow_realm_context;
@@ -1640,7 +1763,7 @@ index dec3a45..609c181 100644
    DCHECK(IsNativeContext(*shadow_realm_context_handle));
    shadow_realm_context_handle->set_scope_info(
        ReadOnlyRoots(this).shadow_realm_scope_info());
-@@ -7827,18 +7909,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
+@@ -7827,18 +7917,26 @@ MaybeDirectHandle<Object> Isolate::RunPrepareStackTraceCallback(
    v8::Local<v8::Context> api_context = Utils::ToLocal(context);
  
    v8::Local<v8::Value> stack;
@@ -1670,7 +1793,7 @@ index dec3a45..609c181 100644
  }
  
  int Isolate::LookupOrAddExternallyCompiledFilename(const char* filename) {
-@@ -8187,6 +8277,7 @@ void Isolate::ReportPromiseReject(DirectHandle<JSPromise> promise,
+@@ -8187,6 +8285,7 @@ void Isolate::ReportPromiseReject(DirectHandle<JSPromise> promise,
                                    DirectHandle<Object> value,
                                    v8::PromiseRejectEvent event) {
    if (promise_reject_callback_ == nullptr) return;
@@ -1678,7 +1801,7 @@ index dec3a45..609c181 100644
    promise_reject_callback_(v8::PromiseRejectMessage(
        v8::Utils::ToLocal(promise), event, v8::Utils::ToLocal(value)));
  }
-@@ -9034,6 +9125,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
+@@ -9034,6 +9133,26 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
  
  bool IsNativeRecordingEnabled() { return i::v8_flags.reb_recording; }
  
@@ -2038,10 +2161,10 @@ index 0000000..0d450c2
 +#endif  // V8_EXECUTION_REB_HOST_CALL_H_
 diff --git a/src/execution/reb-host-inputs-format.h b/src/execution/reb-host-inputs-format.h
 new file mode 100644
-index 0000000..e63be3b
+index 0000000..bdaedd0
 --- /dev/null
 +++ b/src/execution/reb-host-inputs-format.h
-@@ -0,0 +1,180 @@
+@@ -0,0 +1,190 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2092,6 +2215,10 @@ index 0000000..e63be3b
 +  kOther = 10,
 +  kSymbol = 11,
 +  kCallback = 12,
++  kMap = 13,
++  kSet = 14,
++  kRegExp = 15,
++  kBoxed = 16,
 +};
 +
 +enum class NotKeptReason : uint8_t {
@@ -2104,6 +2231,9 @@ index 0000000..e63be3b
 +  kInternal = 7,
 +  kBudget = 8,
 +  kUnreadable = 9,
++  // The memory has another holder and the embedder was not given this part of
++  // it: the stream compares only what the embedder was given.
++  kUnwatched = 10,
 +};
 +
 +// Flags of a host_entity descriptor, bits 55..48.
@@ -2129,6 +2259,9 @@ index 0000000..e63be3b
 +inline constexpr uint8_t kRecordLabel = 0x3a;
 +inline constexpr uint8_t kRecordWrite = 0x3b;
 +inline constexpr uint8_t kRecordGet = 0x3c;
++// More words of the record of the kind in bits 7..0 of its payload, which did
++// not fit in 255.
++inline constexpr uint8_t kRecordMore = 0x3d;
 +
 +inline constexpr uint64_t kDataMask = (uint64_t{1} << 56) - 1;
 +inline constexpr int kTagShift = 56;
@@ -2224,10 +2357,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..90025c1
+index 0000000..21f26ad
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1917 @@
+@@ -0,0 +1,2390 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2257,6 +2390,8 @@ index 0000000..90025c1
 +#include "src/objects/js-function-inl.h"
 +#include "src/objects/js-objects-inl.h"
 +#include "src/objects/js-promise-inl.h"
++#include "src/objects/js-regexp-inl.h"
++#include "src/objects/ordered-hash-table-inl.h"
 +#include "src/objects/js-proxy-inl.h"
 +#include "src/objects/lookup-inl.h"
 +#include "src/objects/objects-inl.h"
@@ -2284,6 +2419,10 @@ index 0000000..90025c1
 +constexpr size_t kBlockSize = 64 * 1024;
 +// Words of one slots record: the index of its first item, then the items.
 +constexpr size_t kSlotsRecordWords = 200;
++// Words the records of one group may wait for the end of it. Past this the
++// group is written as it grows, so what an entity holds costs time and disk,
++// never memory in proportion to it.
++constexpr uint64_t kPendingLimitWords = uint64_t{1} << 16;
 +
 +uint64_t Int(int64_t value) { return reb_input::IntCell(value); }
 +uint64_t UndefinedCell() { return reb_input::MakeCell(Tag::kUndefined); }
@@ -2346,7 +2485,11 @@ index 0000000..90025c1
 +
 +void RebHostInputs::NoteErrorTemplate(Isolate* isolate, int message_template) {
 +  RebHostInputs* inputs = isolate->reb_host_inputs();
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  switch (static_cast<MessageTemplate>(message_template)) {
 +    case MessageTemplate::kArrayBufferAllocationFailed:
 +      inputs->RecordMemoryLimit(1, 0);
@@ -2365,7 +2508,11 @@ index 0000000..90025c1
 +void RebHostInputs::NoteSettle(Isolate* isolate, bool rejected,
 +                               Handle<Object> promise, Handle<Object> value) {
 +  RebHostInputs* inputs = Get(isolate);
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  inputs->RecordSettle(rejected, promise, value);
 +}
 +
@@ -2398,6 +2545,7 @@ index 0000000..90025c1
 +}
 +
 +RebHostInputs::~RebHostInputs() {
++  for (const Item& item : worklist_) GlobalHandles::Destroy(item.slot);
 +  buffers_.clear();
 +  if (weak_map_ != nullptr) GlobalHandles::Destroy(weak_map_);
 +}
@@ -2408,38 +2556,71 @@ index 0000000..90025c1
 +  return recorder_.AppendBlob(v8::NativeBlobKind::kInputValue, bytes, size);
 +}
 +
++void RebHostInputs::EnsureConfiguration() {
++  if (!configuration_written_) RecordConfiguration(false);
++}
++
 +void RebHostInputs::Append(uint8_t kind, uint64_t payload, const Words& words) {
 +  if (!recorder_.recording()) return;
 +  // The configuration stands before the first outside input of the stream: a
 +  // stream that holds none has nothing that depends on it.
-+  if (!configuration_written_) RecordConfiguration(false);
-+  size_t dropped = 0;
-+  const Words* out = &words;
-+  Words cut;
-+  if (words.size() > RebRecorder::kMaxRecordWords) {
-+    // Never silent: the record ends with a cell that says what is missing.
-+    cut.assign(words.begin(), words.begin() + (RebRecorder::kMaxRecordWords - 1));
-+    dropped = words.size() - cut.size();
-+    cut.push_back(NotKept(NotKeptReason::kTooMany, dropped));
-+    out = &cut;
++  EnsureConfiguration();
++  if (lost_crossings_ != 0) {
++    // Never silent: a crossing happened while the recorder was writing and has
++    // no record. host_read kind 11 says how many.
++    const uint64_t lost[] = {lost_crossings_};
++    lost_crossings_ = 0;
++    recorder_.AppendRecord(static_cast<v8::NativeRecordKind>(reb_input::kRecordRead),
++                           11, lost, 1);
 +  }
++  // A record of more than 255 words goes on in host_more records, which name
++  // the kind they continue; the reader joins the words.
++  constexpr size_t kMax = RebRecorder::kMaxRecordWords;
++  const size_t first = std::min(words.size(), kMax);
 +  recorder_.AppendRecord(static_cast<v8::NativeRecordKind>(kind), payload,
-+                         out->data(), out->size());
++                         words.data(), first);
++  for (size_t at = first; at < words.size(); at += kMax) {
++    ++continued_records_;
++    recorder_.AppendRecord(
++        static_cast<v8::NativeRecordKind>(reb_input::kRecordMore), kind,
++        words.data() + at, std::min(kMax, words.size() - at));
++  }
++}
++
++void RebHostInputs::QueueRecord(uint8_t kind, uint64_t payload, Words words) {
++  pending_words_ += words.size() + 1;
++  pending_.push_back({kind, payload, std::move(words)});
++  if (pending_words_ > kPendingLimitWords) WritePending();
++}
++
++void RebHostInputs::WritePending() {
++  if (pending_.empty()) return;
++  std::vector<PendingRecord> pending;
++  pending.swap(pending_);
++  pending_words_ = 0;
++  for (const PendingRecord& record : pending) {
++    Append(record.kind, record.payload, record.words);
++  }
 +}
 +
 +void RebHostInputs::FlushGroup() {
++  EnsureConfiguration();
 +  // Entities named while writing others are queued behind them.
 +  while (!worklist_.empty()) {
 +    Item item = worklist_.front();
 +    worklist_.pop_front();
 +    DefineEntity(item);
++    GlobalHandles::Destroy(item.slot);
 +  }
-+  std::vector<PendingRecord> pending;
-+  pending.swap(pending_);
-+  for (const PendingRecord& record : pending) {
-+    Append(record.kind, record.payload, record.words);
-+  }
++  WritePending();
 +  items_ = 0;
++}
++
++void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
++                                EntityKind kind, bool content) {
++  worklist_.push_back(
++      {isolate_->global_handles()->Create(*object).location(), number, kind,
++       content});
 +}
 +
 +// --- Identity --------------------------------------------------------------
@@ -2519,6 +2700,12 @@ index 0000000..90025c1
 +    }
 +  }
 +  if (IsCallable(*object)) return EntityKind::kHostObject;
++  // Their content is in tables the stream reads itself, never by running the
++  // page's code, so it does not depend on the prototype chain.
++  if (IsJSMap(*object)) return EntityKind::kMap;
++  if (IsJSSet(*object)) return EntityKind::kSet;
++  if (IsJSRegExp(*object)) return EntityKind::kRegExp;
++  if (IsJSPrimitiveWrapper(*object)) return EntityKind::kBoxed;
 +  Handle<JSReceiver> receiver = Cast<JSReceiver>(object);
 +  // The prototypes of the realm the object was made in.
 +  Tagged<Object> prototype = receiver->map()->prototype();
@@ -2587,9 +2774,8 @@ index 0000000..90025c1
 +    const Identity identity = EntityOf(Cast<HeapObject>(value));
 +    cells->push_back(reb_input::ObjectCell(identity.kind, identity.number));
 +    if (identity.created) {
-+      worklist_.push_back({Cast<HeapObject>(value), identity.number,
-+                           identity.kind,
-+                           direction == Direction::kTowardsPage});
++      QueueEntity(Cast<HeapObject>(value), identity.number, identity.kind,
++                  direction == Direction::kTowardsPage);
 +    }
 +    return;
 +  }
@@ -2667,17 +2853,21 @@ index 0000000..90025c1
 +
 +// --- Entities --------------------------------------------------------------
 +
-+// The items of a slots record, cut where a record is full.
++// The items of a slots record, cut where a record is full. Each record goes to
++// the group's queue as soon as it is full, and the queue is written whenever it
++// grows large, so an entity with a billion items never waits in memory.
 +class RebSlotsWriter {
 + public:
-+  RebSlotsWriter(std::vector<RebHostInputs::PendingRecord>* out, uint64_t number)
-+      : out_(out), number_(number) {}
-+  void Add(const std::vector<uint64_t>& item) {
++  RebSlotsWriter(RebHostInputs* inputs, uint64_t number)
++      : inputs_(inputs), number_(number) {}
++  // |advance| is how many indices the item stands for: a run of holes is one
++  // cell and moves the index by the length of the run.
++  void Add(const std::vector<uint64_t>& item, uint64_t advance = 1) {
 +    if (!words_.empty() && words_.size() + item.size() > kSlotsRecordWords) {
 +      Flush();
 +    }
 +    words_.insert(words_.end(), item.begin(), item.end());
-+    ++index_;
++    index_ += advance;
 +  }
 +  void Flush() {
 +    if (words_.empty()) return;
@@ -2685,27 +2875,45 @@ index 0000000..90025c1
 +    record.reserve(words_.size() + 1);
 +    record.push_back(first_);
 +    record.insert(record.end(), words_.begin(), words_.end());
-+    out_->push_back({reb_input::kRecordSlots, number_, std::move(record)});
++    inputs_->QueueRecord(reb_input::kRecordSlots, number_, std::move(record));
 +    words_.clear();
 +    first_ = index_;
 +  }
 +  uint64_t count() const { return index_; }
 +
 + private:
-+  std::vector<RebHostInputs::PendingRecord>* out_;
++  RebHostInputs* inputs_;
 +  uint64_t number_;
 +  uint64_t index_ = 0;
 +  uint64_t first_ = 0;
 +  std::vector<uint64_t> words_;
 +};
 +
++bool RebHostInputs::HasExtraProperties(Handle<JSReceiver> object,
++                                       bool skip_indices, uint32_t own_beyond) {
++  Handle<FixedArray> keys;
++  if (!KeyAccumulator::GetKeys(isolate_, object, KeyCollectionMode::kOwnOnly,
++                               ALL_PROPERTIES, GetKeysConversion::kKeepNumbers,
++                               false, skip_indices)
++           .ToHandle(&keys)) {
++    isolate_->clear_exception();
++    return true;
++  }
++  return keys->ulength().value() > own_beyond;
++}
++
 +void RebHostInputs::DefineEntity(const Item& item) {
-+  Handle<HeapObject> object = item.object;
++  HandleScope scope(isolate_);
++  Handle<HeapObject> object(item.slot);
 +  uint8_t flags = 0;
 +  uint64_t size = 0;
 +  Words extra;
 +  Words name;
-+  std::vector<PendingRecord> own;  // slots and buffers of this entity
++  // What follows the entity record, as host_slots.
++  enum class Stream { kNone, kElements, kProperties, kMap, kSet };
++  Stream stream = Stream::kNone;
++  Handle<FixedArray> keys;
++  bool readable = true;
 +  switch (item.kind) {
 +    case EntityKind::kSymbol: {
 +      Handle<Symbol> symbol = Cast<Symbol>(object);
@@ -2752,7 +2960,9 @@ index 0000000..90025c1
 +    case EntityKind::kView: {
 +      Handle<JSArrayBufferView> view = Cast<JSArrayBufferView>(object);
 +      name.push_back(UndefinedCell());
-+      size = view->byte_length();
++      size = IsJSTypedArray(*view)
++                 ? Cast<JSTypedArray>(*view)->GetByteLength()
++                 : view->byte_length();
 +      Words cells;
 +      AddCell(BufferOfView(view),
 +              item.content ? Direction::kTowardsPage : Direction::kFromPage,
@@ -2767,10 +2977,13 @@ index 0000000..90025c1
 +    case EntityKind::kError:
 +    case EntityKind::kArray:
 +    case EntityKind::kHostObject:
++    case EntityKind::kMap:
++    case EntityKind::kSet:
++    case EntityKind::kRegExp:
++    case EntityKind::kBoxed:
 +    case EntityKind::kOther: {
 +      Handle<JSReceiver> receiver = Cast<JSReceiver>(object);
-+      if (item.kind == EntityKind::kObject || item.kind == EntityKind::kError ||
-+          item.kind == EntityKind::kHostObject || item.kind == EntityKind::kOther) {
++      if (item.kind != EntityKind::kArray) {
 +        AddString(indirect_handle(JSReceiver::GetConstructorName(isolate_, receiver),
 +                                  isolate_),
 +                  &name);
@@ -2783,28 +2996,90 @@ index 0000000..90025c1
 +          flags |= reb_input::kEntityEmbedderFields;
 +        }
 +        flags |= reb_input::kEntityNoContent;
-+      } else if (!item.content) {
++        break;
++      }
++      if (!item.content) {
 +        flags |= reb_input::kEntityNoContent;
 +        if (item.kind == EntityKind::kArray) {
 +          size = static_cast<uint64_t>(
 +              Object::NumberValue(Cast<JSArray>(*receiver)->length()));
 +        }
-+      } else if (item.kind == EntityKind::kOther) {
-+        if (IsJSDate(*receiver)) {
-+          AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
-+        } else {
-+          flags |= reb_input::kEntityUnsupportedContent;
-+          size = receiver->map()->instance_type();
++        break;
++      }
++      switch (item.kind) {
++        case EntityKind::kArray:
++          size = static_cast<uint64_t>(
++              Object::NumberValue(Cast<JSArray>(*receiver)->length()));
++          if (HasExtraProperties(receiver, /*skip_indices=*/true, 1)) {
++            flags |= reb_input::kEntityExtraProperties;
++          }
++          stream = Stream::kElements;
++          break;
++        case EntityKind::kMap: {
++          size = Cast<OrderedHashMap>(Cast<JSMap>(*receiver)->table())
++                     ->NumberOfElements();
++          if (HasExtraProperties(receiver, false, 0)) {
++            flags |= reb_input::kEntityExtraProperties;
++          }
++          stream = Stream::kMap;
++          break;
 +        }
-+      } else {
-+        RebSlotsWriter slots(&own, item.number);
-+        if (item.kind == EntityKind::kArray) {
-+          AddElements(Cast<JSArray>(receiver), item.content, &slots, &flags);
-+        } else {
-+          AddProperties(receiver, &slots);
++        case EntityKind::kSet: {
++          size = Cast<OrderedHashSet>(Cast<JSSet>(*receiver)->table())
++                     ->NumberOfElements();
++          if (HasExtraProperties(receiver, false, 0)) {
++            flags |= reb_input::kEntityExtraProperties;
++          }
++          stream = Stream::kSet;
++          break;
 +        }
-+        slots.Flush();
-+        size = slots.count();
++        case EntityKind::kRegExp: {
++          // The source and the flags as the page reads them, then lastIndex.
++          Handle<JSRegExp> regexp = Cast<JSRegExp>(receiver);
++          Handle<Object> source(regexp->source(isolate_), isolate_);
++          AddCell(source, Direction::kTowardsPage, &extra);
++          AddString(indirect_handle(
++                        JSRegExp::StringFromFlags(isolate_, regexp->flags()),
++                        isolate_),
++                    &extra);
++          AddCell(handle(regexp->last_index(), isolate_),
++                  Direction::kTowardsPage, &extra);
++          if (HasExtraProperties(receiver, true, 1)) {
++            flags |= reb_input::kEntityExtraProperties;
++          }
++          break;
++        }
++        case EntityKind::kBoxed: {
++          Handle<JSPrimitiveWrapper> wrapper = Cast<JSPrimitiveWrapper>(receiver);
++          Handle<Object> value(wrapper->value(), isolate_);
++          AddCell(value, Direction::kTowardsPage, &extra);
++          // A String wrapper has its characters and `length` of its own.
++          if (HasExtraProperties(receiver, true, IsString(*value) ? 1 : 0)) {
++            flags |= reb_input::kEntityExtraProperties;
++          }
++          break;
++        }
++        case EntityKind::kOther:
++          if (IsJSDate(*receiver)) {
++            AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
++          } else {
++            flags |= reb_input::kEntityUnsupportedContent;
++            size = receiver->map()->instance_type();
++          }
++          break;
++        default:
++          // Ordinary objects and errors: own data properties.
++          if (!KeyAccumulator::GetKeys(isolate_, receiver,
++                                       KeyCollectionMode::kOwnOnly,
++                                       ALL_PROPERTIES,
++                                       GetKeysConversion::kKeepNumbers)
++                   .ToHandle(&keys)) {
++            isolate_->clear_exception();
++            readable = false;
++          }
++          size = readable ? keys->ulength().value() : 1;
++          stream = Stream::kProperties;
++          break;
 +      }
 +      break;
 +    }
@@ -2818,54 +3093,120 @@ index 0000000..90025c1
 +  record.push_back(reb_input::Descriptor(item.kind, flags, size));
 +  record.insert(record.end(), name.begin(), name.end());
 +  record.insert(record.end(), extra.begin(), extra.end());
-+  pending_.push_back({reb_input::kRecordEntity, item.number, std::move(record)});
-+  for (PendingRecord& r : own) pending_.push_back(std::move(r));
++  QueueRecord(reb_input::kRecordEntity, item.number, std::move(record));
++  if (stream != Stream::kNone) {
++    RebSlotsWriter slots(this, item.number);
++    Handle<JSReceiver> receiver = Cast<JSReceiver>(object);
++    switch (stream) {
++      case Stream::kElements:
++        StreamElements(Cast<JSArray>(receiver), &slots);
++        break;
++      case Stream::kProperties:
++        StreamProperties(receiver, keys, readable, &slots);
++        break;
++      case Stream::kMap:
++        StreamMap(Cast<JSMap>(receiver), &slots);
++        break;
++      case Stream::kSet:
++        StreamSet(Cast<JSSet>(receiver), &slots);
++        break;
++      case Stream::kNone:
++        break;
++    }
++    slots.Flush();
++  }
 +  if (item.kind == EntityKind::kBuffer && item.content &&
 +      !Cast<JSArrayBuffer>(object)->was_detached()) {
 +    AddBuffer(Cast<JSArrayBuffer>(object), item.number);
 +  }
 +}
 +
-+void RebHostInputs::AddElements(Handle<JSArray> array, bool content,
-+                                RebSlotsWriter* slots_writer, uint8_t* flags) {
++// The elements of an array. Only the elements there are are visited: a run of
++// holes is one hole cell that says how many there are, so `length` of 2^32 - 1
++// costs what the array holds, not what it could hold.
++void RebHostInputs::StreamElements(Handle<JSArray> array,
++                                   RebSlotsWriter* slots_writer) {
 +  RebSlotsWriter& slots = *slots_writer;
-+  const double length = Object::NumberValue(array->length());
-+  for (double i = 0; i < length; ++i) {
-+    LookupIterator it(isolate_, array, static_cast<size_t>(i),
++  const uint64_t length =
++      static_cast<uint64_t>(Object::NumberValue(array->length()));
++  uint64_t run = 0;
++  auto end_run = [&] {
++    if (run == 0) return;
++    slots.Add({reb_input::MakeCell(Tag::kHole, run)}, run);
++    run = 0;
++  };
++  auto add_element = [&](uint64_t index) {
++    HandleScope scope(isolate_);
++    LookupIterator it(isolate_, array, static_cast<size_t>(index),
 +                      LookupIterator::OWN_SKIP_INTERCEPTOR);
-+    Words item;
 +    switch (it.state()) {
-+      case LookupIterator::DATA:
-+        AddCell(it.GetDataValue(), Direction::kTowardsPage, &item);
-+        break;
 +      case LookupIterator::NOT_FOUND:
-+        item.push_back(reb_input::MakeCell(Tag::kHole));
-+        break;
++        ++run;
++        return;
++      case LookupIterator::DATA: {
++        end_run();
++        Words item;
++        AddCell(it.GetDataValue(), Direction::kTowardsPage, &item);
++        slots.Add(item);
++        return;
++      }
 +      default:
-+        item.push_back(NotKept(NotKeptReason::kAccessor, 0));
-+        break;
++        end_run();
++        slots.Add({NotKept(NotKeptReason::kAccessor, 0)});
++        return;
 +    }
-+    slots.Add(item);
++  };
++  if (!array->HasDictionaryElements()) {
++    // The backing store is as long as the array holds room for; past it, and
++    // past `length`, there is nothing.
++    const uint64_t capacity =
++        static_cast<uint64_t>(array->elements()->length());
++    const uint64_t limit = std::min(length, capacity);
++    for (uint64_t i = 0; i < limit; ++i) add_element(i);
++    run += length - limit;
++    end_run();
++    return;
 +  }
-+  // Own properties besides the elements and `length`.
-+  Handle<FixedArray> keys;
-+  if (KeyAccumulator::GetKeys(isolate_, array, KeyCollectionMode::kOwnOnly,
-+                              ALL_PROPERTIES, GetKeysConversion::kKeepNumbers,
-+                              false, true)
-+          .ToHandle(&keys) &&
-+      keys->ulength().value() > 1) {
-+    *flags |= reb_input::kEntityExtraProperties;
++  // A sparse array: the indices it has, in order.
++  std::vector<uint32_t> indices;
++  {
++    HandleScope scope(isolate_);
++    Handle<FixedArray> keys;
++    if (!KeyAccumulator::GetKeys(isolate_, array, KeyCollectionMode::kOwnOnly,
++                                 ALL_PROPERTIES,
++                                 GetKeysConversion::kKeepNumbers, false, false)
++             .ToHandle(&keys)) {
++      isolate_->clear_exception();
++      slots.Add({NotKept(NotKeptReason::kUnreadable, 0)}, std::max<uint64_t>(length, 1));
++      return;
++    }
++    const uint32_t count = keys->ulength().value();
++    for (uint32_t i = 0; i < count; ++i) {
++      Tagged<Object> key = keys->get(i);
++      if (!IsSmi(key) && !IsHeapNumber(key)) break;
++      const double number = Object::NumberValue(key);
++      if (number >= 0 && number < static_cast<double>(length)) {
++        indices.push_back(static_cast<uint32_t>(number));
++      }
++    }
 +  }
++  std::sort(indices.begin(), indices.end());
++  indices.erase(std::unique(indices.begin(), indices.end()), indices.end());
++  uint64_t next = 0;
++  for (uint32_t index : indices) {
++    run += index - next;
++    add_element(index);
++    next = uint64_t{index} + 1;
++  }
++  run += length - next;
++  end_run();
 +}
 +
-+void RebHostInputs::AddProperties(Handle<JSReceiver> object,
-+                                  RebSlotsWriter* slots_writer) {
++void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
++                                     Handle<FixedArray> keys, bool readable,
++                                     RebSlotsWriter* slots_writer) {
 +  RebSlotsWriter& slots = *slots_writer;
-+  Handle<FixedArray> keys;
-+  if (!KeyAccumulator::GetKeys(isolate_, object, KeyCollectionMode::kOwnOnly,
-+                               ALL_PROPERTIES, GetKeysConversion::kKeepNumbers)
-+           .ToHandle(&keys)) {
-+    isolate_->clear_exception();
++  if (!readable) {
 +    Words item;
 +    item.push_back(UndefinedCell());
 +    item.push_back(NotKept(NotKeptReason::kUnreadable, 0));
@@ -2874,6 +3215,7 @@ index 0000000..90025c1
 +  }
 +  const uint32_t key_count = keys->ulength().value();
 +  for (uint32_t i = 0; i < key_count; ++i) {
++    HandleScope scope(isolate_);
 +    Handle<Object> key(keys->get(i), isolate_);
 +    Words value;
 +    PropertyAttributes attributes = NONE;
@@ -2904,6 +3246,38 @@ index 0000000..90025c1
 +    }
 +    AddKey(key, &item);
 +    item.insert(item.end(), value.begin(), value.end());
++    slots.Add(item);
++  }
++}
++
++// The entries of a Map or a Set, read from the table itself: no page code
++// runs, whatever the page did to `Map.prototype`, its iterators or the object.
++void RebHostInputs::StreamMap(Handle<JSMap> map, RebSlotsWriter* slots_writer) {
++  RebSlotsWriter& slots = *slots_writer;
++  Handle<OrderedHashMap> table(Cast<OrderedHashMap>(map->table()), isolate_);
++  const int used = table->UsedCapacity();
++  for (int i = 0; i < used; ++i) {
++    HandleScope scope(isolate_);
++    Tagged<Object> key;
++    if (!table->ToKey(ReadOnlyRoots(isolate_), InternalIndex(i), &key)) continue;
++    Words item;
++    AddCell(handle(key, isolate_), Direction::kTowardsPage, &item);
++    AddCell(handle(table->ValueAt(InternalIndex(i)), isolate_),
++            Direction::kTowardsPage, &item);
++    slots.Add(item);
++  }
++}
++
++void RebHostInputs::StreamSet(Handle<JSSet> set, RebSlotsWriter* slots_writer) {
++  RebSlotsWriter& slots = *slots_writer;
++  Handle<OrderedHashSet> table(Cast<OrderedHashSet>(set->table()), isolate_);
++  const int used = table->UsedCapacity();
++  for (int i = 0; i < used; ++i) {
++    HandleScope scope(isolate_);
++    Tagged<Object> key;
++    if (!table->ToKey(ReadOnlyRoots(isolate_), InternalIndex(i), &key)) continue;
++    Words item;
++    AddCell(handle(key, isolate_), Direction::kTowardsPage, &item);
 +    slots.Add(item);
 +  }
 +}
@@ -2962,45 +3336,75 @@ index 0000000..90025c1
 +  return handle(Cast<JSArrayBuffer>(view->buffer()), isolate_);
 +}
 +
-+MaybeHandle<JSArrayBuffer> RebHostInputs::BufferOf(Handle<Object> object) {
-+  if (IsSmi(*object)) return {};
-+  if (IsJSArrayBuffer(*object)) return Cast<JSArrayBuffer>(object);
++// The buffer |object| gives the embedder, and which bytes of it. The embedder
++// was given exactly these bytes: a view's own range, the whole buffer for a
++// buffer or a Wasm memory. Nothing of the memory behind a small view is read.
++bool RebHostInputs::SpanOf(Handle<Object> object, BufferSpan* span) {
++  if (IsSmi(*object)) return false;
++  if (IsJSArrayBuffer(*object)) {
++    span->buffer = Cast<JSArrayBuffer>(object);
++    span->offset = 0;
++    span->length = span->buffer->was_detached() ? 0 : span->buffer->GetByteLength();
++    return true;
++  }
 +  if (IsJSArrayBufferView(*object)) {
-+    return BufferOfView(Cast<JSArrayBufferView>(object));
++    Handle<JSArrayBufferView> view = Cast<JSArrayBufferView>(object);
++    span->buffer = BufferOfView(view);
++    if (span->buffer->was_detached()) {
++      span->offset = 0;
++      span->length = 0;
++      return true;
++    }
++    const size_t total = span->buffer->GetByteLength();
++    span->offset = std::min<size_t>(view->byte_offset(), total);
++    size_t length;
++    if (IsJSTypedArray(*view)) {
++      length = Cast<JSTypedArray>(*view)->GetByteLength();
++    } else if (view->IsVariableLength()) {
++      // A DataView that follows a resizable buffer: to its end.
++      length = total - span->offset;
++    } else {
++      length = view->byte_length();
++    }
++    span->length = std::min(length, total - span->offset);
++    return true;
 +  }
 +#if V8_ENABLE_WEBASSEMBLY
 +  if (IsWasmMemoryObject(*object)) {
 +    // A memory that has not made its buffer yet has nothing to compare.
 +    Tagged<Object> memory_buffer =
 +        Cast<WasmMemoryObject>(*object)->array_buffer();
-+    if (!IsJSArrayBuffer(memory_buffer)) return {};
-+    return handle(Cast<JSArrayBuffer>(memory_buffer), isolate_);
++    if (!IsJSArrayBuffer(memory_buffer)) return false;
++    span->buffer = handle(Cast<JSArrayBuffer>(memory_buffer), isolate_);
++    span->offset = 0;
++    span->length = span->buffer->was_detached() ? 0 : span->buffer->GetByteLength();
++    return true;
 +  }
 +#endif
-+  return {};
++  return false;
 +}
 +
++// Another holder owns the backing store: the embedder kept it past the call, or
++// it is shared with another agent. One reference is the buffer's own and one is
++// the copy made here; a Wasm memory has no other of its own.
 +bool RebHostInputs::HeldElsewhere(Handle<JSArrayBuffer> buffer) {
 +  if (buffer->is_shared().value()) return true;
 +  if (buffer->was_detached()) return false;
-+  // One reference is the buffer's own and one is the copy made here.
 +  return buffer->GetBackingStore().use_count() > 2;
 +}
 +
-+RebHostInputs::BufferState* RebHostInputs::StateFor(
-+    Handle<JSArrayBuffer> buffer, uint64_t number, bool persistent) {
++RebHostInputs::BufferState* RebHostInputs::HeldState(
++    Handle<JSArrayBuffer> buffer, uint64_t number) {
 +  auto found = buffers_.find(number);
-+  if (found != buffers_.end()) {
-+    if (persistent && !found->second->persistent) MakePersistent(buffer, found->second.get());
-+    return found->second.get();
-+  }
++  if (found != buffers_.end()) return found->second.get();
 +  auto state = std::make_unique<BufferState>();
-+  size_t length = 0;
-+  const uint8_t* bytes = BufferBytes(*buffer, &length);
-+  state->known.assign(bytes, bytes + length);
 +  BufferState* result = state.get();
 +  buffers_.emplace(number, std::move(state));
-+  if (persistent) MakePersistent(buffer, result);
++  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate_);
++  result->global = std::make_unique<v8::Global<v8::Value>>(
++      v8_isolate, Utils::ToLocal(Cast<Object>(buffer)));
++  result->global->SetWeak(result, BufferCollected,
++                          v8::WeakCallbackType::kParameter);
 +  return result;
 +}
 +
@@ -3013,30 +3417,87 @@ index 0000000..90025c1
 +  data.GetParameter()->dead = true;
 +}
 +
-+void RebHostInputs::MakePersistent(Handle<JSArrayBuffer> buffer,
-+                                   BufferState* state) {
-+  state->persistent = true;
-+  v8::Isolate* v8_isolate = reinterpret_cast<v8::Isolate*>(isolate_);
-+  state->global = std::make_unique<v8::Global<v8::Value>>(
-+      v8_isolate, Utils::ToLocal(Cast<Object>(buffer)));
-+  state->global->SetWeak(state, BufferCollected,
-+                         v8::WeakCallbackType::kParameter);
++// The stream compares [offset, offset + length) of |buffer| at every crossing
++// from now on: the embedder was given those bytes and keeps the memory.
++void RebHostInputs::HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number,
++                              size_t offset, size_t length) {
++  size_t total = 0;
++  const uint8_t* now = BufferBytes(*buffer, &total);
++  if (offset >= total || length == 0) return;
++  length = std::min(length, total - offset);
++  const bool fresh = buffers_.find(number) == buffers_.end();
++  BufferState* state = HeldState(buffer, number);
++  if (fresh && (offset != 0 || length < total)) {
++    // Another holder owns the whole memory and the embedder was given part of
++    // it: the rest is not watched, and the stream says so once.
++    QueueRecord(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
++                {0, total, static_cast<uint64_t>(NotKeptReason::kUnwatched)});
++  }
++  // The new range and every range it touches become one. What the stream
++  // already knew of the touched ranges stays as known: a difference from now is
++  // a write it has not seen. The new range itself is as it is now, because the
++  // caller has just compared it.
++  size_t low = offset;
++  size_t high = offset + length;
++  for (const KnownRange& range : state->ranges) {
++    const size_t end = range.offset + range.bytes.size();
++    if (end >= offset && range.offset <= offset + length) {
++      low = std::min(low, range.offset);
++      high = std::max(high, end);
++    }
++  }
++  KnownRange merged;
++  merged.offset = low;
++  merged.bytes.assign(high - low, 0);
++  std::vector<KnownRange> kept;
++  for (KnownRange& range : state->ranges) {
++    const size_t end = range.offset + range.bytes.size();
++    if (end >= offset && range.offset <= offset + length) {
++      std::memcpy(merged.bytes.data() + (range.offset - low),
++                  range.bytes.data(), range.bytes.size());
++    } else {
++      kept.push_back(std::move(range));
++    }
++  }
++  std::memcpy(merged.bytes.data() + (offset - low), now + offset, length);
++  buffer_bytes_read_ += merged.bytes.size();
++  kept.push_back(std::move(merged));
++  std::sort(kept.begin(), kept.end(),
++            [](const KnownRange& a, const KnownRange& b) {
++              return a.offset < b.offset;
++            });
++  state->ranges = std::move(kept);
++}
++
++size_t RebHostInputs::held_range_count() const {
++  size_t count = 0;
++  for (const auto& entry : buffers_) count += entry.second->ranges.size();
++  return count;
++}
++
++uint64_t RebHostInputs::held_range_bytes() const {
++  uint64_t bytes = 0;
++  for (const auto& entry : buffers_) {
++    for (const KnownRange& range : entry.second->ranges) {
++      bytes += range.bytes.size();
++    }
++  }
++  return bytes;
 +}
 +
 +void RebHostInputs::AddBuffer(Handle<JSArrayBuffer> buffer, uint64_t number) {
 +  size_t length = 0;
 +  const uint8_t* bytes = BufferBytes(*buffer, &length);
 +  if (length > static_cast<uint64_t>(v8_flags.reb_recording_max_value_bytes)) {
-+    pending_.push_back(
-+        {reb_input::kRecordBuffer,
-+         (uint64_t{2} << 42) | number,
-+         {0, length, static_cast<uint64_t>(NotKeptReason::kTooLarge)}});
++    QueueRecord(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
++                {0, length, static_cast<uint64_t>(NotKeptReason::kTooLarge)});
 +    return;
 +  }
 +  if (length > 0) {
++    buffer_bytes_read_ += length;
 +    AppendBufferRange(number, 0, length, bytes, /*group=*/true);
 +  }
-+  if (HeldElsewhere(buffer)) StateFor(buffer, number, /*persistent=*/true);
++  if (HeldElsewhere(buffer)) HoldRange(buffer, number, 0, length);
 +}
 +
 +void RebHostInputs::AppendBufferRange(uint64_t number, size_t offset,
@@ -3058,40 +3519,42 @@ index 0000000..90025c1
 +  }
 +  const uint64_t payload = (flags << 42) | number;
 +  if (group) {
-+    pending_.push_back({reb_input::kRecordBuffer, payload, std::move(words)});
++    QueueRecord(reb_input::kRecordBuffer, payload, std::move(words));
 +  } else {
 +    Append(reb_input::kRecordBuffer, payload, words);
 +  }
 +}
 +
-+bool RebHostInputs::CompareBuffer(uint64_t number, BufferState* state,
-+                                  Handle<JSArrayBuffer> buffer) {
-+  size_t length = 0;
-+  const uint8_t* now = BufferBytes(*buffer, &length);
-+  if (buffer->was_detached() && !state->known.empty()) {
++bool RebHostInputs::CompareRange(uint64_t number, size_t offset,
++                                 std::vector<uint8_t>* known,
++                                 Handle<JSArrayBuffer> buffer) {
++  size_t total = 0;
++  const uint8_t* now = BufferBytes(*buffer, &total);
++  if (buffer->was_detached()) {
++    if (known->empty()) return false;
++    known->clear();
++    // A detach the stream wrote (host_write kind 18) says it all. Another one
++    // is a write the page can see and nothing says how it happened.
++    if (detached_.count(number) != 0) return false;
 +    Append(reb_input::kRecordBuffer, (uint64_t{2} << 42) | number,
-+           {0, 0, static_cast<uint64_t>(NotKeptReason::kUnreadable)});
-+    state->known.clear();
++           {offset, 0, static_cast<uint64_t>(NotKeptReason::kUnreadable)});
 +    return true;
 +  }
++  if (offset >= total) return false;
++  const size_t length = std::min(known->size(), total - offset);
++  buffer_bytes_read_ += length;
 +  bool changed = false;
-+  if (state->known.size() != length) {
-+    // Resized: the whole buffer is new.
-+    if (length > 0) AppendBufferRange(number, 0, length, now, false);
-+    state->known.assign(now, now + length);
-+    return true;
-+  }
 +  size_t block = 0;
 +  while (block < length) {
 +    const size_t size = std::min(kBlockSize, length - block);
-+    if (std::memcmp(state->known.data() + block, now + block, size) == 0) {
++    if (std::memcmp(known->data() + block, now + offset + block, size) == 0) {
 +      block += size;
 +      continue;
 +    }
 +    // One record for each changed block, whole, as the contract says: a
 +    // record stays one block long however much the embedder wrote.
-+    AppendBufferRange(number, block, size, now + block, false);
-+    std::memcpy(state->known.data() + block, now + block, size);
++    AppendBufferRange(number, offset + block, size, now + offset + block, false);
++    std::memcpy(known->data() + block, now + offset + block, size);
 +    changed = true;
 +    block += size;
 +  }
@@ -3111,35 +3574,60 @@ index 0000000..90025c1
 +  // The states can change while records are written (a collection marks one);
 +  // the numbers are the stable part.
 +  std::vector<uint64_t> numbers;
-+  for (const auto& entry : buffers_) {
-+    if (entry.second->persistent) numbers.push_back(entry.first);
-+  }
++  for (const auto& entry : buffers_) numbers.push_back(entry.first);
 +  HandleScope scope(isolate_);
 +  for (uint64_t number : numbers) {
 +    auto found = buffers_.find(number);
 +    if (found == buffers_.end() || found->second->dead) continue;
 +    BufferState* state = found->second.get();
 +    if (state->global == nullptr || state->global->IsEmpty()) continue;
-+    Handle<Object> object =
-+        Utils::OpenHandle(*state->global->Get(
-+            reinterpret_cast<v8::Isolate*>(isolate_)));
-+    CompareBuffer(number, state, Cast<JSArrayBuffer>(object));
++    HandleScope buffer_scope(isolate_);
++    Handle<Object> object = Utils::OpenHandle(
++        *state->global->Get(reinterpret_cast<v8::Isolate*>(isolate_)));
++    for (KnownRange& range : state->ranges) {
++      CompareRange(number, range.offset, &range.bytes, Cast<JSArrayBuffer>(object));
++    }
 +  }
 +}
 +
 +void RebHostInputs::NoteSharedBuffer(Handle<Object> buffer, uint64_t id) {
-+  Handle<JSArrayBuffer> array;
-+  if (!BufferOf(buffer).ToHandle(&array)) return;
 +  HandleScope scope(isolate_);
++  BufferSpan span;
++  if (!SpanOf(buffer, &span)) return;
 +  busy_ = true;
 +  Words words;
-+  AddCell(array, Direction::kTowardsPage, &words);
++  AddCell(span.buffer, Direction::kTowardsPage, &words);
 +  FlushGroup();
 +  words.push_back(Int(static_cast<int64_t>(id)));
-+  const Identity identity = EntityOf(array);
-+  StateFor(array, identity.number, /*persistent=*/true);
++  // Another agent can write any of it from now on, and no crossing says when:
++  // this record is where the stream stops being able to say. What the embedder
++  // is given of it later is compared, as for any buffer another holder owns.
 +  RecordRead(7, 0, words);
 +  busy_ = false;
++}
++
++// static
++void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
++                                     Handle<Object> key) {
++  RebHostInputs* inputs = Get(isolate);
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
++  // The embedder's call only: V8's own detaches are the page's.
++  if (inputs->side() != RebSide::kEmbedder) return;
++  HandleScope scope(isolate);
++  inputs->busy_ = true;
++  Words words;
++  // A buffer the page made and the embedder reached through a value is an
++  // entity from here on.
++  inputs->AddCell(buffer, Direction::kFromPage, &words);
++  if (!key.is_null()) inputs->AddCell(key, Direction::kTowardsPage, &words);
++  inputs->FlushGroup();
++  inputs->detached_.insert(inputs->EntityOf(Cast<HeapObject>(buffer)).number);
++  inputs->Append(reb_input::kRecordWrite, 18, words);
++  inputs->busy_ = false;
 +}
 +
 +// --- Crossings -------------------------------------------------------------
@@ -3199,59 +3687,132 @@ index 0000000..90025c1
 +  }
 +  words.push_back(count);
 +  words.insert(words.end(), args.begin(), args.end());
++  // Snapshot the bytes the callback may write. Before the group is written: a
++  // buffer that is new is defined with the group, by a handle that is still
++  // good.
++  WatchBuffers(call, view.receiver, view.arguments, view.argc, view.value);
 +  FlushGroup();
 +  Append(reb_input::kRecordCall,
 +         (static_cast<uint64_t>(view.kind) << 42) | call->callback, words);
-+  // Snapshot the buffers the callback may write.
-+  WatchBuffers(view.receiver, view.arguments, view.argc);
 +  busy_ = false;
 +}
 +
-+void RebHostInputs::WatchBuffers(Handle<Object> receiver, Address* arguments,
-+                                 int argc) {
-+  auto watch = [&](Handle<Object> object) {
-+    Handle<JSArrayBuffer> buffer;
-+    if (!BufferOf(object).ToHandle(&buffer)) return;
-+    const Identity identity = EntityOf(buffer);
-+    StateFor(buffer, identity.number, HeldElsewhere(buffer));
++// The ranges of buffers that |receiver|, the arguments and the value of a
++// setter give the embedder, one range for each stretch of one buffer.
++void RebHostInputs::CollectSpans(Handle<Object> receiver, Address* arguments,
++                                 int argc, Handle<Object> value,
++                                 std::vector<SpanEntry>* spans) {
++  auto add = [&](Handle<Object> object) {
++    if (object.is_null()) return;
++    BufferSpan span;
++    if (!SpanOf(object, &span)) return;
++    const Identity identity = EntityOf(span.buffer);
 +    if (identity.created) {
-+      worklist_.push_back({buffer, identity.number, identity.kind, false});
++      QueueEntity(span.buffer, identity.number, identity.kind, false);
 +    }
++    // A detached buffer stays, with no bytes: the comparison finds it.
++    spans->push_back({identity.number, span.offset, span.length, span.buffer});
 +  };
-+  watch(receiver);
++  add(receiver);
 +  for (int i = 0; i < argc; ++i) {
-+    watch(Handle<Object>(Tagged<Object>(arguments[i]), isolate_));
++    add(Handle<Object>(Tagged<Object>(arguments[i]), isolate_));
++  }
++  add(value);
++  // One range where two overlap or touch, so that a byte is compared once.
++  std::sort(spans->begin(), spans->end(),
++            [](const SpanEntry& a, const SpanEntry& b) {
++              return a.number != b.number ? a.number < b.number
++                                          : a.offset < b.offset;
++            });
++  size_t out = 0;
++  for (size_t i = 0; i < spans->size(); ++i) {
++    SpanEntry& entry = (*spans)[i];
++    if (out > 0 && (*spans)[out - 1].number == entry.number &&
++        entry.offset <= (*spans)[out - 1].offset + (*spans)[out - 1].length) {
++      SpanEntry& last = (*spans)[out - 1];
++      last.length = std::max(last.offset + last.length,
++                             entry.offset + entry.length) - last.offset;
++    } else {
++      (*spans)[out++] = entry;
++    }
++  }
++  spans->resize(out);
++}
++
++void RebHostInputs::WatchBuffers(Call* call, Handle<Object> receiver,
++                                 Address* arguments, int argc,
++                                 Handle<Object> value) {
++  if (!value.is_null() && (IsJSArrayBuffer(*value) || IsJSArrayBufferView(*value))) {
++    // The value of a setter is gone when the call ends; keep it for the end.
++    call->value_slot = isolate_->global_handles()->Create(*value).location();
++  }
++  std::vector<SpanEntry> spans;
++  CollectSpans(receiver, arguments, argc, value, &spans);
++  const size_t cap = v8_flags.reb_recording_max_value_bytes;
++  for (const SpanEntry& span : spans) {
++    if (span.length == 0) continue;
++    if (span.length > cap) {
++      // Nothing copied, and the stream says so: writes to this range during
++      // the call are not in it.
++      QueueRecord(reb_input::kRecordBuffer, (uint64_t{2} << 42) | span.number,
++                  {span.offset, span.length,
++                   static_cast<uint64_t>(NotKeptReason::kTooLarge)});
++      continue;
++    }
++    size_t total = 0;
++    const uint8_t* bytes = BufferBytes(*span.buffer, &total);
++    if (span.offset >= total) continue;
++    const size_t length = std::min(span.length, total - span.offset);
++    WatchedRange range;
++    range.buffer = span.number;
++    range.offset = span.offset;
++    range.known.assign(bytes + span.offset, bytes + span.offset + length);
++    buffer_bytes_read_ += length;
++    call->watched.push_back(std::move(range));
 +  }
 +}
 +
-+bool RebHostInputs::CompareWatched(Handle<Object> receiver, Address* arguments,
-+                                   int argc) {
++// Compares what the call may have written with what the stream knew, writes the
++// difference, and keeps the ranges of the buffers another holder owns now.
++bool RebHostInputs::CompareWatched(Call* call, Handle<Object> receiver,
++                                   Address* arguments, int argc) {
++  Handle<Object> value;
++  if (call->value_slot != nullptr) {
++    value = Handle<Object>(call->value_slot);
++  }
++  std::vector<SpanEntry> spans;
++  CollectSpans(receiver, arguments, argc, value, &spans);
 +  bool changed = false;
-+  auto compare = [&](Handle<Object> object) {
-+    Handle<JSArrayBuffer> buffer;
-+    if (!BufferOf(object).ToHandle(&buffer)) return;
-+    const Identity identity = EntityOf(buffer);
-+    auto found = buffers_.find(identity.number);
-+    if (found == buffers_.end()) return;
-+    BufferState* state = found->second.get();
-+    changed |= CompareBuffer(identity.number, state, buffer);
-+    if (!state->persistent && !HeldElsewhere(buffer)) {
-+      buffers_.erase(found);
++  for (WatchedRange& range : call->watched) {
++    for (const SpanEntry& span : spans) {
++      if (span.number != range.buffer) continue;
++      changed |= CompareRange(range.buffer, range.offset, &range.known, span.buffer);
++      break;
 +    }
-+  };
-+  compare(receiver);
-+  for (int i = 0; i < argc; ++i) {
-+    compare(Handle<Object>(Tagged<Object>(arguments[i]), isolate_));
++  }
++  call->watched.clear();
++  // A buffer another holder owns after the call stays watched at every
++  // crossing: for the ranges the embedder was given. This includes a buffer
++  // that became held during the call.
++  const size_t cap = v8_flags.reb_recording_max_value_bytes;
++  for (const SpanEntry& span : spans) {
++    if (span.length <= cap && HeldElsewhere(span.buffer)) {
++      HoldRange(span.buffer, span.number, span.offset, span.length);
++    }
++  }
++  if (call->value_slot != nullptr) {
++    GlobalHandles::Destroy(call->value_slot);
++    call->value_slot = nullptr;
 +  }
 +  return changed;
 +}
 +
-+void RebHostInputs::EndCall(const Call& call, uint32_t flags,
++void RebHostInputs::EndCall(Call& call, uint32_t flags,
 +                            Handle<Object> result, Handle<Object> receiver,
 +                            Address* arguments, int argc) {
 +  HandleScope scope(isolate_);
 +  busy_ = true;
-+  if (CompareWatched(receiver, arguments, argc)) flags |= 1u << 3;
++  if (CompareWatched(&call, receiver, arguments, argc)) flags |= 1u << 3;
 +  Words words;
 +  if (!(flags & ((1u << 1) | (1u << 2)))) {
 +    AddCell(result.is_null() ? Handle<Object>(isolate_->factory()->undefined_value())
@@ -3283,7 +3844,10 @@ index 0000000..90025c1
 +  }
 +  FlushGroup();
 +  Append(reb_input::kRecordEnter,
-+         static_cast<uint64_t>(kind) | (automatic ? uint64_t{1} << 8 : 0), words);
++         static_cast<uint64_t>(kind) |
++             (automatic && kind == RebEntryKind::kMicrotasks ? uint64_t{1} << 8
++                                                             : 0),
++         words);
 +  busy_ = false;
 +}
 +
@@ -3340,7 +3904,11 @@ index 0000000..90025c1
 +                                Handle<Object> key, Handle<Object> a,
 +                                Handle<Object> b, Handle<Object> c,
 +                                int64_t flags) {
-+  if (busy_ || !IsEntity(target)) return false;
++  if (busy_) {
++    NoteLostCrossing();
++    return false;
++  }
++  if (!IsEntity(target)) return false;
 +  HandleScope scope(isolate_);
 +  busy_ = true;
 +  Words words;
@@ -3359,7 +3927,11 @@ index 0000000..90025c1
 +bool RebHostInputs::RecordNativeProperty(uint32_t kind, Handle<Object> target,
 +                                         Handle<Object> key, int attributes,
 +                                         Address getter, Address setter) {
-+  if (busy_ || !IsEntity(target)) return false;
++  if (busy_) {
++    NoteLostCrossing();
++    return false;
++  }
++  if (!IsEntity(target)) return false;
 +  HandleScope scope(isolate_);
 +  busy_ = true;
 +  Words words;
@@ -3383,7 +3955,11 @@ index 0000000..90025c1
 +
 +void RebHostInputs::RecordGet(uint32_t kind, Handle<Object> holder,
 +                              Handle<Object> key, Handle<Object> result) {
-+  if (busy_ || !IsEntity(holder)) return;
++  if (busy_) {
++    NoteLostCrossing();
++    return;
++  }
++  if (!IsEntity(holder)) return;
 +  // Symbols have identity too: a name the page made comes back as itself.
 +  if ((!IsJSReceiver(*result) && !IsSymbol(*result)) || IsEntity(result)) return;
 +  HandleScope scope(isolate_);
@@ -3470,7 +4046,8 @@ index 0000000..90025c1
 +  for (int i = 0; i < 4; ++i) AddCell(undefined, Direction::kFromPage, &words);
 +#endif  // V8_INTL_SUPPORT
 +  words.push_back(Int(1));
-+  RecordRead(6, changed ? 1 : 0, words);
++  // Not RecordRead: that flushes a group, and this runs inside one.
++  Append(reb_input::kRecordRead, 6 | ((changed ? 1u : 0u) << 8), words);
 +  busy_ = was_busy;
 +}
 +
@@ -3488,7 +4065,11 @@ index 0000000..90025c1
 +void RebHostInputs::NoteMemoryLimit(Isolate* isolate, uint32_t which,
 +                                    uint64_t size) {
 +  RebHostInputs* inputs = isolate->reb_host_inputs();
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  inputs->RecordMemoryLimit(which, size);
 +}
 +
@@ -3577,10 +4158,18 @@ index 0000000..90025c1
 +bool RebHostInputs::RecordOtherApi(bool write, const char* name,
 +                                   Handle<Object> target, Handle<Object> a,
 +                                   Handle<Object> b) {
-+  if (busy_) return false;
++  if (busy_) {
++    NoteLostCrossing();
++    return false;
++  }
 +  // A write matters when the target crossed, a read when it brings back an
-+  // object that never did.
-+  if (write && (target.is_null() || !IsEntity(target))) return false;
++  // object that never did. A buffer the page made and the embedder reached
++  // through a value counts as crossed: the page made its bytes and nothing
++  // else says what the embedder did to it.
++  if (write && (target.is_null() ||
++                (!IsEntity(target) && !IsJSArrayBuffer(*target)))) {
++    return false;
++  }
 +  if (!write && (a.is_null() || (!IsJSReceiver(*a) && !IsSymbol(*a)) ||
 +                 IsEntity(a))) {
 +    return false;
@@ -3611,7 +4200,10 @@ index 0000000..90025c1
 +                                Handle<Object> b, int64_t number,
 +                                Address callback, const uint8_t* bytes,
 +                                size_t length) {
-+  if (busy_) return;
++  if (busy_) {
++    NoteLostCrossing();
++    return;
++  }
 +  HandleScope scope(isolate_);
 +  busy_ = true;
 +  Words words;
@@ -3738,7 +4330,11 @@ index 0000000..90025c1
 +                        Address callback, const void* info) {
 +  if (info == nullptr || RebHostInputs::IsV8Callback(callback)) return;
 +  RebHostInputs* inputs = RebHostInputs::Get(isolate);
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  state_ = new State();
 +  state_->isolate = isolate;
 +  state_->inputs = inputs;
@@ -3859,7 +4455,11 @@ index 0000000..90025c1
 +                         DirectHandle<Object> receiver,
 +                         const DirectHandle<Object>* args, size_t argc) {
 +  RebHostInputs* inputs = RebHostInputs::Get(isolate);
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  state_ = new State{isolate, inputs, inputs->side(), false};
 +  // Page code that V8 runs for itself (a sort comparator, a reaction job) is
 +  // not a crossing: only the embedder's entry is.
@@ -3911,7 +4511,11 @@ index 0000000..90025c1
 +
 +RebHostCallbackScope::RebHostCallbackScope(Isolate* isolate, uint32_t kind) {
 +  RebHostInputs* inputs = RebHostInputs::Get(isolate);
-+  if (inputs == nullptr || inputs->busy()) return;
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
 +  state_ = new State();
 +  state_->isolate = isolate;
 +  state_->inputs = inputs;
@@ -4010,11 +4614,13 @@ index 0000000..90025c1
 +    : isolate_(isolate), name_(name) {
 +  if (!isolate->reb_recorder().recording()) return;
 +  RebHostInputs* inputs = RebHostInputs::Get(isolate);
-+  // The embedder's calls only: V8's own callbacks run on the page's side.
-+  if (inputs == nullptr || inputs->busy() ||
-+      inputs->side() != RebSide::kEmbedder) {
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
 +    return;
 +  }
++  // The embedder's calls only: V8's own callbacks run on the page's side.
++  if (inputs->side() != RebSide::kEmbedder) return;
 +  inputs_ = inputs;
 +}
 +
@@ -4147,10 +4753,10 @@ index 0000000..90025c1
 +}  // namespace v8::internal
 diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
 new file mode 100644
-index 0000000..484fb7c
+index 0000000..2aa1e82
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.h
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,382 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4169,6 +4775,7 @@ index 0000000..484fb7c
 +#include <memory>
 +#include <string>
 +#include <unordered_map>
++#include <unordered_set>
 +#include <utility>
 +#include <vector>
 +
@@ -4183,11 +4790,14 @@ index 0000000..484fb7c
 +namespace v8::internal {
 +
 +class EphemeronHashTable;
++class FixedArray;
 +class Isolate;
 +class JSArray;
 +class JSArrayBuffer;
 +class JSArrayBufferView;
++class JSMap;
 +class JSReceiver;
++class JSSet;
 +class RebRecorder;
 +class RebSlotsWriter;
 +
@@ -4235,9 +4845,21 @@ index 0000000..484fb7c
 +    // More arguments, for the calls that have a few.
 +    std::vector<Handle<Object>> more;
 +  };
++  // A range of a buffer the embedder was given by a call, as the stream knew
++  // it when the call began.
++  struct WatchedRange {
++    uint64_t buffer = 0;  // the entity number
++    size_t offset = 0;
++    std::vector<uint8_t> known;
++  };
 +  struct Call {
 +    uint32_t kind = 0;
 +    uint64_t callback = 0;
++    // What the callback may write: the receiver's and the arguments' ranges.
++    std::vector<WatchedRange> watched;
++    // A global handle to the value of a setter that is a buffer or a view,
++    // which is gone from the call's slots when the call ends.
++    Address* value_slot = nullptr;
 +  };
 +
 +  // Whether |isolate| records outside inputs now.
@@ -4303,7 +4925,7 @@ index 0000000..484fb7c
 +  // --- Crossings ----------------------------------------------------------
 +
 +  void BeginCall(Call* call, const CallView& view);
-+  void EndCall(const Call& call, uint32_t flags, Handle<Object> result,
++  void EndCall(Call& call, uint32_t flags, Handle<Object> result,
 +               Handle<Object> receiver, Address* arguments, int argc);
 +  void BeginEntry(RebEntryKind kind, bool automatic, Handle<Object> callee,
 +                  Handle<Object> receiver,
@@ -4328,6 +4950,14 @@ index 0000000..484fb7c
 +                            Handle<Object> key, int attributes, Address getter,
 +                            Address setter);
 +  void RecordLabel(uint32_t kind, const char* name, size_t length);
++  // The embedder detaches an ArrayBuffer (host_write kind 18: the buffer, then
++  // the key as a cell when it gave one). The buffer becomes an entity if it was
++  // none: the page made its content, and the write is all the stream holds.
++  static void NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
++                               Handle<Object> key);
++  // A crossing that could not be recorded because the recorder was writing.
++  // Never silent: the next record is preceded by a host_read of kind 11.
++  void NoteLostCrossing() { ++lost_crossings_; }
 +  // A write or read through a V8 API function that has no kind of its own: its
 +  // name, then the entities it touched.
 +  bool RecordOtherApi(bool write, const char* name, Handle<Object> target,
@@ -4353,7 +4983,7 @@ index 0000000..484fb7c
 +  v8::NativeInputSource* input_source() const { return source_; }
 +  void set_input_source(v8::NativeInputSource* source) { source_ = source; }
 +
-+  // The buffers with another holder, written when they changed.
++  // The ranges of buffers with another holder, written when they changed.
 +  void CompareHeldBuffers();
 +  // A shared buffer became visible to another agent.
 +  void NoteSharedBuffer(Handle<Object> buffer, uint64_t id);
@@ -4362,22 +4992,49 @@ index 0000000..484fb7c
 +  bool IsEntity(Handle<Object> object);
 +
 +  uint64_t entity_count() const { return next_entity_ - 1; }
++  // The numbers that tie the records of one input of the page together (the
++  // calls into one streaming compilation): 1, 2, 3 in the order they began.
++  uint64_t NextInputNumber() { return ++input_numbers_; }
++  // Bytes of buffers the recorder has read to copy or compare since the isolate
++  // started: what a crossing costs, for tests.
++  uint64_t buffer_bytes_read() const { return buffer_bytes_read_; }
++  // Records written for a record that did not fit in 255 words.
++  uint64_t continued_records() const { return continued_records_; }
++  // Ranges of buffers the stream compares at every crossing.
++  size_t held_range_count() const;
++  uint64_t held_range_bytes() const;
 +
 + private:
++  friend class RebSlotsWriter;
++
++  // The ranges of a buffer whose backing store another holder owns (the
++  // embedder, or another agent for shared memory): the embedder may write
++  // them between calls, so each is compared at every crossing. Only bytes the
++  // embedder was given are in a range; nothing else is read.
++  struct KnownRange {
++    size_t offset = 0;
++    std::vector<uint8_t> bytes;
++  };
 +  struct BufferState {
-+    // The bytes as the stream last knew them.
-+    std::vector<uint8_t> known;
-+    // Kept across calls: another holder owns the bytes or they are shared.
-+    bool persistent = false;
++    // Sorted by offset, disjoint.
++    std::vector<KnownRange> ranges;
 +    // The buffer was collected.
 +    bool dead = false;
 +    std::unique_ptr<v8::Global<v8::Value>> global;
 +  };
++  // An entity that crossed and is not defined yet. The object is held by a
++  // global handle: the group is written after the scope that named it ended.
 +  struct Item {
-+    Handle<HeapObject> object;
++    Address* slot;
 +    uint64_t number;
 +    reb_input::EntityKind kind;
 +    bool content;
++  };
++  // The bytes of a buffer, a view or a Wasm memory that a call may reach.
++  struct BufferSpan {
++    Handle<JSArrayBuffer> buffer;
++    size_t offset = 0;
++    size_t length = 0;
 +  };
 +  struct Identity {
 +    uint64_t number = 0;
@@ -4390,9 +5047,20 @@ index 0000000..484fb7c
 +  reb_input::EntityKind Classify(Handle<HeapObject> object);
 +  uint64_t CallbackEntity(Address callback, uint32_t kind, Handle<Object> name);
 +  void DefineEntity(const Item& item);
-+  void AddElements(Handle<JSArray> array, bool content, RebSlotsWriter* slots,
-+                   uint8_t* flags);
-+  void AddProperties(Handle<JSReceiver> object, RebSlotsWriter* slots);
++  void StreamElements(Handle<JSArray> array, RebSlotsWriter* slots);
++  void StreamProperties(Handle<JSReceiver> object, Handle<FixedArray> keys,
++                        bool readable, RebSlotsWriter* slots);
++  void StreamMap(Handle<JSMap> map, RebSlotsWriter* slots);
++  void StreamSet(Handle<JSSet> set, RebSlotsWriter* slots);
++  // Whether the object has more own properties than |own_beyond| (the ones the
++  // entity records itself), the index keys not counted when |skip_indices|.
++  bool HasExtraProperties(Handle<JSReceiver> object, bool skip_indices,
++                          uint32_t own_beyond);
++  void QueueEntity(Handle<HeapObject> object, uint64_t number,
++                   reb_input::EntityKind kind, bool content);
++  void QueueRecord(uint8_t kind, uint64_t payload, Words words);
++  void WritePending();
++  void EnsureConfiguration();
 +  void AddLatin1(const uint8_t* bytes, size_t length, Words* cells);
 +  void AddString(Handle<String> string, Words* cells);
 +  void AddBigInt(Handle<Object> bigint, Words* cells);
@@ -4402,16 +5070,31 @@ index 0000000..484fb7c
 +
 +  static int ViewType(Tagged<JSArrayBufferView> view);
 +  Handle<JSArrayBuffer> BufferOfView(Handle<JSArrayBufferView> view);
-+  MaybeHandle<JSArrayBuffer> BufferOf(Handle<Object> object);
++  // The buffer and the range of it |object| gives the embedder: the whole
++  // buffer for a buffer or a Wasm memory, the view's bytes for a view.
++  bool SpanOf(Handle<Object> object, BufferSpan* span);
 +  bool HeldElsewhere(Handle<JSArrayBuffer> buffer);
-+  BufferState* StateFor(Handle<JSArrayBuffer> buffer, uint64_t number,
-+                        bool persistent);
-+  void MakePersistent(Handle<JSArrayBuffer> buffer, BufferState* state);
++  BufferState* HeldState(Handle<JSArrayBuffer> buffer, uint64_t number);
++  // |bytes| are the |length| bytes of the buffer from |offset|, now known.
++  void HoldRange(Handle<JSArrayBuffer> buffer, uint64_t number, size_t offset,
++                 size_t length);
 +  static void BufferCollected(const v8::WeakCallbackInfo<BufferState>& data);
-+  void WatchBuffers(Handle<Object> receiver, Address* arguments, int argc);
-+  bool CompareWatched(Handle<Object> receiver, Address* arguments, int argc);
-+  bool CompareBuffer(uint64_t number, BufferState* state,
-+                     Handle<JSArrayBuffer> buffer);
++  struct SpanEntry {
++    uint64_t number = 0;
++    size_t offset = 0;
++    size_t length = 0;
++    Handle<JSArrayBuffer> buffer;
++  };
++  void CollectSpans(Handle<Object> receiver, Address* arguments, int argc,
++                    Handle<Object> value, std::vector<SpanEntry>* spans);
++  void WatchBuffers(Call* call, Handle<Object> receiver, Address* arguments,
++                    int argc, Handle<Object> value);
++  bool CompareWatched(Call* call, Handle<Object> receiver, Address* arguments,
++                      int argc);
++  // Compares |known| with the same range of |buffer| now, writes the blocks
++  // that changed and makes the range as it is now.
++  bool CompareRange(uint64_t number, size_t offset,
++                    std::vector<uint8_t>* known, Handle<JSArrayBuffer> buffer);
 +
 +  void Append(uint8_t kind, uint64_t payload, const Words& words);
 +  uint64_t Blob(const uint8_t* bytes, size_t size);
@@ -4434,9 +5117,16 @@ index 0000000..484fb7c
 +  std::map<std::pair<Address, uint32_t>, uint64_t> callbacks_;
 +  std::map<std::u16string, uint64_t> registered_symbols_;
 +  std::unordered_map<uint64_t, std::unique_ptr<BufferState>> buffers_;
++  // Buffers the embedder detached through the API (host_write kind 18).
++  std::unordered_set<uint64_t> detached_;
 +  std::vector<PendingRecord> pending_;
++  uint64_t pending_words_ = 0;
 +  std::deque<Item> worklist_;
 +  uint64_t items_ = 0;
++  uint64_t input_numbers_ = 0;
++  uint64_t lost_crossings_ = 0;
++  uint64_t buffer_bytes_read_ = 0;
++  uint64_t continued_records_ = 0;
 +  bool have_clock_ = false;
 +  double last_clock_ = 0;
 +};
@@ -4554,10 +5244,39 @@ index 94f42f6..729c390 100644
  
    return scope.CloseAndEscape(ErrorUtils::MakeGenericError(
 diff --git a/src/heap/heap.cc b/src/heap/heap.cc
-index ee4e586..8aba4a6 100644
+index ee4e586..337532a 100644
 --- a/src/heap/heap.cc
 +++ b/src/heap/heap.cc
-@@ -6599,6 +6599,8 @@ void Heap::CompactRetainedMaps(Tagged<WeakArrayList> retained_maps) {
+@@ -41,6 +41,7 @@
+ #include "src/execution/embedder-state.h"
+ #include "src/execution/isolate-utils-inl.h"
+ #include "src/execution/microtask-queue.h"
++#include "src/execution/reb-host-call.h"
+ #include "src/execution/v8threads.h"
+ #include "src/execution/vm-state-inl.h"
+ #include "src/flags/flags.h"
+@@ -4159,8 +4160,18 @@ bool Heap::InvokeNearHeapLimitCallback() {
+     v8::NearHeapLimitCallback callback =
+         near_heap_limit_callbacks_.back().first;
+     void* data = near_heap_limit_callbacks_.back().second;
+-    size_t heap_limit = callback(data, limits()->max_old_generation_size(),
+-                                 limits()->initial_max_old_generation_size());
++    const size_t current_limit = limits()->max_old_generation_size();
++    const size_t initial_limit = limits()->initial_max_old_generation_size();
++    size_t heap_limit;
++    {
++      // The answer raises the heap limit or lets the process end, and the page
++      // sees which (host_callback kind 17): the two limits, then the answer.
++      RebHostCallbackScope reb_scope(isolate(), 17);
++      reb_scope.AddInt(static_cast<int64_t>(current_limit));
++      reb_scope.AddInt(static_cast<int64_t>(initial_limit));
++      heap_limit = callback(data, current_limit, initial_limit);
++      reb_scope.AddInt(static_cast<int64_t>(heap_limit));
++    }
+     if (heap_limit > limits()->max_old_generation_size()) {
+       limits()->SetMaximumSizes(
+           std::min(heap_limit, kAllocatorLimitOnMaxOldGenerationSize),
+@@ -6599,6 +6610,8 @@ void Heap::CompactRetainedMaps(Tagged<WeakArrayList> retained_maps) {
  }
  
  void Heap::FatalProcessOutOfMemory(const char* location) {
@@ -4566,7 +5285,7 @@ index ee4e586..8aba4a6 100644
    V8::FatalProcessOutOfMemory(isolate(), location, V8::kHeapOOM);
  }
  
-@@ -7107,6 +7109,9 @@ bool Heap::HasDirtyJSFinalizationRegistries() {
+@@ -7107,6 +7120,9 @@ bool Heap::HasDirtyJSFinalizationRegistries() {
  }
  
  void Heap::PostFinalizationRegistryCleanupTaskIfNeeded() {
@@ -4576,7 +5295,7 @@ index ee4e586..8aba4a6 100644
    // Only one cleanup task is posted at a time.
    if (!HasDirtyJSFinalizationRegistries() ||
        is_finalization_registry_cleanup_task_posted_) {
-@@ -7216,6 +7221,9 @@ void Heap::KeepDuringJob(DirectHandle<HeapObject> target) {
+@@ -7216,6 +7232,9 @@ void Heap::KeepDuringJob(DirectHandle<HeapObject> target) {
  }
  
  void Heap::ClearKeptObjects() {
@@ -4864,7 +5583,7 @@ index 500a7a7..a0a221c 100644
    native_module_->SetWasmSourceMapIfUnset(
        std::make_unique<WasmModuleSourceMap>(v8_isolate, source_map_str));
 diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
-index e930200..e0c28c7 100644
+index e930200..08a3cc1 100644
 --- a/src/wasm/wasm-js.cc
 +++ b/src/wasm/wasm-js.cc
 @@ -13,6 +13,7 @@
@@ -4884,7 +5603,7 @@ index e930200..e0c28c7 100644
  #include "src/flags/flags.h"
  #include "src/handles/handles.h"
  #include "src/heap/factory.h"
-@@ -76,17 +79,37 @@ class WasmStreaming::WasmStreamingImpl {
+@@ -76,17 +79,42 @@ class WasmStreaming::WasmStreamingImpl {
      streaming_decoder_->InitializeIsolateSpecificInfo(isolate);
    }
  
@@ -4894,11 +5613,16 @@ index e930200..e0c28c7 100644
 +  void Note(const char* name, i::DirectHandle<i::Object> a = {},
 +            const uint8_t* bytes = nullptr, size_t length = 0) {
 +    if (i_isolate_->thread_id() != i::ThreadId::Current()) return;
++    if (!i_isolate_->reb_recorder().recording()) return;
 +    i::RebApiScope reb_scope(i_isolate_, name);
-+    reb_scope.WriteInput(
-+        static_cast<int64_t>(reinterpret_cast<uintptr_t>(this) &
-+                             0xffffffffffffull),
-+        i::kNullAddress, a, i::DirectHandle<i::Object>(), bytes, length);
++    if (!reb_scope.active()) return;
++    // A counter of the stream, in the order the compilations began; never an
++    // address, which differs in every run.
++    if (input_number_ == 0) {
++      input_number_ = i::RebHostInputs::Get(i_isolate_)->NextInputNumber();
++    }
++    reb_scope.WriteInput(static_cast<int64_t>(input_number_), i::kNullAddress,
++                         a, i::DirectHandle<i::Object>(), bytes, length);
 +  }
 +
    void OnBytesReceived(const uint8_t* bytes, size_t size) {
@@ -4922,7 +5646,7 @@ index e930200..e0c28c7 100644
      streaming_decoder_->Abort();
  
      // If no exception value is provided, we do not reject the promise. This can
-@@ -108,10 +131,15 @@ class WasmStreaming::WasmStreamingImpl {
+@@ -108,15 +136,22 @@ class WasmStreaming::WasmStreamingImpl {
    }
  
    void SetHasCompiledModuleBytes() {
@@ -4939,7 +5663,14 @@ index e930200..e0c28c7 100644
  
   private:
    i::Isolate* const i_isolate_;
-@@ -264,6 +292,15 @@ void WasmModuleCompilation::Finish(
+   const std::shared_ptr<i::wasm::StreamingDecoder> streaming_decoder_;
+   const std::shared_ptr<i::wasm::CompilationResultResolver> resolver_;
++  // Ties the records of this compilation together; 0 until the first one.
++  uint64_t input_number_ = 0;
+ };
+ 
+ WasmStreaming::WasmStreaming(std::unique_ptr<WasmStreamingImpl> impl)
+@@ -264,6 +299,15 @@ void WasmModuleCompilation::Finish(
      const std::function<void(std::variant<Local<WasmModuleObject>, Local<Value>>
                                   module_or_error)>& resolution_callback) {
    TRACE_EVENT("v8.wasm", "wasm.FinishModuleCompilation");
@@ -4955,7 +5686,7 @@ index e930200..e0c28c7 100644
    impl_->Finish(isolate, caching_callback, resolution_callback);
  }
  
-@@ -986,7 +1023,19 @@ bool TransferPrototype(i::Isolate* isolate,
+@@ -986,7 +1030,19 @@ bool TransferPrototype(i::Isolate* isolate,
  void WebAssemblyModuleImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    WasmJSApiScope js_api_scope{info, "WebAssembly.Module()"};
    auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
@@ -4976,7 +5707,7 @@ index e930200..e0c28c7 100644
    RecordCompilationMethod(i_isolate, kSyncCompilation);
  
    if (!info.IsConstructCall()) {
-@@ -1105,7 +1154,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -1105,7 +1161,19 @@ void WebAssemblyInstanceImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
    i_isolate->CountUsage(
        v8::Isolate::UseCounterFeature::kWebAssemblyInstantiation);
  
@@ -4997,7 +5728,7 @@ index e930200..e0c28c7 100644
  
    i::DirectHandle<i::JSObject> instance_obj;
    {
-@@ -3031,6 +3092,8 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
+@@ -3031,6 +3099,8 @@ static i::DirectHandle<i::FunctionTemplateInfo> NewFunctionTemplate(
    Isolate* isolate = reinterpret_cast<Isolate*>(i_isolate);
    ConstructorBehavior behavior =
        has_prototype ? ConstructorBehavior::kAllow : ConstructorBehavior::kThrow;
@@ -5067,10 +5798,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..6197ecf
+index 0000000..9491c99
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,3092 @@
+@@ -0,0 +1,3959 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5110,13 +5841,16 @@ index 0000000..6197ecf
 +#include "include/v8-native-recording.h"
 +#include "include/v8-object.h"
 +#include "include/v8-persistent-handle.h"
++#include "include/v8-primitive-object.h"
 +#include "include/v8-primitive.h"
 +#include "include/v8-promise.h"
++#include "include/v8-regexp.h"
 +#include "include/v8-script.h"
 +#include "include/v8-template.h"
 +#include "include/v8-typed-array.h"
 +#include "src/execution/isolate.h"
 +#include "src/execution/reb-host-inputs-format.h"
++#include "src/execution/reb-host-inputs.h"
 +#include "src/execution/reb-recorder.h"
 +#include "src/flags/flags.h"
 +#include "test/cctest/cctest.h"
@@ -5178,6 +5912,7 @@ index 0000000..6197ecf
 +  std::vector<HostRecord> records;  // kinds 0x30 to 0x3d, in order
 +  std::vector<std::string> blobs;   // blob n is blobs[n - 1]
 +  std::vector<uint64_t> begin;      // the words of the stream's first record
++  size_t more_records = 0;          // host_more records, joined into their record
 +};
 +
 +Stream DecodeStream(const std::vector<uint64_t>& words) {
@@ -5208,6 +5943,16 @@ index 0000000..6197ecf
 +      std::string bytes(payload, '\0');
 +      if (payload != 0) std::memcpy(&bytes[0], body.data(), payload);
 +      stream.blobs.back() += bytes;
++    } else if (kind == reb::kRecordMore) {
++      // More words of the record before it, as the contract says a reader
++      // joins them. Nothing else may stand between.
++      CHECK(!stream.records.empty());
++      HostRecord& previous = stream.records.back();
++      CHECK_EQ(previous.kind, payload & 0xff);
++      CHECK(!previous.words.empty() &&
++            previous.words.size() % Recorder::kMaxRecordWords == 0);
++      previous.words.insert(previous.words.end(), body.begin(), body.end());
++      ++stream.more_records;
 +    } else if (kind >= static_cast<uint8_t>(v8::NativeRecordKind::kHostFirst) &&
 +               kind <= static_cast<uint8_t>(v8::NativeRecordKind::kHostLast)) {
 +      stream.records.push_back({kind, payload, std::move(body)});
@@ -5271,8 +6016,11 @@ index 0000000..6197ecf
 +        std::snprintf(text, sizeof(text), "d%.17g", value);
 +        return text;
 +      }
-+      case reb::Tag::kHole:
-+        return "hole";
++      case reb::Tag::kHole: {
++        // A run of holes is one cell: its data is how many.
++        const uint64_t run = reb::CellData(cell);
++        return run > 1 ? "hole*" + std::to_string(run) : "hole";
++      }
 +      case reb::Tag::kAttributes:
 +        return "@" + std::to_string(reb::CellData(cell));
 +      case reb::Tag::kString1:
@@ -5580,7 +6328,7 @@ index 0000000..6197ecf
 +class RebHost final {
 + public:
 +  explicit RebHost(bool recording = true, v8::NativeInputSource* source = nullptr,
-+                   size_t ring_words = 1 << 12)
++                   size_t ring_words = 1 << 12, size_t max_old_bytes = 0)
 +      : ring_(ring_words),
 +        recording_(&i::v8_flags.reb_recording, recording),
 +        turbofan_(&i::v8_flags.turbofan, recording ? false : i::v8_flags.turbofan),
@@ -5590,6 +6338,9 @@ index 0000000..6197ecf
 +        iterable_(&i::v8_flags.fast_api_iterable_to_list, false) {
 +    v8::Isolate::CreateParams params;
 +    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    if (max_old_bytes != 0) {
++      params.constraints.set_max_old_generation_size_in_bytes(max_old_bytes);
++    }
 +    isolate_ = v8::Isolate::New(params);
 +    if (source != nullptr) v8::SetNativeInputSource(isolate_, source);
 +    if (recording) CHECK(v8::SetNativeRecordingSink(isolate_, &ring_));
@@ -6482,7 +7233,12 @@ index 0000000..6197ecf
 +  for (const HostRecord& record : stream.records) {
 +    if (record.kind == reb::kRecordEnter) {
 +      const uint64_t kind = record.payload & 0xff;
-+      if (kind == 1 && !open.empty() && open.back() == 4) nested = true;
++      if (kind == 1 && !open.empty() && open.back() == 4) {
++        nested = true;
++        // Only the run of the microtasks is automatic, not what it calls.
++        CHECK_EQ(0, (record.payload >> 8) & 1);
++      }
++      if (kind == 4) CHECK_EQ(1, (record.payload >> 8) & 1);
 +      open.push_back(kind);
 +    } else if (record.kind == reb::kRecordExit) {
 +      CHECK(!open.empty());
@@ -7059,6 +7815,847 @@ index 0000000..6197ecf
 +  }
 +}
 +
++// --- What the review of the first version found ------------------------------------
++//
++// Each of these failed, hung or left the stream wrong on the first version of
++// the recorder; they stay so that none comes back.
++
++namespace {
++
++std::vector<const HostRecord*> EntitiesOfKind(const Stream& stream,
++                                              reb::EntityKind kind) {
++  std::vector<const HostRecord*> found;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind == reb::kRecordEntity &&
++        static_cast<reb::EntityKind>(record.words[0] >> 56) == kind) {
++      found.push_back(&record);
++    }
++  }
++  return found;
++}
++
++// The cells of the slots records of one entity, in order. The first word of
++// each record is the index of its first item.
++std::vector<std::string> SlotCells(const Stream& stream, uint64_t number) {
++  std::vector<std::string> cells;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordSlots || record.payload != number) continue;
++    Reader reader(stream, record.words, 1);
++    while (!reader.done()) cells.push_back(reader.Cell());
++  }
++  return cells;
++}
++
++// The entity number of an object cell, "o<kind>.<number>".
++uint64_t NumberOf(const std::string& cell) {
++  CHECK_EQ('o', cell[0]);
++  return std::stoull(cell.substr(cell.find('.') + 1));
++}
++
++// The calls of the embedder that took |argc| arguments, in order.
++std::vector<CallRecord> CallsWithArguments(const Stream& stream, size_t argc) {
++  std::vector<CallRecord> calls;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCall)) {
++    CallRecord call = ParseCall(stream, *record);
++    if (call.args.size() == argc) calls.push_back(std::move(call));
++  }
++  return calls;
++}
++
++// The records of kind host_buffer that say a range is not held (flag 2), and
++// the ones that carry bytes.
++std::vector<const HostRecord*> BufferMarks(const Stream& stream) {
++  std::vector<const HostRecord*> marks;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordBuffer)) {
++    if (((record->payload >> 42) & 2) != 0) marks.push_back(record);
++  }
++  return marks;
++}
++
++std::vector<const HostRecord*> BufferChanges(const Stream& stream) {
++  std::vector<const HostRecord*> changes;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordBuffer)) {
++    if (((record->payload >> 42) & 2) == 0) changes.push_back(record);
++  }
++  return changes;
++}
++
++// A page array with a few elements and a length of 2^32 - 1.
++void HostSparse(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Array> array = v8::Array::New(isolate, 0);
++  array->Set(context, 5u, Str(isolate, "five")).Check();
++  array->Set(context, 4294967290u, v8::Integer::New(isolate, 7)).Check();
++  array->Set(context, Str(isolate, "length"),
++             v8::Number::New(isolate, 4294967295.0))
++      .Check();
++  info.GetReturnValue().Set(array);
++}
++
++// An array of 1000 elements, and one of 100000 holes.
++void HostLong(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Array> array = v8::Array::New(isolate, 1000);
++  for (uint32_t i = 0; i < 1000; ++i) {
++    array->Set(context, i, v8::Integer::New(isolate, static_cast<int32_t>(i * 3)))
++        .Check();
++  }
++  info.GetReturnValue().Set(array);
++}
++
++void HostHoles(const Info& info) {
++  info.GetReturnValue().Set(v8::Array::New(info.GetIsolate(), 100000));
++}
++
++
++// What an embedder that keeps a buffer's memory past a call does.
++struct Kept {
++  std::shared_ptr<v8::BackingStore> store;
++};
++Kept* g_kept = nullptr;
++
++void HostKeep(const Info& info) {
++  g_kept->store = info[0].As<v8::Uint8Array>()->Buffer()->GetBackingStore();
++}
++
++void HostPoke(const Info& info) {
++  static_cast<uint8_t*>(g_kept->store->Data())[IntArg(info, 0)] =
++      static_cast<uint8_t>(IntArg(info, 1));
++}
++
++void HostRelease(const Info&) { g_kept->store.reset(); }
++
++
++void HostGc(const Info& info) { info.GetIsolate()->LowMemoryNotification(); }
++
++void HostTerminate(const Info& info) { info.GetIsolate()->TerminateExecution(); }
++
++void HostCallMany(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  const int count = IntArg(info, 1);
++  std::vector<v8::Local<v8::Value>> args;
++  for (int i = 0; i < count; ++i) args.push_back(v8::Integer::New(isolate, i));
++  v8::Local<v8::Value> result;
++  if (info[0]
++          .As<v8::Function>()
++          ->Call(context, v8::Undefined(isolate), count, args.data())
++          .ToLocal(&result)) {
++    info.GetReturnValue().Set(result);
++  }
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostArrayWithAHugeLengthCostsWhatItHolds) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostSparse", HostSparse});
++  functions.push_back({"hostLong", HostLong});
++  functions.push_back({"hostHoles", HostHoles});
++  host.Open(functions);
++  const auto begin = std::chrono::steady_clock::now();
++  CHECK_EQ(std::string("4294967295"), host.Run("hostSparse().length"));
++  CHECK_EQ(std::string("1000"), host.Run("hostLong().length"));
++  CHECK_EQ(std::string("100000"), host.Run("hostHoles().length"));
++  const double seconds =
++      std::chrono::duration<double>(std::chrono::steady_clock::now() - begin)
++          .count();
++  std::printf("reb host inputs, arrays of length 2^32 - 1, 1000 and 100000: "
++              "%.3f s\n",
++              seconds);
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> arrays =
++      EntitiesOfKind(stream, reb::EntityKind::kArray);
++  CHECK_EQ(3, arrays.size());
++  // The sparse array: five holes, an element, a run of holes the length of
++  // the gap, an element, and the holes to the end. One cell for each run.
++  const EntityRecord sparse = ParseEntity(stream, *arrays[0]);
++  CHECK_EQ(uint64_t{4294967295}, sparse.size);
++  CHECK_EQ(0, sparse.flags & reb::kEntityNoContent);
++  const std::vector<std::string> expected = {
++      "hole*5", "\"five\"", "hole*4294967284", "7", "hole*4"};
++  CHECK(SlotCells(stream, arrays[0]->payload) == expected);
++  // The long array in pieces of a record, whose first words count from 0.
++  const EntityRecord longer = ParseEntity(stream, *arrays[1]);
++  CHECK_EQ(1000, longer.size);
++  uint64_t next = 0;
++  size_t records = 0;
++  for (const HostRecord& record : stream.records) {
++    if (record.kind != reb::kRecordSlots || record.payload != arrays[1]->payload) {
++      continue;
++    }
++    ++records;
++    CHECK_EQ(next, record.words[0]);
++    CHECK_LE(record.words.size(), size_t{201});
++    const std::vector<std::string> cells = Cells(stream, record, 1);
++    for (const std::string& cell : cells) {
++      CHECK_EQ(std::to_string(next * 3), cell);
++      ++next;
++    }
++  }
++  CHECK_EQ(1000, next);
++  CHECK_LE(size_t{5}, records);
++  // 100000 holes are one cell.
++  const std::vector<std::string> holes = {"hole*100000"};
++  CHECK(SlotCells(stream, arrays[2]->payload) == holes);
++}
++
++UNINITIALIZED_TEST(RebHostRecordOfMoreThan255WordsIsContinued) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostCallMany", HostCallMany});
++  host.Open(functions);
++  CHECK_EQ(std::string("699"),
++           host.Run("var args = [];\n"
++                    "for (var i = 0; i < 700; i++) args.push(i);\n"
++                    "hostEcho.apply(null, args)"));
++  CHECK_EQ(std::string("300"),
++           host.Run("hostCallMany(function() { return arguments.length; }, 300)"));
++  const Stream stream = host.Decode();
++  // The call of 700 arguments is 703 words: the first 255 in its record, the
++  // others in two host_more records that name its kind.
++  const std::vector<CallRecord> calls = CallsWithArguments(stream, 700);
++  CHECK_EQ(1, calls.size());
++  CHECK_EQ(std::string("0"), calls[0].args[0]);
++  CHECK_EQ(std::string("699"), calls[0].args[699]);
++  // The entry of 300 arguments the embedder made is 303 words.
++  size_t entries = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEnter)) {
++    const EnterRecord enter = ParseEnter(stream, *record);
++    if (enter.args.size() != 300) continue;
++    ++entries;
++    CHECK_EQ(std::string("299"), enter.args[299]);
++  }
++  CHECK_EQ(1, entries);
++  CHECK_EQ(3, stream.more_records);
++  CHECK_EQ(host.internal()->reb_host_inputs()->continued_records(),
++           stream.more_records);
++  CHECK(!HasLimitCell(stream));
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++
++UNINITIALIZED_TEST(RebHostWasmMemoryArgumentDefinesItsBufferWithTheCall) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostGc", HostGc});
++  host.Open(functions);
++  // Passing the memory itself, with a collection between and during the calls.
++  CHECK_EQ(std::string("131072"),
++           host.Run("var mem = new WebAssembly.Memory({initial: 2});\n"
++                    "hostEcho(mem); hostGc(); hostEcho(mem); hostGc();\n"
++                    "mem.buffer.byteLength"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> buffers =
++      EntitiesOfKind(stream, reb::EntityKind::kBuffer);
++  CHECK_EQ(1, buffers.size());
++  const EntityRecord buffer = ParseEntity(stream, *buffers[0]);
++  CHECK_EQ(131072, buffer.size);
++  CHECK_NE(0, buffer.flags & reb::kEntityNoContent);
++  const std::vector<CallRecord> echoes = CallsWithArguments(stream, 1);
++  CHECK_EQ(2, echoes.size());
++  CHECK_EQ(echoes[0].args[0], echoes[1].args[0]);
++  CHECK(FindEntity(stream, NumberOf(echoes[0].args[0])) != nullptr);
++  // The buffer is defined before the first call that gave the embedder its
++  // memory, by a handle that was still good when it was written.
++  CHECK(buffers[0] < OfKind(stream, reb::kRecordCall)[0]);
++  CHECK_EQ(0, host.internal()->reb_host_inputs()->held_range_count());
++}
++
++UNINITIALIZED_TEST(RebHostCrossingCostDependsOnTheBytesGiven) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("1"), host.Run("hostEcho(1)"));
++  i::RebHostInputs* inputs = host.internal()->reb_host_inputs();
++  CHECK_NOT_NULL(inputs);
++  CHECK_EQ(std::string("1073741824"),
++           host.Run("var mem = new WebAssembly.Memory({initial: 16384});\n"
++                    "var heap = new Uint8Array(mem.buffer);\n"
++                    "heap.length"));
++  // A thousand calls, each with 16 bytes of a Wasm memory of 1 GiB.
++  const uint64_t before = inputs->buffer_bytes_read();
++  const auto begin = std::chrono::steady_clock::now();
++  host.Run("for (var k = 0; k < 1000; k++) {\n"
++           "  hostFill(heap.subarray(4096 * k, 4096 * k + 16), 1);\n"
++           "}");
++  const double microseconds =
++      std::chrono::duration<double, std::micro>(std::chrono::steady_clock::now() -
++                                                begin)
++          .count();
++  const uint64_t read = inputs->buffer_bytes_read() - before;
++  std::printf("reb host inputs, 1000 calls with a 16-byte view of a 1 GiB Wasm "
++              "memory: %.1f microseconds per call, %llu bytes read, %zu ranges "
++              "held\n",
++              microseconds / 1000, static_cast<unsigned long long>(read),
++              inputs->held_range_count());
++  // 16 bytes copied before the call and 16 compared after it, for each call;
++  // never a byte of the memory around them.
++  CHECK_LE(read, uint64_t{1000} * 2 * 16);
++  CHECK_EQ(0, inputs->held_range_count());
++  CHECK_EQ(0, inputs->held_range_bytes());
++  Stream stream = host.Decode();
++  CHECK_EQ(1000, BufferChanges(stream).size());
++  CHECK(BufferMarks(stream).empty());
++  // A view over the limit is not copied, and the stream says so.
++  {
++    i::FlagScope<size_t> limit(&i::v8_flags.reb_recording_max_value_bytes,
++                               size_t{1} << 20);
++    const uint64_t before_large = inputs->buffer_bytes_read();
++    host.Run("hostFill(heap.subarray(0, 4 << 20), 1);");
++    CHECK_EQ(before_large, inputs->buffer_bytes_read());
++  }
++  stream = host.Decode();
++  const std::vector<const HostRecord*> marks = BufferMarks(stream);
++  CHECK_EQ(1, marks.size());
++  CHECK_EQ(0, marks[0]->words[0]);
++  CHECK_EQ(uint64_t{4} << 20, marks[0]->words[1]);
++  CHECK_EQ(1, marks[0]->words[2]);  // too large
++}
++
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++UNINITIALIZED_TEST(RebHostBufferWithAnotherHolderIsWatchedWhereTheEmbedderWasGiven) {
++  Kept kept;
++  g_kept = &kept;
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostKeep", HostKeep});
++  functions.push_back({"hostPoke", HostPoke});
++  functions.push_back({"hostRelease", HostRelease});
++  host.Open(functions);
++  // The embedder is given 64 bytes of a buffer of 4096 and keeps its memory.
++  CHECK_EQ(std::string("4096"),
++           host.Run("var b = new Uint8Array(4096);\n"
++                    "hostKeep(b.subarray(0, 64));\n"
++                    "b.length"));
++  // It writes a byte of the range it was given, then one of the rest; the next
++  // crossing is where the stream looks.
++  host.Run("hostPoke(10, 9);");
++  host.Run("hostPoke(100, 9);");
++  host.Run("hostEcho(1);");
++  const Stream stream = host.Decode();
++  // The rest of the memory is not watched, and the stream says so once.
++  const std::vector<const HostRecord*> marks = BufferMarks(stream);
++  CHECK_EQ(1, marks.size());
++  CHECK_EQ(0, marks[0]->words[0]);
++  CHECK_EQ(4096, marks[0]->words[1]);
++  CHECK_EQ(10, marks[0]->words[2]);  // not watched
++  // The change inside the range is written, whole, where the range is; the
++  // one outside is not.
++  const std::vector<const HostRecord*> changes = BufferChanges(stream);
++  CHECK_EQ(1, changes.size());
++  CHECK_EQ(1, (changes[0]->payload >> 42) & 1);  // 64 bytes: inline
++  CHECK_EQ(0, changes[0]->words[0]);
++  CHECK_EQ(64, changes[0]->words[1]);
++  CHECK_EQ(9, (changes[0]->words[3] >> 16) & 0xff);  // byte 10
++  CHECK_EQ(1, host.internal()->reb_host_inputs()->held_range_count());
++  host.Run("hostRelease();");
++  g_kept = nullptr;
++}
++
++namespace {
++
++void HostDetach(const Info& info) {
++  CHECK(info[0].As<v8::ArrayBuffer>()->Detach(v8::Local<v8::Value>()).FromMaybe(false));
++}
++
++// The buffer in the property `buf` of the object it is given, which it reads
++// through the API: the buffer crosses for the first time by being read.
++void HostDetachChild(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Value> child =
++      info[0].As<v8::Object>()->Get(context, Str(isolate, "buf")).ToLocalChecked();
++  CHECK(child.As<v8::ArrayBuffer>()->Detach(v8::Local<v8::Value>()).FromMaybe(false));
++}
++
++// A key that does not match: the buffer stays, and the call throws.
++void HostDetachWrongKey(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::ArrayBuffer> buffer = info[0].As<v8::ArrayBuffer>();
++  buffer->SetDetachKey(Str(isolate, "right"));
++  v8::TryCatch try_catch(isolate);
++  info.GetReturnValue().Set(
++      buffer->Detach(Str(isolate, "wrong")).FromMaybe(false));
++}
++
++void RejectDetaches(v8::PromiseRejectMessage message) {
++  v8::Local<v8::Value> value = message.GetValue();
++  if (message.GetEvent() == v8::kPromiseRejectWithNoHandler && !value.IsEmpty() &&
++      value->IsArrayBuffer()) {
++    CHECK(value.As<v8::ArrayBuffer>()->Detach(v8::Local<v8::Value>()).FromMaybe(false));
++  }
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostDetachingABufferIsARecord) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostDetach", HostDetach});
++  functions.push_back({"hostDetachChild", HostDetachChild});
++  functions.push_back({"hostDetachWrongKey", HostDetachWrongKey});
++  host.Open(functions);
++  host.isolate()->SetPromiseRejectCallback(RejectDetaches);
++  CHECK_EQ(std::string("0,0,0,8"),
++           host.Run("var a = new ArrayBuffer(4096);\n"
++                    "hostDetach(a);\n"
++                    "var o = {buf: new ArrayBuffer(64)};\n"
++                    "hostDetachChild(o);\n"
++                    "var c = new ArrayBuffer(32);\n"
++                    "Promise.reject(c);\n"
++                    "var d = new ArrayBuffer(8);\n"
++                    "var refused = hostDetachWrongKey(d);\n"
++                    "[a.byteLength, o.buf.byteLength, c.byteLength,\n"
++                    " d.byteLength].join()"));
++  const Stream stream = host.Decode();
++  std::vector<const HostRecord*> detaches;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    if ((record->payload & 0xff) == 18) detaches.push_back(record);
++  }
++  // Three buffers went: one the embedder was given, one it read, one it was
++  // told of by a callback and never crossed before. The refused one is none.
++  CHECK_EQ(3, detaches.size());
++  std::vector<uint64_t> numbers;
++  for (const HostRecord* record : detaches) {
++    const std::vector<std::string> cells = Cells(stream, *record);
++    CHECK_EQ(1, cells.size());
++    CHECK_EQ(std::string("o6."), cells[0].substr(0, 3));
++    CHECK(FindEntity(stream, NumberOf(cells[0])) != nullptr);
++    numbers.push_back(NumberOf(cells[0]));
++  }
++  CHECK_NE(numbers[0], numbers[1]);
++  CHECK_NE(numbers[1], numbers[2]);
++  // The first was defined with its call, before it went.
++  const EntityRecord first = ParseEntity(stream, *FindEntity(stream, numbers[0]));
++  CHECK_EQ(4096, first.size);
++  CHECK_EQ(0, first.flags & reb::kEntityDetached);
++  // The write says it all: no buffer record says the memory is unreadable.
++  for (const HostRecord* record : BufferMarks(stream)) {
++    CHECK_NE(9, record->words[2]);
++  }
++  CHECK(!HasLimitCell(stream));
++}
++
++UNINITIALIZED_TEST(RebHostTerminationDuringACallEndsItsRecord) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostTerminate", HostTerminate});
++  host.Open(functions);
++  CHECK_EQ(std::string("exception "), host.Run("hostTerminate(); 1"));
++  host.isolate()->CancelTerminateExecution();
++  CHECK_EQ(std::string("5"), host.Run("hostEcho(5)"));
++  const Stream stream = host.Decode();
++  CHECK_EQ(std::string("enter3 call return exit enter3 call return exit"),
++           Shape(stream));
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  const ReturnRecord ended = ParseReturn(stream, *returns[0]);
++  CHECK_NE(0, ended.flags & 2);  // terminated: no result
++  CHECK(ended.result.empty());
++  CHECK_NE(0, OfKind(stream, reb::kRecordExit)[0]->payload & 2);
++  CHECK_EQ(std::string("5"), ParseReturn(stream, *returns[1]).result);
++}
++
++UNINITIALIZED_TEST(RebHostSurvivesCollectionsBetweenAndDuringCrossings) {
++  Kept kept;
++  g_kept = &kept;
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostGc", HostGc});
++  functions.push_back({"hostKeep", HostKeep});
++  functions.push_back({"hostPoke", HostPoke});
++  host.Open(functions);
++  CHECK_EQ(std::string("40"),
++           host.Run("var keep = [];\n"
++                    "for (var i = 0; i < 40; i++) {\n"
++                    "  var o = {i: i}; keep.push(o);\n"
++                    "  hostEcho(o, new Uint8Array(512));\n"
++                    "  if (i % 8 == 0) hostGc();\n"
++                    "  hostEcho(o);\n"
++                    "}\n"
++                    "(function() {\n"
++                    "  var b = new Uint8Array(256);\n"
++                    "  hostKeep(b.subarray(0, 32));\n"
++                    "})();\n"
++                    "hostGc(); hostGc();\n"
++                    "hostPoke(5, 1);\n"
++                    "hostEcho(2); hostGc(); hostEcho(3);\n"
++                    "keep.length"));
++  const Stream stream = host.Decode();
++  const std::vector<CallRecord> twos = CallsWithArguments(stream, 2);
++  std::vector<CallRecord> ones = CallsWithArguments(stream, 1);
++  // The objects a collection moved are named by the same entity.
++  CHECK_EQ(41, twos.size());  // the 40 of the loop, and hostPoke
++  std::vector<std::string> names;
++  size_t pairs = 0;
++  for (const CallRecord& call : ones) {
++    if (call.args[0].substr(0, 2) != "o3") continue;
++    CHECK_EQ(twos[pairs].args[0], call.args[0]);
++    names.push_back(call.args[0]);
++    ++pairs;
++  }
++  CHECK_EQ(40, pairs);
++  std::sort(names.begin(), names.end());
++  CHECK(std::adjacent_find(names.begin(), names.end()) == names.end());
++  // The buffer whose memory the embedder kept was collected with the page's
++  // reference to it, and the stream went on.
++  CHECK_EQ(std::string("3"), ones.back().args[0]);
++  g_kept = nullptr;
++}
++
++UNINITIALIZED_TEST(RebHostResizableBufferIsWatchedWhereItIs) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("200000"),
++           host.Run("var rab = new ArrayBuffer(100000, {maxByteLength: 200000});\n"
++                    "var u = new Uint8Array(rab);\n"
++                    "hostFill(u, 70000);\n"
++                    "rab.resize(200000);\n"
++                    "hostFill(u, 150000);\n"
++                    "u.length"));
++  const Stream stream = host.Decode();
++  // The view follows the buffer: at its first call it is 100000 bytes, so the
++  // block at 65536 is the short one; after the buffer grew, it is 200000.
++  std::vector<std::pair<uint64_t, uint64_t>> blocks;
++  for (const HostRecord* record : BufferChanges(stream)) {
++    blocks.push_back({record->words[0], record->words[1]});
++  }
++  const std::vector<std::pair<uint64_t, uint64_t>> expected = {
++      {65536, 34464}, {131072, 65536}};
++  CHECK(blocks == expected);
++  CHECK(BufferMarks(stream).empty());
++}
++
++namespace {
++
++// A page object each of the kinds the stream used to leave out.
++void HostCollections(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::Object> result = v8::Object::New(isolate);
++  v8::Local<v8::Map> map = v8::Map::New(isolate);
++  map->Set(context, Str(isolate, "a"), v8::Integer::New(isolate, 1))
++      .ToLocalChecked();
++  map->Set(context, Str(isolate, "gone"), v8::Integer::New(isolate, 0))
++      .ToLocalChecked();
++  map->Set(context, Str(isolate, "b"), v8::Number::New(isolate, 2.5))
++      .ToLocalChecked();
++  map->Delete(context, Str(isolate, "gone")).Check();
++  v8::Local<v8::Set> set = v8::Set::New(isolate);
++  set->Add(context, v8::Integer::New(isolate, 1)).ToLocalChecked();
++  set->Add(context, Str(isolate, "two")).ToLocalChecked();
++  set->Add(context, v8::Integer::New(isolate, 1)).ToLocalChecked();
++  v8::Local<v8::RegExp> regexp =
++      v8::RegExp::New(context, Str(isolate, "ab+c"),
++                      static_cast<v8::RegExp::Flags>(3))
++          .ToLocalChecked();
++  result->Set(context, Str(isolate, "map"), map).Check();
++  result->Set(context, Str(isolate, "set"), set).Check();
++  result->Set(context, Str(isolate, "re"), regexp).Check();
++  result->Set(context, Str(isolate, "num"), v8::NumberObject::New(isolate, 4.5))
++      .Check();
++  result->Set(context, Str(isolate, "str"),
++              v8::StringObject::New(isolate, Str(isolate, "boxed")))
++      .Check();
++  result->Set(context, Str(isolate, "yes"), v8::BooleanObject::New(isolate, true))
++      .Check();
++  info.GetReturnValue().Set(result);
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostMapSetRegExpAndBoxedPrimitivesHaveContent) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostCollections", HostCollections});
++  host.Open(functions);
++  CHECK_EQ(std::string("2,2"),
++           host.Run("var c = hostCollections(); [c.map.size, c.set.size].join()"));
++  const Stream stream = host.Decode();
++  auto only = [&](reb::EntityKind kind) {
++    const std::vector<const HostRecord*> found = EntitiesOfKind(stream, kind);
++    CHECK_EQ(1, found.size());
++    return found[0];
++  };
++  // A Map: key then value of each entry, in the order they went in; the
++  // deleted one is not there.
++  const HostRecord* map = only(reb::EntityKind::kMap);
++  const EntityRecord map_entity = ParseEntity(stream, *map);
++  CHECK_EQ(2, map_entity.size);
++  CHECK_EQ(0, map_entity.flags);
++  CHECK_EQ(std::string("\"Map\""), map_entity.name);
++  const std::vector<std::string> map_cells = {"\"a\"", "1", "\"b\"", "d2.5"};
++  CHECK(SlotCells(stream, map->payload) == map_cells);
++  // A Set: one cell for each item, once.
++  const HostRecord* set = only(reb::EntityKind::kSet);
++  CHECK_EQ(2, ParseEntity(stream, *set).size);
++  const std::vector<std::string> set_cells = {"1", "\"two\""};
++  CHECK(SlotCells(stream, set->payload) == set_cells);
++  // A RegExp: its source, its flags as the page reads them, lastIndex.
++  const EntityRecord regexp =
++      ParseEntity(stream, *only(reb::EntityKind::kRegExp));
++  CHECK_EQ(std::string("\"RegExp\""), regexp.name);
++  const std::vector<std::string> regexp_extra = {"\"ab+c\"", "\"gi\"", "0"};
++  CHECK(regexp.extra == regexp_extra);
++  CHECK_EQ(0, regexp.flags);
++  // Boxed primitives: the value they hold.
++  const std::vector<const HostRecord*> boxed =
++      EntitiesOfKind(stream, reb::EntityKind::kBoxed);
++  CHECK_EQ(3, boxed.size());
++  std::map<std::string, std::string> held;
++  for (const HostRecord* record : boxed) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    CHECK_EQ(1, entity.extra.size());
++    CHECK_EQ(0, entity.flags);
++    held[entity.name] = entity.extra[0];
++  }
++  CHECK_EQ(std::string("d4.5"), held["\"Number\""]);
++  CHECK_EQ(std::string("\"boxed\""), held["\"String\""]);
++  CHECK_EQ(std::string("true"), held["\"Boolean\""]);
++  CHECK(!HasLimitCell(stream));
++}
++
++namespace {
++
++// The coverage claim of a stream recorded with every flag that would break it
++// off but |broken|, which is on.
++bool ClaimsCoverageWith(const char* broken) {
++  auto on = [&](const char* name) { return std::strcmp(broken, name) == 0; };
++  i::FlagScope<bool> recording(&i::v8_flags.reb_recording,
++                               !on("reb_recording"));
++  i::FlagScope<bool> turbofan(&i::v8_flags.turbofan, on("turbofan"));
++  i::FlagScope<bool> maglev(&i::v8_flags.maglev, on("maglev"));
++  i::FlagScope<bool> fast_api(&i::v8_flags.turbo_fast_api_calls,
++                              on("turbo_fast_api_calls"));
++  i::FlagScope<bool> indexof(&i::v8_flags.fast_api_indexof,
++                             on("fast_api_indexof"));
++  i::FlagScope<bool> iterable(&i::v8_flags.fast_api_iterable_to_list,
++                              on("fast_api_iterable_to_list"));
++#if V8_ENABLE_WEBASSEMBLY
++  i::FlagScope<bool> wasm_fast_api(&i::v8_flags.wasm_fast_api,
++                                   on("wasm_fast_api"));
++#endif
++  const bool guaranteed = i::RebHostInputs::GuaranteesCoverage();
++  if (on("reb_recording")) return guaranteed;
++  RebRing ring(1 << 10);
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  CHECK(v8::SetNativeRecordingSink(isolate, &ring));
++  const Stream stream = DecodeStream(ring.Words());
++  CHECK(!stream.begin.empty());
++  const bool claimed = (stream.begin.back() & kCoversHostInputs) != 0;
++  isolate->Dispose();
++  // What the isolate claims is what the check says.
++  CHECK_EQ(guaranteed, claimed);
++  return claimed;
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostEachOfTheSevenFlagsBreaksTheCoverageClaim) {
++  CHECK(ClaimsCoverageWith("none"));
++  const char* const broken[] = {
++      "reb_recording",
++      "turbofan",
++      "maglev",
++      "turbo_fast_api_calls",
++      "fast_api_indexof",
++      "fast_api_iterable_to_list",
++#if V8_ENABLE_WEBASSEMBLY
++      "wasm_fast_api",
++#endif
++  };
++  for (const char* flag : broken) {
++    if (ClaimsCoverageWith(flag)) {
++      std::fprintf(stderr, "coverage is still claimed with %s on\n", flag);
++      CHECK(false);
++    }
++  }
++}
++
++namespace {
++
++v8::Intercepted MagicGet(v8::Local<v8::Name>,
++                         const v8::PropertyCallbackInfo<v8::Value>& info) {
++  info.GetReturnValue().Set(42);
++  return v8::Intercepted::kYes;
++}
++
++// Answers true by saying nothing, as the name is not "no".
++v8::Intercepted MagicSet(v8::Local<v8::Name> name, v8::Local<v8::Value>,
++                         const v8::PropertyCallbackInfo<v8::Boolean>& info) {
++  v8::String::Utf8Value text(info.GetIsolate(), name);
++  if (*text != nullptr && std::string(*text) == "no") {
++    info.GetReturnValue().Set(false);
++  }
++  return v8::Intercepted::kYes;
++}
++
++void HostMagic(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::ObjectTemplate> object = v8::ObjectTemplate::New(isolate);
++  object->SetHandler(v8::NamedPropertyHandlerConfiguration(MagicGet, MagicSet));
++  info.GetReturnValue().Set(
++      object->NewInstance(isolate->GetCurrentContext()).ToLocalChecked());
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostInterceptedWriteAnswersTrueUnlessTheCallbackSaysNot) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostMagic", HostMagic});
++  host.Open(functions);
++  CHECK_EQ(std::string("42"),
++           host.Run("var m = hostMagic(); m.yes = 1; m.no = 2; m.yes"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  CHECK_EQ(calls.size(), returns.size());
++  std::map<std::string, std::string> answers;
++  for (size_t i = 0; i < calls.size(); ++i) {
++    const CallRecord call = ParseCall(stream, *calls[i]);
++    if (call.args.size() != 1) continue;  // the setters take the value
++    answers[call.key] = ParseReturn(stream, *returns[i]).result;
++  }
++  CHECK_EQ(std::string("true"), answers["\"yes\""]);
++  CHECK_EQ(std::string("false"), answers["\"no\""]);
++}
++
++namespace {
++
++// Allows every other access.
++bool GuardCheck(v8::Local<v8::Context>, v8::Local<v8::Object>,
++                v8::Local<v8::Value>) {
++  return g_host->counter++ % 2 == 0;
++}
++
++void HostGuarded(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::ObjectTemplate> object = v8::ObjectTemplate::New(isolate);
++  object->SetAccessCheckCallback(GuardCheck);
++  object->Set(isolate, "secret", v8::Integer::New(isolate, 5));
++  info.GetReturnValue().Set(
++      object->NewInstance(isolate->GetCurrentContext()).ToLocalChecked());
++}
++
++size_t g_limit_calls = 0;
++
++size_t RaiseLimit(void*, size_t current, size_t) {
++  ++g_limit_calls;
++  return current * 2;
++}
++
++void HostLimitCalls(const Info& info) {
++  info.GetReturnValue().Set(static_cast<double>(g_limit_calls));
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostAccessChecksAreAskedAndAnswered) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostGuarded", HostGuarded});
++  host.Open(functions);
++  // A refused access throws a TypeError at the page, which catches it.
++  host.Run("var g = hostGuarded();\n"
++           "var seen = [];\n"
++           "for (var i = 0; i < 4; i++) {\n"
++           "  try { seen.push(g.secret); } catch (e) { seen.push('refused'); }\n"
++           "}\n"
++           "seen.length");
++  const Stream stream = host.Decode();
++  // Every answer is a record: the object asked about, and 1 or 0. They
++  // alternate, as the embedder's check does.
++  std::vector<const HostRecord*> asked;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) == 16) asked.push_back(record);
++  }
++  CHECK_LE(4, asked.size());
++  CHECK_EQ(static_cast<size_t>(g_host->counter), asked.size());
++  for (size_t i = 0; i < asked.size(); ++i) {
++    const std::vector<std::string> cells = Cells(stream, *asked[i]);
++    CHECK_EQ(2, cells.size());
++    CHECK_EQ(std::string("o"), cells[0].substr(0, 1));
++    CHECK_EQ(std::string(i % 2 == 0 ? "1" : "0"), cells[1]);
++  }
++}
++
++UNINITIALIZED_TEST(RebHostNearHeapLimitAnswerIsRecorded) {
++  g_limit_calls = 0;
++  RebHost host(true, nullptr, 1 << 14, size_t{32} << 20);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostLimitCalls", HostLimitCalls});
++  host.Open(functions);
++  host.isolate()->AddNearHeapLimitCallback(RaiseLimit, nullptr);
++  host.Run("var keep = [];\n"
++           "for (var i = 0; i < 1500 && hostLimitCalls() == 0; i++) {\n"
++           "  keep.push(new Array(50000).fill(i));\n"
++           "}");
++  CHECK_LT(0, g_limit_calls);
++  const Stream stream = host.Decode();
++  size_t asked = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordCallback)) {
++    if ((record->payload & 0xffff) != 17) continue;
++    ++asked;
++    // The heap limit now, the one it started with, and the answer.
++    const std::vector<std::string> cells = Cells(stream, *record);
++    CHECK_EQ(3, cells.size());
++    CHECK_EQ(std::stoull(cells[0]) * 2, std::stoull(cells[2]));
++  }
++  CHECK_EQ(g_limit_calls, asked);
++}
++
++UNINITIALIZED_TEST(RebHostACrossingWhileTheRecorderWritesIsCounted) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions());
++  CHECK_EQ(std::string("1"), host.Run("hostEcho(1)"));
++  i::RebHostInputs* inputs = host.internal()->reb_host_inputs();
++  CHECK_NOT_NULL(inputs);
++  // While the recorder writes, what it reads is not a crossing; one that
++  // happens then is not silently lost.
++  inputs->set_busy(true);
++  CHECK_EQ(std::string("2"), host.Run("hostEcho(2)"));
++  inputs->set_busy(false);
++  CHECK_EQ(std::string("3"), host.Run("hostEcho(3)"));
++  const Stream stream = host.Decode();
++  std::vector<const HostRecord*> lost;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordRead)) {
++    if ((record->payload & 0xff) == 11) lost.push_back(record);
++  }
++  CHECK_EQ(1, lost.size());
++  CHECK_EQ(1, lost[0]->words.size());
++  CHECK_LE(2, lost[0]->words[0]);  // the script's entry and the call
++  // The crossing that was lost has no record, and the one after it has, with
++  // the count before it.
++  const std::vector<CallRecord> ones = CallsWithArguments(stream, 1);
++  CHECK_EQ(2, ones.size());
++  CHECK_EQ(std::string("1"), ones[0].args[0]);
++  CHECK_EQ(std::string("3"), ones[1].args[0]);
++  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
++  CHECK(lost[0] < calls.back());
++}
++
 +// --- Replay ----------------------------------------------------------------------------
 +//
 +// A replay runs the page's code again with nothing of the embedder in the
@@ -7485,10 +9082,11 @@ index 0000000..6197ecf
 +      while (i < words.size()) {
 +        if (reb::CellTag(words[i]) ==
 +            static_cast<uint8_t>(reb::Tag::kHole)) {
++          index += std::max<uint64_t>(1, reb::CellData(words[i]));
 +          ++i;
-+        } else {
-+          array->Set(context, index, Value(words, &i)).Check();
++          continue;
 +        }
++        array->Set(context, index, Value(words, &i)).Check();
 +        ++index;
 +      }
 +    }

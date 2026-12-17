@@ -64,7 +64,8 @@ CLASSES = {
 # Where each kind of mechanism is anchored, so a hook that is deleted shows up.
 ANCHORS = {
     "entry": ("src/execution/execution.cc", "RebHostEntry"),
-    "buffer": ("src/execution/reb-host-inputs.cc", "RebHostInputs::CompareBuffer"),
+    "buffer": ("src/execution/reb-host-inputs.cc", "RebHostInputs::CompareWatched"),
+    "detach": ("src/api/api.cc", "RebHostInputs::NoteBufferDetach"),
     "settle": ("src/api/api.cc", "RebHostInputs::NoteSettle"),
 }
 
@@ -290,7 +291,7 @@ table("ArrayBuffer", {
     "WasDetached": u(RETURNS_BOOL),
     "IsImmutable": u(RETURNS_BOOL),
     "CopyArrayBufferBytes": u("copies bytes out; nothing changes in the page"),
-    "Detach": r('buffer'),
+    "Detach": r('detach'),
     "SetDetachKey": r('ArrayBuffer::SetDetachKey'),
     "GetBackingStore": r('buffer'),
     "IsResizableByUserJavaScript": u(RETURNS_BOOL),
@@ -415,7 +416,7 @@ def recorded_literal_exists(api_text, literal):
         if found < 0:
             return False
         before = api_text[max(0, found - 160):found]
-        if re.search(r"RebApiScope|RebNoteContextWrite\(|RebNoteGlobalReuse\(", before):
+        if re.search(r"\bRebApi\b|RebApiScope|RebNoteContextWrite\(|RebNoteGlobalReuse\(", before):
             return True
         start = found + 1
 

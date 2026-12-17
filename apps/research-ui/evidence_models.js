@@ -549,3 +549,69 @@
           typeof value.events_limited === 'boolean' && typeof value.network_events_limited === 'boolean' &&
           (value.malformed_lines === undefined || (Number.isSafeInteger(value.malformed_lines) && value.malformed_lines >= 0));
       }
+
+      // The completeness verdict of an ended session (GET
+      // /api/session/completeness) as the status bar's chip. The backend
+      // decides; this words it. Each verdict is a plain phrase beside a tone,
+      // and the panel lists what is missing, worst first, so the word is never
+      // the only channel: a lost record, a record that is not shown and a
+      // switch left off on purpose each carry their own label.
+      const COMPLETENESS_VERDICTS = {
+        complete: {text: 'Capture complete', tone: 'ok',
+          detail: 'Every record this capture produced is in the session folder.'},
+        // Whole, not a warning: the session's own settings (browser-internal and
+        // extension traffic are off by default) left things out on purpose, and
+        // nothing it captured is missing. Same word and tone as `complete`; the
+        // panel, one click away, lists what was left out and says so.
+        complete_with_named_exclusions: {text: 'Capture complete', tone: 'ok',
+          detail: 'Every record this capture produced is here. Nothing is missing: what is listed below was left out on purpose by this session\'s own settings.',
+          name: 'what was left out on purpose is listed in its panel'},
+        unproven: {text: 'Not proven complete', tone: 'limit',
+          detail: 'Nothing is proven lost, but records that would show the capture is whole are missing or disagree. Do not read this session as complete.'},
+        incomplete: {text: 'Capture incomplete', tone: 'loss',
+          detail: 'Evidence was lost. What is missing is listed.'}
+      };
+      const COMPLETENESS_CERTAINTY = {
+        loss: {rank: 0, prefix: 'Lost', tone: 'loss'},
+        unproven: {rank: 1, prefix: 'Not shown', tone: 'limit'},
+        exclusion: {rank: 2, prefix: 'Left out', tone: undefined}
+      };
+      const COMPLETENESS_ROWS = 12;
+
+      // The answer when it is one this chip can word: a known verdict and a
+      // list of causes that each name a certainty, a code and a message.
+      function isCompletenessAnswer(value) {
+        return isPlainObject(value) && Object.hasOwn(COMPLETENESS_VERDICTS, value.verdict) && Array.isArray(value.causes) &&
+          value.causes.every(cause => isPlainObject(cause) && Object.hasOwn(COMPLETENESS_CERTAINTY, cause.certainty) &&
+            typeof cause.code === 'string' && /^[a-z0-9_]{1,80}$/.test(cause.code) && typeof cause.message === 'string');
+      }
+
+      // `read` is {status: 'loading' | 'ready' | 'failed', answer, reason}. A
+      // failed read keeps the last answer it had, so the chip never replaces a
+      // verdict with an apology.
+      function completenessStatusChip(read) {
+        const answer = isCompletenessAnswer(read?.answer) ? read.answer : null;
+        if (!answer) {
+          const failed = read?.status === 'failed';
+          return {key: 'completeness-unread', tone: 'neutral', text: failed ? 'Completeness not read' : 'Checking completeness…',
+            name: failed ? 'Capture completeness could not be read' : 'Reading capture completeness',
+            description: failed ? `The session's completeness verdict could not be read${read.reason ? `: ${read.reason}` : ''}. Evidence is unchanged.`
+              : 'Reading whether this session holds everything its capture produced.'};
+        }
+        const verdict = COMPLETENESS_VERDICTS[answer.verdict];
+        const causes = answer.causes
+          .map((cause, index) => ({cause, index, kind: COMPLETENESS_CERTAINTY[cause.certainty]}))
+          .sort((a, b) => a.kind.rank - b.kind.rank || a.index - b.index);
+        const rows = causes.slice(0, COMPLETENESS_ROWS).map(({cause, kind}) => {
+          const row = {label: `${kind.prefix}: ${cause.code.replaceAll('_', ' ')}`, detail: cause.message};
+          if (kind.tone) row.tone = kind.tone;
+          if (typeof cause.count === 'string' && /^(?:0|[1-9][0-9]{0,19})$/.test(cause.count)) row.count = BigInt(cause.count);
+          return row;
+        });
+        const notes = [];
+        if (typeof answer.qualifier === 'string' && answer.qualifier) notes.push(`${answer.qualifier[0].toUpperCase()}${answer.qualifier.slice(1)}.`);
+        if (causes.length > rows.length) notes.push(`${RebEvidenceChips.formatCount(causes.length - rows.length)} more are not listed here.`);
+        return {key: 'completeness', tone: verdict.tone, text: verdict.text, prefer: 'above',
+          name: `Capture completeness: ${verdict.text.toLowerCase()}${verdict.name ? `, ${verdict.name}` : ''}${answer.qualifier ? `, ${answer.qualifier}` : ''}`,
+          breakdown: {title: 'Capture completeness', scope: 'this session', detail: verdict.detail, rows, note: notes.join(' ')}};
+      }

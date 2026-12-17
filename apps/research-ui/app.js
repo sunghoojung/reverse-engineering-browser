@@ -224,6 +224,19 @@
           name: `Connection: ${label}`, facts: {title: 'Connection', rows}}]);
         elements.broker.dataset.state = tone;
         renderStatusGaps();
+        renderStatusCompleteness();
+      }
+
+      // An ended session's completeness verdict beside the gap chip, in plain
+      // words, with what is missing in its panel. A session still capturing
+      // has no verdict to show yet, so the slot stays empty.
+      function renderStatusCompleteness() {
+        const chips = globalThis.RebEvidenceChips;
+        if (!chips || !elements.completeness || typeof completenessStatusChip !== 'function' || typeof noteSessionCompleteness !== 'function' || typeof endedSessionShown !== 'function') return;
+        noteSessionCompleteness();
+        const show = endedSessionShown();
+        chips.renderChips(elements.completeness, show ? [completenessStatusChip(state.completeness)] : []);
+        elements.completeness.hidden = !show;
       }
 
       // The gap chip covers the summaries' scope (the whole stored capture

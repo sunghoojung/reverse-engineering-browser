@@ -473,12 +473,14 @@ void NativeProbeTransport::EmitGeneratedArtifact(const NativeArtifactKind kind,
 }
 
 NativeProbeTransport::WasmRecordBatch::WasmRecordBatch() = default;
-
-NativeProbeTransport::WasmRecordBatch::~WasmRecordBatch() {
-  Send();
-}
+NativeProbeTransport::WasmRecordBatch::~WasmRecordBatch() = default;
 
 void NativeProbeTransport::WasmRecordBatch::Send() {
+  base::AutoLock hold(lock);
+  SendLocked();
+}
+
+void NativeProbeTransport::WasmRecordBatch::SendLocked() {
   if (records.empty())
     return;
   if (host)
@@ -486,50 +488,73 @@ void NativeProbeTransport::WasmRecordBatch::Send() {
   records.clear();
 }
 
+NativeProbeTransport::WasmRecordBatchOwner::WasmRecordBatchOwner()
+    : batch(std::make_shared<WasmRecordBatch>()) {}
+
+NativeProbeTransport::WasmRecordBatchOwner::~WasmRecordBatchOwner() {
+  batch->Send();
+}
+
+// Runs on the IO thread, which keeps running while a page computes.
+void NativeProbeTransport::SendOverdueWasmRecords(const std::shared_ptr<WasmRecordBatch>& batch) {
+  WasmRecordBatch& overdue = *batch;
+  base::AutoLock hold(overdue.lock);
+  overdue.deadline_posted = false;
+  overdue.SendLocked();
+}
+
 void NativeProbeTransport::AppendWasmRecord(const mojo::SharedRemote<mojom::NativeProbeHost>& host,
                                             const std::uint64_t epoch,
                                             mojom::NativeWasmRecordPtr record) {
-  auto* batch = wasm_batches_.Get();
-  if (!batch) {
-    wasm_batches_.Set(std::make_unique<WasmRecordBatch>());
-    batch = wasm_batches_.Get();
+  auto* owner = wasm_batches_.Get();
+  if (!owner) {
+    wasm_batches_.Set(std::make_unique<WasmRecordBatchOwner>());
+    owner = wasm_batches_.Get();
   }
-  // A batch carries one configuration: an older one's records go first, and
-  // the browser refuses them as it refuses any stale record.
-  if (batch->epoch != epoch)
-    batch->Send();
-  // A batch goes to the remote its first record was recorded with.
-  if (batch->records.empty())
-    batch->host = host;
-  batch->epoch = epoch;
-  batch->records.push_back(std::move(record));
-  if (batch->records.size() >= kWasmRecordsPerMessage) {
-    batch->Send();
-    return;
+  WasmRecordBatch& batch = *owner->batch;
+  bool post_deadline = false;
+  {
+    base::AutoLock hold(batch.lock);
+    // A batch carries one configuration: an older one's records go first, and
+    // the browser refuses them as it refuses any stale record.
+    if (batch.epoch != epoch)
+      batch.SendLocked();
+    // A batch goes to the remote its first record was recorded with.
+    if (batch.records.empty())
+      batch.host = host;
+    batch.epoch = epoch;
+    batch.records.push_back(std::move(record));
+    if (batch.records.size() >= kWasmRecordsPerMessage) {
+      batch.SendLocked();
+      return;
+    }
+    post_deadline = !batch.deadline_posted;
+    batch.deadline_posted = true;
   }
-  if (batch->flush_posted)
-    return;
-  // The rest go when the task that recorded them ends. The flush must run on
-  // this thread, whose batch it sends, so a thread without a task runner of
-  // its own sends each record at once.
-  if (!base::SingleThreadTaskRunner::HasCurrentDefault()) {
-    batch->Send();
-    return;
+  if (post_deadline) {
+    blink::Platform::Current()->GetIOTaskRunner()->PostDelayedTask(
+        FROM_HERE, base::BindOnce(&NativeProbeTransport::SendOverdueWasmRecords, owner->batch),
+        kWasmRecordHold);
   }
-  batch->flush_posted = true;
+  // The rest go when the task that recorded them ends, well within the hold
+  // for an ordinary task. The flush runs on this thread, whose batch it sends;
+  // a thread without a task runner of its own has the deadline.
+  if (batch.flush_posted || !base::SingleThreadTaskRunner::HasCurrentDefault())
+    return;
+  batch.flush_posted = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(FROM_HERE, base::BindOnce([] {
                                                                 auto* const posted =
                                                                     Get().wasm_batches_.Get();
                                                                 if (!posted)
                                                                   return;
-                                                                posted->flush_posted = false;
-                                                                posted->Send();
+                                                                posted->batch->flush_posted = false;
+                                                                posted->batch->Send();
                                                               }));
 }
 
 void NativeProbeTransport::FlushWasmRecords() {
-  if (auto* const batch = wasm_batches_.Get())
-    batch->Send();
+  if (auto* const owner = wasm_batches_.Get())
+    owner->batch->Send();
 }
 
 mojo::SharedRemote<mojom::NativeProbeHost>* NativeProbeTransport::HostForCurrentSequence() {

@@ -327,15 +327,19 @@ void RuntimeCreatorAdmission() {
   assert(reb::mojom::NativeProbeHost::artifacts == before);
   assert(sink.RuntimeScriptSourceNeeded(7, 9));
   assert(Drain(queue) == reb::kNativeProbeQueueCapacity);
-  for (unsigned index = 0; index < 16; ++index) {
+  // No refused capture counts as sent, so the first admitted one is.
+  constexpr std::size_t kSnapshots = reb::kRuntimeTypedArrayMaxSnapshots;
+  for (std::size_t index = 0; index < kSnapshots; ++index) {
+    bytes[0] = static_cast<std::uint8_t>(index);
     sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
     assert(One(queue).header.type == reb::NativeProbeType::kApiCall);
   }
-  assert(reb::mojom::NativeProbeHost::artifacts == before + 16);
+  assert(reb::mojom::NativeProbeHost::artifacts == before + kSnapshots);
   assert(!sink.RuntimeScriptSourceNeeded(7, 9));
+  bytes[0] = 255;
   sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
   assert(One(queue).header.type == reb::NativeProbeType::kArtifactCaptureFailed);
-  assert(reb::mojom::NativeProbeHost::artifacts == before + 16);
+  assert(reb::mojom::NativeProbeHost::artifacts == before + kSnapshots);
   transport.Disable();
   std::cout << "PASS runtime artifact requires creator admission; full-ring retries preserve "
                "source and snapshot budgets\n";
@@ -368,6 +372,7 @@ void RuntimeScriptProvenance() {
   assert(!sink.RuntimeScriptSourceNeeded(7, 9));
   assert(sink.RuntimeScriptSourceNeeded(10, 9));
   script.source = {};
+  bytes[0] = 1;
   sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/script.js", bytes, script);
   One(queue);
   assert(reb::mojom::NativeProbeHost::artifacts == before + 2);
@@ -449,17 +454,30 @@ void RuntimeKeepList() {
   assert(Drain(queue) == 0);
   capture(256);
   One(queue);
+  // A script that fills the same buffer again is represented by the copy this
+  // thread sent, however often: it records nothing and spends no snapshot.
+  for (unsigned i = 0; i < 1000; ++i)
+    capture(256);
+  assert(Drain(queue) == 0);
+  // Another script's buffer is its own, whatever it holds.
+  script.script_id = 12;
+  capture(256);
+  One(queue);
+  script.script_id = 14;
   // Same numeric script in another context is not the observed script.
   sink.CaptureRuntimeTypedArray(99, 8, "fixture://owned/script.js", bytes, script);
   assert(Drain(queue) == 0);
-  for (unsigned i = 4; i < 16; ++i)
+  for (std::size_t i = 5; i < reb::kRuntimeTypedArrayMaxSnapshots; ++i) {
+    bytes[0] = static_cast<std::uint8_t>(i);
     capture(256);
-  assert(Drain(queue) == 12);
+  }
+  assert(Drain(queue) == reb::kRuntimeTypedArrayMaxSnapshots - 5);
+  bytes[0] = 255;
   capture(256);
   const auto limited = One(queue);
   assert(std::string(reinterpret_cast<const char*>(limited.inline_payload.data()),
                      limited.header.payload_size) == "runtime_typed_array_session_limit");
-  assert(reb::mojom::NativeProbeHost::artifacts == before + 16);
+  assert(reb::mojom::NativeProbeHost::artifacts == before + reb::kRuntimeTypedArrayMaxSnapshots);
   Configure(queue, 43);
   assert(
       !sink.RegisterRuntimeScriptObservation(generation, 7, 14, Observation::kStaticDispatchLoop));
@@ -469,26 +487,57 @@ void RuntimeKeepList() {
   sink.SetEmitters(&AcceptRuntimeEvent, &CaptureRuntimeMetadata, 44,
                    reb::NativeProbeCategoryMask(reb::NativeProbeCategory::kVm), kForever);
   captured_runtime_url.clear();
+  // Each name below labels its own buffer: a repeat would not be sent.
+  const auto next = [&] { ++bytes[1]; };
   sink.CaptureRuntimeTypedArray(7, 8, "", bytes, script);
   assert(captured_runtime_url == "script://14");
+  next();
   sink.CaptureRuntimeTypedArray(7, 8, "https://user:password@owned.test/vm.js?token=secret#private",
                                 bytes, script);
   assert(captured_runtime_url == "https://owned.test/vm.js");
   captured_runtime_url.clear();
+  next();
   sink.CaptureRuntimeTypedArray(7, 8, "blob:https://user:password@host/id?token=1#private", bytes,
                                 script);
   assert(captured_runtime_url == "blob:https://host/id");
   captured_runtime_url.clear();
+  next();
   sink.CaptureRuntimeTypedArray(7, 8, "BLOB:http://host/worker.js", bytes, script);
   assert(captured_runtime_url == "blob:http://host/worker.js");
+  // A page can label its script with any text. A label that is not a plain
+  // page URL is never stored, and its buffer is named by the script's id.
   for (const std::string_view unsafe :
        {"DATA:text/javascript,secret", "JAVASCRIPT:secret", "//user:password@host/path",
         "https:user:password@host/path", "data://source-code", "blob:file://host/id",
-        "blob:blob:https://host/id", "script://source-text", "script://14/extra"}) {
+        "blob:blob:https://host/id", "script://source-text", "script://14/extra", "vm.js",
+        "webpack-internal:///./vm.js", "two words"}) {
+    next();
     captured_runtime_url.clear();
     sink.CaptureRuntimeTypedArray(7, 8, unsafe, bytes, script);
+    assert(captured_runtime_url == "script://14");
+  }
+  // The browser's and extensions' own scripts are not page evidence.
+  for (const std::string_view browser_owned :
+       {"chrome://newtab/app.js", "CHROME-UNTRUSTED://frame/a.js", "chrome-extension://id/c.js",
+        "brave://newtab/app.js", "devtools://devtools/a.js", "extensions::utils", "v8/LoadTimes"}) {
+    next();
+    captured_runtime_url.clear();
+    sink.CaptureRuntimeTypedArray(7, 8, browser_owned, bytes, script);
     assert(captured_runtime_url.empty());
   }
+  // Repeat checks hash only so much content. Past that a repeat is sent again
+  // and spends a snapshot, so the session limit still ends the work.
+  const std::vector<std::uint8_t> large(64U * 1024U * 1024U);
+  const auto sends_large = [&] {
+    captured_runtime_url.clear();
+    sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/script.js", large, script);
+    return !captured_runtime_url.empty();
+  };
+  assert(sends_large());
+  assert(!sends_large());
+  assert(!sends_large());
+  assert(sends_large());
+  sink.ReleaseArtifactCredit(2 * large.size());
   const auto active_generation = sink.RuntimeCaptureGeneration();
   for (std::uint64_t i = 1; i <= 64; ++i) {
     assert(sink.RegisterRuntimeScriptObservation(active_generation, 7, i,
@@ -500,8 +549,8 @@ void RuntimeKeepList() {
   assert(sink.RuntimeCaptureGeneration() == 0);
   assert(!sink.RegisterRuntimeScriptObservation(active_generation, 7, 1,
                                                 Observation::kCapturedVmCandidate));
-  std::cout << "PASS runtime keep-list three rows, floor, cap, exact scope, stale observations and "
-               "sanitized URL\n";
+  std::cout << "PASS runtime keep-list three rows, floor, repeats, cap, exact scope, stale "
+               "observations and sanitized URL\n";
 }
 
 reb::RuntimeBufferFrameFact Fact(const bool builtin,
@@ -610,6 +659,7 @@ void RuntimeSourceFeed() {
   assert(One(queue).header.type == reb::NativeProbeType::kApiCall);
   const auto likely_id = script_id - 1U;
   reb::NativeRuntimeScript again{likely_id, false, {}};
+  buffer[0] = 1;
   sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/script.js", std::span(buffer).first(32),
                                 again);
   assert(One(queue).header.type == reb::NativeProbeType::kApiCall);
@@ -873,7 +923,8 @@ void RuntimeCheckpointQueue() {
     ++copies;
   });
   assert(One(events).header.type == reb::NativeProbeType::kArtifactCaptureFailed && copies == 1);
-  for (unsigned i = 0; i < 16; ++i)
+  constexpr std::size_t kPlaces = reb::NativeRuntimeSnapshotQueue<Snapshot>::kMaxEntries;
+  for (std::size_t i = 0; i < kPlaces; ++i)
     assert(pending.Push({current, 100, bytes}));
   assert(!pending.Push({current, 100, bytes}));
   // No checkpoint before teardown: omit, release all retained owners, no copy.
@@ -881,13 +932,13 @@ void RuntimeCheckpointQueue() {
   pending.Drain([&](Snapshot item) {
     sink.RecordRuntimeBufferOmission(item.generation, 8, "runtime_buffer_checkpoint_unavailable");
   });
-  assert(Drain(events) == 16 && retained.expired() && copies == 1);
+  assert(Drain(events) == kPlaces && retained.expired() && copies == 1);
   // Growing a Wasm memory empties every earlier view of it. Emptied entries
   // give their places back when a live one needs one, and only they do.
   assert(!pending.Contains([](const Snapshot&) { return true; }));
   auto live = std::make_shared<std::array<std::uint8_t, 32>>();
   std::vector<std::uint64_t> kept;
-  for (std::uint64_t script = 0; script < 16; ++script)
+  for (std::uint64_t script = 0; script < kPlaces; ++script)
     assert(pending.Push({current, script, live, script % 4 != 3}));
   assert(!pending.CanRetain());
   pending.DrainIf([](const Snapshot& item) { return item.detached; },
@@ -896,16 +947,20 @@ void RuntimeCheckpointQueue() {
                     sink.RecordRuntimeBufferOmission(item.generation, 8,
                                                      "runtime_buffer_wasm_memory_grown");
                   });
-  assert(Drain(events) == 12 && pending.size() == 4);
+  assert(Drain(events) == kPlaces / 4 * 3 && pending.size() == kPlaces / 4);
   assert(pending.Contains([](const Snapshot& item) { return item.allocator_script == 15; }) &&
          !pending.Contains([](const Snapshot& item) { return item.allocator_script == 14; }));
   assert(pending.Push({current, 99, live}));
   pending.Drain([&](Snapshot item) { kept.push_back(item.allocator_script); });
   std::sort(kept.begin(), kept.end());
-  assert((kept == std::vector<std::uint64_t>{3, 7, 11, 15, 99}) && pending.size() == 0);
+  std::vector<std::uint64_t> expected;
+  for (std::uint64_t script = 3; script < kPlaces; script += 4)
+    expected.push_back(script);
+  expected.push_back(99);
+  assert(kept == expected && pending.size() == 0);
   transport.Disable();
   std::cout << "PASS native checkpoint queue: later writes, allocator identity, disable/session, "
-               "detach, teardown, the sixteen-entry limit and places dead entries give back\n";
+               "detach, teardown, the entry limit and places dead entries give back\n";
 }
 
 void DisabledExpiredAndMalformed() {
@@ -2064,9 +2119,9 @@ void NativeWasmEveryRecord() {
 }
 
 // The transport sends a thread's Wasm records in batches: a full one at once,
-// the rest when the task that recorded them ends, and all of them before any
-// other message of that thread, so each thread's messages keep their order.
-// A thread that exits sends what it holds.
+// the rest when the task that recorded them ends or after a short hold if it
+// does not, and all of them before any other message of that thread, so each
+// thread's messages keep their order. A thread that exits sends what it holds.
 void NativeWasmRecordBatches() {
   using Host = reb::mojom::NativeProbeHost;
   const auto owned_queue = std::make_unique<NativeProbeQueue>();
@@ -2128,12 +2183,72 @@ void NativeWasmRecordBatches() {
       record();
   }).join();
   assert((sizes() == std::vector<std::size_t>{512, 512, 76, 2, 0, 3}));
+  // A task that never ends still hands its records over: the IO thread sends
+  // what the batch holds after a short hold, whatever the page is doing.
+  static_cast<void>(base::RunIoTasks());
+  assert(sent().size() == 6);
+  base::test_posted_tasks.clear();
+  for (int index = 0; index < 94; ++index)
+    record();
+  assert(sent().size() == 6);
+  // One deadline for the batch, not one per record.
+  assert((base::RunIoTasks() == std::vector<std::int64_t>{20}));
+  assert((sizes() == std::vector<std::size_t>{512, 512, 76, 2, 0, 3, 94}));
+  // The same task's later records get a deadline of their own.
+  record();
+  assert(base::RunIoTasks().size() == 1);
+  assert((sizes() == std::vector<std::size_t>{512, 512, 76, 2, 0, 3, 94, 1}));
+  // Nothing held, nothing sent: the task's own flush finds the batch empty.
+  base::RunPostedTasks();
+  assert(sent().size() == 8);
+  // A thread without a task runner has no task end, so it has the deadline.
+  std::thread([&] {
+    base::test_has_task_runner = false;
+    record();
+    record();
+    assert(sent().size() == 8);
+    static_cast<void>(base::RunIoTasks());
+    assert(sizes().back() == 2);
+  }).join();
+  assert(sent().size() == 9);
+  // A deadline can outlive the thread whose records it was set for.
+  std::thread(record).join();
+  assert(sizes().back() == 1);
+  static_cast<void>(base::RunIoTasks());
+  assert(sent().size() == 10);
+  // Both threads send while the page records: none lost, none out of order.
+  {
+    const std::lock_guard<std::mutex> hold(Host::sent_lock);
+    Host::sent.clear();
+  }
+  std::atomic<bool> recording{true};
+  std::thread io([&] {
+    while (recording.load())
+      static_cast<void>(base::RunIoTasks());
+  });
+  constexpr std::size_t kConcurrent = 20'000;
+  for (std::size_t index = 0; index < kConcurrent; ++index)
+    record();
+  recording = false;
+  io.join();
+  static_cast<void>(base::RunIoTasks());
+  std::size_t arrived = 0;
+  previous = 0;
+  for (const auto& batch : sent()) {
+    for (const auto sequence : batch) {
+      assert(sequence > previous);
+      previous = sequence;
+      ++arrived;
+    }
+  }
+  assert(arrived == kConcurrent);
   Drain(queue);
   sink.SetNativeWasmSampleBudgetPolicy({});
   transport.Disable();
   base::test_posted_tasks.clear();
   std::cout << "PASS native Wasm record batches: full batches at once, the rest when the task "
-               "ends, before any other message of the thread, and on thread exit\n";
+               "ends or the hold passes, before any other message of the thread, and on thread "
+               "exit\n";
 }
 
 std::string ScopeGapReason(const NativeProbeEvent& event) {

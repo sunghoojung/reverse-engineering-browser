@@ -31,6 +31,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
 #include "brave/components/reverse_engineering_browser/browser/native_response_body_capture.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
+#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "crypto/hash.h"
 #include "services/network/public/cpp/data_element.h"
 #include "services/network/public/cpp/resource_request.h"
@@ -49,7 +50,6 @@ bool SameEventBytes(const NativeProbeEvent& left, const NativeProbeEvent& right)
 }
 
 constexpr std::size_t kRuntimeTypedArrayMinBytes = 32;
-constexpr std::size_t kRuntimeTypedArrayMaxSnapshots = 16;
 constexpr std::uint64_t kExpiryFlushLeadNs = 250'000'000;
 // Live guest documents bound per session across all renderers.
 constexpr std::size_t kGuestBindingLimit = 16;
@@ -546,7 +546,7 @@ void NativeArtifactCaptureSink::CaptureRuntimeTypedArray(
                  "allocating_script_unavailable", NativeProbeCategory::kVm);
       return;
     }
-    if (allocating_scripts_.size() >= kRuntimeTypedArrayMaxSnapshots) {
+    if (allocating_scripts_.size() >= kRuntimeTypedArraySessionSnapshots) {
       EmitResult(NativeProbeType::kArtifactCaptureFailed, 0, 0, frame_id,
                  "allocating_script_registry_limit", NativeProbeCategory::kVm);
       return;
@@ -774,8 +774,11 @@ void NativeArtifactCaptureSink::CaptureNativeGuest(const NativeGuestCapture& cap
       const auto id = CaptureGeneratedArtifactInternal(
           kind, origin, creator, capture.execution_context_id, dispatch.header.frame_id,
           capture.source_url, mojo_base::BigBuffer(bytes), parent, true);
+      // A stream can already have failed on its first frame, before this
+      // receipt existed for it to settle.
       if (id)
-        guest_receipts_.emplace(id, GuestReceipt::kPending);
+        guest_receipts_.emplace(
+            id, pending_.contains(id) ? GuestReceipt::kPending : GuestReceipt::kRejected);
       return id;
     };
     group->module_id =
@@ -1473,7 +1476,7 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
   }
   if (is_runtime_typed_array &&
       runtime_typed_array_count_.fetch_add(1, std::memory_order_relaxed) >=
-          kRuntimeTypedArrayMaxSnapshots) {
+          kRuntimeTypedArraySessionSnapshots) {
     EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
                "runtime_typed_array_session_limit", result_category);
     return 0;
@@ -1525,8 +1528,6 @@ std::uint64_t NativeArtifactCaptureSink::CaptureGeneratedArtifactInternal(
     generated_streams_.emplace(artifact_id,
                                GeneratedStream{.content = std::move(content),
                                                .content_released = std::move(content_released),
-                                               .frame_id = frame_id,
-                                               .result_category = result_category,
                                                .stream = std::move(stream)});
     PumpGeneratedStream(artifact_id, capture_generation);
     return artifact_id;
@@ -1579,23 +1580,15 @@ void NativeArtifactCaptureSink::PumpGeneratedStream(const std::uint64_t artifact
     return;
   }
   const bool ended = pump.stream.is_open() && pump.stream.End();
-  const std::uint64_t frame_id = pump.frame_id;
-  const NativeProbeCategory category = pump.result_category;
   generated_streams_.erase(found);
   if (ended) {
     // The end ACK reports it through pending_.
     return;
   }
-  std::function<void()> on_refused;
-  if (const auto context = pending_.find(artifact_id); context != pending_.end()) {
-    on_refused = std::move(context->second.on_refused);
-    pending_.erase(context);
+  // No ACK will come, so this settles everything that waited for one.
+  if (auto context = pending_.extract(artifact_id)) {
+    SettleTransfer(artifact_id, context.mapped(), false, "transfer_disconnected");
   }
-  if (on_refused) {
-    on_refused();
-  }
-  EmitResult(NativeProbeType::kArtifactCaptureFailed, artifact_id, 0, frame_id,
-             "transfer_disconnected", category);
 }
 
 void NativeArtifactCaptureSink::TrackResponseBody(const std::uint64_t artifact_id,
@@ -1642,23 +1635,27 @@ void NativeArtifactCaptureSink::OnTransferCompleted(
   if (!IsCurrentCapture(context.session_id, context.generation)) {
     return;
   }
-  if (context.on_refused && status != NativeArtifactReceiveStatus::kAccepted) {
+  SettleTransfer(artifact_id, context, status == NativeArtifactReceiveStatus::kAccepted,
+                 StatusName(status));
+}
+
+void NativeArtifactCaptureSink::SettleTransfer(const std::uint64_t artifact_id,
+                                               const PendingContext& context,
+                                               const bool accepted,
+                                               const std::string& detail) noexcept {
+  if (context.on_refused && !accepted) {
     context.on_refused();
   }
   if (context.shared_block) {
-    NativeNetworkCaptureSink::Get().HeaderBlockSettled(
-        artifact_id, status == NativeArtifactReceiveStatus::kAccepted);
+    NativeNetworkCaptureSink::Get().HeaderBlockSettled(artifact_id, accepted);
   }
   if (context.response_body) {
-    NativeResponseBodyCapture::Get().OnTransferCompleted(
-        artifact_id, status == NativeArtifactReceiveStatus::kAccepted);
+    NativeResponseBodyCapture::Get().OnTransferCompleted(artifact_id, accepted);
   }
   if (auto receipt = guest_receipts_.find(artifact_id); receipt != guest_receipts_.end()) {
-    receipt->second = status == NativeArtifactReceiveStatus::kAccepted ? GuestReceipt::kAccepted
-                                                                       : GuestReceipt::kRejected;
+    receipt->second = accepted ? GuestReceipt::kAccepted : GuestReceipt::kRejected;
     DrainGuestDependencies();
   }
-  const bool accepted = status == NativeArtifactReceiveStatus::kAccepted;
   // The module map follows every receipt, including one whose observations
   // were already flushed as gaps, so later observations reuse or replace it.
   for (auto entry = wasm_dispatch_modules_.begin(); entry != wasm_dispatch_modules_.end();
@@ -1682,11 +1679,10 @@ void NativeArtifactCaptureSink::OnTransferCompleted(
         EmitRendererGap(observation, "native_wasm_dispatch_artifact_or_document_lost");
     }
   }
-  EmitResult(status == NativeArtifactReceiveStatus::kAccepted
-                 ? NativeProbeType::kArtifactCaptured
-                 : NativeProbeType::kArtifactCaptureFailed,
-             artifact_id, context.request_id, context.frame_id, StatusName(status),
-             context.result_category, context.parent_event_id);
+  EmitResult(
+      accepted ? NativeProbeType::kArtifactCaptured : NativeProbeType::kArtifactCaptureFailed,
+      artifact_id, context.request_id, context.frame_id, detail, context.result_category,
+      context.parent_event_id);
 }
 
 void NativeArtifactCaptureSink::EmitResult(const NativeProbeType type,

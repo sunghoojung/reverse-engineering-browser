@@ -8,6 +8,7 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <optional>
@@ -43,6 +44,11 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   NativeProbeHost(const NativeProbeHost&) = delete;
   NativeProbeHost& operator=(const NativeProbeHost&) = delete;
   ~NativeProbeHost() override;
+
+  // Takes over the host of a renderer whose process ended. What that renderer
+  // queued is published now. Messages it sent first can still be in its pipe,
+  // so the host handles them too and goes once the pipe closes.
+  static void FinishAfterExit(std::unique_ptr<NativeProbeHost> host);
 
   // The client the session requested on this renderer's IPC channel at
   // launch. Configures the renderer at once while a session is active.
@@ -175,9 +181,24 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
 
  private:
   void Drain();
-  // WebUI bindings can be granted after the renderer bound.
+  // This host's one process, by the pid it had: a process that ended has none
+  // to compare with the records it sent.
   [[nodiscard]] std::uint32_t RendererOsPid();
+  // WebUI bindings can be granted after the renderer bound.
   [[nodiscard]] bool IsBrowserInternal();
+  // The document a physical Wasm record names.
+  struct WasmRecordDocument final {
+    std::uint32_t tab_id = 0;
+    // Asked again once the record's module is stored.
+    std::function<bool()> is_current;
+  };
+  // Nullopt unless the document is shown now. A closing page's frames go with
+  // its process, so after the exit a document this host already took records
+  // from still owns what its renderer sent first.
+  [[nodiscard]] std::optional<WasmRecordDocument> FindWasmRecordDocument(
+      std::uint64_t frame_id,
+      std::uint64_t document_token_high,
+      std::uint64_t document_token_low) const;
   void ReportExclusions();
   [[nodiscard]] std::uint32_t FrameTab(const std::unordered_map<std::uint64_t, std::uint32_t>& live,
                                        std::uint64_t frame_id) const;
@@ -214,7 +235,8 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
                       std::uint64_t frame_id,
                       std::uint64_t execution_context_id,
                       std::uint64_t document_token_high,
-                      std::uint64_t document_token_low);
+                      std::uint64_t document_token_low,
+                      std::uint32_t tab_id);
 
   const raw_ref<NativeProbeSession> session_;
   const int renderer_process_id_;
@@ -226,6 +248,8 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   std::uint64_t reported_dropped_events_ = 0;
   std::array<std::uint64_t, kNativeRendererExclusionSlots> reported_exclusions_{};
   std::uint32_t renderer_os_pid_ = 0;
+  // Set by FinishAfterExit and shared with records that outlive the host.
+  const std::shared_ptr<bool> renderer_exited_ = std::make_shared<bool>(false);
   // Requests of extension workers and of service workers no page used; their
   // later renderer records are dropped too.
   std::array<std::uint64_t, 64> excluded_requests_{};
@@ -256,6 +280,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
     std::uint64_t execution_context_id = 0;
     std::uint64_t document_token_high = 0;
     std::uint64_t document_token_low = 0;
+    std::uint32_t tab_id = 0;
     std::size_t size = 0;
     std::array<std::uint8_t, 32> digest{};
   };

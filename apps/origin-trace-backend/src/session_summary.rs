@@ -33,7 +33,10 @@ mod tests;
 use event_counts::EventCounts;
 use exclusions::{Exclusions, exclusion_class};
 use header_coverage::{HeaderCoverage, missing_check};
-use meanings::{body_case_meaning, content_meaning, failure_meaning, gap_meaning, refusal_meaning};
+use meanings::{
+    body_case_meaning, content_meaning, exclusion_meaning, failure_meaning, gap_meaning,
+    refusal_meaning,
+};
 use refusals::Refusals;
 use stored::Stored;
 
@@ -264,20 +267,25 @@ pub fn build(
         .collect::<Vec<_>>();
     failures.sort_by(|a, b| a.0.cmp(&b.0));
     for (reason, count) in failures {
-        let mut item = check(
-            "artifact_capture_failed",
-            "warning",
-            match failure_meaning(reason) {
-                Some(meaning) => format!(
+        let (severity, message) = match (exclusion_meaning(reason), failure_meaning(reason)) {
+            (Some(meaning), _) => (
+                "info",
+                format!(
+                    "{count} records of buffers left out on purpose ({reason}): {meaning}. This is not a loss."
+                ),
+            ),
+            (None, Some(meaning)) => (
+                "warning",
+                format!(
                     "{count} artifact captures failed ({reason}): {meaning}. Those bytes are not stored."
                 ),
-                None => {
-                    format!(
-                        "{count} artifact captures failed ({reason}); those bytes are not stored."
-                    )
-                }
-            },
-        );
+            ),
+            (None, None) => (
+                "warning",
+                format!("{count} artifact captures failed ({reason}); those bytes are not stored."),
+            ),
+        };
+        let mut item = check("artifact_capture_failed", severity, message);
         item["reason"] = json!(reason);
         item["count"] = json!(count.to_string());
         checks.push(item);

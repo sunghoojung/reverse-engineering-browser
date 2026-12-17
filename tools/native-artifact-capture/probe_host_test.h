@@ -493,5 +493,6 @@ void NativeProbeHostGuestBoundary(reb::ArtifactReceiver& receiver) {
                "to the renderer, exact host parents and bounded malformed markers\n";
 }
 
+#include "probe_host_exit_test.h"
 #include "probe_host_renderer_test.h"
 #include "probe_host_tab_links_test.h"

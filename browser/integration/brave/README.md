@@ -387,10 +387,18 @@ The VM category separately enables runtime-buffer snapshots for `ArrayBuffer`,
 `Uint8Array`, `Uint16Array`, and `Uint32Array` constructor results. V8 invokes
 an embedder callback after initialization; no JavaScript constructor or host
 builtin is wrapped. Buffers of 32 bytes or more, of any size, are copied into
-`bytecode_buffer` artifacts, with at most 16 snapshots per session. A buffer
-and its allocating script's source are charged to the renderer's 256 MiB
-artifact credit until the browser has copied them out; one that the credit
-cannot take records `runtime_typed_array_backlog`.
+`bytecode_buffer` artifacts, with at most 64 snapshots per renderer process and
+1024 per session; a buffer past either names
+`runtime_typed_array_session_limit`. A buffer and its allocating script's source
+are charged to the renderer's 256 MiB artifact credit until the browser has
+copied them out; one that the credit cannot take records
+`runtime_typed_array_backlog`.
+
+Each content of a script is one snapshot. When a script fills a buffer with bytes
+its thread already sent for that script and document, the earlier snapshot stands
+for it: nothing is recorded and no snapshot is spent. The comparison is by size
+and SHA-256, over at most 256 MiB of content per renderer thread and
+configuration; past that a repeat is sent again and spends a snapshot.
 
 Runtime snapshots now carry exact allocating-script provenance. After the VM
 capture gate, V8 exposes the innermost JavaScript frame's native script identity,
@@ -421,14 +429,18 @@ live navigation-ID producer.
 The renderer keeps a buffer only when its exact allocating script has a trusted
 captured `candidate`/`likely-vm` observation, is captured eval/Function source, or
 has a static dispatch-loop observation and the buffer is at least 256 bytes.
-The independent 32-byte floor, 16-snapshot session cap, and VM opt-in remain.
+The independent 32-byte floor, the snapshot caps, and VM opt-in remain.
 Rejected unrelated allocations do not consume the cap. Their
 `runtime_buffer_no_vm_signal` reason is coalesced once per configuration/thread;
 a full event ring does not mark the reason sent, so later rejections can retry. Source metadata drops
 credentials, query strings and fragments. Only hierarchical HTTP, HTTPS and
-owned-fixture URLs are supported; opaque, scheme-relative and other schemes
-fail closed. Missing/unsafe URLs produce
-`allocating_script_url_unavailable` rather than a document-URL guess.
+owned-fixture URLs are kept as names. A page can give its script any other
+name, through `//# sourceURL=` or a `data:` or `blob:` URL. That text is never
+stored: the buffer is named `script://` and the script's ID, as one from a script
+with no name is. The browser's own scripts (`chrome:`, `chrome-untrusted:`,
+`chrome-search:`, `chrome-error:`, `brave:`, `devtools:` and V8's) and
+extension scripts are not page evidence and produce
+`allocating_script_url_unavailable`. No case is a document-URL guess.
 
 `RegisterRuntimeScriptObservation` is a bounded (64 entries), thread-local native
 integration seam keyed by configuration generation, execution context and V8
@@ -470,7 +482,7 @@ session ID. A full positive table or exhausted budget reports
 `runtime_script_classification_limit`; unavailable classification reports
 `runtime_script_classification_unavailable`, never a false no-VM conclusion.
 These omissions are separately coalesced and retried after ring rejection.
-The 16-snapshot cap is unchanged. Rejected creator metadata produces no runtime
+Rejected creator metadata produces no runtime
 artifact and consumes neither snapshot quota nor an allocating-source cache slot.
 Snapshot reservations are owned by monotonically increasing generations, so a
 stale capture cannot consume or release a replacement configuration's quota.
@@ -491,7 +503,7 @@ it, and no arbitrary write/guest tracing or page API wrappers are installed.
 The allocator identity is captured at allocation and survives writes by another
 script. The currently executing mutator never becomes the source parent.
 
-Pending storage is separately capped at 16 objects, of any size: each keeps its
+Pending storage is separately capped at 64 objects, of any size: each keeps its
 buffer and source alive for the rest of one task, and its bytes are read once,
 at the checkpoint, into the artifact transfer. Rejected pending entries name
 `runtime_buffer_checkpoint_limit`. Typed views one script makes of the same

@@ -140,6 +140,9 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   void RenderProcessExited(content::RenderProcessHost* process,
                            const content::ChildProcessTerminationInfo& info) override;
   void RenderProcessHostDestroyed(content::RenderProcessHost* process) override;
+  // Hands over the host of a process that ended; it goes once everything its
+  // renderer sent was handled.
+  void FinishHost(int renderer_process_id);
 
   static void EmitBrowserEvent(const NativeProbeEvent& event) noexcept;
   // Whether sites keeps the site of every slot this browser has sent.
@@ -176,7 +179,7 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::map<std::uint8_t, std::uint64_t> browser_requests_excluded_;
   std::atomic<std::uint64_t> next_browser_sequence_{1};
   // Each admitted renderer's host, from its process launch until that process
-  // exits. A relaunch of the same process host replaces it.
+  // exits. A relaunch of the same process host gets a new one.
   std::map<int, std::unique_ptr<NativeProbeHost>> launched_hosts_;
   base::ScopedMultiSourceObservation<content::RenderProcessHost, content::RenderProcessHostObserver>
       observed_processes_{this};

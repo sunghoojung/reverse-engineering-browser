@@ -23,6 +23,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_js_invocation.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "chromium_stubs.h"
 #include "crypto/hash.h"
 #include "reb/artifact.hpp"
@@ -576,6 +577,7 @@ int main(int argc, char** argv) {
     NativeWasmExecutionOutcomes(receiver);
     NativeGuestDependencies(receiver);
     NativeProbeHostGuestBoundary(receiver);
+    NativeProbeHostAfterExit(receiver);
     NativeProbeHostJsDispatchForwarding();
     NativeProbeHostBrowserInternalScope();
     NativeProbeHostWorkerTabLinks();

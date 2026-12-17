@@ -22,6 +22,7 @@
 #include <limits>
 #include <memory>
 #include <new>
+#include <optional>
 #include <span>
 #include <string_view>
 #include <type_traits>
@@ -103,6 +104,26 @@ struct RuntimeScriptCache final {
   std::size_t count = 0;
 };
 
+// Content this thread's repeat checks hash in one configuration, so a page that
+// refills a large buffer every frame pays for them only so long. Past it a
+// repeat spends a snapshot like any other.
+constexpr std::uint64_t kRuntimeRepeatCheckBytes = 256ULL * 1024ULL * 1024ULL;
+
+// The snapshots this thread sent: one copy of each content of each script.
+struct RuntimeSentSnapshots final {
+  struct Snapshot final {
+    std::uint64_t execution_context_id = 0;
+    std::uint64_t script_id = 0;
+    std::size_t size = 0;
+    std::array<std::uint8_t, 32> sha256{};
+    bool operator==(const Snapshot&) const = default;
+  };
+  std::uint64_t generation = 0;
+  std::uint64_t hashed_bytes = 0;
+  std::array<Snapshot, kRuntimeTypedArrayMaxSnapshots> snapshots{};
+  std::size_t count = 0;
+};
+
 struct RuntimeObservation final {
   std::uint64_t context = 0;
   std::uint64_t script = 0;
@@ -126,6 +147,7 @@ struct RuntimeObservationCache final {
 struct RuntimeThreadState final {
   RuntimeScriptCache scripts;
   RuntimeObservationCache observations;
+  RuntimeSentSnapshots sent;
 };
 struct WasmHostCall;
 struct WasmModuleBindings;
@@ -342,6 +364,16 @@ RuntimeObservationCache& RuntimeObservationsFor(const std::uint64_t generation) 
   return observations;
 }
 
+// The snapshots this thread sent in `generation`, emptied when it changes.
+RuntimeSentSnapshots& RuntimeSentSnapshotsFor(const std::uint64_t generation) {
+  RuntimeSentSnapshots& sent = EnsureRuntimeThreadState().sent;
+  if (sent.generation != generation) {
+    sent = {};
+    sent.generation = generation;
+  }
+  return sent;
+}
+
 // This thread's observations of `generation`, or null without any.
 const RuntimeObservationCache* FindRuntimeObservations(const std::uint64_t generation) noexcept {
   const RuntimeThreadState* const state = FindRuntimeThreadState();
@@ -550,6 +582,18 @@ std::string SanitizeRuntimeSourceUrl(std::string_view input, const bool allow_bl
 // only, so the page cannot put source text into the URL field.
 std::string RuntimeScriptIdentityLabel(const std::uint64_t script_id) noexcept {
   return "script://" + std::to_string(script_id);
+}
+
+// Names Chromium gives its own pages' scripts and those of extensions.
+bool IsBrowserScriptName(const std::string_view name) noexcept {
+  for (const std::string_view prefix :
+       {"chrome:", "chrome-untrusted:", "chrome-extension:", "chrome-search:", "chrome-error:",
+        "brave:", "devtools:", "extensions::", "v8/"}) {
+    if (StartsWithAscii(name, prefix)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Same structural weights as the offline JavaScript detector. Anti-bot lexical
@@ -1850,12 +1894,12 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
                              "allocating_script_unavailable", generation);
     return;
   }
-  // A name longer than any URL can carry source text; the buffer is named by
-  // its script's id, as one with no name is.
-  const std::string_view name =
-      source_url.size() > kNativeArtifactMaxUrlBytes ? std::string_view() : source_url;
-  std::string sanitized_url = SanitizeRuntimeSourceUrl(name, true);
-  if (sanitized_url.empty() && name.empty()) {
+  // A page can label its script with any text, source and secrets included. A
+  // name that is not a plain page URL is never stored; the buffer is named by
+  // its script's id, as one with no name is. The browser's own scripts and
+  // those of extensions are not page evidence.
+  std::string sanitized_url = SanitizeRuntimeSourceUrl(source_url, true);
+  if (sanitized_url.empty() && !IsBrowserScriptName(source_url)) {
     sanitized_url = SanitizeRuntimeSourceUrl(RuntimeScriptIdentityLabel(script.script_id), true);
   }
   if (execution_context_id == 0 || sanitized_url.empty()) {
@@ -1876,6 +1920,18 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
   scoped_script.session_id = session_id_.load(std::memory_order_relaxed);
   if (config_generation_.load(std::memory_order_acquire) != generation) {
     return;
+  }
+  // A script that fills a buffer with what this thread already sent for it is
+  // represented by that copy and does not spend another snapshot.
+  RuntimeSentSnapshots& sent = RuntimeSentSnapshotsFor(generation);
+  std::optional<RuntimeSentSnapshots::Snapshot> snapshot;
+  if (content.size() <= kRuntimeRepeatCheckBytes - sent.hashed_bytes) {
+    sent.hashed_bytes += content.size();
+    snapshot = {execution_context_id, script.script_id, content.size(), NativeGuestDigest(content)};
+    const auto earlier = std::span(sent.snapshots).first(sent.count);
+    if (std::ranges::find(earlier, *snapshot) != earlier.end()) {
+      return;
+    }
   }
   std::atomic<std::uint64_t>* claim = nullptr;
   for (auto& slot : runtime_snapshot_generations_) {
@@ -1925,6 +1981,9 @@ void NativeProbeSink::CaptureRuntimeTypedArray(const std::uint64_t execution_con
                    credit_bytes);
   if (RuntimeCaptureGeneration() != generation) {
     return;
+  }
+  if (snapshot && sent.count < sent.snapshots.size()) {
+    sent.snapshots[sent.count++] = *snapshot;
   }
   if (!script.source.empty() && RuntimeScriptSourceNeeded(execution_context_id, script.script_id)) {
     RuntimeScriptCache& cache = EnsureRuntimeThreadState().scripts;

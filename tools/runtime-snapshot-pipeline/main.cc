@@ -13,6 +13,7 @@
 
 #include "brave/components/reverse_engineering_browser/browser/native_artifact_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
 
 // This pipeline reads no request bodies.
@@ -116,23 +117,30 @@ int main(int argc, char* argv[]) {
   std::array<std::uint8_t, 32> bytes{1, 7, 2, 3, 0};
   reb::NativeRuntimeScript script{9, false, source_bytes};
   auto capture = [&] { renderer.CaptureRuntimeTypedArray(7, 8, "", bytes, script); };
+  // Spends every snapshot of the configuration. A repeat takes none of them,
+  // and a content past the last is not sent.
+  auto capture_all = [&] {
+    for (std::size_t index = 0; index <= reb::kRuntimeTypedArrayMaxSnapshots; ++index) {
+      bytes.back() = static_cast<std::uint8_t>(index);
+      capture();
+      capture();
+    }
+  };
 
   if (mode == "after-emitter") {
     reconfigure_after_artifact = true;
     capture();
     assert(artifact_calls == 1 && socket.transfers.size() == 2);
     assert(renderer.RuntimeScriptSourceNeeded(7, 9));
-    for (unsigned index = 0; index < 16; ++index)
-      capture();
-    assert(socket.transfers.size() == 19);
+    capture_all();
+    assert(socket.transfers.size() == 3 + reb::kRuntimeTypedArrayMaxSnapshots);
   } else if (mode == "reconfigured") {
     reconfigure_after_accept = true;
     capture();
     assert(artifact_calls == 0 && socket.transfers.empty());
     assert(renderer.RuntimeScriptSourceNeeded(7, 9));
-    for (unsigned index = 0; index < 16; ++index)
-      capture();
-    assert(socket.transfers.size() == 17);
+    capture_all();
+    assert(socket.transfers.size() == 1 + reb::kRuntimeTypedArrayMaxSnapshots);
   } else if (mode == "full-ring") {
     for (std::size_t index = 0; index < reb::kNativeProbeQueueCapacity; ++index)
       assert(renderer_queue.TryPush({}));

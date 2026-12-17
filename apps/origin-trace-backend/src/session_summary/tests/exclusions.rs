@@ -157,3 +157,60 @@ fn browser_internal_exclusions_are_named_counts_not_gaps() {
         "the notice names the app control"
     );
 }
+
+#[test]
+fn buffers_left_out_on_purpose_are_not_reported_as_losses() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let reasons = [
+        "allocating_script_url_unavailable",
+        "runtime_buffer_checkpoint_limit",
+        "runtime_buffer_no_vm_signal",
+        "runtime_typed_array_session_limit",
+    ];
+    let lines = (1u64..)
+        .zip(reasons)
+        .map(|(sequence, reason)| {
+            event(sequence, "vm", "artifact_capture_failed", 5, reason).to_string()
+        })
+        .collect::<Vec<_>>();
+    std::fs::write(&store, lines.join("\n") + "\n").unwrap();
+    let state = CaptureState {
+        instance_id: "1:2",
+        capture_mode: "live",
+        broker_connected: true,
+        capture_stopped: false,
+        artifact_receiver_configured: true,
+        artifact_receiver_connected: true,
+    };
+    let summary = summarize(&store, &artifacts, &state);
+    for (reason, severity, text) in [
+        (reasons[0], "info", "New Tab page"),
+        (reasons[1], "warning", "more than 64 buffers"),
+        (reasons[2], "info", "no sign of a virtual machine"),
+        (reasons[3], "warning", "its 64 buffer snapshots"),
+    ] {
+        let check = summary["checks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|check| check["reason"] == reason)
+            .unwrap_or_else(|| panic!("{reason}: {}", summary["checks"]));
+        assert_eq!(check["code"], "artifact_capture_failed");
+        assert_eq!(check["severity"], severity, "{check}");
+        let message = check["message"].as_str().unwrap();
+        assert!(message.contains(text), "{message}");
+        assert_eq!(
+            message.contains("not a loss"),
+            severity == "info",
+            "{message}"
+        );
+        assert_eq!(
+            message.contains("not stored"),
+            severity == "warning",
+            "{message}"
+        );
+    }
+}

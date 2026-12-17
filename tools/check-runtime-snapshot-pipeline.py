@@ -20,11 +20,13 @@ import urllib.request
 
 ROOT = Path(__file__).resolve().parent.parent
 OVERLAY = ROOT / "browser/integration/brave/overlay"
+# kRuntimeTypedArrayMaxSnapshots of one renderer process.
+RENDERER_SNAPSHOTS = 64
 SNAPSHOT_COUNTS = {
     "accepted": 2,
     "full-ring": 1,
-    "reconfigured": 16,
-    "after-emitter": 17,
+    "reconfigured": RENDERER_SNAPSHOTS,
+    "after-emitter": RENDERER_SNAPSHOTS + 1,
     "scope": 4,
 }
 CASES = (

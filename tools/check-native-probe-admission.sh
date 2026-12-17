@@ -17,7 +17,7 @@ headers=(
   base/no_destructor.h base/threading/thread_local.h base/functional/bind.h
   base/task/sequenced_task_runner.h base/task/single_thread_task_runner.h
   base/location.h mojo/public/cpp/base/big_buffer.h
-  base/synchronization/lock.h
+  base/synchronization/lock.h base/thread_annotations.h
   mojo/public/cpp/bindings/associated_receiver.h
   mojo/public/cpp/bindings/pending_associated_receiver.h mojo/public/cpp/bindings/shared_remote.h
   third_party/blink/public/platform/platform.h third_party/blink/public/web/web_local_frame.h

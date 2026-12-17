@@ -21,7 +21,10 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so a typed array was not copied"
         }
         "runtime_buffer_checkpoint_limit" => {
-            "one task made more than 16 buffers, so these were not read when it ended. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
+            "one task made more than 64 buffers, or 16 in builds through v0.6.0, so these were not read when it ended. Builds through v0.6.0 also keep a place for each view a growing Wasm memory has already emptied, so views of the final memory can be among them"
+        }
+        "runtime_typed_array_session_limit" => {
+            "a page process had sent its 64 buffer snapshots, or the session had its 1024, so later buffers were not copied. Builds through v0.6.0 stop at 16 and count every repeat of the same content"
         }
         "runtime_buffer_checkpoint_invalid" => {
             "each buffer was detached, resized or shared before its task ended. Builds through v0.6.0 also report every view a growing Wasm memory replaced here"
@@ -40,6 +43,20 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         }
         "compiled_script_source_budget" | "compiled_script_source_too_large" => {
             "a source budget or size limit of the browser that recorded this session. Current capture keeps every source whole"
+        }
+        _ => return None,
+    })
+}
+
+/// What the capture leaves out on purpose. It records these reasons as the same
+/// event as a failure, but no evidence of the page is lost.
+pub(super) fn exclusion_meaning(reason: &str) -> Option<&'static str> {
+    Some(match reason {
+        "runtime_buffer_no_vm_signal" => {
+            "the script that made them shows no sign of a virtual machine. Each page thread reports this once, not once per buffer"
+        }
+        "allocating_script_url_unavailable" => {
+            "the browser's own pages, such as the New Tab page, or an extension made them. Builds through v0.6.0 also leave out buffers of a page script whose name is not a plain URL"
         }
         _ => return None,
     })

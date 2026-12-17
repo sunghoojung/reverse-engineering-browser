@@ -16,6 +16,8 @@
 #include <vector>
 
 #define COMPONENT_EXPORT(component)
+#define GUARDED_BY(lock)
+#define EXCLUSIVE_LOCKS_REQUIRED(...)
 #define UNSAFE_BUFFERS(...) __VA_ARGS__
 #if defined(__has_cpp_attribute) && __has_cpp_attribute(clang::lifetimebound)
 #define REB_STUB_LIFETIME_BOUND [[clang::lifetimebound]]
@@ -107,6 +109,39 @@ inline void RunPostedTasks() {
   test_posted_tasks.clear();
   for (auto& task : tasks)
     task();
+}
+struct TimeDelta {
+  std::int64_t milliseconds = 0;
+  constexpr std::int64_t InMilliseconds() const { return milliseconds; }
+};
+constexpr TimeDelta Milliseconds(const std::int64_t value) {
+  return {value};
+}
+// The process's IO thread: its delayed tasks wait until the test runs them, on
+// the thread that runs them, whatever the posting thread is doing.
+struct TestIoTaskRunner {
+  inline static std::mutex lock;
+  inline static std::vector<std::pair<std::int64_t, OnceClosure>> tasks;
+  const TestIoTaskRunner* operator->() const { return this; }
+  bool PostDelayedTask(Location, OnceClosure task, const TimeDelta delay) const {
+    const std::lock_guard<std::mutex> hold(lock);
+    tasks.emplace_back(delay.InMilliseconds(), std::move(task));
+    return true;
+  }
+};
+// Returns the delay of each task it ran.
+inline std::vector<std::int64_t> RunIoTasks() {
+  std::vector<std::pair<std::int64_t, OnceClosure>> due;
+  {
+    const std::lock_guard<std::mutex> hold(TestIoTaskRunner::lock);
+    due.swap(TestIoTaskRunner::tasks);
+  }
+  std::vector<std::int64_t> delays;
+  for (auto& [delay, task] : due) {
+    delays.push_back(delay);
+    task();
+  }
+  return delays;
 }
 template <class... Args>
 OnceClosure BindOnce(Args&&... args) {
@@ -290,7 +325,7 @@ template <class T>
 class SharedRemote {
  public:
   bool is_bound() const { return value_ != nullptr; }
-  void Bind(PendingRemote<T> pending, int) { value_ = pending.value_; }
+  void Bind(PendingRemote<T> pending, base::TestIoTaskRunner) { value_ = pending.value_; }
   template <class... Args>
   void set_disconnect_handler(Args&&...) {}
   T* operator->() const { return value_; }
@@ -336,13 +371,13 @@ struct WebLocalFrame {
   }
   FrameToken GetLocalFrameToken() const { return {}; }
 };
-// The transport binds its host remote to the IO thread's runner; the stub
-// remote takes any runner.
+// The transport binds its host remote to the IO thread's runner and posts its
+// batch deadlines there.
 struct Platform {
   static Platform* Current() {
     static Platform platform;
     return &platform;
   }
-  int GetIOTaskRunner() const { return 0; }
+  base::TestIoTaskRunner GetIOTaskRunner() const { return {}; }
 };
 }  // namespace blink

@@ -6,10 +6,12 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include <cerrno>
+#include <cstdio>
 #include <cstring>
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <limits>
 
 namespace reb {
@@ -58,6 +60,25 @@ bool FillRandomToken(LocalIpcToken& token, std::string& error) {
     return false;
   }
   return read;
+}
+
+// A name beside `path` that no other socket of this machine is using: the
+// process and a count of its sockets, as short as they allow, because a socket
+// path has a small limit.
+std::string StagingSocketPath(const std::string& path) {
+  static std::atomic<unsigned> count{0};
+  const std::size_t slash = path.rfind('/');
+  const std::string folder = slash == std::string::npos ? "" : path.substr(0, slash + 1);
+  return folder + "." + std::to_string(getpid()) + "." + std::to_string(count.fetch_add(1));
+}
+
+// One step for whoever watches `to`, and it fails when `to` exists.
+bool RenameWithoutReplacing(const std::string& from, const std::string& to) {
+#if defined(__APPLE__)
+  return renamex_np(from.c_str(), to.c_str(), RENAME_EXCL) == 0;
+#else
+  return renameat2(AT_FDCWD, from.c_str(), AT_FDCWD, to.c_str(), RENAME_NOREPLACE) == 0;
+#endif
 }
 
 }  // namespace
@@ -184,23 +205,32 @@ int ListenOnLocalSocket(const std::string& path, std::string& error) {
     error = "Local socket path already exists or is inaccessible: " + path;
     return -1;
   }
+  // Who waits for the service waits for this file, and bind() would show it
+  // before listen() accepts anyone. So the socket listens under a name nobody
+  // looks for, and gets its own name when it is ready.
+  const std::string staging = StagingSocketPath(path);
+  if (staging.size() >= sizeof(address.sun_path)) {
+    error = "Local socket path is invalid or too long";
+    return -1;
+  }
   const int descriptor = socket(AF_UNIX, SOCK_STREAM, 0);
   if (descriptor < 0) {
     error = "Unable to create local socket: " + std::string(std::strerror(errno));
     return -1;
   }
   address.sun_family = AF_UNIX;
-  std::copy(path.begin(), path.end(), address.sun_path);
+  std::copy(staging.begin(), staging.end(), address.sun_path);
   if (bind(descriptor, reinterpret_cast<const sockaddr*>(&address),
            static_cast<socklen_t>(sizeof(address))) != 0) {
     error = "Unable to bind local socket: " + std::string(std::strerror(errno));
     close(descriptor);
     return -1;
   }
-  if (chmod(path.c_str(), 0600) != 0 || listen(descriptor, 1) != 0) {
+  if (chmod(staging.c_str(), 0600) != 0 || listen(descriptor, 1) != 0 ||
+      !RenameWithoutReplacing(staging, path)) {
     error = "Unable to prepare local socket: " + std::string(std::strerror(errno));
     close(descriptor);
-    unlink(path.c_str());
+    unlink(staging.c_str());
     return -1;
   }
   return descriptor;

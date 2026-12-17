@@ -46329,9 +46329,15 @@
             "type": "string"
           },
           "count": {
-            "$ref": "#/components/schemas/Uint64String"
+            "$ref": "#/components/schemas/CompletenessCount"
           }
         }
+      },
+      "CompletenessCount": {
+        "type": "string",
+        "pattern": "^(0|[1-9][0-9]*)$",
+        "maxLength": 39,
+        "description": "A canonical decimal count that may exceed 64 bits: the sum of four 64-bit counters of a stream end record is held in 128 bits, so a record whose counters cannot all be true is reported in full instead of wrapping."
       },
       "SessionCompleteness": {
         "type": "object",
@@ -46409,7 +46415,7 @@
               "listed",
               "omitted"
             ],
-            "description": "The browser's event streams: those whose end record was stored and those with none, at most 16 listed. A reported stream shows its first and last sequence, how many numbers it issued and how many the store holds, its own counts of dropped, burned and refused numbers, and how many are missing beyond them.",
+            "description": "The browser's event streams: those whose end record was stored and those with none, at most 16 listed. A reported stream lists every span its end records declare; each span shows its first and last sequence, how many numbers it issued and how many the store holds, its own counts of dropped, burned, refused and unpublished numbers, and how many are missing beyond them.",
             "properties": {
               "reported": {
                 "$ref": "#/components/schemas/Uint64String"
@@ -46417,10 +46423,14 @@
               "unreported": {
                 "$ref": "#/components/schemas/Uint64String"
               },
+              "end_records": {
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Valid capture_stream_end records in the store, whatever stream they name. The broker's own count of the end records it accepted must equal it."
+              },
               "listed": {
                 "type": "array",
                 "items": {
-                  "type": "object"
+                  "$ref": "#/components/schemas/CompletenessStream"
                 }
               },
               "omitted": {
@@ -46439,6 +46449,133 @@
           "sources": {
             "type": "object",
             "description": "Whether each record the verdict reads is present, absent or unreadable: broker_stop, receiver_stop, configuration and clear_journal."
+          }
+        }
+      },
+      "CompletenessSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reason",
+          "first_sequence",
+          "last_sequence",
+          "issued",
+          "stored",
+          "queue_drops",
+          "burned",
+          "refused",
+          "unpublished",
+          "missing",
+          "overclaimed",
+          "restated",
+          "end_record"
+        ],
+        "description": "One capture_stream_end record of a stream: the numbers it says the stream issued, its own account of those that are not stored events, and what the store holds. issued = stored + queue_drops + burned + refused + unpublished must hold exactly: missing is what is neither stored nor explained and overclaimed what is explained beyond what was issued.",
+        "properties": {
+          "reason": {
+            "type": "string",
+            "enum": [
+              "clean_stop",
+              "process_exit",
+              "session_expired",
+              "browser_shutdown",
+              "stalled",
+              "reconfigured"
+            ]
+          },
+          "first_sequence": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "last_sequence": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "issued": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "stored": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "Distinct sequences of the stream, events and gap markers, in the span that the store holds."
+          },
+          "queue_drops": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "burned": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "Numbers the producer says it issued and never published as events. The store cannot show them were not events, so any burned number makes the verdict unproven (burned_numbers_unverified)."
+          },
+          "refused": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "unpublished": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "Numbers issued for events the process was still writing when it died."
+          },
+          "missing": {
+            "$ref": "#/components/schemas/CompletenessCount"
+          },
+          "overclaimed": {
+            "$ref": "#/components/schemas/CompletenessCount"
+          },
+          "restated": {
+            "type": "boolean",
+            "description": "A later record of the same stream restated this stalled one, so the later one is the span's account."
+          },
+          "end_record": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "process_id",
+              "sequence"
+            ],
+            "description": "Where the record sits: the stream that carried it and the number it took there.",
+            "properties": {
+              "process_id": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "sequence": {
+                "$ref": "#/components/schemas/Uint64String"
+              }
+            }
+          }
+        }
+      },
+      "CompletenessStream": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "session_id",
+          "process_id",
+          "reported"
+        ],
+        "description": "One event stream of the browser. A reported stream (reported true) has every span its end records declare; an unreported one has none and shows only the sequence holes the store keeps, which are not read as loss.",
+        "properties": {
+          "session_id": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "process_id": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "reported": {
+            "type": "boolean"
+          },
+          "spans": {
+            "type": "array",
+            "description": "At most 8, in order of first sequence.",
+            "items": {
+              "$ref": "#/components/schemas/CompletenessSpan"
+            }
+          },
+          "spans_omitted": {
+            "$ref": "#/components/schemas/Uint64String"
+          },
+          "records_outside_spans": {
+            "$ref": "#/components/schemas/Uint64String",
+            "description": "Stored records of the stream that lie in no declared span, not counting its end records."
+          },
+          "sequence_holes": {
+            "$ref": "#/components/schemas/Uint64String"
           }
         }
       },

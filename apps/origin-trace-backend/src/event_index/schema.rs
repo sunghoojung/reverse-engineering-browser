@@ -5,8 +5,9 @@
 /// the fourth the debugger threads, the fifth their counts per kind, the
 /// sixth the broker refusals, the seventh the flow graph's record kind, the
 /// eighth the browser's per-stream end records, the ninth their unpublished
-/// count.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/9";
+/// count, the tenth one row for every end record so that every span of a
+/// stream is kept.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/10";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -33,13 +34,17 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS broker_refusals(ordinal INTEGER PRIMARY KEY,
         category TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
         UNIQUE(category, reason));
-    -- The browser's newest end record of each stream
-    -- (protocol/capture-completeness-v1.md): `process` is the stream it ends,
-    -- `reason` the payload's number, `records` how many ends named the stream.
-    CREATE TABLE IF NOT EXISTS capture_ends(session INTEGER NOT NULL, process INTEGER NOT NULL,
-        first INTEGER NOT NULL, last INTEGER NOT NULL, drops INTEGER NOT NULL,
-        burned INTEGER NOT NULL, refused INTEGER NOT NULL, unpublished INTEGER NOT NULL,
-        reason INTEGER NOT NULL, records INTEGER NOT NULL, PRIMARY KEY(session, process)) WITHOUT ROWID;
+    -- Every end record the browser wrote, one row each, in store order
+    -- (protocol/capture-completeness-v1.md): `process` is the stream the span
+    -- belongs to, `carrier` and `sequence` the stream and number the record
+    -- itself took, `reason` the payload's number, `start` the record's offset.
+    CREATE TABLE IF NOT EXISTS capture_end_spans(start INTEGER PRIMARY KEY,
+        session INTEGER NOT NULL, process INTEGER NOT NULL, carrier INTEGER NOT NULL,
+        sequence INTEGER NOT NULL, first INTEGER NOT NULL, last INTEGER NOT NULL,
+        drops INTEGER NOT NULL, burned INTEGER NOT NULL, refused INTEGER NOT NULL,
+        unpublished INTEGER NOT NULL, reason INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS capture_end_spans_stream ON capture_end_spans(session, process, first);
+    CREATE INDEX IF NOT EXISTS capture_end_spans_carrier ON capture_end_spans(session, carrier, sequence);
     CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK (id = 0),
         drops INTEGER NOT NULL, drops_saturated INTEGER NOT NULL, malformed INTEGER NOT NULL,
         events INTEGER NOT NULL DEFAULT 0, first_ns INTEGER, last_ns INTEGER);

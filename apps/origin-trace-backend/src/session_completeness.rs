@@ -14,12 +14,13 @@
 //! and an `exclusion` when the omission was a setting. `unproven` can never
 //! read as complete: a session that predates these records is `incomplete`
 //! for that reason alone.
-use crate::event_index::{Ends, Totals};
+use crate::event_index::{Ends, ReportedStream, Totals};
 use serde_json::{Map, Value, json};
 
 mod broker;
 pub mod files;
 mod receiver;
+mod stop_schema;
 mod streams;
 #[cfg(test)]
 mod tests;
@@ -53,7 +54,8 @@ pub struct Cause {
     code: &'static str,
     certainty: Certainty,
     message: String,
-    count: Option<u64>,
+    /// A decimal string, as every count in the HTTP contract is.
+    count: Option<String>,
     detail: Map<String, Value>,
 }
 
@@ -69,7 +71,13 @@ impl Cause {
     }
 
     fn count(mut self, count: u64) -> Self {
-        self.count = Some(count);
+        self.count = Some(count.to_string());
+        self
+    }
+
+    /// A count that may exceed 64 bits, where counts of any size are added.
+    fn count_wide(mut self, count: u128) -> Self {
+        self.count = Some(count.to_string());
         self
     }
 
@@ -81,8 +89,8 @@ impl Cause {
     fn json(&self) -> Value {
         let mut cause = json!({"code": self.code, "certainty": self.certainty.name(),
             "message": self.message});
-        if let Some(count) = self.count {
-            cause["count"] = json!(count.to_string());
+        if let Some(count) = &self.count {
+            cause["count"] = json!(count);
         }
         for (key, value) in &self.detail {
             cause[key] = value.clone();
@@ -137,6 +145,15 @@ fn listed(items: Vec<Value>) -> (Value, u64) {
 }
 
 fn plural(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+/// A count that may exceed 64 bits, as the contract writes one.
+fn wide(count: u128) -> String {
+    count.to_string()
+}
+
+fn plural_wide(count: u128, one: &str, many: &str) -> String {
     format!("{count} {}", if count == 1 { one } else { many })
 }
 
@@ -276,7 +293,8 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
         .ends
         .reported
         .iter()
-        .fold(0, |sum, stream| sum.saturating_add(stream.end.drops));
+        .flat_map(ReportedStream::effective)
+        .fold(0, |sum, span| sum.saturating_add(span.end.drops));
     let drops = marker_drops.max(reported_drops);
     if drops > 0 {
         let (processes, omitted) = listed(
@@ -284,10 +302,14 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
                 .ends
                 .reported
                 .iter()
-                .filter(|stream| stream.end.drops > 0)
-                .map(|stream| {
-                    json!({"session_id": text(stream.session), "process_id": stream.end.process,
-                        "count": text(stream.end.drops)})
+                .filter_map(|stream| {
+                    let count = stream
+                        .effective()
+                        .fold(0u64, |sum, span| sum.saturating_add(span.end.drops));
+                    (count > 0).then(|| {
+                        json!({"session_id": text(stream.session), "process_id": stream.process,
+                            "count": text(count)})
+                    })
                 })
                 .collect(),
         );

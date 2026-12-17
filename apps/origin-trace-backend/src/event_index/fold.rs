@@ -190,6 +190,11 @@ impl EventFold {
                 kind
             ])
             .sql()?;
+        // Only a record the store holds once counts as an end: a replayed
+        // line is damage, and must not be counted as a second span.
+        if counted {
+            stream_end(transaction, event, reference, start)?;
+        }
         Ok(())
     }
 }
@@ -252,10 +257,15 @@ fn thread_record(transaction: &Transaction<'_>, event: &Value, start: u64) -> Re
     Ok(())
 }
 
-/// A valid end record keeps the newest account of its stream: counters only
-/// grow, so the end with the highest last sequence is the one that counts, and
-/// a later end of the same value replaces an earlier one.
-fn stream_end(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
+/// Every valid end record is kept as its own span: one row per record, so a
+/// stream with several spans, or one restated after a stall, is checked span
+/// by span and never by the last record alone.
+fn stream_end(
+    transaction: &Transaction<'_>,
+    event: &Value,
+    reference: &Reference,
+    start: u64,
+) -> Result<()> {
     let Some(end) = crate::capture_end::decode(event) else {
         return Ok(());
     };
@@ -263,21 +273,17 @@ fn stream_end(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
     let reason = end.reason as i64 + 1;
     transaction
         .prepare_cached(
-            "INSERT INTO capture_ends(session, process, first, last, drops, burned, refused, unpublished, reason, records)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1)
-             ON CONFLICT(session, process) DO UPDATE SET records = records + 1,
-                 first = CASE WHEN excluded.last >= last THEN excluded.first ELSE first END,
-                 drops = CASE WHEN excluded.last >= last THEN excluded.drops ELSE drops END,
-                 burned = CASE WHEN excluded.last >= last THEN excluded.burned ELSE burned END,
-                 refused = CASE WHEN excluded.last >= last THEN excluded.refused ELSE refused END,
-                 unpublished = CASE WHEN excluded.last >= last THEN excluded.unpublished ELSE unpublished END,
-                 reason = CASE WHEN excluded.last >= last THEN excluded.reason ELSE reason END,
-                 last = max(last, excluded.last)",
+            "INSERT INTO capture_end_spans(start, session, process, carrier, sequence, first, last,
+                 drops, burned, refused, unpublished, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )
         .sql()?
         .execute(params![
+            start as i64,
             identifier(&event["session_id"]),
             i64::from(end.process),
+            i64::from(reference.1),
+            number(&reference.2),
             index_db::key(end.first),
             index_db::key(end.last),
             index_db::key(end.drops),
@@ -338,7 +344,6 @@ impl index_db::Fold for EventFold {
                 if counted {
                     self.summary.record(&event);
                     thread_record(transaction, &event, start)?;
-                    stream_end(transaction, &event)?;
                     if let Some((category, reason)) = broker_refusal::reason(&event) {
                         broker_refusal::count(&mut self.refusals, category, reason, 1);
                     }

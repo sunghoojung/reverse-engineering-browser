@@ -1,7 +1,10 @@
 //! The artifact receiver's stop record and what it left in the store.
+use super::stop_schema::{self, RECEIVER_RUNNING, RECEIVER_STOPPED};
 use super::{Cause, Certainty, Inputs, files::Record, plural, text};
 use serde_json::{Value, json};
 
+/// A counter of a record that passed `stop_schema`, which holds every one of
+/// them as a whole number.
 fn number(record: &Value, group: &str, name: &str) -> u64 {
     record[group][name].as_u64().unwrap_or(0)
 }
@@ -51,12 +54,44 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
             return json!({"state": "unknown"});
         }
     };
-    let summary = json!({
-        "state": record["state"], "clean": record["clean"], "reason": record["reason"],
-        "streams": record["streams"], "artifacts": record["artifacts"],
-        "refusals": record["refusals"], "durability": record["durability"],
-    });
-    if record["state"] == "running" {
+    // A record that lacks a group or a field, or holds one of the wrong type,
+    // is not read for its numbers: a missing count is never zero.
+    let running = record["state"] == "running";
+    let fields = match record["state"].as_str() {
+        Some("running") => RECEIVER_RUNNING,
+        Some("stopped" | "failed") => RECEIVER_STOPPED,
+        _ => &[],
+    };
+    let shape = if fields.is_empty() {
+        vec!["state is not one a receiver writes".to_owned()]
+    } else {
+        stop_schema::problems(record, fields)
+    };
+    if !shape.is_empty() {
+        causes.push(
+            Cause::new(
+                "receiver_stop_invalid",
+                Certainty::Unproven,
+                format!(
+                    "The artifact receiver's stop record is not whole ({}), so the counts it should hold cannot be trusted and none of them is read as zero.",
+                    stop_schema::describe(&shape)
+                ),
+            )
+            .with("problems", json!(shape)),
+        );
+        return json!({"state": record["state"], "valid": false});
+    }
+    let summary = if running {
+        json!({"state": "running", "recovery": record["recovery"]})
+    } else {
+        json!({
+            "state": record["state"], "clean": record["clean"], "reason": record["reason"],
+            "streams": record["streams"], "artifacts": record["artifacts"],
+            "refusals": record["refusals"], "recovery": record["recovery"],
+            "durability": record["durability"],
+        })
+    };
+    if running {
         causes.push(Cause::new(
             "receiver_not_stopped",
             Certainty::Unproven,
@@ -84,11 +119,7 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
         .saturating_add(streams("dropped_after_refusal"));
     // A killed receiver leaves its half-written streams on disk; a stopped
     // one removed them and counted them.
-    let lost = interrupted.max(if record["state"] == "running" {
-        files.partial_streams
-    } else {
-        0
-    });
+    let lost = interrupted.max(if running { files.partial_streams } else { 0 });
     if lost > 0 {
         causes.push(
             Cause::new(
@@ -162,6 +193,20 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> Value {
                 ),
             )
             .count(recovered),
+        );
+    }
+    let killed = number(record, "recovery", "earlier_runs_killed");
+    if killed > 0 {
+        causes.push(
+            Cause::new(
+                "earlier_receiver_killed",
+                Certainty::Unproven,
+                format!(
+                    "{} of this session was killed instead of stopping, so what it accepted and refused before it died was never reported.",
+                    plural(killed, "earlier artifact receiver", "earlier artifact receivers")
+                ),
+            )
+            .count(killed),
         );
     }
     summary

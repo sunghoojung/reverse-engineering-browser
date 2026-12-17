@@ -4,7 +4,7 @@
 use super::{App, Query};
 use crate::{
     error::{Error, Result},
-    evidence, source_facts, source_format,
+    evidence, lone_surrogates, source_facts, source_format,
 };
 use serde_json::{Value, json};
 use std::sync::Arc;
@@ -17,8 +17,10 @@ impl App {
                 "Source facts require session_id and artifact_id with an optional region",
             ));
         }
-        let (report, cached, identity) = self.facts_report(&q).await?;
-        Ok(report.summary(identity, cached))
+        let (report, cached, identity, lone) = self.facts_report(&q).await?;
+        let mut summary = report.summary(identity, cached);
+        lone_surrogates::annotate(&mut summary, lone);
+        Ok(summary)
     }
     pub(super) async fn source_fact_rows_route(&self, q: Query) -> Result<Value> {
         let keys = [
@@ -80,8 +82,10 @@ impl App {
                 "binding_id and kind filter operations; name and candidates_of filter bindings",
             ));
         }
-        let (report, _, identity) = self.facts_report(&q).await?;
-        report.page(identity, &page)
+        let (report, _, identity, lone) = self.facts_report(&q).await?;
+        let mut rows = report.page(identity, &page)?;
+        lone_surrogates::annotate(&mut rows, lone);
+        Ok(rows)
     }
     pub(super) async fn source_format_route(&self, q: Query) -> Result<Value> {
         q.only(
@@ -119,12 +123,15 @@ impl App {
         let session = q.required("session_id")?.to_owned();
         let id = q.required("artifact_id")?.to_owned();
         let root = self.options.artifacts.clone();
-        let (source, identity, language) = self
+        let (source, identity, language, lone) = self
             .blocking(move || source_format::load(&root, &session, &id, language))
             .await?;
-        self.source_format
+        let mut result = self
+            .source_format
             .format(source, identity, language, window)
-            .await
+            .await?;
+        lone_surrogates::annotate(&mut result, lone);
+        Ok(result)
     }
     pub(super) async fn deobfuscation_route(&self, q: Query) -> Result<Value> {
         let artifact = q.required("artifact_id")?;
@@ -144,12 +151,16 @@ impl App {
         let bytes = self
             .blocking(move || evidence::read(&root, &record))
             .await?;
-        let source = String::from_utf8(bytes)
-            .map_err(|_| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
+        // The analysis reads the text with U+FFFD for each lone surrogate, which
+        // keeps every offset; the result says so.
+        let (source, lone) = lone_surrogates::text(&bytes)
+            .map(|(text, lone)| (text.into_owned(), lone))
+            .ok_or_else(|| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
         let mut result = self
             .deobfuscator
             .analyze(&source, assumption == "1", mode == "derived")
             .await?;
+        lone_surrogates::annotate(&mut result, lone);
         // Version 1 keeps the field; live scripts left with CDP.
         result["script_id"] = Value::Null;
         result["artifact_id"] = json!(artifact);
@@ -159,7 +170,10 @@ impl App {
     }
     /// The admitted facts report a source facts query names, from the cache
     /// when these exact bytes and region were analyzed before.
-    async fn facts_report(&self, q: &Query) -> Result<(Arc<source_facts::Report>, bool, Value)> {
+    async fn facts_report(
+        &self,
+        q: &Query,
+    ) -> Result<(Arc<source_facts::Report>, bool, Value, u64)> {
         q.number("session_id", None, 64, false)?;
         q.number("artifact_id", None, 64, false)?;
         // A region narrows analysis of the same verified bytes. Half a range
@@ -184,7 +198,7 @@ impl App {
         let root = self.options.artifacts.clone();
         // Every page re-reads and verifies the artifact; only the analysis of
         // bytes with this SHA-256 is reused.
-        let (source, identity) = self
+        let (source, identity, lone) = self
             .blocking(move || source_facts::load(&root, &session, &id))
             .await?;
         let sha256 = identity["sha256"].as_str().unwrap_or_default().to_owned();
@@ -192,7 +206,7 @@ impl App {
             .source_facts
             .report(&self.deobfuscator, source, &sha256, region)
             .await?;
-        Ok((report, cached, identity))
+        Ok((report, cached, identity, lone))
     }
 }
 

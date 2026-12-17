@@ -4,7 +4,7 @@
 //! is returned or cached.
 use crate::{
     error::{Code, Error, Result},
-    evidence, source_format_doc, source_format_js,
+    evidence, lone_surrogates, source_format_doc, source_format_js,
 };
 use serde_json::{Value, json};
 use std::{collections::VecDeque, path::Path, sync::Arc};
@@ -124,13 +124,14 @@ pub(crate) struct SourceFormat {
     run: Mutex<()>,
 }
 
-/// The verified UTF-8 source, identity and language of a JavaScript artifact or JavaScript or JSON body.
+/// The verified UTF-8 source, identity and language of a JavaScript artifact or JavaScript or JSON body,
+/// and how many lone surrogates were shown as U+FFFD in the source.
 pub(crate) fn load(
     root: &Path,
     session: &str,
     id: &str,
     language: Option<Language>,
-) -> Result<(String, Value, Language)> {
+) -> Result<(String, Value, Language, u64)> {
     let artifact = evidence::find_artifact(root, id)?;
     if artifact["session_id"] != session {
         return Err(Error::new(
@@ -152,9 +153,12 @@ pub(crate) fn load(
         }
     };
     let bytes = evidence::read(root, &artifact)?;
-    let source =
-        String::from_utf8(bytes).map_err(|_| Error::bad("Artifact is not valid UTF-8 text"))?;
-    Ok((source, evidence::public_artifact(&artifact), language))
+    // A lone surrogate is formatted as the U+FFFD it is shown as; the swap
+    // keeps every byte and UTF-16 offset, and the result says it was made.
+    let (source, lone) = lone_surrogates::text(&bytes)
+        .map(|(text, lone)| (text.into_owned(), lone))
+        .ok_or_else(|| Error::bad("Artifact is not valid UTF-8 text"))?;
+    Ok((source, evidence::public_artifact(&artifact), language, lone))
 }
 
 impl SourceFormat {

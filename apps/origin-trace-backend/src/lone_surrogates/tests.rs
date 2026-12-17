@@ -30,11 +30,9 @@ fn display_swaps_each_surrogate_for_one_replacement_of_the_same_length() {
         std::str::from_utf8(&shown).unwrap(),
         "\u{FFFD}\u{1F600}\u{FFFD}abc"
     );
-    assert_eq!(count(&MIXED), 2);
     // Nothing to swap borrows the bytes.
     let (plain, none) = display("héllo \u{1F600}".as_bytes());
     assert!(matches!(plain, Cow::Borrowed(_)) && none == 0);
-    assert_eq!(count(b"plain"), 0);
     // Other invalid bytes are left for the reader's own handling.
     let (other, swapped) = display(b"a\xFFb\xED\x9Fc");
     assert_eq!((other.as_ref(), swapped), (&b"a\xFFb\xED\x9Fc"[..], 0));
@@ -87,12 +85,12 @@ fn text_swaps_for_display_and_refuses_other_damage() {
 
 #[test]
 fn annotate_names_the_count_only_when_there_is_one() {
-    let mut identity = serde_json::json!({"artifact_id": "1"});
-    annotate(&mut identity, 0);
-    assert_eq!(identity, serde_json::json!({"artifact_id": "1"}));
-    annotate(&mut identity, 2);
-    assert_eq!(identity["lone_surrogates"], 2);
-    assert_eq!(identity["lone_surrogates_note"], NOTE);
+    let mut result = serde_json::json!({"artifact_id": "1"});
+    annotate(&mut result, 0);
+    assert_eq!(result, serde_json::json!({"artifact_id": "1"}));
+    annotate(&mut result, 2);
+    assert_eq!(result["lone_surrogates"], 2);
+    assert_eq!(result["lone_surrogates_note"], NOTE);
 }
 
 #[test]

@@ -9,7 +9,7 @@ use crate::{
     app::CancelOnDrop,
     deobfuscation::Deobfuscator,
     error::{Code, Error, Result},
-    evidence, validation,
+    evidence, lone_surrogates, validation,
 };
 use serde::Deserialize;
 use serde_json::{Value, json, value::RawValue};
@@ -44,7 +44,9 @@ const REFERENCES: [&str; 5] = ["reference", "read", "write", "call", "construct"
 pub const PAGE_ROWS: usize = 1000;
 const CACHE_ENTRIES: usize = 4;
 
-pub fn load(root: &Path, session: &str, id: &str) -> Result<(String, Value)> {
+/// The verified source and identity, and how many lone surrogates the source
+/// shows as U+FFFD.
+pub fn load(root: &Path, session: &str, id: &str) -> Result<(String, Value, u64)> {
     let artifact = evidence::find_artifact(root, id)?;
     if artifact["session_id"] != session {
         return Err(Error::new(
@@ -57,9 +59,12 @@ pub fn load(root: &Path, session: &str, id: &str) -> Result<(String, Value)> {
     }
     // Read and hash the entire immutable blob before interpreting even one byte.
     let bytes = evidence::read(root, &artifact)?;
-    let source = String::from_utf8(bytes)
-        .map_err(|_| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
-    Ok((source, evidence::public_artifact(&artifact)))
+    // Offsets are bytes of the stored text; U+FFFD for a lone surrogate keeps
+    // them, and the result says the swap was made.
+    let (source, lone) = lone_surrogates::text(&bytes)
+        .map(|(text, lone)| (text.into_owned(), lone))
+        .ok_or_else(|| Error::bad("Artifact is not valid UTF-8 JavaScript"))?;
+    Ok((source, evidence::public_artifact(&artifact), lone))
 }
 
 fn invalid() -> Error {

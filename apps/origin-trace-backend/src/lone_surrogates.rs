@@ -38,22 +38,6 @@ pub(crate) fn ends_in_partial_surrogate(bytes: &[u8]) -> bool {
     }
 }
 
-/// How many lone surrogates `bytes` holds.
-pub(crate) fn count(bytes: &[u8]) -> u64 {
-    let mut found = 0;
-    let mut at = 0;
-    while let Some(offset) = bytes[at..].iter().position(|byte| *byte == 0xED) {
-        at += offset;
-        if starts_with_surrogate(&bytes[at..]) {
-            found += 1;
-            at += 3;
-        } else {
-            at += 1;
-        }
-    }
-    found
-}
-
 /// `bytes` with each lone surrogate swapped for U+FFFD, and how many were.
 /// The same length as `bytes`, and borrowed when there is nothing to swap.
 pub(crate) fn display(bytes: &[u8]) -> (Cow<'_, [u8]>, u64) {
@@ -91,12 +75,12 @@ pub(crate) fn text(bytes: &[u8]) -> Option<(Cow<'_, str>, u64)> {
     Some((text, lone))
 }
 
-/// Adds the count and the note to a result's artifact identity when there is a
-/// lone surrogate, so a reader of the result sees what was shown as U+FFFD.
-pub(crate) fn annotate(identity: &mut serde_json::Value, lone: u64) {
+/// Adds the count and the note to a result that shows lone surrogates as
+/// U+FFFD, so a reader of the result sees the swap. Nothing when there is none.
+pub(crate) fn annotate(result: &mut serde_json::Value, lone: u64) {
     if lone > 0 {
-        identity["lone_surrogates"] = lone.into();
-        identity["lone_surrogates_note"] = NOTE.into();
+        result["lone_surrogates"] = lone.into();
+        result["lone_surrogates_note"] = NOTE.into();
     }
 }
 

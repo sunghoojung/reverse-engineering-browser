@@ -25000,6 +25000,15 @@
             "type": "null",
             "description": "Retired with CDP live scripts; always null. Kept so version 1 clients still parse the result."
           },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
+          },
+          "lone_surrogates_note": {
+            "type": "string",
+            "description": "Present with lone_surrogates: says the replacement characters are display only."
+          },
           "artifact_id": {
             "anyOf": [
               {
@@ -40459,6 +40468,15 @@
             "type": "boolean",
             "description": "True when these exact bytes and region were analyzed before and the admitted report was reused."
           },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
+          },
+          "lone_surrogates_note": {
+            "type": "string",
+            "description": "Present with lone_surrogates: says the replacement characters are display only."
+          },
           "source": {
             "allOf": [
               {
@@ -40572,6 +40590,15 @@
         "properties": {
           "schema": {
             "const": "reb-javascript-source-fact-rows-v2"
+          },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
+          },
+          "lone_surrogates_note": {
+            "type": "string",
+            "description": "Present with lone_surrogates: says the replacement characters are display only."
           },
           "source": {
             "allOf": [
@@ -40723,6 +40750,15 @@
           "schema": {
             "const": "source-format-v2"
           },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 1,
+            "description": "Present when the stored text holds lone surrogates: how many are shown as U+FFFD. The stored bytes and their digest are unchanged, and every byte and UTF-16 offset is the same."
+          },
+          "lone_surrogates_note": {
+            "type": "string",
+            "description": "Present with lone_surrogates: says the replacement characters are display only."
+          },
           "source": {
             "type": "object",
             "description": "Public identity of the verified artifact, as in Artifact without content_path."
@@ -40780,7 +40816,7 @@
           },
           "mapping": {
             "const": "whitespace-only",
-            "description": "Only ECMAScript WhiteSpace and LineTerminator characters differ from the original source."
+            "description": "Only ECMAScript WhiteSpace and LineTerminator characters differ from the original source, apart from lone surrogates, which are shown as U+FFFD (see lone_surrogates)."
           },
           "line_count": {
             "type": [

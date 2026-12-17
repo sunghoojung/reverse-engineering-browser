@@ -2447,10 +2447,10 @@ index 0000000..bdaedd0
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..bcf5b23
+index 0000000..837c213
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,2454 @@
+@@ -0,0 +1,2456 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4474,9 +4474,11 @@ index 0000000..bcf5b23
 +    // (wasm-js.cc), which the snapshot keeps; it is V8's own, not a crossing.
 +    const auto& function_info =
 +        *static_cast<const FunctionCallbackInfo<v8::Value>*>(info);
-+    Handle<Object> data = Utils::OpenHandle(*function_info.Data());
-+    if ((*data).ptr() ==
-+        ReadOnlyRoots(isolate).array_buffer_wasm_memory_symbol().ptr()) {
++    // A private symbol is no `Value`, so the data is read as `Data`.
++    v8::Local<v8::Data> data = function_info.DataV2();
++    if (!data.IsEmpty() &&
++        (*Utils::OpenHandle(*data)).ptr() ==
++            ReadOnlyRoots(isolate).array_buffer_wasm_memory_symbol().ptr()) {
 +      return;
 +    }
 +  }

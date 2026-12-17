@@ -507,5 +507,64 @@ void RecordingChainReachesTheDisk() {
                "agree on two whole streams and every event\n";
 }
 
+// A second isolate on a thread that already has a stream has no stream of its
+// own (one stream is one isolate). The recording the real recorder closes says
+// so: the first isolate's stream is whole, and the recording is not complete,
+// with a reason that names the process.
+void RecordingChainNamesASecondIsolate() {
+  LocateRecorder();
+  reb_test::SetRecordingFlag(true);
+  const rt::TempDirectory directory("second-isolate");
+  const std::string recording = directory.path() + "/recording";
+  rt::RecorderProcess recorder(recording, directory.path());
+  NativeRecordingRelay& relay = NativeRecordingRelay::Get();
+  SetSwitches(directory.path() + "/recorder.sock", directory.path() + "/token");
+  assert(relay.StartSession(rt::kSessionId));
+  assert(relay.AnnounceProcess(8, 4343));
+  NativeRecordingRelay::Grant grant = relay.GrantRings(8, 1, 0);
+  assert(grant.status == reb::recording::RecorderStatus::kOk && grant.rings.size() == 1);
+
+  NativeProbeQueue queue;
+  transport.Configure(rt::kSessionId, reb::kAllNativeProbeCategoryMask, kForever, false,
+                      {&queue, sizeof(queue)}, 0, {}, {}, {}, false, true, false, true);
+  transport.GrantRecordingRings(rt::kSessionId, std::move(grant.rings));
+  v8::Isolate* const first = reb_test::NewIsolate(true, /*coverage=*/3);
+  NativeRecording::Get().AttachIsolate(first, NativeRecordingThreadKind::kMain);
+  assert(v8::IsNativeRecording(first));
+  const std::uint32_t unserved_before = NativeRecording::Get().stats().unserved;
+  v8::Isolate* const second = reb_test::NewIsolate(true, /*coverage=*/3);
+  NativeRecording::Get().AttachIsolate(second, NativeRecordingThreadKind::kMain);
+  assert(NativeRecording::Get().stats().unserved == unserved_before + 1);
+  NativeRecording::Get().DetachIsolate(second);
+  reb_test::DeleteIsolate(second);
+  const std::uint64_t entry[] = {1};
+  v8::AppendNativeRecord(first, v8::NativeRecordKind::kJsFunction, 1, entry, 1);
+  NativeRecording::Get().DetachIsolate(first);
+  reb_test::DeleteIsolate(first);
+  relay.ReleaseRings(8);
+  relay.StopSession();
+  transport.Disable();
+  assert(recorder.Stop() == 0);
+
+  const reb::recording::Manifest manifest = rt::ReadManifestFile(recording);
+  assert(manifest.closed && manifest.streams.size() == 1 &&
+         manifest.streams[0].state == reb::recording::StreamState::kEnded);
+  bool named = false;
+  for (const std::string& reason : manifest.incomplete) {
+    named = named || reason.find("1 thread found no free ring") != std::string::npos;
+  }
+  if (!named) {
+    for (const std::string& reason : manifest.incomplete) {
+      std::cerr << "reason: " << reason << "\n";
+    }
+  }
+  assert(named);
+  const reb::recording::VerifyReport report = reb::recording::VerifyRecording(recording);
+  assert(!report.complete());
+  assert(report.streams.size() == 1 && report.streams[0].whole());
+  std::cout << "PASS recording chain: a second isolate on a thread makes the recording not "
+               "complete, with the process named, and leaves the first isolate's stream whole\n";
+}
+
 }  // namespace recording_tests
 }  // namespace

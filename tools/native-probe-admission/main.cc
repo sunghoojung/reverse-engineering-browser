@@ -2,10 +2,15 @@
 // frame lookup, mapping and Mojo notification boundaries are narrow test stubs.
 #include "chromium_stubs.h"
 
+#include <sys/wait.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <array>
 #include <bit>
 #include <cassert>
+#include <cerrno>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
@@ -2659,9 +2664,36 @@ template <auto Test>
   Test();
 }
 
+// The recording sink keeps one state for the process, and the thread count of an
+// isolate that found no ring goes into the first ring any thread of the process
+// claimed. A case that reads that count back from its own recording must be the
+// first to claim a ring, so it runs in a process of its own before any other
+// test claims one. A failed check in it aborts the child, and this fails.
+template <auto Test>
+void RunInFreshProcess() {
+  std::cout.flush();
+  std::fflush(nullptr);
+  const pid_t child = fork();
+  assert(child >= 0);
+  if (child == 0) {
+    Test();
+    std::cout.flush();
+    std::fflush(nullptr);
+    _exit(0);
+  }
+  int status = 0;
+  while (waitpid(child, &status, 0) < 0 && errno == EINTR) {
+  }
+  if (!WIFEXITED(status) || WEXITSTATUS(status) != 0) {
+    std::cerr << "A test run in a process of its own failed, wait status " << status << "\n";
+    std::abort();
+  }
+}
+
 int main() {
   reb::mojom::NativeProbeHost host;
   transport.Connect(mojo::PendingRemote<reb::mojom::NativeProbeHost>(&host));
+  RunInFreshProcess<&recording_tests::RecordingChainNamesASecondIsolate>();
   Run<&InactiveHooksAllocateNothing>();
   Run<&NativeGuestAdmission>();
   Run<&NativeGuestModuleVerdictsAndHostRoutes>();

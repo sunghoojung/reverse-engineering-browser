@@ -779,7 +779,33 @@ launcher.
   with a compare-and-swap in the file, installs V8's sink over it and copies
   every native event the thread emits into its stream. A thread waits for the
   recorder only while `NativeProbeSink::IsCompleteRecording()` holds and gives
-  up visibly otherwise.
+  up visibly otherwise. A second isolate on a thread that already has a stream
+  (one stream is one isolate) gets no stream: it is counted in `unserved_threads`
+  and the recording reads not complete.
+
+**Which processes record.** The V8 flag `--reb-recording` reaches V8 only through
+`--js-flags`, and at the pinned Chromium (157.0.8103.79) only renderers receive
+or read that switch: `RenderProcessHostImpl` copies it to a renderer
+(`render_process_host_impl.cc`), `blink::Initialize` hands its value to
+`gin::IsolateHolder::Initialize` (`blink_initializer.cc`), and the GPU and
+utility process hosts do not copy it. The proxy resolver's isolate in a utility
+process initialises V8 with no flags (`proxy_resolver_v8.cc`), the browser
+process never initialises V8 from it, and a snapshot builder is not started with
+the browser's command line. So the isolates the flag reaches are Blink's: the
+main isolate (`V8Initializer::InitializeMainThread`) and every worker, worklet
+and service worker isolate (`V8Initializer::InitializeWorker`), both through
+`InitializeV8Common`, which patch `0072` hooks. Not covered: processes other than
+renderers, and renderers whose threads have no ring because the session does not
+record them (the browser's own WebUI pages, which the session reports as
+excluded, and renderers of a browser context the session does not own, which it
+does not report). They carry the flag, run only the interpreter, and hold what
+V8 records for an isolate with no sink in memory up to its bound (64 MiB for each
+isolate) before it is counted as dropped. Excluding them takes a per-renderer
+`--js-flags`, which only a Brave build can prove, so it is left to the first
+build. Isolates that Blink creates through no path of `InitializeV8Common` (none
+is known in the renderer; this was read from Chromium's sources, not from a
+build) would have a stream and no sink without being counted; a build with the
+flag on is where that is checked.
 
 `./tools/check-native-probe-admission.sh` compiles the real sink, the real
 relay and the real transport hooks against Chromium stand-ins and runs them

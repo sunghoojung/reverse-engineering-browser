@@ -392,6 +392,18 @@ recorder can say that the thread had no stream.
    its stream ends `producer_gone`, as a killed process's does, with every word it
    stored kept. That is a complete stream (condition 1 of "Complete"); only a
    worker's stream, whose isolate is torn down, carries V8's own `stream_end`.
+10. Which processes have the V8 flag. `--reb-recording` travels in `--js-flags`, and
+   at the pinned Chromium only a renderer receives or reads that switch, so the
+   isolates that start a stream are Blink's (the main isolate and every worker
+   kind, all through `V8Initializer::InitializeV8Common`). The flag is not given
+   to the browser, GPU or utility processes or to a snapshot builder, and the
+   isolate of the proxy resolver in a utility process initialises V8 with no
+   flag. A renderer the session does not record (a WebUI page, or a context it
+   does not own) still has the flag and its isolates still start streams, which
+   get no sink: V8 keeps their words in memory up to its bound and then counts
+   them as dropped. They are not the target's code and the recording does not
+   list them; the browser reports only the WebUI exclusion, in the session's
+   evidence timeline.
 
 ### What says so when a thread or process could not be recorded
 

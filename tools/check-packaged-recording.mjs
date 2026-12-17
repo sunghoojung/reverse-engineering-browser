@@ -105,7 +105,11 @@ export async function checkPackagedRecording({ app, browser, environment }) {
       assert.equal(running.length, 1, `exactly one OriginTraceRecorder stores into ${folder}:\n${output.slice(-4000)}`);
       await access(join(folder, "recorder.lock"));
       const context = await (await fetch(new URL("/api/session/context", endpoint))).json();
-      assert.equal(context.complete_recording, true, "the backend reports the recording mode");
+      assert.equal(
+        context.capture_options?.complete_recording,
+        true,
+        `the backend reports the recording mode: ${JSON.stringify(context.capture_options)}`,
+      );
       // The recorder holds recorder.lock while it runs, which is what makes
       // capture clear refuse (apps/origin-trace-backend/src/recording_clear.rs).
       // A second holder of the lock is turned away, so the lock is really held.

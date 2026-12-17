@@ -446,6 +446,11 @@ guest-PC samples.
 JavaScript counterpart: a typed 128-byte payload naming an armed static site
 by script text key and UTF-16 anchor, with activation and parent activation.
 
+The [native recording stream](native-recording-stream-v1.md) is the one ordered,
+lossless record of what a page thread executed in a complete recording session:
+every branch, call, script, module and event. Its V8 writer exists; nothing
+records into it yet.
+
 ### Native VM event types
 
 The numeric type is defined once per language: `reb::EventType` in

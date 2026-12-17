@@ -4,7 +4,7 @@
 Needs a Brave built from this tree. Serves an owned loopback fixture, starts a
 visibly labeled content-capture session for that fixture only, and compares the
 stored records and artifacts with the exact source of each case. See
-protocol/native-compiled-scripts-v2.md.
+protocol/native-compiled-scripts-v3.md.
 """
 
 from __future__ import annotations

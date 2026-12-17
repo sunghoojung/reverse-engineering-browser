@@ -374,7 +374,7 @@ gap; later artifacts are not attempted.
 
 The same category enables runtime-generated source capture. V8 reports every
 script it compiles, including `eval` and `Function` text on pages with no CSP and
-in workers, as described in [native compiled scripts](../../../protocol/native-compiled-scripts-v2.md).
+in workers, as described in [native compiled scripts](../../../protocol/native-compiled-scripts-v3.md).
 V8 also exposes copied byte buffers used by
 `WebAssembly.compile`, `WebAssembly.Module`, and `WebAssembly.instantiate`.
 Renderer hooks perform one inactive atomic check, charge each module to the

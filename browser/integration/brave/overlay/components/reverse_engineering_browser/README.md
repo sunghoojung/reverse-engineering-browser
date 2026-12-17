@@ -278,7 +278,7 @@ byte-buffer API inputs, the modules Wasm observations and guest captures
 carry, runtime buffers, Canvas images and stack script sources use a separate
 one-way Mojo submission of any size, charged to a 256 MiB renderer credit that
 the browser returns once it no longer holds the buffer; see
-[native compiled scripts](../../../../../../protocol/native-compiled-scripts-v2.md).
+[native compiled scripts](../../../../../../protocol/native-compiled-scripts-v3.md).
 The browser copies renderer-owned shared memory before validation and records
 the stable execution context plus exact capture origin. A dedicated writer
 thread drains the pool's frames to the authenticated artifact socket.

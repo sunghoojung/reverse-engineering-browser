@@ -8,13 +8,18 @@
 
 #include "reb/event.hpp"
 
-// Wire contract: protocol/native-compiled-scripts-v2.md.
+// Wire contract: protocol/native-compiled-scripts-v3.md.
 namespace reb {
 
-// Version 2 hashes every source, with no source budget or size limit.
-inline constexpr std::uint16_t kCompiledScriptPayloadVersion = 2;
+// Version 3 names how a compile ended, where it came from and which realm and
+// request it belongs to. Versions 1 and 2 stay readable.
+inline constexpr std::uint16_t kCompiledScriptPayloadVersion = 3;
 // Version 1 only: a longer source was not hashed.
 inline constexpr std::uint64_t kCompiledScriptMaxSourceBytes = 16ULL * 1024ULL * 1024ULL;
+// The handler attribute name field, NUL padded.
+inline constexpr std::size_t kCompiledScriptHandlerNameBytes = 28;
+// A world no Blink world has: the realm's world was not known.
+inline constexpr std::uint32_t kCompiledScriptUnknownWorld = 0xFFFFFFFFU;
 
 enum class CompiledScriptKind : std::uint8_t {
   kScript = 1,
@@ -39,12 +44,59 @@ enum class CompiledScriptRetention : std::uint8_t {
   kTransferBacklog = 8,
 };
 
+// Version 3. Zero in versions 1 and 2, which only recorded compiles that
+// succeeded.
+enum class CompiledScriptOutcome : std::uint8_t {
+  kCompiled = 0,
+  // The source did not parse: the page got a SyntaxError.
+  kSyntaxError = 1,
+  // The context's code generation policy or the embedder refused to compile
+  // the string (CSP, Trusted Types).
+  kBlocked = 2,
+  // Anything else that threw during the compile, such as a stack overflow.
+  kFailed = 3,
+};
+
+// Version 3: which feature handed the source to the compiler. Zero for eval
+// and Function text, which V8 compiles on its own.
+enum class CompiledScriptOrigin : std::uint8_t {
+  kUnknown = 0,
+  // A script resource a request fetched.
+  kFetched = 1,
+  // Text inside a script element, parser-made or inserted.
+  kInline = 2,
+  // A string passed to setTimeout or setInterval.
+  kScheduledString = 3,
+  // An inline event handler attribute, compiled when it first runs.
+  kHandlerAttribute = 4,
+  kJavascriptUrl = 5,
+  // Blink's own or the embedder's script: extensions, injected scripts,
+  // the inspector.
+  kEmbedder = 6,
+};
+
+// Version 3 flag bits.
+inline constexpr std::uint32_t kCompiledScriptFlagLoneSurrogates = 1U << 0;
+// A handler's scope chain: the event target is an element, so the document and
+// the element are in scope, and the form owner when it has one.
+inline constexpr std::uint32_t kCompiledScriptFlagHandlerElementScope = 1U << 1;
+inline constexpr std::uint32_t kCompiledScriptFlagHandlerFormOwnerScope = 1U << 2;
+// The parameter is named evt, as SVG requires.
+inline constexpr std::uint32_t kCompiledScriptFlagHandlerSvgAlias = 1U << 3;
+// A window onerror handler: event, source, lineno, colno and error.
+inline constexpr std::uint32_t kCompiledScriptFlagHandlerOnerrorSignature = 1U << 4;
+inline constexpr std::uint32_t kCompiledScriptFlagHandlerNameTruncated = 1U << 5;
+inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 6) - 1U;
+inline constexpr std::uint32_t kCompiledScriptHandlerFlags =
+    kCompiledScriptKnownFlags & ~kCompiledScriptFlagLoneSurrogates;
+
 struct CompiledScriptPayload final {
   std::uint16_t protocol_version = kCompiledScriptPayloadVersion;
   std::uint16_t payload_size = 128;
   std::uint8_t kind = 0;
   std::uint8_t retention = 0;
-  std::uint16_t reserved_after_retention = 0;
+  std::uint8_t outcome = 0;
+  std::uint8_t origin = 0;
   std::uint32_t script_id = 0;
   std::uint32_t start_line = 0;
   std::uint32_t start_column = 0;
@@ -53,7 +105,12 @@ struct CompiledScriptPayload final {
   std::uint64_t source_length = 0;
   std::array<std::byte, 32> source_sha256{};
   std::uint32_t creator_position = 0;
-  std::array<std::byte, 52> reserved{};
+  std::uint32_t world_id = 0;
+  std::uint64_t fetch_request_id = 0;
+  std::uint32_t flags = 0;
+  std::uint32_t lone_surrogate_count = 0;
+  std::uint32_t first_lone_surrogate_index = 0;
+  std::array<std::byte, kCompiledScriptHandlerNameBytes> handler_attribute{};
 };
 
 [[nodiscard]] inline std::array<std::byte, 128> EncodeCompiledScriptPayload(
@@ -67,7 +124,8 @@ struct CompiledScriptPayload final {
   put(2, value.payload_size, 2);
   put(4, value.kind, 1);
   put(5, value.retention, 1);
-  put(6, value.reserved_after_retention, 2);
+  put(6, value.outcome, 1);
+  put(7, value.origin, 1);
   put(8, value.script_id, 4);
   put(12, value.start_line, 4);
   put(16, value.start_column, 4);
@@ -76,7 +134,12 @@ struct CompiledScriptPayload final {
   put(32, value.source_length, 8);
   std::copy(value.source_sha256.begin(), value.source_sha256.end(), out.begin() + 40);
   put(72, value.creator_position, 4);
-  std::copy(value.reserved.begin(), value.reserved.end(), out.begin() + 76);
+  put(76, value.world_id, 4);
+  put(80, value.fetch_request_id, 8);
+  put(88, value.flags, 4);
+  put(92, value.lone_surrogate_count, 4);
+  put(96, value.first_lone_surrogate_index, 4);
+  std::copy(value.handler_attribute.begin(), value.handler_attribute.end(), out.begin() + 100);
   return out;
 }
 
@@ -94,7 +157,8 @@ struct CompiledScriptPayload final {
   value.payload_size = static_cast<std::uint16_t>(get(2, 2));
   value.kind = static_cast<std::uint8_t>(get(4, 1));
   value.retention = static_cast<std::uint8_t>(get(5, 1));
-  value.reserved_after_retention = static_cast<std::uint16_t>(get(6, 2));
+  value.outcome = static_cast<std::uint8_t>(get(6, 1));
+  value.origin = static_cast<std::uint8_t>(get(7, 1));
   value.script_id = static_cast<std::uint32_t>(get(8, 4));
   value.start_line = static_cast<std::uint32_t>(get(12, 4));
   value.start_column = static_cast<std::uint32_t>(get(16, 4));
@@ -103,8 +167,22 @@ struct CompiledScriptPayload final {
   value.source_length = get(32, 8);
   std::copy(bytes.begin() + 40, bytes.begin() + 72, value.source_sha256.begin());
   value.creator_position = static_cast<std::uint32_t>(get(72, 4));
-  std::copy(bytes.begin() + 76, bytes.end(), value.reserved.begin());
+  value.world_id = static_cast<std::uint32_t>(get(76, 4));
+  value.fetch_request_id = get(80, 8);
+  value.flags = static_cast<std::uint32_t>(get(88, 4));
+  value.lone_surrogate_count = static_cast<std::uint32_t>(get(92, 4));
+  value.first_lone_surrogate_index = static_cast<std::uint32_t>(get(96, 4));
+  std::copy(bytes.begin() + 100, bytes.end(), value.handler_attribute.begin());
   return true;
+}
+
+// The bytes of a handler attribute name before its first NUL.
+[[nodiscard]] inline std::size_t CompiledScriptHandlerNameLength(
+    const std::array<std::byte, kCompiledScriptHandlerNameBytes>& name) noexcept {
+  std::size_t length = 0;
+  while (length < name.size() && name[length] != std::byte{0})
+    ++length;
+  return length;
 }
 
 [[nodiscard]] inline bool IsValidCompiledScriptPayload(
@@ -120,6 +198,7 @@ struct CompiledScriptPayload final {
   const bool digest_is_zero =
       std::all_of(value.source_sha256.begin(), value.source_sha256.end(), zero);
   const bool limited = value.protocol_version == 1;
+  const bool v3 = value.protocol_version == kCompiledScriptPayloadVersion;
   const bool retention_known =
       limited ? value.retention >= 1 && value.retention <= 7
               : value.retention >= 1 && value.retention <= 8 &&
@@ -128,16 +207,66 @@ struct CompiledScriptPayload final {
                     !too_large;
   const bool source_is_hashed = value.source_length != 0 && !digest_is_zero &&
                                 (!limited || value.source_length <= kCompiledScriptMaxSourceBytes);
-  return (value.protocol_version == 1 || value.protocol_version == kCompiledScriptPayloadVersion) &&
-         value.payload_size == 128 && value.kind >= 1 && value.kind <= 5 && retention_known &&
-         value.reserved_after_retention == 0 && value.script_id != 0 &&
-         value.execution_context_id != 0 &&
-         (generated || (value.creator_script_id == 0 && value.creator_position == 0)) &&
+  const bool source_valid = too_large     ? value.source_length > kCompiledScriptMaxSourceBytes &&
+                                                digest_is_zero
+                            : unavailable ? digest_is_zero
+                                          : source_is_hashed;
+  if (!(value.protocol_version >= 1 && value.protocol_version <= kCompiledScriptPayloadVersion) ||
+      value.payload_size != 128 || value.kind < 1 || value.kind > 5 || !retention_known ||
+      !source_valid || value.execution_context_id == 0) {
+    return false;
+  }
+  if (!v3) {
+    // Versions 1 and 2 recorded only compiles that succeeded, and only eval and
+    // Function text had a creator.
+    return value.outcome == 0 && value.origin == 0 && value.script_id != 0 &&
+           (generated || (value.creator_script_id == 0 && value.creator_position == 0)) &&
+           (value.creator_script_id != 0 || value.creator_position == 0) && value.world_id == 0 &&
+           value.fetch_request_id == 0 && value.flags == 0 && value.lone_surrogate_count == 0 &&
+           value.first_lone_surrogate_index == 0 &&
+           std::all_of(value.handler_attribute.begin(), value.handler_attribute.end(), zero);
+  }
+  const auto origin = static_cast<CompiledScriptOrigin>(value.origin);
+  const bool handler = origin == CompiledScriptOrigin::kHandlerAttribute;
+  const std::size_t name_length = CompiledScriptHandlerNameLength(value.handler_attribute);
+  const bool name_is_padded = std::all_of(value.handler_attribute.begin() + name_length,
+                                          value.handler_attribute.end(), zero);
+  const bool surrogates = (value.flags & kCompiledScriptFlagLoneSurrogates) != 0;
+  // Which kinds a feature can hand to the compiler.
+  bool origin_matches_kind = false;
+  switch (origin) {
+    case CompiledScriptOrigin::kUnknown:
+      origin_matches_kind = true;
+      break;
+    case CompiledScriptOrigin::kFetched:
+    case CompiledScriptOrigin::kInline:
+      origin_matches_kind = value.kind == 1 || value.kind == 2;
+      break;
+    case CompiledScriptOrigin::kScheduledString:
+    case CompiledScriptOrigin::kJavascriptUrl:
+      origin_matches_kind = value.kind == 1;
+      break;
+    case CompiledScriptOrigin::kHandlerAttribute:
+      origin_matches_kind = value.kind == 3;
+      break;
+    case CompiledScriptOrigin::kEmbedder:
+      origin_matches_kind = value.kind >= 1 && value.kind <= 3;
+      break;
+  }
+  return value.outcome <= static_cast<std::uint8_t>(CompiledScriptOutcome::kFailed) &&
+         value.origin <= static_cast<std::uint8_t>(CompiledScriptOrigin::kEmbedder) &&
+         origin_matches_kind && (!generated || value.origin == 0) &&
+         // Only a compile that produced a script has a V8 script ID.
+         ((value.outcome == 0) == (value.script_id != 0)) &&
          (value.creator_script_id != 0 || value.creator_position == 0) &&
-         (too_large     ? value.source_length > kCompiledScriptMaxSourceBytes && digest_is_zero
-          : unavailable ? digest_is_zero
-                        : source_is_hashed) &&
-         std::all_of(value.reserved.begin(), value.reserved.end(), zero);
+         (value.fetch_request_id == 0 || origin == CompiledScriptOrigin::kFetched) &&
+         (value.flags & ~kCompiledScriptKnownFlags) == 0 &&
+         // The surrogate count and the first index are the flag's evidence.
+         (surrogates ? value.lone_surrogate_count != 0
+                     : value.lone_surrogate_count == 0 && value.first_lone_surrogate_index == 0) &&
+         // The handler fields belong to a handler and to nothing else.
+         (handler ? name_length != 0 && name_is_padded
+                  : name_length == 0 && (value.flags & kCompiledScriptHandlerFlags) == 0);
 }
 
 [[nodiscard]] inline bool IsValidScriptCompiled(const EventRecord& event) noexcept {

@@ -60,7 +60,7 @@ interface NativeProbeClient {
             // --reb-capture-request-content: renderer request targets,
             // script cookie records (protocol/native-network-v3.md), and
             // compiled script source that no response body carries
-            // (protocol/native-compiled-scripts-v2.md).
+            // (protocol/native-compiled-scripts-v3.md).
             bool capture_request_content,
             // --reb-capture-browser-internal: record internal schemes.
             bool capture_browser_internal,

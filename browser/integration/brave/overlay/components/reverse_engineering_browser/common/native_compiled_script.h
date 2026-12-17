@@ -22,7 +22,7 @@ enum class NativeCompiledScriptKind : std::uint8_t {
 };
 
 // Version 2 hashes every source and has no source budget or size limit
-// (protocol/native-compiled-scripts-v2.md).
+// (protocol/native-compiled-scripts-v3.md).
 inline constexpr std::uint16_t kNativeCompiledScriptPayloadVersion = 2;
 
 // What happened to the source. Every compiled script gets exactly one.

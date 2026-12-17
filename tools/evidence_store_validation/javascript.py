@@ -143,6 +143,21 @@ def valid_js_invocation(event: dict, payload: bytes) -> bool:
     return False
 
 
+# Version 3 payload offsets: outcome 6, origin 7, world 76, fetch request 80,
+# flags 88, lone surrogates 92 and 96, handler attribute 100 to 128.
+_SCRIPT_UNKNOWN_FLAGS = ~((1 << 6) - 1) & 0xFFFFFFFF
+_SCRIPT_HANDLER_FLAGS = ((1 << 6) - 1) & ~1
+_SCRIPT_ORIGIN_KINDS = {
+    0: range(1, 6),
+    1: (1, 2),
+    2: (1, 2),
+    3: (1,),
+    4: (3,),
+    5: (1,),
+    6: (1, 2, 3),
+}
+
+
 def valid_script_compiled(event: dict, payload: bytes) -> bool:
     if (
         event["protocol_version"] != 3
@@ -154,17 +169,19 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         or not 1 <= event["process_id"] <= 0xFFFFFFFF
         or not 1 <= event["thread_id"] <= 0xFFFFFFFF
         or len(payload) != 128
-        or int.from_bytes(payload[0:2], "little") not in (1, 2)
+        or int.from_bytes(payload[0:2], "little") not in (1, 2, 3)
         or int.from_bytes(payload[2:4], "little") != 128
     ):
         return False
-    kind, retention = payload[4], payload[5]
+    version = payload[0]
+    kind, retention, outcome, origin = payload[4], payload[5], payload[6], payload[7]
+    script_id = int.from_bytes(payload[8:12], "little")
     creator, position = int.from_bytes(payload[20:24], "little"), int.from_bytes(payload[72:76], "little")
     length = int.from_bytes(payload[32:40], "little")
     digest_is_zero = not any(payload[40:72])
     # Version 1 did not hash past 16 MiB and had a source budget (5) and a size
-    # limit (6); version 2 hashes every source and names a transfer backlog (8).
-    limited = payload[0] == 1
+    # limit (6); versions 2 and 3 hash every source and name a transfer backlog (8).
+    limited = version == 1
     limit = 16 * 1024 * 1024
     known = range(1, 8) if limited else (1, 2, 3, 4, 7, 8)
     if retention == 6:
@@ -173,14 +190,47 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         source_valid = digest_is_zero
     else:
         source_valid = length != 0 and not digest_is_zero and (not limited or length <= limit)
-    return (
+    if not (
         1 <= kind <= 5
         and retention in known
         and source_valid
-        and int.from_bytes(payload[8:12], "little") != 0
         and int.from_bytes(payload[24:32], "little") != 0
-        and (kind >= 4 or (creator == 0 and position == 0))
         and (creator != 0 or position == 0)
-        and not any(payload[6:8])
-        and not any(payload[76:])
+    ):
+        return False
+    tail = payload[76:128]
+    if version < 3:
+        # Versions 1 and 2 recorded only compiles that succeeded, and only eval
+        # and Function text had a creator.
+        return (
+            outcome == 0
+            and origin == 0
+            and script_id != 0
+            and (kind >= 4 or (creator == 0 and position == 0))
+            and not any(tail)
+        )
+    flags = int.from_bytes(payload[88:92], "little")
+    surrogate_count = int.from_bytes(payload[92:96], "little")
+    first_surrogate = int.from_bytes(payload[96:100], "little")
+    name = payload[100:128]
+    name_length = name.index(0) if 0 in name else len(name)
+    handler = origin == 4
+    surrogates = bool(flags & 1)
+    return (
+        outcome <= 3
+        and origin <= 6
+        and kind in _SCRIPT_ORIGIN_KINDS[origin]
+        and (kind < 4 or origin == 0)
+        # Only a compile that produced a script has a V8 script ID.
+        and ((outcome == 0) == (script_id != 0))
+        and (int.from_bytes(payload[80:88], "little") == 0 or origin == 1)
+        and not flags & _SCRIPT_UNKNOWN_FLAGS
+        # The surrogate count and the first index are the flag's evidence.
+        and (surrogate_count != 0 if surrogates else surrogate_count == 0 and first_surrogate == 0)
+        # The handler fields belong to a handler and to nothing else.
+        and (
+            (name_length != 0 and not any(name[name_length:]))
+            if handler
+            else name_length == 0 and not flags & _SCRIPT_HANDLER_FLAGS
+        )
     )

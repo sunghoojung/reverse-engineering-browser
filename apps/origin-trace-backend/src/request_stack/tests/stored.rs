@@ -79,7 +79,7 @@ fn a_stack_behind_newer_traffic_is_read_from_its_requests_bytes() {
     assert_eq!(unknown["coverage"]["budget_exhausted"], true);
 }
 
-/// Compiled script capture (protocol/native-compiled-scripts-v2.md) keeps
+/// Compiled script capture (protocol/native-compiled-scripts-v3.md) keeps
 /// inline text as `compiled_script` and eval text as `dynamic_javascript`.
 /// They hash the same UTF-8 source as the script identity, so a stored
 /// frame resolves to them when the walk kept no `stack_script` copy.

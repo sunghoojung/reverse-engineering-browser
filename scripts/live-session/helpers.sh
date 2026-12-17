@@ -151,6 +151,9 @@ fi
 if [[ "${request_stacks_state}" == on ]]; then
   ui_arguments+=(--session-request-stacks)
 fi
+if [[ "${complete_recording_state}" == on ]]; then
+  ui_arguments+=(--session-complete-recording)
+fi
 # The Wasm sampling policy, as the VM view shows it beside its reset control.
 if [[ "${native_wasm_dispatch}" == 1 ]]; then
   ui_arguments+=(--session-wasm-dispatch)

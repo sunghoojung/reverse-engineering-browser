@@ -223,7 +223,7 @@ function createAgentPanelModel() {
   const FULL_LEAVES = Object.freeze(['JavaScript and other source text', 'Wasm bytes and disassembly', 'VM bytecode',
     'Request and response bodies', 'Cookie values and credential headers such as Authorization',
     'Every content field of tool results']);
-  const FULL_SESSIONS = 'Actions run without asking, and it runs its own live capture sessions, with real clicks and keys. They capture what yours do, request content and Canvas images included.';
+  const FULL_SESSIONS = 'Actions run without asking, and it runs its own live capture sessions, with real clicks and keys. They capture what yours do, request content and Canvas images included, and it can start a complete recording, which slows the page and can use many gigabytes of disk.';
 
   globalThis.RebAgentModel = {parseMarkdown, parseInline, parseCitation, clipPin, createTranscriptModel, verifyCitation, formatBytes,
     WEB_BUDGET_BYTES, PIN_BYTES, PIN_TOTAL_BYTES, PERMISSIONS, AUTO_WARNING, FULL_LEAVES};

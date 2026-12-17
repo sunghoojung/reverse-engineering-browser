@@ -234,6 +234,39 @@ locate_brave_v8_image() {
   fi
 }
 
+# Print the one file that holds Brave's own browser code, where the project's
+# command-line switches are compiled in as strings. Same loader walk as above:
+# in a release build that is the framework itself. In a component build the
+# framework re-exports @rpath/libchrome_dll.dylib, which holds the browser
+# process code. A switch Brave does not define is ignored by Chromium without a
+# word, so the launcher must find the name here before it relies on the switch.
+locate_brave_browser_image() {
+  local executable="$1"
+  local bundle="${executable%/Contents/MacOS/*}"
+  local loader_path
+  local framework
+  if [[ "${bundle}" != *.app || "${executable}" != "${bundle}/Contents/MacOS/${executable##*/}" ]]; then
+    return 1
+  fi
+  if ! loader_path="$(LC_ALL=C grep -a -o -e \
+       '\.\./Frameworks/[^[:cntrl:]/]* Framework\.framework/Versions/[^[:cntrl:]/]*/[^[:cntrl:]/]* Framework' \
+       "${executable}" | LC_ALL=C sort -u)" || [[ "${loader_path}" == *$'\n'* ]]; then
+    return 1
+  fi
+  framework="${bundle}/Contents/${loader_path#../}"
+  if [[ ! -f "${framework}" ]]; then
+    return 1
+  fi
+  if head -c 1048576 "${framework}" | LC_ALL=C grep -a -c -F -e '@rpath/libchrome_dll.dylib' >/dev/null; then
+    if [[ ! -f "${bundle%/*}/libchrome_dll.dylib" ]]; then
+      return 1
+    fi
+    printf '%s\n' "${bundle%/*}/libchrome_dll.dylib"
+  else
+    printf '%s\n' "${framework}"
+  fi
+}
+
 # Look for one name in the V8 image as the flag scans below do: in the
 # background, under the traps that stop and reap the reader. Returns grep's
 # status: 0 for a name that is present, 1 for one that is absent, anything else
@@ -403,3 +436,23 @@ fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   require_brave_v8_flags
 fi
+# Complete recording (SAFETY.md). Browsers knew --reb-complete-recording before
+# they had a recorder, so the name looked for is the recorder's own switch. A
+# Brave without it would record the lesser session this one claims not to be, so
+# the start is refused when the name is absent or the image cannot be read:
+# never a guess.
+complete_recording_state=off
+if [[ "${complete_recording}" == 1 ]]; then
+  if ! complete_image="$(locate_brave_browser_image "${brave_binary}")"; then
+    fail_live_session 1 "Cannot locate the browser code of Brave at ${brave_binary}, so its support for complete recording cannot be checked, and a session is never started that claims complete recording without it. Set REB_BRAVE_BINARY to <App>.app/Contents/MacOS/<executable> inside a complete Brave build, or start without complete recording (REB_COMPLETE_RECORDING=0)."
+  fi
+  complete_scan_status=0
+  scan_brave_v8_image "${complete_image}" reb-recorder-socket || complete_scan_status=$?
+  if (( complete_scan_status == 1 )); then
+    fail_live_session 1 "Brave at ${brave_binary} does not define --reb-recorder-socket, so it has no recorder and cannot record completely. A newer Brave Browser Development build is needed: use the one released with this Origin Trace, or rebuild Brave from this checkout. Or start without complete recording (REB_COMPLETE_RECORDING=0). No session was started."
+  elif (( complete_scan_status != 0 )); then
+    fail_live_session 1 "Could not inspect ${complete_image}, the browser code of Brave at ${brave_binary}, for --reb-recorder-socket. Check that the file is readable."
+  fi
+  complete_recording_state=on
+fi
+readonly complete_recording_state

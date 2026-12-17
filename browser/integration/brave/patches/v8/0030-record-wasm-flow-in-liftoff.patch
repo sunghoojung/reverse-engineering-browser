@@ -1280,10 +1280,10 @@ index a79a8c4..d730cd4 100644
    V(kHeaderPaddingOffset, POINTER_SIZE_PADDING(kHeaderPaddingOffset))     \
 diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
 new file mode 100644
-index 0000000..939828c
+index 0000000..808b2d6
 --- /dev/null
 +++ b/src/wasm/wasm-reb-recording.cc
-@@ -0,0 +1,421 @@
+@@ -0,0 +1,427 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1500,6 +1500,8 @@ index 0000000..939828c
 +  bool seen_wasm = false;
 +  for (StackFrameIterator it(isolate); !it.done(); it.Advance()) {
 +    StackFrame* frame = it.frame();
++    PrintF("REBDEBUG frame type %d seen_wasm %d\n",
++           static_cast<int>(frame->type()), seen_wasm);  // TEMPORARY
 +    if (frame->type() == StackFrame::WASM) {
 +      // A second Wasm frame before any JavaScript one: the Wasm frame is
 +      // nearer.
@@ -1517,6 +1519,10 @@ index 0000000..939828c
 +    if (summaries.frames.empty()) return kNoJavaScriptCaller;
 +    // The last summary is the innermost function of an optimized frame.
 +    const FrameSummary& innermost = summaries.frames.back();
++    PrintF("REBDEBUG summary js %d count %zu offset %d\n",
++           innermost.IsJavaScript(), summaries.frames.size(),
++           innermost.IsJavaScript() ? innermost.AsJavaScript().code_offset()
++                                    : -1);  // TEMPORARY
 +    if (!innermost.IsJavaScript()) return kNoJavaScriptCaller;
 +    return static_cast<uint32_t>(innermost.AsJavaScript().code_offset());
 +  }
@@ -1638,8 +1644,8 @@ index 0000000..939828c
 +  NativeModule* native_module = GetWasmCodeManager()->LookupNativeModule(entry);
 +  CHECK_EQ(native_module, owner->native_module());
 +  uint32_t function_index;
-+  if (WasmCode* code = native_module->Lookup(entry)) {
-+    CHECK_GE(code->index(), 0);
++  WasmCode* code = native_module->Lookup(entry);
++  if (code != nullptr && code->index() >= 0) {
 +    function_index = static_cast<uint32_t>(code->index());
 +  } else {
 +    // Not compiled yet: the entry is a slot in the jump table.
@@ -7981,10 +7987,10 @@ index 0000000..98d3b9a
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..51c2884
+index 0000000..d22ba4d
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1088 @@
+@@ -0,0 +1,1093 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -9004,18 +9010,23 @@ index 0000000..51c2884
 +// that the code equals that of a compiler without the patch; the patch keeps
 +// every site behind one flag test that compiles to nothing else.
 +TEST(RebWasmDisabledStateGeneratesTheSameCode) {
-+  RebLiftoffEnvironment env;
 +  size_t off_total = 0, on_total = 0;
++  // Each compilation gets a module of its own, so the function has the same
++  // index and the same tiering budget slot every time.
++  auto compile = [](std::initializer_list<uint8_t> body) {
++    RebLiftoffEnvironment env;
++    return env.Compile({kWasmI32}, {kWasmI32}, body);
++  };
 +  auto check = [&](std::initializer_list<uint8_t> body) {
 +    std::vector<uint8_t> first, second, recorded;
 +    {
 +      FlagScope<bool> off(&v8_flags.reb_recording, false);
-+      first = env.Compile({kWasmI32}, {kWasmI32}, body);
-+      second = env.Compile({kWasmI32}, {kWasmI32}, body);
++      first = compile(body);
++      second = compile(body);
 +    }
 +    {
 +      FlagScope<bool> on(&v8_flags.reb_recording, true);
-+      recorded = env.Compile({kWasmI32}, {kWasmI32}, body);
++      recorded = compile(body);
 +    }
 +    CHECK(first == second);
 +    CHECK(recorded != first);

@@ -11,6 +11,7 @@ involved: the records are authored here, to the contract.
 """
 
 import argparse
+import errno
 import json
 import os
 import platform
@@ -399,6 +400,26 @@ def cleared_session(tools, folder):
     assert cause["count"] == "1" and cause["events_bytes"] == str(size), cause
 
 
+def fill_volume(mount):
+    """Writes zero-filled files until the volume refuses even one more byte, and returns them.
+    The sizes step down from a megabyte to one byte so a volume of any block size ends with no
+    room left. A runner whose image is already full refuses the first file itself: that is the
+    state wanted, so a refusal for lack of space is the end of the fill and never an error."""
+    made = []
+    for size in (1 << 20, 1 << 16, 1 << 12, 1 << 9, 1):
+        path = mount / f"filler-{len(made)}"
+        made.append(path)
+        try:
+            with path.open("wb") as handle:
+                while True:
+                    handle.write(bytes(size))
+                    handle.flush()
+        except OSError as error:
+            if error.errno != errno.ENOSPC:
+                raise
+    return made
+
+
 def full_disk(tools, folder):
     """A volume that fills while the broker runs. The stop record was written in
     place over blocks the broker allocated at start, so it still lands."""
@@ -425,17 +446,13 @@ def full_disk(tools, folder):
         while not stop_path.exists():
             assert time.monotonic() < deadline, "the broker did not start"
             time.sleep(0.02)
-        # Fill the volume to the last block, then send more than it can hold.
-        filler = mount / "filler"
-        with filler.open("wb") as handle:
-            try:
-                while True:
-                    handle.write(b"\0" * 65536)
-                    handle.flush()
-            except OSError:
-                pass
+        # Fill the volume to the last byte, then send more than what is left could hold: a line
+        # of the store is at least a hundred bytes, so a record for every 100 free bytes and
+        # four hundred more cannot fit.
+        fillers = fill_volume(mount)
+        left = shutil.disk_usage(mount).free
         try:
-            child.stdin.write(stream(1, 400))
+            child.stdin.write(stream(1, 400 + min(left // 100, 100_000)))
             child.stdin.close()
         except BrokenPipeError:
             pass
@@ -445,7 +462,8 @@ def full_disk(tools, folder):
         stop = json.loads(stop_path.read_text())
         assert stop["state"] == "failed" and stop["reason"] == "store_write_error", (stop, error)
         assert stop["clean"] is False and stop["detail"], stop
-        filler.unlink()
+        for filler in fillers:
+            filler.unlink(missing_ok=True)
         verdict = faulty(session, "store_write_failed", state="ended_unclean")
         assert verdict["verdict"] == "incomplete"
     finally:

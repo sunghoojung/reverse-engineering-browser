@@ -105,10 +105,11 @@ struct Manifest final {
 [[nodiscard]] bool ParseManifest(std::string_view text, Manifest& manifest, std::string& error);
 
 // What the browser process says of its own dealings with the recorder, in the
-// file its `--reb-recording-status-file` names: the counts of what went wrong
-// that the recorder cannot know, since the recorder never saw the request. A
-// recorder that cannot be reached cannot be asked, so this is a second path to
-// the same question: did every page process get its rings.
+// file `<recorder socket>.browser-status` (the browser writes it, native_recording_protocol.h
+// builds its text): the counts of what went wrong that the recorder cannot know,
+// since the recorder never saw the request. A recorder that cannot be reached
+// cannot be asked, so this is a second path to the same question: did every page
+// process get its rings.
 struct BrowserStatus final {
   // A page process the browser could not tell the recorder about.
   std::uint64_t announces_failed = 0;
@@ -117,8 +118,6 @@ struct BrowserStatus final {
   // A grant of fewer rings than the browser asked for.
   std::uint64_t grants_short = 0;
 };
-
-inline constexpr const char* kBrowserStatusSchema = "reb-recording-browser-status-v1";
 
 [[nodiscard]] std::string BrowserStatusToJson(const BrowserStatus& status);
 [[nodiscard]] bool ParseBrowserStatus(std::string_view text,

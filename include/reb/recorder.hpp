@@ -177,7 +177,12 @@ class Recorder final {
   // The processes the browser announced, and the reason for each that was never
   // granted a ring. Neither is kept as a reason of its own: a process that is
   // granted rings later stops being one.
-  [[nodiscard]] std::vector<ProcessRecord> ProcessRecords() const;
+  // `running_only` leaves out the processes that ended: a ringless one that
+  // ended keeps its reason as a sticky one (`Release`).
+  [[nodiscard]] std::vector<ProcessRecord> ProcessRecords(bool running_only) const;
+  // The record of `owner`, made if there is none. A process that ended and is
+  // named again is a new one with no rings. mutex_ held.
+  ProcessRecord& BeginProcessLocked(std::uint64_t owner);
   [[nodiscard]] static std::vector<std::string> ProcessReasons(
       const std::vector<ProcessRecord>& processes);
   void Trace(const std::string& step) const;
@@ -202,6 +207,8 @@ class Recorder final {
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
   // The page processes the browser announced or granted rings to, by owner.
   std::map<std::uint64_t, ProcessRecord> processes_;
+  // The owners among them that the browser released: their process is over.
+  std::set<std::uint64_t> ended_processes_;
   // Sealed streams whose ring file is gone but whose mapping the recorder
   // keeps, so that what a page writes into it afterwards is still read.
   std::vector<std::shared_ptr<detail::Stream>> retired_streams_;

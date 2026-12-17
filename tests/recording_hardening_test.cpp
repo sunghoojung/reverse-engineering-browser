@@ -336,12 +336,8 @@ void TestTruncatedRing() {
   RunTruncation(20, "found by size");
   RunTruncation(600000, "found by the fault");
 }
+#endif  // REB_FAULT_GUARD_ENABLED
 
-// A page shortens its ring while the recorder is reading it to store words, the
-// moment the first version of the store held a lock in the guard: the jump out
-// of the fault left the lock held, every later store and the end of the recording
-// blocked, and other pages stalled for 30 seconds. `before_read` shortens the
-// file just before a batch is read, so the read faults for certain.
 // A worker learns that it is a worker after it has claimed its ring, so the kind
 // in the manifest follows the header while the stream is live, and only to a
 // kind the contract defines.
@@ -397,12 +393,19 @@ void TestThreadKindIsReadAgain() {
             std::to_string(report.streams.empty() ? 0U : report.streams[0].thread_kind));
 }
 
+#if REB_FAULT_GUARD_ENABLED
+// A page shortens its ring while the recorder is reading it to store words, the
+// moment the first version of the store held a lock in the guard: the jump out
+// of the fault left the lock held, every later store and the end of the recording
+// blocked, and other pages stalled for 30 seconds. `before_read` shortens the
+// file just before a batch is read, so the read faults for certain.
 void TestTruncatedWhileTheRecorderStores() {
   const TempDirectory directory("hard-truncate-busy");
   const std::string recording = directory.path() + "/recording";
   std::atomic<std::uint64_t> victim{0};
   std::atomic<int> victim_descriptor{-1};
   std::atomic<int> cuts{0};
+  std::atomic<bool> cut_failed{false};
   RecorderOptions options = Options(recording);
   // A beat that looks at the file's size would find the cut first; the fault must.
   options.heartbeat_ms = 600000;
@@ -410,7 +413,7 @@ void TestTruncatedWhileTheRecorderStores() {
     if (stream == victim.load() && cuts.fetch_add(1) == 0) {
       // To nothing: a page keeps the part of the last page of a file that lies
       // beyond its end, so a cut inside the first page would not fault.
-      static_cast<void>(ftruncate(victim_descriptor.load(), 0));
+      cut_failed.store(ftruncate(victim_descriptor.load(), 0) != 0);
     }
   };
   const std::unique_ptr<Recorder> recorder = StartRecorder(options);
@@ -425,6 +428,7 @@ void TestTruncatedWhileTheRecorderStores() {
   PutStream(mapped[0]->view, 300, false);
   Check(WaitFor(10000, [&] { return cuts.load() > 0; }),
         "the first ring is shortened just before the recorder reads it");
+  Check(!cut_failed.load(), "and the shortening itself worked");
   const std::uint64_t written = PutStream(mapped[1]->view, 300, true);
   MarkEnded(*mapped[1]);
   Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= written; }),
@@ -465,13 +469,16 @@ void TestTruncatedWhileTheRecorderHashes() {
     // thread made in the hook would be a thread object two threads touch.
     std::atomic<bool> begin{false};
     std::atomic<bool> give_up{false};
+    std::atomic<bool> cut_failed{false};
     std::thread cutter([&, trial] {
       while (!begin.load() && !give_up.load()) {
         std::this_thread::sleep_for(std::chrono::microseconds(20));
       }
       if (begin.load()) {
         std::this_thread::sleep_for(std::chrono::microseconds(1500 * trial));
-        static_cast<void>(ftruncate(victim_descriptor.load(), 0));
+        if (ftruncate(victim_descriptor.load(), 0) != 0) {
+          cut_failed.store(true);
+        }
       }
     });
     RecorderOptions options = Options(recording, 1U << 20);
@@ -492,6 +499,7 @@ void TestTruncatedWhileTheRecorderHashes() {
     Check(WaitFor(10000, [&] { return reads.load() > 0; }), "the recorder reads the big ring");
     give_up = true;
     cutter.join();
+    Check(!cut_failed.load(), "the shortening itself worked");
     // The other thread's words come after the cut, so storing them needs the lock
     // that the fault must not have left held.
     const std::uint64_t other = PutStream(mapped[1]->view, 300, true);

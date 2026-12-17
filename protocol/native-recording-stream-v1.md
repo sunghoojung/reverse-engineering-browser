@@ -456,6 +456,19 @@ recorder before they could run a script, each with the number of rings it was
 granted in all (`rings`); a process with 0 is a reason in `incomplete`, since
 its threads have no stream. A manifest without the key lists none.
 
+The browser names a renderer by its host, and a host whose process was lost is
+launched again under the same name, so the recorder counts a process from its
+announce to its release: a release ends it, and an announce or a grant for the
+same name afterwards begins a new one with no rings, so the rings of the first
+never stand for the second. A process released with no ring keeps its reason for
+good (`ended without ever being granted a ring`), as one the process launched
+next under its name could otherwise hide. A process released with rings of which
+no thread ever claimed one has a reason too (`no thread of it claimed a ring`):
+its main thread takes the first ring of its process as soon as V8 exists, so
+rings that were all left unclaimed are rings it could not use, a descriptor it
+could not map or a V8 that was not recording, and whatever the process ran has no
+stream. The claim is read from the rings before the unclaimed ones are removed.
+
 The browser process also says how it fared with the recorder in a file of its
 own, `<recorder socket>.browser-status` (`reb-recording-browser-status-v1`:
 `announces_failed`, `grants_failed`, `grants_short`), written at the moment one

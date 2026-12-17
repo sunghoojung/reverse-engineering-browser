@@ -9,6 +9,8 @@
 #include <string>
 #include <utility>
 
+#include "components/reverse_engineering_browser/common/native_recording_protocol.h"
+
 namespace reb::recording {
 namespace {
 
@@ -534,10 +536,7 @@ bool ParseManifest(const std::string_view text, Manifest& manifest, std::string&
 }
 
 std::string BrowserStatusToJson(const BrowserStatus& status) {
-  return std::string("{\"schema\": \"") + kBrowserStatusSchema +
-         "\", \"announces_failed\": " + std::to_string(status.announces_failed) +
-         ", \"grants_failed\": " + std::to_string(status.grants_failed) +
-         ", \"grants_short\": " + std::to_string(status.grants_short) + "}\n";
+  return BrowserStatusJson(status.announces_failed, status.grants_failed, status.grants_short);
 }
 
 bool ParseBrowserStatus(const std::string_view text, BrowserStatus& status, std::string& error) {

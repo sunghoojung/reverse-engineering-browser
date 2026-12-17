@@ -75,7 +75,10 @@ therefore ends with that shell.
   ring is a reason in `incomplete`: a renderer whose request was lost on the way
   leaves no ring and so no stream, and this is the only trace it has. The list
   survives a recorder that is started again, and a process granted rings later
-  stops being named. The browser also writes how it fared with the recorder (an
+  stops being named. A release ends a process: one that ended with no ring is
+  named for good, one that ended holding rings none of its threads claimed is
+  named too, and an announce after a release begins a new process whose rings
+  are counted from zero. The browser also writes how it fared with the recorder (an
   announce that failed, a request nobody answered) to `<recorder socket>.browser-status`,
   which `reb-recording-verify --browser-status` reads; a recorder that cannot be
   reached cannot say so itself.
@@ -182,8 +185,9 @@ recording and puts its verdict into the line that says why the session ended.
   socket, token and descriptors; a stalled, a killed, a restarted recorder; a
   full disk by the reserve and a real full volume (APFS image, macOS only); a
   recorder whose parent is killed, which ends by itself with the manifest closed;
-  a process announced and never granted a ring, which is named, and a release
-  that is not answered.
+  a process announced and never granted a ring, which is named, a host launched
+  again under the name of one that ended, a process whose rings no thread
+  claimed, and a release that is not answered.
 - `tests/recording_verify_test.cpp`: every kind of file damage is found by the
   condition it breaks and none is reported whole; the rules for the word in
   progress, coverage and record shapes; what is not complete (no stream, an

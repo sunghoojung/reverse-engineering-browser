@@ -41,6 +41,34 @@ constexpr std::size_t kMaxProcesses = 1 << 16;
 // since a process that is granted rings later stops being one.
 constexpr char kNoRingReasonEnd[] =
     " was announced for recording and was granted no ring, so its threads have no stream";
+// Whether a thread claimed this ring: the recorder has seen the claim, or the
+// header says so now. A page may truncate its ring, so the read is guarded.
+bool RingWasClaimed(Stream& stream) {
+  if (stream.claimed_seen.load(std::memory_order_acquire)) {
+    return true;
+  }
+  std::uint32_t process_id = 0;
+  return !stream.faulted.load() && stream.view.attached() && detail::FaultGuard::Run([&] {
+    process_id = stream.view.header().process_id.load(std::memory_order_acquire);
+  }) && Claimed(process_id);
+}
+
+// How a reason names a page process: the operating system's id when the browser
+// gave it, and the browser's own name for it always.
+std::string ProcessName(const std::uint64_t owner, const std::uint32_t process_id) {
+  return "page process " +
+         (process_id != 0 ? std::to_string(process_id) : std::string("(not known yet)")) +
+         " (the browser's owner " + std::to_string(owner) + ")";
+}
+
+// What a process that ended without a ring is named with, for good: the record
+// of a process that is running can still be granted rings, this one cannot.
+constexpr char kEndedWithoutRingReasonEnd[] =
+    " ended without ever being granted a ring, so its threads had no stream";
+// What a process is named with when it ended holding rings and no thread of it
+// ever claimed one: its main thread would have, so its rings were not usable.
+constexpr char kNoThreadClaimedReasonEnd[] =
+    " ended and no thread of it claimed a ring, so whatever it ran has no stream";
 // A file system gives back the blocks of a removed file when a later transaction
 // commits, not at the unlink. APFS took up to three seconds for it in a test that
 // removed a 2 MiB file from a full 48 MiB volume, and a manifest written at once
@@ -458,8 +486,7 @@ RecorderStatus Recorder::Grant(const std::uint64_t owner,
   {
     // The process is listed even when it got no ring: that is the reason.
     const std::lock_guard<std::mutex> lock(mutex_);
-    ProcessRecord& process = processes_[owner];
-    process.owner = owner;
+    ProcessRecord& process = BeginProcessLocked(owner);
     process.rings += granted.size();
   }
   manifest_dirty_.store(true, std::memory_order_relaxed);
@@ -516,8 +543,7 @@ RecorderStatus Recorder::Announce(const std::uint64_t owner, const std::uint32_t
                       " page processes and lists no more");
       return RecorderStatus::kLimit;
     }
-    ProcessRecord& process = processes_[owner];
-    process.owner = owner;
+    ProcessRecord& process = BeginProcessLocked(owner);
     if (process_id != 0) {
       process.process_id = process_id;
     }
@@ -526,17 +552,66 @@ RecorderStatus Recorder::Announce(const std::uint64_t owner, const std::uint32_t
   return RecorderStatus::kOk;
 }
 
+ProcessRecord& Recorder::BeginProcessLocked(const std::uint64_t owner) {
+  ProcessRecord& process = processes_[owner];
+  process.owner = owner;
+  if (ended_processes_.erase(owner) != 0) {
+    // The browser names a renderer by its host, and a host that lost its
+    // process is launched again under the same name. The new process is
+    // judged by its own rings, not by those of the one that ended.
+    process.rings = 0;
+    process.process_id = 0;
+  }
+  return process;
+}
+
 void Recorder::Release(const std::uint64_t owner) {
   if (owner == 0) {
     return;
   }
   std::vector<std::shared_ptr<Stream>> candidates;
+  std::vector<std::shared_ptr<Stream>> owned;
+  std::uint64_t granted = 0;
+  std::uint32_t process_id = 0;
+  bool first_release = false;
   {
     const std::lock_guard<std::mutex> lock(mutex_);
-    for (const auto& stream : streams_) {
-      if (stream->owner == owner && !stream->sealed.load()) {
-        candidates.push_back(stream);
+    // The process is over. One that never got a ring keeps its reason for good:
+    // the process launched under its name next has rings of its own, and they
+    // must not hide that this one had none.
+    const auto process = processes_.find(owner);
+    if (process != processes_.end()) {
+      first_release = ended_processes_.insert(owner).second;
+      granted = process->second.rings;
+      process_id = process->second.process_id;
+    }
+    if (first_release && granted == 0) {
+      reasons_.insert(ProcessName(owner, process_id) + kEndedWithoutRingReasonEnd);
+    }
+    manifest_dirty_.store(true, std::memory_order_relaxed);
+    for (const auto* list : {&streams_, &retired_streams_}) {
+      for (const auto& stream : *list) {
+        if (stream->owner == owner) {
+          owned.push_back(stream);
+        }
       }
+    }
+  }
+  for (const auto& stream : owned) {
+    if (!stream->sealed.load()) {
+      candidates.push_back(stream);
+    }
+  }
+  if (first_release && granted != 0) {
+    // Rings were granted and none was ever taken: the process's threads, the main
+    // one first, could not use them, and whatever they ran has no stream. Judged
+    // before the unclaimed rings are removed, since a claim is read from the ring.
+    const bool any_claimed =
+        std::any_of(owned.begin(), owned.end(), [](const std::shared_ptr<Stream>& stream) {
+          return stream->sealed.load() || RingWasClaimed(*stream);
+        });
+    if (!any_claimed) {
+      AddReason(ProcessName(owner, process_id) + kNoThreadClaimedReasonEnd);
     }
   }
   std::vector<std::shared_ptr<Stream>> dropped;
@@ -580,13 +655,7 @@ RecorderCounters Recorder::Counters() const {
   counters.disk_full = disk_full_.load();
   counters.ending = ending_.load();
   for (const auto& stream : Streams()) {
-    std::uint32_t process_id = 0;
-    if (stream->claimed_seen.load(std::memory_order_acquire)) {
-      ++counters.rings_claimed;
-    } else if (!stream->faulted.load() && stream->view.attached() && detail::FaultGuard::Run([&] {
-                 process_id = stream->view.header().process_id.load(std::memory_order_acquire);
-               }) &&
-               Claimed(process_id)) {
+    if (RingWasClaimed(*stream)) {
       ++counters.rings_claimed;
     }
   }
@@ -682,8 +751,8 @@ Manifest Recorder::BuildManifest(const bool closed,
   for (std::string& reason : UnservedReasons()) {
     manifest.incomplete.push_back(std::move(reason));
   }
-  manifest.processes = ProcessRecords();
-  for (std::string& reason : ProcessReasons(manifest.processes)) {
+  manifest.processes = ProcessRecords(false);
+  for (std::string& reason : ProcessReasons(ProcessRecords(true))) {
     manifest.incomplete.push_back(std::move(reason));
   }
   std::sort(manifest.incomplete.begin(), manifest.incomplete.end());
@@ -735,12 +804,14 @@ Manifest Recorder::BuildManifest(const bool closed,
   return manifest;
 }
 
-std::vector<ProcessRecord> Recorder::ProcessRecords() const {
+std::vector<ProcessRecord> Recorder::ProcessRecords(const bool running_only) const {
   const std::lock_guard<std::mutex> lock(mutex_);
   std::vector<ProcessRecord> records;
   records.reserve(processes_.size());
   for (const auto& [owner, process] : processes_) {
-    records.push_back(process);
+    if (!running_only || ended_processes_.count(owner) == 0) {
+      records.push_back(process);
+    }
   }
   return records;
 }
@@ -749,11 +820,7 @@ std::vector<std::string> Recorder::ProcessReasons(const std::vector<ProcessRecor
   std::vector<std::string> reasons;
   for (const ProcessRecord& process : processes) {
     if (process.rings == 0) {
-      reasons.push_back("page process " +
-                        (process.process_id != 0 ? std::to_string(process.process_id)
-                                                 : std::string("(not known yet)")) +
-                        " (the browser's owner " + std::to_string(process.owner) + ")" +
-                        kNoRingReasonEnd);
+      reasons.push_back(ProcessName(process.owner, process.process_id) + kNoRingReasonEnd);
     }
   }
   return reasons;

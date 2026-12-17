@@ -476,10 +476,136 @@ void TestAnnouncedProcessWithoutRingsIsNamed() {
   bool named = false;
   for (const std::string& reason : report.incomplete) {
     named = named || (reason.find("4200") != std::string::npos &&
-                      reason.find("no ring") != std::string::npos);
+                      reason.find("ended without ever being granted a ring") != std::string::npos);
   }
   Check(named && report.incomplete.size() == 1,
         "the reason names the process that got none and no other" + Describe(report));
+}
+
+// The browser names a renderer by its host, and a host that lost its process is
+// launched again under the same name. Rings the first process had must not
+// stand for the second, and a process that ended without a ring keeps its
+// reason after a later process under its name is granted some.
+void TestRelaunchedProcessIsJudgedByItsOwnRings() {
+  const TempDirectory directory("relaunch");
+  const std::string recording = directory.path() + "/recording";
+  RecorderProcess recorder(recording, directory.path());
+  RecorderClient client;
+  Check(recorder.Connect(client), "the browser connects");
+  std::string error;
+  RecorderStatus status = RecorderStatus::kInvalid;
+  std::vector<ReceivedRing> rings;
+  // Owner 71: a process with a ring that ends, then a second process with none.
+  const std::string progress_path = directory.path() + "/progress";
+  const ProgressFile progress(progress_path, true);
+  // A thread of the process writes a stream into its ring and ends.
+  const auto run_thread = [&](const std::uint64_t id) {
+    const pid_t pid = SpawnProducer(rings[0].descriptor, id, progress_path, "finish", 20000);
+    Check(pid > 0 && Reap(pid) == 0, "a thread of the process writes a stream and ends");
+    close(rings[0].descriptor);
+    rings.clear();
+  };
+  Check(client.Announce(71, 5100, status, error) && client.Grant(71, 1, 0, status, rings, error) &&
+            rings.size() == 1,
+        "the first process of owner 71 gets a ring: " + error);
+  run_thread(51);
+  Check(client.Release(71, error), "and ends: " + error);
+  Check(client.Announce(71, 5200, status, error) && status == RecorderStatus::kOk,
+        "the process launched after it is announced: " + error);
+  // Owner 73: a process that ends without a ring, then one that gets a ring.
+  Check(client.Announce(73, 7100, status, error), "a process of owner 73 is announced: " + error);
+  Check(client.Release(73, error), "and ends without a ring: " + error);
+  Check(client.Announce(73, 7200, status, error) && client.Grant(73, 1, 0, status, rings, error) &&
+            rings.size() == 1,
+        "the process launched after it gets a ring: " + error);
+  run_thread(52);
+  RecorderReply reply;
+  Check(client.Status(reply, error), "the recorder answers: " + error);
+  const int code = recorder.Stop();
+  Check(code == 0, "the recorder closes the recording, status " + std::to_string(code));
+  const Manifest manifest = ReadManifestFile(recording);
+  const auto names = [&](const std::string& process_id) {
+    for (const std::string& reason : manifest.incomplete) {
+      if (reason.find("process " + process_id + " ") != std::string::npos) {
+        return true;
+      }
+    }
+    return false;
+  };
+  Check(names("5200"),
+        "the process launched after a process with a ring is named for its own lack");
+  Check(!names("5100"), "the one that had a ring is not named");
+  Check(names("7100"), "a process that ended without a ring stays named");
+  Check(!names("7200"), "the one launched after it, which got a ring, is not");
+  std::size_t process_reasons = 0;
+  for (const std::string& reason : manifest.incomplete) {
+    process_reasons += reason.find("page process ") != std::string::npos ? 1 : 0;
+  }
+  Check(process_reasons == 2,
+        "and no other process is named, " + std::to_string(process_reasons) + " are");
+}
+
+// A process that holds rings and ends without any of its threads having taken
+// one is the trace of rings it could not use (a descriptor it could not map, a
+// V8 that was not recording): its main thread always takes the first ring. The
+// recorder names it when the process is released, before it removes the rings.
+void TestProcessWhoseRingsNobodyClaimedIsNamed() {
+  const TempDirectory directory("unclaimed");
+  const std::string recording = directory.path() + "/recording";
+  RecorderProcess recorder(recording, directory.path());
+  RecorderClient client;
+  Check(recorder.Connect(client), "the browser connects");
+  std::string error;
+  RecorderStatus status = RecorderStatus::kInvalid;
+  std::vector<ReceivedRing> unused;
+  std::vector<ReceivedRing> used;
+  Check(client.Announce(81, 8100, status, error) && client.Grant(81, 1, 1, status, unused, error) &&
+            unused.size() == 2,
+        "the first process is granted two rings: " + error);
+  Check(client.Announce(82, 8200, status, error) && client.Grant(82, 1, 0, status, used, error) &&
+            used.size() == 1,
+        "the second process is granted one: " + error);
+  const std::string progress_path = directory.path() + "/progress";
+  const ProgressFile progress(progress_path, true);
+  const pid_t pid = SpawnProducer(used[0].descriptor, 43, progress_path, "finish", 20000);
+  Check(pid > 0 && Reap(pid) == 0, "a thread of the second process writes a stream and ends");
+  // A third process whose thread is still running when the browser releases it:
+  // its ring is claimed and not sealed, so only the ring itself says so.
+  std::vector<ReceivedRing> running;
+  Check(client.Announce(83, 8300, status, error) &&
+            client.Grant(83, 1, 0, status, running, error) && running.size() == 1,
+        "the third process is granted one: " + error);
+  const std::string running_path = directory.path() + "/running";
+  const ProgressFile running_progress(running_path, true);
+  const pid_t running_pid = SpawnProducer(running[0].descriptor, 44, running_path, "forever", 0);
+  close(running[0].descriptor);
+  Check(WaitFor(10000, [&] { return running_progress.get().begun.load() > 0; }),
+        "its thread is running");
+  Check(client.Release(81, error) && client.Release(82, error) && client.Release(83, error),
+        "all are released: " + error);
+  RecorderReply reply;
+  Check(client.Status(reply, error), "the recorder answers: " + error);
+  kill(running_pid, SIGKILL);
+  static_cast<void>(Reap(running_pid));
+  for (const ReceivedRing& ring : unused) {
+    close(ring.descriptor);
+  }
+  close(used[0].descriptor);
+  const int code = recorder.Stop();
+  Check(code == 0, "the recorder closes the recording, status " + std::to_string(code));
+  const Manifest manifest = ReadManifestFile(recording);
+  bool unused_named = false;
+  bool used_named = false;
+  bool running_named = false;
+  for (const std::string& reason : manifest.incomplete) {
+    const bool claim_reason = reason.find("no thread of it claimed a ring") != std::string::npos;
+    unused_named = unused_named || (claim_reason && reason.find("8100") != std::string::npos);
+    used_named = used_named || reason.find("8200") != std::string::npos;
+    running_named = running_named || reason.find("8300") != std::string::npos;
+  }
+  Check(unused_named, "the process none of whose rings was claimed is named");
+  Check(!used_named, "the process whose thread claimed a ring and ended is not");
+  Check(!running_named, "the process whose thread claimed a ring and still ran is not");
 }
 
 // A reply that does not agree with itself is not acted on: the descriptors that
@@ -517,7 +643,10 @@ void TestRecorderEndsWhenItsParentIsKilled() {
     close(pipe_fds[0]);
     RecorderProcess recorder(recording, directory.path());
     const pid_t recorder_pid = recorder.pid();
-    static_cast<void>(write(pipe_fds[1], &recorder_pid, sizeof(recorder_pid)));
+    if (write(pipe_fds[1], &recorder_pid, sizeof(recorder_pid)) !=
+        static_cast<ssize_t>(sizeof(recorder_pid))) {
+      _exit(2);
+    }
     close(pipe_fds[1]);
     // Never destroyed: the test kills this process, and the recorder with it only
     // if it fails to notice.
@@ -995,6 +1124,8 @@ int main(const int argc, char* argv[]) {
       {"recorder process grants and ends", TestRecorderProcessGrantsAndEnds},
       {"recorder refuses a wrong token", TestRecorderRefusesWrongToken},
       {"announced process without rings", TestAnnouncedProcessWithoutRingsIsNamed},
+      {"relaunched process", TestRelaunchedProcessIsJudgedByItsOwnRings},
+      {"rings nobody claimed", TestProcessWhoseRingsNobodyClaimedIsNamed},
       {"reply check", TestReplyIsWholeOnlyWhenItAgreesWithItsDescriptors},
       {"recorder ends with its parent", TestRecorderEndsWhenItsParentIsKilled},
       {"browser death keeps draining", TestBrowserDeathKeepsDraining},

@@ -16,6 +16,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <string>
 #include <type_traits>
 
 namespace reb::recording {
@@ -118,6 +119,24 @@ static_assert(offsetof(RecorderReply, rings) == 16);
                                           const std::size_t descriptor_count) noexcept {
   return reply.magic == kRecorderMagic && reply.version == kRecorderProtocolVersion &&
          reply.ring_count <= kMaxRingsPerGrant && reply.ring_count == descriptor_count;
+}
+
+// What the browser says of its own dealings with the recorder, in a file beside
+// the recorder's socket (`<socket>.browser-status`). The recorder cannot know of a
+// request it never received, so the count of what failed is kept here, by the
+// one process that knows it. The verifier reads it and a recording is not
+// complete while any count is not zero. The browser and the verifier build and
+// read this one text, so it is defined once, here.
+inline constexpr char kBrowserStatusSchema[] = "reb-recording-browser-status-v1";
+inline constexpr char kBrowserStatusFileSuffix[] = ".browser-status";
+
+[[nodiscard]] inline std::string BrowserStatusJson(const std::uint64_t announces_failed,
+                                                   const std::uint64_t grants_failed,
+                                                   const std::uint64_t grants_short) {
+  return std::string("{\"schema\": \"") + kBrowserStatusSchema +
+         "\", \"announces_failed\": " + std::to_string(announces_failed) +
+         ", \"grants_failed\": " + std::to_string(grants_failed) +
+         ", \"grants_short\": " + std::to_string(grants_short) + "}\n";
 }
 
 }  // namespace reb::recording

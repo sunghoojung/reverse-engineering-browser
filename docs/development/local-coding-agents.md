@@ -154,7 +154,8 @@ sending a request. `start_live_session` takes named capture options (`url`,
 `wasm_function_deny`, `wasm_module_allowlist`, `guest_adapter`, `js_dispatch_sites`,
 `quiet`, `category_mask`, `duration_seconds`, `localhost_only`,
 `document_start`, `request_content`, `request_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
+`js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests` and others; an option left
 unset takes the Origin Trace app's default, request content and Canvas images
 included, `false` turns one off, and none is inherited from the environment),
@@ -182,6 +183,13 @@ out, and a second session started while another holds the shared profile is
 refused with a cause that names `fresh_profile`. The flags are not
 authorization: start sessions and open URLs only for the authorized target,
 or for public pages the researcher names under SAFETY.md's passive observation rule.
+`complete_recording` and `native_debugger` are experiments, off unless named:
+pass either `true` only for a target the researcher owns or is authorized to
+test, never for passive observation. Complete recording keeps every request
+body and every Wasm record and lets the page wait for room, so the page runs
+much slower, a script can notice that, and a recording can use many gigabytes
+of disk; it is refused beside a contradicting option or on a browser that
+cannot record completely ([recipe 34](agent-cookbook.md#34-record-a-page-completely-experiment)).
 See [SAFETY.md](../../SAFETY.md) and
 [live session control](../../protocol/http-api.md#live-session-control).
 

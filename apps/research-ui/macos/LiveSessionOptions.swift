@@ -26,6 +26,12 @@ struct LiveSessionOptions: Equatable {
   // off unless chosen, for this session only. It arms nothing by itself; a
   // document is allowed later in the Sources debugger or by an agent.
   var nativeDebugger = false
+  // Complete recording (SAFETY.md): the experiment that keeps request content,
+  // request stacks, Wasm dispatch and every Wasm record, and lets the page wait
+  // for room. Off unless chosen, for this session only, like the pausing
+  // debugger: never saved, never read from the app's environment, and dropped
+  // by Start Again. It needs Content capture and the options it implies.
+  var completeRecording = false
   // Content-mode capture: a Metadata session records neither.
   var canvasImages = true
   var invocationDigests = true
@@ -48,7 +54,8 @@ struct LiveSessionOptions: Equatable {
   // panel and Settings both show (session_panel.js, SettingsWindow.swift).
   // The pausing debugger has no switch: an inherited REB_NATIVE_DEBUGGER would
   // turn the experiment on for the automatic launch with no panel on screen
-  // (SAFETY.md), so only the panel turns it on, for one session.
+  // (SAFETY.md), so only the panel turns it on, for one session. Complete
+  // recording is held the same way for the same reason (REB_COMPLETE_RECORDING).
   private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?, title: String)] = [
     ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE", "Fresh profile"),
     ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS", "Request stacks"),
@@ -57,6 +64,7 @@ struct LiveSessionOptions: Equatable {
     ("wasm_every_record", \.wasmEveryRecord, "REB_NATIVE_WASM_EVERY_RECORD", "Every Wasm record"),
     ("ignore_debugger_statements", \.ignoreDebuggerStatements, "REB_NATIVE_QUIET_MODE", "Ignore debugger statements"),
     ("native_debugger", \.nativeDebugger, nil, "Pausing debugger (experiment)"),
+    ("complete_recording", \.completeRecording, nil, "Complete recording (experiment)"),
     ("canvas_images", \.canvasImages, "REB_CAPTURE_CANVAS_IMAGES", "Canvas images"),
     ("invocation_digests", \.invocationDigests, "REB_NATIVE_JS_INVOCATION_DIGESTS", "Record settled-value digests"),
     ("document_start", \.documentStart, "REB_CONSOLE_DOCUMENT_START", "Allow document-start Console scripts"),
@@ -148,6 +156,11 @@ struct LiveSessionOptions: Equatable {
       }
       options[keyPath: field.path] = number.boolValue
     }
+    // Complete recording keeps these, so a start that turns one off names a
+    // recording it could not be.
+    if options.completeRecording, !(options.requestStacks && options.wasmDispatch && options.wasmEveryRecord) {
+      return .failure(Refusal(message: "Complete recording keeps request stacks, Wasm dispatch sampling and every Wasm record, so none of them can be off."))
+    }
     return .success(options)
   }
 
@@ -167,20 +180,45 @@ struct LiveSessionOptions: Equatable {
     })
   }
 
+  // What complete recording keeps on, whatever was chosen for them
+  // (session_panel.js).
+  private static let impliedByComplete = ["request_stacks", "wasm_dispatch", "wasm_every_record"]
+
+  // What a start leaves as the choice for later sessions. The pausing debugger
+  // and complete recording hold for that session only, and so does everything
+  // complete recording turned on: `previous` still says what was chosen.
+  func afterStart(previous: LiveSessionOptions) -> LiveSessionOptions {
+    var kept = self
+    if completeRecording {
+      for key in Self.impliedByComplete {
+        if let value = previous.value(key) { kept.set(key, value) }
+      }
+    }
+    kept.nativeDebugger = false
+    kept.completeRecording = false
+    return kept
+  }
+
   // A Retry repeats a start that never ran, so it keeps every choice. Start
   // Again after a session that ran starts a new one, and the pausing debugger
-  // experiment holds only for the session it was chosen for.
+  // and complete recording experiments hold only for the session they were
+  // chosen for.
   func retried(afterStartup: Bool) -> LiveSessionOptions {
     var options = self
-    if afterStartup { options.nativeDebugger = false }
+    if afterStartup {
+      options.nativeDebugger = false
+      options.completeRecording = false
+    }
     return options
   }
 
-  // Fresh profile is a choice for this app run and the pausing debugger for
-  // one session, so neither is saved. Saved, the first would start every later
-  // run's automatic session signed out, and the second would turn an
-  // experiment on with no panel on screen to show it was chosen (SAFETY.md).
-  private static let savedFields = fields.filter { !["fresh_profile", "native_debugger"].contains($0.key) }
+  // Fresh profile is a choice for this app run and the two experiments for one
+  // session, so none is saved. Saved, the first would start every later run's
+  // automatic session signed out, and the others would turn an experiment on
+  // with no panel on screen to show it was chosen (SAFETY.md).
+  private static let savedFields = fields.filter {
+    !["fresh_profile", "native_debugger", "complete_recording"].contains($0.key)
+  }
 
   var stored: [String: Bool] {
     Dictionary(uniqueKeysWithValues: Self.savedFields.map { ($0.key, self[keyPath: $0.path]) })
@@ -209,20 +247,25 @@ struct LiveSessionOptions: Equatable {
     // Request stacks need Network (256) and Artifact (1024). A Brave that
     // predates the flag drops it with a launch log line, since the panel
     // cannot change the browser.
-    let stacks = requestStacks && allows(1280)
+    // Complete recording turns on what it keeps whatever the mask holds, so the
+    // launcher refuses a mask that lacks those categories instead of starting a
+    // lesser recording, and its request stacks are strict: a Brave without them
+    // refuses the start.
+    let stacks = (requestStacks && allows(1280)) || completeRecording
     // Wasm dispatch needs VM (512) and Artifact (1024).
-    let wasm = wasmDispatch && allows(1536)
-    let everyRecord = wasm && wasmEveryRecord
+    let wasm = (wasmDispatch && allows(1536)) || completeRecording
+    let everyRecord = (wasm && wasmEveryRecord) || completeRecording
     var switches = [
       "REB_FRESH_PROFILE": on(freshProfile),
       "REB_NATIVE_REQUEST_STACKS": on(stacks),
-      "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1",
+      "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": completeRecording ? "0" : "1",
       "REB_NATIVE_PROMISE_STACKS": on(stacks && promiseStacks),
       "REB_NATIVE_WASM_DISPATCH": on(wasm),
       "REB_NATIVE_WASM_CALL_INDIRECT": on(wasm),
       "REB_NATIVE_WASM_EVERY_RECORD": on(everyRecord),
       "REB_NATIVE_QUIET_MODE": on(ignoreDebuggerStatements),
       "REB_NATIVE_DEBUGGER": on(nativeDebugger),
+      "REB_COMPLETE_RECORDING": on(completeRecording),
       "REB_CONSOLE_DOCUMENT_START": on(documentStart),
       "REB_CAPTURE_BROWSER_INTERNAL": on(browserInternal),
       "REB_CAPTURE_EXTENSION_TRAFFIC": on(extensionTraffic),

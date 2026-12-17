@@ -184,7 +184,7 @@ fn agent_session_options_are_named_never_inherited() {
         json!({"source":"launcher","request_content":true,
             "canvas_images":false,"request_stacks":true,"document_start":"permitted",
             "js_invocation":{"state":"armed","live":false,"count":1,"digests":false},
-            "wasm_sampling":null,"native_debugger":false})
+            "wasm_sampling":null,"native_debugger":false,"complete_recording":false})
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("live")).unwrap(),
@@ -326,6 +326,111 @@ fn agent_session_options_are_named_never_inherited() {
     fixture.wait_ended("4244");
 }
 
+/// Complete recording is named, never inherited: it turns on request content,
+/// strict request stacks, Wasm dispatch and every Wasm record, shows in the
+/// result and the session context, and a start that contradicts it is refused
+/// before anything launches. The caller's environment has it on and changes
+/// nothing for a start that does not name it.
+#[cfg(unix)]
+#[test]
+fn agent_complete_recording_is_named_never_inherited() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp();
+    let call = |mcp: &mut Mcp, arguments: Value| {
+        mcp.request(
+            "tools/call",
+            json!({"name": "start_live_session", "arguments": arguments}),
+        )
+    };
+    for (arguments, needle) in [
+        (
+            json!({"complete_recording": true, "request_content": false}),
+            "cannot start with request_content false",
+        ),
+        (
+            json!({"complete_recording": true, "request_stacks": false}),
+            "cannot start with request_stacks false",
+        ),
+        (
+            json!({"complete_recording": true, "wasm_every_record": false}),
+            "cannot start with wasm_every_record false",
+        ),
+        (
+            json!({"complete_recording": true, "wasm_function_deny": [4]}),
+            "keeps every Wasm record",
+        ),
+        (
+            json!({"complete_recording": true, "category_mask": 1280}),
+            "category_mask must be 4095",
+        ),
+    ] {
+        let refused = call(&mut mcp, arguments.clone());
+        assert_eq!(refused["result"]["isError"], true, "{arguments}");
+        assert!(
+            tool_text(&refused).contains(needle),
+            "{arguments}: {}",
+            tool_text(&refused)
+        );
+    }
+    assert!(
+        !fixture.sessions.exists()
+            || std::fs::read_dir(&fixture.sessions)
+                .unwrap()
+                .next()
+                .is_none(),
+        "a refused start launches nothing"
+    );
+    // Not named: off, whatever the caller's environment says.
+    let plain = call(&mut mcp, json!({"timeout_seconds": 30}));
+    assert_eq!(plain["result"]["isError"], false, "{}", tool_text(&plain));
+    let result = &plain["result"]["structuredContent"];
+    assert_eq!(result["options"]["complete_recording"], false);
+    assert_eq!(result["options"]["wasm_every_record"], false);
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4242").join("complete")).unwrap(),
+        "0 0 1\n"
+    );
+    let context = mcp.request("tools/call", json!({"name": "get_session_context"}));
+    let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
+    assert_eq!(context["capture_options"]["complete_recording"], false);
+    // Named: everything it implies is on and the label says so.
+    let started = call(
+        &mut mcp,
+        json!({"complete_recording": true, "timeout_seconds": 30}),
+    );
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    fixture.wait_ended("4242");
+    let result = &started["result"]["structuredContent"];
+    for option in [
+        "complete_recording",
+        "request_content",
+        "request_stacks",
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "wasm_every_record",
+    ] {
+        assert_eq!(result["options"][option], true, "{option}");
+    }
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4243").join("complete")).unwrap(),
+        "1 1 1\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4243").join("stacks")).unwrap(),
+        "1 0 0\n",
+        "a complete recording's request stacks are strict"
+    );
+    let context = mcp.request("tools/call", json!({"name": "get_session_context"}));
+    let context: Value = serde_json::from_str(tool_text(&context)).unwrap();
+    assert_eq!(context["capture_options"]["complete_recording"], true);
+    assert_eq!(context["capture_options"]["request_content"], true);
+}
+
 /// The CLI keeps the start tool's gate: request content needs the
 /// sensitive-capture confirmation, and the removed budget is no option.
 #[cfg(unix)]
@@ -396,6 +501,35 @@ fn session_start_cli_switches_name_or_leave_their_defaults() {
         ),
         (&["--duration-seconds", "59"][..], "until it is ended"),
         (&["--quiet=maybe"][..], "invalid value"),
+        // Complete recording keeps content, so the CLI asks for the consent,
+        // and it refuses what would make it a lesser recording.
+        (&["--complete-recording"][..], "--confirm-sensitive-capture"),
+        (
+            &[
+                "--complete-recording",
+                "--confirm-sensitive-capture",
+                "--request-content=false",
+            ][..],
+            "cannot start with request_content false",
+        ),
+        (
+            &[
+                "--complete-recording",
+                "--confirm-sensitive-capture",
+                "--wasm-samples-per-function",
+                "4",
+            ][..],
+            "keeps every Wasm record",
+        ),
+        (
+            &[
+                "--complete-recording",
+                "--confirm-sensitive-capture",
+                "--category-mask",
+                "1792",
+            ][..],
+            "category_mask must be 4095",
+        ),
         // Left unset, the defaults pass these checks; the missing launcher is
         // the first refusal.
         (

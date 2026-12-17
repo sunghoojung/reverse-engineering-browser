@@ -164,6 +164,10 @@ calls it reaches, in order, with `marks.txt`, failing on any difference. Run it
 after the cctests with nothing but the folder and a cargo build:
 
 ```sh
+# Both kinds, as the Native V8 workflow's `read-v8-recordings` jobs run it on
+# what V8 wrote for x64 and for arm64: <folder>/javascript and <folder>/wasm.
+tools/read-v8-recordings.sh /path/to/folder
+# JavaScript only.
 REB_JS_STREAM_DIR=/path/to/dump cargo test --locked --lib \
   --manifest-path apps/origin-trace-backend/Cargo.toml \
   recording_stream::tests::js_folder -- --nocapture

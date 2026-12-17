@@ -377,14 +377,22 @@ std::string StopRecord(const Options& options,
   return record.Finish();
 }
 
-std::string RunningRecord(const Options& options) {
-  return reb::services::JsonObject()
+// What a receiver that never finished leaves behind. The recovery it did at
+// start is kept, because a receiver killed after it would otherwise erase the
+// evidence that an earlier one was killed with streams open.
+std::string RunningRecord(const Options& options, const reb::ArtifactReceiver& receiver) {
+  using reb::services::JsonObject;
+  return JsonObject()
       .String("schema", "reb-receiver-stop-v1")
       .String("state", "running")
       .Bool("clean", false)
       .String("reason", "running")
       .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
       .String("session_id", std::to_string(options.session_id))
+      .Raw("recovery", JsonObject()
+                           .Number("removed_stream_files", receiver.RemovedStreamFiles())
+                           .Number("recovered_manifest_bytes", receiver.RecoveredManifestBytes())
+                           .Finish())
       .Finish();
 }
 
@@ -421,7 +429,7 @@ int main(const int argc, char* argv[]) {
     // reader takes as an unclean end, and a full disk cannot stop the final one.
     reb::services::StopRecordFile stop_record;
     if (!stop_record.Open(receiver.StoreDirectoryDescriptor(), "receiver-stop-v1.json",
-                          RunningRecord(options))) {
+                          RunningRecord(options, receiver))) {
       std::cerr << "Unable to open the artifact receiver stop record: " << std::strerror(errno)
                 << '\n';
       return 1;

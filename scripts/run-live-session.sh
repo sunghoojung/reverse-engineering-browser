@@ -50,7 +50,7 @@ if ! live_session_launcher="$(resolve_physical_path "${BASH_SOURCE[0]}")"; then
 fi
 readonly live_session_launcher
 readonly live_session_parts="${live_session_launcher%/*}/live-session"
-for live_session_part in options preflight cleanup helpers browser summary session-end; do
+for live_session_part in options preflight cleanup configuration helpers browser summary session-end; do
   if [[ ! -f "${live_session_parts}/${live_session_part}.sh" || ! -r "${live_session_parts}/${live_session_part}.sh" ]]; then
     fail_live_session 1 "The live session launcher ${live_session_launcher} is missing its part live-session/${live_session_part}.sh, which must sit beside it as in scripts/ of a checkout or Contents/Resources/ of Origin Trace.app. Copy the launcher together with its live-session folder."
   fi
@@ -65,6 +65,9 @@ source "${live_session_parts}/preflight.sh"
 # Owned child processes and the cleanup that stops them.
 # shellcheck source=live-session/cleanup.sh
 source "${live_session_parts}/cleanup.sh"
+# The effective capture configuration, stored beside the evidence.
+# shellcheck source=live-session/configuration.sh
+source "${live_session_parts}/configuration.sh"
 # The broker, artifact receiver, VM analyzer loop and evidence backend.
 # shellcheck source=live-session/helpers.sh
 source "${live_session_parts}/helpers.sh"

@@ -101,13 +101,16 @@ fn escaped_len(ch: char) -> usize {
 /// each as V8 wrote it) is one U+FFFD, counted apart so it is not mistaken for
 /// damage. An incomplete character at the end of `bytes`, a surrogate's form
 /// among them, is left for the next page unless `at_end` says nothing
-/// follows. Returns the text, the source bytes it covers, the replacement
-/// count and the lone surrogate count.
+/// follows. A surrogate's form is a script's alone: in any other artifact (a
+/// response body, say) the same bytes are invalid UTF-8 like any other, and are
+/// counted as damage. Returns the text, the source bytes it covers, the
+/// replacement count and the lone surrogate count.
 fn decode_utf8(
     bytes: &[u8],
     max_bytes: usize,
     at_end: bool,
     budget: usize,
+    script: bool,
 ) -> (String, usize, usize, usize) {
     let mut text = String::new();
     let mut used = 0usize;
@@ -136,10 +139,11 @@ fn decode_utf8(
             None => break,
             Some(Some(length)) => {
                 let tail = &bytes[used..];
-                let surrogate = lone_surrogates::starts_with_surrogate(tail);
+                let surrogate = script && lone_surrogates::starts_with_surrogate(tail);
                 if !surrogate
                     && !at_end
                     && tail.len() < 3
+                    && script
                     && lone_surrogates::ends_in_partial_surrogate(tail)
                 {
                     break;
@@ -168,6 +172,12 @@ fn decode_utf8(
         }
     }
     (text, used, replacements, lone)
+}
+
+/// Whether the artifact is script text, the one kind that stores a lone
+/// surrogate as its own three bytes (protocol/native-compiled-scripts-v3.md).
+fn is_script(artifact: &Value) -> bool {
+    artifact["kind"] == "javascript"
 }
 
 fn artifact_identity(artifact: &Value) -> Value {
@@ -214,8 +224,13 @@ pub fn page(
                 start += 1;
             }
             let at_end = offset + window.len() >= total;
-            let (text, used, replacements, lone) =
-                decode_utf8(&window[start..], length, at_end, TEXT_BUDGET);
+            let (text, used, replacements, lone) = decode_utf8(
+                &window[start..],
+                length,
+                at_end,
+                TEXT_BUDGET,
+                is_script(artifact),
+            );
             (start, text, used, replacements, lone)
         }
         Encoding::Hex => (0, hex::encode(&window), window.len(), 0, 0),
@@ -494,7 +509,11 @@ fn tally(
                 };
                 // A lone surrogate matches as the U+FFFD it is shown as; the
                 // swap keeps every offset.
-                let (shown, lone) = lone_surrogates::display(&bytes);
+                let (shown, lone) = if is_script(&selected[index]) {
+                    lone_surrogates::display(&bytes)
+                } else {
+                    (std::borrow::Cow::Borrowed(bytes.as_slice()), 0)
+                };
                 let mut found = 0u64;
                 for item in matches(pattern, &shown, cancelled) {
                     item?;
@@ -641,7 +660,11 @@ pub fn search(root: &Path, request: &SearchRequest, cancelled: &AtomicBool) -> R
             Error::new(500, "Artifact changed during the search; search again")
                 .with_code(Code::ArtifactIntegrity)
         })?;
-        let (bytes, _) = lone_surrogates::display(&stored);
+        let (bytes, _) = if is_script(artifact) {
+            lone_surrogates::display(&stored)
+        } else {
+            (std::borrow::Cow::Borrowed(stored.as_slice()), 0)
+        };
         files.push(json!({
             "artifact_id": artifact["artifact_id"],
             "matches": end - start,
@@ -720,18 +743,18 @@ mod tests {
 
     #[test]
     fn utf8_pages_keep_characters_whole_and_count_escapes() {
-        let (text, used, replaced, lone) = decode_utf8("aé".as_bytes(), 100, true, 100);
+        let (text, used, replaced, lone) = decode_utf8("aé".as_bytes(), 100, true, 100, true);
         assert_eq!((text.as_str(), used, replaced, lone), ("aé", 3, 0, 0));
         // A character that starts inside the page is finished from the lookahead.
-        assert_eq!(decode_utf8("aé".as_bytes(), 2, false, 100).1, 3);
+        assert_eq!(decode_utf8("aé".as_bytes(), 2, false, 100, true).1, 3);
         // An incomplete character waits for the next page unless nothing follows.
         let bytes = "aé".as_bytes();
-        assert_eq!(decode_utf8(&bytes[..2], 100, false, 100).1, 1);
-        assert_eq!(decode_utf8(&bytes[..2], 100, true, 100).2, 1);
+        assert_eq!(decode_utf8(&bytes[..2], 100, false, 100, true).1, 1);
+        assert_eq!(decode_utf8(&bytes[..2], 100, true, 100, true).2, 1);
         // Control characters cost six JSON bytes each.
-        let (_, used, _, _) = decode_utf8(&[1u8; 40], 100, true, 60);
+        let (_, used, _, _) = decode_utf8(&[1u8; 40], 100, true, 60, true);
         assert_eq!(used, 10);
-        let (text, _, replaced, _) = decode_utf8(&[b'a', 0xff, b'b'], 100, true, 100);
+        let (text, _, replaced, _) = decode_utf8(&[b'a', 0xff, b'b'], 100, true, 100, true);
         assert_eq!((text.as_str(), replaced), ("a\u{FFFD}b", 1));
     }
 
@@ -739,23 +762,35 @@ mod tests {
     fn a_lone_surrogate_is_one_replacement_counted_apart_and_never_split_across_pages() {
         // 'a', a lone lead, a valid pair, a lone trail, 'b'.
         let bytes = b"a\xED\xA0\xBD\xF0\x9F\x98\x80\xED\xB0\x80b";
-        let (text, used, replaced, lone) = decode_utf8(bytes, 100, true, 100);
+        let (text, used, replaced, lone) = decode_utf8(bytes, 100, true, 100, true);
         assert_eq!(text, "a\u{FFFD}\u{1F600}\u{FFFD}b");
         assert_eq!((used, replaced, lone), (bytes.len(), 0, 2));
         // A page that ends inside the form finishes it from the lookahead.
-        let (text, used, _, lone) = decode_utf8(&bytes[..4], 2, false, 100);
+        let (text, used, _, lone) = decode_utf8(&bytes[..4], 2, false, 100, true);
         assert_eq!((text.as_str(), used, lone), ("a\u{FFFD}", 4, 1));
         // A form cut by the end of the window waits for the next page.
         for cut in [2usize, 3] {
-            let (text, used, replaced, lone) = decode_utf8(&bytes[..cut], 100, false, 100);
+            let (text, used, replaced, lone) = decode_utf8(&bytes[..cut], 100, false, 100, true);
             assert_eq!((text.as_str(), used, replaced, lone), ("a", 1, 0, 0));
         }
         // With nothing after it the cut bytes are damage, not a surrogate.
-        let (text, _, replaced, lone) = decode_utf8(&bytes[..3], 100, true, 100);
+        let (text, _, replaced, lone) = decode_utf8(&bytes[..3], 100, true, 100, true);
         assert_eq!((text.as_str(), replaced, lone), ("a\u{FFFD}\u{FFFD}", 2, 0));
         // Other invalid bytes still count as replacements beside a surrogate.
-        let (_, _, replaced, lone) = decode_utf8(b"\xFF\xED\xA0\x80\xFE", 100, true, 100);
+        let (_, _, replaced, lone) = decode_utf8(b"\xFF\xED\xA0\x80\xFE", 100, true, 100, true);
         assert_eq!((replaced, lone), (2, 1));
+    }
+
+    #[test]
+    fn a_surrogates_form_is_damage_in_anything_but_a_script() {
+        // The same bytes in a response body are invalid UTF-8, counted as such.
+        let bytes = b"a\xED\xA0\xBDb";
+        let (text, used, replaced, lone) = decode_utf8(bytes, 100, true, 100, false);
+        assert_eq!(text, "a\u{FFFD}\u{FFFD}\u{FFFD}b");
+        assert_eq!((used, replaced, lone), (bytes.len(), 3, 0));
+        assert!(is_script(&json!({"kind": "javascript"})));
+        assert!(!is_script(&json!({"kind": "response_body"})));
+        assert!(!is_script(&json!({"kind": "wasm"})));
     }
 
     #[test]

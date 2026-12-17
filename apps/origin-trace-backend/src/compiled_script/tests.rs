@@ -329,3 +329,78 @@ fn annotate_puts_the_decoded_record_beside_each_valid_payload() {
     assert!(events[1].get("compiled_script").is_none());
     assert!(events[2].get("compiled_script").is_none());
 }
+
+/// A record that says its text was hashed has a length and a digest, both or
+/// neither: bytes of length 0 have no digest to name, and a digest names bytes.
+#[test]
+fn a_hashed_text_has_a_length_and_a_digest() {
+    for retention in [1u8, 2, 3, 4, 8] {
+        let mut zero_length = payload(7);
+        zero_length[5] = retention;
+        zero_length[32..40].fill(0);
+        assert!(
+            decode(&event(1, &zero_length)).is_none(),
+            "retention {retention}: a digest of no bytes"
+        );
+        let mut no_digest = payload(7);
+        no_digest[5] = retention;
+        no_digest[40..72].fill(0);
+        assert!(
+            decode(&event(1, &no_digest)).is_none(),
+            "retention {retention}: bytes with no digest"
+        );
+        assert!(decode(&event(1, &payload(7))).is_some());
+    }
+    // Unavailable is the one retention without a digest, and it keeps none.
+    let mut unavailable = payload(7);
+    unavailable[5] = 7;
+    assert!(decode(&event(1, &unavailable)).is_none());
+    unavailable[40..72].fill(0);
+    assert!(decode(&event(1, &unavailable)).is_some());
+}
+
+/// Only a retention that sent the text, called it a duplicate of one sent, or
+/// named the response that carries it says a copy exists to find.
+#[test]
+fn only_three_retentions_claim_a_copy_of_the_text() {
+    for (retention, claims) in [
+        (1u8, true),
+        (2, true),
+        (3, true),
+        (4, false),
+        (7, false),
+        (8, false),
+    ] {
+        let mut p = payload(7);
+        p[5] = retention;
+        if retention == 7 {
+            p[40..72].fill(0);
+        }
+        let decoded = decode(&event(1, &p)).unwrap();
+        assert_eq!(decoded.text_claimed(), claims, "retention {retention}");
+    }
+}
+
+/// A text nobody read goes with retention unavailable and no digest, on a
+/// script, and nothing else.
+#[test]
+fn an_unread_text_is_unavailable_with_no_digest_and_belongs_to_a_script() {
+    let mut p = payload(7);
+    p[5] = 7;
+    p[40..72].fill(0);
+    p[88..92].copy_from_slice(&(1u32 << 7).to_le_bytes());
+    let decoded = decode(&event(1, &p)).unwrap();
+    assert_eq!(decoded.json()["flags"], json!(["text_not_read"]));
+    assert!(!decoded.text_claimed());
+    for retention in [1u8, 2, 3, 4, 8] {
+        let mut other = p;
+        other[5] = retention;
+        other[40..72].fill(7);
+        assert!(decode(&event(1, &other)).is_none(), "retention {retention}");
+    }
+    let mut module = wasm(0, 7);
+    module[5] = 7;
+    module[40..72].fill(0);
+    module[88..92].copy_from_slice(&(1u32 << 7).to_le_bytes());
+    assert!(decode(&event(1, &module)).is_none());
+}

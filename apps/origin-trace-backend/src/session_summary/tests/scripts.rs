@@ -139,6 +139,61 @@ fn a_queued_text_that_was_never_stored_is_missing() {
     assert_eq!(check["count"], "1");
 }
 
+/// `duplicate` claims the store holds the bytes, as `queued` does: a duplicate
+/// of a text no stored source carries is as missing as a queued one.
+#[test]
+fn a_duplicate_of_a_text_never_stored_is_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let mut duplicate = payload(D);
+    duplicate[5] = 2;
+    duplicate[7] = 2;
+    duplicate[80..88].fill(0);
+    std::fs::write(&store, event(1, &duplicate).to_string() + "\n").unwrap();
+    let summary = summarize(&store, &artifacts, &state());
+    let join = &summary["script_sources"]["join"];
+    assert_eq!(join["claimed"], "1");
+    assert_eq!(join["queued_text_missing"], "1");
+    assert_eq!(join["stored_source"], "0");
+}
+
+/// A text the renderer could not hold, was not permitted to keep, or dropped
+/// for want of credit claims nothing, so nothing is missing for it.
+#[test]
+fn a_text_never_claimed_is_not_missing() {
+    let root = tempfile::tempdir().unwrap();
+    let store = root.path().join("events.jsonl");
+    let artifacts = root.path().join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let mut lines = String::new();
+    for (sequence, retention) in [(1u64, 4u8), (2, 7), (3, 8)] {
+        let mut p = payload(D);
+        p[5] = retention;
+        p[7] = 2;
+        p[80..88].fill(0);
+        if retention == 7 {
+            p[40..72].fill(0);
+        }
+        lines += &(event(sequence, &p).to_string() + "\n");
+    }
+    std::fs::write(&store, lines).unwrap();
+    let summary = summarize(&store, &artifacts, &state());
+    assert_eq!(summary["script_sources"]["records"], "3");
+    let join = &summary["script_sources"]["join"];
+    assert!(join.is_null() || join["claimed"] == "0");
+    // Each is named for what it is, and none is a text a record said exists.
+    let checks = summary["checks"].as_array().unwrap();
+    let reasons: Vec<_> = checks
+        .iter()
+        .filter(|check| check["code"] == "script_text_missing")
+        .map(|check| check["reason"].as_str().unwrap())
+        .collect();
+    assert!(!reasons.contains(&"queued_text_missing"));
+    assert!(!reasons.contains(&"network_body_missing"));
+}
+
 #[test]
 fn a_session_with_no_compiled_script_has_nothing_to_join() {
     let root = tempfile::tempdir().unwrap();

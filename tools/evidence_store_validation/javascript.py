@@ -145,9 +145,10 @@ def valid_js_invocation(event: dict, payload: bytes) -> bool:
 
 # Version 3 payload offsets: outcome 6, origin 7, world 76, fetch request 80,
 # flags 88, lone surrogates 92 and 96, handler attribute 100 to 128.
-_SCRIPT_UNKNOWN_FLAGS = ~((1 << 7) - 1) & 0xFFFFFFFF
+_SCRIPT_UNKNOWN_FLAGS = ~((1 << 8) - 1) & 0xFFFFFFFF
 _SCRIPT_HANDLER_FLAGS = ((1 << 6) - 1) & ~1
 _SCRIPT_ERROR_TEXT = 1 << 6
+_SCRIPT_TEXT_NOT_READ = 1 << 7
 _SCRIPT_WASM_KIND = 6
 _SCRIPT_MAX_WORLD = 0x7FFFFFFF
 _SCRIPT_UNKNOWN_WORLD = 0xFFFFFFFF
@@ -237,6 +238,8 @@ def valid_script_compiled(event: dict, payload: bytes) -> bool:
         and (not surrogates or (not wasm and first_surrogate + 3 * surrogate_count <= length))
         # An error text goes with a module outcome that has one.
         and (not flags & _SCRIPT_ERROR_TEXT or (wasm and 1 <= outcome <= 3))
+        # An unread text is a script's, and nothing was kept or hashed.
+        and (not flags & _SCRIPT_TEXT_NOT_READ or (not wasm and retention == 7))
         # Only a compile that produced a script has a V8 script ID.
         and ((outcome == 0) == (script_id != 0))
         and (int.from_bytes(payload[80:88], "little") == 0 or origin == 1)

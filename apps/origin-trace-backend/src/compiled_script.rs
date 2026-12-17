@@ -54,7 +54,7 @@ pub const ORIGINS: [&str; 15] = [
 ];
 /// The largest world ID Blink assigns; a larger one is not a world.
 const MAX_WORLD: u32 = 0x7fff_ffff;
-const FLAGS: [(u32, &str); 7] = [
+const FLAGS: [(u32, &str); 8] = [
     (1 << 0, "lone_surrogates"),
     (1 << 1, "handler_element_scope"),
     (1 << 2, "handler_form_owner_scope"),
@@ -62,9 +62,13 @@ const FLAGS: [(u32, &str); 7] = [
     (1 << 4, "handler_onerror_signature"),
     (1 << 5, "handler_name_truncated"),
     (1 << 6, "error_text"),
+    (1 << 7, "text_not_read"),
 ];
 const HANDLER_FLAGS: u32 = (1 << 6) - 1 - 1;
 const ERROR_TEXT: u32 = 1 << 6;
+/// A script text nobody read: retention unavailable, no digest, the length in
+/// UTF-16 units.
+const TEXT_NOT_READ: u32 = 1 << 7;
 /// The kinds each origin can have, as the wire validator pairs them: a module
 /// has an origin of its own, and nothing else has one of those.
 const ORIGIN_KINDS: [&[u8]; 15] = [
@@ -259,6 +263,8 @@ pub fn decode(event: &Value) -> Option<Record> {
             && (wasm || u64::from(first) + 3 * u64::from(count) > length))
         // An error text goes with a module outcome that has one.
         || (flags & ERROR_TEXT != 0 && !(wasm && (1..=3).contains(&outcome)))
+        // An unread text is a script's, and nothing was kept or hashed.
+        || (flags & TEXT_NOT_READ != 0 && (wasm || retention != 7))
         // Only a compile that produced a script has a V8 script ID.
         || (outcome == 0) != (script_id != 0)
         || (field(80, 8) != 0 && origin != 1)

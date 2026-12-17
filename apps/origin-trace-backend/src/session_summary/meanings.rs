@@ -11,6 +11,9 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         "compiled_script_source_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_compiled record keeps its source length and digest"
         }
+        "complete_recording_credit_wait_expired" => {
+            "a complete recording's page thread waited 3 seconds for the browser to copy out earlier script sources and modules, and gave up; that script_compiled record and every later one in the capture keeps its source length and digest, with retention transfer_backlog"
+        }
         "stack_script_source_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images; each such script_identity record keeps its source length and digest, and its frames report source_backlog"
         }
@@ -58,6 +61,9 @@ pub(super) fn failure_meaning(reason: &str) -> Option<&'static str> {
         }
         "transfer_disconnected" => {
             "the artifact receiver's connection ended or refused the transfer before the bytes were stored"
+        }
+        "wasm_bytes_too_large_to_copy" => {
+            "a WebAssembly call that failed, was blocked or only validated was handed a buffer larger than V8's 1 GiB module limit, so the renderer neither copied, hashed nor stored it. The module's record keeps its outcome and the buffer's length, with retention unavailable and no digest"
         }
         "wasm_error_text_backlog" => {
             "a renderer was still waiting for the browser to copy out 256 MiB of earlier script sources, Wasm modules, buffers and canvas images, so V8's error text for a Wasm module was not sent. The module's compile record keeps its outcome, length and digest"

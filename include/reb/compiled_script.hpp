@@ -103,7 +103,12 @@ inline constexpr std::uint32_t kCompiledScriptFlagHandlerNameTruncated = 1U << 5
 // A Wasm module's record only: V8 gave an error text for the outcome, which is
 // the artifact of kind wasm_error whose creator event is the record.
 inline constexpr std::uint32_t kCompiledScriptFlagErrorText = 1U << 6;
-inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 7) - 1U;
+// A script's text was not read: the same thread had refused a text of this
+// length and sample several times already, so reading and hashing it again was
+// left out. Only with retention unavailable and no digest, and `source_length`
+// then counts UTF-16 code units, the one thing known without reading.
+inline constexpr std::uint32_t kCompiledScriptFlagTextNotRead = 1U << 7;
+inline constexpr std::uint32_t kCompiledScriptKnownFlags = (1U << 8) - 1U;
 inline constexpr std::uint32_t kCompiledScriptHandlerFlags =
     ((1U << 6) - 1U) & ~kCompiledScriptFlagLoneSurrogates;
 // Blink's world IDs are never negative; a larger value is not a world.
@@ -290,6 +295,7 @@ struct CompiledScriptPayload final {
     return false;
   }
   const bool error_text = (value.flags & kCompiledScriptFlagErrorText) != 0;
+  const bool text_not_read = (value.flags & kCompiledScriptFlagTextNotRead) != 0;
   // The lone surrogates of a text are three bytes each, so they and the
   // units before the first fit inside the text.
   const bool surrogates_fit =
@@ -307,6 +313,8 @@ struct CompiledScriptPayload final {
          // belongs to an outcome that has one.
          (!wasm || !surrogates) &&
          (!error_text || (wasm && value.outcome >= 1 && value.outcome <= 3)) &&
+         // An unread text is a script's, and nothing was kept or hashed.
+         (!text_not_read || (!wasm && unavailable)) &&
          // Only a compile that produced a script has a V8 script ID.
          ((value.outcome == 0) == (value.script_id != 0)) &&
          (value.creator_script_id != 0 || value.creator_position == 0) &&

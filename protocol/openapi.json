@@ -45826,7 +45826,8 @@
                 "handler_svg_event_alias",
                 "handler_onerror_signature",
                 "handler_name_truncated",
-                "error_text"
+                "error_text",
+                "text_not_read"
               ]
             }
           },

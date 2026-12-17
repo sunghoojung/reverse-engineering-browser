@@ -198,7 +198,30 @@ impl Case {
         }
     }
 
+    /// The verdict. Every one a test builds must have the shape
+    /// protocol/openapi.json publishes, also in states an HTTP test does not
+    /// reach, such as an index that is behind the store.
     fn verdict(&self) -> Value {
+        let verdict = self.assessed();
+        static PUBLISHED: std::sync::LazyLock<jsonschema::Validator> =
+            std::sync::LazyLock::new(|| {
+                let document: Value =
+                    serde_json::from_str(include_str!("../../../../protocol/openapi.json"))
+                        .unwrap();
+                jsonschema::validator_for(&json!({
+                    "$schema": "https://json-schema.org/draft/2020-12/schema",
+                    "$ref": "#/components/schemas/SessionCompleteness",
+                    "components": document["components"],
+                }))
+                .unwrap()
+            });
+        if let Err(error) = PUBLISHED.validate(&verdict) {
+            panic!("not the published shape: {error}\n{verdict:#}");
+        }
+        verdict
+    }
+
+    fn assessed(&self) -> Value {
         assess(&Inputs {
             files: &self.files,
             totals: &self.totals,

@@ -177,6 +177,11 @@ impl Session {
 }
 
 async fn completeness(server: &Server) -> Value {
+    server
+        .wait_until("/api/session/completeness", |verdict| {
+            !codes(verdict).contains(&"index_behind")
+        })
+        .await;
     let response = server.get("/api/session/completeness").await;
     let bytes = assert_contract_response(response, "get", "/api/session/completeness", 200).await;
     serde_json::from_slice(&bytes).unwrap()
@@ -885,6 +890,7 @@ async fn the_verify_parameter_takes_one_value_and_nothing_else_is_a_query() {
     }
     // The summary's digest never reads stored contents: it says what it did
     // not check in the same words.
+    server.wait_for_summary().await;
     let summary = server.get("/api/session/summary").await;
     let bytes = assert_contract_response(summary, "get", "/api/session/summary", 200).await;
     let summary: Value = serde_json::from_slice(&bytes).unwrap();

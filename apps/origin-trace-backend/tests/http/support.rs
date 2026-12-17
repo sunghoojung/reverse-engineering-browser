@@ -120,6 +120,32 @@ impl Server {
             .await
             .unwrap()
     }
+    /// Reads `path` until `ready` accepts the answer. A read brings the
+    /// backend's indexes up to the store for a bounded time and then answers
+    /// from what is indexed, saying so, while the background indexer reads the
+    /// rest. A test of the final answer waits for it here instead of racing
+    /// that bound on a loaded machine.
+    pub(crate) async fn wait_until(&self, path: &str, ready: impl Fn(&Value) -> bool) {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        loop {
+            let answer: Value = self.get(path).await.json().await.unwrap();
+            if ready(&answer) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "{path} never got ready: {answer}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+    /// Waits until the session summary counts the whole of both stores.
+    pub(crate) async fn wait_for_summary(&self) {
+        self.wait_until("/api/session/summary", |summary| {
+            summary["events"]["scope"] == "store" && summary["response_bodies"]["complete"] == true
+        })
+        .await;
+    }
     pub(crate) async fn action(&self, path: &str, body: Value) -> reqwest::Response {
         self.client
             .post(format!("{}{path}", self.url))

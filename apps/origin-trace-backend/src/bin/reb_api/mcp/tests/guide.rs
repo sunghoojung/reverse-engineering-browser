@@ -104,6 +104,7 @@ fn instructions_name_only_real_tools() {
         "switch_tab",
         "close_tab",
         "dependency_unavailable",
+        "complete_with_named_exclusions",
     ];
     let full = Admission::for_level(&spec, "full").unwrap();
     let text = super::instructions(full);

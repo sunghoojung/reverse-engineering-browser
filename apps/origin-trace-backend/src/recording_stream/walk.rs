@@ -352,6 +352,15 @@ impl<'a> Walker<'a> {
         }
     }
 
+    /// The frames V8 would show: the stand-in a tail call to a host function
+    /// leaves holds the place of a host function and is none of them.
+    pub fn depth(&self) -> u32 {
+        self.frames
+            .iter()
+            .filter(|f| f.kind == FrameKind::Js || counts_as_wasm(f))
+            .count() as u32
+    }
+
     pub fn pos(&self) -> Pos {
         self.cursor.pos()
     }

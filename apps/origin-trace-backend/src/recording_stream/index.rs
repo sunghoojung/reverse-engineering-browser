@@ -389,7 +389,9 @@ impl Index {
             })
             .map_err(sql)?;
         for row in rows {
-            reg.instances.push(row.map_err(sql)?);
+            let instance = row.map_err(sql)?;
+            reg.imports += instance.imports.len() as u64;
+            reg.instances.push(instance);
         }
         let mut stmt = self
             .conn

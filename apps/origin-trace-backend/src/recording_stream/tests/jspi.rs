@@ -453,3 +453,27 @@ fn an_unwind_does_not_cross_a_frame_a_host_began() {
     expect("one record for each run", build(&[1, 1]), &steps);
     refused("two runs in one record", "holds 1", build(&[2]));
 }
+
+#[test]
+fn a_located_event_shows_no_frame_for_the_stand_in_of_a_host_function() {
+    // Function 2 enters the host function that function 1 tail-called; an
+    // event is recorded while it stands. V8 has one Wasm frame there (the
+    // callee), so the stack the reader reports has one, with depth 1.
+    use super::{files::StreamSpec, reader::event};
+    let bodies = [Asm::new().return_call(0), suspending()];
+    let mut r = Rig::new(1, &bodies);
+    r.enter(1);
+    r.enter(2);
+    // The callee stands at its call of an import when the event is made.
+    r.w.record(0x03, 0, &event(501, 100));
+    r.returned();
+    r.w.end(2);
+    let words = r.words();
+    let disk = super::files::Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    let reader = super::reader::open(&disk, 1);
+    reader.build(None).unwrap();
+    let located = reader.locate(501, 100).unwrap().unwrap();
+    assert_eq!(located.stack.len(), 1, "{:#?}", located.stack);
+    assert_eq!(located.stack[0].function.function, 2);
+}

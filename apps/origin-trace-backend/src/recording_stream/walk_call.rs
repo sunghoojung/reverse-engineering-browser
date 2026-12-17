@@ -189,7 +189,11 @@ impl<'a> Walker<'a> {
         };
         match self.frames.last().copied() {
             None => {
-                if !(route.is_none_or(|r| r == route::HOST) && at == NO_CALLER) {
+                // The host, or a builtin the host called (a reaction job, an
+                // `await`, a resumed generator), with no JavaScript frame
+                // below: the offset says so. Nothing else has a caller.
+                let from_nobody = route.is_none_or(|r| r == route::HOST || r == route::BUILTIN);
+                if !(from_nobody && at == NO_CALLER) {
                     return Err(desync(self, "a call that names a caller starts the stack"));
                 }
             }

@@ -14,7 +14,7 @@ use super::{
     registry::Registry,
     stats::EventRow,
     verify::Verdict,
-    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Walker},
+    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Walker, counts_as_wasm},
     wasm_map::WKind,
     words::Pos,
 };
@@ -284,7 +284,7 @@ impl PageSink {
             word: pos.word,
             bits: pos.bits,
             kind,
-            depth: w.frames.len() as u32,
+            depth: w.depth(),
             function: describe(&w.reg, key),
             instance: (f.kind == FrameKind::Wasm).then_some(f.id),
             offset,
@@ -430,7 +430,7 @@ impl SiteSink {
             step,
             word: pos.word,
             bits: pos.bits,
-            depth: w.frames.len() as u32,
+            depth: w.depth(),
             outcome: None,
         });
         Flow::Go
@@ -775,6 +775,8 @@ impl StreamReader {
         let stack = walker
             .frames
             .iter()
+            // The stand-in of a host function a tail call reached is no frame.
+            .filter(|f| f.kind == FrameKind::Js || counts_as_wasm(f))
             .map(|f| {
                 let (offset, source_position) = frame_site(&walker, f);
                 StackFrame {

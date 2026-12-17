@@ -18,8 +18,18 @@ use sha2::{Digest, Sha256};
 /// Definitions of one kind a registry holds at most: a stream that defines
 /// more is a stream this reader refuses, not one it runs out of memory on.
 pub const MAX_DEFINITIONS: usize = 1 << 24;
+/// The most memory the definitions of one stream may take in the reader, as
+/// `Registry::heap_bytes` counts it: the tables of blobs, modules, instances
+/// with their imports, and JavaScript functions, which the reader holds whole
+/// while it walks and while it answers. A recording of a large site defines a
+/// few hundred thousand functions (some 30 MiB); a stream that needs more than
+/// this is one this reader refuses, so that a hostile or broken stream cannot
+/// take the machine's memory with one record per few words.
+pub const MAX_REGISTRY_BYTES: u64 = 256 << 20;
 /// The most bytes of one blob the reader will hold at a time.
 pub const MAX_BLOB_BYTES: u64 = 512 << 20;
+/// Imports one `wasm_instance` record holds before another continues it.
+const MAX_IMPORTS_PER_RECORD: usize = 254;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BlobInfo {
@@ -100,6 +110,11 @@ pub struct Registry {
     /// already, which is how a decoder that starts inside the stream ignores
     /// the definitions it passes again.
     pub applied_to: u64,
+    /// How many imports the instances hold between them.
+    pub imports: u64,
+    /// The memory budget in bytes; 0 means `MAX_REGISTRY_BYTES`. Tests make
+    /// it small.
+    pub limit: u64,
     open: Option<OpenBlobBox>,
 }
 
@@ -117,6 +132,8 @@ impl Clone for Registry {
             functions: self.functions.clone(),
             bytecode_table: self.bytecode_table,
             applied_to: self.applied_to,
+            imports: self.imports,
+            limit: self.limit,
             open: None,
         }
     }
@@ -137,6 +154,36 @@ fn bad(reason: Reason, record: &Record, message: impl Into<String>) -> StreamErr
 impl Registry {
     pub fn blob_open(&self) -> bool {
         self.open.is_some()
+    }
+
+    /// The memory the tables take, counted from their element sizes: what
+    /// the budget limits, and what a test compares with the process's growth.
+    pub fn heap_bytes(&self) -> u64 {
+        use std::mem::size_of;
+        (self.blobs.len() * size_of::<BlobInfo>()
+            + self.modules.len() * size_of::<ModuleInfo>()
+            + self.instances.len() * size_of::<InstanceInfo>()
+            + self.functions.len() * size_of::<Option<JsFunction>>()) as u64
+            + self.imports * size_of::<Import>() as u64
+    }
+
+    fn check_budget(&self, record: &Record) -> Result<()> {
+        let limit = if self.limit == 0 {
+            MAX_REGISTRY_BYTES
+        } else {
+            self.limit
+        };
+        if self.heap_bytes() > limit {
+            return Err(bad(
+                Reason::Limit,
+                record,
+                format!(
+                    "the definitions of this stream take {} bytes and this reader holds at most {limit}",
+                    self.heap_bytes()
+                ),
+            ));
+        }
+        Ok(())
     }
 
     pub fn blob(&self, number: u64) -> Option<&BlobInfo> {
@@ -379,7 +426,20 @@ impl Registry {
                 }
                 match self.instances.last_mut() {
                     Some(last) if last.number == number => {
-                        // More than 254 imports continue in the next record.
+                        // More than 254 imports continue in the next record,
+                        // which only follows a full one.
+                        if last.imports.is_empty()
+                            || !last.imports.len().is_multiple_of(MAX_IMPORTS_PER_RECORD)
+                            || parsed.is_empty()
+                        {
+                            return Err(bad(
+                                Reason::Inconsistent,
+                                record,
+                                format!(
+                                    "instance {number} is defined again, and it did not fill a record with imports"
+                                ),
+                            ));
+                        }
                         if last.module != module {
                             return Err(bad(
                                 Reason::Inconsistent,
@@ -387,6 +447,7 @@ impl Registry {
                                 "a continued instance names another module",
                             ));
                         }
+                        self.imports += parsed.len() as u64;
                         last.imports.extend(parsed);
                     }
                     _ => {
@@ -403,6 +464,7 @@ impl Registry {
                         if self.instances.len() >= MAX_DEFINITIONS {
                             return Err(bad(Reason::Limit, record, "too many instances"));
                         }
+                        self.imports += parsed.len() as u64;
                         self.instances.push(InstanceInfo {
                             number,
                             module,
@@ -460,6 +522,12 @@ impl Registry {
                 });
             }
             _ => {}
+        }
+        if matches!(
+            h.kind,
+            kind::BLOB_END | kind::WASM_MODULE | kind::WASM_INSTANCE | kind::JS_FUNCTION
+        ) {
+            self.check_budget(record)?;
         }
         Ok(())
     }

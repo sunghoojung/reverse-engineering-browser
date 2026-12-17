@@ -2,8 +2,10 @@
 //! `tools/wasm-flow`, which writes the words the way the V8 recorder does and
 //! runs real module bytes, so the instruction sequence it ran is the truth.
 //! The vectors are its golden scenarios (one per emission site, wide
-//! `br_table`, word boundaries, landing widths, random worlds), exported by
-//! `vectors/export-wasm-flow.py`.
+//! `br_table`, word boundaries, landing widths, random worlds, JSPI stacks),
+//! exported by `vectors/export-wasm-flow.py`; and the programs of a second
+//! generator and executor written for the review of this reader, which share
+//! no code with it either (`vectors/review-wasm-generator.py`).
 use super::{
     decode::decode,
     files::{Disk, StreamSpec},
@@ -12,6 +14,7 @@ use super::{
 use sha2::{Digest, Sha256};
 
 const VECTORS: &str = include_str!("vectors/wasm-flow-golden.txt");
+const REVIEW_VECTORS: &str = include_str!("vectors/review-wasm.txt");
 
 struct Vector {
     name: String,
@@ -21,9 +24,9 @@ struct Vector {
     sha: Option<String>,
 }
 
-fn vectors() -> Vec<Vector> {
+fn parse(text: &str) -> Vec<Vector> {
     let mut out: Vec<Vector> = Vec::new();
-    for line in VECTORS.lines().filter(|l| !l.starts_with('#')) {
+    for line in text.lines().filter(|l| !l.starts_with('#')) {
         let (tag, rest) = line.split_once(' ').unwrap_or((line, ""));
         match tag {
             "scenario" => out.push(Vector {
@@ -60,10 +63,16 @@ fn vectors() -> Vec<Vector> {
     out
 }
 
+fn vectors() -> Vec<Vector> {
+    let mut all = parse(VECTORS);
+    all.extend(parse(REVIEW_VECTORS));
+    all
+}
+
 #[test]
 fn the_models_streams_decode_to_what_the_model_ran() {
     let vectors = vectors();
-    assert!(vectors.len() >= 40, "{} scenarios", vectors.len());
+    assert!(vectors.len() >= 250, "{} scenarios", vectors.len());
     for v in &vectors {
         let got = decode(v.words.clone());
         assert!(got.is_end(), "{}: ended with {:?}", v.name, got.status);

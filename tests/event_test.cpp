@@ -6,6 +6,8 @@
 #include <limits>
 #include <string>
 
+#include "reb/broker_refusal.hpp"
+#include "reb/capture_stream_end.hpp"
 #include "reb/compiled_script.hpp"
 #include "reb/event.hpp"
 
@@ -213,6 +215,107 @@ bool CheckJsonReuse() {
   return true;
 }
 
+reb::EventRecord StreamEnd(const reb::CaptureStreamEndPayload& payload) {
+  reb::EventRecord event =
+      reb::MakeEvent(reb::EventCategory::kRuntime, reb::EventType::kCaptureStreamEnd, 9, 10, 3);
+  event.header.process_id = 41;
+  static_cast<void>(reb::SetInlinePayload(event, reb::EncodeCaptureStreamEndPayload(payload)));
+  return event;
+}
+
+// protocol/capture-completeness-v1.md: the record's payload bytes, the checks
+// that refuse it and the name it is stored under.
+bool CheckCaptureStreamEnd() {
+  reb::CaptureStreamEndPayload good;
+  good.reason = reb::CaptureStreamEndReason::kCleanStop;
+  good.stream_process_id = 41;
+  good.first_sequence = 1;
+  good.last_sequence = 8;
+  good.queue_drops = 2;
+  good.burned_sequences = 1;
+  good.refused_events = 3;
+  const reb::EventRecord event = StreamEnd(good);
+  reb::CaptureStreamEndPayload decoded;
+  if (!reb::IsValidEvent(event) ||
+      !reb::DecodeCaptureStreamEndPayload(reb::InlinePayload(event), decoded) ||
+      decoded.last_sequence != 8 || decoded.queue_drops != 2 || decoded.burned_sequences != 1 ||
+      decoded.refused_events != 3 || decoded.stream_process_id != 41 ||
+      reb::EventTypeName(reb::EventType::kCaptureStreamEnd) != "capture_stream_end" ||
+      static_cast<std::uint16_t>(reb::EventType::kCaptureStreamEnd) != 54) {
+    std::cerr << "A well formed capture_stream_end was refused or decoded wrongly\n";
+    return false;
+  }
+  // The documented byte offsets, so the browser's writer and this reader agree.
+  const auto bytes = reb::EncodeCaptureStreamEndPayload(good);
+  if (bytes.size() != 64 || bytes[0] != std::byte{1} || bytes[2] != std::byte{64} ||
+      bytes[4] != std::byte{1} || bytes[8] != std::byte{41} || bytes[16] != std::byte{1} ||
+      bytes[24] != std::byte{8} || bytes[32] != std::byte{2} || bytes[40] != std::byte{1} ||
+      bytes[48] != std::byte{3}) {
+    std::cerr << "capture_stream_end payload offsets moved\n";
+    return false;
+  }
+  // A stream that issued nothing ends at first_sequence - 1.
+  auto empty = good;
+  empty.last_sequence = 0;
+  empty.queue_drops = empty.burned_sequences = empty.refused_events = 0;
+  if (!reb::IsValidEvent(StreamEnd(empty))) {
+    std::cerr << "An empty stream's end was refused\n";
+    return false;
+  }
+  struct Case {
+    const char* name;
+    void (*mutate)(reb::CaptureStreamEndPayload&);
+  };
+  const Case payload_cases[] = {
+      {"version", [](reb::CaptureStreamEndPayload& p) { p.version = 2; }},
+      {"size", [](reb::CaptureStreamEndPayload& p) { p.size = 48; }},
+      {"unknown reason",
+       [](reb::CaptureStreamEndPayload& p) { p.reason = reb::CaptureStreamEndReason::kUnknown; }},
+      {"reason past the last",
+       [](reb::CaptureStreamEndPayload& p) {
+         p.reason = static_cast<reb::CaptureStreamEndReason>(6);
+       }},
+      {"no process", [](reb::CaptureStreamEndPayload& p) { p.stream_process_id = 0; }},
+      {"the broker's process",
+       [](reb::CaptureStreamEndPayload& p) { p.stream_process_id = reb::kBrokerProcessId; }},
+      {"first sequence zero", [](reb::CaptureStreamEndPayload& p) { p.first_sequence = 0; }},
+      {"last before first",
+       [](reb::CaptureStreamEndPayload& p) {
+         p.first_sequence = 5;
+         p.last_sequence = 3;
+       }},
+  };
+  for (const Case& refused : payload_cases) {
+    auto bad = good;
+    refused.mutate(bad);
+    if (reb::IsValidEvent(StreamEnd(bad))) {
+      std::cerr << "capture_stream_end with a bad " << refused.name << " was accepted\n";
+      return false;
+    }
+  }
+  auto wrong_category = event;
+  wrong_category.header.category = reb::EventCategory::kNetwork;
+  auto padded = event;
+  padded.inline_payload[60] = std::byte{1};
+  auto flagged = event;
+  flagged.header.flags = static_cast<std::uint16_t>(reb::EventFlag::kFromCache);
+  auto short_payload = event;
+  short_payload.header.payload_size = 48;
+  if (reb::IsValidEvent(wrong_category) || reb::IsValidEvent(padded) ||
+      reb::IsValidEvent(flagged) || reb::IsValidEvent(short_payload)) {
+    std::cerr << "capture_stream_end with a bad envelope or reserved byte was accepted\n";
+    return false;
+  }
+  std::string json;
+  reb::WriteEventJson(event, json);
+  if (json.find("\"category\":\"runtime\",\"type\":\"capture_stream_end\"") == std::string::npos ||
+      json.find("\"payload_size\":64") == std::string::npos) {
+    std::cerr << "capture_stream_end JSON name or size moved\n";
+    return false;
+  }
+  return true;
+}
+
 }  // namespace
 
 int main() {
@@ -223,5 +326,5 @@ int main() {
     std::cerr << "VM dispatch event type contract failed\n";
     return 1;
   }
-  return CheckJsonReuse() && CheckScriptCompiledValidation() ? 0 : 1;
+  return CheckJsonReuse() && CheckScriptCompiledValidation() && CheckCaptureStreamEnd() ? 0 : 1;
 }

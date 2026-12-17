@@ -176,11 +176,16 @@ IngestStatus EventBroker::IngestAt(const EventRecord& event,
     }
     return IngestStatus::kRefused;
   }
-  if (policy_.IsExpired(monotonic_now_ns)) {
+  // A stream end accounts for what the session recorded; it observes nothing
+  // the category mask or the deadline could withhold. Refusing it would turn a
+  // session that expired or masked its categories into one that never reported
+  // its final counts.
+  const bool stream_end = event.header.type == EventType::kCaptureStreamEnd;
+  if (!stream_end && policy_.IsExpired(monotonic_now_ns)) {
     ++stats_.expired;
     return IngestStatus::kSessionExpired;
   }
-  if (!policy_.Allows(event.header.category)) {
+  if (!stream_end && !policy_.Allows(event.header.category)) {
     ++stats_.category_rejected;
     return IngestStatus::kCategoryRejected;
   }
@@ -193,6 +198,9 @@ IngestStatus EventBroker::IngestAt(const EventRecord& event,
 
   Retain(event);
   ++stats_.accepted;
+  if (stream_end) {
+    ++stats_.stream_ends;
+  }
   return IngestStatus::kAccepted;
 }
 

@@ -64,6 +64,9 @@ struct BrokerStats final {
   bool queue_drops_saturated = false;
   std::uint64_t sequence_tracking_evictions = 0;
   std::uint64_t evicted = 0;
+  // capture_stream_end records accepted. They are part of `accepted`: this says
+  // how many producers reported their final counts.
+  std::uint64_t stream_ends = 0;
 };
 
 class EventBroker final {

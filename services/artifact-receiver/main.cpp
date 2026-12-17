@@ -21,6 +21,7 @@
 #include <utility>
 
 #include "../local_resources.hpp"
+#include "../stop_record.hpp"
 #include "../stop_signal.hpp"
 #include "reb/artifact.hpp"
 #include "reb/local_ipc.hpp"
@@ -46,6 +47,15 @@ bool InstallSignalHandlers() noexcept {
   sigemptyset(&pipe_action.sa_mask);
   return sigaction(SIGPIPE, &pipe_action, nullptr) == 0;
 }
+
+// How the receiver's input ended, for its stop record.
+struct Run final {
+  std::uint64_t connections = 0;
+  // Connections that closed on a frame the receiver could not resynchronize.
+  std::uint64_t unsynchronized_connections = 0;
+  const char* reason = "end_of_input";
+  std::string detail;
+};
 
 struct Options final {
   std::string store_path;
@@ -224,7 +234,9 @@ bool ReceiveStream(std::istream& stream,
 bool ReceiveSocketConnections(const int listener,
                               const Options& options,
                               const reb::LocalIpcToken& token,
-                              reb::ArtifactReceiver& receiver) {
+                              reb::ArtifactReceiver& receiver,
+                              Run& run) {
+  run.reason = "stop_signal";
   while (!StopSignal::Requested()) {
     const StopSignal::Wait wait = StopSignal::Readable(listener, -1);
     if (wait == StopSignal::Wait::kStopped) {
@@ -240,6 +252,8 @@ bool ReceiveSocketConnections(const int listener,
     }
     if (raw_connection < 0) {
       std::cerr << "Unable to accept artifact connection: " << std::strerror(errno) << '\n';
+      run.reason = "accept_error";
+      run.detail = std::strerror(errno);
       return false;
     }
 
@@ -272,12 +286,14 @@ bool ReceiveSocketConnections(const int listener,
       continue;
     }
     std::cerr << "Artifact receiver accepted authenticated connection\n";
+    ++run.connections;
     DescriptorStreamBuffer buffer(connection.get());
     std::istream stream(&buffer);
     const bool received = ReceiveStream(stream, receiver, connection.get());
     // A reconnecting browser reports its open streams as lost.
     receiver.AbandonStreams();
     if (!received) {
+      ++run.unsynchronized_connections;
       std::cerr << "Artifact connection closed after an unsynchronized frame; waiting for "
                    "reconnect\n";
     } else {
@@ -295,7 +311,81 @@ void PrintStats(const reb::ArtifactReceiver& receiver) {
             << " conflicts=" << stats.conflicts << " io_errors=" << stats.io_errors
             << " disk_reserve=" << stats.disk_reserve
             << " streams_abandoned=" << stats.streams_abandoned
+            << " streams_opened=" << stats.streams_opened
+            << " streams_finished=" << stats.streams_finished
+            << " streams_aborted=" << stats.streams_aborted
             << " stored_bytes=" << receiver.StoredBytes() << '\n';
+}
+
+// reb-receiver-stop-v1, protocol/capture-completeness-v1.md: what the receiver
+// accepted and refused, how every stream it opened ended, and whether the
+// store is on the medium. It holds no path, socket or token.
+std::string StopRecord(const Options& options,
+                       const char* const state,
+                       const Run& run,
+                       const bool clean,
+                       const reb::ArtifactReceiver& receiver,
+                       const reb::services::SyncLevel sync) {
+  using reb::services::JsonObject;
+  const reb::ArtifactReceiverStats stats = receiver.Stats();
+  const std::uint64_t refused = stats.invalid + stats.sensitive_rejected + stats.conflicts +
+                                stats.io_errors + stats.disk_reserve;
+  const std::uint64_t resolved = stats.streams_finished + stats.streams_aborted +
+                                 stats.streams_abandoned + receiver.OpenStreams();
+  JsonObject record;
+  record.String("schema", "reb-receiver-stop-v1")
+      .String("state", state)
+      .Bool("clean", clean)
+      .String("reason", run.reason)
+      .String("detail", run.detail.substr(0, 200))
+      .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
+      .String("session_id", std::to_string(options.session_id))
+      .Number("connections", run.connections)
+      .Number("unsynchronized_connections", run.unsynchronized_connections);
+  record.Raw("streams",
+             JsonObject()
+                 .Number("opened", stats.streams_opened)
+                 .Number("finished", stats.streams_finished)
+                 .Number("aborted", stats.streams_aborted)
+                 .Number("abandoned", stats.streams_abandoned)
+                 .Number("open_at_stop", receiver.OpenStreams())
+                 .Number("dropped_after_refusal",
+                         stats.streams_opened > resolved ? stats.streams_opened - resolved : 0)
+                 .Finish());
+  record.Raw("artifacts", JsonObject()
+                              .Number("accepted", stats.accepted)
+                              .Number("bytes_accepted", stats.bytes_accepted)
+                              .Number("stored_bytes", receiver.StoredBytes())
+                              .Number("manifest_bytes", receiver.ManifestBytes())
+                              .Finish());
+  record.Raw("refusals", JsonObject()
+                             .Number("total", refused)
+                             .Number("invalid", stats.invalid)
+                             .Number("sensitive_rejected", stats.sensitive_rejected)
+                             .Number("conflicts", stats.conflicts)
+                             .Number("io_errors", stats.io_errors)
+                             .Number("disk_reserve", stats.disk_reserve)
+                             .Finish());
+  record.Raw("recovery", JsonObject()
+                             .Number("removed_stream_files", receiver.RemovedStreamFiles())
+                             .Number("recovered_manifest_bytes", receiver.RecoveredManifestBytes())
+                             .Finish());
+  record.Raw("durability", JsonObject()
+                               .Bool("synced", sync != reb::services::SyncLevel::kFailed)
+                               .Bool("full_sync", sync == reb::services::SyncLevel::kFull)
+                               .Finish());
+  return record.Finish();
+}
+
+std::string RunningRecord(const Options& options) {
+  return reb::services::JsonObject()
+      .String("schema", "reb-receiver-stop-v1")
+      .String("state", "running")
+      .Bool("clean", false)
+      .String("reason", "running")
+      .String("mode", options.socket_path.empty() ? "standard_input" : "socket")
+      .String("session_id", std::to_string(options.session_id))
+      .Finish();
 }
 
 }  // namespace
@@ -326,10 +416,25 @@ int main(const int argc, char* argv[]) {
       std::cerr << "Artifact manifest: removed an unacknowledged final record of "
                 << receiver.RecoveredManifestBytes() << " bytes left by an interrupted append\n";
     }
+    // Created now, with its blocks allocated, and rewritten in place as the
+    // last act: a receiver that is killed leaves this running record, which a
+    // reader takes as an unclean end, and a full disk cannot stop the final one.
+    reb::services::StopRecordFile stop_record;
+    if (!stop_record.Open(receiver.StoreDirectoryDescriptor(), "receiver-stop-v1.json",
+                          RunningRecord(options))) {
+      std::cerr << "Unable to open the artifact receiver stop record: " << std::strerror(errno)
+                << '\n';
+      return 1;
+    }
+    Run run;
     bool received = false;
     if (options.socket_path.empty()) {
       received = ReceiveStream(std::cin, receiver, -1);
       receiver.AbandonStreams();
+      if (!received) {
+        run.reason = "invalid_input";
+        run.detail = receiver.LastError();
+      }
     } else {
       if (!InstallSignalHandlers()) {
         std::cerr << "Unable to install artifact receiver signal handlers: " << std::strerror(errno)
@@ -349,10 +454,21 @@ int main(const int argc, char* argv[]) {
       }
       const ScopedSocketPath socket_path(options.socket_path);
       std::cerr << "Artifact receiver listening on " << options.socket_path << '\n';
-      received = ReceiveSocketConnections(listener.get(), options, token, receiver);
+      received = ReceiveSocketConnections(listener.get(), options, token, receiver, run);
     }
     PrintStats(receiver);
-    return received ? 0 : 1;
+    const bool store_synced = receiver.SyncStore(true);
+    const bool clean = received && store_synced;
+    const bool recorded =
+        stop_record.Finish(StopRecord(options, clean ? "stopped" : "failed", run, clean, receiver,
+                                      store_synced ? reb::services::SyncLevel::kFull
+                                                   : reb::services::SyncLevel::kFailed),
+                           true);
+    if (!recorded) {
+      std::cerr << "Unable to write the artifact receiver stop record: " << std::strerror(errno)
+                << '\n';
+    }
+    return clean && recorded ? 0 : 1;
   } catch (const std::exception& exception) {
     std::cerr << "Unable to start artifact receiver: " << exception.what() << '\n';
     return 1;

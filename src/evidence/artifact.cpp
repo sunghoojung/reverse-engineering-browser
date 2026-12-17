@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -379,6 +380,7 @@ ArtifactReceiveStatus ArtifactReceiver::ReceiveWhole(std::istream& stream,
     opened->mime_type = std::move(mime_type);
     opened->temporary_name = temporary_name;
     streams_.emplace(header.artifact_id, std::move(opened));
+    SaturatingAdd(stats_.streams_opened, 1);
     return ArtifactReceiveStatus::kAccepted;
   }
 
@@ -435,6 +437,34 @@ ArtifactReceiverStats ArtifactReceiver::Stats() const noexcept {
 
 std::uint64_t ArtifactReceiver::StoredBytes() const noexcept {
   return stored_bytes_;
+}
+
+std::uint64_t ArtifactReceiver::ManifestBytes() const noexcept {
+  return manifest_bytes_;
+}
+
+int ArtifactReceiver::StoreDirectoryDescriptor() const noexcept {
+  return evidence_guard_.Directory();
+}
+
+bool ArtifactReceiver::SyncStore(const bool full) noexcept {
+  const auto sync = [full](const int descriptor) {
+#if defined(F_FULLFSYNC)
+    if (full && fcntl(descriptor, F_FULLFSYNC) == 0) {
+      return true;
+    }
+#endif
+    static_cast<void>(full);
+    return fsync(descriptor) == 0;
+  };
+  const int manifest =
+      EvidenceGuard::OpenFile(evidence_guard_.Directory(), "manifest.jsonl", O_RDONLY);
+  bool synced = manifest < 0 ? errno == ENOENT : sync(manifest);
+  if (manifest >= 0) {
+    close(manifest);
+  }
+  synced = sync(evidence_guard_.Directory()) && synced;
+  return sync(blob_directory_.Descriptor()) && synced;
 }
 
 std::uint64_t ArtifactReceiver::LastArtifactId() const noexcept {

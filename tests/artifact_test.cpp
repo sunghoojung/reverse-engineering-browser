@@ -336,6 +336,18 @@ void CheckStreams() {
     receiver.AbandonStreams();
     Expect(!part(40) && receiver.OpenStreams() == 0 && receiver.Stats().streams_abandoned == 1,
            "abandoned streams are removed and counted");
+    {
+      // The stop record's ledger: every opened stream is published, aborted,
+      // abandoned, still open, or dropped after a refusal, and the last kind
+      // is never negative. Streams 30 and 31 were refused, 32 aborted, 40
+      // abandoned, and the deferred and published streams above finished.
+      const reb::ArtifactReceiverStats ledger = receiver.Stats();
+      const std::uint64_t accounted = ledger.streams_finished + ledger.streams_aborted +
+                                      ledger.streams_abandoned + receiver.OpenStreams();
+      Expect(ledger.streams_aborted == 1 && ledger.streams_finished >= 3 &&
+                 ledger.streams_opened >= accounted + 2,
+             "stream counters: aborted, finished and refused-drop streams are counted apart");
+    }
 
     Expect(
         Receive(receiver, Chunk(Op::kData, 41, std::string(70 * 1024, 'q'))) == Status::kInvalid &&

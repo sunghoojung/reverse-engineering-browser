@@ -34,10 +34,16 @@ VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
 CONFIGURATION = {
     "schema": "reb-capture-configuration-v1", "complete_recording": False, "artifact_receiver": True,
     "category_mask": 4095, "category_mask_complete": True, "duration_limited": False,
-    "duration_seconds": None, "captures": {"request_content": True},
-    "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "off",
-                "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
-                "js_invocation": "unknown"},
+    "duration_seconds": None,
+    # The launcher writes every key below, and the verdict reads a configuration that lacks one
+    # as unreadable: every capture on and every one the browser reported as supported.
+    "captures": {"request_content": True, "canvas_images": True, "wasm_dispatch": True,
+                 "wasm_call_indirect": True, "wasm_every_record": True, "request_stacks": True,
+                 "promise_stacks": True, "js_invocation_sites": True, "browser_internal": True,
+                 "extension_traffic": True},
+    "support": {"request_content": "on", "canvas_images": "on", "wasm_dispatch": "on",
+                "wasm_call_indirect": "on", "request_stacks": "on", "promise_stacks": "on",
+                "js_invocation": "armed"},
     "limits": {"wasm_samples_per_function": None, "wasm_samples_per_indirect_site": None,
                "wasm_function_allow": None, "wasm_function_deny": None,
                "wasm_module_allowlist_sha256": None, "js_invocation_sites_sha256": None,
@@ -54,11 +60,13 @@ def broker_clock_ns():
     return time.clock_gettime_ns(time.CLOCK_MONOTONIC_RAW if raw else time.CLOCK_MONOTONIC)
 
 
-def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, payload=b"", time_ns=None):
+def record(sequence, category=CANVAS, operation=API_CALL, *, process=PROCESS, payload=b"", time_ns=None,
+           artifact=0):
+    """`artifact` is the id the header names, as a request body or a captured artifact does."""
     data = bytearray(320)
     struct.pack_into("<HHHHIIQQQII", data, 0, 3, 144, category, operation, len(payload), 1, sequence,
                      1000 + sequence if time_ns is None else time_ns, SESSION, process, 3)
-    struct.pack_into("<QQQQQ", data, 48, 5, 6, 0, 0, 0)
+    struct.pack_into("<QQQQQ", data, 48, 5, 6, artifact, 0, 0)
     data[144:144 + len(payload)] = payload
     return bytes(data)
 
@@ -81,6 +89,13 @@ def stream(first, last, *, skip=(), end=True, drops=0, burned=0, refused=0, excl
     return b"".join(records)
 
 
+def carried_end(sequence, first, last, *, carrier, process=PROCESS, excluded=0, reason=CLEAN_STOP):
+    """The end record of `process`'s stream, written in the stream of `carrier`: the browser
+    process writes it for a renderer, from the renderer's shared memory."""
+    payload = struct.pack("<HHHHIIQQQQQQ", 1, 64, reason, 0, process, excluded, first, last, 0, 0, 0, 0)
+    return record(sequence, RUNTIME, CAPTURE_STREAM_END, process=carrier, payload=payload)
+
+
 def exclusion_record(sequence, *, exclusion_class=65, count=2, process=1, initiator=PROCESS):
     """A capture_exclusion record (protocol/native-network-v3.md): the browser's cumulative count
     of requests it left out for renderer `initiator`, written in the browser's own stream."""
@@ -93,10 +108,16 @@ def exclusion_record(sequence, *, exclusion_class=65, count=2, process=1, initia
     return bytes(data)
 
 
-def browser_exclusions(**arguments):
-    """The browser's own stream: one exclusion record and its end record."""
+def browser_exclusions(*, excluded=3, last=24, backed=True, **arguments):
+    """The browser's own stream (process 1): one exclusion record, its own end record and the end
+    record of renderer PROCESS, which names `excluded` numbers. The exclusion record backs that
+    count only because it is in the stream that carries the end record."""
     process = arguments.get("process", 1)
-    return exclusion_record(1, **arguments) + stream_end(2, 1, 1, process=process)
+    if backed:
+        return (exclusion_record(1, **arguments) + stream_end(2, 1, 1, process=process)
+                + carried_end(3, 1, last, carrier=process, excluded=excluded))
+    return stream_end(1, 1, 0, process=process) + carried_end(2, 1, last, carrier=process,
+                                                              excluded=excluded)
 
 
 class Session:
@@ -276,7 +297,7 @@ def overclaimed_ledger(tools, folder):
 def exclusions_only(tools, folder):
     session = Session(tools, folder)
     session.complete_session(stream(1, 24))
-    session.configure(captures={"request_content": True, "request_stacks": False})
+    session.configure(captures={**CONFIGURATION["captures"], "request_stacks": False})
     verdict = read(session)
     assert verdict["verdict"] == "complete_with_named_exclusions", verdict
     assert causes(verdict) == ["captures_disabled"], verdict["causes"]
@@ -295,18 +316,18 @@ def capture_limits(tools, folder):
                         ("wasm_samples_per_function", 1), ("wasm_samples_per_indirect_site", 2),
                         ("wasm_module_allowlist_sha256", "ab" * 32),
                         ("js_invocation_sites_sha256", "cd" * 32)):
-        session.configure(captures={"request_content": True}, limits={**limits, name: value},
+        session.configure(captures=CONFIGURATION["captures"], limits={**limits, name: value},
                           duration_limited=False)
         verdict = read(session)
         assert verdict["verdict"] == "complete_with_named_exclusions", (name, verdict)
         assert causes(verdict) == ["capture_limits"], (name, verdict["causes"])
         assert verdict["causes"][0]["limits"] == [name], verdict["causes"]
-    session.configure(captures={"request_content": True}, limits=limits, duration_limited=True,
+    session.configure(captures=CONFIGURATION["captures"], limits=limits, duration_limited=True,
                       duration_seconds=30)
     verdict = read(session)
     assert verdict["verdict"] == "complete_with_named_exclusions", verdict
     assert verdict["causes"][0]["limits"] == ["duration_seconds"], verdict["causes"]
-    session.configure(captures={"request_content": True}, limits=limits, category_mask=5,
+    session.configure(captures=CONFIGURATION["captures"], limits=limits, category_mask=5,
                       category_mask_complete=False)
     verdict = read(session)
     assert verdict["verdict"] == "complete_with_named_exclusions", verdict
@@ -1330,41 +1351,140 @@ def receiver_disk_reserve_refuses_artifacts(tools, folder):
 
 
 def excluded_events_are_a_named_exclusion_only_with_a_record(tools, folder):
-    """The browser left numbers out by a session rule and counted them in its end record. With an
-    exclusion record for that process they are a named exclusion and the session reads
-    complete_with_named_exclusions; without one they are unproven. Either way the ledger closes."""
+    """The browser left numbers out by a session rule and counted them in the end record it wrote
+    for the renderer. With an exclusion record for that renderer in the stream that carries the
+    end record they are a named exclusion and the session reads complete_with_named_exclusions;
+    without one they are unproven. Either way the ledger closes."""
+    pages = stream(1, 24, skip=(5, 6, 7), end=False)
     session = Session(tools, folder)
-    session.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3) + browser_exclusions())
+    session.complete_session(pages + browser_exclusions())
     verdict = read(session)
     assert verdict["verdict"] == "complete_with_named_exclusions", verdict
     found = next(c for c in verdict["causes"] if c["code"] == "events_excluded")
     assert found["certainty"] == "exclusion" and found["count"] == "3", found
+    assert found["classes"] == ["extension_worker"], found
+    assert found["streams"][0]["classes"][0]["browser_count"] == "2", found
     assert "stream_records_missing" not in causes(verdict), verdict["causes"]
     stream_9 = next(s for s in verdict["streams"]["listed"] if s["process_id"] == PROCESS)
     span = stream_9["spans"][0]
     assert (span["issued"], span["stored"], span["excluded"], span["missing"]) == \
         ("24", "21", "3", "0"), span
-    # The same end record with no exclusion record for the process: unproven, never an exclusion.
+    # The same end record with no exclusion record: unproven, never an exclusion.
     with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
         bare = Session(tools, other)
-        bare.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3))
+        bare.complete_session(pages + browser_exclusions(backed=False))
         verdict = faulty(bare, "events_excluded_unbacked")
         assert "events_excluded" not in causes(verdict), verdict["causes"]
         assert "stream_records_missing" not in causes(verdict), verdict["causes"]
         # An exclusion record of another process backs nothing.
         elsewhere = Session(tools, str(Path(other) / "elsewhere"))
         elsewhere.root.mkdir()
-        elsewhere.complete_session(stream(1, 24, skip=(5, 6, 7), excluded=3)
-                                   + browser_exclusions(initiator=PROCESS + 1))
+        elsewhere.complete_session(pages + browser_exclusions(initiator=PROCESS + 1))
         faulty(elsewhere, "events_excluded_unbacked")
+        # Neither does one the page's own stream holds: the page is not the one who says what the
+        # browser left out of its stream, and the end record is the browser's.
+        own = Session(tools, str(Path(other) / "own"))
+        own.root.mkdir()
+        own.complete_session(stream(1, 24, skip=(6, 7), end=False) + exclusion_record(5, process=PROCESS,
+                                                                                       initiator=PROCESS)
+                             + browser_exclusions(excluded=2, backed=False))
+        faulty(own, "events_excluded_unbacked")
     # Excluded events do not hide numbers the store lacks beyond them.
     with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
         short = Session(tools, other)
-        short.complete_session(stream(1, 24, skip=(5, 6, 7, 8, 9), excluded=3) + browser_exclusions())
+        short.complete_session(stream(1, 24, skip=(5, 6, 7, 8, 9), end=False) + browser_exclusions())
         verdict = faulty(short, "stream_records_missing")
         found = next(c for c in verdict["causes"] if c["code"] == "stream_records_missing")
         assert found["count"] == "2", found
         assert "events_excluded" in causes(verdict, "exclusion"), verdict["causes"]
+
+
+def artifact_ids_the_events_name_are_in_the_manifest(tools, folder):
+    """An event that names an artifact says the browser meant to store it. Every id the events
+    name must be in the manifest or be explained, so an artifact the receiver never counted (a
+    connection it did not read, a manifest line that was lost) is a loss however clean its stop
+    record reads."""
+    # The producer's three artifacts are 300, 301 and 302.
+    named = b"".join(record(n, artifact=300 + n % 3) for n in range(1, 25)) + stream_end(25, 1, 24)
+    session = Session(tools, folder)
+    session.complete_session(named)
+    verdict = read(session)
+    assert verdict["verdict"] == "complete", verdict["causes"]
+    ids = verdict["receiver"]["artifact_ids"]
+    assert (ids["named"], ids["stored"], ids["unaccounted"], ids["compared"]) == ("3", "3", "0", True), ids
+    # Naming only some is no fault: a manifest entry no event names is still stored.
+    with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
+        some = Session(tools, other)
+        some.complete_session(b"".join(record(n, artifact=300) for n in range(1, 25)) + stream_end(25, 1, 24))
+        assert read(some)["verdict"] == "complete"
+    # An event names an artifact the manifest does not hold, and nothing explains it.
+    with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
+        lost = Session(tools, other)
+        lost.complete_session(b"".join(record(n, artifact=300 + n % 3 if n != 9 else 999) for n in range(1, 25))
+                              + stream_end(25, 1, 24))
+        verdict = faulty(lost, "artifact_ids_unaccounted")
+        found = next(c for c in verdict["causes"] if c["code"] == "artifact_ids_unaccounted")
+        assert found["certainty"] == "loss" and found["count"] == "1" and found["examples"] == ["999"], found
+        # The same session with a manifest line gone is also a loss, from the receiver's own record.
+        manifest = lost.artifacts / "manifest.jsonl"
+        entries = manifest.read_bytes().splitlines(keepends=True)
+        manifest.write_bytes(b"".join(entries[:2]))
+        verdict = faulty(lost, "artifact_manifest_short")
+        assert "artifact_ids_unaccounted" in causes(verdict, "loss"), verdict["causes"]
+
+
+def lines_and_identities_agree(tools, folder):
+    """Equal bytes do not make equal lines, and a record identity must be held by one record. Two
+    lines joined into one keep the store's length and the broker's byte count; a record written
+    twice keeps the line count right and the ledger wrong."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    store = session.events
+    original = store.read_bytes()
+    first = original.index(b"\n")
+    store.write_bytes(original[:first] + b" " + original[first + 1:])
+    verdict = faulty(session, "store_lines_missing")
+    found = next(c for c in verdict["causes"] if c["code"] == "store_lines_missing")
+    assert found["certainty"] == "loss" and found["count"] == "1", found
+    assert "store_truncated" not in causes(verdict), verdict["causes"]
+    store.write_bytes(original)
+    assert read(session)["verdict"] == "complete"
+    with tempfile.TemporaryDirectory(prefix="reb-completeness-") as other:
+        twice = Session(tools, other)
+        twice.complete_session(stream(1, 24) + record(5))
+        verdict = faulty(twice, "duplicate_event_identity")
+        found = next(c for c in verdict["causes"] if c["code"] == "duplicate_event_identity")
+        assert found["certainty"] == "unproven" and found["count"] == "1", found
+
+
+def a_stream_that_starts_above_one_is_not_whole(tools, folder):
+    """Every stream numbers its records from 1. A first span that starts higher leaves the numbers
+    before it in no span, which the ledger cannot count, so it is unproven and never complete."""
+    session = Session(tools, folder)
+    session.complete_session(stream(2, 24))
+    verdict = faulty(session, "stream_starts_late")
+    found = next(c for c in verdict["causes"] if c["code"] == "stream_starts_late")
+    assert found["certainty"] == "unproven" and found["streams"][0]["first_sequence"] == "2", found
+    assert causes(verdict, "loss") == [], verdict["causes"]
+
+
+def a_configuration_that_is_not_whole_is_unreadable(tools, folder):
+    """A configuration that holds empty groups, a wrong type or a missing key must not read as no
+    capture switched off."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    assert read(session)["verdict"] == "complete"
+    for name, change in (("empty captures", {"captures": {}}), ("empty limits", {"limits": {}}),
+                         ("receiver as text", {"artifact_receiver": "false"}),
+                         ("support state", {"support": {**CONFIGURATION["support"], "canvas_images": "yes"}}),
+                         ("no mask", {"category_mask": None})):
+        session.configure(**change)
+        verdict = faulty(session, "configuration_unreadable")
+        found = next(c for c in verdict["causes"] if c["code"] == "configuration_unreadable")
+        assert found["problems"], (name, found)
+    # A configuration that says no receiver ran, beside one that did, contradicts the store.
+    session.configure(artifact_receiver=False)
+    faulty(session, "configuration_contradicts_store")
 
 
 def payload_vectors():
@@ -1423,7 +1543,10 @@ def main() -> int:
                  restarted_receiver_keeps_what_an_earlier_run_lost,
                  receiver_serves_a_connection_it_had_not_accepted,
                  receiver_reads_what_a_closed_connection_sent,
-                 killed_receivers_partial_streams_are_counted]
+                 killed_receivers_partial_streams_are_counted,
+                 artifact_ids_the_events_name_are_in_the_manifest, lines_and_identities_agree,
+                 a_stream_that_starts_above_one_is_not_whole,
+                 a_configuration_that_is_not_whole_is_unreadable]
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="reb-completeness-") as folder:
             outcome = scenario(tools, folder)

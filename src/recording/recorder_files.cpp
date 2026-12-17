@@ -370,31 +370,35 @@ std::uint64_t ChunkWriter::Resume(std::string& damage, const std::vector<ChunkRe
       words_ += std::min(in_file, kChunkWords);
       return words_;
     }
+    // A full chunk the earlier recorder's manifest lists with its digest was
+    // sealed and hashed when it was written. That digest stays the reference,
+    // and is never replaced by one taken from what the drive holds now: hashing
+    // the file would make the damage of the time no recorder ran the new
+    // reference, and the verifier would call it whole. Keeping the old digest
+    // leaves the damage for the verifier to find, and a restart does not read
+    // tens of GB back while producers wait.
+    const bool full = in_file == kChunkWords || !last;
+    const bool was_listed = full && index < listed.size() && !listed[index].sha256.empty();
+    if (was_listed && listed[index].words != in_file) {
+      damage = "chunk " + std::to_string(index) + " holds " + std::to_string(in_file) +
+               " words and the manifest sealed it with " + std::to_string(listed[index].words);
+      close(descriptor);
+      return words_;
+    }
+    const bool trusted = was_listed;
     reb::artifact_detail::Sha256 digest;
-    if (!ReadRange(descriptor, kChunkHeaderBytes, in_file * 8U,
-                   [&digest](const std::uint8_t* data, const std::size_t bytes) {
-                     digest.Update(data, bytes);
-                   })) {
+    if (!trusted && !ReadRange(descriptor, kChunkHeaderBytes, in_file * 8U,
+                               [&digest](const std::uint8_t* data, const std::size_t bytes) {
+                                 digest.Update(data, bytes);
+                               })) {
       damage = "chunk " + std::to_string(index) + " cannot be read";
       close(descriptor);
       return words_;
     }
-    if (in_file == kChunkWords || !last) {
+    if (full) {
       ChunkRecord record;
       record.words = in_file;
-      record.sha256 = HexDigest(digest.Final());
-      // A chunk the earlier recorder's manifest listed with a digest was whole
-      // when it was listed. What it holds now must be what it held then:
-      // hashing what is on the drive now would make the damage of the time no
-      // recorder ran the new reference, and the verifier would call it whole.
-      if (index < listed.size() && !listed[index].sha256.empty() &&
-          (listed[index].words != in_file || listed[index].sha256 != record.sha256)) {
-        damage = "chunk " + std::to_string(index) +
-                 " changed while no recorder ran: it no longer matches the digest the manifest " +
-                 "gave it when it was sealed";
-        close(descriptor);
-        return words_;
-      }
+      record.sha256 = trusted ? listed[index].sha256 : HexDigest(digest.Final());
       done_.push_back(std::move(record));
       if (header.words != in_file) {
         const ChunkHeader finished = MakeChunkHeader(stream_, index, words_, in_file);

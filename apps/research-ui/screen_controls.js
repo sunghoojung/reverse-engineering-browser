@@ -10,7 +10,7 @@
         const button = action === 'stop' ? elements.signalStopCapture : elements.signalClearEvents;
         if (state.captureAction || button.disabled) return;
         if (action === 'clear' && !window.confirm(
-          'Clear all recorded events, traces, and request signal profiles from this capture session? Canvas artifacts and other saved files will remain on disk. This cannot be undone.'
+          'Clear all recorded events, traces, and request signal profiles from this capture session? Canvas artifacts and other saved files will remain on disk, except a complete recording of this session, which is removed with them. This cannot be undone.'
         )) return;
         state.captureAction = action;
         state.captureActionGeneration += 1;

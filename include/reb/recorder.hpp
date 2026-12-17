@@ -203,6 +203,11 @@ class Recorder final {
   RecorderOptions options_;
   std::string rings_directory_;
   mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
+  // `recorder.lock` in the recording folder, locked for as long as this recorder
+  // lives: the kernel drops the lock however the recorder ends, so a reader that
+  // can take it knows no recorder runs over the folder (capture clear refuses
+  // otherwise), and a second recorder over the same folder cannot start.
+  int lock_descriptor_ = -1;
   std::vector<std::shared_ptr<detail::Stream>> streams_;
   std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
   // The page processes the browser announced or granted rings to, by owner.
@@ -213,8 +218,13 @@ class Recorder final {
   // keeps, so that what a page writes into it afterwards is still read.
   std::vector<std::shared_ptr<detail::Stream>> retired_streams_;
   // The chunks, with their digests, that an earlier recorder's last manifest
-  // listed for each stream it was still storing, which `Resume` compares the
-  // files with.
+  // listed for each stream it was still storing. A recorder started again
+  // trusts the digest of a sealed chunk the manifest lists instead of reading
+  // the chunk back: the files can hold tens of GB, and a producer gives up when
+  // nothing is drained for 30 seconds. Only the open chunk and the few chunks
+  // sealed since that manifest are read, and a chunk damaged in between still
+  // fails the verifier, because the digest is the one from when it was written,
+  // never one taken from what the drive holds now.
   std::map<std::uint64_t, std::vector<ChunkRecord>> previous_chunks_;
   std::set<std::string> reasons_;
   std::uint64_t next_stream_ = 1;

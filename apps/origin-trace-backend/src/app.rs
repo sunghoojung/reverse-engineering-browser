@@ -838,6 +838,7 @@ impl App {
             return Err(Error::conflict("Live capture controls are unavailable"));
         }
         let _guard = self.capture.lock().await;
+        let mut removed = None;
         if *value == json!({"action":"stop"}) {
             self.stop_capture().await?;
         } else if *value == json!({"action":"clear","confirm":true}) {
@@ -851,15 +852,33 @@ impl App {
                 self.options.trace_store.clone(),
                 self.options.signal_store.clone(),
             ];
+            // The recording holds page source and every step the page took, so it
+            // goes first: a refusal (its recorder still runs, or a file in it is
+            // not private) leaves everything else as it was.
+            let recording = self.options.recording_directory.clone();
+            removed = match recording {
+                Some(directory) => {
+                    self.blocking(move || crate::recording_clear::clear(&directory))
+                        .await?
+                }
+                None => None,
+            };
+            // The index a reader built from the recording holds what the
+            // recording held, so it goes at once after it: no later step that
+            // fails can leave it behind. A clear that refused above removed
+            // nothing, and the index stays with the recording it describes.
+            if let Some(folder) = self.options.store.parent().map(std::path::PathBuf::from) {
+                let recordings = self.recordings.clone();
+                self.blocking(move || {
+                    recordings.clear_index(&folder).map_err(|error| {
+                        Error::new(500, format!("Clear removed the recording but not the index built from it: {error}. Clear again to finish."))
+                    })
+                })
+                .await?;
+            }
             let mut index = self.requests.clone().lock_owned().await;
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
-            // A recording is captured evidence: it goes with the events, and
-            // so does the index built from it.
-            let (recordings, folder) = (
-                self.recordings.clone(),
-                self.options.store.parent().map(std::path::PathBuf::from),
-            );
             self.blocking(move || {
                 // On disk before any evidence goes: a clear that cannot say it
                 // happened does not happen, and a verdict over what remains
@@ -888,11 +907,6 @@ impl App {
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                     .clear();
                 evidence::clear_stores(&paths)?;
-                if let Some(folder) = folder {
-                    recordings.clear(&folder).map_err(|error| {
-                        Error::new(500, format!("Clear removed the events but not the recording: {error}. Clear again to finish."))
-                    })?;
-                }
                 Ok(())
             })
             .await?;
@@ -900,8 +914,10 @@ impl App {
             return Err(Error::bad("Capture action is invalid"));
         }
         let capture = self.capture_view();
-        Ok(
-            json!({"ok":true,"capture_stopped":capture.stopped(),"broker_connected":capture.source_connected(),"capture_state":capture.state.as_str()}),
-        )
+        let mut result = json!({"ok":true,"capture_stopped":capture.stopped(),"broker_connected":capture.source_connected(),"capture_state":capture.state.as_str()});
+        if let Some(removed) = removed {
+            result["recording_removed"] = removed.to_json();
+        }
+        Ok(result)
     }
 }

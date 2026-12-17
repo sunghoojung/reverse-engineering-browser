@@ -95,7 +95,7 @@ ui: e2e heap-snapshot decoder deob-worker-build
 origin-trace-backend:
 	cargo build --locked --manifest-path apps/origin-trace-backend/Cargo.toml
 
-app-build: heap-snapshot decoder broker artifact-receiver native-console-build $(NATIVE_VM_FIXTURE_BINARY)
+app-build: heap-snapshot decoder broker artifact-receiver recorder recording-verify native-console-build $(NATIVE_VM_FIXTURE_BINARY)
 	./scripts/build-research-app.sh
 
 # Rendered acceptance of the packaged app: a hosted XCTest drives its real

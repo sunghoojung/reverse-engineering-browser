@@ -288,6 +288,12 @@ otherwise it returns 409 `dependency_unavailable` and signals nothing. A stop
 that times out returns 408 `timeout` after the signal was delivered and stays
 `stop_requested`; repeating it signals again, and stop after `stopped`
 succeeds. `clear` empties the trace and signal stores before the event store.
+In a complete recording it first removes the recording folder, which holds page
+source and every step the page took, and says how much in `recording_removed`
+(`files` and `bytes`). It refuses with 409 `state_conflict`, and removes nothing,
+while the recorder still holds the folder's `recorder.lock` (end the session
+first) or when the folder, or anything in it, is a link or not private to the
+user.
 
 `curl --json` sends the required Content-Length; streaming/chunked request bodies
 are unsupported. Action bodies must be JSON objects within the per-operation
@@ -1838,8 +1844,12 @@ heap (limit 422 `resource_limit`), because a stream can name up to 2^24
 definitions of a kind and the index stores about the size of a
 definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
 default checkpoint cadence of 65,536 words); the answer names the
-table and the limit. `capture clear` removes `recording/` and `recording-index/`
-with the events; an evidence package never contains either.
+table and the limit. `capture clear` removes the recording first (with its own
+checks: it refuses, removing nothing, while the recorder holds the folder) and
+`recording-index/` right after it, before the events and every other step, so
+that no later failure leaves the index behind; a clear that cannot remove the
+index answers 500 and finishes when repeated. An evidence package never
+contains either.
 
 ## Cross-references
 

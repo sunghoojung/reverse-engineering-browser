@@ -235,6 +235,10 @@ struct Inner {
     codes: Arc<CodeCache>,
     stop: AtomicBool,
     worker: Mutex<bool>,
+    /// Held while a reader is opened (which makes its index folder) and while
+    /// an index is cleared, so a reader that a request opens as a clear goes
+    /// by cannot leave an index behind for a recording that is gone.
+    opening: Mutex<()>,
 }
 
 pub struct Service {
@@ -255,6 +259,7 @@ impl Service {
                 codes: Arc::new(CodeCache::new()),
                 stop: AtomicBool::new(false),
                 worker: Mutex::new(false),
+                opening: Mutex::new(()),
             }),
         }
     }
@@ -267,6 +272,10 @@ impl Service {
     /// The reader of one stream, opened once and kept.
     pub fn reader(&self, session: &Path, stream: u64) -> Result<Arc<StreamReader>> {
         let key = (session.to_path_buf(), stream);
+        if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
+            return Ok(reader.clone());
+        }
+        let _opening = self.inner.opening.lock().unwrap();
         if let Some(reader) = self.inner.readers.lock().unwrap().get(&key) {
             return Ok(reader.clone());
         }
@@ -351,22 +360,26 @@ impl Service {
             .retain(|(path, _), _| path != session);
     }
 
-    /// What `capture clear` does to recordings: the recording folder and the
-    /// index folder of the session are removed, and no reader keeps them.
-    pub fn clear(&self, session: &Path) -> std::io::Result<()> {
+    /// What `capture clear` does to the index of a session: the index folder
+    /// is removed and no reader keeps it. It holds what the recording held
+    /// (counts, outcomes, where each function and event stands), so it goes
+    /// as soon as the recording has, and the recording itself is not touched
+    /// here: its removal has checks of its own (`recording_clear`), and this
+    /// must never take away a folder that those checks refused. Clearing what
+    /// is not there is not an error, so a clear that stopped halfway can be
+    /// repeated. A link in the folder's place is removed, never followed.
+    pub fn clear_index(&self, session: &Path) -> std::io::Result<()> {
+        let _opening = self.inner.opening.lock().unwrap();
         self.forget(session);
-        for name in ["recording", "recording-index"] {
-            let path = session.join(name);
-            match std::fs::symlink_metadata(&path) {
-                Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
-                    std::fs::remove_file(&path)?
-                }
-                Ok(_) => std::fs::remove_dir_all(&path)?,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-                Err(error) => return Err(error),
+        let path = session.join("recording-index");
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if meta.file_type().is_symlink() || meta.is_file() => {
+                std::fs::remove_file(&path)
             }
+            Ok(_) => std::fs::remove_dir_all(&path),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(error),
         }
-        Ok(())
     }
 }
 

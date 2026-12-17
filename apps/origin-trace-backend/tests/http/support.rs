@@ -38,8 +38,15 @@ impl Server {
     pub(crate) async fn start_with_helper_canaries(helper_canaries: bool) -> Self {
         Self::start_with_options(&[], helper_canaries).await
     }
+    /// A backend whose session folder is `root`, for a test that must name a
+    /// path inside it before the backend starts.
+    pub(crate) async fn start_in(root: tempfile::TempDir, args: &[String]) -> Self {
+        Self::launch(root, args, false).await
+    }
     async fn start_with_options(args: &[String], helper_canaries: bool) -> Self {
-        let root = tempfile::tempdir().unwrap();
+        Self::launch(tempfile::tempdir().unwrap(), args, helper_canaries).await
+    }
+    async fn launch(root: tempfile::TempDir, args: &[String], helper_canaries: bool) -> Self {
         let endpoint = root.path().join("endpoint");
         let mut child = Command::new(env!("CARGO_BIN_EXE_origin-trace-backend"));
         child

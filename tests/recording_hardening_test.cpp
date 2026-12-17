@@ -1017,11 +1017,13 @@ void TestAdoptionDropsATornWord() {
 }
 
 // What a recorder that was stopped found: the digest of a chunk it sealed is the
-// one the manifest gave it, whatever the file says now.
-void TestAdoptionComparesSealedChunks() {
+// one the manifest gave it, whatever the file says now. A recorder started again
+// does not read the chunk back (a recording can hold tens of GB), and does not
+// take a new digest from the damaged file either, so the verifier still finds it.
+void TestAdoptionKeepsSealedChunkDigests() {
   const TempDirectory directory("hard-digest");
   const std::string recording = directory.path() + "/recording";
-  const std::unique_ptr<Recorder> first = StartRecorder(Options(recording));
+  std::unique_ptr<Recorder> first = StartRecorder(Options(recording));
   const std::vector<GrantedRing> rings = GrantRings(*first, 1, 1);
   const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
   const std::uint64_t stream = rings[0].stream_number;
@@ -1041,6 +1043,7 @@ void TestAdoptionComparesSealedChunks() {
         "the first recorder stores the words");
   const RecorderResult stopped = first->Finish();
   Check(!stopped.closed, "and stops before the producer does");
+  first.reset();
   const std::string chunk = recording + "/streams/" + std::to_string(stream) + "/0.rebr";
   Check(std::filesystem::exists(chunk), "the first chunk is sealed");
   std::filesystem::copy(recording, directory.path() + "/untouched",
@@ -1055,15 +1058,29 @@ void TestAdoptionComparesSealedChunks() {
     file.seekp(5000);
     file.put(static_cast<char>(byte ^ 0x40));
   }
-  const std::unique_ptr<Recorder> control = StartRecorder(Options(directory.path() + "/untouched"));
-  const RecorderResult control_result = control->Finish();
-  Check(!Mentions(control_result.incomplete, "changed while no recorder ran"),
-        "a chunk nobody touched is taken up without a word of complaint");
-  const std::unique_ptr<Recorder> second = StartRecorder(Options(recording));
-  const RecorderResult result = second->Finish();
-  Check(Mentions(result.incomplete, "changed while no recorder ran"),
-        "a chunk that no longer matches its digest is reported");
+  {
+    const std::unique_ptr<Recorder> control =
+        StartRecorder(Options(directory.path() + "/untouched"));
+    const RecorderResult control_result = control->Finish();
+    Check(!Mentions(control_result.incomplete, "holds"),
+          "a chunk nobody touched is taken up without a word of complaint");
+    const VerifyReport untouched = VerifyRecording(directory.path() + "/untouched");
+    const StreamVerdict* kept = Find(untouched, stream);
+    Check(kept != nullptr && kept->condition[2],
+          "and the verifier finds its words as they were written" + Describe(untouched));
+  }
+  {
+    // The recorder neither reads the sealed chunk nor reports it: what the file
+    // holds now is for the verifier to judge against the digest of the time.
+    const std::unique_ptr<Recorder> second = StartRecorder(Options(recording));
+    const RecorderResult result = second->Finish();
+    Check(!Mentions(result.incomplete, "holds"),
+          "a restart does not give the damaged sealed chunk a new digest by hashing it");
+  }
   const VerifyReport report = VerifyRecording(recording);
+  const StreamVerdict* damaged = Find(report, stream);
+  Check(damaged != nullptr && !damaged->condition[2],
+        "the changed byte fails the digest the manifest gave the chunk" + Describe(report));
   Check(!report.complete(), "and the recording is not complete");
 }
 
@@ -1340,7 +1357,7 @@ int main(const int, char* argv[]) {
       {"adoption frees", TestAdoptionFreesWhatWasStored},
       {"adoption processes", TestAdoptionKeepsAnnouncedProcesses},
       {"adoption torn word", TestAdoptionDropsATornWord},
-      {"adoption digests", TestAdoptionComparesSealedChunks},
+      {"adoption digests", TestAdoptionKeepsSealedChunkDigests},
       {"live producer at the end", TestLiveProducerAtTheEnd},
 #if defined(__APPLE__)
       {"reserve against another writer", TestReserveHeldAgainstAnotherWriter},

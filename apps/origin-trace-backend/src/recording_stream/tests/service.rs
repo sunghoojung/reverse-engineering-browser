@@ -70,7 +70,7 @@ fn a_session_lists_its_streams_and_the_worker_indexes_them() {
 
 #[cfg(unix)]
 #[test]
-fn clear_removes_the_recording_and_its_index_and_never_follows_a_link() {
+fn clear_index_removes_the_index_alone_and_never_follows_a_link() {
     use std::os::unix::fs::{PermissionsExt, symlink};
     let (words, _) = looped(3, 1);
     let disk = Disk::new();
@@ -92,24 +92,49 @@ fn clear_removes_the_recording_and_its_index_and_never_follows_a_link() {
         let mode = entry.unwrap().metadata().unwrap().permissions().mode();
         assert_eq!(mode & 0o077, 0, "an index file is user-only");
     }
-    service.clear(disk.session()).unwrap();
-    assert!(!disk.session().join("recording").exists());
+    service.clear_index(disk.session()).unwrap();
     assert!(!index.exists());
+    // The recording has checks of its own before it goes (`recording_clear`),
+    // so clearing the index never takes it away.
+    assert!(disk.session().join("recording/manifest.json").is_file());
     // Clearing what is not there is not an error.
-    service.clear(disk.session()).unwrap();
+    service.clear_index(disk.session()).unwrap();
+    // A reader opened again for the recording that is still there indexes it
+    // anew.
+    service
+        .reader(disk.session(), 1)
+        .unwrap()
+        .build(None)
+        .unwrap();
+    assert!(index.join("1.sqlite").is_file());
     // A link in place of the folder is removed and its target is kept.
+    service.clear_index(disk.session()).unwrap();
     let elsewhere = tempfile::tempdir().unwrap();
     std::fs::write(elsewhere.path().join("keep.txt"), b"mine").unwrap();
-    symlink(elsewhere.path(), disk.session().join("recording")).unwrap();
-    symlink(elsewhere.path(), disk.session().join("recording-index")).unwrap();
-    service.clear(disk.session()).unwrap();
-    assert!(
-        std::fs::symlink_metadata(disk.session().join("recording")).is_err(),
-        "the link is gone"
-    );
-    assert!(std::fs::symlink_metadata(disk.session().join("recording-index")).is_err());
+    symlink(elsewhere.path(), &index).unwrap();
+    service.clear_index(disk.session()).unwrap();
+    assert!(std::fs::symlink_metadata(&index).is_err());
     assert_eq!(
         std::fs::read(elsewhere.path().join("keep.txt")).unwrap(),
         b"mine"
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_reader_opened_after_the_recording_is_gone_leaves_no_index() {
+    // The order of a capture clear: the recording goes, then the index. A
+    // request that asks for a reader in between, or after, finds no recording
+    // and makes no index folder for one.
+    let (words, _) = looped(3, 1);
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, words, "ended")], true);
+    let service = Service::new();
+    std::fs::remove_dir_all(disk.session().join("recording")).unwrap();
+    assert!(service.reader(disk.session(), 1).is_err());
+    assert!(service.list(disk.session()).unwrap().is_none());
+    assert!(!disk.session().join("recording-index").exists());
+    service.clear_index(disk.session()).unwrap();
+    assert!(service.reader(disk.session(), 1).is_err());
+    assert!(!disk.session().join("recording-index").exists());
 }

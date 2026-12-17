@@ -59,6 +59,10 @@ pub struct Options {
     /// the launcher found the browser defines the switch.
     #[arg(long, requires = "session_request_content")]
     pub session_complete_recording: bool,
+    /// This session's complete recording folder. `capture clear` removes it, and
+    /// refuses while its recorder runs; see `recording_clear`.
+    #[arg(long, requires = "session_complete_recording")]
+    pub recording_directory: Option<PathBuf>,
     /// The Wasm sampling the launcher passed to Brave: each stream that
     /// records, the per-function and per-site allowances it named, and how
     /// many functions its filters list. Counts and switches only.

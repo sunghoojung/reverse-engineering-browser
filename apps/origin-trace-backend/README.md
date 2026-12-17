@@ -74,7 +74,15 @@ a reused PID is never signaled. A stop that times out stays `stop_requested`
 and can be repeated. Clear refuses while the broker runs and empties the
 derived trace and signal stores before the event store, so an interrupted
 clear never leaves derived records for cleared events; clearing again finishes
-it. `--demo-evidence` with `--socket`, and `--broker-pid` without `--socket`,
+it. A complete recording's launcher also passes `--recording-directory`
+(`session/recording`, only with `--session-complete-recording`): clear removes
+that folder first, with the same checks as the stores (this user's, private, no
+links) and reports `recording_removed`, and it refuses, removing nothing, while
+the recorder holds the folder's `recorder.lock`. The reader's index beside the
+recording (`recording-index/`, which holds what the recording held) is removed
+right after the recording and before any other step, so no later failure leaves
+it behind; a clear that cannot remove it says so and finishes when repeated.
+`--demo-evidence` with `--socket`, and `--broker-pid` without `--socket`,
 are rejected at startup.
 
 Endpoint files keep their one-line format. The backend holds an exclusive lock

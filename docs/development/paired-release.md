@@ -271,6 +271,11 @@ backend (`scripts/live-session/helpers.sh`), by the policy in
 v0.6.0 Brave serves it; its live checks are in the contract's
 [Live verification](../../protocol/native-debugger-pause-v1.md#live-verification).
 
+A Brave built with the recording patches also owes the complete recording
+live check, the start commands and the verdict `Recording COMPLETE (N of N
+streams are whole)` in
+[complete-recording-live-check.md](complete-recording-live-check.md).
+
 ### 8. Package, pin and publish
 
 1. Build the distribution from the same checkout, at the same commit

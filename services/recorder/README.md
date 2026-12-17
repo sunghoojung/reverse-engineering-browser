@@ -108,9 +108,19 @@ therefore ends with that shell.
   and manifest. A recorder started again over the same folder maps the rings,
   resumes each stream's last chunk where its words end, frees the words the
   dead recorder stored but did not free, and goes on within the producers' 10
-  seconds without a loss. The launcher starts it again after a crash, up to
-  three times. After a crash that nobody answered, `--recover-only` seals the
-  streams from the rings and chunk files.
+  seconds without a loss. It reads back only the open chunk and the chunks
+  sealed after the manifest it finds: a sealed chunk that manifest lists keeps
+  the digest it was given when it was written, and is not read, because a
+  recording can hold tens of GB and a producer gives up when nothing is drained
+  for 30 seconds. A chunk damaged while no recorder ran still fails the
+  verifier, which is also why the restart must not hash it again. The launcher
+  starts it again after a crash, up to three times. After a crash that nobody
+  answered, `--recover-only` seals the streams from the rings and chunk files.
+- **One recorder per folder.** It holds an exclusive `flock` on `recorder.lock`
+  in the folder for as long as it lives. A second recorder over the same folder
+  refuses to start, and the backend's `capture clear` refuses to remove a
+  recording while the lock is held. The kernel frees the lock however the
+  recorder ends, so a crashed recorder never leaves a stale one.
 - **Stops cleanly on a full disk.** Before it would leave less than the reserve
   free, or when the volume refuses a write, it stops storing, says
   `recorder state: stopped` in every ring so that waiting producers give up at
@@ -170,6 +180,10 @@ or leaves a stream folder out. Condition 5, that a decoder consumes every word,
 is not its job and is always reported as not checked. The launcher runs it when
 the session ends, writes `recording-verification.txt` and `.json` beside the
 recording and puts its verdict into the line that says why the session ended.
+A recording that holds no stream reads `EMPTY` there, never `COMPLETE`. The
+commands for a first live check with a Brave build, and what the verdict must
+say, are in
+[the live check](../../docs/development/complete-recording-live-check.md).
 
 ## Tests
 
@@ -200,12 +214,13 @@ recording and puts its verdict into the line that says why the session ended.
   stores it (and a recorder that goes on storing the other streams); a thread
   kind set after the claim; the descriptor limit raised and
   clamped; Ctrl-C with SIGINT ignored; the order of the manifest, the syncs and
-  the ring unlink, and the blocks a removed ring gives back; a grant sum that overflows; a recorder adopting a ring and a
-  torn word; chunks that changed while no recorder ran; a producer still
-  running at the end; the processes the browser announced, kept across a
-  restart, and the reply check; a disk reserve measured against another writer; a last
-  manifest that a volume refuses for room, tried until one deadline and then
-  given up with the recording open.
+  the ring unlink, and the blocks a removed ring gives back; a grant sum that
+  overflows; a recorder adopting a ring and a torn word; a chunk that changed
+  while no recorder ran keeps the digest it was sealed with, so the verifier
+  finds it; a producer still running at the end; the processes the browser
+  announced, kept across a restart, and the reply check; a disk reserve measured
+  against another writer; a last manifest that a volume refuses for room, tried
+  until one deadline and then given up with the recording open.
 
 The launcher's own start and restart of the recorder are checked by
 `tools/check-recorder-launch.mjs`, which cuts `start_recorder` and

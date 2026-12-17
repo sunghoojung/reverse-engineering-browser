@@ -1,5 +1,6 @@
 import {runPackagedSmoke} from "./check-origin-trace-package.mjs";
 import {readLiveSessionLauncher} from "./live-session-launcher.mjs";
+import {checkPackagedRecording} from "./check-packaged-recording.mjs";
 import assert from "node:assert/strict";
 import { spawn, execFileSync } from "node:child_process";
 import { mkdtemp, writeFile, readFile, access, mkdir, cp, rename, rm } from "node:fs/promises";
@@ -244,6 +245,8 @@ try {
   await mkdir(reports, {recursive: true});
   await writeFile(join(reports, "launcher-interruption.log"), `${state}\n${interruptionDiagnostics}`);
 }
+// A complete recording session from the bundle: its own recorder and verifier.
+await checkPackagedRecording({ app, browser, environment });
 console.log(JSON.stringify({ temporary }));
 
 async function checkLiveSessionCleanup() {

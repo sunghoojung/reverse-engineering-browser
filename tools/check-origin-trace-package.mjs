@@ -74,6 +74,16 @@ export async function checkPackageContract() {
   assert(coordinator.includes('resourcesURL.appendingPathComponent("run-live-session.sh")'));
   // The launcher's parts ship beside it in Resources, where it sources them.
   assert(build.includes('cp "${repo_root}/scripts/live-session/"*.sh "${resources_path}/live-session/"'));
+  // A complete recording session starts the recorder and verifies with the
+  // bundle's own copies, from the start panel and from start_live_session.
+  const kit = await readFile(join(root, 'apps/origin-trace-backend/src/session_launch/kit.rs'), 'utf8');
+  for (const [variable, built, packaged] of PACKAGED_RECORDING_HELPERS) {
+    assert(build.includes(`cp "\${repo_root}/build/${built}" "\${macos_path}/${packaged}"`), `${built} is bundled as ${packaged}`);
+    assert(build.includes(`"\${macos_path}/${packaged}"`) && build.includes('chmod 755 \\'), `${packaged} is made executable`);
+    assert(coordinator.includes(`macOSURL.appendingPathComponent("${packaged}")`), `${packaged} is a required helper of the app`);
+    assert(coordinator.includes(`environment["${variable}"] =\n      macOSURL.appendingPathComponent(\n        "${packaged}"\n      ).path`), `${variable} names the bundled ${packaged}`);
+    assert(new RegExp(`\\(\\s*"${variable}",\\s*helper\\("${packaged}"\\),?\\s*\\)`).test(kit), `reb-api names the bundled ${packaged}`);
+  }
   assert(native.includes('(NSApp.modalWindow ?? window).makeKeyAndOrderFront(nil)'),
     'Activation/reopen must preserve the active modal alert keyboard target');
   assert(coordinator.includes('let prefix = "REB_LIVE_SESSION_FAILURE: "'));
@@ -216,6 +226,19 @@ function nativeClientProjectDiagnostics(output){
     'App failure: '+(errors.join('\n')||'none recorded'),'Recent app lines:',...lines.slice(-60)].join('\n');
 }
 
+// The code and constant strings of a Mach-O file, without its signature.
+function machoCode(file) {
+  return ['__text', '__cstring', '__const'].map(section =>
+    execFileSync('otool', ['-X', '-s', '__TEXT', section, file], {encoding: 'latin1', maxBuffer: 1 << 28}).split('\n').slice(1).join('\n')).join('\0');
+}
+
+// The recorder and its verifier: build output, bundle name, and the launcher
+// variable that points at the bundled copy.
+const PACKAGED_RECORDING_HELPERS = [
+  ['REB_RECORDER_BINARY', 'reb-recorder', 'OriginTraceRecorder'],
+  ['REB_RECORDING_VERIFY_BINARY', 'reb-recording-verify', 'OriginTraceRecordingVerify'],
+];
+
 // reb:// answers Rust-only operations through the bundled backend, and its own
 // network window keeps the record types the Rust window keeps.
 async function checkStoredEvidenceContract(native, build) {
@@ -337,6 +360,18 @@ async function main() {
       assert.deepEqual(await readFile(join(resources, packaged)), await readFile(join(root, source)), packaged);
     }
     execFileSync('codesign', ['--verify', '--deep', '--strict', app], {cwd: temporary, stdio: 'pipe'});
+    // The recorder and verifier are this build's, sealed into the signature.
+    for (const [, built, packaged] of PACKAGED_RECORDING_HELPERS) {
+      const bundled = join(app, 'Contents/MacOS', packaged);
+      await access(bundled, constants.X_OK);
+      // Signing the bundle gives each helper a new code signature, so the files
+      // differ in their signed bytes: the machine code and the constant strings
+      // are what must be this build's. (A byte comparison with assert.deepEqual
+      // would also run out of memory building its diff.)
+      const bundledCode = machoCode(bundled);
+      assert(bundledCode.length > 1000 && bundledCode === machoCode(join(root, 'build', built)), `${packaged} holds the code of the ${built} of this build`);
+      execFileSync('codesign', ['--verify', '--strict', bundled], {cwd: temporary, stdio: 'pipe'});
+    }
     const entitlements = binary => execFileSync('codesign', ['-d', '--entitlements', '-', '--xml', join(app, 'Contents/MacOS', binary)],
       {cwd: temporary, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe']});
     assert(entitlements('OriginTraceAnalystRunner').includes('com.apple.security.cs.allow-jit'), 'the sealed app keeps the runner entitlement');

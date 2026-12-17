@@ -124,44 +124,73 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
     assert_eq!(functions["functions"], json!([]));
 }
 
+/// A backend of a complete recording whose session folder holds a recording
+/// and the evidence files a clear empties, with every file private to the user
+/// as the recorder leaves them. Its recorder is not running.
+#[cfg(unix)]
+async fn complete_recording_server(socket: &std::path::Path) -> Server {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("recording");
+    let server = Server::start_in(
+        root,
+        &[
+            "--broker-pid".into(),
+            "2147483647".into(),
+            "--socket".into(),
+            socket.join("absent.sock").display().to_string(),
+            "--session-request-content".into(),
+            "--session-complete-recording".into(),
+            "--recording-directory".into(),
+            folder.display().to_string(),
+        ],
+    )
+    .await;
+    write_recording(&server);
+    let private = |path: &std::path::Path, mode: u32| {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    };
+    for directory in ["recording", "recording/streams", "recording/streams/1"] {
+        private(&server.root.path().join(directory), 0o700);
+    }
+    for file in ["recording/manifest.json", "recording/streams/1/0.rebr"] {
+        private(&server.root.path().join(file), 0o600);
+    }
+    for name in ["events.jsonl", "trace.jsonl", "signals.jsonl"] {
+        server.file(name, b"retained bytes\n");
+        let guard = format!("{name}.reb-lock-v1");
+        server.file(&guard, b"REB_EVIDENCE_GUARD_V1\n");
+        private(&server.root.path().join(guard), 0o600);
+    }
+    server
+}
+
+async fn clear(server: &Server) -> reqwest::Response {
+    server
+        .action(
+            "/api/capture/actions",
+            json!({"action":"clear","confirm":true}),
+        )
+        .await
+}
+
 /// Clearing the capture removes the recording and the index built from it,
 /// together with the events.
 #[cfg(unix)]
 #[tokio::test]
 async fn capture_clear_removes_the_recording_and_its_index() {
-    use std::{fs, os::unix::fs::PermissionsExt};
     let socket = tempfile::tempdir().unwrap();
-    let server = Server::start_with_args(&[
-        "--broker-pid".into(),
-        "2147483647".into(),
-        "--socket".into(),
-        socket.path().join("absent.sock").display().to_string(),
-    ])
-    .await;
-    write_recording(&server);
-    for name in ["events.jsonl", "trace.jsonl", "signals.jsonl"] {
-        server.file(name, b"retained bytes\n");
-        let guard = format!("{name}.reb-lock-v1");
-        server.file(&guard, b"REB_EVIDENCE_GUARD_V1\n");
-        fs::set_permissions(
-            server.root.path().join(guard),
-            fs::Permissions::from_mode(0o600),
-        )
-        .unwrap();
-    }
+    let server = complete_recording_server(socket.path()).await;
     let listed = whole_listing(&server).await;
     assert_eq!(listed["streams"][0]["verdict"]["verdict"], "whole");
     let index = server.root.path().join("recording-index");
     assert!(index.is_dir(), "listing a stream builds its index folder");
-    let cleared = server
-        .action(
-            "/api/capture/actions",
-            json!({"action":"clear","confirm":true}),
-        )
-        .await;
+    let cleared = clear(&server).await;
     assert_eq!(cleared.status(), 200);
+    let answer: Value = cleared.json().await.unwrap();
+    assert_eq!(answer["recording_removed"]["files"], 2, "{answer}");
     assert!(!server.root.path().join("recording").exists());
-    assert!(!index.exists());
+    assert!(!index.exists(), "the index of a cleared recording is gone");
     let listed: Value = server
         .get("/api/recording/streams")
         .await
@@ -172,14 +201,103 @@ async fn capture_clear_removes_the_recording_and_its_index() {
         listed,
         json!({"schema":"recording-streams-v1","recorded":false,"streams":[]})
     );
+    // No later read brings the index back.
+    assert!(!index.exists());
     // Clearing again finds nothing to remove and still succeeds.
-    let again = server
-        .action(
-            "/api/capture/actions",
-            json!({"action":"clear","confirm":true}),
-        )
-        .await;
-    assert_eq!(again.status(), 200);
+    assert_eq!(clear(&server).await.status(), 200);
+}
+
+/// The index holds what the recording held, so it stays with the recording
+/// while a recorder holds the folder, and goes the moment the recording does.
+#[cfg(unix)]
+#[tokio::test]
+async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
+    use std::{
+        fs,
+        os::{fd::AsRawFd, unix::fs::PermissionsExt},
+    };
+    let socket = tempfile::tempdir().unwrap();
+    let server = complete_recording_server(socket.path()).await;
+    let lock = server.root.path().join("recording/recorder.lock");
+    server.file("recording/recorder.lock", b"");
+    fs::set_permissions(&lock, fs::Permissions::from_mode(0o600)).unwrap();
+    let held = fs::File::open(&lock).unwrap();
+    assert_eq!(
+        unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+        0
+    );
+    whole_listing(&server).await;
+    let index = server.root.path().join("recording-index");
+    assert!(index.join("1.sqlite").is_file());
+    let refused = clear(&server).await;
+    assert_eq!(refused.status(), 409);
+    assert!(
+        server
+            .root
+            .path()
+            .join("recording/streams/1/0.rebr")
+            .is_file()
+    );
+    assert!(
+        index.join("1.sqlite").is_file(),
+        "a refused clear removes nothing, the index included"
+    );
+    assert_eq!(
+        fs::read(server.root.path().join("events.jsonl")).unwrap(),
+        b"retained bytes\n"
+    );
+    // The recorder is gone: the recording and its index go together.
+    assert_eq!(unsafe { libc::flock(held.as_raw_fd(), libc::LOCK_UN) }, 0);
+    drop(held);
+    assert_eq!(clear(&server).await.status(), 200);
+    assert!(!server.root.path().join("recording").exists());
+    assert!(!index.exists());
+}
+
+/// A clear whose last step cannot be done says so and can be repeated: the
+/// index is removed right after the recording, before anything that can fail
+/// later, and when it is the index that cannot be removed, the answer names
+/// it and a second clear finishes the job.
+#[cfg(unix)]
+#[tokio::test]
+async fn capture_clear_that_cannot_remove_the_index_says_so_and_finishes_when_repeated() {
+    use std::{fs, os::unix::fs::PermissionsExt};
+    // A folder that cannot be written to cannot lose its files, unless the
+    // test runs as root, for which nothing is protected.
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let socket = tempfile::tempdir().unwrap();
+    let server = complete_recording_server(socket.path()).await;
+    whole_listing(&server).await;
+    let index = server.root.path().join("recording-index");
+    assert!(index.join("1.sqlite").is_file());
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o500)).unwrap();
+    let failed = clear(&server).await;
+    assert_eq!(failed.status(), 500);
+    let body: Value = failed.json().await.unwrap();
+    assert!(
+        body["error"].as_str().unwrap().contains("index"),
+        "the answer names the index: {body}"
+    );
+    assert!(
+        !server.root.path().join("recording").exists(),
+        "the recording went first"
+    );
+    assert!(index.join("1.sqlite").is_file(), "the index is still there");
+    // The evidence files were not touched by the clear that stopped.
+    assert_eq!(
+        fs::read(server.root.path().join("events.jsonl")).unwrap(),
+        b"retained bytes\n"
+    );
+    fs::set_permissions(&index, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(clear(&server).await.status(), 200);
+    assert!(!index.exists());
+    assert!(
+        fs::read(server.root.path().join("events.jsonl"))
+            .unwrap()
+            .is_empty()
+    );
 }
 
 /// An evidence package is made of events and artifacts the selection names;

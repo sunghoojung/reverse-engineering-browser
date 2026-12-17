@@ -240,9 +240,9 @@ class ConditionVariable {
 
 class WaitableEvent {
  public:
-  enum class ResetPolicy { AUTOMATIC };
+  enum class ResetPolicy { AUTOMATIC, MANUAL };
   enum class InitialState { NOT_SIGNALED };
-  WaitableEvent(ResetPolicy, InitialState) {}
+  WaitableEvent(ResetPolicy policy, InitialState) : manual_(policy == ResetPolicy::MANUAL) {}
   void Signal() {
     {
       std::lock_guard lock(mutex_);
@@ -253,11 +253,12 @@ class WaitableEvent {
   bool TimedWait(const TimeDelta& delay) {
     std::unique_lock lock(mutex_);
     const bool signaled = condition_.wait_for(lock, delay.ToChrono(), [this] { return signaled_; });
-    signaled_ = false;
+    signaled_ = signaled_ && manual_;
     return signaled;
   }
 
  private:
+  const bool manual_;
   std::mutex mutex_;
   std::condition_variable condition_;
   bool signaled_ = false;
@@ -437,6 +438,10 @@ class NativeProbeSession {
   // Each site file revision the writer read, on the browser sequence.
   void UpdateJsInvocationSites(const std::string& json) { site_revisions.push_back(json); }
   void StopSession() noexcept {
+    // The final drains of the session's hosts, which still reach the emitter.
+    if (on_stop) {
+      on_stop();
+    }
     downstream_.store(nullptr);
     session_id_ = 0;
     category_mask_ = 0;
@@ -457,6 +462,9 @@ class NativeProbeSession {
 
   bool start_result = true;
   int start_calls = 0;
+  // Runs inside StopSession before the emitter is cleared, as the hosts'
+  // closing drains and end records do.
+  std::function<void()> on_stop;
   std::vector<std::string> site_revisions;
   std::atomic<int> stop_calls{0};
   // Far above any renderer sequence used by the tests, so attribution shows.

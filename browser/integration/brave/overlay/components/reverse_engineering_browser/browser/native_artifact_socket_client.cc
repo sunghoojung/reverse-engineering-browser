@@ -251,6 +251,20 @@ bool NativeArtifactSocketClient::IsConnected() const noexcept {
   return AcceptsTransfers(state_.load(std::memory_order_acquire));
 }
 
+std::size_t NativeArtifactSocketClient::WaitUntilDrained(const base::TimeDelta timeout) {
+  base::AutoLock lock(lock_);
+  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+  while (state_.load(std::memory_order_relaxed) == State::kConnected &&
+         (!queue_.empty() || sending_)) {
+    const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
+    if (!remaining.is_positive()) {
+      break;
+    }
+    drained_.TimedWait(remaining);
+  }
+  return queue_.size() + (sending_ ? 1U : 0U);
+}
+
 NativeArtifactChannelState NativeArtifactSocketClient::state() const noexcept {
   return state_.load(std::memory_order_acquire);
 }
@@ -342,6 +356,11 @@ void NativeArtifactSocketClient::Run() {
     int descriptor = -1;
     {
       base::AutoLock lock(lock_);
+      // Back for the next one: the last is sent and acknowledged or reported.
+      sending_ = false;
+      if (queue_.empty()) {
+        drained_.Broadcast();
+      }
       while (queue_.empty() && state_.load(std::memory_order_relaxed) == State::kConnected) {
         wakeup_.Wait();
       }
@@ -351,6 +370,7 @@ void NativeArtifactSocketClient::Run() {
       }
       transfer = std::move(queue_.front());
       queue_.pop_front();
+      sending_ = true;
       descriptor = socket_descriptor_;
     }
 
@@ -523,6 +543,9 @@ bool NativeArtifactSocketClient::IsConnected() const noexcept {
 }
 NativeArtifactChannelState NativeArtifactSocketClient::state() const noexcept {
   return NativeArtifactChannelState::kIdle;
+}
+std::size_t NativeArtifactSocketClient::WaitUntilDrained(base::TimeDelta) {
+  return 0;
 }
 void NativeArtifactSocketClient::Stop() {}
 bool NativeArtifactSocketClient::Transition(NativeArtifactChannelState,

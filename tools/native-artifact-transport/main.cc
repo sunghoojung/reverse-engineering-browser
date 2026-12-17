@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -32,6 +33,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_probe_socket_client.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_ipc.h"
 #include "brave/components/reverse_engineering_browser/common/native_probe_queue.h"
+#include "reb/capture_stream_end.hpp"
 
 extern char** environ;
 
@@ -44,8 +46,14 @@ using Clock = std::chrono::steady_clock;
 constexpr std::uint64_t kSessionId = 7;
 constexpr auto kWait = std::chrono::seconds(15);
 
+// The saved stderr while a scenario captures it, so a failure is still shown.
+int g_saved_stderr = -1;
+
 void Require(const bool condition, const std::string& message) {
   if (!condition) {
+    if (g_saved_stderr >= 0) {
+      dup2(g_saved_stderr, STDERR_FILENO);
+    }
     std::cerr << "FAIL native artifact transport: " << message << '\n';
     std::exit(1);
   }
@@ -559,10 +567,11 @@ class ScriptedBroker {
           std::lock_guard lock(mutex_);
           events_.push_back(event);
         }
-        while (paused_.load()) {
+        while (paused_.load() && !killed_.load()) {
           std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
       }
+      eof_.store(true);
     });
   }
   // Stops reading after at most one more record, so the writer stalls again.
@@ -577,7 +586,20 @@ class ScriptedBroker {
     std::lock_guard lock(mutex_);
     return events_.size();
   }
+  // The writer closed its end and everything before it was read.
+  bool Eof() const { return eof_.load(); }
   void Disconnect() { shutdown(connection_, SHUT_RDWR); }
+  // The broker process dies: its end of the connection is closed, which is
+  // what a writer blocked on a full socket learns from. A shutdown alone is
+  // not seen by a sender whose buffer is full.
+  void Kill() {
+    killed_.store(true);
+    shutdown(connection_, SHUT_RDWR);
+    if (reader_.joinable()) {
+      reader_.join();
+    }
+    close(connection_);
+  }
   void CloseAccepted() { close(connection_); }
 
  private:
@@ -585,6 +607,8 @@ class ScriptedBroker {
   int listener_;
   int connection_ = -1;
   std::atomic<bool> paused_{false};
+  std::atomic<bool> eof_{false};
+  std::atomic<bool> killed_{false};
   std::mutex mutex_;
   std::vector<reb::NativeProbeEvent> events_;
   std::thread reader_;
@@ -850,23 +874,42 @@ void CheckTransportGaps(const std::string& root) {
           "broker disconnect stops the artifact channel");
 }
 
+#include "quit_loss_tests.h"
+
 }  // namespace
 
 int main(const int argc, char** argv) {
-  if (argc != 3) {
-    std::cerr << "Usage: " << argv[0] << " RECEIVER_BINARY EMPTY_DIRECTORY\n";
+  if (argc != 3 && argc != 4) {
+    std::cerr << "Usage: " << argv[0] << " RECEIVER_BINARY EMPTY_DIRECTORY [SCENARIO]\n";
     return 2;
   }
   signal(SIGPIPE, SIG_IGN);
   const std::string receiver = argv[1];
   const std::string root = argv[2];
+  // The broker writer is single-use per process, so a scenario that starts it
+  // owns the process; the default runs the ones that do not end it early.
+  const std::string scenario = argc == 4 ? argv[3] : "all";
   WriteToken(root + "/token");
-  CheckProductionReceiver(receiver, root);
-  CheckDiskReserve(receiver, root);
-  CheckOlderReceiver(root);
-  CheckStopWhileReconnecting(root);
-  CheckRefusedSession(root);
-  CheckTransportGaps(root);
+  if (scenario == "lost-broker" || scenario == "lost-broker-bounded") {
+    CheckLostBroker(root, scenario == "lost-broker-bounded");
+  } else if (scenario == "quit-flush") {
+    CheckQuitFlush(root);
+  } else if (scenario == "quit-stalled") {
+    CheckQuitStalled(root);
+  } else if (scenario == "quit-without-capture") {
+    CheckQuitWithoutCapture(root);
+  } else if (scenario == "all") {
+    CheckProductionReceiver(receiver, root);
+    CheckDiskReserve(receiver, root);
+    CheckOlderReceiver(root);
+    CheckStopWhileReconnecting(root);
+    CheckArtifactDrain(receiver, root);
+    CheckRefusedSession(root);
+    CheckTransportGaps(root);
+  } else {
+    std::cerr << "Unknown scenario " << scenario << '\n';
+    return 2;
+  }
   base::ThreadPool::JoinAllForTesting();
   return 0;
 }

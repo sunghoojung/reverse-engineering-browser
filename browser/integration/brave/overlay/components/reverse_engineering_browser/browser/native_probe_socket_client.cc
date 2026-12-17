@@ -39,6 +39,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_local_ipc_client.h"
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
+#include "brave/components/reverse_engineering_browser/common/native_capture_stream_end.h"
 #include "brave/components/reverse_engineering_browser/common/native_factory_owner_hook.h"
 #include "brave/components/reverse_engineering_browser/common/native_wasm_sample_budget.h"
 
@@ -55,11 +56,22 @@ constexpr char kArtifactSocketSwitch[] = "reb-artifact-socket";
 constexpr char kCaptureCanvasImagesSwitch[] = "reb-capture-canvas-images";
 constexpr char kCaptureRequestContentSwitch[] = "reb-capture-request-content";
 constexpr std::size_t kSocketBatchCapacity = 32;
+// Passes of SendQueued a flush makes before it calls the transport busy. A
+// pass sends the ring up to its fence and one spill, and nothing new arrives
+// after the session stopped, so a few suffice.
+constexpr int kFlushPasses = 64;
+// Yields to a browser thread that claimed a ring slot and is still filling it,
+// before the tally counts the slot and goes on.
+constexpr std::uint32_t kClosedSlotYields = 256;
 // A burst wakes the writer thousands of times a second; the control files
 // change a few times a session.
 constexpr base::TimeDelta kControlFilePollInterval = base::Milliseconds(100);
 
-bool SendAll(const int descriptor, base::span<const std::uint8_t> bytes, const bool non_blocking) {
+// `sent` receives how many bytes the socket took, whole or not.
+bool SendAll(const int descriptor,
+             base::span<const std::uint8_t> bytes,
+             const bool non_blocking,
+             std::size_t* const sent = nullptr) {
   while (!bytes.empty()) {
     ssize_t count = -1;
 #if defined(MSG_NOSIGNAL)
@@ -69,6 +81,9 @@ bool SendAll(const int descriptor, base::span<const std::uint8_t> bytes, const b
 #endif
     if (count > 0) {
       bytes = bytes.subspan(static_cast<std::size_t>(count));
+      if (sent) {
+        *sent += static_cast<std::size_t>(count);
+      }
       continue;
     }
     if (count < 0 && errno == EINTR) {
@@ -90,6 +105,23 @@ bool SendAll(const int descriptor, base::span<const std::uint8_t> bytes, const b
     return false;
   }
   return true;
+}
+
+// A direct write, not LOG(): the launcher reads this line from the browser's
+// stderr, and release builds do not send LOG(ERROR) there.
+void WriteStderrLine(const std::string& line) {
+  const std::string text = line + '\n';
+  std::string_view rest = text;
+  while (!rest.empty()) {
+    const ssize_t count = write(STDERR_FILENO, rest.data(), rest.size());
+    if (count > 0) {
+      rest.remove_prefix(static_cast<std::size_t>(count));
+    } else if (count < 0 && errno == EINTR) {
+      continue;
+    } else {
+      return;
+    }
+  }
 }
 
 }  // namespace
@@ -201,9 +233,8 @@ bool NativeProbeSocketClient::StartFromCommandLine() {
   applied_js_invocation_generation_ = 0;
   // Every drop records its category, but a gap can be built before that store
   // is visible; the session's lowest admitted category covers that window.
-  last_dropped_category_.store(
-      static_cast<NativeProbeCategory>(std::countr_zero(category_mask) + 1),
-      std::memory_order_relaxed);
+  stream_end_category_ = static_cast<NativeProbeCategory>(std::countr_zero(category_mask) + 1);
+  last_dropped_category_.store(stream_end_category_, std::memory_order_relaxed);
   const auto refuse = [this] {
     connected_.store(false, std::memory_order_release);
     close(socket_descriptor_);
@@ -274,8 +305,24 @@ std::size_t NativeProbeSocketClient::SpillChunkCountForTesting() {
   return spill_chunks_;
 }
 
+void NativeProbeSocketClient::CountLostAfterClose(const NativeProbeEvent& event) noexcept {
+  const std::uint64_t weight = NativeProbeDropWeight(event);
+  std::uint64_t lost = lost_after_close_.load(std::memory_order_relaxed);
+  while (!lost_after_close_.compare_exchange_weak(
+      lost,
+      weight > std::numeric_limits<std::uint64_t>::max() - lost
+          ? std::numeric_limits<std::uint64_t>::max()
+          : lost + weight,
+      std::memory_order_relaxed, std::memory_order_relaxed)) {
+  }
+  last_dropped_category_.store(event.header.category, std::memory_order_relaxed);
+}
+
 void NativeProbeSocketClient::Enqueue(const NativeProbeEvent& event) noexcept {
+  // A record offered once the connection ended has nowhere to go. It is
+  // counted, because the session's final drains arrive here after it.
   if (!connected_.load(std::memory_order_acquire)) {
+    CountLostAfterClose(event);
     return;
   }
   // A thread reads its own spilled flag, or the writer's later clear, so once
@@ -293,6 +340,10 @@ void NativeProbeSocketClient::SpillRecord(const NativeProbeEvent& event) noexcep
   bool started = false;
   {
     base::AutoLock lock(spill_lock_);
+    if (spill_closed_) {
+      CountLostAfterClose(event);
+      return;
+    }
     spilling_.store(true, std::memory_order_relaxed);
     if (spill_.empty() || spill_.back()->size == kSpillChunkRecords) {
       SpillChunkPointer chunk;
@@ -353,7 +404,6 @@ NativeProbeEvent NativeProbeSocketClient::MakeTransportGap(
 }
 
 void NativeProbeSocketClient::Run() {
-  std::uint64_t reported_dropped = 0;
   base::TimeTicks next_file_poll;
   while (connected_.load(std::memory_order_acquire)) {
     wakeup_.TimedWait(base::Milliseconds(250));
@@ -369,35 +419,73 @@ void NativeProbeSocketClient::Run() {
       PollJsInvocationSites();
       next_file_poll = now + kControlFilePollInterval;
     }
-    if (peer_closed || !SendQueued()) {
+    // Both ways out of the loop set writer_finished_ and signal flushed_
+    // first, so a quit that is waiting on the writer wakes at once instead of
+    // waiting out its bound for a thread that has already gone.
+    const auto lost_connection = [this] {
+      writer_finished_.store(true, std::memory_order_release);
+      flushed_.Signal();
       browser_task_runner_->PostTask(
           FROM_HERE,
           base::BindOnce(&NativeProbeSocketClient::HandleDisconnect, base::Unretained(this)));
+    };
+    if (peer_closed || !SendQueued()) {
+      lost_connection();
       return;
     }
 
     // Reported on the next wake-up even if nothing else is queued, so drops
     // in a final burst are not held back waiting for a later record.
-    std::uint64_t dropped = 0;
-    {
-      base::AutoLock lock(spill_lock_);
-      dropped = spill_dropped_;
+    if (!ReportSpillDrops()) {
+      lost_connection();
+      return;
     }
-    if (dropped > reported_dropped) {
-      const NativeProbeEvent gap = MakeTransportGap(dropped - reported_dropped);
-      if (!SendAll(socket_descriptor_, base::byte_span_from_ref(gap), true)) {
-        browser_task_runner_->PostTask(
-            FROM_HERE,
-            base::BindOnce(&NativeProbeSocketClient::HandleDisconnect, base::Unretained(this)));
-        return;
-      }
-      reported_dropped = dropped;
+    if (flush_requested_.load(std::memory_order_acquire)) {
+      FinishFlush();
+      return;
     }
 
     queue_.ClearNotificationPending();
     if (!queue_.Empty() && queue_.MarkNotificationPending()) {
       wakeup_.Signal();
     }
+  }
+}
+
+// Sends the spill's drops since the last gap as one transport gap.
+bool NativeProbeSocketClient::ReportSpillDrops() {
+  std::uint64_t dropped = 0;
+  {
+    base::AutoLock lock(spill_lock_);
+    dropped = spill_dropped_;
+  }
+  const std::uint64_t reported = reported_spill_dropped_.load(std::memory_order_relaxed);
+  if (dropped <= reported) {
+    return true;
+  }
+  const NativeProbeEvent gap = MakeTransportGap(dropped - reported);
+  if (!SendAll(socket_descriptor_, base::byte_span_from_ref(gap), true)) {
+    return false;
+  }
+  ++sent_records_;
+  reported_spill_dropped_.store(dropped, std::memory_order_relaxed);
+  return true;
+}
+
+bool NativeProbeSocketClient::RingAndSpillEmpty() {
+  base::AutoLock lock(spill_lock_);
+  return spill_.empty() && queue_.DequeuePosition() == queue_.EnqueuePosition();
+}
+
+// Counts the records of a batch the connection failed on and the socket did
+// not take whole.
+void NativeProbeSocketClient::NoteUnsent(
+    const base::span<const NativeProbeEvent> records) noexcept {
+  for (const NativeProbeEvent& record : records) {
+    const std::uint64_t weight = NativeProbeDropWeight(record);
+    unsent_in_flight_ = weight > std::numeric_limits<std::uint64_t>::max() - unsent_in_flight_
+                            ? std::numeric_limits<std::uint64_t>::max()
+                            : unsent_in_flight_ + weight;
   }
 }
 
@@ -419,11 +507,29 @@ bool NativeProbeSocketClient::SendQueued() {
   if (!SendRing(fence)) {
     return false;
   }
-  for (const auto& chunk : spill) {
-    if (!SendAll(socket_descriptor_, base::as_bytes(base::span(chunk->records).first(chunk->size)),
-                 true)) {
+  std::uint64_t taken = 0;
+  for (const SpillChunkPointer& chunk : spill) {
+    taken += chunk->size;
+  }
+  writer_holds_.fetch_add(taken, std::memory_order_relaxed);
+  for (std::size_t index = 0; index < spill.size(); ++index) {
+    const SpillChunk& chunk = *spill[index];
+    std::size_t sent_bytes = 0;
+    if (!SendAll(socket_descriptor_, base::as_bytes(base::span(chunk.records).first(chunk.size)),
+                 true, &sent_bytes)) {
+      // The records the socket took whole were sent; the rest of this chunk
+      // and every chunk behind it were not, and the spill is dropped with the
+      // connection.
+      const std::size_t whole = sent_bytes / sizeof(NativeProbeEvent);
+      sent_records_ += whole;
+      NoteUnsent(base::span(chunk.records).first(chunk.size).subspan(whole));
+      for (std::size_t later = index + 1; later < spill.size(); ++later) {
+        NoteUnsent(base::span(spill[later]->records).first(spill[later]->size));
+      }
       return false;
     }
+    sent_records_ += chunk.size;
+    writer_holds_.fetch_sub(chunk.size, std::memory_order_relaxed);
   }
   const std::size_t sent = spill.size();
   spill.clear();
@@ -457,9 +563,17 @@ bool NativeProbeSocketClient::SendRing(const std::uint64_t fence) {
       base::PlatformThread::YieldCurrentThread();
       continue;
     }
-    if (!SendAll(socket_descriptor_, base::as_bytes(base::span(batch).first(batch_size)), true)) {
+    std::size_t sent_bytes = 0;
+    writer_holds_.fetch_add(batch_size, std::memory_order_relaxed);
+    if (!SendAll(socket_descriptor_, base::as_bytes(base::span(batch).first(batch_size)), true,
+                 &sent_bytes)) {
+      const std::size_t whole = sent_bytes / sizeof(NativeProbeEvent);
+      sent_records_ += whole;
+      NoteUnsent(base::span(batch).first(batch_size).subspan(whole));
       return false;
     }
+    sent_records_ += batch_size;
+    writer_holds_.fetch_sub(batch_size, std::memory_order_relaxed);
   }
 }
 
@@ -506,20 +620,188 @@ void NativeProbeSocketClient::HandleDisconnect() {
   if (!connected_.exchange(false, std::memory_order_acq_rel)) {
     return;
   }
+  // The session's final drains reach Enqueue after this and are counted in
+  // lost_after_close_, so the tally below comes after them.
   NativeProbeSession::Get().StopSession();
   NativeArtifactSocketClient::Get().Stop();
   if (socket_descriptor_ >= 0) {
     close(socket_descriptor_);
     socket_descriptor_ = -1;
   }
-  // The writer has returned, so nothing will send what is still spilled.
-  Spill abandoned;
+  // The writer has returned, so nothing will send what is still held: count it
+  // and tell the launcher, instead of leaving one log line.
+  ReportTransportLoss("broker_disconnected", CollectUnsent(true));
+}
+
+NativeProbeSocketClient::TransportLoss NativeProbeSocketClient::CollectUnsent(
+    const bool writer_stopped) {
+  TransportLoss loss;
+  const auto add = [](std::uint64_t& total, const std::uint64_t weight) {
+    total = weight > std::numeric_limits<std::uint64_t>::max() - total
+                ? std::numeric_limits<std::uint64_t>::max()
+                : total + weight;
+  };
   {
     base::AutoLock lock(spill_lock_);
-    abandoned.swap(spill_);
-    spill_chunks_ = 0;
+    for (const SpillChunkPointer& chunk : spill_) {
+      for (const NativeProbeEvent& record : base::span(chunk->records).first(chunk->size)) {
+        add(loss.spill, NativeProbeDropWeight(record));
+      }
+    }
+    if (writer_stopped) {
+      // After this a record that spills is counted instead of kept.
+      spill_closed_ = true;
+      spill_.clear();
+      spill_chunks_ = 0;
+    }
+    const std::uint64_t reported = reported_spill_dropped_.load(std::memory_order_relaxed);
+    loss.unreported_drops = spill_dropped_ > reported ? spill_dropped_ - reported : 0;
   }
-  LOG(ERROR) << "Native probe broker disconnected; capture disabled";
+  if (writer_stopped) {
+    // The ring closes so no producer claims a slot after the tally. A slot a
+    // producer claimed and is still filling is waited for a bounded number of
+    // yields, then counted: every claimed slot ends up in the total.
+    queue_.Close();
+    NativeProbeEvent record;
+    std::uint32_t waited = 0;
+    for (bool done = false; !done;) {
+      switch (queue_.TryPopClosed(record)) {
+        case NativeProbeQueue::ClosedPop::kPopped:
+          add(loss.ring, NativeProbeDropWeight(record));
+          break;
+        case NativeProbeQueue::ClosedPop::kDone:
+          done = true;
+          break;
+        case NativeProbeQueue::ClosedPop::kUnpublished:
+          if (waited++ < kClosedSlotYields) {
+            base::PlatformThread::YieldCurrentThread();
+            break;
+          }
+          queue_.SkipUnpublished();
+          add(loss.ring, 1);
+          waited = 0;
+          break;
+      }
+    }
+    loss.in_flight = unsent_in_flight_;
+    loss.sent = sent_records_;
+  } else {
+    // The writer may still be running, so only the sizes are read; each record
+    // counts once.
+    const std::uint64_t enqueued = queue_.EnqueuePosition();
+    const std::uint64_t dequeued = queue_.DequeuePosition();
+    loss.ring = enqueued > dequeued ? enqueued - dequeued : 0;
+    loss.in_flight = writer_holds_.load(std::memory_order_relaxed);
+  }
+  loss.after_close = lost_after_close_.load(std::memory_order_relaxed);
+  return loss;
+}
+
+void NativeProbeSocketClient::ReportTransportLoss(const std::string_view reason,
+                                                  const TransportLoss& loss) const {
+  std::string line = "REB_TRANSPORT_LOSS session=" + std::to_string(session_id_) +
+                     " reason=" + std::string(reason) + " lost=" + std::to_string(loss.total()) +
+                     " ring=" + std::to_string(loss.ring) + " spill=" + std::to_string(loss.spill) +
+                     " sent=" + (loss.sent ? std::to_string(*loss.sent) : "unknown") +
+                     " in_flight=" + std::to_string(loss.in_flight) +
+                     " after_close=" + std::to_string(loss.after_close) +
+                     " unreported_drops=" + std::to_string(loss.unreported_drops) +
+                     " unsent_artifacts=" + std::to_string(loss.artifacts);
+  // Nothing unsent is not a loss: the broker ended the session as the launcher
+  // does when it stops it, and the log line alone says so.
+  if (loss.total() != 0 || loss.artifacts != 0) {
+    WriteStderrLine(line);
+  }
+  LOG(ERROR) << "Native capture transport ended (" << reason << "); " << line;
+}
+
+void NativeProbeSocketClient::FinishFlush() {
+  // The session stopped before the flush was requested, so nothing new is
+  // admitted and a bounded number of passes empties the ring and the spill:
+  // each pass sends the ring up to its fence and the spill once.
+  bool ok = true;
+  for (int pass = 0; ok && pass < kFlushPasses && !RingAndSpillEmpty(); ++pass) {
+    ok = SendQueued();
+  }
+  ok = ok && ReportSpillDrops() && RingAndSpillEmpty() && SendStreamEnd();
+  if (ok) {
+    // The broker reads to the end of the stream.
+    shutdown(socket_descriptor_, SHUT_WR);
+  }
+  flush_succeeded_.store(ok, std::memory_order_release);
+  writer_finished_.store(true, std::memory_order_release);
+  flushed_.Signal();
+}
+
+// The browser stream's own end record (protocol/README.md, "Capture stream
+// end"): the one stream whose last sequence number the browser knows exactly,
+// because it assigns them. It counts the records this transport wrote, every
+// stream's, which is what the broker's received count is checked against.
+bool NativeProbeSocketClient::SendStreamEnd() {
+  const std::uint64_t sequence = NativeProbeSession::Get().NextBrowserSequence();
+  std::uint64_t dropped = 0;
+  {
+    base::AutoLock lock(spill_lock_);
+    dropped = spill_dropped_;
+  }
+  const auto process_id = static_cast<std::uint32_t>(base::GetCurrentProcId());
+  const NativeProbeEvent end = MakeNativeCaptureStreamEndEvent(
+      session_id_, stream_end_category_, sequence,
+      static_cast<std::uint64_t>(base::TimeTicks::Now().since_origin().InNanoseconds()), process_id,
+      static_cast<std::uint32_t>(base::PlatformThread::CurrentId().raw()), process_id,
+      NativeStreamEndReason::kExit,
+      NativeStreamEndCounts{.last_sequence = sequence - 1,
+                            .records_drained = sent_records_,
+                            .records_dropped = dropped,
+                            .slots_unpublished = 0});
+  if (!SendAll(socket_descriptor_, base::byte_span_from_ref(end), true)) {
+    return false;
+  }
+  ++sent_records_;
+  return true;
+}
+
+void NativeProbeSocketClient::FlushAtQuit(const base::TimeDelta timeout) {
+  if (!connected_.load(std::memory_order_acquire) ||
+      flush_started_.exchange(true, std::memory_order_acq_rel)) {
+    return;
+  }
+  const base::TimeTicks deadline = base::TimeTicks::Now() + timeout;
+  // First, so every page process's queue is closed and drained, each stream
+  // ends with its record, and in-flight artifact work is failed with a
+  // reason, all before the writer is asked to finish. Their records reach the
+  // ring through Emit.
+  NativeProbeSession::Get().StopSession();
+  flush_requested_.store(true, std::memory_order_release);
+  wakeup_.Signal();
+  const bool writer_done = flushed_.TimedWait(timeout);
+  const bool delivered = writer_done && flush_succeeded_.load(std::memory_order_acquire);
+  const base::TimeDelta remaining = deadline - base::TimeTicks::Now();
+  const std::size_t artifacts = NativeArtifactSocketClient::Get().WaitUntilDrained(
+      remaining.is_positive() ? remaining : base::TimeDelta());
+  connected_.store(false, std::memory_order_release);
+  if (writer_done && socket_descriptor_ >= 0) {
+    // The writer has returned, so nothing else uses the descriptor.
+    close(socket_descriptor_);
+    socket_descriptor_ = -1;
+  }
+  if (delivered && artifacts == 0) {
+    std::uint64_t dropped = 0;
+    {
+      base::AutoLock lock(spill_lock_);
+      dropped = spill_dropped_;
+    }
+    WriteStderrLine("REB_TRANSPORT_FLUSH session=" + std::to_string(session_id_) + " sent=" +
+                    std::to_string(sent_records_) + " spill_dropped=" + std::to_string(dropped) +
+                    " after_close=" + std::to_string(lost_after_close_.load()));
+    return;
+  }
+  TransportLoss loss = CollectUnsent(writer_done);
+  loss.artifacts = artifacts;
+  ReportTransportLoss(!writer_done ? "quit_flush_timeout"
+                      : !delivered ? "quit_flush_failed"
+                                   : "quit_artifacts_pending",
+                      loss);
 }
 
 }  // namespace reb
@@ -538,6 +820,7 @@ NativeProbeSocketClient::~NativeProbeSocketClient() = default;
 bool NativeProbeSocketClient::StartFromCommandLine() {
   return false;
 }
+void NativeProbeSocketClient::FlushAtQuit(base::TimeDelta) {}
 std::size_t NativeProbeSocketClient::SetSpillChunkLimitForTesting(std::size_t) {
   return 0;
 }
@@ -547,6 +830,22 @@ std::size_t NativeProbeSocketClient::SpillChunkCountForTesting() {
 void NativeProbeSocketClient::Emit(const NativeProbeEvent&) noexcept {}
 void NativeProbeSocketClient::ArtifactChannelLost() noexcept {}
 void NativeProbeSocketClient::Enqueue(const NativeProbeEvent&) noexcept {}
+void NativeProbeSocketClient::CountLostAfterClose(const NativeProbeEvent&) noexcept {}
+NativeProbeSocketClient::TransportLoss NativeProbeSocketClient::CollectUnsent(bool) {
+  return {};
+}
+void NativeProbeSocketClient::ReportTransportLoss(std::string_view, const TransportLoss&) const {}
+void NativeProbeSocketClient::FinishFlush() {}
+bool NativeProbeSocketClient::SendStreamEnd() {
+  return false;
+}
+bool NativeProbeSocketClient::RingAndSpillEmpty() {
+  return true;
+}
+bool NativeProbeSocketClient::ReportSpillDrops() {
+  return false;
+}
+void NativeProbeSocketClient::NoteUnsent(base::span<const NativeProbeEvent>) noexcept {}
 void NativeProbeSocketClient::SpillRecord(const NativeProbeEvent&) noexcept {}
 NativeProbeSocketClient::SpillChunkPointer NativeProbeSocketClient::MapSpillChunk() noexcept {
   return nullptr;

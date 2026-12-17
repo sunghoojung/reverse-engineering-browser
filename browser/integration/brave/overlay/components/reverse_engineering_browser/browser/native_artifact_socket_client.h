@@ -22,6 +22,7 @@
 #include "base/synchronization/lock.h"
 #include "base/thread_annotations.h"
 #include "base/threading/thread.h"
+#include "base/time/time.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_memory_pool.h"
 
@@ -99,6 +100,12 @@ class NativeArtifactSocketClient final {
   // reconnect never skips a capture without a record.
   [[nodiscard]] bool IsConnected() const noexcept;
   [[nodiscard]] NativeArtifactChannelState state() const noexcept;
+  // At a clean browser quit: waits up to `timeout` for the writer to send, and
+  // the receiver to acknowledge, every transfer queued so far. Returns the
+  // transfers still queued or being sent, 0 when all were acknowledged. It
+  // waits only on the writer thread, never on a message the caller handles,
+  // and ends early when the channel is no longer connected.
+  [[nodiscard]] std::size_t WaitUntilDrained(base::TimeDelta timeout);
   void Stop();
 
  private:
@@ -125,6 +132,11 @@ class NativeArtifactSocketClient final {
 
   base::Lock lock_;
   base::ConditionVariable wakeup_{&lock_};
+  // Signalled by the writer when it has sent everything and the queue is empty.
+  base::ConditionVariable drained_{&lock_};
+  // The writer holds a transfer it has not finished: set when it takes one off
+  // the queue, cleared when it comes back for the next.
+  bool sending_ GUARDED_BY(lock_) = false;
   std::deque<std::unique_ptr<NativeArtifactTransfer>> queue_ GUARDED_BY(lock_);
   // Writer thread only: streams the receiver opened on this connection.
   std::set<std::uint64_t> open_streams_;

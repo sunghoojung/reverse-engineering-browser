@@ -192,6 +192,7 @@ def check_transport(receiver: str) -> None:
             f"-I{stubs}",
             f"-I{ROOT / 'tools/native-test-support'}",
             f"-I{include}",
+            f"-I{ROOT / 'include'}",
             str(fixture / "main.cc"),
             str(sources / "browser/native_artifact_socket_client.cc"),
             str(sources / "browser/native_probe_socket_client.cc"),
@@ -201,6 +202,17 @@ def check_transport(receiver: str) -> None:
             "-o",
             str(binary),
         )
-        root = build / "run"
-        root.mkdir()
-        run(str(binary), receiver, str(root), timeout=120)
+        # The broker writer is single-use per process: the default scenario
+        # runs the receiver and artifact checks and one whole capture, and each
+        # of these ends or flushes the writer in a process of its own.
+        for scenario in (
+            "all",
+            "lost-broker",
+            "lost-broker-bounded",
+            "quit-flush",
+            "quit-stalled",
+            "quit-without-capture",
+        ):
+            root = build / f"run-{scenario}"
+            root.mkdir()
+            run(str(binary), receiver, str(root), scenario, timeout=120)

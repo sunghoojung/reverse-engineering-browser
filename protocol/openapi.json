@@ -46436,18 +46436,25 @@
             "type": "object",
             "additionalProperties": false,
             "required": [
-              "reported",
-              "unreported",
               "listed",
               "omitted"
             ],
             "description": "The browser's event streams: those whose end record was stored and those with none, at most 16 listed. A reported stream lists every span its end records declare; each span shows its first and last sequence, how many numbers it issued and how many the store holds, its own counts of dropped, burned, refused and unpublished numbers, and how many are missing beyond them.",
             "properties": {
+              "state": {
+                "type": "string",
+                "enum": [
+                  "index_behind"
+                ],
+                "description": "Present only while the event index is behind the store, beside the index_behind cause. The end records are not all read yet, so nothing is counted or listed, and reported, unreported and end_records are absent. Read again shortly."
+              },
               "reported": {
-                "$ref": "#/components/schemas/Uint64String"
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Absent only while state is index_behind."
               },
               "unreported": {
-                "$ref": "#/components/schemas/Uint64String"
+                "$ref": "#/components/schemas/Uint64String",
+                "description": "Absent only while state is index_behind."
               },
               "end_records": {
                 "$ref": "#/components/schemas/Uint64String",

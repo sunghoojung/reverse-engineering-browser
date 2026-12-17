@@ -203,6 +203,12 @@ lose a record. It takes effect only beside `--reb-capture-request-content`,
 reaches each renderer in `NativeProbeClient.Configure`, and is read through
 `NativeProbeSink::IsCompleteRecording()`. Only code behind that check may make
 a page wait for room. Every other session keeps counting what it drops.
+In that mode each renderer thread also writes its own recording stream to a ring
+file the recorder service made: `browser/native_recording_relay.*` fetches the
+rings, `browser/native_probe_host.cc` sends them, and
+`renderer/native_recording_sink.*` claims one per isolate and installs V8's sink
+over it. The path, with the limits that keep a page from hanging, is in the
+[Brave integration guide](../../../README.md#native-recording-stream-opt-in-in-progress).
 
 Request records carry a scheme class (`common/native_network_scope.h`).
 Renderers count `chrome:`, `devtools:` and other internal-scheme requests in

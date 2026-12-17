@@ -325,6 +325,20 @@ try {
 } finally {await rm(sitesDirectory,{recursive:true,force:true});}
 console.log('PASS native JS dispatch sites opt-in, VM-category gate, bounded file preflight and single js-flags merge');
 
+// A complete recording turns V8's own stream writer on for every isolate; a
+// normal session never passes the flag, and it merges into the one --js-flags.
+for (const [recording, quiet, expected] of [
+  [0, 0, []],
+  [1, 0, ['--js-flags=--reb-recording']],
+  [1, 1, ['--js-flags=--reb-ignore-debugger-statements --reb-recording']],
+]) {
+  const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); native_quiet_mode=${quiet}; native_wasm_dispatch=0; native_wasm_call_indirect=0; native_guest_adapter=""; complete_recording=${recording}; ${flagsCode}
+printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trimEnd().split('\n').filter(Boolean), expected);
+}
+console.log('PASS complete recording adds --reb-recording only when it is on, inside the single js-flags');
+
 const invocationDirectory = await mkdtemp(join(tmpdir(), 'reb-native-js-invocation-'));
 try {
   const invocationPath = join(invocationDirectory, 'invocation sites.json');
@@ -640,6 +654,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     '--reb-js-dispatch-capture': ['REB_NATIVE_JS_DISPATCH_SITES', 'unset REB_NATIVE_JS_DISPATCH_SITES'],
     '--reb-js-invocation-capture': ['REB_NATIVE_JS_INVOCATION_SITES', 'unset REB_NATIVE_JS_INVOCATION_SITES'],
     '--reb-request-stacks': ['REB_NATIVE_REQUEST_STACKS=1', 'REB_NATIVE_REQUEST_STACKS=0'],
+    '--reb-recording': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
   };
   const prefix = 'REB_LIVE_SESSION_FAILURE: ';
   const optOuts = flags => flags.map(flag => settings[flag][1]).join(', ');
@@ -849,9 +864,10 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     'without complete recording (REB_COMPLETE_RECORDING=0).';
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
-  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict.
-  const completeFlags = [...packaged, '--reb-request-stacks'];
-  const completeNames = [...allNames, 'reb_request_stacks'];
+  // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last strict,
+  // and V8's own stream writer, which a Brave without it would leave recording nothing.
+  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks'];
+  const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
   accepted(releaseResult, completeFlags, releaseWith.framework);

@@ -469,6 +469,119 @@ rings and go on without a loss. Every thread that runs scripts waits by the same
 rule, an audio worklet too: its sound breaks up instead of its stream. The
 browser's IO thread never waits.
 
+A producer also gives up when its embedder withdraws the permission to wait.
+The renderer asks `NativeProbeSink::IsCompleteRecording()` before each wait
+slice, so a thread that waits for the recorder stops within one slice when the
+session's configuration ends or changes, and a page cannot be held by a mode it
+is no longer in. A stream V8 refuses (an isolate that recorded nothing, or whose
+beginning was already lost) leaves its ring in state 3 with no word, so the
+recorder can say that the thread had no stream.
+
+### How a renderer thread gets its ring
+
+1. The browser first tells the recorder of the renderer (`kAnnounce`: its own
+   name for the process, so that the recorder lists it), then asks for its rings
+   (`--reb-recorder-socket`, the session's token) as it configures it, and sends
+   the descriptors in `NativeProbeClient.GrantRecordingRings` on the same
+   connection right after the configuration, ahead of any navigation commit. A
+   renderer that has no probe channel, and so no host and no rings, is announced
+   too. One ring is large, for the main thread; the others are small, for
+   workers. No page thread waits for a message in either direction. When the
+   renderer ends the browser releases it, also when it was granted nothing; the
+   release is sent without waiting and has no reply. The connection is
+   non-blocking, so a release it cannot take now (a recorder that stopped
+   reading) is counted and dropped, and every other send waits at most as long
+   as a reply does. The recorder releases every owner of a connection that ends,
+   so a dropped release is not a lost one.
+2. A thread claims a free ring with the compare-and-swap above as soon as its
+   isolate exists (`V8Initializer::InitializeV8Common`). The main thread takes
+   the largest free ring and a worker the smallest. A ring whose process ID is
+   not 0 is not free: another thread claimed it, or the recorder retired it
+   (`0xFFFFFFFF`). The main isolate exists before the first grant arrives and
+   attaches when it does.
+3. The thread's kind is set when its global scope is known: a dedicated, shared
+   or service worker, a worklet or an audio worklet. It replaces the kind the
+   claim stored.
+4. The sink V8 writes through is the ring. Every native event the thread emits
+   is also appended as an `event` record before the shared queue takes it, so
+   the copy exists when the queue is full. A Wasm batch record is appended as
+   its header only: the Wasm records of the stream hold the rest. An event with
+   no sequence number (0: its stream has ended and no successor is bound), and
+   one the sink turns away before the queue (the sink counts it, in the
+   stream's refused records), is in no stream and is not copied.
+5. When the isolate is destroyed the thread appends `stream_end` with reason 1,
+   detaches the sink, stores what V8 discarded since the stream ended or gave up
+   in the header's `discarded` field, and stores state 2 (a stream that gave up
+   stays in state 3).
+6. A thread that finds no free ring adds 1 at offset 200 of a ring its process
+   holds and, once, asks the browser for more with
+   `NativeProbeHost.RequestRecordingRings`. The same request is made when four
+   or fewer free rings remain, and not again until new rings arrive. A thread
+   that finds none before any thread of its process has claimed a ring (a worker
+   that starts before the first grant arrives) has no ring to say so in: its
+   count is kept by the process and added to the first ring a thread claims, by
+   whichever of the two comes second. A second isolate on a thread that already
+   has a stream is such a thread: one stream is one isolate, so the second has
+   none of its own, and it is counted the same way.
+7. A process that holds rings and ends with none of them claimed, or that was
+   announced and never granted one, is named by the recorder (`processes`,
+   "Stored files"). That is the trace of a renderer whose threads had no ring to
+   count themselves in.
+8. The browser asks the recorder for a renderer's later rings no oftener than
+   every 50 ms: asks that come sooner are joined into one request for the
+   largest count asked, never dropped. A renderer holds at most 256 rings in
+   all. A renderer that asks for more gets none, its threads without a ring
+   count themselves as in 6, and the browser says so once in a
+   `recording_ring_limit_reached` gap event, as `recording_rings_unavailable`
+   says a grant was short or the recorder did not list the renderer.
+9. The main isolate of a renderer is not destroyed before the process exits, so
+   its stream ends `producer_gone`, as a killed process's does, with every word it
+   stored kept. That is a complete stream (condition 1 of "Complete"); only a
+   worker's stream, whose isolate is torn down, carries V8's own `stream_end`.
+10. Which processes have the V8 flag. `--reb-recording` travels in `--js-flags`, and
+   at the pinned Chromium only a renderer receives or reads that switch, so the
+   isolates that start a stream are Blink's (the main isolate and every worker
+   kind, all through `V8Initializer::InitializeV8Common`). The flag is not given
+   to the browser, GPU or utility processes or to a snapshot builder, and the
+   isolate of the proxy resolver in a utility process initialises V8 with no
+   flag. A renderer the session does not record (a WebUI page, or a context it
+   does not own) still has the flag and its isolates still start streams, which
+   get no sink: V8 keeps their words in memory up to its bound and then counts
+   them as dropped. They are not the target's code and the recording does not
+   list them; the browser reports only the WebUI exclusion, in the session's
+   evidence timeline.
+
+### What says so when a thread or process could not be recorded
+
+A recording is complete only if no thread that ran page script went unrecorded
+without a trace. Each case below leaves one, in the place named, and the verifier
+does not call a recording with any of them complete. (A renderer that is killed
+is not one of them: its ring keeps every word, the recorder stores the word in
+progress as the last word, and the stream ends `producer_gone`.)
+
+| Case | Where it is recorded |
+| --- | --- |
+| A renderer was announced and never granted a ring (the request was lost, the recorder refused it, or the browser was backing off) | manifest `processes` (0 rings) and an `incomplete` reason; the browser's own counts in `<socket>.browser-status` and a `recording_rings_unavailable` gap event |
+| A renderer the recorder was never told of (the announce failed) | `<socket>.browser-status` `announces_failed`, which the verifier reads; the same gap event |
+| A renderer with no probe channel, so no host and no rings | announced by `RenderProcessWillLaunch` with no process ID yet (the recorder shows "not known yet") and a `recording_process_without_probe` gap event |
+| A worker that starts before the first grant arrives | counted by the process and added to `unserved_threads` of the first ring a thread claims |
+| A thread that finds no free ring | `unserved_threads` (offset 200), summed over every ring of the process, an `incomplete` reason |
+| A second isolate on a thread that already has a stream | counted the same way; V8 counts the words it could not store |
+| A renderer that holds 256 rings and asks for more | `unserved_threads` and a `recording_ring_limit_reached` gap event |
+| A renderer that ended holding rings of which no thread claimed one | an `incomplete` reason naming the process |
+| A renderer that ended granted no ring | an `incomplete` reason that stays for good, also after the host is launched again under the same name |
+| A ring the recorder retired before a thread claimed it | never claimed (`0xFFFFFFFF`); the thread counts itself as above |
+| A ring the page cut short or whose counters are hostile | stream state `lost` and an `incomplete` reason |
+| A producer that gave up waiting, or a disk that filled | stream state `gave_up` or `disk_full`, `discarded_words` |
+
+Two things are outside this on purpose. Renderers of a browser context the
+session does not own run no code of the target, and neither do the browser's own
+WebUI pages: they have no probe, no rings and no announce, and the session's
+evidence timeline records that it excluded them. A browser that cannot reach the
+recorder at all is not complete: the browser says so in the status file, and the
+launcher says NOT COMPLETE from its own counters whatever the recorder's files
+hold.
+
 ## Stored files
 
 The recorder writes `recording/` in the session folder:

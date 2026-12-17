@@ -19,10 +19,11 @@
 // The producer waits for room on a word in shared memory and never for a
 // message. Every wait is timed and ends by giving up, which marks the stream.
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
-#include <cstring>
+#include <iterator>
 #include <limits>
 #include <type_traits>
 
@@ -32,6 +33,20 @@
 #endif
 #include <time.h>
 #include <unistd.h>
+
+// Chromium treats raw pointer arithmetic as an error in brave/. The ring is a
+// mapped file, so its few offsets are bounded by `capacity` and checked once in
+// `RingView::Attach`; they are marked here. Outside Chromium the macro is empty.
+#if defined(__has_include)
+#if __has_include("base/compiler_specific.h")
+#include "base/compiler_specific.h"
+#endif
+#endif
+#if defined(UNSAFE_BUFFERS)
+#define REB_RING_UNSAFE_BUFFERS(...) UNSAFE_BUFFERS(__VA_ARGS__)
+#else
+#define REB_RING_UNSAFE_BUFFERS(...) __VA_ARGS__
+#endif
 
 #if defined(__APPLE__)
 extern "C" {
@@ -236,7 +251,7 @@ class RingView final {
       return false;
     }
     auto* header = static_cast<RingHeader*>(base);
-    if (std::memcmp(header->magic, kRingMagic, sizeof(kRingMagic)) != 0 ||
+    if (!std::equal(std::begin(header->magic), std::end(header->magic), std::begin(kRingMagic)) ||
         header->version != kRingVersion || header->header_bytes != kRingHeaderBytes) {
       return false;
     }
@@ -248,8 +263,8 @@ class RingView final {
     }
     header_ = header;
     capacity_ = capacity;
-    words_ = reinterpret_cast<std::atomic<std::uint64_t>*>(static_cast<std::uint8_t*>(base) +
-                                                           kRingHeaderBytes);
+    words_ = REB_RING_UNSAFE_BUFFERS(reinterpret_cast<std::atomic<std::uint64_t>*>(
+        static_cast<std::uint8_t*>(base) + kRingHeaderBytes));
     return true;
   }
 
@@ -258,7 +273,7 @@ class RingView final {
   [[nodiscard]] std::uint64_t capacity() const noexcept { return capacity_; }
   // The slot of absolute word index `word`.
   [[nodiscard]] std::atomic<std::uint64_t>* Slot(const std::uint64_t word) const noexcept {
-    return words_ + (word & (capacity_ - 1));
+    return REB_RING_UNSAFE_BUFFERS(words_ + (word & (capacity_ - 1)));
   }
   // The words from `word` to the end of the ring or to `count` words, whichever
   // is first: one contiguous run in the mapping.
@@ -266,7 +281,7 @@ class RingView final {
     std::atomic<std::uint64_t>* const begin = Slot(word);
     const std::uint64_t to_end = capacity_ - (word & (capacity_ - 1));
     const std::uint64_t length = count < to_end ? count : to_end;
-    return {begin, begin + length};
+    return {begin, REB_RING_UNSAFE_BUFFERS(begin + length)};
   }
 
   // The file size of a ring of `capacity` words.
@@ -281,7 +296,7 @@ class RingView final {
                          const std::uint64_t session_id,
                          const std::uint64_t now_ns) noexcept {
     auto* header = static_cast<RingHeader*>(base);
-    std::memcpy(header->magic, kRingMagic, sizeof(kRingMagic));
+    std::copy(std::begin(kRingMagic), std::end(kRingMagic), header->magic);
     header->version = kRingVersion;
     header->header_bytes = kRingHeaderBytes;
     header->capacity_words = capacity;
@@ -304,6 +319,7 @@ enum class GaveUpReason : std::uint32_t {
   kRecorderSilent = 1,       // the recorder's heartbeat is older than 10 seconds
   kNoProgress = 2,           // 30 seconds passed and the recorder drained nothing
   kRecorderSaidStopped = 3,  // the recorder says it stopped for good
+  kNotRecording = 4,         // the embedder says waiting is no longer allowed
 };
 
 struct WaitPolicy final {
@@ -314,6 +330,10 @@ struct WaitPolicy final {
   // ring has), so the recorder's drain of a few words does not wake the
   // producer for each of them. 0 chooses a sixteenth of the ring.
   std::uint64_t minimum_grant_words = 0;
+  // Asked before each wait slice. False ends the wait by giving up, so a thread
+  // waits only while the embedder still allows it: the renderer passes the
+  // complete recording check, and the stream gives up the moment that mode ends.
+  bool (*keep_waiting)() noexcept = nullptr;
 };
 
 // The writing end of one ring, shaped like v8::NativeRecordingSink
@@ -345,9 +365,11 @@ class RingProducer final {
     return true;
   }
 
-  // A thread that found no free ring says so in a ring its process holds.
-  static void RecordUnserved(const RingView& claimed_ring) noexcept {
-    claimed_ring.header().unserved_threads.fetch_add(1, std::memory_order_release);
+  // Threads that found no free ring say so in a ring their process holds.
+  // `count` is more than one when threads were counted before the process held
+  // a ring at all.
+  static void RecordUnserved(const RingView& claimed_ring, const std::uint32_t count = 1) noexcept {
+    claimed_ring.header().unserved_threads.fetch_add(count, std::memory_order_release);
   }
 
   // Starts producing into a ring this thread claimed.
@@ -405,6 +427,14 @@ class RingProducer final {
     ring_.header().producer_waiting.store(0, std::memory_order_relaxed);
   }
 
+  // The stream could not start (V8 refused the sink): says so as a stream that
+  // gave up, so the recorder reports the loss at once instead of when this
+  // process ends.
+  void Abandon() noexcept {
+    static_cast<void>(GiveUp(ring_.header().finished.load(std::memory_order_acquire),
+                             GaveUpReason::kNotRecording));
+  }
+
   // Words the isolate produced after the stream ended, or after it gave up.
   void SetDiscarded(const std::uint64_t words) noexcept {
     ring_.header().discarded.store(words, std::memory_order_release);
@@ -460,6 +490,10 @@ class RingProducer final {
       if (now - progress_at >= policy_.stall_budget_ns) {
         waited_ns_ = spent;
         return GiveUp(word, GaveUpReason::kNoProgress);
+      }
+      if (policy_.keep_waiting != nullptr && !policy_.keep_waiting()) {
+        waited_ns_ = spent;
+        return GiveUp(word, GaveUpReason::kNotRecording);
       }
       const std::uint64_t beat = header.heartbeat.load(std::memory_order_acquire);
       if (now > beat && now - beat >= policy_.heartbeat_stale_ns) {

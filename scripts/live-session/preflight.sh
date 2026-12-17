@@ -209,6 +209,13 @@ if [[ -n "${native_js_dispatch_sites:-}" ]]; then
   add_native_js_flag --reb-js-dispatch-capture \
     REB_NATIVE_JS_DISPATCH_SITES "unset REB_NATIVE_JS_DISPATCH_SITES"
 fi
+# A complete recording needs V8's own stream writer in every isolate. The flag
+# is off in a normal session, where V8 allocates and writes nothing for it, and
+# a build without it is refused here instead of recording nothing.
+if [[ "${complete_recording:-0}" == 1 ]]; then
+  add_native_js_flag --reb-recording \
+    REB_COMPLETE_RECORDING=1 REB_COMPLETE_RECORDING=0
+fi
 
 # Print the one file that holds the V8 flag table Brave will load.
 # chrome/app/chrome_exe_main_mac.cc dlopens a path compiled into the executable,

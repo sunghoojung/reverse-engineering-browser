@@ -203,8 +203,8 @@ native-vm-recorder-check: $(NATIVE_VM_FIXTURE_BINARY) $(BROKER_BINARY)
 
 native-probe-compile: $(NATIVE_PROBE_QUEUE_OBJECT)
 
-native-probe-admission-check:
-	CXX="$(CXX)" ./tools/check-native-probe-admission.sh
+native-probe-admission-check: $(RECORDER_BINARY)
+	CXX="$(CXX)" REB_RECORDER_BINARY="$(abspath $(RECORDER_BINARY))" ./tools/check-native-probe-admission.sh
 
 native-recorder-check:
 	CXX="$(CXX)" ./tools/check-native-recorder.sh

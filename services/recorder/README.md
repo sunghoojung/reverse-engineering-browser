@@ -93,7 +93,10 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   free, or when the volume refuses a write, it stops storing, says
   `recorder state: stopped` in every ring so that waiting producers give up at
   once, seals every stream as `disk_full`, writes the manifest into a reserve of
-  2 MiB it kept back for this, and exits with status 3. The recording says why
+  2 MiB it kept back for this, and exits with status 3. Whichever write meets
+  the full volume first, the manifest's or a word's, stops all storing before
+  the reserve is handed back, so that no word can take the space the manifest
+  was given. The recording says why
   in `incomplete`.
 - **Does not trust a page's header.** A page maps the ring read and write, so
   it can write anything. The recorder keeps the process, thread and kind it saw
@@ -111,7 +114,9 @@ error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
   of its process ID from 0 to `0xFFFFFFFF`, then removed, so a page that still
   holds the descriptor cannot claim a ring nobody reads. The count of threads
   that found no ring is summed over every ring of a process, sealed ones
-  included, when the manifest closes.
+  included, when the manifest closes, so the header page of a removed ring stays
+  mapped; the rest of its file is cut away first when no thread writes it any
+  more, so that a full volume gets its blocks back for the last manifest.
 - **Counts what it was asked for.** Rings for one request are summed in 64 bits
   and refused past the limit. The descriptor limit is raised to what
   `--max-rings` needs (two descriptors a ring and a margin), capped by the hard
@@ -166,7 +171,7 @@ recording and puts its verdict into the line that says why the session ended.
   `unserved_threads` of rings already sealed; counters that run backward or
   past the ring; a ring file cut short; the descriptor limit raised and
   clamped; Ctrl-C with SIGINT ignored; the order of the manifest, the syncs and
-  the ring unlink; a grant sum that overflows; a recorder adopting a ring and a
+  the ring unlink, and the blocks a removed ring gives back; a grant sum that overflows; a recorder adopting a ring and a
   torn word; chunks that changed while no recorder ran; a producer still
   running at the end; a disk reserve measured against another writer.
 

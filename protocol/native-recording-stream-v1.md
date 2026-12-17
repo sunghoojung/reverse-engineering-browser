@@ -388,8 +388,13 @@ manifest that lists the stream as sealed is written and synced, and only then
 the ring is removed. The recorder keeps the header page of a removed ring
 mapped to the end, because the count of threads that found no ring
 (`unserved_threads`, offset 200) lives in the first ring of a process and is
-summed over every ring, sealed or not, when the manifest closes. The count is
-not an event: a page can raise it until the recorder ends.
+summed over every ring, sealed or not, when the manifest closes. A mapped file
+keeps its blocks after the unlink, and on a full volume they are the blocks the
+last manifest needs, so the recorder first cuts the file down to its header
+page when no thread writes its words any more (the thread ended, gave up
+waiting, or its process is gone). A stream sealed while its thread may still
+write keeps its size, since a store into a block that is gone would end the
+page. The count is not an event: a page can raise it until the recorder ends.
 
 A recorder started again over a folder that holds chunk files reads a sealed
 chunk again only when it differs from the digest in the manifest it replaces;

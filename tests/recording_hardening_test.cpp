@@ -526,6 +526,93 @@ void TestRingGoesAfterManifestAndChunks() {
   Check(result.closed && VerifyRecording(recording).complete(), "the recording is complete");
 }
 
+// -- A removed ring does not keep the volume's blocks ------------------------------------
+
+// The recorder keeps the header page of a removed ring mapped, to go on counting
+// the threads that found no ring, and a file that is mapped keeps its blocks
+// after the unlink. On a volume that has just filled, those are the blocks the
+// last manifest needs. So the words go back when no thread writes them, and stay
+// when one still may: a store into a block that is gone would end its page.
+void TestRemovedRingGivesItsBlocksBack() {
+  const TempDirectory directory("hard-blocks");
+  const std::string recording = directory.path() + "/recording";
+  Events events;
+  RecorderOptions options = Options(recording);
+  options.trace = [&](const std::string& step) { events.Add(step); };
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 3);
+  std::vector<std::unique_ptr<MappedRing>> mapped;
+  std::uint64_t stored_words = 0;
+  for (std::size_t index = 0; index < rings.size(); ++index) {
+    mapped.push_back(ClaimRing(rings[index]));
+    stored_words += PutStream(mapped[index]->view, 600, index != 2);
+  }
+  MarkEnded(*mapped[0]);
+  // 1 stopped waiting for room.
+  mapped[1]->view.header().producer_state.store(kProducerGaveUp, std::memory_order_release);
+  Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= stored_words; }),
+        "the recorder stores the words of the three threads");
+  // 2 is still running, and its count says what it cannot have written.
+  mapped[2]->view.header().finished.store(std::uint64_t{1} << 36);
+  for (const GrantedRing& ring : rings) {
+    Check(events.Wait("ring-unlinked:" + std::to_string(ring.stream_number)) >= 0,
+          "the ring of stream " + std::to_string(ring.stream_number) + " is removed");
+  }
+  const auto size_of = [](const int descriptor) {
+    struct stat info {};
+    return fstat(descriptor, &info) == 0 ? static_cast<std::uint64_t>(info.st_size) : 0;
+  };
+  Check(size_of(rings[0].descriptor) == kRingHeaderBytes,
+        "the ring of a thread that ended keeps its header and no words: " +
+            std::to_string(size_of(rings[0].descriptor)));
+  Check(size_of(rings[1].descriptor) == kRingHeaderBytes,
+        "nor does the ring of a thread that gave up waiting: " +
+            std::to_string(size_of(rings[1].descriptor)));
+  Check(size_of(rings[2].descriptor) == kRingHeaderBytes + rings[2].capacity_words * 8,
+        "the ring of a thread that may still write keeps its size: " +
+            std::to_string(size_of(rings[2].descriptor)));
+  // A thread without a ring adds to the ring its process holds, which is gone
+  // now; the recorder still reads the count.
+  RingProducer::RecordUnserved(mapped[0]->view);
+  const RecorderResult result = recorder->Finish();
+  Check(Mentions(result.incomplete, "found no free ring"),
+        "the count added to a removed ring reaches the manifest");
+}
+
+// -- The volume refuses the replace of the manifest -----------------------------------
+
+// A volume with a megabyte left can write the temporary manifest and still refuse
+// to replace the old one: the replace needs room too. The reserve is for that.
+void TestManifestReplaceRefusedForRoom() {
+  const TempDirectory directory("hard-replace");
+  const std::string recording = directory.path() + "/recording";
+  Events events;
+  std::atomic<int> refused{0};
+  RecorderOptions options = Options(recording);
+  options.trace = [&](const std::string& step) { events.Add(step); };
+  options.rename = [&](const char* from, const char* to) {
+    if (refused.fetch_add(1) == 0) {
+      errno = ENOSPC;
+      return -1;
+    }
+    return std::rename(from, to);
+  };
+  const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+  const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
+  const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
+  PutStream(ring->view, 500, true);
+  MarkEnded(*ring);
+  Check(events.Wait("reserve-released") >= 0,
+        "a replace that fails for room hands the reserve back and tries again");
+  Check(events.Wait("manifest-durable") >= 0, "and the manifest is written");
+  Check(!std::filesystem::exists(recording + "/reserve.bin"), "the reserve is used up");
+  const RecorderResult result = recorder->Finish();
+  Check(result.closed && result.disk_full, "the recording closes, and says the disk was full");
+  const VerifyReport report = VerifyRecording(recording);
+  Check(report.manifest_readable && report.closed && Mentions(report.incomplete, "disk is full"),
+        "a reader finds the closed manifest with the reason" + Describe(report));
+}
+
 // -- A request of two billion rings ---------------------------------------------------
 
 void TestGrantSumDoesNotWrap() {
@@ -784,6 +871,92 @@ void TestReserveHeldAgainstAnotherWriter() {
   const int detached = std::system(("hdiutil detach -quiet -force '" + mount + "'").c_str());
   Check(detached == 0, "the volume is detached");
 }
+
+// The space the reserve gives back is for the manifest. A volume that fills up
+// while a thread still has words to store is the case: the commit thread's write
+// fails, it hands the reserve back, and the drain thread, which had not met the
+// full volume yet, would store those words into it and leave the manifest with
+// nothing. Here the volume is full when the commit thread writes, and a thread
+// adds words just after the reserve was handed back.
+void TestReserveIsNotTakenByWords() {
+  const TempDirectory directory("hard-reserve");
+  const std::string image = directory.path() + "/small.dmg";
+  const std::string mount = directory.path() + "/mount";
+  std::filesystem::create_directories(mount);
+  const int created = std::system(
+      ("hdiutil create -quiet -size 48m -fs APFS -volname rebres '" + image + "'").c_str());
+  const int attached =
+      created != 0 ? created
+                   : std::system(("hdiutil attach -quiet -nobrowse -noverify -mountpoint '" +
+                                  mount + "' '" + image + "'")
+                                     .c_str());
+  if (attached != 0) {
+    std::cout << "  SKIP reserve is not taken by words: hdiutil could not make a volume\n";
+    return;
+  }
+  {
+    std::atomic<Recorder*> live{nullptr};
+    std::atomic<const MappedRing*> ring_in_use{nullptr};
+    std::atomic<std::uint64_t> written{0};
+    std::atomic<int> fired{0};
+    std::atomic<std::uint64_t> stored_at_release{0};
+    std::atomic<std::uint64_t> stored_later{0};
+    RecorderOptions options = Options(mount + "/recording", 1 << 16);
+    options.disk_reserve_bytes = 0;
+    options.trace = [&](const std::string& step) {
+      if (step != "reserve-released" || fired.fetch_add(1) != 0) {
+        return;
+      }
+      Recorder* const recorder = live.load();
+      const MappedRing* const ring = ring_in_use.load();
+      if (recorder == nullptr || ring == nullptr) {
+        return;
+      }
+      // A thread that goes on writing: filler words behind the ones stored.
+      const std::uint64_t from = written.load();
+      for (std::uint64_t index = 0; index < 4000; ++index) {
+        ring->view.Slot(from + index)->store(0b11, std::memory_order_relaxed);
+      }
+      ring->view.header().finished.store(from + 4000, std::memory_order_release);
+      stored_at_release = recorder->Counters().words_stored;
+      std::this_thread::sleep_for(std::chrono::milliseconds(400));
+      stored_later = recorder->Counters().words_stored;
+    };
+    const std::unique_ptr<Recorder> recorder = StartRecorder(options);
+    live = recorder.get();
+    const std::vector<GrantedRing> rings = GrantRings(*recorder, 1, 1);
+    const std::unique_ptr<MappedRing> ring = ClaimRing(rings[0]);
+    written = PutStream(ring->view, 3000, false);
+    ring_in_use = ring.get();
+    Check(WaitFor(10000, [&] { return recorder->Counters().words_stored >= written.load(); }),
+          "the recorder stores the first words");
+    // Nothing else is left on the volume: the next write of the commit thread meets it.
+    {
+      const int filler = open((mount + "/filler.bin").c_str(), O_CREAT | O_WRONLY, 0600);
+      std::vector<char> block(1 << 20, 'x');
+      for (std::size_t size = block.size(); size >= 4096; size /= 2) {
+        while (write(filler, block.data(), size) == static_cast<ssize_t>(size)) {
+        }
+        fsync(filler);
+      }
+      close(filler);
+    }
+    Check(WaitFor(30000, [&] { return fired.load() > 0; }),
+          "the commit thread meets the full volume and hands the reserve back");
+    Check(WaitFor(5000, [&] { return stored_later.load() != 0; }), "the words were added");
+    Check(stored_later.load() == stored_at_release.load(),
+          "no word is stored into the space the manifest was given: " +
+              std::to_string(stored_later.load() - stored_at_release.load()) + " words were");
+    const RecorderResult result = recorder->Finish();
+    Check(result.closed && result.disk_full, "the last manifest is written and closed");
+    const VerifyReport report = VerifyRecording(mount + "/recording");
+    Check(report.manifest_readable && report.closed,
+          "and a reader finds it closed even though the volume is full" + Describe(report));
+    Check(Mentions(report.incomplete, "disk is full"), "and it says the disk was full");
+  }
+  const int detached = std::system(("hdiutil detach -quiet -force '" + mount + "'").c_str());
+  Check(detached == 0, "the volume is detached");
+}
 #endif
 
 }  // namespace
@@ -818,6 +991,8 @@ int main(const int, char* argv[]) {
       {"descriptor limit", TestDescriptorLimitRaised},
       {"interrupt", TestInterruptIsIgnoredWhenTheLauncherSaysSo},
       {"durability order", TestRingGoesAfterManifestAndChunks},
+      {"removed ring blocks", TestRemovedRingGivesItsBlocksBack},
+      {"manifest replace refused", TestManifestReplaceRefusedForRoom},
       {"grant sum", TestGrantSumDoesNotWrap},
       {"adoption frees", TestAdoptionFreesWhatWasStored},
       {"adoption torn word", TestAdoptionDropsATornWord},
@@ -825,6 +1000,7 @@ int main(const int, char* argv[]) {
       {"live producer at the end", TestLiveProducerAtTheEnd},
 #if defined(__APPLE__)
       {"reserve against another writer", TestReserveHeldAgainstAnotherWriter},
+      {"reserve is not taken by words", TestReserveIsNotTakenByWords},
 #endif
   };
 #if !REB_FAULT_GUARD_ENABLED

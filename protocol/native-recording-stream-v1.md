@@ -267,6 +267,8 @@ never stand on it. A reader handles `wasm_suspend` and `wasm_resume` like this:
   started the stack; it does not go on into the resumer.
 - Several stacks can be suspended at once and resume in any order. A stack that
   is still suspended when the stream ends is no fault: nothing resumed it.
+  JavaScript, and Wasm that it enters, can run between a suspend and the resume;
+  those records stand beside the set-aside run and do not touch it.
 - A call to a suspending import suspends its stack always, also when the value it
   returns is no promise, so `wasm_suspend` and a `wasm_resume` follow each such
   call that ran. When JavaScript frames stand between the stack and the central

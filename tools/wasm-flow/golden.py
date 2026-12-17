@@ -116,11 +116,13 @@ class Scenario:
         """steps: ('new', module index, [one binding per import]) and, each a call from the embedder,
         ('call', instance number, function index), ('calljs', ...) the same from a JavaScript
         function (the stream then names a JavaScript caller, which the model cannot, so the cctest
-        reads every caller as none), ('callp', ...) WebAssembly.promising(export)(), and
+        reads every caller as none), ('callp', ...) WebAssembly.promising(export)(), ('callpjs', ...)
+        the same from a JavaScript function (callers read as none, like calljs), and
         ('settle', k, 'value' or 'reject') for the k-th promise a host returned, then a microtask
         checkpoint. A binding is ('host',), ('wasm', instance number, function index),
         ('suspending',) WebAssembly.Suspending(a host function) or ('promising', instance number,
-        function index) a host function that calls WebAssembly.promising(an export). A call also ends in a microtask checkpoint.
+        function index) a host function that calls WebAssembly.promising(an export). A call also ends in
+        a microtask checkpoint.
         tape: one list of actions per host call, in the order the calls begin: ('mem', a, b),
         ('reenter', instance, function, propagate), ('throw',), ('terminate',), ('suspend',) the host
         returns a pending promise, ('settle', k, mode) it settles one, ('checkpoint',) it runs
@@ -190,7 +192,7 @@ def run_scenario(sc):
             w.drain()
         else:
             try:
-                if step[0] == 'callp':
+                if step[0] in ('callp', 'callpjs'):
                     w.call_promising(insts[step[1] - 1], step[2])
                 else:
                     w.call_export(insts[step[1] - 1], step[2])
@@ -755,6 +757,12 @@ def jspi_scenarios():
         m = module(2, [tail, Asm().call(1)])
         out.append(Scenario(label, [m], [('new', 0, [SUSP, HOST_IMPORT]), ('callp', 1, 2), ('call', 1, 3)],
                             [S1, [('settle', 0, 'value'), ('checkpoint',)]]))
+
+    # JavaScript runs Wasm while the stack is suspended, and the stack resumes after it: the
+    # function that JavaScript calls enters on the central stack, whose frames are not the stack's.
+    m = module(1, [Asm().call(0), Asm()])
+    out.append(Scenario('jspi_js_between', [m], [
+        ('new', 0, [SUSP]), ('callpjs', 1, 1), ('calljs', 1, 2), ('settle', 0, 'value')], [S1]))
     return out
 
 
@@ -997,6 +1005,7 @@ struct Module {
 // kCall: a = instance number, b = function index. kCallPromising: the same through
 // WebAssembly.promising. kSettle: a = the k-th promise that a host returned, b = 0 resolve or 1
 // reject, then a microtask checkpoint. kCallJs: kCall from a JavaScript function.
+// kCallPromisingJs: kCallPromising from a JavaScript function.
 struct Step {
   int kind;
   int a;
@@ -1048,6 +1057,7 @@ constexpr int kCall = 1;
 constexpr int kCallPromising = 2;
 constexpr int kSettle = 3;
 constexpr int kCallJs = 4;
+constexpr int kCallPromisingJs = 5;
 constexpr int kCheckItems = 0;
 constexpr int kCheckOverflow = 1;
 constexpr int kCheckMeasure = 2;
@@ -1096,7 +1106,8 @@ constexpr int kCheckOverflowLarge = 3;
             elif st[0] == 'settle':
                 steps.append('    {kSettle, %d, %d, 0},' % (st[1], 1 if st[2] == 'reject' else 0))
             else:
-                kind = {'call': 'kCall', 'callp': 'kCallPromising', 'calljs': 'kCallJs'}[st[0]]
+                kind = {'call': 'kCall', 'callp': 'kCallPromising', 'calljs': 'kCallJs',
+                        'callpjs': 'kCallPromisingJs'}[st[0]]
                 steps.append('    {%s, %d, %d, 0},' % (kind, st[1], st[2]))
         out.append('const Step k%s_steps[] = {\n%s\n};\n' % (n, '\n'.join(steps)))
         out.append('const Import k%s_imports[] = {\n%s\n};\n' % (n, '\n'.join(

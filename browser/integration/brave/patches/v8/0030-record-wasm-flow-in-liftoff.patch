@@ -2128,10 +2128,10 @@ index cb53138..65d74d8 100644
        "wasm/test-run-wasm-atomics64.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-flow-data.h b/test/cctest/wasm/test-reb-wasm-flow-data.h
 new file mode 100644
-index 0000000..f998382
+index 0000000..3dea090
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow-data.h
-@@ -0,0 +1,8270 @@
+@@ -0,0 +1,8313 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2164,6 +2164,7 @@ index 0000000..f998382
 +// kCall: a = instance number, b = function index. kCallPromising: the same through
 +// WebAssembly.promising. kSettle: a = the k-th promise that a host returned, b = 0 resolve or 1
 +// reject, then a microtask checkpoint. kCallJs: kCall from a JavaScript function.
++// kCallPromisingJs: kCallPromising from a JavaScript function.
 +struct Step {
 +  int kind;
 +  int a;
@@ -2215,6 +2216,7 @@ index 0000000..f998382
 +constexpr int kCallPromising = 2;
 +constexpr int kSettle = 3;
 +constexpr int kCallJs = 4;
++constexpr int kCallPromisingJs = 5;
 +constexpr int kCheckItems = 0;
 +constexpr int kCheckOverflow = 1;
 +constexpr int kCheckMeasure = 2;
@@ -6413,6 +6415,46 @@ index 0000000..f998382
 +    "unwind:1",
 +    "b:0",
 +};
++const uint8_t kjspi_js_between_m0_0[] = {
++    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
++    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x08, 0x01, 0x01,
++    0x68, 0x02, 0x78, 0x30, 0x00, 0x00, 0x03, 0x03, 0x02, 0x00, 0x00, 0x04, 0x04, 0x01, 0x70, 0x00,
++    0x01, 0x05, 0x03, 0x01, 0x00, 0x01, 0x0d, 0x05, 0x02, 0x00, 0x00, 0x00, 0x00, 0x07, 0x11, 0x03,
++    0x02, 0x66, 0x30, 0x00, 0x01, 0x02, 0x66, 0x31, 0x00, 0x02, 0x03, 0x6d, 0x65, 0x6d, 0x02, 0x00,
++    0x09, 0x07, 0x01, 0x03, 0x00, 0x03, 0x00, 0x01, 0x02, 0x0a, 0x1b, 0x02, 0x0d, 0x04, 0x04, 0x7f,
++    0x01, 0x63, 0x00, 0x01, 0x6d, 0x01, 0x69, 0x10, 0x00, 0x0b, 0x0b, 0x04, 0x04, 0x7f, 0x01, 0x63,
++    0x00, 0x01, 0x6d, 0x01, 0x69, 0x0b,
++};
++const Segment kjspi_js_between_m0[] = {
++    {kjspi_js_between_m0_0, 118, 1},
++};
++const Module kjspi_js_between_modules[] = {
++    {kjspi_js_between_m0, 1, 1},
++};
++const Step kjspi_js_between_steps[] = {
++    {kNew, 0, 0, 1},
++    {kCallPromisingJs, 1, 1, 0},
++    {kCallJs, 1, 2, 0},
++    {kSettle, 0, 0, 0},
++};
++const Import kjspi_js_between_imports[] = {
++    {2, 0, 0},
++};
++const Action kjspi_js_between_a0[] = {{4, 0u, 0u, 0}};
++const HostCall kjspi_js_between_tape[] = {
++    {kjspi_js_between_a0, 1},
++};
++const char* const kjspi_js_between_items[] = {
++    "module#1:sha=b3d653bccd4d72e20ea35eaa88609b0c720f1353b56ce502af297ad1a2b9a493:len=118",
++    "inst#1:mod=1:imports=h",
++    "enter:1.1:caller=none",
++    "b:1",
++    "suspend:1:frames=1",
++    "enter:1.2:caller=none",
++    "b:1",
++    "resume:1",
++    "b:0",
++};
 +const uint8_t kfuzz_0_m0_0[] = {
 +    0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00, 0x01, 0x12, 0x04, 0x60, 0x00, 0x00, 0x60, 0x01,
 +    0x64, 0x00, 0x00, 0x60, 0x01, 0x64, 0x6c, 0x00, 0x60, 0x01, 0x6d, 0x00, 0x02, 0x16, 0x03, 0x01,
@@ -10371,6 +10413,7 @@ index 0000000..f998382
 +    {"jspi_refused", kjspi_refused_modules, 1, kjspi_refused_steps, 2, kjspi_refused_imports, kjspi_refused_tape, 1, kjspi_refused_items, 8, 0, 2u, 2u},
 +    {"jspi_resume_under_wasm", kjspi_resume_under_wasm_modules, 1, kjspi_resume_under_wasm_steps, 3, kjspi_resume_under_wasm_imports, kjspi_resume_under_wasm_tape, 2, kjspi_resume_under_wasm_items, 9, 0, 4u, 4u},
 +    {"jspi_resume_under_wasm_trap", kjspi_resume_under_wasm_trap_modules, 1, kjspi_resume_under_wasm_trap_steps, 3, kjspi_resume_under_wasm_trap_imports, kjspi_resume_under_wasm_trap_tape, 2, kjspi_resume_under_wasm_trap_items, 12, 0, 4u, 4u},
++    {"jspi_js_between", kjspi_js_between_modules, 1, kjspi_js_between_steps, 4, kjspi_js_between_imports, kjspi_js_between_tape, 1, kjspi_js_between_items, 9, 0, 3u, 3u},
 +    {"fuzz_0", kfuzz_0_modules, 2, kfuzz_0_steps, 5, kfuzz_0_imports, kfuzz_0_tape, 2, kfuzz_0_items, 15, 0, 99u, 10u},
 +    {"fuzz_1", kfuzz_1_modules, 2, kfuzz_1_steps, 3, kfuzz_1_imports, kfuzz_1_tape, 0, kfuzz_1_items, 8, 0, 35u, 4u},
 +    {"fuzz_2", kfuzz_2_modules, 2, kfuzz_2_steps, 4, kfuzz_2_imports, kfuzz_2_tape, 0, kfuzz_2_items, 10, 0, 41u, 6u},
@@ -10396,18 +10439,18 @@ index 0000000..f998382
 +    {"fuzz_29", kfuzz_29_modules, 2, kfuzz_29_steps, 3, kfuzz_29_imports, kfuzz_29_tape, 0, kfuzz_29_items, 18, 0, 207u, 17u},
 +    {"fuzz_30", kfuzz_30_modules, 2, kfuzz_30_steps, 4, kfuzz_30_imports, kfuzz_30_tape, 4, kfuzz_30_items, 17, 0, 253u, 28u},
 +};
-+constexpr size_t kScenarioCount = 79;
-+constexpr size_t kHandScenarioCount = 55;
++constexpr size_t kScenarioCount = 80;
++constexpr size_t kHandScenarioCount = 56;
 +
 +}  // namespace v8::internal::reb_wasm_flow_data
 +
 +#endif  // V8_TEST_CCTEST_TEST_REB_WASM_FLOW_DATA_H_
 diff --git a/test/cctest/wasm/test-reb-wasm-flow.cc b/test/cctest/wasm/test-reb-wasm-flow.cc
 new file mode 100644
-index 0000000..875547c
+index 0000000..694c437
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-flow.cc
-@@ -0,0 +1,1637 @@
+@@ -0,0 +1,1649 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -10885,7 +10928,7 @@ index 0000000..875547c
 +
 +  // How a call reaches the export: from C++ with no JavaScript frame, from a
 +  // JavaScript function, or through WebAssembly.promising.
-+  enum class Via { kApi, kJavaScript, kPromising };
++  enum class Via { kApi, kJavaScript, kPromising, kPromisingFromJavaScript };
 +
 +  // Calls an export. False when the call ended by termination, which this
 +  // clears so that the isolate can go on.
@@ -10896,10 +10939,11 @@ index 0000000..875547c
 +    CHECK(function->IsFunction());
 +    v8::TryCatch try_catch(isolate());
 +    v8::Local<v8::Value> unused;
-+    if (via == Via::kJavaScript) {
++    if (via == Via::kJavaScript || via == Via::kPromisingFromJavaScript) {
 +      v8::Local<v8::Function> caller =
 +          Eval("(function (f) { f(); })").As<v8::Function>();
-+      v8::Local<v8::Value> arguments[] = {function};
++      v8::Local<v8::Value> arguments[] = {
++          via == Via::kJavaScript ? function : Promising(function)};
 +      USE(caller->Call(context_, context_->Global(), 1, arguments)
 +              .ToLocal(&unused));
 +    } else {
@@ -10969,8 +11013,10 @@ index 0000000..875547c
 +      }
 +      const RebSession::Via via =
 +          step.kind == data::kCallPromising ? RebSession::Via::kPromising
-+          : step.kind == data::kCallJs      ? RebSession::Via::kJavaScript
-+                                            : RebSession::Via::kApi;
++          : step.kind == data::kCallPromisingJs
++              ? RebSession::Via::kPromisingFromJavaScript
++          : step.kind == data::kCallJs ? RebSession::Via::kJavaScript
++                                       : RebSession::Via::kApi;
 +      const auto before = std::chrono::steady_clock::now();
 +      const bool completed = Call(step.a, step.b, via);
 +      nanoseconds += std::chrono::duration_cast<std::chrono::nanoseconds>(
@@ -11228,7 +11274,10 @@ index 0000000..875547c
 +// through WebAssembly.promising.
 +bool UsesJspi(const data::Scenario& scenario) {
 +  for (size_t i = 0; i < scenario.step_count; ++i) {
-+    if (scenario.steps[i].kind == data::kCallPromising) return true;
++    if (scenario.steps[i].kind == data::kCallPromising ||
++        scenario.steps[i].kind == data::kCallPromisingJs) {
++      return true;
++    }
 +  }
 +  for (size_t i = 0; i < scenario.step_count; ++i) {
 +    if (scenario.steps[i].kind != data::kNew) continue;
@@ -11269,7 +11318,8 @@ index 0000000..875547c
 +  run.Execute();
 +  std::vector<std::string> actual = run.session().Items();
 +  for (size_t i = 0; i < scenario.step_count; ++i) {
-+    if (scenario.steps[i].kind == data::kCallJs) {
++    if (scenario.steps[i].kind == data::kCallJs ||
++        scenario.steps[i].kind == data::kCallPromisingJs) {
 +      ReadJavaScriptCallersAsNone(&actual);
 +      break;
 +    }
@@ -11430,6 +11480,11 @@ index 0000000..875547c
 +}
 +UNINITIALIZED_TEST(RebWasmJspiResumeUnderWasmTrap) {
 +  RunScenarioNamed("jspi_resume_under_wasm_trap");
++}
++
++// JavaScript runs Wasm while a stack is suspended, and the stack resumes after.
++UNINITIALIZED_TEST(RebWasmJspiJavaScriptBetween) {
++  RunScenarioNamed("jspi_js_between");
 +}
 +
 +// Legacy exceptions nested, with a delegate that skips a try, a rethrow that

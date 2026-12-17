@@ -179,6 +179,7 @@ TEST_NAMES = [
     "test-reb-wasm-flow/RebWasmJspiRefused",
     "test-reb-wasm-flow/RebWasmJspiResumeUnderWasm",
     "test-reb-wasm-flow/RebWasmJspiResumeUnderWasmTrap",
+    "test-reb-wasm-flow/RebWasmJspiJavaScriptBetween",
 ]
 
 

@@ -142,10 +142,13 @@ void NativeArtifactCaptureSink::SetEmitter(
     const std::uint64_t expires_at_monotonic_ns,
     const NativeResponseBodyPolicy& response_bodies) noexcept {
   // The ending configuration's unresolved records become gaps while its
-  // session can still record them.
-  if (emitter_.load(std::memory_order_acquire))
+  // session can still record them, and each artifact still waiting for the
+  // receiver's verdict gets its failure result before the maps are cleared.
+  if (emitter_.load(std::memory_order_acquire)) {
     FlushPendingWork("native_guest_pending_at_capture_end",
                      "native_wasm_dispatch_pending_at_capture_end");
+    FailArtifactsInFlight("capture_ended_before_acknowledgment");
+  }
   emitter_.store(nullptr, std::memory_order_release);
   generation_.fetch_add(1, std::memory_order_acq_rel);
   session_id_.store(emitter ? session_id : 0, std::memory_order_relaxed);
@@ -1055,6 +1058,25 @@ void NativeArtifactCaptureSink::FlushPendingWork(const std::string_view guest_re
       EmitRendererGap(observation, wasm_reason);
     }
     context.wasm_observations.clear();
+  }
+}
+
+void NativeArtifactCaptureSink::FailArtifactsInFlight(const std::string& detail) {
+  // Settling can run a hook that offers another transfer, so the map is taken
+  // first and the hooks see an empty one.
+  std::map<std::uint64_t, PendingContext> ending;
+  ending.swap(pending_);
+  for (const auto& [artifact_id, context] : ending) {
+    if (!IsCurrentCapture(context.session_id, context.generation)) {
+      continue;
+    }
+    if (context.read_open) {
+      // A request body still being read has no record to parent a failure to.
+      // The network sink names it as an incomplete read when the same
+      // configuration ends, and the read's late result is ignored.
+      continue;
+    }
+    SettleTransfer(artifact_id, context, false, detail);
   }
 }
 

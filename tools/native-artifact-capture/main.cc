@@ -1,6 +1,7 @@
 // Native response artifact linkage component integration test.
 // No event, artifact metadata, creator sequence or ACK status is repaired in this driver.
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <cstring>
 #include <filesystem>
@@ -299,6 +300,7 @@ std::shared_ptr<network::ResourceRequestBody> BodyOf(const std::string& text) {
   return body;
 }
 
+#include "artifact_in_flight_test.h"
 #include "request_bodies_test.h"
 #include "request_body_reads_test.h"
 #include "response_bodies_test.h"
@@ -589,6 +591,7 @@ int main(int argc, char** argv) {
     reb::ArtifactReceiver receiver(output / "in-process-artifacts", {.allow_sensitive = true});
     Corpus(receiver, output);
     Lifecycle(receiver);
+    ArtifactsInFlightAtCaptureEnd();
     Admission(output);
     NativeWasmDispatch(receiver);
     NativeWasmIndirect(receiver);

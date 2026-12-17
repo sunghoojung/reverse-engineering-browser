@@ -74,6 +74,14 @@ the C++ drivers, `services.py` drives the receiver and broker executables, and
   process, and that the takes a closed queue refused are reported once; a
   watchdog ends the process with the case's name if a case does not finish. `emit_admission_test.h` compiles the
   session's admission decision and refusal ledger.
+- The same host's part in a complete recording runs against a fake of the
+  browser's recorder relay (`probe_host_recording_test.h`): no rings outside the
+  mode, the renderer announced before its first ask, sixteen with `Configure`,
+  renderer requests spaced and joined and cut to fifteen and 256 in all with the
+  limit named once, one visible gap for a short, refused or unlisted renderer,
+  and one give-back whether the renderer exits or the host is destroyed, also
+  for a renderer that got no ring. The real relay and recorder are
+  in the native probe admission check.
 - The sink reclaims a guest binding once its document is gone and refuses a
   seventeenth live document explicitly; unresolved work becomes gaps when the
   capture ends; a module accepted after its observations were flushed is

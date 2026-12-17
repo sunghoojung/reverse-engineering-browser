@@ -47,6 +47,14 @@ struct RecordingProbeClient final : reb::mojom::NativeProbeClient {
     settled_sources.emplace_back(creator, stored);
   }
   std::vector<std::pair<std::uint64_t, bool>> settled_sources;
+  void GrantRecordingRings(std::uint64_t session_id, std::vector<base::File> rings) override {
+    ring_grants.push_back({session_id, rings.size()});
+  }
+  struct RingGrant {
+    std::uint64_t session_id;
+    std::size_t rings;
+  };
+  std::vector<RingGrant> ring_grants;
   std::vector<std::uint64_t> refused_stacks;
   std::vector<std::uint64_t> released_credit;
   struct Verdict {
@@ -501,6 +509,7 @@ void NativeProbeHostGuestBoundary(reb::ArtifactReceiver& receiver) {
 
 #include "probe_host_exit_test.h"
 #include "probe_host_hostile_test.h"
+#include "probe_host_recording_test.h"
 #include "probe_host_renderer_test.h"
 #include "probe_host_stream_end_test.h"
 #include "probe_host_tab_links_test.h"

@@ -1,0 +1,66 @@
+#ifndef REB_RECORDING_VERIFY_HPP_
+#define REB_RECORDING_VERIFY_HPP_
+
+// Checks conditions 1 to 4 of "Complete" in protocol/native-recording-stream-v1.md
+// from the recording's files alone. Condition 5 (the decoder consumes every
+// word) belongs to the reader that decodes, and is never claimed here.
+
+#include <cstdint>
+#include <string>
+#include <vector>
+
+#include "reb/recording_format.hpp"
+
+namespace reb::recording {
+
+struct StreamVerdict final {
+  std::uint64_t stream = 0;
+  std::uint32_t process_id = 0;
+  std::uint32_t thread_id = 0;
+  std::uint32_t thread_kind = 0;
+  StreamState state = StreamState::kWriting;
+  std::uint64_t words = 0;
+  // Records stepped over while checking condition 4.
+  std::uint64_t records = 0;
+  // Index 1 to 4 say whether that condition holds; index 0 is unused.
+  bool condition[5] = {false, true, true, true, true};
+  // At most a few per stream, each starting with the condition it breaks.
+  std::vector<std::string> failures;
+
+  [[nodiscard]] bool whole() const noexcept {
+    return condition[1] && condition[2] && condition[3] && condition[4];
+  }
+};
+
+struct VerifyReport final {
+  std::string directory;
+  bool manifest_readable = false;
+  std::string manifest_error;
+  bool closed = false;
+  std::uint64_t session_id = 0;
+  // The manifest's own reasons that the recording as a whole is incomplete.
+  std::vector<std::string> incomplete;
+  // Stream folders on disk that the manifest does not list.
+  std::vector<std::string> unlisted_streams;
+  // What the browser's own status file says went wrong (BrowserStatus), or that
+  // the file is damaged. Empty when it says nothing did, or when there is none.
+  std::vector<std::string> browser_reasons;
+  std::vector<StreamVerdict> streams;
+  std::uint64_t words = 0;
+
+  [[nodiscard]] std::uint64_t whole_streams() const noexcept;
+  // Every stream whole and nothing missing from the recording as a whole.
+  [[nodiscard]] bool complete() const noexcept;
+};
+
+// `browser_status_path` is the file the browser writes (BrowserStatus), or empty.
+// A file that does not exist says the browser reported nothing wrong; one that
+// exists and cannot be read makes the recording not complete.
+[[nodiscard]] VerifyReport VerifyRecording(const std::string& directory,
+                                           const std::string& browser_status_path = {});
+[[nodiscard]] std::string FormatReport(const VerifyReport& report);
+[[nodiscard]] std::string ReportToJson(const VerifyReport& report);
+
+}  // namespace reb::recording
+
+#endif  // REB_RECORDING_VERIFY_HPP_

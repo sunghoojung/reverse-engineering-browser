@@ -222,7 +222,7 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     'if [[ "${use_system_keychain}" == 0 ]]; then');
   const run = variables => {
     const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); capture_canvas_images=0; capture_request_content=0;
-      capture_browser_internal=0; capture_extension_traffic=0; native_debugger=0; ${variables}; ${switches}
+      capture_browser_internal=0; capture_extension_traffic=0; native_debugger=0; recorder_socket_path=/recorder.sock; ${variables}; ${switches}
 printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trimEnd().split('\n').filter(Boolean);
@@ -230,17 +230,30 @@ printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   assert.deepEqual(run('complete_recording_state=off'), []);
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; complete_recording=1'), ['--reb-capture-request-content'],
     'the setting alone passes nothing: only a Brave found to define the switch gets it');
+  // The recorder's socket goes with the switch and nowhere else: a Brave that has no recorder is given neither.
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
-    ['--reb-capture-request-content', '--reb-complete-recording']);
+    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
   const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
   const say = (state, embedded) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
 embedded_session=${embedded}; complete_recording_state=${state}; ${summary}`], {encoding:'utf8'});
   const on = say('on', 0);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
-  assert.match(say('off', 0).stdout, /Complete recording: off; set REB_COMPLETE_RECORDING=1 to turn it on for one session/);
-  assert.match(say('off', 1).stdout, /Complete recording: off; turn on Complete recording \(experiment\) in New Live Session… Advanced options to turn it on for one session/);
-  console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs and how to turn it on');
+  // A session without the experiment prints what it printed before it existed: not a line about it, and
+  // not a key for it on the switches line.
+  for (const embedded of [0, 1]) {
+    const off = say('off', embedded);
+    assert.equal(off.status, 0, off.stderr);
+    assert.equal(off.stdout, '', 'the summary says nothing of a complete recording that is off');
+  }
+  const switchesLine = section('echo "Native switches:', 'echo "Wasm sample budgets:');
+  const switchesWith = state => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
+  const switchesOff = switchesWith('off');
+  assert.equal(switchesOff.status, 0, switchesOff.stderr);
+  assert.match(switchesOff.stdout, /native_debugger=0\n$/);
+  assert.doesNotMatch(switchesOff.stdout, /complete_recording/, 'the switches line gains no key while the experiment is off');
+  assert.match(switchesWith('on').stdout, / native_debugger=0 complete_recording=1\n$/);
+  console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs when it is on and nothing when it is off');
 }
 
 const adapterDirectory = await mkdtemp(join(tmpdir(), 'reb-native-adapter-'));
@@ -311,6 +324,20 @@ try {
     '--reb-wasm-guest-adapter='+sitesPath, '--reb-js-dispatch-sites='+sitesPath]);
 } finally {await rm(sitesDirectory,{recursive:true,force:true});}
 console.log('PASS native JS dispatch sites opt-in, VM-category gate, bounded file preflight and single js-flags merge');
+
+// A complete recording turns V8's own stream writer on for every isolate; a
+// normal session never passes the flag, and it merges into the one --js-flags.
+for (const [recording, quiet, expected] of [
+  [0, 0, []],
+  [1, 0, ['--js-flags=--reb-recording']],
+  [1, 1, ['--js-flags=--reb-ignore-debugger-statements --reb-recording']],
+]) {
+  const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); native_quiet_mode=${quiet}; native_wasm_dispatch=0; native_wasm_call_indirect=0; native_guest_adapter=""; complete_recording=${recording}; ${flagsCode}
+printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trimEnd().split('\n').filter(Boolean), expected);
+}
+console.log('PASS complete recording adds --reb-recording only when it is on, inside the single js-flags');
 
 const invocationDirectory = await mkdtemp(join(tmpdir(), 'reb-native-js-invocation-'));
 try {
@@ -550,6 +577,7 @@ exec /bin/sleep "$@"
   const helpers = {};
   for (const [variable, role] of [['REB_BROKER_BINARY','broker'], ['REB_ARTIFACT_RECEIVER_BINARY','receiver'],
     ['REB_HEAP_SNAPSHOT_BINARY','heap-snapshot'], ['REB_DECODER_BINARY','decoder'],
+    ['REB_RECORDER_BINARY','recorder'], ['REB_RECORDING_VERIFY_BINARY','recording-verify'],
     ['REB_ORIGIN_TRACE_BACKEND','backend'], ['REB_VM_ANALYZER','analyzer']]) {
     helpers[variable] = join(bin, role);
     await writeFile(helpers[variable], recorder(role), {mode:0o755});
@@ -626,6 +654,7 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     '--reb-js-dispatch-capture': ['REB_NATIVE_JS_DISPATCH_SITES', 'unset REB_NATIVE_JS_DISPATCH_SITES'],
     '--reb-js-invocation-capture': ['REB_NATIVE_JS_INVOCATION_SITES', 'unset REB_NATIVE_JS_INVOCATION_SITES'],
     '--reb-request-stacks': ['REB_NATIVE_REQUEST_STACKS=1', 'REB_NATIVE_REQUEST_STACKS=0'],
+    '--reb-recording': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
     '--code-cache-source-hash-sha256': ['REB_COMPLETE_RECORDING=1', 'REB_COMPLETE_RECORDING=0'],
   };
   const prefix = 'REB_LIVE_SESSION_FAILURE: ';
@@ -837,9 +866,10 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   const completeScan = file => `-a -q -F -e ${completeName} ${file}`;
   const completeScans = result => result.allScans.filter(line => line.includes(`-e ${completeName}`));
   // Its V8 flags are the ones it implies: quiet mode, both Wasm dispatch streams and request stacks, the last
-  // strict, and the code cache source hash, which every V8 defines and which makes a cache check the text.
-  const completeFlags = [...packaged, '--reb-request-stacks', '--code-cache-source-hash-sha256'];
-  const completeNames = [...allNames, 'reb_request_stacks', 'code_cache_source_hash_sha256'];
+  // strict, V8's own stream writer, which a Brave without it would leave recording nothing, and the code cache
+  // source hash, which every V8 defines and which makes a cache check the text.
+  const completeFlags = [...packaged, '--reb-recording', '--reb-request-stacks', '--code-cache-source-hash-sha256'];
+  const completeNames = [...allNames, 'reb_request_stacks', 'reb_recording', 'code_cache_source_hash_sha256'];
   const releaseWith = await braveApp({framework: [...completeNames, completeName]});
   const releaseResult = await launchWith(releaseWith.executable, completeSwitches);
   accepted(releaseResult, completeFlags, releaseWith.framework);

@@ -23,6 +23,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_capture_scope.h"
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_host.h"
+#include "brave/components/reverse_engineering_browser/browser/native_recording_relay.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/common/native_emit_admission.h"
 #include "brave/components/reverse_engineering_browser/common/native_js_dispatch_sites.h"
@@ -119,6 +120,18 @@ void NativeProbeSession::RenderProcessWillLaunch(content::RenderProcessHost& pro
   }
   IPC::ChannelProxy* const channel = process.GetChannel();
   if (!channel) {
+    // No probe can reach this process, so no host exists for it and no ring will
+    // ever be sent. In a complete recording that is a page process the recording
+    // would not know of: tell the recorder, which lists it with no ring and says
+    // so. The browser's own count and event say it too if the recorder cannot be
+    // reached.
+    if (complete_recording()) {
+      if (!NativeRecordingRelay::Get().AnnounceProcess(
+              static_cast<std::uint64_t>(renderer_process_id), 0)) {
+        EmitNamedGap(NativeProbeCategory::kArtifact, "recording_rings_unavailable");
+      }
+      EmitNamedGap(NativeProbeCategory::kArtifact, "recording_process_without_probe");
+    }
     return;
   }
   mojo::PendingAssociatedRemote<mojom::NativeProbeClient> client;
@@ -256,9 +269,12 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
       std::memory_order_relaxed);
   capture_browser_internal_.store(command_line->HasSwitch(kNativeCaptureBrowserInternalSwitch),
                                   std::memory_order_relaxed);
-  complete_recording_.store(
-      capture_request_content_.load() && command_line->HasSwitch(kNativeCompleteRecordingSwitch),
-      std::memory_order_relaxed);
+  // A complete recording needs its recorder: a session whose launcher passed
+  // no recorder socket records the ordinary way and says so by having none.
+  complete_recording_.store(capture_request_content_.load() &&
+                                command_line->HasSwitch(kNativeCompleteRecordingSwitch) &&
+                                NativeRecordingRelay::Get().StartSession(session_id),
+                            std::memory_order_relaxed);
   capture_extension_traffic_.store(command_line->HasSwitch(kNativeCaptureExtensionTrafficSwitch),
                                    std::memory_order_relaxed);
   webui_renderers_excluded_ = 0;
@@ -387,6 +403,7 @@ void NativeProbeSession::StopSession(const NativeStreamEndReason reason,
   capture_request_content_.store(false, std::memory_order_release);
   capture_browser_internal_.store(false, std::memory_order_release);
   complete_recording_.store(false, std::memory_order_release);
+  NativeRecordingRelay::Get().StopSession();
   capture_extension_traffic_.store(false, std::memory_order_release);
   downstream_.store(nullptr, std::memory_order_release);
 }

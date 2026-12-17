@@ -109,6 +109,21 @@ class FilePath {
  private:
   std::string value_;
 };
+// A descriptor the test hands around: movable, never closed, never opened.
+class File {
+ public:
+  File() = default;
+  explicit File(int descriptor) : descriptor_(descriptor) {}
+  File(File&&) = default;
+  File& operator=(File&&) = default;
+  File(const File&) = delete;
+  File& operator=(const File&) = delete;
+  bool IsValid() const { return descriptor_ >= 0; }
+  int descriptor() const { return descriptor_; }
+
+ private:
+  int descriptor_ = -1;
+};
 template <class T>
 T* Unretained(T* value) {
   return value;
@@ -870,6 +885,7 @@ class NativeProbeClient {
   virtual void NativeStackArtifactRefused(std::uint64_t) = 0;
   virtual void ReleaseArtifactCredit(std::uint64_t) = 0;
   virtual void NativeSourceArtifactSettled(std::uint64_t, bool) = 0;
+  virtual void GrantRecordingRings(std::uint64_t, std::vector<base::File>) = 0;
 };
 class NativeProbeHost {
  public:
@@ -903,8 +919,73 @@ class NativeProbeHost {
                                         mojo_base::BigBuffer,
                                         std::uint64_t,
                                         std::uint64_t) = 0;
+  virtual void RequestRecordingRings(std::uint32_t) = 0;
 };
 }  // namespace reb::mojom
+// The browser's link to the recorder service
+// (browser/native_recording_relay.h). The host talks to it only to ask for
+// ring files and to give them back; this stands in with a pool of files the
+// test sets and a note of every call, so the host's own limits are what the
+// test sees.
+namespace reb {
+class NativeRecordingRelay final {
+ public:
+  struct Grant final {
+    std::vector<base::File> rings;
+    std::uint32_t requested = 0;
+  };
+  struct Call final {
+    std::uint64_t owner;
+    std::uint32_t main_rings;
+    std::uint32_t worker_rings;
+  };
+  static NativeRecordingRelay& Get() {
+    static NativeRecordingRelay value;
+    return value;
+  }
+  // What the browser tells the recorder of a renderer before its first ask. The
+  // test sets `announce_ok` false to stand for a recorder that did not list it.
+  bool AnnounceProcess(std::uint64_t owner, std::uint32_t process_id) {
+    events.push_back("announce:" + std::to_string(owner));
+    announced.push_back({owner, process_id});
+    return announce_ok;
+  }
+  Grant GrantRings(std::uint64_t owner, std::uint32_t main_rings, std::uint32_t worker_rings) {
+    events.push_back("grant:" + std::to_string(owner));
+    calls.push_back({owner, main_rings, worker_rings});
+    Grant grant;
+    grant.requested = main_rings + worker_rings;
+    while (grant.rings.size() < grant.requested && available > 0) {
+      --available;
+      grant.rings.emplace_back(base::File(static_cast<int>(++files_made)));
+    }
+    return grant;
+  }
+  void ReleaseRings(std::uint64_t owner) {
+    events.push_back("release:" + std::to_string(owner));
+    released.push_back(owner);
+  }
+  void Reset(std::uint32_t pool) {
+    calls.clear();
+    released.clear();
+    announced.clear();
+    events.clear();
+    announce_ok = true;
+    available = pool;
+  }
+  std::vector<Call> calls;
+  std::vector<std::uint64_t> released;
+  std::vector<std::pair<std::uint64_t, std::uint32_t>> announced;
+  // Every call in the order it was made.
+  std::vector<std::string> events;
+  bool announce_ok = true;
+  std::uint32_t available = 0;
+
+ private:
+  NativeRecordingRelay() = default;
+  std::uint32_t files_made = 0;
+};
+}  // namespace reb
 namespace content {
 struct FrameTreeNodeId {
   int id = 0;

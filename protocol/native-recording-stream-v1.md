@@ -393,7 +393,7 @@ the next one exists.
 | 16 | 8 | capacity in words | recorder |
 | 24 | 8 | stream number, from 1 in the session | recorder |
 | 32 | 8 | session ID | recorder |
-| 40 | 4 | process ID | producer |
+| 40 | 4 | process ID; 0 free, `0xFFFFFFFF` retired | producer, and the recorder once, to retire a ring |
 | 44 | 4 | thread ID | producer |
 | 48 | 4 | thread kind: 1 main, 2 dedicated worker, 3 shared worker, 4 service worker, 5 worklet, 6 audio worklet | producer |
 | 64 | 8 | `finished`: how many words will not change again | producer |
@@ -404,10 +404,41 @@ the next one exists.
 | 144 | 8 | recorder heartbeat, `t` | recorder |
 | 152 | 4 | recorder state: 0 storing, 1 stopped for good (session ended, disk full) | recorder |
 | 192 | 8 | words the producer discarded after it gave up | producer |
+| 200 | 4 | threads of this producer's process that found no free ring, added with an atomic increment into the first ring the process claimed | producer |
 
 Everything else in the header is reserved. `finished` and `drained` are stored
 with release order and read with acquire order. The producer may write word `i`
 only while `i < drained + capacity`.
+
+A thread claims a free ring with one compare-and-swap of the process ID from 0,
+then stores its thread ID and kind, then state 1. A thread that finds no free
+ring leaves no stream; it adds 1 at offset 200 of a ring its process holds, so
+that the recording says it lost a thread. A producer that gives up stores
+`finished` before it stores state 3, so a recorder that reads state 3 reads the
+final count next, and a stream that gave up never changes its state again: a
+producer that ends after it gave up leaves state 3 where it is.
+
+The recorder frees a ring nobody claimed with the same kind of swap, from 0 to
+`0xFFFFFFFF`, before it removes the file. A page that still holds the
+descriptor then fails to claim it and counts a thread without a stream, as for
+a full recorder. Reading the process ID as 0 and removing the file afterwards
+would let a page claim a ring that nobody reads.
+
+A page writes the whole header of a ring it holds, so the recorder believes a
+ring's process ID and thread ID only as the claim it saw first. The thread kind
+it reads again on every beat while the stream is live, the one that seals it
+included, because a thread can learn its kind after it claims (a worker's global
+scope is made after its isolate), and it takes a value from 1 to 6 only: the
+kind labels the stream and is no evidence. It takes a process ID that falls back to 0 or to the retired
+value after a claim as a stream it cannot trust (`lost`). It believes `finished` only within the ring:
+more than one word behind what it has stored, or further ahead than the
+capacity, seals the stream as `lost` with the reason that the counters are not
+believed. The recorder also expects a page to truncate its ring file: a fault
+inside a mapped ring seals that one stream as `lost`, and the file's size is
+checked on every beat.
+
+A recorder that adopts rings left by a recorder that stopped sets the recorder
+state to 0 and beats at once, so a producer that waited for it carries on.
 
 The word at index `finished` is always readable and holds the decisions taken
 since. So a killed producer loses no finished word and no decision. The recorder
@@ -438,6 +469,119 @@ rings and go on without a loss. Every thread that runs scripts waits by the same
 rule, an audio worklet too: its sound breaks up instead of its stream. The
 browser's IO thread never waits.
 
+A producer also gives up when its embedder withdraws the permission to wait.
+The renderer asks `NativeProbeSink::IsCompleteRecording()` before each wait
+slice, so a thread that waits for the recorder stops within one slice when the
+session's configuration ends or changes, and a page cannot be held by a mode it
+is no longer in. A stream V8 refuses (an isolate that recorded nothing, or whose
+beginning was already lost) leaves its ring in state 3 with no word, so the
+recorder can say that the thread had no stream.
+
+### How a renderer thread gets its ring
+
+1. The browser first tells the recorder of the renderer (`kAnnounce`: its own
+   name for the process, so that the recorder lists it), then asks for its rings
+   (`--reb-recorder-socket`, the session's token) as it configures it, and sends
+   the descriptors in `NativeProbeClient.GrantRecordingRings` on the same
+   connection right after the configuration, ahead of any navigation commit. A
+   renderer that has no probe channel, and so no host and no rings, is announced
+   too. One ring is large, for the main thread; the others are small, for
+   workers. No page thread waits for a message in either direction. When the
+   renderer ends the browser releases it, also when it was granted nothing; the
+   release is sent without waiting and has no reply. The connection is
+   non-blocking, so a release it cannot take now (a recorder that stopped
+   reading) is counted and dropped, and every other send waits at most as long
+   as a reply does. The recorder releases every owner of a connection that ends,
+   so a dropped release is not a lost one.
+2. A thread claims a free ring with the compare-and-swap above as soon as its
+   isolate exists (`V8Initializer::InitializeV8Common`). The main thread takes
+   the largest free ring and a worker the smallest. A ring whose process ID is
+   not 0 is not free: another thread claimed it, or the recorder retired it
+   (`0xFFFFFFFF`). The main isolate exists before the first grant arrives and
+   attaches when it does.
+3. The thread's kind is set when its global scope is known: a dedicated, shared
+   or service worker, a worklet or an audio worklet. It replaces the kind the
+   claim stored.
+4. The sink V8 writes through is the ring. Every native event the thread emits
+   is also appended as an `event` record before the shared queue takes it, so
+   the copy exists when the queue is full. A Wasm batch record is appended as
+   its header only: the Wasm records of the stream hold the rest. An event with
+   no sequence number (0: its stream has ended and no successor is bound), and
+   one the sink turns away before the queue (the sink counts it, in the
+   stream's refused records), is in no stream and is not copied.
+5. When the isolate is destroyed the thread appends `stream_end` with reason 1,
+   detaches the sink, stores what V8 discarded since the stream ended or gave up
+   in the header's `discarded` field, and stores state 2 (a stream that gave up
+   stays in state 3).
+6. A thread that finds no free ring adds 1 at offset 200 of a ring its process
+   holds and, once, asks the browser for more with
+   `NativeProbeHost.RequestRecordingRings`. The same request is made when four
+   or fewer free rings remain, and not again until new rings arrive. A thread
+   that finds none before any thread of its process has claimed a ring (a worker
+   that starts before the first grant arrives) has no ring to say so in: its
+   count is kept by the process and added to the first ring a thread claims, by
+   whichever of the two comes second. A second isolate on a thread that already
+   has a stream is such a thread: one stream is one isolate, so the second has
+   none of its own, and it is counted the same way.
+7. A process that holds rings and ends with none of them claimed, or that was
+   announced and never granted one, is named by the recorder (`processes`,
+   "Stored files"). That is the trace of a renderer whose threads had no ring to
+   count themselves in.
+8. The browser asks the recorder for a renderer's later rings no oftener than
+   every 50 ms: asks that come sooner are joined into one request for the
+   largest count asked, never dropped. A renderer holds at most 256 rings in
+   all. A renderer that asks for more gets none, its threads without a ring
+   count themselves as in 6, and the browser says so once in a
+   `recording_ring_limit_reached` gap event, as `recording_rings_unavailable`
+   says a grant was short or the recorder did not list the renderer.
+9. The main isolate of a renderer is not destroyed before the process exits, so
+   its stream ends `producer_gone`, as a killed process's does, with every word it
+   stored kept. That is a complete stream (condition 1 of "Complete"); only a
+   worker's stream, whose isolate is torn down, carries V8's own `stream_end`.
+10. Which processes have the V8 flag. `--reb-recording` travels in `--js-flags`, and
+   at the pinned Chromium only a renderer receives or reads that switch, so the
+   isolates that start a stream are Blink's (the main isolate and every worker
+   kind, all through `V8Initializer::InitializeV8Common`). The flag is not given
+   to the browser, GPU or utility processes or to a snapshot builder, and the
+   isolate of the proxy resolver in a utility process initialises V8 with no
+   flag. A renderer the session does not record (a WebUI page, or a context it
+   does not own) still has the flag and its isolates still start streams, which
+   get no sink: V8 keeps their words in memory up to its bound and then counts
+   them as dropped. They are not the target's code and the recording does not
+   list them; the browser reports only the WebUI exclusion, in the session's
+   evidence timeline.
+
+### What says so when a thread or process could not be recorded
+
+A recording is complete only if no thread that ran page script went unrecorded
+without a trace. Each case below leaves one, in the place named, and the verifier
+does not call a recording with any of them complete. (A renderer that is killed
+is not one of them: its ring keeps every word, the recorder stores the word in
+progress as the last word, and the stream ends `producer_gone`.)
+
+| Case | Where it is recorded |
+| --- | --- |
+| A renderer was announced and never granted a ring (the request was lost, the recorder refused it, or the browser was backing off) | manifest `processes` (0 rings) and an `incomplete` reason; the browser's own counts in `<socket>.browser-status` and a `recording_rings_unavailable` gap event |
+| A renderer the recorder was never told of (the announce failed) | `<socket>.browser-status` `announces_failed`, which the verifier reads; the same gap event |
+| A renderer with no probe channel, so no host and no rings | announced by `RenderProcessWillLaunch` with no process ID yet (the recorder shows "not known yet") and a `recording_process_without_probe` gap event |
+| A worker that starts before the first grant arrives | counted by the process and added to `unserved_threads` of the first ring a thread claims |
+| A thread that finds no free ring | `unserved_threads` (offset 200), summed over every ring of the process, an `incomplete` reason |
+| A second isolate on a thread that already has a stream | counted the same way; V8 counts the words it could not store |
+| A renderer that holds 256 rings and asks for more | `unserved_threads` and a `recording_ring_limit_reached` gap event |
+| A renderer that ended holding rings of which no thread claimed one | an `incomplete` reason naming the process |
+| A renderer that ended granted no ring | an `incomplete` reason that stays for good, also after the host is launched again under the same name |
+| A ring the recorder retired before a thread claimed it | never claimed (`0xFFFFFFFF`); the thread counts itself as above |
+| A ring the page cut short or whose counters are hostile | stream state `lost` and an `incomplete` reason |
+| A producer that gave up waiting, or a disk that filled | stream state `gave_up` or `disk_full`, `discarded_words` |
+
+Two things are outside this on purpose. Renderers of a browser context the
+session does not own run no code of the target, and neither do the browser's own
+WebUI pages: they have no probe, no rings and no announce, and the session's
+evidence timeline records that it excluded them. A browser that cannot reach the
+recorder at all is not complete: the browser says so in the status file, and the
+launcher says NOT COMPLETE from its own counters whatever the recorder's files
+hold.
+
 ## Stored files
 
 The recorder writes `recording/` in the session folder:
@@ -450,10 +594,49 @@ The recorder writes `recording/` in the session folder:
 The folder and its files, the ring files included, are readable by the user only
 (0700 and 0600). They hold page source, module bytes, event copies and, later,
 values from the network, so they are sensitive capture like retained request
-content: `capture clear` removes them, evidence packages never contain them, and
-the recorder stops with `disk_full` before it would leave less free disk than
-the artifact receiver's reserve. Over MCP, blobs and input values follow the
-content permission; counts, offsets and function numbers do not need it.
+content: evidence packages never contain them, and the recorder stops with
+`disk_full` before it would leave less free disk than the artifact receiver's
+reserve. They stay in the session's `recording` folder until that folder is
+deleted; `capture clear` does not remove them in this version. Over MCP, blobs
+and input values follow the content permission; counts, offsets and function
+numbers do not need it.
+
+While a recording runs, the folder also holds `rings/<stream>.ring`, the ring of
+each stream the manifest does not yet list as sealed, which a recorder started
+again maps to go on, and `reserve.bin`, 2 MiB kept back so that the manifest can
+still be written on a full disk. A ring file is removed once the manifest that
+lists its sealed stream is durable, and `reserve.bin` when the recording closes.
+A reader needs neither.
+
+Order matters for the ring: the chunk files of a stream are synced, then the
+manifest that lists the stream as sealed is written and synced, and only then
+the ring is removed. The recorder keeps the header page of a removed ring
+mapped to the end, because the count of threads that found no ring
+(`unserved_threads`, offset 200) lives in the first ring of a process and is
+summed over every ring, sealed or not, when the manifest closes. A mapped file
+keeps its blocks after the unlink, and on a full volume they are the blocks the
+last manifest needs, so the recorder first cuts the file down to its header
+page when no thread writes its words any more (the thread ended, gave up
+waiting, or its process is gone). A stream sealed while its thread may still
+write keeps its size, since a store into a block that is gone would end the
+page. The count is not an event: a page can raise it until the recorder ends.
+
+A volume can refuse the last manifest for room even after the reserve is handed
+back, because a file system returns the blocks of a removed file some time later
+(APFS: up to several seconds). The recorder tries again until 10 seconds after
+the first refusal, a time for the whole stop and not for each attempt. A
+manifest that was never written leaves the recording open, which a reader does
+not find complete.
+
+A recorder that was started by a process ends, as a stop would end it, when that
+process is gone (the launcher was killed): it drains what the producers wrote
+and closes the manifest, since nothing else would stop it.
+
+A recorder started again over a folder that holds chunk files reads a sealed
+chunk again only when it differs from the digest in the manifest it replaces;
+the digest in that manifest is what the verifier compares with, so a chunk that
+changed while no recorder ran is named in the manifest's `incomplete` list and
+the stream is `lost`, never repaired.
 
 A chunk is a 64-byte header and then words without gaps. All of a stream's
 chunks but the last hold 2,097,152 words (16 MiB).
@@ -471,37 +654,75 @@ chunks but the last hold 2,097,152 words (16 MiB).
 ```json
 {"schema": "reb-recording-manifest-v1", "session_id": "42", "closed": true,
  "incomplete": [],
+ "processes": [{"owner": 3, "process_id": 501, "rings": 16}],
  "streams": [{"stream": 1, "process_id": 501, "thread_id": 7, "thread_kind": 1,
    "state": "ended", "words": 2100000, "discarded_words": 0,
    "chunks": [{"words": 2097152, "sha256": "..."},
               {"words": 2848, "sha256": "..."}]}]}
 ```
 
-`state` is `writing`, `ended` (the producer finished the stream),
+The listed streams have distinct numbers; a manifest that lists one twice is
+refused. `state` is `writing`, `ended` (the producer finished the stream),
 `producer_gone` (the process died and every word it stored was kept), `gave_up`
-(the producer stopped waiting; the stream is whole up to `words`) or
-`disk_full`. `sha256` covers a chunk's words. `closed` becomes true when the
-recorder has stored every stream of the session and synced the files to the
-drive. `incomplete` lists reasons that concern the whole session.
+(the producer stopped waiting; the stream is whole up to `words`), `disk_full`
+or `lost` (a chunk file of the stream could not be written, closed or found, so
+the stream is only what the manifest lists). `sha256` covers a chunk's words.
+`closed` becomes true when the recorder has stored every stream of the session
+and synced the files to the drive. `incomplete` lists reasons that concern the
+whole session. `processes` lists the page processes the browser announced to the
+recorder before they could run a script, each with the number of rings it was
+granted in all (`rings`); a process with 0 is a reason in `incomplete`, since
+its threads have no stream. A manifest without the key lists none.
+
+The browser names a renderer by its host, and a host whose process was lost is
+launched again under the same name, so the recorder counts a process from its
+announce to its release: a release ends it, and an announce or a grant for the
+same name afterwards begins a new one with no rings, so the rings of the first
+never stand for the second. A process released with no ring keeps its reason for
+good (`ended without ever being granted a ring`), as one the process launched
+next under its name could otherwise hide. A process released with rings of which
+no thread ever claimed one has a reason too (`no thread of it claimed a ring`):
+its main thread takes the first ring of its process as soon as V8 exists, so
+rings that were all left unclaimed are rings it could not use, a descriptor it
+could not map or a V8 that was not recording, and whatever the process ran has no
+stream. The claim is read from the rings before the unclaimed ones are removed.
+
+The browser process also says how it fared with the recorder in a file of its
+own, `<recorder socket>.browser-status` (`reb-recording-browser-status-v1`:
+`announces_failed`, `grants_failed`, `grants_short`), written at the moment one
+of them first happens and after each. It is a second path to the same question
+as `processes`, for the requests the recorder never saw, and a verifier given it
+reports a recording complete only when all three are 0. A file that does not
+exist says nothing went wrong; one that cannot be read is a reason.
 
 ## Complete
 
 A stream is whole when all of this holds, and a reader checks it from the files
 alone:
 
-1. The manifest is closed and lists the stream as `ended` or `producer_gone`.
+1. The manifest is closed, lists the stream as `ended` or `producer_gone`, says
+   the producer discarded no words (`discarded_words` 0), and lists no reason,
+   no unlisted stream folder and no thread that found no ring.
+   A recording that holds no stream is not complete: nothing was recorded.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.
 3. The first record is `stream_begin`, its coverage has bits 0 and 1 and no
    `js_uncovered` follows it, and every `checkpoint` and `stream_end` names its
    own index.
 4. Every record is whole. In a `producer_gone` stream the last may be cut short,
-   by the rule for its last word.
+   by the rule for its last word. An `ended` stream's last record is a whole
+   `stream_end`; a stream that says it ended and stops in any other place is not
+   whole.
 5. The decoder consumes every word and every decision, and finds every function,
    module and blob it needs.
 
 Conditions 1 to 4 say the recording kept everything it was given. Condition 5
 says it was given everything.
+
+A reader looks at folders under `streams/` named by digits and at files in them
+named by digits and `.rebr`. Any other name, such as the `.DS_Store` a file
+browser leaves behind, is not part of the recording and is ignored; a digit
+folder or a chunk file the manifest does not list is.
 
 A whole stream still does not tell: the order of racing accesses to shared
 memory, how long the page would have taken unrecorded, and what ran between the

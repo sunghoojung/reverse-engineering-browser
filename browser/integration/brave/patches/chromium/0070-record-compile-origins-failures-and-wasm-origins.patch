@@ -41,10 +41,18 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..7db3f97 100644
+index 386d9fa..7249bbd 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-@@ -49,6 +49,7 @@
+@@ -32,6 +32,7 @@
+ #include <cstdint>
+ #include <limits>
+ #include <memory>
++#include <span>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+@@ -49,6 +50,7 @@
  #include "base/task/thread_pool.h"
  #include "base/time/time.h"
  #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
@@ -52,30 +60,48 @@ index 386d9fa..7db3f97 100644
  #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
-@@ -247,16 +248,67 @@ bool NativeCompiledScriptCaptureEnabled() {
+@@ -247,6 +249,10 @@ bool NativeCompiledScriptCaptureEnabled() {
    return reb::NativeProbeSink::Get().IsArtifactCaptureEnabled();
  }
  
--std::string NativeStringUtf8(v8::Isolate* isolate,
--                             v8::Local<v8::String> value,
--                             const std::size_t size) {
-+// {flags} are V8's WriteUtf8 flags. A name is stored as valid UTF-8, so its
-+// unpaired surrogates become U+FFFD. A source is stored exactly: with no flag
-+// V8 writes each unpaired surrogate as its own three-byte sequence, which is
-+// not valid UTF-8 but is the one encoding that keeps every code unit.
-+std::string NativeStringUtf8(
-+    v8::Isolate* isolate,
-+    v8::Local<v8::String> value,
-+    const std::size_t size,
-+    const int flags = v8::String::WriteFlags::kReplaceInvalidUtf8) {
-   std::string utf8(size, '\0');
-   const std::size_t written =
--      value->WriteUtf8(isolate, utf8.data(), utf8.size(),
--                       v8::String::WriteFlags::kReplaceInvalidUtf8);
-+      value->WriteUtf8(isolate, utf8.data(), utf8.size(), flags);
++// A name is stored as valid UTF-8, so its unpaired surrogates become U+FFFD.
++// A script's text is not converted here: the sink reads it from V8 in chunks
++// and stores each unpaired surrogate as its own three-byte sequence, the one
++// encoding that keeps every code unit.
+ std::string NativeStringUtf8(v8::Isolate* isolate,
+                              v8::Local<v8::String> value,
+                              const std::size_t size) {
+@@ -257,6 +263,79 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
    return written == size ? utf8 : std::string();
  }
  
++// A V8 string the sink reads in chunks. The sink hashes every text and copies
++// one out of V8 only when it sends it, so a very long text that is refused over
++// and over is neither converted nor held here. Reads happen inside the
++// callback that made this object, while the handle is valid.
++class NativeV8StringSource final : public reb::NativeLazyScriptSource {
++ public:
++  NativeV8StringSource(v8::Isolate* isolate, v8::Local<v8::String> value)
++      : isolate_(isolate), value_(value) {}
++
++  std::uint32_t Units() noexcept override {
++    return static_cast<std::uint32_t>(value_->Length());
++  }
++
++  void Read(const std::uint32_t offset,
++            const std::span<char16_t> out) noexcept override {
++    if (out.empty()) {
++      return;
++    }
++    value_->Write(isolate_, offset, static_cast<std::uint32_t>(out.size()),
++                  reinterpret_cast<std::uint16_t*>(out.data()));
++  }
++
++ private:
++  v8::Isolate* const isolate_;
++  const v8::Local<v8::String> value_;
++};
++
 +// The topmost JavaScript frame of the thread that is compiling: the script
 +// whose call made Blink hand V8 this text, and the position of the call. V8
 +// names the creator of eval and Function text itself; the other kinds are
@@ -125,7 +151,7 @@ index 386d9fa..7db3f97 100644
  void CaptureCompiledScript(const v8::CompiledScript& script) {
    ExecutionContext* execution_context = ToExecutionContext(script.context);
    if (!execution_context) {
-@@ -264,21 +316,46 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -264,21 +343,26 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
    }
    reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
    reb::NativeCompiledScript compiled;
@@ -146,33 +172,14 @@ index 386d9fa..7db3f97 100644
    v8::Isolate* isolate = v8::Isolate::GetCurrent();
 -  compiled.source_length = script.source->Utf8Length(isolate);
 -  if (compiled.source_length == 0) {
+-    return;
 +  // A refused eval of something that is not a string has no text: that is
-+  // still a refusal worth recording, with no length and no source.
-+  std::string source;
++  // still a refusal worth recording, with no source. Every text that is a
++  // string is handed over as it is in V8, an empty one included: the sink
++  // hashes it in chunks at any length and copies it only if it sends it.
++  NativeV8StringSource text(isolate, script.source);
 +  if (!script.source.IsEmpty()) {
-+    compiled.source_length = script.source->Utf8Length(isolate);
-+    // Every source is converted and hashed, at any length. The copy lives for
-+    // this call only; the sink decides whether it is sent.
-+    if (compiled.source_length != 0) {
-+      source = NativeStringUtf8(isolate, script.source, compiled.source_length,
-+                                v8::String::WriteFlags::kNone);
-+      // The UTF-8 above holds each lone surrogate as its own three-byte
-+      // sequence, so it is not valid UTF-8 and the digest is over exactly
-+      // these bytes. The count and first index say where; only two-byte text
-+      // can have one.
-+      v8::String::ValueView view(isolate, script.source);
-+      if (!view.is_one_byte()) {
-+        const reb::NativeLoneSurrogates lone = reb::NativeFindLoneSurrogates(
-+            UNSAFE_BUFFERS(std::u16string_view(
-+                reinterpret_cast<const char16_t*>(view.data16()),
-+                static_cast<std::size_t>(view.length()))));
-+        compiled.lone_surrogate_count = lone.count;
-+        compiled.first_lone_surrogate_index = lone.first_index;
-+      }
-+    }
-+  }
-+  if (succeeded && compiled.source_length == 0) {
-     return;
++    compiled.lazy_source = &text;
    }
 -  // Every source is converted and hashed, at any length. The copy lives for
 -  // this call only; the sink decides whether it is sent.
@@ -181,7 +188,7 @@ index 386d9fa..7db3f97 100644
    std::string script_url;
    if (!script.name.IsEmpty()) {
      const std::size_t size = script.name->Utf8Length(isolate);
-@@ -296,7 +373,29 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -296,11 +380,32 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
        static_cast<std::uint32_t>(script.creator_script_id);
    compiled.creator_position =
        static_cast<std::uint32_t>(script.creator_position);
@@ -211,60 +218,249 @@ index 386d9fa..7db3f97 100644
    compiled.script_url = script_url;
    compiled.context_url = context_url;
    compiled.is_document = execution_context->IsWindow();
-@@ -1205,16 +1304,34 @@ void ProbeWasmDispatchLimits() noexcept {
+-  compiled.source = base::as_byte_span(source);
+   sink.RecordCompiledScript(compiled);
+ }
+ 
+@@ -1205,22 +1310,109 @@ void ProbeWasmDispatchLimits() noexcept {
    }
  }
  
-+// How V8 came to hold the module, as the capture names it. The first three are
-+// the JavaScript calls that hand it the bytes; the others have no such call.
-+reb::NativeArtifactCaptureOrigin NativeWasmCaptureOrigin(
-+    const v8::WasmModuleBytesOrigin origin) {
-+  switch (origin) {
-+    case v8::WasmModuleBytesOrigin::kCompile:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyCompile;
-+    case v8::WasmModuleBytesOrigin::kModule:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyModule;
-+    case v8::WasmModuleBytesOrigin::kInstantiate:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyInstantiate;
-+    case v8::WasmModuleBytesOrigin::kStreaming:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyStreaming;
-+    case v8::WasmModuleBytesOrigin::kEmbedderCompile:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile;
-+    case v8::WasmModuleBytesOrigin::kImported:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyImported;
-+    case v8::WasmModuleBytesOrigin::kDeserialized:
-+      return reb::NativeArtifactCaptureOrigin::kWebAssemblyDeserialized;
-+  }
-+  return reb::NativeArtifactCaptureOrigin::kWebAssemblyEmbedderCompile;
-+}
-+
- void CaptureWasmModuleBytes(v8::Local<v8::Context> context,
-                             const v8::WasmModuleBytesOrigin origin,
-                             const std::uint8_t* bytes,
-                             const std::size_t size) {
+-void CaptureWasmModuleBytes(v8::Local<v8::Context> context,
+-                            const v8::WasmModuleBytesOrigin origin,
+-                            const std::uint8_t* bytes,
+-                            const std::size_t size) {
 -  const auto capture_origin =
 -      origin == v8::WasmModuleBytesOrigin::kCompile
 -          ? reb::NativeArtifactCaptureOrigin::kWebAssemblyCompile
 -      : origin == v8::WasmModuleBytesOrigin::kModule
 -          ? reb::NativeArtifactCaptureOrigin::kWebAssemblyModule
 -          : reb::NativeArtifactCaptureOrigin::kWebAssemblyInstantiate;
-+  const auto capture_origin = NativeWasmCaptureOrigin(origin);
-   if (bytes != nullptr && size > 0) {
-     reb::NativeProbeSink::Get().ObserveCapturedWasmModule(
-         UNSAFE_BUFFERS(base::span<const std::uint8_t>(bytes, size)));
+-  if (bytes != nullptr && size > 0) {
+-    reb::NativeProbeSink::Get().ObserveCapturedWasmModule(
+-        UNSAFE_BUFFERS(base::span<const std::uint8_t>(bytes, size)));
++// How V8 came to hold the module's bytes, as the record names it. The first
++// three are the JavaScript calls that hand it the bytes; the others have no
++// such call.
++reb::NativeCompiledScriptOrigin NativeWasmRecordOrigin(
++    const v8::WasmModuleBytesOrigin origin) {
++  switch (origin) {
++    case v8::WasmModuleBytesOrigin::kCompile:
++      return reb::NativeCompiledScriptOrigin::kWasmCompile;
++    case v8::WasmModuleBytesOrigin::kModule:
++      return reb::NativeCompiledScriptOrigin::kWasmModule;
++    case v8::WasmModuleBytesOrigin::kInstantiate:
++      return reb::NativeCompiledScriptOrigin::kWasmInstantiate;
++    case v8::WasmModuleBytesOrigin::kStreaming:
++      return reb::NativeCompiledScriptOrigin::kWasmStreaming;
++    case v8::WasmModuleBytesOrigin::kEmbedderCompile:
++      return reb::NativeCompiledScriptOrigin::kWasmEmbedderCompile;
++    case v8::WasmModuleBytesOrigin::kImported:
++      return reb::NativeCompiledScriptOrigin::kWasmImported;
++    case v8::WasmModuleBytesOrigin::kDeserialized:
++      return reb::NativeCompiledScriptOrigin::kWasmDeserialized;
++    case v8::WasmModuleBytesOrigin::kValidate:
++      return reb::NativeCompiledScriptOrigin::kWasmValidate;
++  }
++  return reb::NativeCompiledScriptOrigin::kWasmEmbedderCompile;
++}
++
++// What became of the bytes. A module that did not decode keeps outcome 1, the
++// slot a script's syntax error uses; the record names it by its kind.
++reb::NativeCompiledScriptOutcome NativeWasmRecordOutcome(
++    const v8::WasmModuleOutcome outcome) {
++  switch (outcome) {
++    case v8::WasmModuleOutcome::kCompiled:
++      return reb::NativeCompiledScriptOutcome::kCompiled;
++    case v8::WasmModuleOutcome::kInvalid:
++      return reb::NativeCompiledScriptOutcome::kSyntaxError;
++    case v8::WasmModuleOutcome::kBlocked:
++      return reb::NativeCompiledScriptOutcome::kBlocked;
++    case v8::WasmModuleOutcome::kFailed:
++      return reb::NativeCompiledScriptOutcome::kFailed;
++    case v8::WasmModuleOutcome::kValidated:
++      return reb::NativeCompiledScriptOutcome::kValidated;
++  }
++  return reb::NativeCompiledScriptOutcome::kFailed;
++}
++
++// V8 asks this before it reads, copies or builds anything for a module it was
++// handed, so a session that records nothing pays two atomic loads per module.
++bool NativeWasmModuleObservationEnabled() {
++  return reb::NativeProbeSink::Get().IsWasmModuleObservationEnabled();
++}
++
++// One record for every set of module bytes V8 is handed, whatever became of
++// them: compiled, refused, invalid, validated, failed or aborted. V8 reports
++// each load, including the second of bytes it already holds; the sink knows
++// whether it already sent them and keeps one copy of the bytes.
++void CaptureWasmModuleBytes(const v8::WasmModuleReport& report) {
++  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
++  // The br_table sampler learns of every module that has a module object, as
++  // it did when the callback fired after compile authorization.
++  if (report.outcome == v8::WasmModuleOutcome::kCompiled &&
++      report.bytes != nullptr && report.size > 0) {
++    sink.ObserveCapturedWasmModule(
++        UNSAFE_BUFFERS(base::span<const std::uint8_t>(report.bytes, report.size)));
+   }
+-  CaptureGeneratedSource(context, reb::NativeArtifactKind::kWasm, capture_origin,
+-                         UNSAFE_BUFFERS(base::span(bytes, size)));
++  if (!sink.IsArtifactCaptureEnabled()) {
++    return;
++  }
++  ExecutionContext* execution_context = ToExecutionContext(report.context);
++  if (!execution_context) {
++    return;
++  }
++  v8::Isolate* isolate = v8::Isolate::GetCurrent();
++  reb::NativeCompiledScript compiled;
++  compiled.kind = reb::NativeCompiledScriptKind::kWasmModule;
++  compiled.outcome = NativeWasmRecordOutcome(report.outcome);
++  compiled.origin = NativeWasmRecordOrigin(report.origin);
++  compiled.script_id =
++      report.script_id > 0 ? static_cast<std::uint32_t>(report.script_id) : 0;
++  compiled.execution_context_id = StableExecutionContextId(*execution_context);
++  compiled.frame_id = StableFrameId(*execution_context);
++  // The script that made the call, when one did. Modules the embedder
++  // compiled, imported or rebuilt from a cache have no calling script.
++  NativeCompileCreator(isolate, compiled.creator_script_id,
++                       compiled.creator_position);
++  if (ScriptState* script_state =
++          ScriptState::MaybeFrom(isolate, report.context)) {
++    const int world_id = script_state->World().GetWorldId();
++    if (world_id >= 0) {
++      compiled.world_id = static_cast<std::uint32_t>(world_id);
++    }
++  }
++  const std::string context_url = execution_context->Url().GetString().Utf8();
++  compiled.context_url = context_url;
++  compiled.is_document = execution_context->IsWindow();
++  if (report.bytes != nullptr && report.size > 0) {
++    compiled.source = UNSAFE_BUFFERS(
++        std::span<const std::uint8_t>(report.bytes, report.size));
++  }
++  if (report.message != nullptr && report.message_size > 0) {
++    compiled.error_message =
++        std::string_view(report.message, report.message_size);
++  }
++  sink.RecordCompiledScript(compiled);
+ }
+ 
+ struct PendingRuntimeBuffer {
+@@ -1604,6 +1796,40 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
+ 
+ }  // namespace
+ 
++void V8Initializer::RecordOversizedScript(
++    ExecutionContext& execution_context,
++    reb::NativeLazyScriptSource& source,
++    const std::string_view script_url,
++    const std::uint32_t start_line,
++    const std::uint32_t start_column,
++    const std::int32_t world_id) {
++  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
++  if (!sink.IsArtifactCaptureEnabled()) {
++    return;
++  }
++  reb::NativeCompiledScript compiled;
++  compiled.kind = reb::NativeCompiledScriptKind::kScript;
++  compiled.outcome = reb::NativeCompiledScriptOutcome::kFailed;
++  compiled.execution_context_id = StableExecutionContextId(execution_context);
++  compiled.frame_id = StableFrameId(execution_context);
++  compiled.start_line = start_line;
++  compiled.start_column = start_column;
++  if (world_id >= 0) {
++    compiled.world_id = static_cast<std::uint32_t>(world_id);
++  }
++  NativeCompileCreator(execution_context.GetIsolate(),
++                       compiled.creator_script_id, compiled.creator_position);
++  compiled.lazy_source = &source;
++  compiled.script_url = script_url;
++  const std::string context_url = execution_context.Url().GetString().Utf8();
++  compiled.context_url = context_url;
++  compiled.is_document = execution_context.IsWindow();
++  std::string handler_attribute;
++  reb::NativeApplyCompiledScriptOrigin(
++      compiled, reb::NativeCompiledScriptScope::Current(), handler_attribute);
++  sink.RecordCompiledScript(compiled);
++}
++
+ void V8Initializer::MessageHandlerInMainThread(v8::Local<v8::Message> message,
+                                                v8::Local<v8::Value> data) {
+   DCHECK(IsMainThread());
+@@ -2243,7 +2469,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+       CaptureWasmCallIndirectDispatch, NativeWasmCallIndirectDispatchEnabled);
+   isolate->SetCompiledScriptCallback(CaptureCompiledScript,
+                                      NativeCompiledScriptCaptureEnabled);
+-  isolate->SetWasmModuleBytesCallback(CaptureWasmModuleBytes);
++  isolate->SetWasmModuleBytesCallback(CaptureWasmModuleBytes,
++                                       NativeWasmModuleObservationEnabled);
+   isolate->SetWasmBrTableDispatchCallback(CaptureWasmBrTableDispatch,
+                                         NativeWasmBrTableDispatchEnabled);
+   isolate->SetWasmGuestDispatchCallback(
+diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
+index 7a85620..92ef659 100644
+--- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
++++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
+@@ -26,11 +26,18 @@
+ #ifndef THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_V8_INITIALIZER_H_
+ #define THIRD_PARTY_BLINK_RENDERER_BINDINGS_CORE_V8_V8_INITIALIZER_H_
+ 
++#include <cstdint>
++#include <string_view>
++
+ #include "third_party/blink/renderer/core/core_export.h"
+ #include "third_party/blink/renderer/platform/wtf/allocator/allocator.h"
+ #include "v8/include/v8-callbacks.h"
+ #include "v8/include/v8.h"
+ 
++namespace reb {
++class NativeLazyScriptSource;
++}  // namespace reb
++
+ namespace blink {
+ 
+ class ExecutionContext;
+@@ -94,6 +101,17 @@ class CORE_EXPORT V8Initializer {
+       v8::Local<v8::Promise::Resolver> resolver,
+       v8::Local<v8::Value> compilation_result,
+       v8::WasmAsyncSuccess success);
++
++  // Records a script V8 was never asked to compile because its text is too long
++  // for a V8 string. V8's compile callback cannot fire for it, but the page
++  // still ran a script, so the failed compile is recorded here, with the text
++  // read in chunks from {source}.
++  static void RecordOversizedScript(ExecutionContext&,
++                                    reb::NativeLazyScriptSource& source,
++                                    std::string_view script_url,
++                                    std::uint32_t start_line,
++                                    std::uint32_t start_column,
++                                    std::int32_t world_id);
+ };
+ 
+ }  // namespace blink
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
-index 6a843e5..cd64945 100644
+index 6a843e5..3e03966 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
-@@ -29,6 +29,7 @@
+@@ -26,9 +26,16 @@
+ #include "third_party/blink/renderer/bindings/core/v8/v8_script_runner.h"
+ #include "brave/components/reverse_engineering_browser/renderer/native_worker_observation_blink.h"
+ 
++#include <cstddef>
++#include <cstdint>
++#include <span>
++#include <string>
++
  #include "base/feature_list.h"
  #include "base/metrics/histogram_functions.h"
  #include "base/time/time.h"
++#include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
 +#include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_worker_source_sink.h"
  #include "build/build_config.h"
-@@ -384,6 +385,30 @@ int GetMicrotasksScopeDepth(v8::Isolate* isolate,
+@@ -384,6 +391,61 @@ int GetMicrotasksScopeDepth(v8::Isolate* isolate,
    return v8::MicrotasksScope::GetCurrentDepth(isolate);
  }
  
@@ -285,20 +481,51 @@ index 6a843e5..cd64945 100644
 +      return reb::NativeCompiledScriptOrigin::kJavascriptUrl;
 +    case ScriptSourceLocationType::kInternal:
 +    case ScriptSourceLocationType::kInspector:
-+      return reb::NativeCompiledScriptOrigin::kEmbedder;
++    // Blink names no location for what an extension or an injected script
++    // runs, which is the embedder's, not an unknown origin.
 +    case ScriptSourceLocationType::kUnknown:
-+      break;
++      return reb::NativeCompiledScriptOrigin::kEmbedder;
 +  }
-+  return reb::NativeCompiledScriptOrigin::kUnknown;
++  return reb::NativeCompiledScriptOrigin::kEmbedder;
 +}
++
++// A page's script text read in chunks from Blink's string, so a script too
++// long for V8 is hashed without being copied.
++class NativeParkableStringSource final : public reb::NativeLazyScriptSource {
++ public:
++  explicit NativeParkableStringSource(const ParkableString& text)
++      : text_(text.ToString()) {}
++
++  std::uint32_t Units() noexcept override { return text_.length(); }
++
++  void Read(const std::uint32_t offset,
++            const std::span<char16_t> out) noexcept override {
++    if (text_.Is8Bit()) {
++      const base::span<const LChar> units =
++          text_.Span8().subspan(offset, out.size());
++      for (std::size_t i = 0; i < out.size(); ++i) {
++        out[i] = units[i];
++      }
++    } else {
++      const base::span<const UChar> units =
++          text_.Span16().subspan(offset, out.size());
++      for (std::size_t i = 0; i < out.size(); ++i) {
++        out[i] = units[i];
++      }
++    }
++  }
++
++ private:
++  const String text_;
++};
 +
  }  // namespace
  
  v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
-@@ -399,6 +424,13 @@ v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
-     return v8::Local<v8::Script>();
-   }
- 
+@@ -394,7 +456,28 @@ v8::MaybeLocal<v8::Script> V8ScriptRunner::CompileScript_ChromiumImpl(
+     v8::ScriptCompiler::NoCacheReason no_cache_reason,
+     bool can_use_crowdsourced_compile_hints) {
+   v8::Isolate* isolate = script_state->GetIsolate();
 +  // Names where this text came from for the compile callback V8 makes before
 +  // the compiling call returns. A fetched script carries the request that
 +  // loaded it, the one the network records use.
@@ -306,10 +533,25 @@ index 6a843e5..cd64945 100644
 +      NativeCompiledScriptOriginOf(classic_script.SourceLocationType()),
 +      classic_script.RebFetchRequestId());
 +
-   const String& file_name = classic_script.SourceUrl();
-   const TextPosition& script_start_position = classic_script.StartPosition();
- 
-@@ -467,6 +499,10 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
+   if (classic_script.SourceText().length() >= v8::String::kMaxLength) {
++    // V8 is never asked, so its compile callback never fires. The page still
++    // ran a script, so the failure is recorded here with the whole text.
++    if (ExecutionContext* execution_context =
++            ExecutionContext::From(script_state)) {
++      NativeParkableStringSource source(classic_script.SourceText());
++      const std::string url = classic_script.SourceUrl().Utf8();
++      V8Initializer::RecordOversizedScript(
++          *execution_context, source, url,
++          static_cast<std::uint32_t>(
++              classic_script.StartPosition().line_.ZeroBasedInt()),
++          static_cast<std::uint32_t>(
++              classic_script.StartPosition().column_.ZeroBasedInt()),
++          script_state->World().GetWorldId());
++    }
+     V8ThrowException::ThrowError(isolate, "Source file too large.");
+     return v8::Local<v8::Script>();
+   }
+@@ -467,6 +550,10 @@ v8::MaybeLocal<v8::Module> V8ScriptRunner::CompileModule_ChromiumImpl(
      v8::ScriptCompiler::CompileOptions compile_options,
      v8::ScriptCompiler::NoCacheReason no_cache_reason,
      const ReferrerScriptInfo& referrer_info) {

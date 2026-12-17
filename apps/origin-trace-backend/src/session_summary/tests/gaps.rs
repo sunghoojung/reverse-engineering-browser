@@ -72,6 +72,7 @@ fn unshared_service_worker_decisions_have_their_own_meaning() {
     std::fs::write(&store, lines.join("\n") + "\n").unwrap();
     let state = CaptureState {
         instance_id: "1:2",
+        store: &store,
         capture_mode: "live",
         broker_connected: true,
         capture_stopped: false,

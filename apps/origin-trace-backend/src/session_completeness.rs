@@ -1,0 +1,450 @@
+//! Whether a stored session holds everything its capture produced, decided
+//! once from the files on disk (protocol/capture-completeness-v1.md).
+//!
+//! The verdict is `complete` only when every record that could prove it is
+//! present and agrees: the broker's and the receiver's stop records say they
+//! stopped, nothing was dropped or refused, every stream the browser opened
+//! reported its final counts and those counts add up to what the store holds.
+//! Anything missing makes the verdict `incomplete` with a cause that names
+//! the count, the process or stream and the evidence it touches; what the
+//! capture left out on purpose is named as an exclusion and does not.
+//!
+//! A cause is a `loss` when evidence is proven absent, `unproven` when a
+//! record needed to show completeness is missing (so nothing can be claimed),
+//! and an `exclusion` when the omission was a setting. `unproven` can never
+//! read as complete: a session that predates these records is `incomplete`
+//! for that reason alone.
+use crate::event_index::{Ends, Totals};
+use serde_json::{Map, Value, json};
+
+mod broker;
+pub mod files;
+mod receiver;
+mod streams;
+#[cfg(test)]
+mod tests;
+
+pub use files::Files;
+
+pub const SCHEMA: &str = "reb-capture-completeness-v1";
+/// Streams and reasons a cause lists by name; it says how many it left out.
+const LISTED: usize = 16;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Certainty {
+    Loss,
+    Unproven,
+    Exclusion,
+}
+
+impl Certainty {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Loss => "loss",
+            Self::Unproven => "unproven",
+            Self::Exclusion => "exclusion",
+        }
+    }
+}
+
+/// One reason the verdict is not `complete`.
+#[derive(Clone, Debug)]
+pub struct Cause {
+    code: &'static str,
+    certainty: Certainty,
+    message: String,
+    count: Option<u64>,
+    detail: Map<String, Value>,
+}
+
+impl Cause {
+    fn new(code: &'static str, certainty: Certainty, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            certainty,
+            message: message.into(),
+            count: None,
+            detail: Map::new(),
+        }
+    }
+
+    fn count(mut self, count: u64) -> Self {
+        self.count = Some(count);
+        self
+    }
+
+    fn with(mut self, key: &str, value: Value) -> Self {
+        self.detail.insert(key.to_owned(), value);
+        self
+    }
+
+    fn json(&self) -> Value {
+        let mut cause = json!({"code": self.code, "certainty": self.certainty.name(),
+            "message": self.message});
+        if let Some(count) = self.count {
+            cause["count"] = json!(count.to_string());
+        }
+        for (key, value) in &self.detail {
+            cause[key] = value.clone();
+        }
+        cause
+    }
+}
+
+/// How far the event index reaches, so a verdict over a part of the store
+/// says so.
+#[derive(Clone, Debug, Default)]
+pub struct IndexState {
+    pub present: bool,
+    pub caught_up: bool,
+    pub indexed_to: u64,
+    pub scanned_to: u64,
+    pub file_end: u64,
+    /// Why the index cannot read past `indexed_to`, when it cannot.
+    pub stopped: Option<String>,
+}
+
+/// Everything the verdict reads. The index parts come from the event index at
+/// one position, the files from the session folder.
+pub struct Inputs<'a> {
+    pub files: &'a Files,
+    pub totals: &'a Totals,
+    pub ends: &'a Ends,
+    /// Capture exclusions by what they left out, summed over classes.
+    pub exclusions: &'a [(&'static str, u64)],
+    /// `artifact_capture_failed` reasons the capture leaves out on purpose,
+    /// and those that are failures.
+    pub left_out: &'a [(String, u64)],
+    pub failures: &'a [(String, u64)],
+    pub content: &'a [(String, String, u64)],
+    pub index: &'a IndexState,
+    /// The backend sees a live broker, whatever the lock says.
+    pub broker_connected: bool,
+}
+
+/// A count as the HTTP contract writes one.
+fn text(count: u64) -> String {
+    count.to_string()
+}
+
+/// A bounded list of `{session_id, process_id, ...}` objects.
+fn listed(items: Vec<Value>) -> (Value, u64) {
+    let omitted = items.len().saturating_sub(LISTED) as u64;
+    (Value::Array(items.into_iter().take(LISTED).collect()), omitted)
+}
+
+fn plural(count: u64, one: &str, many: &str) -> String {
+    format!("{count} {}", if count == 1 { one } else { many })
+}
+
+fn exclusions(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    for (label, count) in inputs.exclusions {
+        causes.push(
+            Cause::new(
+                "capture_exclusion",
+                Certainty::Exclusion,
+                format!(
+                    "{} of {label} were counted instead of recorded, on purpose; the count is kept. This is a named exclusion, not a loss.",
+                    text(*count)
+                ),
+            )
+            .count(*count)
+            .with("kind", json!(label)),
+        );
+    }
+    if !inputs.left_out.is_empty() {
+        let total = inputs
+            .left_out
+            .iter()
+            .fold(0u64, |sum, (_, count)| sum.saturating_add(*count));
+        let (reasons, omitted) = listed(
+            inputs
+                .left_out
+                .iter()
+                .map(|(reason, count)| json!({"reason": reason, "count": text(*count)}))
+                .collect(),
+        );
+        causes.push(
+            Cause::new(
+                "buffers_left_out",
+                Certainty::Exclusion,
+                "Buffers the capture leaves out on purpose were counted, not stored. This is a named exclusion, not a loss.",
+            )
+            .count(total)
+            .with("reasons", reasons)
+            .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+    let failed = inputs.failures;
+    if !failed.is_empty() {
+        let total = failed
+            .iter()
+            .fold(0u64, |sum, (_, count)| sum.saturating_add(*count));
+        let (reasons, omitted) = listed(
+            failed
+                .iter()
+                .map(|(reason, count)| json!({"reason": reason, "count": text(*count)}))
+                .collect(),
+        );
+        causes.push(
+            Cause::new(
+                "artifact_capture_failed",
+                Certainty::Loss,
+                format!(
+                    "{} artifact captures failed, so those bytes are not stored. The record of each failure is in the event store.",
+                    text(total)
+                ),
+            )
+            .count(total)
+            .with("reasons", reasons)
+            .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+    for (category, reason, count) in inputs.content {
+        causes.push(
+            Cause::new(
+                "request_content_not_retained",
+                Certainty::Loss,
+                format!(
+                    "{} {category} bodies were not retained ({reason}); their requests are recorded without the content.",
+                    text(*count)
+                ),
+            )
+            .count(*count)
+            .with("category", json!(category))
+            .with("reason", json!(reason)),
+        );
+    }
+}
+
+/// What the store's own totals say was lost, whatever the stop records say.
+fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
+    let totals = inputs.totals;
+    if let Some(error) = &inputs.index.stopped {
+        causes.push(
+            Cause::new(
+                "store_unreadable",
+                Certainty::Loss,
+                format!(
+                    "The event store cannot be read past byte {}: {error}. Records after it are not counted in this verdict.",
+                    inputs.index.indexed_to
+                ),
+            )
+            .with("indexed_to", json!(text(inputs.index.indexed_to))),
+        );
+    } else if inputs.index.present && !inputs.index.caught_up {
+        causes.push(
+            Cause::new(
+                "index_behind",
+                Certainty::Unproven,
+                format!(
+                    "The event index covers {} of {} bytes of the store, so the counts below describe a part of it. Ask again in a moment.",
+                    text(inputs.index.indexed_to),
+                    text(inputs.index.file_end)
+                ),
+            )
+            .with("indexed_to", json!(text(inputs.index.indexed_to)))
+            .with("file_end", json!(text(inputs.index.file_end))),
+        );
+    }
+    if totals.malformed_lines > 0 {
+        causes.push(
+            Cause::new(
+                "malformed_records",
+                Certainty::Loss,
+                format!(
+                    "{} stored lines are not valid events and are not counted as evidence.",
+                    text(totals.malformed_lines)
+                ),
+            )
+            .count(totals.malformed_lines),
+        );
+    }
+    if totals.queue_drops_saturated || totals.sequence_gaps_saturated {
+        causes.push(Cause::new(
+            "counters_saturated",
+            Certainty::Unproven,
+            "A drop or gap counter reached its limit, so the totals are a floor and the real loss is not known.",
+        ));
+    }
+    let named: u64 = totals.named_gaps.iter().map(|gap| gap.count).sum();
+    let marker_drops = totals.queue_drops.saturating_sub(named);
+    let reported_drops: u64 = inputs
+        .ends
+        .reported
+        .iter()
+        .fold(0, |sum, stream| sum.saturating_add(stream.end.drops));
+    let drops = marker_drops.max(reported_drops);
+    if drops > 0 {
+        let (processes, omitted) = listed(
+            inputs
+                .ends
+                .reported
+                .iter()
+                .filter(|stream| stream.end.drops > 0)
+                .map(|stream| {
+                    json!({"session_id": text(stream.session), "process_id": stream.end.process,
+                        "count": text(stream.end.drops)})
+                })
+                .collect(),
+        );
+        causes.push(
+            Cause::new(
+                "queue_drops",
+                Certainty::Loss,
+                format!(
+                    "{} events were dropped because a queue was full and are missing from this store. The drop markers in the store say where.",
+                    text(drops)
+                ),
+            )
+            .count(drops)
+            .with("streams", processes)
+            .with("streams_omitted", json!(text(omitted))),
+        );
+    }
+    for gap in &totals.named_gaps {
+        causes.push(
+            Cause::new(
+                "named_gap",
+                Certainty::Loss,
+                format!(
+                    "{} {} records were not kept ({}). The store holds a gap marker for each.",
+                    text(gap.count),
+                    gap.category,
+                    gap.reason
+                ),
+            )
+            .count(gap.count)
+            .with("category", json!(gap.category))
+            .with("reason", json!(gap.reason)),
+        );
+    }
+    let refused: u64 = totals
+        .broker_refusals
+        .iter()
+        .fold(0, |sum, refusal| sum.saturating_add(refusal.count));
+    if refused > 0 {
+        let (reasons, omitted) = listed(
+            totals
+                .broker_refusals
+                .iter()
+                .map(|refusal| {
+                    json!({"category": refusal.category, "reason": refusal.reason,
+                        "count": text(refusal.count)})
+                })
+                .collect(),
+        );
+        causes.push(
+            Cause::new(
+                "broker_refusals",
+                Certainty::Loss,
+                format!(
+                    "The broker refused {} at validation; only a broker_refusal record stands in for each.",
+                    plural(refused, "record", "records")
+                ),
+            )
+            .count(refused)
+            .with("reasons", reasons)
+            .with("reasons_omitted", json!(text(omitted))),
+        );
+    }
+}
+
+/// The verdict and its causes, in the answer's shape.
+pub fn assess(inputs: &Inputs<'_>) -> Value {
+    let mut causes = Vec::new();
+    let broker = broker::assess(inputs, &mut causes);
+    stored_losses(inputs, &mut causes);
+    let streams = streams::assess(inputs, &broker, &mut causes);
+    let receiver = receiver::assess(inputs, &mut causes);
+    exclusions(inputs, &mut causes);
+    broker::configuration(inputs, &mut causes);
+    causes.sort_by_key(|cause| (cause.certainty, cause.code));
+    let verdict = if causes
+        .iter()
+        .any(|cause| cause.certainty != Certainty::Exclusion)
+    {
+        "incomplete"
+    } else if causes.is_empty() {
+        "complete"
+    } else {
+        "complete_with_named_exclusions"
+    };
+    let count = |certainty| causes.iter().filter(|cause| cause.certainty == certainty).count();
+    json!({
+        "protocol_version": 1,
+        "schema": SCHEMA,
+        "verdict": verdict,
+        "capture": broker.state_name(),
+        "summary": {
+            "losses": count(Certainty::Loss).to_string(),
+            "unproven": count(Certainty::Unproven).to_string(),
+            "exclusions": count(Certainty::Exclusion).to_string(),
+        },
+        "causes": causes.iter().map(Cause::json).collect::<Vec<_>>(),
+        "streams": streams,
+        "broker": broker.json(),
+        "receiver": receiver,
+        "sources": sources(inputs.files),
+    })
+}
+
+/// A compact form for the session summary: the verdict, the codes that decide
+/// it and where the whole answer is.
+pub fn digest(full: &Value) -> Value {
+    let codes = |certainty: &str| -> Vec<Value> {
+        let mut seen = Vec::new();
+        for cause in full["causes"].as_array().into_iter().flatten() {
+            if cause["certainty"] == certainty && !seen.contains(&cause["code"]) {
+                seen.push(cause["code"].clone());
+            }
+        }
+        seen
+    };
+    json!({
+        "verdict": full["verdict"],
+        "capture": full["capture"],
+        "losses": codes("loss"),
+        "unproven": codes("unproven"),
+        "exclusions": codes("exclusion"),
+        "read": "get_session_completeness",
+    })
+}
+
+fn source(record: &files::Record) -> Value {
+    match record {
+        files::Record::Absent => json!({"state": "absent"}),
+        files::Record::Unreadable(why) => json!({"state": "unreadable", "reason": why}),
+        files::Record::Present(_) => json!({"state": "present"}),
+    }
+}
+
+fn sources(files: &Files) -> Value {
+    json!({
+        "broker_stop": source(&files.broker_stop),
+        "receiver_stop": source(&files.receiver_stop),
+        "configuration": source(&files.configuration),
+        "clear_journal": match &files.clears {
+            None => json!({"state": "absent"}),
+            Some(clears) => json!({"state": "present", "clears": text(clears.clears),
+                "events_bytes": text(clears.event_bytes), "damaged": clears.damaged}),
+        },
+    })
+}
+
+/// The answer for a session with no event store at all.
+pub fn no_store() -> Value {
+    json!({
+        "protocol_version": 1,
+        "schema": SCHEMA,
+        "verdict": "incomplete",
+        "capture": "unknown",
+        "summary": {"losses": "0", "unproven": "1", "exclusions": "0"},
+        "causes": [Cause::new(
+            "no_event_store",
+            Certainty::Unproven,
+            "There is no event store for this session, so nothing can be shown complete.",
+        ).json()],
+        "streams": {"reported": "0", "unreported": "0", "listed": [], "omitted": "0"},
+    })
+}

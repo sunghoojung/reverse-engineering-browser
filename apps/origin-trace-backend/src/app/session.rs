@@ -99,6 +99,7 @@ impl App {
             .await?;
         let indexes = self.indexes.clone();
         let artifacts = self.options.artifacts.clone();
+        let store = self.options.store.clone();
         let instance = self.instance_id.clone();
         let mut summary = self
             .blocking(move || {
@@ -110,6 +111,7 @@ impl App {
                     &artifacts,
                     &session_summary::CaptureState {
                         instance_id: &instance,
+                        store: &store,
                         capture_mode: state.0,
                         broker_connected: state.1,
                         capture_stopped: state.2,
@@ -127,6 +129,36 @@ impl App {
         // bytes: an answer counted mid-store never revalidates as
         // the complete one.
         Ok(tagged_json(&summary, headers, ""))
+    }
+    /// Whether the stored session holds everything its capture produced, from
+    /// the files on disk (session_completeness).
+    pub(super) async fn session_completeness_route(
+        &self,
+        q: Query,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        if !q.0.is_empty() {
+            return Err(Error::bad("Session completeness takes no query parameters"));
+        }
+        let broker_connected = self.capture_view().state.broker_running();
+        let indexes = self.indexes.clone();
+        let (store, artifacts) = (self.options.store.clone(), self.options.artifacts.clone());
+        let verdict = self
+            .blocking(move || {
+                let mut indexes = indexes
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                session_summary::completeness(
+                    &mut indexes,
+                    &store,
+                    &artifacts,
+                    broker_connected,
+                    std::time::Instant::now() + session_summary::FOLD,
+                )
+            })
+            .await?;
+        // Read from the stores in a few rows, so it is tagged by its bytes.
+        Ok(tagged_json(&verdict, headers, ""))
     }
     /// The browser tools act only on this backend's own live capture.
     pub(super) fn live_only(&self, nothing: &str) -> Result<()> {

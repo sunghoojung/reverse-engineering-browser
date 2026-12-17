@@ -3,8 +3,9 @@
 
 /// The second layout adds the gap totals, the third the summary's counts,
 /// the fourth the debugger threads, the fifth their counts per kind, the
-/// sixth the broker refusals, the seventh the flow graph's record kind.
-pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/7";
+/// sixth the broker refusals, the seventh the flow graph's record kind, the
+/// eighth the browser's per-stream end records.
+pub(super) const EVENTS_FORMAT: &str = "reb-event-index-v1/8";
 pub(super) const EDGES_FORMAT: &str = "reb-edge-index-v1";
 pub(super) const PROFILES_FORMAT: &str = "reb-signal-profile-index-v1";
 
@@ -31,6 +32,13 @@ pub(crate) const EVENT_SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS broker_refusals(ordinal INTEGER PRIMARY KEY,
         category TEXT NOT NULL, reason TEXT NOT NULL, count INTEGER NOT NULL,
         UNIQUE(category, reason));
+    -- The browser's newest end record of each stream
+    -- (protocol/capture-completeness-v1.md): `process` is the stream it ends,
+    -- `reason` the payload's number, `records` how many ends named the stream.
+    CREATE TABLE IF NOT EXISTS capture_ends(session INTEGER NOT NULL, process INTEGER NOT NULL,
+        first INTEGER NOT NULL, last INTEGER NOT NULL, drops INTEGER NOT NULL,
+        burned INTEGER NOT NULL, refused INTEGER NOT NULL, reason INTEGER NOT NULL,
+        records INTEGER NOT NULL, PRIMARY KEY(session, process)) WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS totals(id INTEGER PRIMARY KEY CHECK (id = 0),
         drops INTEGER NOT NULL, drops_saturated INTEGER NOT NULL, malformed INTEGER NOT NULL,
         events INTEGER NOT NULL DEFAULT 0, first_ns INTEGER, last_ns INTEGER);

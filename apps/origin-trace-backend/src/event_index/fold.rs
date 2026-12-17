@@ -252,6 +252,42 @@ fn thread_record(transaction: &Transaction<'_>, event: &Value, start: u64) -> Re
     Ok(())
 }
 
+/// A valid end record keeps the newest account of its stream: counters only
+/// grow, so the end with the highest last sequence is the one that counts, and
+/// a later end of the same value replaces an earlier one.
+fn stream_end(transaction: &Transaction<'_>, event: &Value) -> Result<()> {
+    let Some(end) = crate::capture_end::decode(event) else {
+        return Ok(());
+    };
+    // The payload numbers reasons from 1.
+    let reason = end.reason as i64 + 1;
+    transaction
+        .prepare_cached(
+            "INSERT INTO capture_ends(session, process, first, last, drops, burned, refused, reason, records)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 1)
+             ON CONFLICT(session, process) DO UPDATE SET records = records + 1,
+                 first = CASE WHEN excluded.last >= last THEN excluded.first ELSE first END,
+                 drops = CASE WHEN excluded.last >= last THEN excluded.drops ELSE drops END,
+                 burned = CASE WHEN excluded.last >= last THEN excluded.burned ELSE burned END,
+                 refused = CASE WHEN excluded.last >= last THEN excluded.refused ELSE refused END,
+                 reason = CASE WHEN excluded.last >= last THEN excluded.reason ELSE reason END,
+                 last = max(last, excluded.last)",
+        )
+        .sql()?
+        .execute(params![
+            identifier(&event["session_id"]),
+            i64::from(end.process),
+            index_db::key(end.first),
+            index_db::key(end.last),
+            index_db::key(end.drops),
+            index_db::key(end.burned),
+            index_db::key(end.refused),
+            reason
+        ])
+        .sql()?;
+    Ok(())
+}
+
 /// A renderer that ran out of its observation budget leaves one named gap.
 fn budget_gap(transaction: &Transaction<'_>, event: &Value, start: u64) -> Result<()> {
     if event_window::named_gap(event).is_some_and(|named| {
@@ -300,6 +336,7 @@ impl index_db::Fold for EventFold {
                 if counted {
                     self.summary.record(&event);
                     thread_record(transaction, &event, start)?;
+                    stream_end(transaction, &event)?;
                     if let Some((category, reason)) = broker_refusal::reason(&event) {
                         broker_refusal::count(&mut self.refusals, category, reason, 1);
                     }

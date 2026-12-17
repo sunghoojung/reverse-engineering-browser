@@ -282,6 +282,20 @@ try {
 } finally {await rm(sitesDirectory,{recursive:true,force:true});}
 console.log('PASS native JS dispatch sites opt-in, VM-category gate, bounded file preflight and single js-flags merge');
 
+// A complete recording turns V8's own stream writer on for every isolate; a
+// normal session never passes the flag, and it merges into the one --js-flags.
+for (const [recording, quiet, expected] of [
+  [0, 0, []],
+  [1, 0, ['--js-flags=--reb-recording']],
+  [1, 1, ['--js-flags=--reb-ignore-debugger-statements --reb-recording']],
+]) {
+  const result = spawnSync(shell, ['-c', `set -eu; brave_arguments=(); native_quiet_mode=${quiet}; native_wasm_dispatch=0; native_wasm_call_indirect=0; native_guest_adapter=""; complete_recording=${recording}; ${flagsCode}
+printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
+  assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(result.stdout.trimEnd().split('\n').filter(Boolean), expected);
+}
+console.log('PASS complete recording adds --reb-recording only when it is on, inside the single js-flags');
+
 const invocationDirectory = await mkdtemp(join(tmpdir(), 'reb-native-js-invocation-'));
 try {
   const invocationPath = join(invocationDirectory, 'invocation sites.json');

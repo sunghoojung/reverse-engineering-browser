@@ -271,7 +271,7 @@ export async function checkAgentPanel() {
   assert.match(warning, /go to the local stand-in provider, with captured content/, 'the box says content leaves, never that it stays local');
   assert.doesNotMatch(warning, /stay on this Mac/);
   // Full access is the one consent for what its sessions capture.
-  assert.match(warning, /They capture what yours do, request content and Canvas images included/);
+  assert.match(warning, /They capture what yours do, request content and Canvas images included, and it can start a complete recording, which slows the page/);
   assert.equal(doc.querySelector('#agent-permission-warning input'), null, 'no separate sensitive capture choice');
   assert.doesNotMatch(byId('agent-surface').textContent, /once more/, 'no second confirmation is promised');
   assert.equal(byId('agent-consent-accept').textContent, 'Turn on Full access', 'the button names the level');

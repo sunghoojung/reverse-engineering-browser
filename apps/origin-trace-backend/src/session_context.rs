@@ -88,6 +88,9 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
         // The launcher passes the debugger socket only when the session turned
         // the experiment on, so the flag is the label.
         "native_debugger": live && options.native_debugger_socket.is_some(),
+        // Passed only for a session whose Brave defines the switch, beside the
+        // request content it needs; a label, not a proof of completeness.
+        "complete_recording": live && options.session_complete_recording,
         "js_invocation": {
             "state": invocation["state"],
             "live": invocation["live"],

@@ -92,6 +92,18 @@ TEST_NAMES = [
     "test-api/RebNativeJsInvocationLeavesUnhandledRejectionVisible",
     "test-api/RebNativeJsInvocationAdmissionAndUnsupportedKinds",
     "test-api/RebNativeJsInvocationArmsEverySite",
+    "test-reb-recording/RebRecordingIsOffByDefault",
+    "test-reb-recording/RebRecordingKeepsWhatCameBeforeTheSink",
+    "test-reb-recording/RebRecordingGeneratedCodeView",
+    "test-reb-recording/RebRecordingBlobKeepsEveryByte",
+    "test-reb-recording/RebRecordingEndsWhereTheSinkSays",
+    "test-reb-recording/RebRecordingDetachKeepsTheLastBits",
+    "test-reb-recording/RebRecordingCountsABeginningThatFoundNoRoom",
+    "test-reb-recording/RebRecordingCountsABeginningWithoutASink",
+    "test-reb-recording/RebRecordingNamesItsOwnPlace",
+    "test-reb-recording/RebRecordingWideFunctionNumber",
+    "test-reb-recording/RebRecordingCutAnywhereIsAPrefix",
+    "test-reb-recording/RebRecordingSkipsASnapshotBuilder",
 ]
 
 

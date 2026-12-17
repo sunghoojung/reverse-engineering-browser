@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 from evidence_store_validation.broker_refusal import valid_broker_refusal
+from evidence_store_validation.capture_stream_end import valid_capture_stream_end
 from evidence_store_validation.debugger import (OBSERVATION_TYPES, PAUSE_TYPES, valid_debugger_pause,
                                                 valid_observation)
 from evidence_store_validation.javascript import valid_js_dispatch, valid_js_invocation, valid_script_compiled
@@ -214,6 +215,8 @@ def validate_event(event: object, line_number: int) -> None:
         raise ValueError(f"line {line_number}: memory-cache reuse record is invalid")
     if event["type"] == "broker_refusal" and not valid_broker_refusal(event, payload):
         raise ValueError(f"line {line_number}: broker refusal record is invalid")
+    if event["type"] == "capture_stream_end" and not valid_capture_stream_end(event, payload):
+        raise ValueError(f"line {line_number}: capture stream end record is invalid")
     loader_kind = event.get("loader_kind", 0)
     if "loader_kind" in event and (not isinstance(loader_kind, int) or isinstance(loader_kind, bool)
                                    or event["category"] != "network"

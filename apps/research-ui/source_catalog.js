@@ -49,7 +49,7 @@
         const preview = owner ?? state.artifacts.find(value => sourceIdentity(value) === identity);
         if (preview) {
           preview.controller?.abort();
-          for (const field of ['content', 'hexBytes', 'loadedBytes', 'sourceTextLength', 'contentTruncated', 'contentLongLine', 'loading', 'loadError', 'controller', 'previewUsed', 'contentVerified', 'contentLossy']) delete preview[field];
+          for (const field of ['content', 'hexBytes', 'loadedBytes', 'sourceTextLength', 'contentTruncated', 'contentLongLine', 'loading', 'loadError', 'controller', 'previewUsed', 'contentVerified', 'contentLossy', 'contentLoneSurrogates']) delete preview[field];
         }
         if (state.sourceFind?.identity === identity) {cancelSourceFind(state.sourceFind.search); state.sourceFind = null;}
         if (state.sourceHexPage && sourceIdentity(state.sourceHexPage.source) === identity) state.sourceHexPage = null;

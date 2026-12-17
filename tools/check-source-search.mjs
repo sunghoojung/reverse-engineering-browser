@@ -166,6 +166,11 @@ async function checkController(root) {
   const many = model.sourceSearchNotes({status: 'done', binary: 0, coverage: {not_searched_count: 40, not_searched: Array.from({length: 32}, (_, index) => ({artifact_id: String(index + 10)})),
     not_valid_utf8_count: 0, not_valid_utf8: []}});
   assert.match(many[0].text, /^40 files could not be read .*: artifact 10, artifact 11, artifact 12 and 37 more\./);
+  // Lone surrogates are searched and shown as U+FFFD, and the panel says so apart from other damage.
+  const lone = model.sourceSearchNotes({status: 'done', binary: 0, coverage: {not_searched_count: 0, not_searched: [], not_valid_utf8_count: 0, not_valid_utf8: [],
+    with_lone_surrogates_count: 2, with_lone_surrogates: ['7', '8']}}, describe);
+  assert.deepEqual(plain(lone.map(note => note.kind)), ['lone-surrogates']);
+  assert.match(lone[0].text, /^2 files hold lone surrogates, searched and shown as U\+FFFD \(display only; the retained bytes are unchanged\): artifact 7, artifact 8\.$/);
   console.log('PASS source search controller: one backend search per query with exact totals, pages that continue a file, Regex and Match case, cancellation drops late pages, failures, refusals and coverage notes (production module, not rendered QA)');
 }
 

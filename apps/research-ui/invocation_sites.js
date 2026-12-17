@@ -143,6 +143,7 @@ function createInvocationSitesPanel({root, chip, trackButton, getSource, positio
   const sourceReason = source => {
     if (source?.source_type !== 'artifact' || source.kind !== 'javascript') return 'Open one captured JavaScript artifact to track a function in it.';
     if (source.contentLossy) return 'This artifact is not strict UTF-8, so no invocation site can name it.';
+    if (source.contentLoneSurrogates) return 'This artifact holds a lone surrogate, which is not strict UTF-8, so no invocation site can name it.';
     return '';
   };
 

@@ -137,6 +137,28 @@ function sourceFactsOperationSummary(operation, target) {
   return `${relationship} · region #${operation.region_id} · local order ${operation.order}${['call', 'construct'].includes(operation.kind) ? ' · runtime call target unknown' : ''}`;
 }
 
+// Compiled script text keeps each lone surrogate as its own three-byte
+// sequence (ED A0..BF 80..BF), which is not valid UTF-8. A reader that shows
+// the text swaps each for U+FFFD, three bytes and one UTF-16 unit as the
+// surrogate was in UTF-16, so every byte and UTF-16 offset of the display is
+// the stored text's. The swap is on a copy: the verified bytes never change.
+function sourceLoneSurrogates(bytes) {
+  let shown = null, count = 0;
+  for (let at = bytes.indexOf(0xED); at >= 0 && at + 2 < bytes.length; at = bytes.indexOf(0xED, at + 1)) {
+    if (bytes[at + 1] >= 0xA0 && bytes[at + 1] <= 0xBF && (bytes[at + 2] & 0xC0) === 0x80) {
+      shown ??= bytes.slice();
+      shown[at] = 0xEF; shown[at + 1] = 0xBF; shown[at + 2] = 0xBD;
+      count++; at += 2;
+    }
+  }
+  return {bytes: shown ?? bytes, count};
+}
+
+// The one line a view shows when its text has lone surrogates.
+function sourceLoneSurrogateNote(count) {
+  return count > 0 ? `${count.toLocaleString('en-US')} lone surrogate${count === 1 ? '' : 's'} shown as U+FFFD (display only; the retained bytes are unchanged)` : '';
+}
+
 async function sourceFactsReadBytes(response, maximum = Infinity, signal, onBytes = null) {
   // Own bytes immediately in one buffer that grows with the response: keeping
   // chunk views would retain every producer's backing store. Content-Length is
@@ -196,8 +218,10 @@ function sourceFactsPosition(bytes, range) {
   // Fatal decoding rejects a range inside a multibyte scalar. Preserve a UTF-8
   // BOM, whose three bytes are part of the original worker coordinate system.
   const decode = value => new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(value);
-  const prefix = decode(bytes.subarray(0, range.start));
-  const text = decode(bytes.subarray(range.start, range.end));
+  // A lone surrogate is shown as U+FFFD, three bytes as it was stored.
+  const shown = sourceLoneSurrogates(bytes).bytes;
+  const prefix = decode(shown.subarray(0, range.start));
+  const text = decode(shown.subarray(range.start, range.end));
   let line = 0, start = 0;
   for (let next = prefix.indexOf('\n'); next >= 0; next = prefix.indexOf('\n', start)) {line++; start = next + 1;}
   const newline = text.indexOf('\n');
@@ -307,7 +331,7 @@ function createSourceFactsController({getSource, onChange, onNavigate, protocol,
           if (!current()) return;
           const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
           if (hash !== source.sha256) throw new Error('Original source hash changed; byte navigation is unavailable.');
-          const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(bytes);
+          const text = new TextDecoder('utf-8', {fatal: true, ignoreBOM: true}).decode(sourceLoneSurrogates(bytes).bytes);
           if (!current()) return;
           model.original = {bytes, text};
         }

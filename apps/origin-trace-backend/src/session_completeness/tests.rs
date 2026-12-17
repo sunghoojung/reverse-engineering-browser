@@ -1,7 +1,9 @@
 //! The verdict over built inputs: the one clean session reads complete, and
 //! each way a session can be short reads incomplete with a cause that names it.
 use super::{
-    Files, IndexState, Inputs, assess,
+    Files, IndexState, Inputs,
+    artifact_store::{Manifest, Pass, Store},
+    assess,
     files::{Clears, Record},
     stop_schema::{BROKER_STOPPED, Field, Kind, RECEIVER_RUNNING, RECEIVER_STOPPED},
 };
@@ -11,12 +13,14 @@ use crate::{
     event_window::NamedGap,
 };
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 
 fn broker(state: &str, clean: bool, reason: &str) -> Value {
     json!({"schema": "reb-broker-stop-v1", "state": state, "clean": clean, "reason": reason,
         "detail": "", "mode": "socket", "session_id": "7", "browser_connected": false,
-        "connection": {"authenticated": true, "records_received": 105},
-        "drain": {"attempted": true, "completed": true, "records": 0, "partial_bytes": 0},
+        "connection": {"authenticated": true, "records_received": 101},
+        "drain": {"attempted": true, "completed": true, "kind": "session_end",
+            "browser_open": false, "records": 0, "stream_ends": 0, "partial_bytes": 0},
         "stores": {"events_bytes": 1000, "events_lines": 101, "origin_trace_lines": 0,
             "request_signal_lines": 0},
         "durability": {"synced": true, "full_sync": true},
@@ -32,7 +36,8 @@ fn receiver(state: &str, clean: bool) -> Value {
         "reason": "stop_signal", "detail": "", "mode": "socket", "session_id": "7",
         "streams": {"opened": 2, "finished": 2, "aborted": 0, "abandoned": 0, "open_at_stop": 0,
             "dropped_after_refusal": 0},
-        "artifacts": {"accepted": 2}, "refusals": {"invalid": 0, "sensitive_rejected": 0,
+        "artifacts": {"accepted": 2, "manifest_bytes": 1000},
+        "refusals": {"invalid": 0, "sensitive_rejected": 0,
             "conflicts": 0, "io_errors": 0, "disk_reserve": 0},
         "recovery": {"removed_stream_files": 0, "recovered_manifest_bytes": 0,
             "earlier_runs_killed": 0},
@@ -52,6 +57,9 @@ fn configuration() -> Value {
         "artifact_receiver": true, "category_mask": 4095, "category_mask_complete": true,
         "duration_limited": false, "duration_seconds": null,
         "captures": {"request_content": true, "wasm_dispatch": true},
+        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
+            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
+            "js_invocation": "unknown"},
         "limits": {"wasm_samples_per_function": null, "wasm_samples_per_indirect_site": null,
             "wasm_function_allow": null, "wasm_function_deny": null,
             "wasm_module_allowlist_sha256": null, "js_invocation_sites_sha256": null,
@@ -68,6 +76,22 @@ fn clean_files() -> Files {
         broker_active: Some(false),
         receiver_active: Some(false),
         partial_streams: 0,
+        artifact_store: stored(2, 1000),
+    }
+}
+
+/// A store whose manifest is `bytes` long and lists `entries` artifacts, every
+/// blob in place and its contents read back.
+fn stored(entries: u64, bytes: u64) -> Store {
+    Store {
+        manifest: Manifest::Present { bytes },
+        scan: Pass {
+            entries,
+            proven: entries,
+            done: true,
+            ..Pass::default()
+        },
+        deep: None,
     }
 }
 
@@ -100,6 +124,7 @@ fn span(first: u64, last: u64, stored: u64, counts: [u64; 4], reason: usize, sta
             burned: counts[1],
             refused: counts[2],
             unpublished: counts[3],
+            excluded: 0,
             reason,
         },
         stored,
@@ -141,6 +166,8 @@ struct Case {
     totals: Totals,
     ends: Ends,
     exclusions: Vec<(&'static str, u64)>,
+    /// The (session, process) pairs that wrote an exclusion record.
+    exclusion_processes: BTreeSet<(u64, u64)>,
     index: IndexState,
     connected: bool,
 }
@@ -158,6 +185,7 @@ impl Case {
                 end_records: 1,
             },
             exclusions: Vec::new(),
+            exclusion_processes: BTreeSet::new(),
             index: index(),
             connected: false,
         }
@@ -169,6 +197,7 @@ impl Case {
             totals: &self.totals,
             ends: &self.ends,
             exclusions: &self.exclusions,
+            exclusion_processes: &self.exclusion_processes,
             left_out: &[],
             failures: &[],
             content: &[],
@@ -308,7 +337,7 @@ fn a_configuration_that_does_not_say_is_not_read_as_no_limits() {
         configuration.as_object_mut().unwrap().remove(fault);
         case.files.configuration = Record::Present(configuration);
         let verdict = case.verdict();
-        assert_eq!(verdict["verdict"], "incomplete", "{fault}");
+        assert_eq!(verdict["verdict"], "unproven", "{fault}");
         assert!(
             has(&verdict, "configuration_unreadable"),
             "{fault}: {verdict:#}"
@@ -577,8 +606,18 @@ fn nothing_faulty_ever_reads_complete() {
         let mut case = Case::complete();
         fault(&mut case);
         let verdict = case.verdict();
-        assert_eq!(verdict["verdict"], "incomplete", "{name}: {verdict:#}");
+        // A fault is a loss or it is unproven, and the word says which: a
+        // session that lost something is `incomplete`, one that only cannot
+        // show it lost nothing is `unproven`, and neither reads complete.
+        let proven_loss = !codes(&verdict, "loss").is_empty();
+        let word = if proven_loss {
+            "incomplete"
+        } else {
+            "unproven"
+        };
+        assert_eq!(verdict["verdict"], word, "{name}: {verdict:#}");
         assert!(has(&verdict, code), "{name} names {code}: {verdict:#}");
+        assert_ne!(cause(&verdict, code)["certainty"], "exclusion", "{name}");
     }
 }
 
@@ -589,7 +628,7 @@ fn a_running_capture_is_never_complete_and_names_why() {
         case.connected = connected;
         case.files.broker_active = lock;
         let verdict = case.verdict();
-        assert_eq!(verdict["verdict"], "incomplete");
+        assert_eq!(verdict["verdict"], "unproven");
         assert_eq!(verdict["capture"], "live");
         assert!(has(&verdict, "capture_running"));
     }
@@ -601,7 +640,7 @@ fn a_session_with_no_streams_has_nothing_to_rest_a_claim_on() {
     case.ends = Ends::default();
     case.broker_counts_ends(0);
     let verdict = case.verdict();
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(has(&verdict, "no_streams"));
 }
 
@@ -621,7 +660,7 @@ fn holes_alone_are_not_loss_but_an_unreported_stream_is_unproven() {
     };
     case.broker_counts_ends(0);
     let verdict = case.verdict();
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(codes(&verdict, "loss").is_empty(), "{verdict:#}");
     assert_eq!(codes(&verdict, "unproven"), ["browser_end_missing"]);
     let found = cause(&verdict, "browser_end_missing");
@@ -656,7 +695,7 @@ fn burned_numbers_are_unverified_and_never_hide_a_loss() {
     let mut case = Case::complete();
     case.ends.reported[0] = whole(1, 100, 97, [0, 3, 0, 0], 0);
     let verdict = case.verdict();
-    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
     assert!(has(&verdict, "burned_numbers_unverified"));
     assert!(
         !has(&verdict, "stream_records_missing"),
@@ -679,7 +718,13 @@ fn counts_that_cannot_all_be_true_overclaim_instead_of_hiding_the_stream() {
         let mut case = Case::complete();
         case.ends.reported[0] = whole(1, 100, 100, counts, 0);
         let verdict = case.verdict();
-        assert_eq!(verdict["verdict"], "incomplete", "{counts:?}: {verdict:#}");
+        // Refused numbers are a loss of their own; the rest only overclaim.
+        let word = if counts[2] > 0 {
+            "incomplete"
+        } else {
+            "unproven"
+        };
+        assert_eq!(verdict["verdict"], word, "{counts:?}: {verdict:#}");
         assert!(
             has(&verdict, "stream_ledger_overclaims"),
             "{counts:?}: {verdict:#}"
@@ -752,7 +797,7 @@ fn spans_that_overlap_leave_a_hole_or_change_the_first_number_are_causes() {
         0,
     );
     let verdict = case.verdict();
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(has(&verdict, "span_overlap"), "{verdict:#}");
     // A hole between spans: 51..=59 are in no span and no store.
     case.ends.reported[0] = stream_of(
@@ -791,7 +836,7 @@ fn stored_events_outside_every_span_are_a_cause() {
     let mut case = Case::complete();
     case.ends.reported[0] = stream_of(vec![span(1, 100, 100, [0; 4], 0, 900)], vec![], 5);
     let verdict = case.verdict();
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(cause(&verdict, "records_outside_spans")["count"], "5");
 }
 
@@ -857,7 +902,7 @@ fn a_broker_stop_record_lacking_a_group_or_field_or_holding_a_wrong_type_is_inva
         case.files.broker_stop = Record::Present(stop);
         let verdict = case.verdict();
         assert_eq!(
-            verdict["verdict"], "incomplete",
+            verdict["verdict"], "unproven",
             "{path} missing: {verdict:#}"
         );
         assert!(
@@ -898,7 +943,7 @@ fn a_receiver_stop_record_lacking_a_group_or_field_is_invalid_stopped_or_killed(
         remove(&mut stop, path);
         case.files.receiver_stop = Record::Present(stop);
         let verdict = case.verdict();
-        assert_eq!(verdict["verdict"], "incomplete", "{path}: {verdict:#}");
+        assert_eq!(verdict["verdict"], "unproven", "{path}: {verdict:#}");
         assert!(
             has(&verdict, "receiver_stop_invalid"),
             "{path}: {verdict:#}"
@@ -932,7 +977,7 @@ fn the_broker_and_the_store_agree_on_how_many_end_records_there_are() {
         cause(&verdict, "end_records_unexplained")["certainty"],
         "unproven"
     );
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
 }
 
 #[test]
@@ -991,3 +1036,6 @@ fn the_digest_keeps_the_codes_that_decide_the_verdict() {
     assert_eq!(digest["losses"], json!(["stream_records_missing"]));
     assert_eq!(digest["read"], "get_session_completeness");
 }
+
+mod excluded_events;
+mod second_review;

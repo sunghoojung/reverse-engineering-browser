@@ -3,12 +3,14 @@
 //! journal, and whether a writer still holds its lock. Read once per answer,
 //! never followed through a symlink, and bounded, so a folder someone else
 //! wrote cannot make the read large.
+use super::artifact_store::{self, Store};
 use crate::index_db::sidecar_path;
 use serde_json::Value;
 use std::{
     fs::{File, OpenOptions},
     io::Read,
     path::Path,
+    time::Instant,
 };
 
 /// The broker's stop record beside the event store, the receiver's inside the
@@ -65,6 +67,8 @@ pub struct Files {
     pub receiver_active: Option<bool>,
     /// Streams a receiver left half written in the artifact store folder.
     pub partial_streams: u64,
+    /// The manifest and the blobs it names, as they are on disk.
+    pub artifact_store: Store,
 }
 
 /// Reads at most `limit` bytes of a regular file without following a symlink.
@@ -189,8 +193,10 @@ fn partial_streams(artifacts: &Path) -> u64 {
         .count() as u64
 }
 
-/// The folder of `store`, with the artifact store at `artifacts`.
-pub fn read(store: &Path, artifacts: &Path) -> Files {
+/// The folder of `store`, with the artifact store at `artifacts`. The store's
+/// manifest is read until `deadline`, and the blobs it names are read back
+/// as well when `verify` is set.
+pub fn read(store: &Path, artifacts: &Path, verify: bool, deadline: Instant) -> Files {
     let lock = |path: &Path, name: &str| writer_active(&path.join(name));
     let mut broker_lock = store.as_os_str().to_owned();
     broker_lock.push(LOCK_SUFFIX);
@@ -207,6 +213,7 @@ pub fn read(store: &Path, artifacts: &Path) -> Files {
         broker_active: writer_active(Path::new(&broker_lock)),
         receiver_active: lock(artifacts, RECEIVER_LOCK_FILE),
         partial_streams: partial_streams(artifacts),
+        artifact_store: artifact_store::read(artifacts, verify, deadline),
     }
 }
 
@@ -309,17 +316,32 @@ mod tests {
         std::fs::create_dir(&artifacts).unwrap();
         std::fs::write(&store, b"").unwrap();
         let broker = hold(&directory.path().join("events.jsonl.reb-lock-v1"));
-        let files = read(&store, &artifacts);
+        let files = read(
+            &store,
+            &artifacts,
+            false,
+            Instant::now() + std::time::Duration::from_secs(5),
+        );
         assert_eq!(files.broker_active, Some(true));
         assert_eq!(files.receiver_active, None);
         let receiver = hold(&artifacts.join("evidence.reb-lock-v1"));
-        let files = read(&store, &artifacts);
+        let files = read(
+            &store,
+            &artifacts,
+            false,
+            Instant::now() + std::time::Duration::from_secs(5),
+        );
         assert_eq!(
             (files.broker_active, files.receiver_active),
             (Some(true), Some(true))
         );
         drop((broker, receiver));
-        let files = read(&store, &artifacts);
+        let files = read(
+            &store,
+            &artifacts,
+            false,
+            Instant::now() + std::time::Duration::from_secs(5),
+        );
         assert_eq!(
             (files.broker_active, files.receiver_active),
             (Some(false), Some(false))

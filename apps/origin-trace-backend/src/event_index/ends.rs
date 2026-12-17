@@ -137,7 +137,8 @@ pub(crate) fn chain(
                     || later.drops < earlier.drops
                     || later.burned < earlier.burned
                     || later.refused < earlier.refused
-                    || later.unpublished < earlier.unpublished;
+                    || later.unpublished < earlier.unpublished
+                    || later.excluded < earlier.excluded;
                 if lower {
                     problems.push(Problem::Regress {
                         first: later.first,
@@ -267,11 +268,11 @@ fn outside(connection: &Connection, session: u64, process: i64, spans: &[Span]) 
 
 /// Every stream's end records and every stream with none, in identity order.
 pub fn ends(connection: &Connection) -> Result<Ends> {
-    type Row = (u64, i64, u32, u64, [u64; 6], i64, u64);
+    type Row = (u64, i64, u32, u64, [u64; 7], i64, u64);
     let rows: Vec<Row> = connection
         .prepare_cached(
             "SELECT session, process, carrier, sequence, first, last, drops, burned, refused,
-                    unpublished, reason, start
+                    unpublished, excluded, reason, start
              FROM capture_end_spans ORDER BY session, process, first, last, start",
         )
         .sql()?
@@ -281,9 +282,9 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
                 row.get::<_, i64>(1)?,
                 row.get::<_, i64>(2)? as u32,
                 row.get::<_, i64>(3)? as u64,
-                [4, 5, 6, 7, 8, 9].map(|at| row.get::<_, i64>(at).unwrap_or(0) as u64),
-                row.get::<_, i64>(10)?,
-                row.get::<_, i64>(11)? as u64,
+                [4, 5, 6, 7, 8, 9, 10].map(|at| row.get::<_, i64>(at).unwrap_or(0) as u64),
+                row.get::<_, i64>(11)?,
+                row.get::<_, i64>(12)? as u64,
             ))
         })
         .sql()?
@@ -301,7 +302,7 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
                 _,
                 carrier,
                 sequence,
-                [first, last, drops, burned, refused, unpublished],
+                [first, last, drops, burned, refused, unpublished, excluded],
                 reason,
                 start,
             ) = rows[at];
@@ -313,6 +314,7 @@ pub fn ends(connection: &Connection) -> Result<Ends> {
                 burned,
                 refused,
                 unpublished,
+                excluded,
                 reason: (reason as usize)
                     .checked_sub(1)
                     .filter(|place| *place < capture_end::REASONS.len())
@@ -389,6 +391,7 @@ mod tests {
                 burned: counts[1],
                 refused: counts[2],
                 unpublished: counts[3],
+                excluded: 0,
                 reason,
             },
             stored: 0,
@@ -429,6 +432,16 @@ mod tests {
             ],
             &mut |_, _| 0,
         );
+        assert_eq!(stream.problems, [Problem::Regress { first: 1, last: 30 }]);
+    }
+
+    #[test]
+    fn a_restatement_that_excludes_less_is_a_problem() {
+        let mut earlier = span(100, 1, 20, STALLED, [0; 4]);
+        earlier.end.excluded = 5;
+        let mut later = span(200, 1, 30, CLEAN, [0; 4]);
+        later.end.excluded = 4;
+        let stream = chain(1, 10, vec![earlier, later], &mut |_, _| 0);
         assert_eq!(stream.problems, [Problem::Regress { first: 1, last: 30 }]);
     }
 

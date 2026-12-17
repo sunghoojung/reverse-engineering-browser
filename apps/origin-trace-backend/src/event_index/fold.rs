@@ -274,8 +274,8 @@ fn stream_end(
     transaction
         .prepare_cached(
             "INSERT INTO capture_end_spans(start, session, process, carrier, sequence, first, last,
-                 drops, burned, refused, unpublished, reason)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                 drops, burned, refused, unpublished, excluded, reason)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
         )
         .sql()?
         .execute(params![
@@ -290,6 +290,7 @@ fn stream_end(
             index_db::key(end.burned),
             index_db::key(end.refused),
             index_db::key(end.unpublished),
+            index_db::key(end.excluded),
             reason
         ])
         .sql()?;

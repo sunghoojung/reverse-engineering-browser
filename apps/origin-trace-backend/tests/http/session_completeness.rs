@@ -57,7 +57,8 @@ fn broker_record(bytes: u64, stream_ends: u64) -> Value {
         "reason": "stop_signal", "detail": "", "mode": "socket", "session_id": "1",
         "browser_connected": false,
         "connection": {"authenticated": true, "records_received": 11},
-        "drain": {"attempted": true, "completed": true, "records": 0, "partial_bytes": 0},
+        "drain": {"attempted": true, "completed": true, "kind": "session_end",
+            "browser_open": false, "records": 0, "stream_ends": 0, "partial_bytes": 0},
         "stores": {"events_bytes": bytes, "events_lines": 11, "origin_trace_lines": 0,
             "request_signal_lines": 0},
         "durability": {"synced": true, "full_sync": true},
@@ -75,7 +76,7 @@ fn receiver_record() -> Value {
         "reason": "end_of_input", "detail": "", "mode": "socket", "session_id": "1",
         "streams": {"opened": 0, "finished": 0, "aborted": 0, "abandoned": 0, "open_at_stop": 0,
             "dropped_after_refusal": 0},
-        "artifacts": {"accepted": 0}, "refusals": {"invalid": 0, "sensitive_rejected": 0,
+        "artifacts": {"accepted": 0, "manifest_bytes": 0}, "refusals": {"invalid": 0, "sensitive_rejected": 0,
             "conflicts": 0, "io_errors": 0, "disk_reserve": 0},
         "recovery": {"removed_stream_files": 0, "recovered_manifest_bytes": 0,
             "earlier_runs_killed": 0},
@@ -88,6 +89,9 @@ fn configuration() -> Value {
         "artifact_receiver": true, "category_mask": 4095, "category_mask_complete": true,
         "duration_limited": false, "duration_seconds": null,
         "captures": {"request_content": true, "wasm_dispatch": true},
+        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
+            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
+            "js_invocation": "unknown"},
         "limits": {"wasm_samples_per_function": null, "wasm_samples_per_indirect_site": null,
             "wasm_function_allow": null, "wasm_function_deny": null,
             "wasm_module_allowlist_sha256": null, "js_invocation_sites_sha256": null,
@@ -225,7 +229,7 @@ async fn each_missing_record_makes_the_session_incomplete_with_a_named_cause() {
         let kept = std::fs::read(&path).unwrap();
         std::fs::remove_file(&path).unwrap();
         let verdict = completeness(&server).await;
-        assert_eq!(verdict["verdict"], "incomplete", "{name}");
+        assert_eq!(verdict["verdict"], "unproven", "{name}");
         assert!(codes(&verdict).contains(&code), "{name}: {verdict:#}");
         std::fs::write(path, kept).unwrap();
     }
@@ -235,7 +239,7 @@ async fn each_missing_record_makes_the_session_incomplete_with_a_named_cause() {
     running["reason"] = json!("running");
     server.file("events.jsonl.broker-stop-v1.json", &padded(&running));
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(verdict["capture"], "ended_unclean");
     assert!(codes(&verdict).contains(&"broker_not_stopped"));
 }
@@ -246,7 +250,7 @@ async fn an_old_session_is_incomplete_not_an_error() {
     // No end record and no stop records, and number 3 is a hole.
     server.file("events.jsonl", &jsonl(&events_except(1, 10, &[3])));
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(verdict["capture"], "unknown");
     for code in [
         "broker_stop_missing",
@@ -262,7 +266,7 @@ async fn an_old_session_is_incomplete_not_an_error() {
     let summary = server.get("/api/session/summary").await;
     let bytes = assert_contract_response(summary, "get", "/api/session/summary", 200).await;
     let summary: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(summary["completeness"]["verdict"], "incomplete");
+    assert_eq!(summary["completeness"]["verdict"], "unproven");
     assert!(
         summary["completeness"]["unproven"]
             .as_array()
@@ -289,7 +293,7 @@ async fn events_the_browser_issued_but_the_store_lacks_are_a_loss() {
 async fn a_session_with_no_event_store_names_that_and_the_route_takes_no_query() {
     let server = Server::start().await;
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(codes(&verdict), ["no_event_store"]);
     let bad = server.get("/api/session/completeness?limit=1").await;
     assert_contract_response(bad, "get", "/api/session/completeness", 400).await;
@@ -306,7 +310,7 @@ async fn lost_events_counted_as_burned_never_read_complete() {
     let mut events = events_except(1, 10, &[3, 5, 7]);
     events.push(end(11, 100, 1, 1, 10, [0, 3, 0, 0]));
     let verdict = verdict_of(&Session::of(events)).await;
-    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
     let found = cause(&verdict, "burned_numbers_unverified");
     assert_eq!(found["certainty"], "unproven");
     assert_eq!(found["count"], "3");
@@ -315,7 +319,7 @@ async fn lost_events_counted_as_burned_never_read_complete() {
     events.push(end(11, 100, 1, 1, 10, [0, 1, 0, 0]));
     assert_eq!(
         verdict_of(&Session::of(events)).await["verdict"],
-        "incomplete"
+        "unproven"
     );
 }
 
@@ -327,7 +331,14 @@ async fn a_counter_that_wrapped_or_overclaims_hides_nothing() {
         let mut events = events_except(1, 3, &[]);
         events.push(end(11, 100, 1, 1, 10, counts));
         let verdict = verdict_of(&Session::of(events)).await;
-        assert_eq!(verdict["verdict"], "incomplete", "{counts:?}: {verdict:#}");
+        // Refused and unpublished events are counted losses; the rest cannot
+        // close the ledger and so is unproven.
+        let word = if counts[2] > 0 || counts[3] > 0 {
+            "incomplete"
+        } else {
+            "unproven"
+        };
+        assert_eq!(verdict["verdict"], word, "{counts:?}: {verdict:#}");
         assert!(
             codes(&verdict).contains(&"stream_ledger_overclaims"),
             "{counts:?}: {verdict:#}"
@@ -366,16 +377,20 @@ async fn a_second_end_record_does_not_erase_the_loss_the_first_one_showed() {
 
 #[tokio::test]
 async fn spans_that_follow_each_other_whole_read_complete_and_a_reused_pid_is_two_spans() {
-    // A process that reconfigured its queue: two spans, each whole.
-    let mut events = events_except(1, 20, &[]);
-    events.push(end(21, 100, 6, 1, 10, [0; 4]));
-    events.push(end(22, 100, 1, 11, 20, [0; 4]));
+    // A process that reconfigured its queue: two spans, each whole. The stream
+    // carries the first end record itself, so it takes number 11 and the
+    // second span starts at 12.
+    let mut events = events_except(1, 10, &[]);
+    events.push(end(11, 100, 6, 1, 10, [0; 4]));
+    events.extend(events_except(12, 21, &[]));
+    events.push(end(22, 100, 1, 12, 21, [0; 4]));
     let verdict = verdict_of(&Session::of(events)).await;
     assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
     // The same, with the first life short of events 4 and 5.
-    let mut events = events_except(1, 20, &[4, 5]);
-    events.push(end(21, 100, 6, 1, 10, [0; 4]));
-    events.push(end(22, 100, 1, 11, 20, [0; 4]));
+    let mut events = events_except(1, 10, &[4, 5]);
+    events.push(end(11, 100, 6, 1, 10, [0; 4]));
+    events.extend(events_except(12, 21, &[]));
+    events.push(end(22, 100, 1, 12, 21, [0; 4]));
     let verdict = verdict_of(&Session::of(events)).await;
     assert_eq!(verdict["verdict"], "incomplete");
     assert_eq!(cause(&verdict, "stream_records_missing")["count"], "2");
@@ -388,7 +403,7 @@ async fn spans_that_overlap_leave_a_hole_or_move_the_first_number_are_causes() {
     events.push(end(21, 100, 6, 1, 10, [0; 4]));
     events.push(end(22, 100, 1, 8, 20, [0; 4]));
     let verdict = verdict_of(&Session::of(events)).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(codes(&verdict).contains(&"span_overlap"), "{verdict:#}");
     // Numbers 11 to 14 belong to no span and no record.
     let mut events = events_except(1, 10, &[]);
@@ -409,7 +424,7 @@ async fn stored_events_beyond_every_declared_span_are_a_cause() {
     let mut events = events_except(1, 10, &[]);
     events.push(end(11, 100, 1, 1, 5, [0; 4]));
     let verdict = verdict_of(&Session::of(events)).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(cause(&verdict, "records_outside_spans")["count"], "5");
 }
 
@@ -453,7 +468,7 @@ async fn a_stop_record_that_lacks_a_group_or_holds_the_wrong_type_is_never_read_
     for record in broken {
         server.file("events.jsonl.broker-stop-v1.json", &padded(&record));
         let verdict = completeness(&server).await;
-        assert_eq!(verdict["verdict"], "incomplete", "{record}");
+        assert_eq!(verdict["verdict"], "unproven", "{record}");
         assert!(
             codes(&verdict).contains(&"broker_stop_invalid"),
             "{record}: {verdict:#}"
@@ -475,7 +490,7 @@ async fn a_stop_record_that_lacks_a_group_or_holds_the_wrong_type_is_never_read_
         &serde_json::to_vec(&receiver).unwrap(),
     );
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(
         codes(&verdict).contains(&"receiver_stop_invalid"),
         "{verdict:#}"
@@ -523,7 +538,7 @@ async fn the_brokers_own_counts_must_match_what_the_store_holds() {
         record["connection"]["records_received"] = json!(0);
     });
     let verdict = verdict_of(&session).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(
         cause(&verdict, "connection_delivered_nothing")["certainty"],
         "unproven"
@@ -569,6 +584,9 @@ async fn capture_limits_are_named_exclusions() {
         "complete_recording": false, "artifact_receiver": true, "category_mask": 4095,
         "category_mask_complete": true, "duration_limited": true, "duration_seconds": 30,
         "captures": {"request_content": true, "wasm_dispatch": true},
+        "support": {"request_content": "on", "canvas_images": "off", "wasm_dispatch": "on",
+            "wasm_call_indirect": "off", "request_stacks": "off", "promise_stacks": "off",
+            "js_invocation": "unknown"},
         "limits": {"wasm_samples_per_function": 1, "wasm_samples_per_indirect_site": null,
             "wasm_function_allow": "7", "wasm_function_deny": "3,4",
             "wasm_module_allowlist_sha256": "ab", "js_invocation_sites_sha256": null,
@@ -595,7 +613,7 @@ async fn capture_limits_are_named_exclusions() {
         .unwrap()
         .remove("limits");
     let verdict = verdict_of(&session).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(codes(&verdict).contains(&"configuration_unreadable"));
 }
 
@@ -608,7 +626,7 @@ async fn a_drain_that_stopped_before_the_browser_closed_is_named() {
         record["drain"]["partial_bytes"] = json!(120);
     });
     let verdict = verdict_of(&session).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     let found = cause(&verdict, "broker_drain_incomplete");
     assert_eq!(found["certainty"], "unproven");
     assert_eq!(found["partial_bytes"], "120");
@@ -714,14 +732,193 @@ async fn a_writer_that_still_holds_its_lock_means_the_capture_is_running() {
     assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
     let broker = hold(&server.root.path().join("events.jsonl.reb-lock-v1"));
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert_eq!(verdict["capture"], "live");
     assert!(codes(&verdict).contains(&"capture_running"), "{verdict:#}");
     drop(broker);
     let receiver = hold(&server.root.path().join("artifacts/evidence.reb-lock-v1"));
     let verdict = completeness(&server).await;
-    assert_eq!(verdict["verdict"], "incomplete");
+    assert_eq!(verdict["verdict"], "unproven");
     assert!(codes(&verdict).contains(&"receiver_running"), "{verdict:#}");
     drop(receiver);
     assert_eq!(completeness(&server).await["verdict"], "complete");
+}
+
+// The receiver's stop record is compared with the store it left (review 2,
+// F1): a manifest or blob that is not what the record says is named, and
+// stored files that were not read back say so in the qualifier.
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// A session whose receiver accepted `blobs` and stored them, manifest and
+/// all, under `artifacts/`. Returns the manifest's lines in order.
+fn stored_artifacts(server: &Server, blobs: &[&[u8]]) -> Vec<Vec<u8>> {
+    let mut lines = Vec::new();
+    for (index, bytes) in blobs.iter().enumerate() {
+        let digest = sha256_hex(bytes);
+        server.file(&format!("artifacts/blobs/{digest}.bin"), bytes);
+        let mut line = serde_json::to_vec(&json!({
+            "artifact_id": format!("artifact-{}", index + 1), "byte_size": bytes.len(),
+            "sha256": digest, "content_path": format!("blobs/{digest}.bin")}))
+        .unwrap();
+        line.push(b'\n');
+        lines.push(line);
+    }
+    let manifest: Vec<u8> = lines.concat();
+    server.file("artifacts/manifest.jsonl", &manifest);
+    let mut session = Session::honest();
+    session.receiver["artifacts"] =
+        json!({"accepted": blobs.len(), "manifest_bytes": manifest.len()});
+    session.write(server);
+    lines
+}
+
+async fn completeness_of_contents(server: &Server) -> Value {
+    let response = server
+        .get("/api/session/completeness?verify=contents")
+        .await;
+    let bytes = assert_contract_response(response, "get", "/api/session/completeness", 200).await;
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[tokio::test]
+async fn stored_files_are_checked_against_the_receivers_record_and_say_when_not_read_back() {
+    let server = Server::start().await;
+    let blobs: [&[u8]; 3] = [b"first artifact", b"second artifact", b"third artifact"];
+    let lines = stored_artifacts(&server, &blobs);
+    let manifest = server.root.path().join("artifacts/manifest.jsonl");
+    // Everything the record names is there, and the contents were not read.
+    let plain = completeness(&server).await;
+    assert_eq!(plain["verdict"], "complete", "{plain:#}");
+    assert_eq!(
+        plain["qualifier"],
+        "stored files present, contents not checked"
+    );
+    let asked = completeness_of_contents(&server).await;
+    assert_eq!(asked["verdict"], "complete", "{asked:#}");
+    assert_eq!(asked["qualifier"], Value::Null);
+    // Once the contents were read back, a plain answer does not forget it
+    // while the files are the ones that were read.
+    assert_eq!(completeness(&server).await["qualifier"], Value::Null);
+    // The manifest is gone: three artifacts were accepted and none is listed.
+    let kept = std::fs::read(&manifest).unwrap();
+    std::fs::remove_file(&manifest).unwrap();
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let found = cause(&verdict, "artifact_manifest_short");
+    assert_eq!(
+        (found["certainty"].as_str(), found["count"].as_str()),
+        (Some("loss"), Some("3"))
+    );
+    // Two of the three lines are left.
+    server.file("artifacts/manifest.jsonl", &lines[..2].concat());
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(cause(&verdict, "artifact_manifest_short")["count"], "1");
+    // The same length of garbage is damaged, never complete.
+    let garbage: Vec<u8> = lines
+        .iter()
+        .flat_map(|line| {
+            let mut junk = vec![b'x'; line.len() - 1];
+            junk.push(b'\n');
+            junk
+        })
+        .collect();
+    server.file("artifacts/manifest.jsonl", &garbage);
+    let verdict = completeness(&server).await;
+    assert_ne!(verdict["verdict"], "complete", "{verdict:#}");
+    assert!(
+        codes(&verdict).contains(&"artifact_manifest_damaged"),
+        "{verdict:#}"
+    );
+    server.file("artifacts/manifest.jsonl", &kept);
+    // A blob that is gone, and one of the same size with other bytes, which
+    // only reading it back finds.
+    let first = server
+        .root
+        .path()
+        .join(format!("artifacts/blobs/{}.bin", sha256_hex(blobs[0])));
+    std::fs::remove_file(&first).unwrap();
+    let verdict = completeness(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(
+        cause(&verdict, "artifact_blobs_missing")["certainty"],
+        "loss"
+    );
+    std::fs::write(&first, b"FIRST ARTIFACT").unwrap();
+    let verdict = completeness_of_contents(&server).await;
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(cause(&verdict, "artifact_blobs_corrupt")["count"], "1");
+    std::fs::write(&first, blobs[0]).unwrap();
+    let verdict = completeness_of_contents(&server).await;
+    assert_eq!(verdict["verdict"], "complete", "{verdict:#}");
+}
+
+#[tokio::test]
+async fn the_verify_parameter_takes_one_value_and_nothing_else_is_a_query() {
+    let server = Server::start().await;
+    Session::honest().write(&server);
+    for query in [
+        "verify=everything",
+        "verify=",
+        "limit=1",
+        "verify=contents&verify=contents",
+    ] {
+        let bad = server
+            .get(&format!("/api/session/completeness?{query}"))
+            .await;
+        assert_contract_response(bad, "get", "/api/session/completeness", 400).await;
+    }
+    // The summary's digest never reads stored contents: it says what it did
+    // not check in the same words.
+    let summary = server.get("/api/session/summary").await;
+    let bytes = assert_contract_response(summary, "get", "/api/session/summary", 200).await;
+    let summary: Value = serde_json::from_slice(&bytes).unwrap();
+    assert_eq!(summary["completeness"]["verdict"], "complete");
+    assert_eq!(summary["completeness"]["qualifier"], Value::Null);
+}
+
+// A verdict of only unproven causes is not worded as a proven loss.
+
+#[tokio::test]
+async fn a_verdict_has_three_words_and_a_loss_wins_over_unproven_causes() {
+    // Unproven alone: the end record of the only stream is missing.
+    let unproven = verdict_of(&Session::of(events_except(1, 10, &[]))).await;
+    assert_eq!(unproven["verdict"], "unproven", "{unproven:#}");
+    assert_eq!(unproven["summary"]["losses"], "0");
+    // A proven loss next to the same unproven causes is incomplete.
+    let mut events = events_except(1, 10, &[]);
+    events.push(end(15, 100, 1, 1, 14, [0; 4]));
+    let incomplete = verdict_of(&Session::of(events)).await;
+    assert_eq!(incomplete["verdict"], "incomplete", "{incomplete:#}");
+    assert_eq!(incomplete["qualifier"], Value::Null);
+}
+
+// A capture the browser does not support is a named exclusion, one it never
+// confirmed is unproven (review 2, F9).
+
+#[tokio::test]
+async fn a_capture_the_browser_does_not_support_is_named_and_one_unconfirmed_is_unproven() {
+    let mut session = Session::honest();
+    session.configuration["captures"] = json!({"canvas_images": true, "request_content": true});
+    session.configuration["support"]["canvas_images"] = json!("browser_unsupported");
+    let verdict = verdict_of(&session).await;
+    assert_eq!(
+        verdict["verdict"], "complete_with_named_exclusions",
+        "{verdict:#}"
+    );
+    assert_eq!(
+        cause(&verdict, "captures_unsupported")["certainty"],
+        "exclusion"
+    );
+    session.configuration["support"]["canvas_images"] = json!("unknown");
+    let verdict = verdict_of(&session).await;
+    assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+    assert_eq!(
+        cause(&verdict, "capture_support_unconfirmed")["certainty"],
+        "unproven"
+    );
 }

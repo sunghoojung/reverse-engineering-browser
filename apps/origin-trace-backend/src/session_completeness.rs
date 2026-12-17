@@ -16,7 +16,9 @@
 //! for that reason alone.
 use crate::event_index::{Ends, ReportedStream, Totals};
 use serde_json::{Map, Value, json};
+use std::collections::BTreeSet;
 
+pub mod artifact_store;
 mod broker;
 pub mod files;
 mod receiver;
@@ -120,6 +122,10 @@ pub struct Inputs<'a> {
     pub ends: &'a Ends,
     /// Capture exclusions by what they left out, summed over classes.
     pub exclusions: &'a [(&'static str, u64)],
+    /// The (session, process) pairs that wrote at least one exclusion record
+    /// (`capture_exclusion`), which is what backs a stream end's
+    /// `excluded_events` for that process.
+    pub exclusion_processes: &'a BTreeSet<(u64, u64)>,
     /// `artifact_capture_failed` reasons the capture leaves out on purpose,
     /// and those that are failures.
     pub left_out: &'a [(String, u64)],
@@ -385,26 +391,34 @@ pub fn assess(inputs: &Inputs<'_>) -> Value {
     exclusions(inputs, &mut causes);
     broker::configuration(inputs, &mut causes);
     causes.sort_by_key(|cause| (cause.certainty, cause.code));
-    let verdict = if causes
-        .iter()
-        .any(|cause| cause.certainty != Certainty::Exclusion)
-    {
-        "incomplete"
-    } else if causes.is_empty() {
-        "complete"
-    } else {
-        "complete_with_named_exclusions"
-    };
     let count = |certainty| {
         causes
             .iter()
             .filter(|cause| cause.certainty == certainty)
             .count()
     };
+    // Three words, so a session that lost something is told apart from one
+    // that cannot show it lost nothing: `incomplete` is for evidence proven
+    // absent, `unproven` for a record the verdict needed that is not there.
+    let verdict = if count(Certainty::Loss) > 0 {
+        "incomplete"
+    } else if count(Certainty::Unproven) > 0 {
+        "unproven"
+    } else if causes.is_empty() {
+        "complete"
+    } else {
+        "complete_with_named_exclusions"
+    };
+    // A verdict that holds while the stored files were only looked at, not
+    // read back, says so beside the word.
+    let qualifier = matches!(verdict, "complete" | "complete_with_named_exclusions")
+        .then(|| inputs.files.artifact_store.qualifier())
+        .flatten();
     json!({
         "protocol_version": 1,
         "schema": SCHEMA,
         "verdict": verdict,
+        "qualifier": qualifier,
         "capture": broker.state_name(),
         "summary": {
             "losses": count(Certainty::Loss).to_string(),
@@ -433,6 +447,7 @@ pub fn digest(full: &Value) -> Value {
     };
     json!({
         "verdict": full["verdict"],
+        "qualifier": full["qualifier"],
         "capture": full["capture"],
         "losses": codes("loss"),
         "unproven": codes("unproven"),
@@ -467,7 +482,8 @@ pub fn no_store() -> Value {
     json!({
         "protocol_version": 1,
         "schema": SCHEMA,
-        "verdict": "incomplete",
+        "verdict": "unproven",
+        "qualifier": null,
         "capture": "unknown",
         "summary": {"losses": "0", "unproven": "1", "exclusions": "0"},
         "causes": [Cause::new(

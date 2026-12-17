@@ -17,6 +17,8 @@ pub struct Decoded {
     pub outcomes: Vec<(u64, u32)>,
     pub frames_left: usize,
     pub step: u64,
+    /// Index of the record the stream ends inside.
+    pub cut: Option<u64>,
 }
 
 pub struct Collect {
@@ -86,6 +88,7 @@ pub fn decode_source(src: &dyn WordSource) -> Decoded {
         outcomes: sink.outcomes,
         frames_left: walker.frames.len(),
         step: walker.step,
+        cut: walker.cut,
     }
 }
 

@@ -176,7 +176,7 @@ fn realms_are_named_before_entries() {
     agrees("two realms", w);
 }
 
-fn wasm_and_js(js_throws: bool, wasm_traps: bool) -> World {
+pub fn wasm_and_js(js_throws: bool, wasm_traps: bool) -> World {
     // JS f0 calls Wasm export 1, which calls the JS import f1 inside a try
     // and traps or not; f1 throws or not; JS catches in f0.
     let mut w = World::new();

@@ -25,7 +25,7 @@ pub fn event(process: u32, sequence: u64) -> Vec<u64> {
 }
 
 /// The loop: function 1 counts `n` down, calling function 0 each time.
-pub fn looped(n: i32, calls: u32) -> (Vec<u64>, Vec<(u32, u32, u32)>) {
+pub fn looped_world(n: i32, calls: u32) -> World {
     let bodies = [
         Asm::new().const_(1).drop_(),
         Asm::new()
@@ -48,7 +48,11 @@ pub fn looped(n: i32, calls: u32) -> (Vec<u64>, Vec<(u32, u32, u32)>) {
         w.w.record(0x03, 0, &event(501, 100 + k as u64));
         let _ = w.call_export(i, 1);
     }
-    w.finish()
+    w
+}
+
+pub fn looped(n: i32, calls: u32) -> (Vec<u64>, Vec<(u32, u32, u32)>) {
+    looped_world(n, calls).finish()
 }
 
 pub fn open(disk: &Disk, stream: u64) -> StreamReader {

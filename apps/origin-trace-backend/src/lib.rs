@@ -39,6 +39,7 @@ mod native_guest_binding;
 pub mod native_probe_file;
 mod origin_trace;
 mod owned_vm_debugger;
+mod recording_stream;
 mod request_cookies;
 mod request_har;
 mod request_headers;

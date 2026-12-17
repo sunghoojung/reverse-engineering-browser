@@ -219,7 +219,7 @@ fn the_symbol_of_a_delegate_is_as_wide_as_the_clauses_of_its_target() {
     ]);
     // 0 try, 1 try, 2 throw, 3 delegate, 4 catch 1, 5 catch 0, 6 catch_all,
     // 7 end, 8 function end. The exception has tag 0: clause 1 takes it.
-    let mut r = Run::new(&[b.clone()]);
+    let mut r = Run::new(std::slice::from_ref(&b));
     r.enter(0);
     r.land(0, 1, 0);
     r.w.symbol(2, 1);

@@ -1147,7 +1147,7 @@ index 7249852..aa649aa 100644
  }
  
 diff --git a/src/builtins/accessors.cc b/src/builtins/accessors.cc
-index d911d40..cdf6e6f 100644
+index d911d40..a1c616f 100644
 --- a/src/builtins/accessors.cc
 +++ b/src/builtins/accessors.cc
 @@ -7,6 +7,7 @@
@@ -1158,7 +1158,7 @@ index d911d40..cdf6e6f 100644
  #include "src/deoptimizer/deoptimizer.h"
  #include "src/execution/execution.h"
  #include "src/execution/frames-inl.h"
-@@ -47,6 +48,9 @@ DirectHandle<AccessorInfo> Accessors::MakeAccessor(
+@@ -47,10 +48,30 @@ DirectHandle<AccessorInfo> Accessors::MakeAccessor(
      raw->set_getter(isolate, reinterpret_cast<Address>(getter));
      if (setter == nullptr) setter = &ReconfigureToDataProperty;
      raw->set_setter(isolate, reinterpret_cast<Address>(setter));
@@ -1168,6 +1168,44 @@ index d911d40..cdf6e6f 100644
    }
    return info;
  }
+ 
++void Accessors::NoteForRecording() {
++#define NOTE_ACCESSOR_INFO(_, accessor_name, AccessorName, ...) \
++  RebHostInputs::NoteV8Callback(                                \
++      reinterpret_cast<Address>(&Accessors::AccessorName##Getter));
++  ACCESSOR_INFO_LIST_GENERATOR(NOTE_ACCESSOR_INFO, /* not used */)
++#undef NOTE_ACCESSOR_INFO
++#define NOTE_ACCESSOR(AccessorName) \
++  RebHostInputs::NoteV8Callback(reinterpret_cast<Address>(&Accessors::AccessorName));
++  ACCESSOR_GETTER_LIST(NOTE_ACCESSOR)
++  ACCESSOR_SETTER_LIST(NOTE_ACCESSOR)
++#undef NOTE_ACCESSOR
++#define NOTE_ACCESSOR_CALLBACK(_, AccessorName, ...) \
++  RebHostInputs::NoteV8Callback(reinterpret_cast<Address>(&Accessors::AccessorName));
++  ACCESSOR_CALLBACK_LIST_GENERATOR(NOTE_ACCESSOR_CALLBACK, /* not used */)
++#undef NOTE_ACCESSOR_CALLBACK
++}
++
+ static V8_INLINE bool CheckForName(Isolate* isolate, DirectHandle<Name> name,
+                                    DirectHandle<String> property_name,
+                                    int offset, FieldIndex::Encoding encoding,
+diff --git a/src/builtins/accessors.h b/src/builtins/accessors.h
+index 8a80ffc..ff2ba72 100644
+--- a/src/builtins/accessors.h
++++ b/src/builtins/accessors.h
+@@ -94,6 +94,12 @@ class Accessors : public AllStatic {
+                                    /* not used */)
+ #undef ACCESSOR_CALLBACK_DECLARATION
+ 
++  // Names every callback V8 installs as an accessor to the recording of
++  // outside inputs (--reb-recording): their calls are not crossings. A
++  // snapshot brings the accessors in without MakeAccessor, so this is the
++  // only place that names them all.
++  static void NoteForRecording();
++
+ #define COUNT_ACCESSOR(...) +1
+   static constexpr int kAccessorInfoCount =
+       ACCESSOR_INFO_LIST_GENERATOR(COUNT_ACCESSOR, /* not used */);
 diff --git a/src/builtins/builtins-function.cc b/src/builtins/builtins-function.cc
 index c001e37..29e8de0 100644
 --- a/src/builtins/builtins-function.cc
@@ -2186,10 +2224,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..d218a48
+index 0000000..79d556d
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1915 @@
+@@ -0,0 +1,1917 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2205,6 +2243,7 @@ index 0000000..d218a48
 +#include "src/api/api-arguments.h"
 +#include "src/api/api-inl.h"
 +#include "src/base/platform/mutex.h"
++#include "src/builtins/accessors.h"
 +#include "src/common/message-template.h"
 +#include "src/execution/isolate-inl.h"
 +#include "src/execution/reb-recorder.h"
@@ -2343,6 +2382,7 @@ index 0000000..d218a48
 +
 +RebHostInputs::RebHostInputs(Isolate* isolate)
 +    : isolate_(isolate), recorder_(isolate->reb_recorder()) {
++  Accessors::NoteForRecording();
 +  HandleScope scope(isolate);
 +  // An ephemeron table, not a JSWeakMap: the first read of the machine can
 +  // come while the isolate has no context yet, and a JSWeakMap is made in one.
@@ -5027,10 +5067,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..1ccce25
+index 0000000..d5be9b8
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,3053 @@
+@@ -0,0 +1,3071 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5175,6 +5215,8 @@ index 0000000..1ccce25
 +  }
 +  return stream;
 +}
++
++std::string Show(const HostRecord& record);
 +
 +std::string Hex(uint64_t value, int digits) {
 +  char text[24];
@@ -6323,6 +6365,11 @@ index 0000000..1ccce25
 +  }
 +  CHECK(saw);
 +  // The call of f is a call of a callback the stream already named.
++  if (OfKind(stream, reb::kRecordCall).size() != 2) {
++    for (const HostRecord& record : stream.records) {
++      std::fprintf(stderr, "  %s\n", Show(record).c_str());
++    }
++  }
 +  CHECK_EQ(2, OfKind(stream, reb::kRecordCall).size());
 +}
 +
@@ -6697,6 +6744,9 @@ index 0000000..1ccce25
 +  {
 +    v8::Isolate::Scope isolate_scope(host.isolate());
 +    host.isolate()->SetModifyCodeGenerationFromStringsCallback(ModifyCode);
++    // The callback is asked only when the context does not allow it already.
++    v8::HandleScope handle_scope(host.isolate());
++    host.context()->AllowCodeGenerationFromStrings(false);
 +  }
 +  CHECK_EQ(std::string("42,4,denied"),
 +           host.Run("var out = [eval('1+1'), eval('2+2')];\n"
@@ -6941,6 +6991,9 @@ index 0000000..1ccce25
 +  // The import is a call of the embedder, which enters the page's function and
 +  // leaves it before it returns.
 +  const std::string shape = Shape(stream);
++  if (shape.find("call enter1 exit return") == std::string::npos) {
++    std::fprintf(stderr, "shape: %s\n", shape.c_str());
++  }
 +  CHECK_NE(std::string::npos, shape.find("call enter1 exit return"));
 +  const std::vector<const HostRecord*> calls = OfKind(stream, reb::kRecordCall);
 +  const CallRecord call = ParseCall(stream, *calls.back());
@@ -7847,6 +7900,11 @@ index 0000000..1ccce25
 +                           "  replayed: %s\n",
 +                   name.c_str(), i, Show(before.records[i]).c_str(),
 +                   Show(after.records[i]).c_str());
++      for (size_t k = i > 3 ? i - 3 : 0; k < std::min(common, i + 4); ++k) {
++        std::fprintf(stderr, "  [%zu] recorded: %s\n  [%zu] replayed: %s\n", k,
++                     Show(before.records[k]).c_str(), k,
++                     Show(after.records[k]).c_str());
++      }
 +      CHECK(false);
 +    }
 +  }

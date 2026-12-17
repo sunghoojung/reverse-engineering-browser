@@ -232,6 +232,9 @@ extension OriginTraceRenderedUITests {
       XCTAssertTrue(fresh.contains("The research profile is left as it is"), "Fresh profile says what it leaves: \(fresh)")
       XCTAssertTrue(fresh.contains("Pausing debugger (experiment)") && fresh.contains("the page can detect it")
         && fresh.contains("never for passive observation"), "the experiment says what pausing does: \(fresh)")
+      XCTAssertTrue(fresh.contains("Complete recording (experiment)") && fresh.contains("a script can notice that")
+        && fresh.contains("many gigabytes of disk") && fresh.contains("never for passive observation of public pages"),
+        "complete recording says what it costs and where it may be used: \(fresh)")
       try await assertStartPanelFits(ui, "start panel chosen options")
       try await ui.screenshot("start-panel-options-chosen")
       try await ui.click("#session-panel .session-panel-mode[data-mode='metadata']")

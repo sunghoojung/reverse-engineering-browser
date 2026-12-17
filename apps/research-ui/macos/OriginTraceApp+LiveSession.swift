@@ -53,9 +53,11 @@ extension OriginTraceApp {
       // What the environment holds wins over the panel's choice.
       let options = LiveSessionOptions.configured(ProcessInfo.processInfo.environment, saved: chosen)
       selectedOptions = options
-      // The pausing debugger experiment holds for this session only, and a
-      // Retry of its start; the next panel and any reopen start without it.
+      // The pausing debugger and complete recording experiments hold for this
+      // session only, and a Retry of its start; the next panel and any reopen
+      // start without them.
       selectedOptions.nativeDebugger = false
+      selectedOptions.completeRecording = false
       panelChoseMode = true
       saveLiveSessionPreferences()
       let content = LiveCaptureContent.resolve(
@@ -65,7 +67,8 @@ extension OriginTraceApp {
       startAutomaticLiveSession(content, options: options, useSystemKeychain: false)
     // Exactly the failed start's content switches and options, never a new
     // reading of the environment, so the session is the one the panel names;
-    // Start Again after a session that ran drops the pausing debugger.
+    // Start Again after a session that ran drops the pausing debugger and
+    // complete recording.
     case (.retry, .failed(let failure, let content)):
       let options = sessionPanel.options.retried(afterStartup: failure.afterStartup)
       // Held before the start, which can fail before it records them: a

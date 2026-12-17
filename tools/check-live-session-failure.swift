@@ -343,31 +343,42 @@ enum LiveSessionFailureChecks {
     precondition(!optionDefaults.freshProfile && optionDefaults.requestStacks && !optionDefaults.promiseStacks
       && optionDefaults.wasmDispatch && !optionDefaults.wasmEveryRecord && optionDefaults.ignoreDebuggerStatements && optionDefaults.canvasImages
       && optionDefaults.invocationDigests && optionDefaults.documentStart && !optionDefaults.browserInternal
-      && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger, "session option defaults")
+      && !optionDefaults.extensionTraffic && !optionDefaults.nativeDebugger && !optionDefaults.completeRecording,
+      "session option defaults")
     let every = Dictionary(uniqueKeysWithValues: LiveSessionOptions.keys.map { ($0, yes as Any) })
-    guard case .success(let allOn) = LiveSessionOptions.parse(every) else { preconditionFailure("every option on") }
-    precondition(allOn.freshProfile && allOn.promiseStacks && allOn.browserInternal && allOn.extensionTraffic
-      && allOn.nativeDebugger, "options parse")
+    guard case .success(let everyOn) = LiveSessionOptions.parse(every) else { preconditionFailure("every option on") }
+    precondition(everyOn.freshProfile && everyOn.promiseStacks && everyOn.browserInternal && everyOn.extensionTraffic
+      && everyOn.nativeDebugger && everyOn.completeRecording, "options parse")
+    // `allOn` is every option but complete recording, which forces switches
+    // whatever the mask holds and has its own cases below.
+    var allOn = everyOn
+    allOn.completeRecording = false
     let optionRefusals: [(String, Any?)] = [
       ("missing", nil), ("not an object", "fresh"), ("one name missing", every.filter { $0.key != "fresh_profile" }),
       ("an unknown name", every.merging(["duration_seconds": yes]) { a, _ in a }),
       ("a number", every.merging(["fresh_profile": NSNumber(value: 1)]) { _, b in b }),
       ("text", every.merging(["wasm_dispatch": "true"]) { _, b in b }),
+      // Complete recording keeps these, so a start that turns one off is refused.
+      ("complete recording without request stacks", every.merging(["request_stacks": no]) { _, b in b }),
+      ("complete recording without Wasm dispatch", every.merging(["wasm_dispatch": no]) { _, b in b }),
+      ("complete recording without every Wasm record", every.merging(["wasm_every_record": no]) { _, b in b }),
     ]
     for (name, value) in optionRefusals {
       guard case .failure = LiveSessionOptions.parse(value) else { preconditionFailure("options refused: \(name)") }
     }
     // Fresh profile is never saved, so a later app run starts in the research
-    // profile, and neither is the pausing debugger experiment, so every
-    // session that can pause a page is one the researcher chose; every other
-    // choice round trips.
+    // profile, and neither are the pausing debugger and complete recording
+    // experiments, so every session that can pause a page or slows it to keep
+    // everything is one the researcher chose; every other choice round trips.
     var allOnSaved = allOn
     allOnSaved.freshProfile = false
     allOnSaved.nativeDebugger = false
-    precondition(allOn.stored["fresh_profile"] == nil && allOn.stored["native_debugger"] == nil
-      && LiveSessionOptions(stored: allOn.stored) == allOnSaved
+    precondition(everyOn.stored["fresh_profile"] == nil && everyOn.stored["native_debugger"] == nil
+      && everyOn.stored["complete_recording"] == nil
+      && LiveSessionOptions(stored: everyOn.stored) == allOnSaved
       && LiveSessionOptions(stored: ["fresh_profile": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["native_debugger": yes]) == optionDefaults
+      && LiveSessionOptions(stored: ["complete_recording": yes]) == optionDefaults
       && LiveSessionOptions(stored: ["wasm_dispatch": NSNumber(value: 0), "later": yes]) == optionDefaults,
       "a saved record keeps known booleans other than Fresh profile and the pausing debugger, and defaults the rest")
     let state = optionDefaults.panelState["request_stacks"] as? [String: Any]
@@ -376,9 +387,10 @@ enum LiveSessionFailureChecks {
     // Settings holds every option but the per-session ones, which an open panel
     // keeps when Settings sends new defaults, and which Settings never lists.
     let perSession = optionDefaults.panelState.filter { ($0.value as? [String: Any])?["saved"] as? Bool == false }.keys
-    precondition(Set(perSession) == ["fresh_profile", "native_debugger"]
-      && !LiveSessionOptions.savedDescriptors.contains { ["fresh_profile", "native_debugger"].contains($0.key) }
-      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 2, "per-session options")
+    let perSessionKeys = ["fresh_profile", "native_debugger", "complete_recording"]
+    precondition(Set(perSession) == Set(perSessionKeys)
+      && !LiveSessionOptions.savedDescriptors.contains { perSessionKeys.contains($0.key) }
+      && LiveSessionOptions.savedDescriptors.count == LiveSessionOptions.keys.count - 3, "per-session options")
     // Each environment switch seeds its option, and outranks a saved choice.
     var seeded = optionDefaults
     seeded.freshProfile = true
@@ -395,19 +407,38 @@ enum LiveSessionFailureChecks {
     precondition(LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"]) == optionDefaults
       && LiveSessionOptions.configured(["REB_NATIVE_DEBUGGER": "1"], saved: LiveSessionOptions(stored: allOn.stored)) == allOnSaved,
       "an inherited REB_NATIVE_DEBUGGER seeds nothing")
+    // Complete recording is held the same way: an inherited REB_COMPLETE_RECORDING
+    // would slow every automatic session and keep all of it with no panel on screen.
+    precondition(LiveSessionOptions.configured(["REB_COMPLETE_RECORDING": "1"]) == optionDefaults
+      && LiveSessionOptions.configured(["REB_COMPLETE_RECORDING": "1"], saved: LiveSessionOptions(stored: everyOn.stored)) == allOnSaved,
+      "an inherited REB_COMPLETE_RECORDING seeds nothing")
     var allOnStartedAgain = allOn
     allOnStartedAgain.nativeDebugger = false
+    var everyOnStartedAgain = everyOn
+    everyOnStartedAgain.nativeDebugger = false
+    everyOnStartedAgain.completeRecording = false
     precondition(allOn.retried(afterStartup: false) == allOn && allOn.retried(afterStartup: true) == allOnStartedAgain
-      && optionDefaults.retried(afterStartup: true) == optionDefaults, "Start Again after a session that ran drops the pausing debugger")
+      && everyOn.retried(afterStartup: false) == everyOn && everyOn.retried(afterStartup: true) == everyOnStartedAgain
+      && optionDefaults.retried(afterStartup: true) == optionDefaults,
+      "Start Again after a session that ran drops the pausing debugger and complete recording")
     let switchCases: [(UInt32, LiveSessionOptions, [String: String])] = [
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
         "REB_NATIVE_QUIET_MODE": "1", "REB_CONSOLE_DOCUMENT_START": "1", "REB_CAPTURE_BROWSER_INTERNAL": "0",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0", "REB_COMPLETE_RECORDING": "0"]),
       (4095, allOn, ["REB_FRESH_PROFILE": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "1",
         "REB_NATIVE_WASM_EVERY_RECORD": "1", "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "",
         "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": "", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "0"]),
+      // Complete recording turns on what it keeps, strictly, and does the same
+      // under a narrow mask so the launcher refuses the mask instead of the
+      // session quietly recording less. It clears inherited counts.
+      (4095, everyOn, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "0",
+        "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "1",
+        "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "", "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": ""]),
+      (0, everyOn, ["REB_COMPLETE_RECORDING": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "0",
+        "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_EVERY_RECORD": "1"]),
+      (4095, optionDefaults, ["REB_NATIVE_REQUEST_STACKS_IF_SUPPORTED": "1"]),
       // Every Wasm record needs Wasm dispatch.
       (4095, LiveSessionOptions(stored: ["wasm_every_record": yes, "wasm_dispatch": no]),
         ["REB_NATIVE_WASM_DISPATCH": "0", "REB_NATIVE_WASM_EVERY_RECORD": "0"]),
@@ -438,13 +469,23 @@ enum LiveSessionFailureChecks {
     // Every option replaces an inherited switch, and the profile and duration
     // never come from the environment.
     let panelEnvironment = ["REB_NATIVE_REQUEST_STACKS": "0", "REB_FRESH_PROFILE": "1", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-      "REB_NATIVE_DEBUGGER": "1"]
+      "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "1"]
     let chosenDefaults = LiveSessionCoordinator.captureDefaults(
       environment: panelEnvironment, content: LiveCaptureContent.resolve(environment: panelEnvironment, mode: .content, modeChosen: true),
       options: optionDefaults)
     precondition(chosenDefaults["REB_NATIVE_REQUEST_STACKS"] == "1" && chosenDefaults["REB_FRESH_PROFILE"] == "0"
-      && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0" && chosenDefaults["REB_NATIVE_DEBUGGER"] == "0",
+      && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0" && chosenDefaults["REB_NATIVE_DEBUGGER"] == "0"
+      && chosenDefaults["REB_COMPLETE_RECORDING"] == "0",
       "the panel's options replace inherited switches")
+    // A complete recording start carries request content in Content mode and
+    // the full set in the environment the launcher reads, whatever is inherited.
+    let completeEnvironment = ["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "8", "REB_NATIVE_REQUEST_STACKS": "0"]
+    let completeDefaults = LiveSessionCoordinator.captureDefaults(
+      environment: completeEnvironment,
+      content: LiveCaptureContent.resolve(environment: completeEnvironment, mode: .content, modeChosen: true), options: everyOn)
+    precondition(completeDefaults["REB_COMPLETE_RECORDING"] == "1" && completeDefaults["REB_CAPTURE_REQUEST_CONTENT"] == "1"
+      && completeDefaults["REB_NATIVE_REQUEST_STACKS"] == "1" && completeDefaults["REB_NATIVE_WASM_EVERY_RECORD"] == "1"
+      && completeDefaults["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION"] == "", "a complete recording start names everything it keeps")
     // call_indirect sites have no option of their own: an explicit 0 turns
     // off just them, and an inherited 1 never outlasts Wasm dispatch off.
     let callIndirect = { (inherited: String, options: LiveSessionOptions) -> [String: String] in
@@ -476,7 +517,7 @@ enum LiveSessionFailureChecks {
       == "/owned/p/default", "one research profile per Keychain mode, under an explicit root when one is set")
     precondition(RecordedSession.root(environment: [:], originTrace: profiles).path == "/owned/Origin Trace/sessions/live"
       && RecordedSession.root(environment: ["REB_LIVE_SESSION_ROOT": "/owned/s"], originTrace: profiles).path == "/owned/s", "session root")
-    print("PASS native session options: defaults, exact start messages, environment seeds over saved choices but never the pausing debugger, which Start Again drops, switches only where the mask allows, inherited switches replaced, the saved mode, and one research profile per Keychain mode")
+    print("PASS native session options: defaults, exact start messages, environment seeds over saved choices but never the pausing debugger or complete recording, which Start Again drops, switches only where the mask allows except complete recording, which keeps everything it implies, inherited switches replaced, the saved mode, and one research profile per Keychain mode")
 
     // The panel's choices survive an app run in a user-only file; anything
     // unreadable starts from the defaults.
@@ -501,7 +542,7 @@ enum LiveSessionFailureChecks {
     precondition(LiveSessionPreferences.storeURL(environment: ["REB_LIVE_SESSION_PREFERENCES": "/a/p.json"], applicationSupport: preferenceFolder).path == "/a/p.json"
       && LiveSessionPreferences.storeURL(environment: [:], applicationSupport: preferenceFolder).lastPathComponent == LiveSessionPreferences.fileName,
       "preferences location")
-    print("PASS native saved start choices: round trip without Fresh profile or the pausing debugger, user-only file, unreadable or other-version files ignored, unknown values defaulted, explicit location")
+    print("PASS native saved start choices: round trip without Fresh profile, the pausing debugger or complete recording, user-only file, unreadable or other-version files ignored, unknown values defaulted, explicit location")
 
     // Settings (Preferences.swift): an explicit 0 or 1 holds an option for the
     // app run above the panel's choice and the saved one, and is never saved.
@@ -522,7 +563,7 @@ enum LiveSessionFailureChecks {
       "a held option keeps its saved value; the rest is the choice")
     precondition(heldRun.panelState(held: Set(heldOptions.keys))["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == true
       && heldRun.panelState(held: [])["browser_internal"].flatMap { ($0 as? [String: Any])?["held"] as? Bool } == false, "panel names held options")
-    precondition(LiveSessionOptions.savedDescriptors.map(\.key) == LiveSessionOptions.keys.filter { !["fresh_profile", "native_debugger"].contains($0) }
+    precondition(LiveSessionOptions.savedDescriptors.map(\.key) == LiveSessionOptions.keys.filter { !perSessionKeys.contains($0) }
       && LiveSessionOptions.savedDescriptors.allSatisfy { !$0.title.isEmpty && $0.variable.hasPrefix("REB_") }, "Settings lists every saved option")
     var toggled = optionDefaults
     toggled.set("extension_traffic", true)

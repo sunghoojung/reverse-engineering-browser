@@ -1843,7 +1843,13 @@ fits the 128 KiB MCP inline limit. `next_offset` continues and is null at the
 end; `complete` says one page held the artifact. A UTF-8 page that starts
 inside a character begins at the next one (`offset` is where it began), a
 character cut by `length` is finished from the next bytes, and invalid bytes
-become U+FFFD, counted in `replacements`. Each page re-verifies the artifact's
+become U+FFFD, counted in `replacements`. Compiled script text keeps each lone
+surrogate as its own three-byte sequence (`ED A0 80` through `ED BF BF`), as V8
+writes it, so the text is not valid UTF-8 and its digest covers exactly those
+bytes. A page shows each such sequence as one U+FFFD, counts it in
+`lone_surrogates` apart from `replacements`, and adds `lone_surrogates_note`
+saying the replacement is display only; the stored bytes do not change. Each
+page re-verifies the artifact's
 SHA-256, as `get_artifact_content` does. Header blocks and cookie lists
 (`request_headers`, `response_headers`, `cookie_list`) are refused with 400
 unless the read passes `credential_values=1`, because they hold `Cookie`,
@@ -1878,7 +1884,10 @@ and `after`, with `clipped_before` and `clipped_after` saying whether the line
 continues. `files` gives each artifact on the page its exact match count and
 the offset of its first match. `coverage` names artifacts that could not be
 read or verified (`complete` is false then) and those whose bytes are not
-valid UTF-8. The count is kept per query and artifact set (eight searches), so
+valid UTF-8. A search matches a lone surrogate as the U+FFFD it is shown as,
+which keeps every byte and UTF-16 offset, and each file in `files` gives its
+`lone_surrogates`; `coverage.with_lone_surrogates` lists those artifacts and
+`coverage.lone_surrogates_note` says the replacement is display only. The count is kept per query and artifact set (eight searches), so
 a later page reads only the files whose matches it lists. v1 skipped files over
 16 MiB, read at most 64 MiB per call, stopped after 10 seconds and took at most
 100 matches from a file; v2 has none of those limits.

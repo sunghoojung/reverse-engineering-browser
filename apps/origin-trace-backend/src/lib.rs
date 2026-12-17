@@ -33,6 +33,7 @@ mod index_db;
 mod js_invocation;
 mod js_invocation_sites;
 pub mod live_wasm;
+mod lone_surrogates;
 mod native_console;
 mod native_debugger;
 pub mod native_debugger_pause;

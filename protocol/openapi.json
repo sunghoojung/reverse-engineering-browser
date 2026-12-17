@@ -31814,6 +31814,7 @@
           "next_offset",
           "complete",
           "replacements",
+          "lone_surrogates",
           "page_limit_bytes",
           "text"
         ],
@@ -31887,7 +31888,16 @@
           "replacements": {
             "type": "integer",
             "minimum": 0,
-            "description": "Invalid UTF-8 sequences shown as U+FFFD."
+            "description": "Invalid UTF-8 sequences shown as U+FFFD. A lone surrogate is counted in lone_surrogates instead."
+          },
+          "lone_surrogates": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Lone surrogates in this page, each shown as one U+FFFD. Compiled script text keeps each as its own three-byte sequence, as V8 wrote it, which is not valid UTF-8; the stored bytes and their digest are unchanged."
+          },
+          "lone_surrogates_note": {
+            "type": "string",
+            "description": "Present when lone_surrogates is above 0: says the replacement characters are display only."
           },
           "page_limit_bytes": {
             "type": "integer",
@@ -32062,7 +32072,8 @@
                 "artifact_id",
                 "matches",
                 "first_match",
-                "valid_utf8"
+                "valid_utf8",
+                "lone_surrogates"
               ],
               "properties": {
                 "artifact_id": {
@@ -32080,6 +32091,11 @@
                 },
                 "valid_utf8": {
                   "type": "boolean"
+                },
+                "lone_surrogates": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "description": "Lone surrogates in this artifact. They are searched and shown as U+FFFD, so a match can start or end on one; the stored bytes keep each as a three-byte sequence, which is not valid UTF-8, so valid_utf8 is false for it."
                 }
               }
             }
@@ -32102,6 +32118,8 @@
               "not_searched_count",
               "not_valid_utf8",
               "not_valid_utf8_count",
+              "with_lone_surrogates",
+              "with_lone_surrogates_count",
               "complete"
             ],
             "properties": {
@@ -32155,6 +32173,22 @@
               "not_valid_utf8_count": {
                 "type": "integer",
                 "minimum": 0
+              },
+              "with_lone_surrogates": {
+                "type": "array",
+                "maxItems": 32,
+                "description": "The first 32 searched artifacts that hold a lone surrogate; with_lone_surrogates_count counts them all.",
+                "items": {
+                  "$ref": "#/components/schemas/Uint64String"
+                }
+              },
+              "with_lone_surrogates_count": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "lone_surrogates_note": {
+                "type": "string",
+                "description": "Present when with_lone_surrogates_count is above 0: says the replacement characters are display only."
               },
               "complete": {
                 "type": "boolean",

@@ -591,8 +591,10 @@ reached the broker. The record is `capture_stream_end` (type 54, category
 clean stop, or by the browser process for a renderer that exited, from the
 renderer's shared memory, with `stream_process_id` naming that renderer. The
 layout, the exact ledger
-`issued = stored + queue_drops + burned + refused + unpublished` and the six
-reasons (including `stalled`, which a later record restates, and `reconfigured`,
+`issued = stored + queue_drops + burned + refused + unpublished + excluded`,
+where `excluded_events` (bytes 12 to 16) counts the numbers the browser left out
+on purpose by a session rule, which only the browser counts and never the page,
+and the six reasons (including `stalled`, which a later record restates, and `reconfigured`,
 which ends a span of a stream that may go on) are in
 [capture completeness v1](../../../protocol/capture-completeness-v1.md). A
 writer and this tree's tests decode the same fixed bytes,

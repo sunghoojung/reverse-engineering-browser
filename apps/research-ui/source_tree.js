@@ -18,7 +18,7 @@ const SOURCE_TREE_INTERNAL_SCHEMES = new Set(['chrome:', 'chrome-untrusted:', 'c
 const SOURCE_TREE_DOCUMENT_ORIGINS = new Set([
   'dynamic_javascript', 'webassembly_compile', 'webassembly_module', 'webassembly_instantiate',
   'webassembly_streaming', 'webassembly_embedder_compile', 'webassembly_imported',
-  'webassembly_deserialized'
+  'webassembly_deserialized', 'webassembly_validate'
 ]);
 // Content sessions retain the HTML of a navigation as a response body with the frame's ID.
 function sourceTreeDocumentArtifact(source) {

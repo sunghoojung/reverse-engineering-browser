@@ -104,18 +104,18 @@
       const artifactKinds = new Set([
         'javascript', 'wasm', 'source_map', 'response_body', 'canvas_data_url',
         'bytecode_buffer', 'wasm_guest_adapter', 'request_body', 'request_target', 'request_headers', 'response_headers',
-        'cookie_list', 'stack'
+        'cookie_list', 'stack', 'wasm_error'
       ]);
       // Every kind Sources lists, plus Canvas images. Traffic reads a request's other
       // records by ID, so only these need the artifact catalog past its unfiltered prefix.
-      const catalogOnlyArtifactKinds = [...artifactKinds].filter(kind => !networkRequestArtifactKinds.has(kind) && kind !== 'stack');
+      const catalogOnlyArtifactKinds = [...artifactKinds].filter(kind => !networkRequestArtifactKinds.has(kind) && kind !== 'stack' && kind !== 'wasm_error');
       const artifactCaptureOrigins = new Set([
         'unknown', 'network_response', 'dynamic_javascript', 'webassembly_compile',
         'webassembly_module', 'webassembly_instantiate', 'canvas_to_data_url',
         'runtime_typed_array',
         'runtime_allocating_script', 'native_wasm_guest', 'network_request', 'request_stack', 'stack_script',
         'compiled_script', 'webassembly_streaming', 'webassembly_embedder_compile',
-        'webassembly_imported', 'webassembly_deserialized'
+        'webassembly_imported', 'webassembly_deserialized', 'webassembly_validate'
       ]);
       const canvasReplayProperties = new Set([
         'fillStyle', 'strokeStyle', 'font', 'textBaseline', 'textAlign',

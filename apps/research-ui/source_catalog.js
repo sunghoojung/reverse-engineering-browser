@@ -14,9 +14,10 @@
       // request bodies, full targets, header blocks and cookie lists are
       // sensitive network evidence shown with their Traffic row
       // (protocol/native-network-v2.md and v3). None is listed, opened or loaded
-      // as a source file.
+      // as a source file. The error text of a refused Wasm module is listed with its
+      // compiled script record, not as a source.
       function isSourceArtifact(artifact) {
-        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack'].includes(artifact.kind);
+        return Boolean(artifact) && !['canvas_data_url', 'request_body', 'request_target', 'request_headers', 'response_headers', 'cookie_list', 'stack', 'wasm_error'].includes(artifact.kind);
       }
 
       function sourceIsCurrent(source) {

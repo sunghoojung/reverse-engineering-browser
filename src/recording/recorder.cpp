@@ -825,7 +825,10 @@ void Recorder::RetireStreams(const std::vector<std::shared_ptr<Stream>>& sealed)
     // last manifest needs.
     stream->KeepHeaderOnly();
     if (WordsAreFinal(*stream)) {
-      static_cast<void>(truncate(stream->ring_path.c_str(), static_cast<off_t>(kRingHeaderBytes)));
+      // Best effort: a ring that stays whole costs only the volume's blocks. The
+      // result is kept because GCC does not take a void cast of `truncate`.
+      [[maybe_unused]] const int cut =
+          truncate(stream->ring_path.c_str(), static_cast<off_t>(kRingHeaderBytes));
     }
     unlink(stream->ring_path.c_str());
     Trace("ring-unlinked:" + std::to_string(stream->number));

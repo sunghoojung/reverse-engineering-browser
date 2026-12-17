@@ -45,7 +45,8 @@ are defined in [`SAFETY.md`](../../SAFETY.md).
 Implementation and contracts:
 [native probes](../../browser/integration/brave/overlay/components/reverse_engineering_browser/README.md),
 [event broker](../../services/event-broker/README.md),
-[artifact receiver](../../services/artifact-receiver/README.md), and
+[artifact receiver](../../services/artifact-receiver/README.md),
+[recorder](../../services/recorder/README.md), and
 [shared protocol](../../protocol/README.md).
 
 ## Application and live debugging

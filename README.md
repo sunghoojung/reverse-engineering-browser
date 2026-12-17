@@ -97,7 +97,7 @@ component map.
 | [`apps/`](apps/) | Origin Trace, its Rust backend, and small native tools |
 | [`browser/`](browser/README.md) | Brave pins, overlays, patches, and bootstrap |
 | [`include/reb/`](include/reb/), [`src/`](src/) | C++ events, queues, and transport |
-| [`services/`](services/) | Event broker and artifact receiver |
+| [`services/`](services/) | Event broker, artifact receiver and recorder |
 | [`protocol/`](protocol/README.md) | Versioned wire and storage contracts |
 | [`tools/`](tools/README.md) | Offline checks and analysis utilities |
 | [`docs/`](docs/README.md) | Architecture, product notes, and build guides |

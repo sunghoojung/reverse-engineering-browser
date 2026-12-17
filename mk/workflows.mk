@@ -29,6 +29,13 @@ artifact-producer: $(ARTIFACT_PRODUCER_BINARY)
 
 artifact-receiver: $(ARTIFACT_RECEIVER_BINARY)
 
+# The recorder of a complete recording and the program that checks its files
+# (services/recorder/README.md). A session starts them only with
+# REB_COMPLETE_RECORDING=1.
+recorder: $(RECORDER_BINARY)
+
+recording-verify: $(RECORDING_VERIFY_BINARY)
+
 heap-snapshot: $(HEAP_SNAPSHOT_BINARY)
 
 decoder: $(DECODER_BINARY)
@@ -41,8 +48,9 @@ native-console: native-console-build
 native-console-check: native-console-build origin-trace-backend
 	python3 tools/check-native-console.py --binary $(NATIVE_CONSOLE_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 
-e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver heap-snapshot decoder native-console-check
+e2e: native-request-identity-check origin-trace-backend native-vm-fixture producer broker artifact-producer artifact-receiver recorder recording-verify heap-snapshot decoder native-console-check $(RECORDING_THROUGHPUT)
 	@mkdir -p $(BUILD_DIR)/sessions
+	$(RECORDING_THROUGHPUT)
 	python3 tools/check-native-request-identity.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-native-js-invocation.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
 	python3 tools/check-broker-refusals.py --broker $(BROKER_BINARY) --backend $(ORIGIN_TRACE_BACKEND)
@@ -121,7 +129,7 @@ app-demo: app-build e2e
 
 # The launcher runs the debug backend and VM analyzer from target/debug, while
 # the app bundle carries release builds; build what the launcher runs.
-live: app-build broker artifact-receiver origin-trace-backend
+live: app-build broker artifact-receiver recorder recording-verify origin-trace-backend
 	./scripts/run-live-session.sh
 
 deob-benchmark: deob-worker-build

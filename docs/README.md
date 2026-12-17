@@ -116,6 +116,7 @@ current product path.
 - [Origin Trace UI and macOS application](../apps/research-ui/README.md)
 - [Event broker](../services/event-broker/README.md)
 - [Artifact receiver](../services/artifact-receiver/README.md)
+- [Recorder](../services/recorder/README.md)
 - [Brave workspace](../browser/README.md)
 - [Brave integration overlay](../browser/integration/brave/README.md)
 - [Development tools](../tools/README.md)

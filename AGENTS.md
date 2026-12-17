@@ -91,7 +91,7 @@ docs/architecture/      System design and diagrams
 docs/product/           Roadmap, feature catalog, and versioned designs
 include/reb/ and src/    Public C++ interfaces and implementations
 protocol/               Versioned event, trace, storage, and command contracts
-services/               Event broker and artifact receiver
+services/               Event broker, artifact receiver and recorder
 tools/                  Offline validation, benchmark data, and analysis utilities
 ```
 

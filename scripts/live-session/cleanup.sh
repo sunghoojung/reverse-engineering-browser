@@ -10,6 +10,16 @@
 
 broker_pid=""
 artifact_receiver_pid=""
+# The recorder of a complete recording (REB_COMPLETE_RECORDING=1), its exit
+# status once known, and the one-line verdict finish_recording leaves.
+recorder_pid=""
+recorder_exit_status=""
+recorder_restarts=0
+recording_finished=0
+# Set once a recorder was ready for the browser. A session that ended before
+# that has no recording to end or to verify.
+recording_started=0
+recording_summary=""
 analyzer_pid=""
 ui_pid=""
 brave_pid=""
@@ -86,6 +96,72 @@ stop_artifact_receiver() {
   artifact_receiver_pid=""
 }
 
+# Ends the recording: stops the recorder, which drains every word its producers
+# stored, seals every stream and writes the closed manifest, seals what a dead
+# recorder left, and verifies the files. Always after the browser has stopped,
+# because a recorder stopped first would leave the page threads waiting for it.
+# It leaves the verdict in recording_summary, the report in
+# recording-verification.txt and its data in recording-verification.json.
+finish_recording() {
+  if [[ "${complete_recording}" != 1 || "${recording_finished}" == 1 || "${recording_started}" != 1 ]]; then
+    return
+  fi
+  recording_finished=1
+  local deadline
+  local status=0
+  if [[ -n "${recorder_pid}" ]]; then
+    kill -TERM "${recorder_pid}" 2>/dev/null || true
+    deadline="$(grace_deadline 60)"
+    while ((SECONDS < deadline)) && kill -0 "${recorder_pid}" 2>/dev/null; do
+      sleep 0.1
+    done
+    if kill -0 "${recorder_pid}" 2>/dev/null; then
+      echo "Live session cleanup: forcing the recorder to stop." >&2
+      kill -KILL "${recorder_pid}" 2>/dev/null || true
+    fi
+    wait "${recorder_pid}" 2>/dev/null || status=$?
+    recorder_exit_status="${status}"
+    recorder_pid=""
+  fi
+  # Status 0 is a closed recording and 3 a closed recording that stopped for a
+  # full disk. A recorder that was killed, crashed or did not close needs the
+  # streams it left sealed from their rings, which is what restarting does.
+  if [[ -n "${recorder_exit_status}" && "${recorder_exit_status}" != 0 && "${recorder_exit_status}" != 3 ]]; then
+    echo "Live session cleanup: the recorder ended with status ${recorder_exit_status}; sealing the streams it left." >&2
+    "${recorder_binary}" --directory "${recording_directory}" --session-id "${session_id}" \
+      --recover-only >>"${recorder_log}" 2>&1 || true
+  fi
+  local verifier_pid
+  "${recording_verify_binary}" --json-out "${recording_verification_json}" \
+    --browser-status "${recording_browser_status}" \
+    "${recording_directory}" >"${recording_verification_text}" 2>&1 &
+  verifier_pid=$!
+  deadline="$(grace_deadline 900)"
+  while ((SECONDS < deadline)) && kill -0 "${verifier_pid}" 2>/dev/null; do
+    sleep 0.1
+  done
+  if kill -0 "${verifier_pid}" 2>/dev/null; then
+    kill -KILL "${verifier_pid}" 2>/dev/null || true
+    wait "${verifier_pid}" 2>/dev/null || true
+    recording_summary="Recording: not verified, because checking its files took over 15 minutes. Run: ${recording_verify_binary} ${recording_directory}"
+    return
+  fi
+  wait "${verifier_pid}" 2>/dev/null || true
+  # Its content is in the report now.
+  rm -f "${recording_browser_status}"
+  local verdict whole
+  verdict="$(sed -n 's/^  result: //p' "${recording_verification_text}" | tail -n 1)"
+  whole="$(sed -n 's/^  \(.* streams are whole\)$/\1/p' "${recording_verification_text}" | tail -n 1)"
+  recording_summary="Recording ${verdict:-NOT COMPLETE}${whole:+; ${whole}}"
+  if [[ "${recorder_exit_status}" == 3 ]]; then
+    recording_summary+=": the recorder stopped because the disk filled, so the streams end where it did"
+  fi
+  if ((recorder_restarts > 0)); then
+    recording_summary+="; the recorder had to be started again ${recorder_restarts} time$([[ "${recorder_restarts}" == 1 ]] || echo s)"
+  fi
+  recording_summary+=". Report: ${recording_verification_text}"
+}
+
 cleanup() {
   # Cleanup finishes whatever signals arrive. The harness that stops a session
   # can send a second TERM, and a terminal sends INT to the group, while the
@@ -97,11 +173,11 @@ cleanup() {
   trap ':' INT TERM HUP
   local job_pid
   local unrecorded=()
-  echo "Live session cleanup started: browser=${brave_pid:-none} analyzer=${analyzer_pid:-none} broker=${broker_pid:-none} artifacts=${artifact_receiver_pid:-none} backend=${ui_pid:-none}" >&2
+  echo "Live session cleanup started: browser=${brave_pid:-none} analyzer=${analyzer_pid:-none} broker=${broker_pid:-none} artifacts=${artifact_receiver_pid:-none} recorder=${recorder_pid:-none} backend=${ui_pid:-none}" >&2
   # A signal can arrive after a helper starts but before its PID is saved. The
   # job table already holds that helper, so stop every unrecorded job as well.
   for job_pid in $(jobs -p); do
-    case " ${brave_pid} ${analyzer_pid} ${broker_pid} ${artifact_receiver_pid} ${ui_pid} " in
+    case " ${brave_pid} ${analyzer_pid} ${broker_pid} ${artifact_receiver_pid} ${recorder_pid} ${ui_pid} " in
       *" ${job_pid} "*) ;;
       *) unrecorded+=("${job_pid}") ;;
     esac
@@ -118,6 +194,15 @@ cleanup() {
   stop_processes 5 "${analyzer_pid}" "${broker_pid}" \
     "${artifact_receiver_pid}" "${ui_pid}" ${unrecorded[@]+"${unrecorded[@]}"}
   artifact_receiver_pid=""
+  # The recorder outlives the browser on purpose: the page threads store into
+  # its rings until they are gone, and it seals what is left.
+  finish_recording
+  if [[ -n "${recording_summary}" ]]; then
+    echo "${recording_summary}" >&2
+  fi
+  if [[ -S "${recorder_socket_path}" ]]; then
+    rm -f "${recorder_socket_path}"
+  fi
   if [[ -S "${socket_path}" ]]; then
     rm -f "${socket_path}"
   fi

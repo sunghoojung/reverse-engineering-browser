@@ -793,10 +793,11 @@ needs to take the same stream apart: `<name>/streams/1/<n>.rebr` (the stream as
 chunk files, as the contract's stored layout), `<name>/marks.txt` (what
 `mark()` was called with, one number per line) and `<name>/scripts/<id>.js`.
 The stream carries its own bytecode table and function code, so nothing else
-registers them, and the text and name of every script as well (`js_script`, so a
-browser process that dies keeps the sources it ran): the `scripts/<id>.js` files
-are V8's own copies, there to compare with the stream's. Without the variable
-nothing is written.
+registers them, and the text, the name and the origin offsets of every script as
+well (`js_script`, so a browser process that dies keeps the sources it ran, and a
+reader can work out the line and column V8 shows in `Error.stack`): the
+`scripts/<id>.js` files are V8's own copies, there to compare with the
+stream's. Without the variable nothing is written.
 
 V8 patch `0031` records the outside inputs of that stream: with
 `--reb-recording` every call of page code into the browser, every call of the

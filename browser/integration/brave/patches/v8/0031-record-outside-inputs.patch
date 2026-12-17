@@ -5532,6 +5532,44 @@ index ee4e586..337532a 100644
    set_weak_refs_keep_during_job(ReadOnlyRoots(isolate()).undefined_value());
  }
  
+diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
+index bbf1cc9..ad35743 100644
+--- a/src/interpreter/reb-js-recording.cc
++++ b/src/interpreter/reb-js-recording.cc
+@@ -454,7 +454,17 @@ void RebJsRecording::AnnounceScript(Tagged<Script> script) {
+                            &name_has_lone_surrogates);
+   }
+ 
+-  const uint64_t words[] = {source_blob, length, name_blob, flags};
++  // The offsets the embedder gave the script's origin. V8 adds them to the
++  // line (every line) and the column (the first line only) of every position
++  // it shows, in Error.stack and to the debugger, so a reader needs them to
++  // tell a place in the source from the place the page was shown. Each is the
++  // 32-bit int V8 holds, so a negative one is its two's complement.
++  const uint64_t origin =
++      static_cast<uint64_t>(static_cast<uint32_t>(script->line_offset())) |
++      (static_cast<uint64_t>(static_cast<uint32_t>(script->column_offset()))
++       << 32);
++
++  const uint64_t words[] = {source_blob, length, name_blob, flags, origin};
+   recorder.AppendRecord(RecordKind::kJsScript,
+                         static_cast<uint64_t>(static_cast<uint32_t>(id)), words,
+                         std::size(words));
+diff --git a/src/interpreter/reb-js-recording.h b/src/interpreter/reb-js-recording.h
+index cf2f7ed..249c6c5 100644
+--- a/src/interpreter/reb-js-recording.h
++++ b/src/interpreter/reb-js-recording.h
+@@ -158,8 +158,8 @@ class RebJsRecording final {
+   uint32_t FunctionNumber(InterpretedFrame* frame);
+   void Define(InterpretedFrame* frame, uint32_t number);
+   void AppendBytecodeTable();
+-  // Appends js_script for |script| with its source and name, the first time
+-  // this stream sees the script. Called before the js_function that names it.
++  // Appends js_script for |script| with its source, name and the line and
++  // column offsets of its origin, the first time this stream sees the script. Called before the js_function that names it.
+   void AnnounceScript(Tagged<Script> script);
+   void AnnounceRealm(InterpretedFrame* frame);
+ 
 diff --git a/src/numbers/math-random.cc b/src/numbers/math-random.cc
 index cc96c65..0a51a56 100644
 --- a/src/numbers/math-random.cc
@@ -10261,7 +10299,7 @@ index 0000000..d03433d
 +  CHECK(!(recorded.stream.records == replayed.stream.records));
 +}
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index e0743a2..580832c 100644
+index e0743a2..88b777c 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -89,6 +89,19 @@ constexpr uint8_t kJsRealm = 0x15;
@@ -10284,7 +10322,19 @@ index e0743a2..580832c 100644
  constexpr uint8_t kBlobBytecodeTable = 1;
  constexpr uint8_t kBlobFunctionCode = 2;
  constexpr uint8_t kBlobSourceText = 4;
-@@ -304,6 +317,8 @@ struct StreamData {
+@@ -188,6 +201,11 @@ struct ScriptDef {
+   uint64_t length = 0;
+   uint64_t name_blob = 0;
+   uint64_t flags = 0;
++  // The line offset in bits 31..0 and the column offset in bits 63..32 of the
++  // script's origin, each a 32-bit two's complement.
++  uint64_t origin = 0;
++  int32_t line_offset() const { return static_cast<int32_t>(origin); }
++  int32_t column_offset() const { return static_cast<int32_t>(origin >> 32); }
+ };
+ 
+ // The UTF-16 units of UTF-8 in which a lone surrogate has its three-byte form
+@@ -304,6 +322,8 @@ struct StreamData {
    size_t unknown_records = 0;
    // Records of the Wasm kinds: none until the patch that records Wasm is in.
    size_t wasm_records = 0;
@@ -10293,7 +10343,7 @@ index e0743a2..580832c 100644
    // The first thing wrong with the stream's structure, or empty.
    std::string problem;
  };
-@@ -322,6 +337,11 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+@@ -322,6 +342,11 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
    uint64_t open_number = 0;
    uint64_t open_size = 0;
    Blob open;
@@ -10305,7 +10355,24 @@ index e0743a2..580832c 100644
    size_t i = 0;
    while (i < words.size()) {
      const size_t at = i;
-@@ -573,6 +593,43 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+@@ -462,7 +487,7 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+         break;
+       }
+       case kJsScript: {
+-        if (count != 4) {
++        if (count != 5) {
+           problem("js_script shape");
+           break;
+         }
+@@ -472,6 +497,7 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
+         def.length = body[1];
+         def.name_blob = body[2];
+         def.flags = body[3];
++        def.origin = body[4];
+         if (payload > 0xffffffffu)
+           problem("js_script ID above 32 bits");
+         if (out.scripts.count(def.id) != 0) {
+@@ -573,6 +599,43 @@ StreamData ParseStream(const std::vector<uint64_t>& words) {
          // records. Anything else is a record this stream should not hold.
          if (kind >= 0x20 && kind <= 0x2b) {
            ++out.wasm_records;
@@ -10349,7 +10416,165 @@ index e0743a2..580832c 100644
          } else if (kind != 0x02 && kind != 0x03 && kind != 0x07 &&
                     kind != 0x08) {
            ++out.unknown_records;
-@@ -4034,6 +4091,42 @@ a(); b(); new Function('return 3')();
+@@ -2015,6 +2078,25 @@ class RebJsRun final {
+                        context_index, false, name);
+   }
+ 
++  // Compiles and runs |text| as a classic script, or as a module, whose origin
++  // is named |name| and has the line and column offsets given.
++  RunResult ScriptAt(const std::u16string& text,
++                     const char* name,
++                     int line_offset,
++                     int column_offset) {
++    return ExecuteText(
++        [this, &text] { return MakeString(text, TextKind::kTwoByte); }, 0,
++        false, name, line_offset, column_offset);
++  }
++  RunResult ModuleAt(const std::u16string& text,
++                     const char* name,
++                     int line_offset,
++                     int column_offset) {
++    return ExecuteText(
++        [this, &text] { return MakeString(text, TextKind::kTwoByte); }, 0, true,
++        name, line_offset, column_offset);
++  }
++
+   // The ID of the latest classic script that ran.
+   int LastScriptId() {
+     v8::Isolate::Scope isolate_scope(isolate_);
+@@ -2228,6 +2310,19 @@ class RebJsRun final {
+   std::vector<MarkStack> mark_stacks;
+   bool capture_stacks = true;
+ 
++  // What V8 says about each script frame of the stack at a mark() call, when
++  // |capture_places| is on: the file name or sourceURL it shows and the line
++  // and column it shows. Innermost first, like |mark_stacks|.
++  struct ReportedFrame {
++    std::string name;
++    int line = 0;
++    int column = 0;
++  };
++  std::vector<std::vector<ReportedFrame>> mark_places;
++  // The Error.stack of an error made at each of those calls, as V8 formats it.
++  std::vector<std::string> mark_error_stacks;
++  bool capture_places = false;
++
+  private:
+   static void NativeMicrotask(v8::Local<v8::Data>) {}
+ 
+@@ -2263,6 +2358,58 @@ class RebJsRun final {
+     return stack;
+   }
+ 
++  static std::string Utf8Of(v8::Isolate* isolate, v8::Local<v8::Value> value) {
++    v8::String::Utf8Value text(isolate, value);
++    if (*text == nullptr)
++      return std::string();
++    return std::string(*text, static_cast<size_t>(text.length()));
++  }
++
++  // What V8 reports for each script frame of the stack: the same frames as
++  // CaptureStack, with the name and the line and column V8 shows for them.
++  static std::vector<ReportedFrame> CapturePlaces(v8::Isolate* isolate) {
++    std::vector<ReportedFrame> frames;
++    constexpr int kLimit = static_cast<int>(kMarkStackFrames) * 2;
++    constexpr auto kOptions = static_cast<v8::StackTrace::StackTraceOptions>(
++        v8::StackTrace::kDetailed |
++        v8::StackTrace::kExposeFramesAcrossSecurityOrigins);
++    v8::Local<v8::StackTrace> trace =
++        v8::StackTrace::CurrentStackTrace(isolate, kLimit, kOptions);
++    const int count = trace->GetFrameCount();
++    for (int index = 0; index < count && frames.size() < kMarkStackFrames;
++         ++index) {
++      v8::Local<v8::StackFrame> frame =
++          trace->GetFrame(isolate, static_cast<uint32_t>(index));
++      if (frame->IsWasm() ||
++          frame->GetScriptId() == v8::Message::kNoScriptIdInfo) {
++        continue;
++      }
++      ReportedFrame reported;
++      v8::Local<v8::String> name = frame->GetScriptNameOrSourceURL();
++      reported.name = !name.IsEmpty() && name->Length() > 0
++                          ? Utf8Of(isolate, name)
++                          : std::string("<anonymous>");
++      reported.line = frame->GetLineNumber();
++      reported.column = frame->GetColumn();
++      frames.push_back(reported);
++    }
++    return frames;
++  }
++
++  // The Error.stack of an error made here, formatted by V8.
++  static std::string CaptureErrorStack(v8::Isolate* isolate) {
++    v8::Local<v8::Context> context = isolate->GetCurrentContext();
++    v8::Local<v8::Value> error = v8::Exception::Error(v8_str(isolate, "mark"));
++    v8::Local<v8::Value> stack;
++    if (!error.As<v8::Object>()
++             ->Get(context, v8_str(isolate, "stack"))
++             .ToLocal(&stack) ||
++        !stack->IsString()) {
++      return std::string();
++    }
++    return Utf8Of(isolate, stack);
++  }
++
+   // Runs the microtasks queued so far inside the script that called it. Inside
+   // a microtask it does nothing: V8 does not nest checkpoints.
+   static void Checkpoint(const v8::FunctionCallbackInfo<v8::Value>& info) {
+@@ -2303,6 +2450,10 @@ class RebJsRun final {
+     current_->marks.push_back(number);
+     if (current_->capture_stacks)
+       current_->mark_stacks.push_back(CaptureStack(isolate));
++    if (current_->capture_places) {
++      current_->mark_places.push_back(CapturePlaces(isolate));
++      current_->mark_error_stacks.push_back(CaptureErrorStack(isolate));
++    }
+   }
+ 
+   RunResult Execute(const std::string& source,
+@@ -2317,7 +2468,9 @@ class RebJsRun final {
+   RunResult ExecuteText(const std::function<v8::Local<v8::String>()>& make,
+                         size_t context_index,
+                         bool is_module,
+-                        const char* name) {
++                        const char* name,
++                        int line_offset = 0,
++                        int column_offset = 0) {
+     RunResult result;
+     v8::Isolate::Scope isolate_scope(isolate_);
+     v8::HandleScope handles(isolate_);
+@@ -2326,8 +2479,9 @@ class RebJsRun final {
+     v8::TryCatch try_catch(isolate_);
+     bool ran = false;
+     if (is_module) {
+-      v8::ScriptOrigin origin(v8_str(isolate_, "module.js"), 0, 0, false, -1,
+-                              v8::Local<v8::Value>(), false, false, true);
++      v8::ScriptOrigin origin(
++          v8_str(isolate_, name != nullptr ? name : "module.js"), line_offset,
++          column_offset, false, -1, v8::Local<v8::Value>(), false, false, true);
+       v8::ScriptCompiler::Source compiler_source(make(), origin);
+       v8::Local<v8::Module> compiled;
+       if (v8::ScriptCompiler::CompileModule(isolate_, &compiler_source)
+@@ -2340,7 +2494,8 @@ class RebJsRun final {
+       v8::Local<v8::Script> script;
+       bool compiled;
+       if (name != nullptr) {
+-        v8::ScriptOrigin origin(v8_str(isolate_, name));
++        v8::ScriptOrigin origin(v8_str(isolate_, name), line_offset,
++                                column_offset);
+         v8::ScriptCompiler::Source compiler_source(make(), origin);
+         compiled = v8::ScriptCompiler::Compile(context, &compiler_source)
+                        .ToLocal(&script);
+@@ -2841,7 +2996,7 @@ std::string CompareScripts(const Capture& capture, const StreamData& stream) {
+   std::string problems;
+   for (const auto& [id, def] : stream.scripts) {
+     ++g_script_stats.scripts;
+-    g_script_stats.words += 5;
++    g_script_stats.words += 6;
+     if ((def.flags & kScriptEval) != 0)
+       ++g_script_stats.eval;
+     if ((def.flags & kScriptNoSource) != 0)
+@@ -4034,6 +4189,42 @@ a(); b(); new Function('return 3')();
    run.Finish();
  }
  
@@ -10392,3 +10617,648 @@ index e0743a2..580832c 100644
  UNINITIALIZED_TEST(RebJsEntriesCarryTheirRoute) {
    const std::string source = R"JS(
  function inner() { return 1; }
+@@ -6218,10 +6409,24 @@ UNINITIALIZED_TEST(RebJsScriptRecordMistakesAreRefused) {
+     }
+     {
+       std::vector<uint64_t> words = good;
+-      words.insert(words.begin() + script_at + 5, good.begin() + script_at,
+-                   good.begin() + script_at + 5);
++      words.insert(words.begin() + script_at + 6, good.begin() + script_at,
++                   good.begin() + script_at + 6);
+       refused("a js_script twice", words, "is written twice");
+     }
++    {
++      // The origin word is gone: the four words of the contract before it had
++      // one more, which a reader refuses.
++      std::vector<uint64_t> words = good;
++      words.erase(words.begin() + script_at + 5);
++      words[script_at] -= uint64_t{1} << 48;
++      refused("a js_script of four words", words, "js_script shape");
++    }
++    {
++      std::vector<uint64_t> words = good;
++      words.insert(words.begin() + script_at + 6, uint64_t{0});
++      words[script_at] += uint64_t{1} << 48;
++      refused("a js_script of six words", words, "js_script shape");
++    }
+     {
+       std::vector<uint64_t> words = good;
+       words[script_at + 2] += 1;
+@@ -6344,3 +6549,617 @@ UNINITIALIZED_TEST(RebJsScriptCostIsPrinted) {
+   Report("script cost", problems, &failures);
+   FailIfAny(failures);
+ }
++
++// ---------------------------------------------------------------------------
++// js_script origin: where V8 shows a place of a script.
++//
++// A page can branch on Error.stack, so the line and column of a frame must
++// follow from the stream alone. These tests work each place out from the
++// source text, the name and the origin offsets of js_script, and compare it
++// with what V8 shows: through StackFrame, and in the Error.stack V8 formats.
++
++namespace {
++
++// V8's scanner: white space is what may stand inside a magic comment.
++bool IsScannerSpace(char16_t unit) {
++  return unit == u' ' || unit == u'\t' || unit == 0x0B || unit == 0x0C ||
++         unit == 0xA0 || unit == 0xFEFF;
++}
++
++bool IsLineBreak(char16_t unit) {
++  return unit == u'\n' || unit == u'\r' || unit == 0x2028 || unit == 0x2029;
++}
++
++// The sourceURL V8's scanner takes from |units|, read as text: every "//"
++// starts a comment, which runs to the end of its line, and nothing else does.
++// That is only right for a source that has no such text in a string, a
++// template literal, a regular expression or a block comment, and the tests
++// that use it keep to those. Returns whether there is one.
++bool FindSourceUrl(const std::u16string& units, std::string* url) {
++  std::u16string value;
++  for (size_t at = 0; at + 1 < units.size(); ++at) {
++    if (units[at] != u'/' || units[at + 1] != u'/')
++      continue;
++    size_t cursor = at + 2;
++    if (cursor + 1 < units.size() &&
++        (units[cursor] == u'#' || units[cursor] == u'@') &&
++        IsScannerSpace(units[cursor + 1])) {
++      cursor += 2;
++      std::u16string name;
++      while (cursor < units.size() && !IsScannerSpace(units[cursor]) &&
++             !IsLineBreak(units[cursor]) && units[cursor] != u'=') {
++        name.push_back(units[cursor++]);
++      }
++      if (name == u"sourceURL" && cursor < units.size() &&
++          units[cursor] == u'=') {
++        ++cursor;
++        // Every comment with this name starts the value again, so the last
++        // one decides, and one that is malformed leaves nothing.
++        value.clear();
++        while (cursor < units.size() && IsScannerSpace(units[cursor]))
++          ++cursor;
++        while (cursor < units.size() && !IsLineBreak(units[cursor]) &&
++               !IsScannerSpace(units[cursor])) {
++          value.push_back(units[cursor++]);
++        }
++        while (cursor < units.size() && !IsLineBreak(units[cursor])) {
++          if (!IsScannerSpace(units[cursor])) {
++            value.clear();
++            break;
++          }
++          ++cursor;
++        }
++      }
++    }
++    while (cursor < units.size() && !IsLineBreak(units[cursor]))
++      ++cursor;
++    at = cursor;
++  }
++  if (value.empty())
++    return false;
++  const std::vector<uint8_t> bytes = EncodeWtf8(value);
++  url->assign(bytes.begin(), bytes.end());
++  return true;
++}
++
++// A place as V8 shows it: the file name or sourceURL, and a line and a column
++// that count from 1.
++struct ShownPlace {
++  std::string file;
++  int64_t line = 0;
++  int64_t column = 0;
++};
++
++// Works places out of a stream, and of nothing else: the source text, the
++// name and the origin of its js_script records.
++class StreamPlaces {
++ public:
++  explicit StreamPlaces(const StreamData& stream) : stream_(stream) {}
++
++  // Sets |place| to what V8 shows for |position| of script |id|. Returns why
++  // it cannot, or an empty string.
++  std::string Find(uint32_t id, int64_t position, ShownPlace* place) {
++    const auto found = stream_.scripts.find(id);
++    if (found == stream_.scripts.end())
++      return "no js_script for script " + std::to_string(id);
++    const ScriptDef& def = found->second;
++    Source& source = sources_[id];
++    if (!source.read) {
++      source.read = true;
++      const auto blob = stream_.blobs.find(def.source_blob);
++      bool lone = false;
++      std::string why;
++      if (blob == stream_.blobs.end() ||
++          !DecodeWtf8(blob->second.bytes, &source.units, &lone, &why)) {
++        return "the source of script " + std::to_string(id) + " is not there";
++      }
++      source.ok = true;
++      source.starts.push_back(0);
++      for (size_t at = 0; at < source.units.size(); ++at) {
++        const char16_t unit = source.units[at];
++        if (unit == u'\r') {
++          // The \n of a \r\n ends the line.
++          if (at + 1 < source.units.size() && source.units[at + 1] == u'\n')
++            continue;
++          source.starts.push_back(at + 1);
++        } else if (unit == u'\n' || unit == 0x2028 || unit == 0x2029) {
++          source.starts.push_back(at + 1);
++        }
++      }
++      source.has_url = FindSourceUrl(source.units, &source.url);
++    }
++    if (!source.ok)
++      return "the source of script " + std::to_string(id) + " is not there";
++    if (position < 0 || static_cast<size_t>(position) > source.units.size())
++      return "position " + std::to_string(position) + " is outside script " +
++             std::to_string(id);
++    const size_t at = static_cast<size_t>(position);
++    const size_t line = static_cast<size_t>(
++        std::upper_bound(source.starts.begin(), source.starts.end(), at) -
++        source.starts.begin() - 1);
++    int64_t shown_line = static_cast<int64_t>(line);
++    int64_t shown_column = static_cast<int64_t>(at - source.starts[line]);
++    // V8 takes the offsets off again for a script that has a sourceURL.
++    if (!source.has_url) {
++      if (line == 0)
++        shown_column += def.column_offset();
++      shown_line += def.line_offset();
++    }
++    place->line = shown_line + 1;
++    place->column = shown_column + 1;
++    if (source.has_url) {
++      place->file = source.url;
++    } else if (def.name_blob != 0) {
++      const auto name = stream_.blobs.find(def.name_blob);
++      if (name == stream_.blobs.end())
++        return "the name of script " + std::to_string(id) + " is not there";
++      place->file.assign(name->second.bytes.begin(), name->second.bytes.end());
++    } else {
++      place->file = "<anonymous>";
++    }
++    return "";
++  }
++
++ private:
++  struct Source {
++    bool read = false;
++    bool ok = false;
++    std::u16string units;
++    // The position where each line starts.
++    std::vector<size_t> starts;
++    bool has_url = false;
++    std::string url;
++  };
++
++  const StreamData& stream_;
++  std::map<uint32_t, Source> sources_;
++};
++
++// Whether |text| ends in ":line:column".
++bool EndsWithLocation(const std::string& text) {
++  size_t at = text.size();
++  for (int part = 0; part < 2; ++part) {
++    size_t digits = 0;
++    while (at > 0 && std::isdigit(static_cast<unsigned char>(text[at - 1]))) {
++      --at;
++      ++digits;
++    }
++    if (digits == 0 || at == 0 || text[at - 1] != ':')
++      return false;
++    --at;
++  }
++  return true;
++}
++
++// The lines of an Error.stack that name a place, without the parenthesis that
++// closes them.
++std::vector<std::string> LocatedLines(const std::string& stack) {
++  std::vector<std::string> lines;
++  size_t begin = 0;
++  while (begin < stack.size()) {
++    size_t end = stack.find('\n', begin);
++    if (end == std::string::npos)
++      end = stack.size();
++    std::string line = stack.substr(begin, end - begin);
++    begin = end + 1;
++    if (line.compare(0, 7, "    at ") != 0)
++      continue;
++    if (!line.empty() && line.back() == ')')
++      line.pop_back();
++    if (EndsWithLocation(line))
++      lines.push_back(line);
++  }
++  return lines;
++}
++
++// Whether |line| ends in |place|, which starts its file name.
++bool EndsWithPlace(const std::string& line, const std::string& place) {
++  if (line.size() < place.size() ||
++      line.compare(line.size() - place.size(), place.size(), place) != 0) {
++    return false;
++  }
++  if (line.size() == place.size())
++    return true;
++  const char before = line[line.size() - place.size() - 1];
++  return before == ' ' || before == '(';
++}
++
++struct PlaceStats {
++  uint64_t stacks = 0;
++  uint64_t frames = 0;
++  uint64_t error_lines = 0;
++};
++
++void PrintPlaceStats(const char* label, const PlaceStats& stats) {
++  std::printf("REB_JS_PLACES %s stacks=%llu frames=%llu error_lines=%llu\n",
++              label, static_cast<unsigned long long>(stats.stacks),
++              static_cast<unsigned long long>(stats.frames),
++              static_cast<unsigned long long>(stats.error_lines));
++  std::fflush(stdout);
++}
++
++// Compares the place of every script frame at every mark() call, worked out
++// from |stream| alone (the frames are the decoder's), with what V8 reported
++// there: through StackFrame, and in the Error.stack it formatted. The frames
++// of the scripts in |skip| are not compared.
++std::string CheckPlaces(const RebJsRun& run,
++                        const DecodeResult& decoded,
++                        const StreamData& stream,
++                        const std::set<uint32_t>& skip,
++                        PlaceStats* stats) {
++  if (run.mark_places.size() != run.marks.size() ||
++      run.mark_error_stacks.size() != run.marks.size() ||
++      decoded.mark_stacks.size() != run.marks.size()) {
++    return "  the places cannot be compared: " +
++           std::to_string(run.marks.size()) + " marks, " +
++           std::to_string(run.mark_places.size()) + " places, " +
++           std::to_string(run.mark_error_stacks.size()) + " error stacks, " +
++           std::to_string(decoded.mark_stacks.size()) + " decoded stacks\n";
++  }
++  std::string problems;
++  StreamPlaces places(stream);
++  for (size_t index = 0; index < run.marks.size(); ++index) {
++    const std::vector<RebJsRun::ReportedFrame>& reported =
++        run.mark_places[index];
++    const std::vector<MarkFrame>& mine = decoded.mark_stacks[index].frames;
++    const std::vector<std::string> lines =
++        LocatedLines(run.mark_error_stacks[index]);
++    const size_t common = std::min(reported.size(), mine.size());
++    // V8 prints a place for a frame only when its line and column are not 0.
++    size_t located = 0;
++    ++stats->stacks;
++    for (size_t at = 0; at < common; ++at) {
++      const RebJsRun::ReportedFrame& said = reported[at];
++      const size_t line_index = located;
++      if (said.line != 0 && said.column != 0)
++        ++located;
++      if (skip.count(static_cast<uint32_t>(mine[at].script)) != 0)
++        continue;
++      const std::string where = "mark call " + std::to_string(index) +
++                                " (mark " + std::to_string(run.marks[index]) +
++                                "), frame " + std::to_string(at);
++      ShownPlace place;
++      const std::string why = places.Find(
++          static_cast<uint32_t>(mine[at].script), mine[at].position, &place);
++      if (!why.empty()) {
++        problems += "  " + where + ": " + why + "\n";
++        continue;
++      }
++      ++stats->frames;
++      const std::string from_stream = place.file + ":" +
++                                      std::to_string(place.line) + ":" +
++                                      std::to_string(place.column);
++      const std::string from_v8 = said.name + ":" + std::to_string(said.line) +
++                                  ":" + std::to_string(said.column);
++      if (from_stream != from_v8) {
++        problems += "  " + where + ": the stream gives " + from_stream +
++                    ", V8 reports " + from_v8 + "\n";
++      }
++      if (said.line == 0 || said.column == 0)
++        continue;
++      if (line_index >= lines.size()) {
++        problems += "  " + where + ": Error.stack has no line for it\n";
++      } else {
++        ++stats->error_lines;
++        if (!EndsWithPlace(lines[line_index], from_stream)) {
++          problems += "  " + where + ": the stream gives " + from_stream +
++                      ", the Error.stack line is \"" + lines[line_index] +
++                      "\"\n";
++        }
++      }
++    }
++    // A stack that fits in the frames Error.stack keeps has a line for each.
++    if (reported.size() < 8 && located != lines.size()) {
++      problems += "  mark call " + std::to_string(index) + ": V8 reports " +
++                  std::to_string(located) + " frames with a place, Error.stack " +
++                  "has " + std::to_string(lines.size()) + "\n";
++    }
++    if (problems.size() > 4000)
++      return problems + "  ...\n";
++  }
++  return problems;
++}
++
++// The frames V8 reported at the first call of mark(|mark|).
++const std::vector<RebJsRun::ReportedFrame>* FramesAt(const RebJsRun& run,
++                                                     int32_t mark) {
++  for (size_t index = 0; index < run.marks.size(); ++index) {
++    if (run.marks[index] == mark && index < run.mark_places.size())
++      return &run.mark_places[index];
++  }
++  return nullptr;
++}
++
++// Says when V8 did not report |file|:|line|:|column| for frame |depth| at the
++// first call of mark(|mark|). The numbers are the ones a reader can work out
++// by hand, so a stream and V8 that were both wrong would not agree with them.
++void ExpectFrame(std::string* problems,
++                 const RebJsRun& run,
++                 int32_t mark,
++                 size_t depth,
++                 const char* file,
++                 int line,
++                 int column) {
++  const std::vector<RebJsRun::ReportedFrame>* frames = FramesAt(run, mark);
++  if (frames == nullptr || frames->size() <= depth) {
++    *problems += "  mark " + std::to_string(mark) + ": V8 has no frame " +
++                 std::to_string(depth) + "\n";
++    return;
++  }
++  const RebJsRun::ReportedFrame& frame = (*frames)[depth];
++  if (frame.name != file || frame.line != line || frame.column != column) {
++    *problems += "  mark " + std::to_string(mark) + ", frame " +
++                 std::to_string(depth) + ": V8 shows " + frame.name + ":" +
++                 std::to_string(frame.line) + ":" +
++                 std::to_string(frame.column) + ", expected " + file + ":" +
++                 std::to_string(line) + ":" + std::to_string(column) + "\n";
++  }
++}
++
++uint64_t OriginWord(int32_t line_offset, int32_t column_offset) {
++  return static_cast<uint64_t>(static_cast<uint32_t>(line_offset)) |
++         (static_cast<uint64_t>(static_cast<uint32_t>(column_offset)) << 32);
++}
++
++// Says when the js_script of |id| is not there or its origin is not the
++// offsets given.
++void ExpectOrigin(std::string* problems,
++                  const StreamData& stream,
++                  const char* what,
++                  int id,
++                  int32_t line_offset,
++                  int32_t column_offset) {
++  const auto found = stream.scripts.find(static_cast<uint32_t>(id));
++  if (found == stream.scripts.end()) {
++    *problems += std::string("  ") + what + ": no js_script\n";
++    return;
++  }
++  const uint64_t expected = OriginWord(line_offset, column_offset);
++  if (found->second.origin != expected) {
++    *problems += std::string("  ") + what + ": the origin word is " +
++                 std::to_string(found->second.origin) + ", not " +
++                 std::to_string(expected) + " (" +
++                 std::to_string(line_offset) + ", " +
++                 std::to_string(column_offset) + ")\n";
++  }
++}
++
++}  // namespace
++
++// The origin of a script is its line and column offset, and the places V8
++// shows add them: for a script with offsets, with none, with a negative one,
++// a module, an eval and a Function constructor script, the line and column of
++// every frame, worked out from the stream alone, are the ones V8 reports and
++// the ones in the Error.stack it formats.
++UNINITIALIZED_TEST(RebJsScriptOriginMakesTheStackLines) {
++  RebJsRun run;
++  run.capture_places = true;
++  std::string problems;
++  const auto check = [&problems](const RunResult& outcome, const char* what) {
++    if (!outcome.ok) {
++      problems +=
++          std::string("  ") + what + " failed: " + outcome.error + "\n";
++    }
++  };
++  // Both offsets, and every kind of line break in the source.
++  check(run.ScriptAt(
++            u"function inA() { mark(1); }\ninA();\r\nmark(2); mark(3);"
++            u"\rmark(4);\n",
++            "https://example.test/a.js", 7, 13),
++        "script A");
++  const int id_a = run.LastScriptId();
++  // No offsets, with a name.
++  check(run.ScriptAt(u"mark(5);\nfunction g() { mark(6); }\ng();", "plain.js",
++                     0, 0),
++        "script B");
++  const int id_b = run.LastScriptId();
++  // No name, and no offsets: it calls a function of script A.
++  check(run.ScriptText(u"inA();\n  mark(8);", RebJsRun::TextKind::kTwoByte,
++                       nullptr),
++        "script C");
++  const int id_c = run.LastScriptId();
++  // A negative line offset, so every mark is on a line below the first, and a
++  // negative column offset.
++  check(run.ScriptAt(u"\n\nmark(9);\nmark(10);", "neg.js", -2, 5), "script D");
++  const int id_d = run.LastScriptId();
++  check(run.ScriptAt(u"    mark(11);\nmark(12);", "negcol.js", 3, -4),
++        "script E");
++  const int id_e = run.LastScriptId();
++  check(run.ModuleAt(u"export var x = 1;\nmark(13);\nmark(14);", "mod.js", 2, 6),
++        "the module");
++  const int id_module = run.LastModuleScriptId();
++  // An eval and a Function constructor script, called from scripts that have
++  // offsets: theirs are not the caller's.
++  check(run.ScriptAt(
++            u"function ev() { eval(\"mark(15);\\n  mark(16);\"); }\nev();",
++            "outer.js", 4, 9),
++        "the eval");
++  check(run.ScriptAt(u"Function(\"mark(17);\")();", "fn.js", 1, 1),
++        "the Function constructor");
++
++  const Capture capture = run.Finish();
++  DumpStream("script-origin", run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++  const StreamData& stream = verdict.stream;
++  ExpectOrigin(&problems, stream, "script A", id_a, 7, 13);
++  ExpectOrigin(&problems, stream, "script B", id_b, 0, 0);
++  ExpectOrigin(&problems, stream, "script C", id_c, 0, 0);
++  ExpectOrigin(&problems, stream, "script D", id_d, -2, 5);
++  ExpectOrigin(&problems, stream, "script E", id_e, 3, -4);
++  ExpectOrigin(&problems, stream, "the module", id_module, 2, 6);
++  const auto module_script =
++      stream.scripts.find(static_cast<uint32_t>(id_module));
++  if (module_script != stream.scripts.end() &&
++      (module_script->second.flags & kScriptModule) == 0) {
++    problems += "  the module has no module flag\n";
++  }
++  int evals = 0;
++  int constructors = 0;
++  for (const auto& [id, def] : stream.scripts) {
++    if ((def.flags & kScriptEval) != 0)
++      ++evals;
++    if ((def.flags & kScriptFunctionConstructor) != 0)
++      ++constructors;
++    if ((def.flags & (kScriptEval | kScriptFunctionConstructor)) != 0 &&
++        def.origin != 0) {
++      problems += "  script " + std::to_string(id) +
++                  " is an eval or a Function constructor script with an " +
++                  "origin\n";
++    }
++  }
++  if (evals < 1 || constructors < 1) {
++    problems += "  the stream has " + std::to_string(evals) + " evals and " +
++                std::to_string(constructors) +
++                " Function constructor scripts\n";
++  }
++
++  // The places V8 shows, which a reader can work out by hand.
++  ExpectFrame(&problems, run, 1, 0, "https://example.test/a.js", 8, 31);
++  ExpectFrame(&problems, run, 1, 1, "https://example.test/a.js", 9, 1);
++  ExpectFrame(&problems, run, 2, 0, "https://example.test/a.js", 10, 1);
++  ExpectFrame(&problems, run, 3, 0, "https://example.test/a.js", 11, 1);
++  ExpectFrame(&problems, run, 4, 0, "https://example.test/a.js", 12, 1);
++  ExpectFrame(&problems, run, 5, 0, "plain.js", 1, 1);
++  ExpectFrame(&problems, run, 8, 0, "<anonymous>", 2, 3);
++  ExpectFrame(&problems, run, 9, 0, "neg.js", 1, 1);
++  ExpectFrame(&problems, run, 10, 0, "neg.js", 2, 1);
++  ExpectFrame(&problems, run, 11, 0, "negcol.js", 4, 1);
++  ExpectFrame(&problems, run, 12, 0, "negcol.js", 5, 1);
++  ExpectFrame(&problems, run, 13, 0, "mod.js", 4, 1);
++  ExpectFrame(&problems, run, 14, 0, "mod.js", 5, 1);
++  ExpectFrame(&problems, run, 15, 0, "<anonymous>", 1, 1);
++  ExpectFrame(&problems, run, 16, 0, "<anonymous>", 2, 3);
++  ExpectFrame(&problems, run, 17, 0, "<anonymous>", 3, 1);
++
++  PlaceStats stats;
++  if (verdict.decoded.ok) {
++    problems += CheckPlaces(run, verdict.decoded, stream, {}, &stats);
++    // A check that compares nothing is a check that cannot fail.
++    if (stats.frames < 20 || stats.error_lines < 20 ||
++        stats.stacks != run.marks.size()) {
++      problems += "  the check compared " + std::to_string(stats.frames) +
++                  " frames and " + std::to_string(stats.error_lines) +
++                  " Error.stack lines in " + std::to_string(stats.stacks) +
++                  " stacks\n";
++    }
++    // The same check on a stream whose origin word for script A has another
++    // line offset must find the difference.
++    std::vector<uint64_t> words = capture.words;
++    const size_t at =
++        FindRecord(words, kJsScript, 0, static_cast<uint64_t>(id_a));
++    if (at + 5 >= words.size()) {
++      problems += "  no js_script of script A to change\n";
++    } else {
++      words[at + 5] += 1;
++      const StreamData changed = ParseStream(words);
++      PlaceStats unused;
++      const std::string differs =
++          CheckPlaces(run, verdict.decoded, changed, {}, &unused);
++      if (differs.find("the stream gives") == std::string::npos) {
++        problems += "  a changed origin word does not change the places\n";
++      }
++    }
++  }
++  PrintPlaceStats("origin", stats);
++  std::string failures;
++  Report("script origin", problems, &failures);
++  FailIfAny(failures);
++}
++
++// A //# sourceURL comment is in the source, so the record has no word for it,
++// and the name V8 shows for the script follows from the stream: the URL when
++// the source has one, with the origin offsets taken off again, or else the
++// name. The same holds for an eval. Text that only looks like the comment is
++// not one.
++UNINITIALIZED_TEST(RebJsSourceUrlNameFollowsFromTheStream) {
++  RebJsRun run;
++  run.capture_places = true;
++  std::string problems;
++  const auto check = [&problems](const RunResult& outcome, const char* what) {
++    if (!outcome.ok) {
++      problems +=
++          std::string("  ") + what + " failed: " + outcome.error + "\n";
++    }
++  };
++  // A name and offsets, and a sourceURL: V8 shows the URL and no offsets.
++  check(run.ScriptAt(u"mark(20);\n//# sourceURL=reported.js\nmark(21);",
++                     "orig.js", 3, 5),
++        "script 1");
++  // No name, and the other form of the comment.
++  check(run.ScriptText(u"mark(22);\n//@ sourceURL=at-sign.js\n",
++                       RebJsRun::TextKind::kTwoByte, nullptr),
++        "script 2");
++  // The last comment decides.
++  check(run.ScriptAt(u"mark(23);\n//# sourceURL=first.js\n"
++                     u"//# sourceURL=second.js\nmark(24);",
++                     "n.js", 1, 1),
++        "script 3");
++  // A last comment that is malformed leaves no sourceURL, not the one before.
++  check(run.ScriptAt(u"mark(25);\n//# sourceURL=first.js\n"
++                     u"//# sourceURL=bad.js junk\nmark(26);",
++                     "m.js", 2, 3),
++        "script 4");
++  // An eval with a sourceURL, called from a script that has offsets. The
++  // comment is built so that the text of the outer script has no such comment.
++  check(run.ScriptAt(
++            u"eval(\"mark(27);\\n/\" + \"/# sourceURL=ev.js\");", "e.js", 6, 2),
++        "script 5");
++  // The text of a template literal is not a comment.
++  const std::u16string template_text =
++      u"var s = `\n//# sourceURL=fake.js\n`; mark(28);";
++  check(run.ScriptAt(template_text, "t.js", 0, 0), "script 6");
++  const int id_template = run.LastScriptId();
++  // No space after the #, and a comment inside another comment, are not
++  // magic comments.
++  check(run.ScriptAt(u"mark(29);\n//#sourceURL=nospace.js\n"
++                     u"// again //# sourceURL=inline.js\nmark(30);",
++                     "ns.js", 1, 4),
++        "script 7");
++  // An empty URL is none.
++  check(run.ScriptAt(u"mark(31);\n//# sourceURL=\nmark(32);", "empty.js", 1, 2),
++        "script 8");
++
++  const Capture capture = run.Finish();
++  DumpStream("script-source-url", run, capture);
++  const Verdict verdict = Verify(run, capture);
++  problems += verdict.problems;
++
++  ExpectFrame(&problems, run, 20, 0, "reported.js", 1, 1);
++  ExpectFrame(&problems, run, 21, 0, "reported.js", 3, 1);
++  ExpectFrame(&problems, run, 22, 0, "at-sign.js", 1, 1);
++  ExpectFrame(&problems, run, 24, 0, "second.js", 4, 1);
++  ExpectFrame(&problems, run, 25, 0, "m.js", 3, 4);
++  ExpectFrame(&problems, run, 26, 0, "m.js", 6, 1);
++  ExpectFrame(&problems, run, 27, 0, "ev.js", 1, 1);
++  ExpectFrame(&problems, run, 28, 0, "t.js", 3, 4);
++  ExpectFrame(&problems, run, 29, 0, "ns.js", 2, 5);
++  ExpectFrame(&problems, run, 30, 0, "ns.js", 5, 1);
++  ExpectFrame(&problems, run, 31, 0, "empty.js", 2, 3);
++  ExpectFrame(&problems, run, 32, 0, "empty.js", 4, 1);
++
++  // Read as text, the template literal does look like a sourceURL. The
++  // contract says that a reader who must be exact scans JavaScript, and V8 does
++  // not take that text for a comment: this is why.
++  std::string url;
++  if (!FindSourceUrl(template_text, &url) || url != "fake.js") {
++    problems += "  the text reader does not see the template's comment\n";
++  }
++
++  PlaceStats stats;
++  if (verdict.decoded.ok) {
++    problems += CheckPlaces(run, verdict.decoded, verdict.stream,
++                            {static_cast<uint32_t>(id_template)}, &stats);
++    if (stats.frames < 12 || stats.error_lines < 12 ||
++        stats.stacks != run.marks.size()) {
++      problems += "  the check compared " + std::to_string(stats.frames) +
++                  " frames and " + std::to_string(stats.error_lines) +
++                  " Error.stack lines in " + std::to_string(stats.stacks) +
++                  " stacks\n";
++    }
++  }
++  PrintPlaceStats("source_url", stats);
++  std::string failures;
++  Report("source url", problems, &failures);
++  FailIfAny(failures);
++}

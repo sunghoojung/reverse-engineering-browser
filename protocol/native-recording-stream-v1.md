@@ -129,7 +129,7 @@ that `js_function`.
 | `0x14` | `js_catch` | handler offset | one word: function number (low 32 bits), the frame's bytecode offset when the exception left it (high 32). Function number 2^32 - 1 names a frame with no `TraceEnter`, which a `js_uncovered` of reason 4 has already said |
 | `0x15` | `js_realm` | the realm's name: its debug context ID, or 2^40 plus a number for a realm that has none | none |
 | `0x16` | `js_uncovered` | reason | none |
-| `0x17` | `js_script` | script ID (32 bits) | blob number of the script's whole source (0 for none); the source's length in UTF-16 units; blob number of its name or URL (0 for none); flags |
+| `0x17` | `js_script` | script ID (32 bits) | blob number of the script's whole source (0 for none); the source's length in UTF-16 units; blob number of its name or URL (0 for none); flags; origin: the line offset (bits 31..0) and the column offset (bits 63..32) |
 
 Function numbers count from 0 in each stream, in the order functions first ran.
 A function's `TraceEnter` operand holds 2^32 - 1 until then, so every
@@ -148,7 +148,8 @@ first `js_function` that names the script, and a reader must refuse a
 `js_script` before it, and a second `js_script` for the same ID. A script ID
 names one script for the life of the stream, so a script that runs in several
 realms is written once. The record follows its blobs: first the source, then
-the name, each a `source_text` blob of its own.
+the name, each a `source_text` blob of its own. Its body is five words, and a
+reader refuses any other count.
 
 - The source blob holds the whole text with no cap, as UTF-8 in which a lone
   surrogate keeps its three-byte form (`ED A0..BF 80..BF`) and a surrogate pair
@@ -166,6 +167,37 @@ the name, each a `source_text` blob of its own.
   then written all the same, so a script whose text is gone is told apart from
   one the stream never saw. Flag 4 lets a reader that cannot hold a lone
   surrogate (a UTF-8 string, say) know before it decodes.
+- Origin: the line offset in bits 31..0 and the column offset in bits 63..32 of
+  the origin the embedder gave the script (the resource line and column offset
+  of V8's `ScriptOrigin`), each the 32-bit `int` V8 holds, so a negative offset
+  is its two's complement. Both are 0 for an eval, a Function constructor script
+  and a script compiled with no name (V8 keeps the offsets only with a name).
+  They are part of the line and column V8 shows, in `Error.stack` and in
+  `StackFrame`, and a page can branch on that text, so the record holds them.
+  A reader makes the place V8 shows from a source position like this. The line
+  is the number of line terminators that end before the position in the source
+  units (`\n`, `\r`, `\r\n` as one, U+2028 and U+2029), and the column is the
+  number of units since the last one, both counting from 0. Unless the script has a
+  sourceURL (next bullet), it adds the line offset to the line, and the column
+  offset to the column of a position on line 0 only. It adds 1 to both to show
+  them. V8 prints no location for a shown line or column of 0, which only a
+  negative offset can give.
+- The name V8 shows is not always the name word. A `//# sourceURL=` or
+  `//@ sourceURL=` comment in the source takes its place, in `Error.stack` and in
+  `StackFrame::GetScriptNameOrSourceURL`, and V8 then takes the origin offsets
+  off again, so a script with a sourceURL is shown at the line and column of its
+  own source. The comment is part of the source blob, so the record has no word
+  for it and a reader reads it there. V8's scanner reads it as a `//` comment
+  that starts with `#` or `@`, exactly one white space character, `sourceURL`,
+  `=`, optional white space, the URL (up to white space) and nothing but white
+  space to the end of the line. The last such comment in the source decides, and
+  one that is malformed or empty leaves the script with no sourceURL, so the
+  name word is shown. A script that has neither is shown as `<anonymous>`. It is
+  a comment only where JavaScript reads a comment: the same text in a string, a
+  template literal, a regular expression or after another `//` on its line is
+  not one, so a reader that must be exact in those cases scans the source as
+  JavaScript, not as text. The comment also applies to an eval and a Function
+  constructor script, whose name word is 0.
 - The caller of an eval is not in the record: the first function of the eval
   script has an entry whose caller is the frame that called `eval`.
 - The blobs wait for room like every other word, so a source is never cut to fit

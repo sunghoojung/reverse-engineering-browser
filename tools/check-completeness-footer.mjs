@@ -227,6 +227,61 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   pass('a failed or malformed read is named and not a verdict, and is retried after 30 seconds');
 }
 
+// While the backend's event index is behind the store it answers unproven with the one cause
+// index_behind. That is not a verdict, so the chip keeps saying it is checking and the read is made
+// again after 2 seconds, until the cause is gone; the verdict that follows is then kept.
+{
+  const t = harness();
+  t.state.sessionEnded = true;
+  t.api.renderStatusCompleteness();
+  const behind = () => answer('unproven', [cause('index_behind', 'unproven', 'The event index covers part of the store.')]);
+  t.reply(t.requests[0], behind());
+  await t.settle();
+  assert.equal(t.state.completeness.status, 'loading', 'an index_behind answer is not read as a verdict');
+  assert.equal(t.state.completeness.answer, null);
+  assert.equal(t.chip().textContent, 'Checking completeness…');
+  assert.equal(t.chip().dataset.tone, 'neutral');
+  assert.equal(t.chip().querySelector('.ev-chip-chevron'), null, 'it opens no panel of unproven causes');
+  assert.equal(t.slot.hidden, false);
+  assert.equal(t.timers.at(-1).ms, 2100, 'the next read is scheduled for 2 seconds on');
+  t.api.noteSessionCompleteness();
+  assert.equal(t.requests.length, 1, 'no second read inside the 2 seconds');
+  // The wait passes: it is read again, and again while the index is still behind.
+  t.state.completeness.waitUntil = 0;
+  t.timers.at(-1).run();
+  assert.equal(t.requests.length, 2, 'the read is made again');
+  t.reply(t.requests[1], behind());
+  await t.settle();
+  assert.equal(t.chip().textContent, 'Checking completeness…', 'still behind: still checking');
+  t.state.completeness.waitUntil = 0;
+  t.api.noteSessionCompleteness();
+  assert.equal(t.requests.length, 3);
+  // The index caught up: the answer is a verdict and is read once from here on.
+  t.reply(t.requests[2], answer('complete'));
+  await t.settle();
+  assert.equal(t.state.completeness.status, 'ready');
+  assert.equal(t.chip().textContent, 'Capture complete');
+  t.api.noteSessionCompleteness();
+  t.api.renderStatusCompleteness();
+  assert.equal(t.requests.length, 3, 'a verdict is not read again');
+  // An index_behind cause beside others is still not a verdict.
+  const mixed = harness();
+  mixed.state.sessionEnded = true;
+  mixed.api.renderStatusCompleteness();
+  mixed.reply(mixed.requests[0], answer('unproven', [cause('browser_end_missing', 'unproven', 'No end record.'),
+    cause('index_behind', 'unproven', 'Behind.')]));
+  await mixed.settle();
+  assert.equal(mixed.chip().textContent, 'Checking completeness…');
+  // Leaving the session while it waits drops the wait, and a late answer belongs to no one.
+  mixed.state.sessionEnded = false;
+  mixed.api.renderStatusCompleteness();
+  assert.equal(mixed.state.completeness.status, 'idle');
+  assert.equal(mixed.slot.hidden, true);
+  mixed.timers.at(-1).run();
+  assert.equal(mixed.requests.length, 1, 'the scheduled read of a left session asks for nothing');
+  pass('an answer that says the index is behind is not a verdict: the chip keeps checking and reads again after 2 seconds');
+}
+
 // A verdict already read is never replaced by an apology.
 {
   const t = harness();

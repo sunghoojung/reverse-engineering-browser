@@ -60,16 +60,21 @@
 
       // An ended session's completeness verdict, for the status bar's chip. An
       // ended session no longer changes, so it is read once when the review
-      // shows and read again only after a failed read, 30 seconds later. A
-      // session that is not ended forgets it, so the next one is read afresh.
+      // shows and read again only after a failed read, 30 seconds later, or
+      // while the backend says its event index has not caught up with the store
+      // (the cause `index_behind`): that answer is not a verdict, so the chip keeps
+      // saying it is checking and the read is made again after 2 seconds, until
+      // the cause is gone. A session that is not ended forgets it, so the next
+      // one is read afresh.
       function noteSessionCompleteness() {
         const read = state.completeness;
         if (!endedSessionShown()) {
-          if (read.status !== 'idle' || read.pending) state.completeness = {status: 'idle', answer: null, reason: '', at: 0, pending: false};
+          if (read.status !== 'idle' || read.pending) state.completeness = {status: 'idle', answer: null, reason: '', at: 0, pending: false, waitUntil: 0};
           return;
         }
         if (read.pending || read.status === 'ready' || typeof fetch !== 'function') return;
         if (read.status === 'failed' && Date.now() - read.at < 30000) return;
+        if (read.waitUntil && Date.now() < read.waitUntil) return;
         read.pending = true;
         read.at = Date.now();
         if (read.status === 'idle') read.status = 'loading';
@@ -78,9 +83,20 @@
           .then(answer => {
             // A read that was left behind writes into its own record, which no one shows.
             if (!isCompletenessAnswer(answer)) throw new Error('the answer was not a completeness record');
+            if (answer.causes.some(cause => cause.code === 'index_behind')) {
+              // Not a verdict yet: the backend reports only that its index is behind. Keep
+              // checking, and read again shortly, until the answer is about the whole store.
+              if (state.completeness !== read) return;
+              read.status = 'loading';
+              read.reason = '';
+              read.waitUntil = Date.now() + 2000;
+              setTimeout(() => { if (state.completeness === read) renderStatusCompleteness(); }, 2100);
+              return;
+            }
             read.answer = answer;
             read.status = 'ready';
             read.reason = '';
+            read.waitUntil = 0;
           })
           .catch(error => {
             if (state.completeness !== read) return;

@@ -276,7 +276,11 @@ session summary the page also reads, to the bundled backend
 (`StoredEvidenceBackend.getRoutes`), which finds the session folder's stop
 records and capture configuration from the stores the app starts it with
 (`tools/check-stored-evidence-backend.swift` proves a folder that holds them
-reads complete and one that does not reads unproven). A read that fails draws **Completeness
+reads complete and one that does not reads unproven). While the backend's event index has not
+caught up with the store, it answers only with the cause `index_behind`, which is
+not a verdict: the chip keeps saying **Checking completeness…** and the read is
+made again after 2 seconds until that cause is gone, and the verdict that follows
+is the one kept. A read that fails draws **Completeness
 not read** in the neutral tone, never a verdict, and is tried again after 30
 seconds; a session that is not ended, or is stored evidence with no live
 session, shows no chip and reads nothing, and leaving an ended session clears

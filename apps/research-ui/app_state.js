@@ -283,7 +283,7 @@
         sessionEnded: false,
         // The ended session's completeness verdict for the status bar:
         // idle, loading, ready or failed (see noteSessionCompleteness).
-        completeness: {status: 'idle', answer: null, reason: '', at: 0, pending: false},
+        completeness: {status: 'idle', answer: null, reason: '', at: 0, pending: false, waitUntil: 0},
         captureControlsAvailable: false,
         // 'stop' or 'clear' while its POST runs. The generation changes when an
         // action starts and ends, so an overlapping event poll is discarded.

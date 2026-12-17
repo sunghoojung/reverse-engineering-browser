@@ -53,7 +53,9 @@ class Case:
 
     @property
     def sha256(self) -> str:
-        return hashlib.sha256(self.source.encode()).hexdigest()
+        # surrogatepass writes a lone surrogate as its own three-byte sequence,
+        # as V8 does, which is the stored text and what the digest covers.
+        return hashlib.sha256(self.source.encode("utf-8", "surrogatepass")).hexdigest()
 
 
 def function_source(params: str, body: str) -> str:
@@ -100,10 +102,11 @@ def build_fixture() -> tuple[dict[str, tuple[str, tuple[str, str] | None]], list
     large_eval = text("large_eval") + " " * LARGE_EVAL_PAD
     syntax_error = "/*syntax_error*/ var = ;"
     inline_module = "/*inline_module*/ globalThis.ranModule = 1; export {};"
-    # The page builds the lone surrogate at run time; the stored text and its
-    # digest are UTF-8 with U+FFFD in its place (protocol/native-compiled-scripts-v3.md).
+    # The page builds the lone surrogate at run time. The stored text keeps it
+    # as its own three-byte sequence (ED A0 80), and the digest is over those
+    # bytes (protocol/native-compiled-scripts-v3.md).
     lone_page = "/*lone_surrogate*/ globalThis.ran = '@@';"
-    lone_stored = "/*lone_surrogate*/ globalThis.ran = '\ufffd';"
+    lone_stored = "/*lone_surrogate*/ globalThis.ran = '\ud800';"
     blocked_eval = text("blocked_eval")
     blocked_body = text("blocked_new_function", "return 9;")
 

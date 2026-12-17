@@ -27,6 +27,7 @@ pub(super) async fn run_session(
         promise_stacks,
         document_start,
         native_debugger,
+        complete_recording,
         browser_internal,
         extension_traffic,
         fresh_profile,
@@ -46,7 +47,6 @@ pub(super) async fn run_session(
         wasm_function_allow,
         wasm_function_deny,
         wasm_module_allowlist,
-        wasm_every_record,
         wasm_budget_malformed: false,
         guest_adapter,
         js_dispatch_sites,
@@ -58,6 +58,7 @@ pub(super) async fn run_session(
         fresh_profile,
         promise_stacks,
         native_debugger,
+        complete_recording,
         js_invocation_sites,
         js_invocation_saved_sites,
         confirm_sensitive_capture,
@@ -76,6 +77,7 @@ pub(super) async fn run_session(
         request_stacks,
         document_start,
         js_invocation_digests,
+        wasm_every_record: wasm_every_record.then_some(true),
     });
     match origin_trace_backend::session_launch::launch(&options).await {
         Ok(started) => {

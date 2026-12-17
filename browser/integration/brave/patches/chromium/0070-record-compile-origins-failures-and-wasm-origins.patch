@@ -41,7 +41,7 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..8be9183 100644
+index 386d9fa..7db3f97 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -49,6 +49,7 @@
@@ -52,7 +52,27 @@ index 386d9fa..8be9183 100644
  #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_request_stack_blink.h"
-@@ -257,6 +258,52 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
+@@ -247,16 +248,67 @@ bool NativeCompiledScriptCaptureEnabled() {
+   return reb::NativeProbeSink::Get().IsArtifactCaptureEnabled();
+ }
+ 
+-std::string NativeStringUtf8(v8::Isolate* isolate,
+-                             v8::Local<v8::String> value,
+-                             const std::size_t size) {
++// {flags} are V8's WriteUtf8 flags. A name is stored as valid UTF-8, so its
++// unpaired surrogates become U+FFFD. A source is stored exactly: with no flag
++// V8 writes each unpaired surrogate as its own three-byte sequence, which is
++// not valid UTF-8 but is the one encoding that keeps every code unit.
++std::string NativeStringUtf8(
++    v8::Isolate* isolate,
++    v8::Local<v8::String> value,
++    const std::size_t size,
++    const int flags = v8::String::WriteFlags::kReplaceInvalidUtf8) {
+   std::string utf8(size, '\0');
+   const std::size_t written =
+-      value->WriteUtf8(isolate, utf8.data(), utf8.size(),
+-                       v8::String::WriteFlags::kReplaceInvalidUtf8);
++      value->WriteUtf8(isolate, utf8.data(), utf8.size(), flags);
    return written == size ? utf8 : std::string();
  }
  
@@ -105,7 +125,7 @@ index 386d9fa..8be9183 100644
  void CaptureCompiledScript(const v8::CompiledScript& script) {
    ExecutionContext* execution_context = ToExecutionContext(script.context);
    if (!execution_context) {
-@@ -264,21 +311,43 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -264,21 +316,46 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
    }
    reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
    reb::NativeCompiledScript compiled;
@@ -134,9 +154,12 @@ index 386d9fa..8be9183 100644
 +    // Every source is converted and hashed, at any length. The copy lives for
 +    // this call only; the sink decides whether it is sent.
 +    if (compiled.source_length != 0) {
-+      source = NativeStringUtf8(isolate, script.source, compiled.source_length);
-+      // The UTF-8 above has U+FFFD where the text had a lone surrogate, which
-+      // it cannot say; the count does. Only two-byte text can have one.
++      source = NativeStringUtf8(isolate, script.source, compiled.source_length,
++                                v8::String::WriteFlags::kNone);
++      // The UTF-8 above holds each lone surrogate as its own three-byte
++      // sequence, so it is not valid UTF-8 and the digest is over exactly
++      // these bytes. The count and first index say where; only two-byte text
++      // can have one.
 +      v8::String::ValueView view(isolate, script.source);
 +      if (!view.is_one_byte()) {
 +        const reb::NativeLoneSurrogates lone = reb::NativeFindLoneSurrogates(
@@ -158,7 +181,7 @@ index 386d9fa..8be9183 100644
    std::string script_url;
    if (!script.name.IsEmpty()) {
      const std::size_t size = script.name->Utf8Length(isolate);
-@@ -296,7 +365,29 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -296,7 +373,29 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
        static_cast<std::uint32_t>(script.creator_script_id);
    compiled.creator_position =
        static_cast<std::uint32_t>(script.creator_position);
@@ -188,7 +211,7 @@ index 386d9fa..8be9183 100644
    compiled.script_url = script_url;
    compiled.context_url = context_url;
    compiled.is_document = execution_context->IsWindow();
-@@ -1205,16 +1296,34 @@ void ProbeWasmDispatchLimits() noexcept {
+@@ -1205,16 +1304,34 @@ void ProbeWasmDispatchLimits() noexcept {
    }
  }
  

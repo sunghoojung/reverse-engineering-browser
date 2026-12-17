@@ -167,13 +167,22 @@ alias `evt`, or the five-argument `onerror` signature. An attribute name over
 
 ### Lone surrogates
 
-The stored text is UTF-8, converted by V8 with invalid sequences replaced by
-U+FFFD, so it is valid UTF-8 and every reader that decodes it keeps working.
-JavaScript source is UTF-16 and may hold a lone surrogate, which UTF-8 cannot
-represent: bit 0 of the flags is set, the count says how many were replaced,
-and the first index says where in the original text the first one was. Source
-length and digest describe the stored UTF-8, never the original UTF-16.
-Position offsets in other records are in UTF-16 units of the original.
+The stored text is exactly what V8 compiled. JavaScript source is UTF-16 and
+may hold a lone surrogate, which UTF-8 cannot represent; V8 writes each one as
+its own three-byte sequence (`ED A0 80` for U+D800 through `ED BF BF` for
+U+DFFF), as [native recording stream](native-recording-stream-v1.md) does for
+sources. That is not valid UTF-8, and the digest and source length are over
+exactly these bytes, so the original text can be rebuilt from them. A valid
+surrogate pair stays one four-byte character. Bit 0 of the flags is set, the
+count says how many lone surrogates the text had, and the first index says
+where in the UTF-16 text the first one was. Position offsets in other records
+are in UTF-16 units of the original.
+
+Readers that decode a stored source as text must not assume valid UTF-8. They
+show one U+FFFD for each of these sequences, for display only, and say so
+([HTTP API](http-api.md)); the stored bytes, and the digest the read verifies,
+are never changed. A name (a script's URL, a handler's attribute) stays valid
+UTF-8, with U+FFFD for an unpaired surrogate.
 
 ### Flags
 

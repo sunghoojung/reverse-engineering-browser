@@ -493,8 +493,9 @@ void CompiledScriptRecordsOriginWorldAndFlags() {
   assert(payload.creator_script_id == 130 && payload.creator_position == 44);
 }
 
-// V8 writes a lone surrogate as U+FFFD, so the stored text is valid UTF-8; the
-// count and the first index are what say it happened.
+// V8 writes a lone surrogate as its own three-byte sequence, so the stored text
+// is exactly what it compiled and is not valid UTF-8, and the digest is over
+// those bytes. The count and the first index say where the surrogates are.
 void CompiledScriptReportsLoneSurrogates() {
   using reb::NativeFindLoneSurrogates;
   assert(NativeFindLoneSurrogates(u"").count == 0);
@@ -512,8 +513,8 @@ void CompiledScriptReportsLoneSurrogates() {
   assert(found.count == 2 && found.first_index == 3);
 
   ConfigureCompiledScripts(true);
-  // The harness's text is what V8 wrote: U+FFFD for the lone surrogate.
-  const std::vector<std::uint8_t> source = {'a', 0xEF, 0xBF, 0xBD, 'b'};
+  // The harness's text is what V8 wrote: ED A0 80 for the lone U+D800.
+  const std::vector<std::uint8_t> source = {'a', 0xED, 0xA0, 0x80, 'b'};
   auto script = CompiledScript(NativeCompiledScriptKind::kScript, 140, source);
   script.lone_surrogate_count = 1;
   script.first_lone_surrogate_index = 1;
@@ -521,7 +522,21 @@ void CompiledScriptReportsLoneSurrogates() {
   const auto payload = LastCompiledScript();
   assert(payload.flags == reb::kCompiledScriptFlagLoneSurrogates);
   assert(payload.lone_surrogate_count == 1 && payload.first_lone_surrogate_index == 1);
+  // The stored text is those exact bytes, and the digest is over them: a text
+  // with U+FFFD in its place has another digest.
   assert(payload.source_length == source.size() && compiled_sources.back().bytes == source);
+  const auto digest_of = [](const std::vector<std::uint8_t>& bytes) {
+    return crypto::hash::Sha256(
+        std::string_view(reinterpret_cast<const char*>(bytes.data()), bytes.size()));
+  };
+  const auto same = [](const auto& expected, const auto& recorded) {
+    for (std::size_t i = 0; i < expected.size(); ++i)
+      if (expected[i] != static_cast<std::uint8_t>(recorded[i]))
+        return false;
+    return true;
+  };
+  assert(same(digest_of(source), payload.source_sha256));
+  assert(!same(digest_of({'a', 0xEF, 0xBF, 0xBD, 'b'}), payload.source_sha256));
   script.script_id = 141;
   script.lone_surrogate_count = 0;
   sink.RecordCompiledScript(script);

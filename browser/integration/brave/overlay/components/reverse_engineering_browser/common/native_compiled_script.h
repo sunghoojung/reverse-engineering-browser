@@ -106,9 +106,10 @@ struct NativeCompiledScript final {
   std::span<const std::uint8_t> source;
 };
 
-// The lone surrogates of a UTF-16 text. V8 converts them to U+FFFD when it
-// writes UTF-8 with kReplaceInvalidUtf8, so the stored text is valid UTF-8 and
-// cannot say it happened; this count does.
+// The lone surrogates of a UTF-16 text. V8 writes each one as its own
+// three-byte sequence when it writes UTF-8 without kReplaceInvalidUtf8, so the
+// stored text is exactly what V8 compiled and is not valid UTF-8; this count
+// and the index of the first say where.
 struct NativeLoneSurrogates final {
   std::uint32_t count = 0;
   std::uint32_t first_index = 0;

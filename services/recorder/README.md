@@ -1,0 +1,133 @@
+# Recorder
+
+The recorder carries a complete recording's streams from page threads to disk.
+It exists only in a session started with `complete_recording`
+(`REB_COMPLETE_RECORDING=1`, off by default) and is for owned or explicitly
+authorized targets ([SAFETY.md](../../SAFETY.md)). The stream, the ring and the
+stored files are defined in the
+[native recording stream contract](../../protocol/native-recording-stream-v1.md);
+this page says how the service keeps that contract.
+
+```text
+page thread -> ring file (shared mapping) -> recorder drain -> chunk files + manifest
+```
+
+The ring file is the only thing a page thread touches. It stores into its
+mapping, so what it stored survives its process, and the recorder, a process of
+its own, survives the browser. A thread never waits for a message, only for room
+in its ring, and only as the contract allows.
+
+## Build and run
+
+```sh
+make recorder recording-verify
+```
+
+A live session starts and ends the recorder itself:
+`REB_COMPLETE_RECORDING=1 make live`. By hand:
+
+```sh
+build/reb-recorder --directory SESSION/recording --session-id 42 \
+  --socket SESSION/recorder.sock --token-file SESSION/auth.token
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--directory` | the recording folder, created user-only (0700, files 0600) |
+| `--session-id` | the session's identifier, checked in every ring and every connection |
+| `--socket`, `--token-file` | the control socket and the token already made for the session, as the artifact receiver uses them |
+| `--main-ring-words`, `--worker-ring-words` | ring sizes, powers of two of at least 512 words; 4,194,304 (32 MiB) and 524,288 (4 MiB) by default |
+| `--disk-reserve-bytes` | stop before less than this stays free; the artifact receiver's reserve, 4 GiB, by default (`REB_ARTIFACT_DISK_RESERVE_MIB` sets both) |
+| `--max-rings` | rings held at once, 1024 by default |
+| `--end-grace-ms` | how long to wait for live producers to end when asked to stop, 3000 by default |
+| `--recover-only` | map the rings a dead recorder left, seal what they hold, write the manifest, end |
+| `--no-full-sync` | for measuring a commit's cost only |
+
+`SIGTERM` or `SIGINT` ends the recording. The exit status says how: 0 closed, 1
+error, 2 usage, 3 closed after stopping for a full disk, 4 not closed.
+
+## What the recorder does
+
+- **Hands out rings.** The browser, over the authenticated socket, asks for
+  `main_rings` large and `worker_rings` small ring files for a page process. The
+  recorder creates them, preallocates every byte so that a page storing into one
+  can never fault for want of disk, and sends the descriptors with `SCM_RIGHTS`
+  (up to 16 per request, [protocol header](../../browser/integration/brave/overlay/components/reverse_engineering_browser/common/native_recording_protocol.h)).
+  A thread claims a ring with one compare-and-swap in the ring itself, so no
+  message is sent when a worker starts. Rings no thread claimed are removed when
+  their process is released or the recording ends.
+- **Drains rings.** One thread stores every finished word into the stream's
+  chunk files, then frees the ring. The producer's `finished` count orders it:
+  a word is read only after it is counted. The ring header, the producer side
+  and this side are one header,
+  [`native_recording_ring.h`](../../browser/integration/brave/overlay/components/reverse_engineering_browser/common/native_recording_ring.h),
+  which the browser overlay compiles too.
+- **Commits.** Chunk files are fsynced as a group every 250 ms
+  (`F_FULLFSYNC` on macOS, which reaches the drive), and the manifest is
+  replaced whole every 2 s and whenever a stream is sealed. A ring file is
+  removed only after the manifest that lists its sealed stream is durable.
+- **Seals streams.** A stream the producer ended is `ended`. A producer whose
+  process is gone leaves its finished words and the word it had in progress,
+  which the recorder stores as the stream's last word without reading records
+  (`producer_gone`); only the verifier judges that word. A producer that stopped
+  waiting is `gave_up`.
+- **Beats.** The heartbeat runs on a thread of its own, every 100 ms, whatever
+  the drain is doing. Producers read it: a heartbeat older than 10 seconds, or
+  30 seconds without progress, makes a producer give up and carry on unrecorded.
+- **Survives itself.** A recorder that is killed leaves its rings, chunk files
+  and manifest. A recorder started again over the same folder maps the rings,
+  resumes each stream's last chunk where its words end, frees the words the
+  dead recorder stored but did not free, and goes on within the producers' 10
+  seconds without a loss. The launcher starts it again after a crash, up to
+  three times. After a crash that nobody answered, `--recover-only` seals the
+  streams from the rings and chunk files.
+- **Stops cleanly on a full disk.** Before it would leave less than the reserve
+  free, or when the volume refuses a write, it stops storing, says
+  `recorder state: stopped` in every ring so that waiting producers give up at
+  once, seals every stream as `disk_full`, writes the manifest into a reserve of
+  2 MiB it kept back for this, and exits with status 3. The recording says why
+  in `incomplete`.
+- **Keeps draining when the browser dies.** The control connection is only for
+  grants. When it closes, the recorder drops the rings no thread claimed and
+  keeps every claimed one until its producer ends or its process is gone.
+
+Anything it cannot keep whole is named in the manifest's `incomplete` list: a
+ring that could not be created, a thread that found no free ring (counted in the
+ring header), a stream still running when the recorder stopped, a damaged chunk
+file.
+
+## Check a recording
+
+```sh
+build/reb-recording-verify SESSION/recording            # text, exit 0 only if complete
+build/reb-recording-verify --json SESSION/recording     # the same as JSON
+build/reb-recording-verify --json-out report.json SESSION/recording
+```
+
+It reads the files alone and checks conditions 1 to 4 of "Complete" in the
+contract for every stream, and says which one fails and where. It treats the
+recording as incomplete when the manifest is not closed, lists a reason,
+or leaves a stream folder out. Condition 5, that a decoder consumes every word,
+is not its job and is always reported as not checked. The launcher runs it when
+the session ends, writes `recording-verification.txt` and `.json` beside the
+recording and puts its verdict into the line that says why the session ended.
+
+## Tests
+
+`make check` and `make sanitize` run three programs:
+
+- `tests/recording_ring_test.cpp`: ring layout offsets, claims, wrap, waiting
+  and giving up (silent heartbeat, 10 second bound, recorder stopped, no
+  progress), a recorder restarted while a producer waits.
+- `tests/recording_transport_test.cpp`: ended streams; producers killed at
+  random moments and after every store of the writer's mechanics (an exact
+  prefix every time, including kills inside a record's words where the prepared
+  `1` stands); 64 streams at once; the recorder as a process with the real
+  socket, token and descriptors; a stalled, a killed, a restarted recorder; a
+  full disk by the reserve and a real full volume (APFS image, macOS only).
+- `tests/recording_verify_test.cpp`: every kind of file damage is found by the
+  condition it breaks and none is reported whole; the rules for the word in
+  progress, coverage and record shapes.
+
+The writer's own mechanics are checked in V8 by
+[`tools/check-native-recorder.sh`](../../tools/native-recorder/README.md).

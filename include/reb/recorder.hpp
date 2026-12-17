@@ -1,0 +1,176 @@
+#ifndef REB_RECORDER_HPP_
+#define REB_RECORDER_HPP_
+
+// The recorder: it owns every ring file of a recording, drains them through its
+// own mappings into chunk files, seals streams whose producer is gone, and
+// writes the manifest (protocol/native-recording-stream-v1.md). Page threads
+// store into the rings and never wait for anything but room in them, so the
+// recording survives any page process and the browser that started it.
+//
+// services/recorder wraps this class in a process with a control socket.
+
+#include <atomic>
+#include <condition_variable>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <string>
+#include <thread>
+#include <vector>
+
+#include "components/reverse_engineering_browser/common/native_recording_protocol.h"
+#include "reb/artifact.hpp"
+#include "reb/recording_format.hpp"
+
+namespace reb::recording {
+
+namespace detail {
+struct Stream;
+struct SyncFile;
+}  // namespace detail
+
+struct RecorderOptions final {
+  // The recording folder (`recording/` of the session). Created user-only.
+  std::string directory;
+  std::uint64_t session_id = 0;
+  std::uint64_t main_ring_words = std::uint64_t{1} << 22;    // 32 MiB
+  std::uint64_t worker_ring_words = std::uint64_t{1} << 19;  // 4 MiB
+  // The recorder stops cleanly, and says so, when storing more would leave less
+  // than this free on the volume: the artifact receiver's reserve, so one
+  // reserve covers both stores (protocol/native-recording-stream-v1.md).
+  std::uint64_t disk_reserve_bytes = kDefaultArtifactDiskReserveBytes;
+  std::uint32_t max_rings = 1024;
+  std::uint32_t group_commit_ms = 250;
+  std::uint32_t heartbeat_ms = 100;
+  // The longest the drain sleeps when nothing is waiting. A ring of 4 MiB
+  // holds a few milliseconds of a fast producer, so this stays small.
+  std::uint32_t idle_sleep_max_us = 4000;
+  // How long `Finish` waits for producers that are still alive to end.
+  std::uint32_t end_grace_ms = 3000;
+  // F_FULLFSYNC on macOS, which reaches the drive; fsync elsewhere. Off only for
+  // tests that measure what the commit costs.
+  bool full_sync = true;
+};
+
+struct GrantedRing final {
+  std::uint64_t stream_number = 0;
+  std::uint64_t capacity_words = 0;
+  RingRole role{};
+  // Read and write, for the caller to send and then close.
+  int descriptor = -1;
+};
+
+struct RecorderCounters final {
+  std::uint64_t rings_granted = 0;
+  std::uint64_t rings_claimed = 0;
+  std::uint64_t streams_sealed = 0;
+  std::uint64_t words_stored = 0;
+  bool disk_full = false;
+  bool ending = false;
+};
+
+struct RecorderResult final {
+  // Every stream is sealed and the manifest says so.
+  bool closed = false;
+  bool disk_full = false;
+  std::uint64_t streams = 0;
+  std::uint64_t words = 0;
+  // Streams in a state a reader cannot call whole, and the list of reasons.
+  std::uint64_t streams_not_whole = 0;
+  std::vector<std::string> incomplete;
+};
+
+class Recorder final {
+ public:
+  explicit Recorder(RecorderOptions options);
+  Recorder(const Recorder&) = delete;
+  Recorder& operator=(const Recorder&) = delete;
+  ~Recorder();
+
+  // Creates the folder, adopts rings a previous recorder left (a recorder that
+  // died, or one stopped before its producers), and starts the drain and
+  // commit threads.
+  [[nodiscard]] bool Start(std::string& error);
+
+  // Creates rings for one page process. Thread safe. Never blocks on a page.
+  [[nodiscard]] RecorderStatus Grant(std::uint64_t owner,
+                                     std::uint32_t main_rings,
+                                     std::uint32_t worker_rings,
+                                     std::vector<GrantedRing>& granted);
+  // The owner is gone: drops its rings that no thread claimed.
+  void Release(std::uint64_t owner);
+
+  [[nodiscard]] RecorderCounters Counters() const;
+  [[nodiscard]] bool disk_full() const noexcept { return disk_full_.load(); }
+
+  // Ends the recording: no more grants, every finished word drained, streams
+  // whose producers are gone sealed, producers still alive given the grace to
+  // end, then the final sync and manifest. Call once.
+  [[nodiscard]] RecorderResult Finish();
+
+ private:
+  friend struct detail::Stream;
+
+  std::shared_ptr<detail::Stream> CreateRing(std::uint64_t owner,
+                                             RingRole role,
+                                             std::uint64_t capacity,
+                                             std::string& error,
+                                             int& descriptor);
+  void AdoptRings();
+  void DrainLoop();
+  void SyncLoop();
+  void HeartbeatLoop();
+  // One pass over every stream; true when it moved a word or sealed a stream.
+  bool DrainPass(bool check_liveness);
+  bool DrainStream(detail::Stream& stream, bool check_liveness);
+  bool StoreWords(detail::Stream& stream, std::uint64_t to);
+  void PublishChunks(detail::Stream& stream);
+  // Whether `bytes` more can be stored and leave the disk reserve free.
+  bool HasSpaceFor(std::uint64_t bytes);
+  void SealStream(detail::Stream& stream, StreamState state);
+  void StopForDiskFull(const std::string& reason);
+  // Tells every producer the recorder stores nothing more (recorder state 1).
+  void SayStopped();
+  void AddReason(const std::string& reason);
+  std::vector<std::shared_ptr<detail::Stream>> Streams() const;
+  Manifest BuildManifest(bool closed, std::vector<std::shared_ptr<detail::Stream>>* sealed) const;
+  [[nodiscard]] bool WriteManifestFile(const Manifest& manifest, std::string& error);
+  void SyncFiles();
+  void RetireStreams(const std::vector<std::shared_ptr<detail::Stream>>& sealed);
+  [[nodiscard]] std::uint64_t FreeBytes() const;
+  void Log(const std::string& line) const;
+
+  RecorderOptions options_;
+  std::string rings_directory_;
+  mutable std::mutex mutex_;  // streams_, reasons_, next_stream_
+  std::vector<std::shared_ptr<detail::Stream>> streams_;
+  std::vector<StreamRecord> retired_records_;  // sealed streams whose ring is gone
+  std::set<std::string> reasons_;
+  std::uint64_t next_stream_ = 1;
+
+  std::mutex sync_mutex_;
+  std::vector<std::shared_ptr<detail::SyncFile>> sync_files_;
+
+  std::atomic<bool> ending_{false};
+  std::atomic<bool> stop_drain_{false};
+  std::atomic<bool> stop_sync_{false};
+  std::atomic<bool> stop_heartbeat_{false};
+  std::atomic<bool> disk_full_{false};
+  std::atomic<bool> manifest_dirty_{true};
+  std::atomic<std::uint64_t> words_stored_{0};
+  std::atomic<std::uint64_t> streams_sealed_{0};
+  std::atomic<std::uint64_t> rings_granted_{0};
+  std::thread drain_thread_;
+  std::thread sync_thread_;
+  std::thread heartbeat_thread_;
+  // Drain thread only: space known free beyond the reserve.
+  std::uint64_t space_budget_ = 0;
+  std::mutex wake_mutex_;
+  std::condition_variable wake_;
+  bool started_ = false;
+};
+
+}  // namespace reb::recording
+
+#endif  // REB_RECORDER_HPP_

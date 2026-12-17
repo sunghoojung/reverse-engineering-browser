@@ -15,6 +15,7 @@ for the writer instead of losing words.
 | Part | Where |
 | --- | --- |
 | V8 side: words, records and the sink interface | V8 patch `0028-record-one-stream-per-isolate` (`include/v8-native-recording.h`, `src/execution/reb-recorder.h`) |
+| Writer check: killed after every store, ended at every word | `tools/check-native-recorder.sh` |
 | Shared ring, chunk files, manifest | this document |
 | Which code appends which record | the sections below |
 
@@ -23,7 +24,8 @@ All integers are little-endian. A *word* is an unsigned 64-bit integer. A word's
 
 ## Words
 
-A word is never 0.
+Every word is a branch word, a function entry, a record header, or one of the
+words its record names. Only the last sort may be 0.
 
 **Branch word** (bit 63 clear). The highest set bit is a marker. The bits below
 it are decisions, the oldest highest. A word holds at most 62, so a full word
@@ -49,7 +51,8 @@ entry is the most frequent record.
 
 A reader can step over a kind it does not know, but must then report the stream
 as not fully understood. Reserved fields are 0 when written and are refused when
-they are not 0.
+they are not 0. A value that does not fit its field is a writer's bug and stops
+the process: nothing is ever cut to fit.
 
 **Order.** Words are in execution order. A decision is appended at the moment it
 is taken, after anything the deciding instruction called. Before a record is
@@ -65,18 +68,22 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version, 1 | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash |
+| `0x01` | `stream_begin` | version, 1 | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
 | `0x05` | `blob_data` | bytes in this record, 1 to 2040 | the bytes, padded with zeros |
 | `0x06` | `blob_end` | 0 | none |
-| `0x07` | `checkpoint` | 0 | this header's own index, `t` |
-| `0x08` | `stream_end` | reason: 1 isolate gone, 2 session ended | this header's own index |
+| `0x07` | `checkpoint` | 0 | this header's own index, which V8 fills in; `t` |
+| `0x08` | `stream_end` | reason: 1 isolate gone, 2 session ended | this header's own index, which V8 fills in |
 | `0x09` | `task_begin` | task kind | `t` |
 | `0x0a` | `task_end` | task kind | none |
 
-`stream_begin` is the first record of every stream. An `event` record repeats an
+`stream_begin` is the first record of every stream. Its coverage says what
+cannot run unrecorded in this process: bit 0 JavaScript, bit 1 Wasm, bit 2
+outside inputs. V8 sets a bit from the flags in force, so a browser that lets
+JavaScript reach an optimizing compiler, or Wasm leave Liftoff, has no such bit
+and no stream of it is complete. An `event` record repeats an
 event this thread also sent through the ordinary queue. The copy here survives a
 dead browser or broker, and its place orders the event among the decisions.
 
@@ -140,8 +147,10 @@ so a loop without a condition still counts. `SwitchOnSmiNoFeedback` and
 | 3 | Wasm. The caller's offset is 2^32 - 1; the Wasm frame stands at its import call |
 
 A caller's frame is parked at the bytecode the offset names, before that
-bytecode's own decision. A changed native context is announced by `js_realm`
-just before the entry.
+bytecode's own decision. `js_realm` stands just before the first entry of a
+stream, and before every entry whose native context differs from the one the
+last `js_realm` named. Returning from another realm records nothing, so the next
+entry in the caller's realm names it again.
 
 **Leaving.** A return is not recorded: the decoder reaches the `Return` bytecode.
 An exception appends one `js_unwind` for each JavaScript frame it removes, the
@@ -182,7 +191,7 @@ function index (bits 19..0).
 | --- | --- | --- | --- |
 | `0x20` | `wasm_module` | module number | the 32 bytes of the module's SHA-256, its byte length, blob number of its bytes |
 | `0x21` | `wasm_instance` | instance number | module number, then one word per imported function: bit 63 clear for a host function; set for a Wasm function, with its function reference in bits 47..0. More than 254 imports continue in `wasm_instance` records with the same number |
-| `0x22` | `wasm_enter` | function reference | caller's JavaScript bytecode offset, or 2^32 - 1 for another caller |
+| `0x22` | `wasm_enter` | function reference | bytecode offset of the nearest JavaScript frame below, whether it called directly, through a builtin or through the host; 2^32 - 1 when a Wasm frame is nearer or there is none |
 | `0x23` | `wasm_callee` | function reference | none |
 | `0x24` | `wasm_callee_host` | 0 | none |
 | `0x25` | `wasm_trap` | function reference | module offset (low 32 bits), trap reason (high 32); Wasm frames on the stack |
@@ -194,7 +203,9 @@ function index (bits 19..0).
 | `0x2b` | `wasm_resume` | stack number | none |
 
 Module and instance numbers count from 1 in each stream. A module offset is a
-byte offset in the module's wire bytes; 2^32 - 1 means the function prologue.
+byte offset in the module's wire bytes; 2^32 - 1 means the function prologue. A
+count of Wasm frames covers every frame whose prologue bit was appended, so a
+function that overflows the stack in its own prologue counts too.
 
 **Decisions**, in execution order:
 
@@ -231,7 +242,9 @@ defined in the change that records them.
 
 Each stream is written to one ring file that the producer and the recorder
 service both map. The file is a 4096-byte header and then `capacity` words.
-Word `i` lives at `4096 + 8 * (i mod capacity)`. `capacity` is a power of two.
+Word `i` lives at `4096 + 8 * (i mod capacity)`. `capacity` is a power of two, at
+least 512. One word would never do: the word in progress keeps its place until
+the next one exists.
 
 | Offset | Size | Field | Written by |
 | --- | --- | --- | --- |
@@ -250,6 +263,7 @@ Word `i` lives at `4096 + 8 * (i mod capacity)`. `capacity` is a power of two.
 | 128 | 8 | `drained`: how many words the recorder has stored | recorder |
 | 136 | 4 | wake word, changed with every `drained` | recorder |
 | 144 | 8 | recorder heartbeat, `t` | recorder |
+| 152 | 4 | recorder state: 0 storing, 1 stopped for good (session ended, disk full) | recorder |
 | 192 | 8 | words the producer discarded after it gave up | producer |
 
 Everything else in the header is reserved. `finished` and `drained` are stored
@@ -257,15 +271,29 @@ with release order and read with acquire order. The producer may write word `i`
 only while `i < drained + capacity`.
 
 The word at index `finished` is always readable and holds the decisions taken
-since. So a killed producer loses nothing it stored: the recorder takes every
-finished word and, unless the producer ended or gave up, the one in progress. If
-that word is a record header, its record counts only when it names no words.
+since. So a killed producer loses no finished word and no decision. The recorder
+stores every finished word and then, unless the producer ended or gave up, the
+word in progress as the last word of a `producer_gone` stream.
+
+Only a reader can judge that last word, because the recorder does not read
+records:
+
+- As a branch word, an entry or a header that names no words, it counts.
+- As a header that names words, it starts a record that was cut.
+- Among the words of a record it is **not** evidence, whatever its value: V8
+  prepares each word as an empty branch word, 1, before it stores the real one.
+  The record was cut.
+- 0 holds nothing. It is the only word of a producer that was killed before its
+  first.
 
 A producer without room waits on the wake word in shared memory. It never waits
-for a message. Each wait is timed, and the producer gives up when the recorder's
-heartbeat is older than 2 seconds or 30 seconds pass without progress. It then
-stores state 3 and keeps running without recording. An audio worklet gives up
-after 2 milliseconds. The browser's IO thread never waits.
+for a message. Each wait is timed, and the producer gives up when the recorder
+says it stopped, when its heartbeat is older than 10 seconds, or when 30 seconds
+pass without progress. It then stores state 3 and keeps running without
+recording. Ten seconds let a crashed recorder be started again, map the same
+rings and go on without a loss. Every thread that runs scripts waits by the same
+rule, an audio worklet too: its sound breaks up instead of its stream. The
+browser's IO thread never waits.
 
 ## Stored files
 
@@ -275,6 +303,14 @@ The recorder writes `recording/` in the session folder:
 | --- | --- |
 | `streams/<stream>/<n>.rebr` | chunk `n` of a stream, from 0 |
 | `manifest.json` | `reb-recording-manifest-v1`, replaced whole |
+
+The folder and its files, the ring files included, are readable by the user only
+(0700 and 0600). They hold page source, module bytes, event copies and, later,
+values from the network, so they are sensitive capture like retained request
+content: `capture clear` removes them, evidence packages never contain them, and
+the recorder stops with `disk_full` before it would leave less free disk than
+the artifact receiver's reserve. Over MCP, blobs and input values follow the
+content permission; counts, offsets and function numbers do not need it.
 
 A chunk is a 64-byte header and then words without gaps. All of a stream's
 chunks but the last hold 2,097,152 words (16 MiB).
@@ -313,9 +349,10 @@ alone:
 1. The manifest is closed and lists the stream as `ended` or `producer_gone`.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.
-3. The first record is `stream_begin`, and every `checkpoint` and `stream_end`
-   names its own index.
-4. Every record is whole. In a `producer_gone` stream the last may be cut short.
+3. The first record is `stream_begin`, its coverage has bits 0 and 1, and every
+   `checkpoint` and `stream_end` names its own index.
+4. Every record is whole. In a `producer_gone` stream the last may be cut short,
+   by the rule for its last word.
 5. The decoder consumes every word and every decision, and finds every function,
    module and blob it needs.
 

@@ -768,7 +768,8 @@ void RunFullDisk(const std::string& volume,
         label + "it gave up and went on running without recording: " + std::to_string(exit_code));
   Check(NowMs() - stopped < 4000, label + "at once, not after the heartbeat bound: " +
                                       std::to_string(NowMs() - stopped) + " ms");
-  Check(progress.get().gave_up.load() == static_cast<std::uint64_t>(GaveUpReason::kRecorderStopped),
+  Check(progress.get().gave_up.load() ==
+            static_cast<std::uint64_t>(GaveUpReason::kRecorderSaidStopped),
         label + "it says the recorder stopped, which it read in the ring");
   const RecorderResult result = recorder.Finish();
   Check(result.disk_full && result.closed,

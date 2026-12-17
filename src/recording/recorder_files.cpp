@@ -24,6 +24,19 @@
 namespace reb::recording::detail {
 namespace {
 
+// A failure of either is found when the chunk is read back and judged, so
+// neither needs an answer here. GCC rejects a cast to void for a result marked
+// warn_unused_result, so the result is returned and the caller drops it.
+bool BestEffortTruncate(const int descriptor, const off_t size) {
+  return ftruncate(descriptor, size) == 0;
+}
+bool BestEffortWriteAt(const int descriptor,
+                       const void* const data,
+                       const std::size_t size,
+                       const off_t offset) {
+  return pwrite(descriptor, data, size, offset) == static_cast<ssize_t>(size);
+}
+
 constexpr std::size_t kReadBufferBytes = 1 << 20;
 
 bool WriteAll(const int descriptor, const void* data, std::size_t size, int& error) {
@@ -271,7 +284,7 @@ int ChunkWriter::Finish() {
     return 0;
   }
   const off_t exact = static_cast<off_t>(kChunkHeaderBytes + chunk_words_ * 8U);
-  static_cast<void>(ftruncate(descriptor_, exact));
+  static_cast<void>(BestEffortTruncate(descriptor_, exact));
   if (dirty_digest_) {
     digest_ = reb::artifact_detail::Sha256();
     ReadRange(
@@ -357,7 +370,7 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
       done_.push_back(std::move(record));
       if (header.words != in_file) {
         const ChunkHeader finished = MakeChunkHeader(stream_, index, words_, in_file);
-        static_cast<void>(pwrite(descriptor, &finished, sizeof(finished), 0));
+        static_cast<void>(BestEffortWriteAt(descriptor, &finished, sizeof(finished), 0));
       }
       close(descriptor);
       words_ += in_file;
@@ -366,13 +379,14 @@ std::uint64_t ChunkWriter::Resume(std::string& damage) {
     }
     // The chunk an earlier recorder was still writing. A torn word at its end
     // was never counted as stored, so it goes.
-    static_cast<void>(ftruncate(descriptor, static_cast<off_t>(kChunkHeaderBytes + in_file * 8U)));
+    static_cast<void>(
+        BestEffortTruncate(descriptor, static_cast<off_t>(kChunkHeaderBytes + in_file * 8U)));
     // Appends continue at the end, and the header says the chunk is being
     // written again.
     static_cast<void>(lseek(descriptor, 0, SEEK_END));
     if (header.words != 0) {
       const ChunkHeader reopened = MakeChunkHeader(stream_, index, words_, 0);
-      static_cast<void>(pwrite(descriptor, &reopened, sizeof(reopened), 0));
+      static_cast<void>(BestEffortWriteAt(descriptor, &reopened, sizeof(reopened), 0));
     }
     descriptor_ = descriptor;
     chunk_number_ = index;

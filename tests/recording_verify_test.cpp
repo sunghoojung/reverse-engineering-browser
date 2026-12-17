@@ -478,8 +478,9 @@ void TestDamageMatrix() {
   };
   auto truncate_by = [](const std::string& path, const off_t bytes) {
     struct stat info {};
-    stat(path.c_str(), &info);
-    truncate(path.c_str(), info.st_size - bytes);
+    if (stat(path.c_str(), &info) != 0 || truncate(path.c_str(), info.st_size - bytes) != 0) {
+      std::cerr << "cannot truncate " << path << '\n';
+    }
   };
   auto copy_to = [](const std::string& from, const std::string& to) {
     std::error_code ignored;

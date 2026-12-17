@@ -244,7 +244,7 @@ void TestGivesUpWhenRecorderStopped() {
     RingProducer producer;
     producer.Start(ring.view, WaitPolicy{});
     const RingWords run = producer.MoreWords(0);
-    Check(run.begin == run.end && producer.gave_up() == GaveUpReason::kRecorderStopped,
+    Check(run.begin == run.end && producer.gave_up() == GaveUpReason::kRecorderSaidStopped,
           "a producer that asks for room after the recorder stopped gives up at once");
     Check(ring.view.header().producer_state.load() == kProducerGaveUp &&
               ring.view.header().finished.load() == 0,
@@ -280,7 +280,7 @@ void TestGivesUpWhenRecorderStopped() {
     stopper.join();
     beating = false;
     beat.join();
-    Check(producer.gave_up() == GaveUpReason::kRecorderStopped,
+    Check(producer.gave_up() == GaveUpReason::kRecorderSaidStopped,
           "a waiting producer gives up when the recorder says it stopped");
     Check(Milliseconds(waited) >= 250 && Milliseconds(waited) < 1500,
           "at once, not after 30 seconds: " + std::to_string(Milliseconds(waited)) + " ms");

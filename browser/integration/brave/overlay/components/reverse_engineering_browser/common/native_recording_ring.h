@@ -294,9 +294,9 @@ class RingView final {
 // Why a producer stopped waiting for room.
 enum class GaveUpReason : std::uint32_t {
   kNone = 0,
-  kRecorderSilent = 1,   // the recorder's heartbeat is older than 10 seconds
-  kNoProgress = 2,       // 30 seconds passed and the recorder drained nothing
-  kRecorderStopped = 3,  // the recorder says it stopped for good
+  kRecorderSilent = 1,       // the recorder's heartbeat is older than 10 seconds
+  kNoProgress = 2,           // 30 seconds passed and the recorder drained nothing
+  kRecorderSaidStopped = 3,  // the recorder says it stopped for good
 };
 
 struct WaitPolicy final {
@@ -374,7 +374,7 @@ class RingProducer final {
     // A recorder that stopped for good drains nothing more, so words stored now
     // would only be lost: the stream ends here and says so.
     if (header.recorder_state.load(std::memory_order_acquire) != kRecorderStoring) {
-      return GiveUp(word, GaveUpReason::kRecorderStopped);
+      return GiveUp(word, GaveUpReason::kRecorderSaidStopped);
     }
     std::uint64_t drained = header.drained.load(std::memory_order_acquire);
     const std::uint64_t capacity = ring_.capacity();
@@ -448,7 +448,7 @@ class RingProducer final {
       const std::uint64_t spent = waited_ns_ + (now - started);
       if (header.recorder_state.load(std::memory_order_acquire) != kRecorderStoring) {
         waited_ns_ = spent;
-        return GiveUp(word, GaveUpReason::kRecorderStopped);
+        return GiveUp(word, GaveUpReason::kRecorderSaidStopped);
       }
       if (now - progress_at >= policy_.stall_budget_ns) {
         waited_ns_ = spent;

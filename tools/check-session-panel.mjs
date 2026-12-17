@@ -231,8 +231,8 @@ assert(!/limit|budget/i.test(text()), 'a failed session names no limit');
 // profile and Advanced options, a dependency kept in step, and every option
 // sent with Start. The profile folder is native text.
 const optionValues = {fresh_profile: false, invocation_digests: true, request_stacks: true, promise_stacks: false,
-  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, document_start: true,
-  canvas_images: true, browser_internal: false, extension_traffic: false};
+  wasm_dispatch: true, wasm_every_record: false, ignore_debugger_statements: true, native_debugger: false, complete_recording: false,
+  document_start: true, canvas_images: true, browser_internal: false, extension_traffic: false};
 const options = (changes = {}) => Object.fromEntries(Object.entries(optionValues)
   .map(([key, value]) => [key, {value: changes[key] ?? value, default: value}]));
 const option = key => panel.querySelector(`#session-panel-option-${key.replaceAll('_', '-')}`);
@@ -263,13 +263,43 @@ assert.deepEqual([...panel.querySelectorAll('#session-panel-advanced-options inp
   ['session-panel-option-request-stacks', true], ['session-panel-option-promise-stacks', false],
   ['session-panel-option-wasm-dispatch', true], ['session-panel-option-wasm-every-record', false],
   ['session-panel-option-ignore-debugger-statements', true], ['session-panel-option-native-debugger', false],
-  ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
+  ['session-panel-option-complete-recording', false], ['session-panel-option-document-start', true], ['session-panel-option-canvas-images', true],
   ['session-panel-option-browser-internal', true], ['session-panel-option-extension-traffic', false]],
   'native’s values, a saved choice included, in a fixed order');
 // The pausing debugger is labeled an experiment, off by default, and says
 // what it allows and that the page can tell.
 assert(text().includes('Pausing debugger (experiment)'));
 assert(text().includes('Pausing changes the page’s timing and the page can detect it.'));
+// Complete recording is an experiment for one session, off by default. The one
+// plain sentence beside the switch says whose pages it is for, and the costs
+// are said where it is chosen.
+for (const phrase of ['Complete recording (experiment)',
+  'Only for a page you own or may test, never for passive observation of public pages.',
+  'The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk.']) {
+  assert(text().includes(phrase), `complete recording says: ${phrase}`);
+}
+{
+  const implied = ['request_stacks', 'wasm_dispatch', 'wasm_every_record'];
+  const rowOf = key => option(key).closest('label');
+  // Turning it on turns on what it keeps, and holds those on while it is on.
+  assert.deepEqual(implied.map(key => option(key).checked), [true, true, false]);
+  toggle('complete_recording');
+  assert.deepEqual(implied.map(key => option(key).checked), [true, true, true], 'complete recording turns on what it implies');
+  for (const key of implied) {
+    assert.equal(option(key).getAttribute('aria-disabled'), 'true', `${key} is held while complete recording is on`);
+    assert.equal(rowOf(key).dataset.held, 'true');
+    assert(rowOf(key).textContent.includes('Part of complete recording; turn that off to change it.'));
+    option(key).checked = !option(key).checked;
+    option(key).dispatchEvent(new window.Event('change'));
+    assert.equal(option(key).checked, true, `${key} cannot be turned off by itself`);
+  }
+  assert.equal(option('complete_recording').getAttribute('aria-disabled'), null);
+  // Turning it off frees them and leaves them as they were.
+  toggle('complete_recording');
+  assert.deepEqual(implied.map(key => option(key).checked), [true, true, true]);
+  for (const key of implied) assert.equal(option(key).getAttribute('aria-disabled'), null, `${key} is free again`);
+  toggle('wasm_every_record');
+}
 // Promise stacks need request stacks: turning one on turns on the other, and
 // turning request stacks off takes promise stacks with it.
 toggle('promise_stacks');
@@ -324,7 +354,7 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, browser_internal: true},
 // what changed, and keeps Advanced options as it was. Start names the
 // revision it showed, which native compares.
 const perSession = changes => Object.fromEntries(Object.entries(options(changes)).map(([key, value]) =>
-  [key, {...value, saved: !['fresh_profile', 'native_debugger'].includes(key)}]));
+  [key, {...value, saved: !['fresh_profile', 'native_debugger', 'complete_recording'].includes(key)}]));
 push({panel: 'hidden'});
 push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 4}));
 panel.querySelector('#session-panel-advanced').click();
@@ -364,6 +394,31 @@ assert.deepEqual(startOptions.at(-1), {...optionValues, request_stacks: false, d
   wasm_dispatch: false, extension_traffic: true, fresh_profile: true, native_debugger: true},
   'Start sends the changed defaults with every other choice made here');
 assert.equal(startDefaults.at(-1), 5, 'Start names the defaults revision it showed');
+// Complete recording is a per-session choice like the pausing debugger:
+// Settings never changes it and a redraw keeps it. Start names it only for a
+// Content start, since it keeps request content, and a Metadata only start
+// sends it off without changing what the researcher chose.
+push({panel: 'hidden'});
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession(), defaults: 9}));
+panel.querySelector('#session-panel-advanced').click();
+toggle('complete_recording');
+push(choose({state: 'empty', generation: 12, limit: 8, items: []}, {options: perSession({extension_traffic: true}), defaults: 10}));
+assert.equal(option('complete_recording').checked, true, 'Settings changing another default keeps complete recording');
+assert.equal(option('request_stacks').getAttribute('aria-disabled'), 'true', 'what it implies stays held after the redraw');
+buttonNamed('Start Session').click();
+await settle();
+assert.deepEqual(posted.at(-1), {op: 'start', mode: 'content'});
+assert.deepEqual(startOptions.at(-1), {...optionValues, complete_recording: true, request_stacks: true, wasm_dispatch: true,
+  wasm_every_record: true, extension_traffic: true}, 'a Content start names complete recording and what it implies');
+radio('metadata').checked = true;
+radio('metadata').dispatchEvent(new window.Event('change'));
+assert.equal(option('complete_recording'), null, 'Metadata only hides complete recording, which needs request content');
+buttonNamed('Start Session').click();
+await settle();
+assert.equal(startOptions.at(-1).complete_recording, false, 'a Metadata only start never names it');
+radio('content').checked = true;
+radio('content').dispatchEvent(new window.Event('change'));
+assert.equal(option('complete_recording').checked, true, 'the choice is kept for a Content start');
 // A mode default that changes is taken when the panel still shows the old
 // one, and a prerequisite taken off takes its dependent with it.
 push({panel: 'hidden'});
@@ -388,6 +443,48 @@ await settle();
 assert(panel.querySelector('[role="alert"]')?.textContent.includes('Settings changed the capture defaults'), text());
 assert.equal(buttonNamed('Start Session').disabled, false);
 answer = () => ({ok: true});
+
+// The title bar names a complete recording for the whole session, read from the
+// session context, which says what the launcher gave Brave. Nothing is shown
+// until it answers, for a session that is not one, for a stored or file
+// workspace, or when the answer is not the session context.
+{
+  const label = document.getElementById('session-complete');
+  assert(label, 'index.html declares the title bar label');
+  assert.equal(label.hidden, true, 'the label starts hidden');
+  assert.equal(label.textContent, 'Complete recording');
+  const read = () => runInContext('__rebCompleteRecording', context)();
+  const asked = [];
+  const answerWith = body => { context.fetch = async url => { asked.push(url); return body; }; };
+  const protocol = context.location.protocol;
+  context.location.protocol = 'file:';
+  answerWith({ok: true, json: async () => ({capture_options: {complete_recording: true}})});
+  await read();
+  assert.deepEqual(asked, [], 'a workspace that is not a live session asks nothing');
+  assert.equal(label.hidden, true);
+  context.location.protocol = 'reb:';
+  await read();
+  assert.deepEqual(asked, []);
+  context.location.protocol = 'http:';
+  for (const [body, shown] of [
+    [{ok: true, json: async () => ({capture_options: {complete_recording: false}})}, false],
+    [{ok: true, json: async () => ({capture_options: {complete_recording: 'yes'}})}, false],
+    [{ok: true, json: async () => ({})}, false],
+    [{ok: false, json: async () => ({capture_options: {complete_recording: true}})}, false],
+    [{ok: true, json: async () => ({capture_options: {complete_recording: true}})}, true],
+  ]) {
+    label.hidden = true;
+    answerWith(body);
+    await read();
+    assert.equal(label.hidden, !shown, JSON.stringify(body.ok));
+  }
+  assert.deepEqual([...new Set(asked)], ['/api/session/context']);
+  for (const phrase of ['complete recording', 'much slower', 'a script can notice that', 'many gigabytes of disk', 'you own or may test']) {
+    assert(label.title.includes(phrase), `the label says: ${phrase}`);
+  }
+  assert(label.getAttribute('aria-label').startsWith('Complete recording.'));
+  context.location.protocol = protocol;
+}
 
 // An environment variable holds an option for the app run, above the panel's
 // choice (macos/Preferences.swift): it is drawn held, stays reachable for its

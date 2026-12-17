@@ -78,7 +78,11 @@
     // Every start names all session options, as native requires.
     // With the capture defaults revision it shows, so native refuses a start
     // made before the page saw newer defaults from Settings.
-    if (op === 'start') body = {...body, options: {...session.options}, defaults: view.state?.defaults};
+    if (op === 'start') {
+      body = {...body, options: {...session.options}, defaults: view.state?.defaults};
+      // Complete recording keeps request content, so a Metadata only start never names it.
+      if (body.mode !== 'content') body.options.complete_recording = false;
+    }
     view.busy = true;
     view.notice = null;
     render();
@@ -134,6 +138,11 @@
       detail: 'Pages cannot pause the browser with a debugger statement.'},
     {key: 'native_debugger', name: 'Pausing debugger (experiment)',
       detail: 'Lets you, or an agent allowed to take effects, stop a document you choose and read its values. Pausing changes the page’s timing and the page can detect it. For this session only; never for passive observation.'},
+    // An experiment for one session, never saved: it turns on the options in
+    // `implies`, keeps request content, and needs Content capture.
+    {key: 'complete_recording', name: 'Complete recording (experiment)', content: true,
+      implies: ['request_stacks', 'wasm_dispatch', 'wasm_every_record'],
+      detail: 'Keeps request content, request stacks and every Wasm record, and lets the page wait for room instead of dropping records. Only for a page you own or may test, never for passive observation of public pages. The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk.'},
     {key: 'document_start', name: 'Allow document-start Console scripts',
       detail: 'A live Console may arm a script that runs before page scripts, after you confirm it there.'},
     {key: 'canvas_images', name: 'Canvas images', content: true,
@@ -198,9 +207,18 @@
   // changes; an option whose prerequisite is held off is held off with it.
   // Settings names the switch; the panel names none.
   const HELD_NOTE = 'Set for this app run when Origin Trace was opened; Settings shows how.';
+  // Complete recording keeps these on, so while it is on they cannot be turned
+  // off one by one; turning it off frees them.
+  const IMPLIED_NOTE = 'Part of complete recording; turn that off to change it.';
+  const impliedByComplete = key => session.options?.complete_recording === true
+    && ADVANCED.find(option => option.key === 'complete_recording').implies.includes(key);
   function optionHeld(option) {
-    const held = key => view.state?.options?.[key]?.held === true;
-    return held(option.key) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
+    const state = key => view.state?.options?.[key];
+    const held = key => state(key)?.held === true;
+    // Complete recording needs each option it implies on, so one the app holds
+    // off holds it off too.
+    const impliedOff = option.implies?.some(key => held(key) && state(key).value !== true);
+    return held(option.key) || Boolean(impliedOff) || Boolean(option.needs && held(option.needs) && session.options?.[option.needs] !== true);
   }
 
   function optionCheck(option) {
@@ -210,7 +228,8 @@
     box.id = `session-panel-option-${option.key.replaceAll('_', '-')}`;
     box.dataset.focusKey = `option:${option.key}`;
     box.checked = session.options?.[option.key] === true;
-    const held = optionHeld(option);
+    const implied = impliedByComplete(option.key);
+    const held = optionHeld(option) || implied;
     if (held) {
       row.dataset.held = 'true';
       box.setAttribute('aria-disabled', 'true');
@@ -221,6 +240,8 @@
       session.options[option.key] = box.checked;
       // A dependent option turns on what it needs, and loses it with that.
       if (option.needs && box.checked) session.options[option.needs] = true;
+      // Complete recording turns on everything it implies.
+      if (option.implies && box.checked) for (const key of option.implies) session.options[key] = true;
       for (const dependent of ADVANCED) {
         if (dependent.needs === option.key && !box.checked) session.options[dependent.key] = false;
       }
@@ -228,7 +249,7 @@
     });
     const text = element('span', 'session-panel-mode-text');
     text.append(element('span', 'session-panel-mode-name', option.name),
-      element('span', 'session-panel-mode-detail', held ? `${option.detail} ${HELD_NOTE}` : option.detail));
+      element('span', 'session-panel-mode-detail', implied ? `${option.detail} ${IMPLIED_NOTE}` : held ? `${option.detail} ${HELD_NOTE}` : option.detail));
     row.append(box, text);
     return row;
   }
@@ -421,6 +442,10 @@
   const debuggerDropped = state => state.failure?.afterStartup === true && state.options?.native_debugger?.value === true;
   const DEBUGGER_DROPPED = 'The new session starts without the pausing debugger experiment; choose it again in New Live Session to pause a page.';
 
+  // The same holds for complete recording, which also holds for one session.
+  const completeDropped = state => state.failure?.afterStartup === true && state.options?.complete_recording?.value === true;
+  const COMPLETE_DROPPED = 'The new session starts without complete recording; choose it again in New Live Session to record completely.';
+
   function failedContent(state) {
     const failure = state.failure ?? {};
     const body = element('div', 'session-panel-body');
@@ -429,6 +454,7 @@
     body.append(message);
     body.append(element('p', 'session-panel-text', `Retry starts a new session with the same capture mode: ${modeTitle(state.mode)}.`));
     if (debuggerDropped(state)) body.append(element('p', 'session-panel-text', DEBUGGER_DROPPED));
+    if (completeDropped(state)) body.append(element('p', 'session-panel-text', COMPLETE_DROPPED));
     if (failure.afterStartup) {
       body.append(element('p', 'session-panel-text', 'Continue Offline replaces this ended workspace, which can no longer load or save anything, with the offline workspace. Its evidence stays in its session folder.'));
     }
@@ -450,6 +476,7 @@
     if (normal) message.dataset.tone = 'ended';
     body.append(message, element('p', 'session-panel-text', 'Review Session opens its evidence in the offline workspace, in place of this ended workspace, which can no longer load or save anything. Start Again starts a new session with the same choices.'));
     if (debuggerDropped(state)) body.append(element('p', 'session-panel-text', DEBUGGER_DROPPED));
+    if (completeDropped(state)) body.append(element('p', 'session-panel-text', COMPLETE_DROPPED));
     const again = button('session-panel-button', 'Start Again', () => choose('retry'), 'retry');
     again.id = 'session-panel-retry';
     const review = button('session-panel-button session-panel-button-primary', 'Review Session', () => choose('review'), 'review');
@@ -527,6 +554,38 @@
     sharingLabel.setAttribute('aria-label', `Data sharing on. ${sharingLabel.title}`);
   }
   sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
+
+  // A complete recording is labeled for the whole session, as the pausing
+  // debugger is (SAFETY.md). The label reads the session context, which
+  // reports only what the launcher gave a Brave that defines the switch, so it
+  // never claims a mode the session lacks. A window that is not a live session
+  // shows nothing and asks nothing; one that cannot be answered yet asks again
+  // a few times, since the backend may still be starting.
+  const completeLabel = document.getElementById('session-complete');
+  const COMPLETE_TITLE = 'This session is a complete recording: it keeps request content, request stacks and every Wasm record, and lets the page wait for room instead of dropping records. '
+    + 'The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk. Only for a page you own or may test.';
+  async function readCompleteRecording(attempt = 0) {
+    if (!completeLabel || typeof fetch !== 'function' || !/^https?:$/.test(globalThis.location?.protocol ?? '')) return;
+    let context = null;
+    try {
+      const response = await fetch('/api/session/context', {cache: 'no-store'});
+      context = response.ok ? await response.json() : null;
+    } catch {
+      context = null;
+    }
+    if (!context || typeof context !== 'object') {
+      if (attempt < 4) setTimeout(() => readCompleteRecording(attempt + 1), 2000);
+      return;
+    }
+    const on = context.capture_options?.complete_recording === true;
+    completeLabel.hidden = !on;
+    if (!on) return;
+    completeLabel.title = COMPLETE_TITLE;
+    completeLabel.setAttribute('aria-label', `Complete recording. ${COMPLETE_TITLE}`);
+  }
+  // Read again by the offline check, which has no timers to wait on.
+  globalThis.__rebCompleteRecording = readCompleteRecording;
+  readCompleteRecording();
 
   function receive(state, {keepNotice = false} = {}) {
     if (!state || typeof state !== 'object') return;

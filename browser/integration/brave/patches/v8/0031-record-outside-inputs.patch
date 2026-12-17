@@ -2186,10 +2186,10 @@ index 0000000..e63be3b
 +#endif  // V8_EXECUTION_REB_HOST_INPUTS_FORMAT_H_
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
 new file mode 100644
-index 0000000..f8ad4a5
+index 0000000..e0597a5
 --- /dev/null
 +++ b/src/execution/reb-host-inputs.cc
-@@ -0,0 +1,1896 @@
+@@ -0,0 +1,1897 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -2202,6 +2202,7 @@ index 0000000..f8ad4a5
 +#include <limits>
 +#include <unordered_set>
 +
++#include "src/api/api-arguments.h"
 +#include "src/api/api-inl.h"
 +#include "src/base/platform/mutex.h"
 +#include "src/common/message-template.h"
@@ -5002,10 +5003,10 @@ index cb53138..62cbf4c 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
 new file mode 100644
-index 0000000..19c47c1
+index 0000000..16ad8ae
 --- /dev/null
 +++ b/test/cctest/test-reb-host-inputs.cc
-@@ -0,0 +1,2978 @@
+@@ -0,0 +1,3013 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6287,10 +6288,36 @@ index 0000000..19c47c1
 +            .ToLocal(&result));
 +}
 +
++// The same, with data for the callback (the overload V8 keeps).
++void DataMicrotask(v8::Local<v8::Data> data) {
++  v8::Isolate* isolate = g_host->isolate();
++  v8::HandleScope scope(isolate);
++  v8::Local<v8::Context> context = g_host->context();
++  v8::Local<v8::Value> function;
++  CHECK(context->Global()
++            ->Get(context, Str(isolate, "onData"))
++            .ToLocal(&function));
++  v8::Local<v8::Value> argument = data.As<v8::Value>();
++  v8::Local<v8::Value> result;
++  CHECK(function.As<v8::Function>()
++            ->Call(context, context->Global(), 1, &argument)
++            .ToLocal(&result));
++}
++
 +void QueueNative(const Info& info) {
 +  v8::Isolate* isolate = info.GetIsolate();
++  // The overload with a pointer is deprecated, and still the embedder's way
++  // to queue work: it is recorded all the same.
++  START_ALLOW_USE_DEPRECATED()
 +  isolate->GetCurrentContext()->GetMicrotaskQueue()->EnqueueMicrotask(
 +      isolate, NativeMicrotask, nullptr);
++  END_ALLOW_USE_DEPRECATED()
++}
++
++void QueueData(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  isolate->GetCurrentContext()->GetMicrotaskQueue()->EnqueueMicrotask(
++      isolate, DataMicrotask, v8::Integer::New(isolate, 7));
 +}
 +
 +}  // namespace
@@ -6301,21 +6328,24 @@ index 0000000..19c47c1
 +  std::vector<NamedCallback> functions = CommonFunctions();
 +  functions.push_back({"hostQueue", QueueFunction});
 +  functions.push_back({"hostQueueNative", QueueNative});
++  functions.push_back({"hostQueueData", QueueData});
 +  host.Open(functions);
 +  CHECK_EQ(std::string("sync"),
 +           host.Run("var log = [];\n"
 +                    "function onNative(v) { log.push('native' + v); return v + 1; }\n"
++                    "function onData(v) { log.push('data' + v); }\n"
 +                    "hostQueue(function() { log.push('fn'); });\n"
 +                    "hostQueueNative();\n"
++                    "hostQueueData();\n"
 +                    "log.push('sync');\n"
 +                    "log.join()"));
-+  CHECK_EQ(std::string("sync,fn,native41"), host.Run("log.join()"));
++  CHECK_EQ(std::string("sync,fn,native41,data7"), host.Run("log.join()"));
 +  const Stream stream = host.Decode();
 +  std::vector<const HostRecord*> queued;
 +  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
 +    if ((record->payload & 0xff) == 14) queued.push_back(record);
 +  }
-+  CHECK_EQ(2, queued.size());
++  CHECK_EQ(3, queued.size());
 +  // The page's function as a cell, then the embedder's callback as the number
 +  // of its entity.
 +  const std::vector<std::string> function = Cells(stream, *queued[0]);
@@ -6328,6 +6358,12 @@ index 0000000..19c47c1
 +  CHECK_EQ(std::string("undefined"), callback[1]);
 +  const uint64_t entity = std::stoull(callback[2]);
 +  CHECK(FindEntity(stream, entity) != nullptr);
++  // With data: the callback's entity, then the data.
++  const std::vector<std::string> with_data = Cells(stream, *queued[2]);
++  CHECK_EQ(4, with_data.size());
++  CHECK_EQ(std::string("undefined"), with_data[1]);
++  CHECK(FindEntity(stream, std::stoull(with_data[2])) != nullptr);
++  CHECK_EQ(std::string("7"), with_data[3]);
 +  // The callback ran inside the run of the microtasks and called the page: an
 +  // entry of the call kind nested in the entry of the microtask run.
 +  std::vector<uint64_t> open;

@@ -77,6 +77,7 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   void CaptureRendererTarget(const std::vector<std::uint8_t>& event_record,
                              const std::string& origin,
                              const std::string& target) override;
+  void RequestRecordingRings(std::uint32_t count) override;
   void CaptureGeneratedArtifact(std::uint16_t kind,
                                 std::uint16_t capture_origin,
                                 std::uint64_t creator_event_id,
@@ -199,6 +200,11 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
       std::uint64_t frame_id,
       std::uint64_t document_token_high,
       std::uint64_t document_token_low) const;
+  // Asks the recorder for rings for this renderer and sends them. The
+  // thread that configures a renderer waits for the recorder's answer, which
+  // is bounded; a renderer without rings runs and says so in a gap.
+  void SendRecordingRings(std::uint32_t main_rings, std::uint32_t worker_rings);
+  void ReleaseRecordingRings();
   void ReportExclusions();
   [[nodiscard]] std::uint32_t FrameTab(const std::unordered_map<std::uint64_t, std::uint32_t>& live,
                                        std::uint64_t frame_id) const;
@@ -291,6 +297,11 @@ class NativeProbeHost final : public mojom::NativeProbeHost {
   // One marker for host records naming another identity, whose sequence
   // slots are not this renderer's to fill. Every other refusal fills its own.
   bool guest_host_malformed_gap_emitted_ = false;
+  // Recording rings the recorder granted this renderer, in total, and whether
+  // any are held. A renderer's rings are released when its process ends.
+  bool recording_rings_held_ = false;
+  std::uint32_t recording_rings_total_ = 0;
+  bool recording_gap_emitted_ = false;
   std::shared_ptr<const std::uint64_t> wasm_epoch_lifetime_;
   base::WeakPtrFactory<NativeProbeHost> weak_factory_{this};
 };

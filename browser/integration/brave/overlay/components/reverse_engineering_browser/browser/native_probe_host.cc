@@ -25,6 +25,7 @@
 #include "brave/components/reverse_engineering_browser/browser/native_capture_scope.h"
 #include "brave/components/reverse_engineering_browser/browser/native_network_capture_sink.h"
 #include "brave/components/reverse_engineering_browser/browser/native_probe_session.h"
+#include "brave/components/reverse_engineering_browser/browser/native_recording_relay.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_of.h"
 #include "brave/components/reverse_engineering_browser/browser/native_tab_resolver.h"
 #include "brave/components/reverse_engineering_browser/common/native_network_request.h"
@@ -127,6 +128,7 @@ NativeProbeHost::NativeProbeHost(NativeProbeSession& session, const int renderer
 
 NativeProbeHost::~NativeProbeHost() {
   Disable();
+  ReleaseRecordingRings();
   session_->RemoveHost(*this);
 }
 
@@ -152,6 +154,9 @@ void NativeProbeHost::BindReceiver(mojo::PendingReceiver<mojom::NativeProbeHost>
 // static
 void NativeProbeHost::FinishAfterExit(std::unique_ptr<NativeProbeHost> host) {
   *host->renderer_exited_ = true;
+  // The recorder seals each ring a thread of this process claimed from the
+  // ring itself and removes the rest.
+  host->ReleaseRecordingRings();
   // No one is left to answer.
   host->client_.reset();
   host->Drain();
@@ -1032,6 +1037,59 @@ void NativeProbeHost::Configure(const std::uint64_t session_id,
           : std::nullopt,
       session_->js_invocation_digests(), capture_request_content,
       session_->capture_browser_internal(), session_->complete_recording());
+  // On the same channel and right behind Configure, so the main isolate has its
+  // ring before any document the browser commits later runs script.
+  if (session_->complete_recording() && !recording_rings_held_) {
+    SendRecordingRings(/*main_rings=*/1, /*worker_rings=*/15);
+  }
+}
+
+namespace {
+// Rings one renderer may hold in all. A renderer that wants more has more
+// threads than any page has, and says it lost them.
+constexpr std::uint32_t kRecordingRingLimitPerRenderer = 256;
+constexpr std::uint32_t kRecordingRingRequestLimit = 15;
+}  // namespace
+
+void NativeProbeHost::SendRecordingRings(const std::uint32_t main_rings,
+                                         const std::uint32_t worker_rings) {
+  if (!client_.is_bound() || !session_->complete_recording()) {
+    return;
+  }
+  auto grant = NativeRecordingRelay::Get().GrantRings(
+      static_cast<std::uint64_t>(renderer_process_id_), main_rings, worker_rings);
+  if (grant.rings.size() < grant.requested && !recording_gap_emitted_) {
+    // The recording lists what the recorder knew it could not grant; this says
+    // what the browser saw, which includes a recorder it could not reach.
+    recording_gap_emitted_ = true;
+    // The Artifact category is one a complete recording requires, so this gap
+    // cannot be filtered away by the session's own mask.
+    session_->EmitNamedGap(NativeProbeCategory::kArtifact, "recording_rings_unavailable");
+  }
+  if (grant.rings.empty()) {
+    return;
+  }
+  recording_rings_held_ = true;
+  recording_rings_total_ += static_cast<std::uint32_t>(grant.rings.size());
+  client_->GrantRecordingRings(session_->session_id(), std::move(grant.rings));
+}
+
+void NativeProbeHost::RequestRecordingRings(const std::uint32_t count) {
+  // The renderer's request is untrusted: it names a size, never a file.
+  if (!recording_rings_held_ || count == 0 ||
+      recording_rings_total_ >= kRecordingRingLimitPerRenderer) {
+    return;
+  }
+  SendRecordingRings(0, std::min({count, kRecordingRingRequestLimit,
+                                  kRecordingRingLimitPerRenderer - recording_rings_total_}));
+}
+
+void NativeProbeHost::ReleaseRecordingRings() {
+  if (!recording_rings_held_) {
+    return;
+  }
+  recording_rings_held_ = false;
+  NativeRecordingRelay::Get().ReleaseRings(static_cast<std::uint64_t>(renderer_process_id_));
 }
 
 void NativeProbeHost::Disable() {

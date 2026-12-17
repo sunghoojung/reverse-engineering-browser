@@ -514,6 +514,11 @@ bool NativeProbeSocketClient::SendQueued() {
     fence = queue_.EnqueuePosition();
   }
   if (!SendRing(fence)) {
+    // The spill taken above was not sent either, and this pass owns it now:
+    // count it, or the records in it would vanish with the connection.
+    for (const SpillChunkPointer& chunk : spill) {
+      NoteUnsent(base::span(chunk->records).first(chunk->size));
+    }
     return false;
   }
   std::uint64_t taken = 0;

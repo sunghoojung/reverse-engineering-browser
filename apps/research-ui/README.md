@@ -258,13 +258,18 @@ appears; the status bar keeps every count meanwhile.
 An ended live session also shows its completeness verdict, read once from
 `GET /api/session/completeness` (the contract is
 [`capture-completeness-v1`](../../protocol/capture-completeness-v1.md)): **Capture
-complete** (ok tone), **Complete, with exclusions** and **Not proven complete**
-(limit tone) or **Capture incomplete** (loss tone). The backend decides; the
-chip only words it. Its panel says in a sentence what the word means and lists
-what is missing, one row per cause, losses first, then what is not shown, then
-what was left out on purpose, each row labeled with that class (**Lost**, **Not
-shown**, **Left out**) so the tone is never the only channel, with the cause's
-exact count and the backend's own sentence as text. The first twelve causes are
+complete** (ok tone, also for a session whose only omissions were left out on
+purpose, such as the browser-internal and extension traffic that are off by
+default), **Not proven complete** (limit tone) or **Capture incomplete** (loss
+tone). A session with named exclusions is whole and is worded and toned as
+whole, never as a warning; its chip's accessible name says that what was left
+out is listed in its panel, one click away. The backend decides; the chip only
+words it. Its panel says in a sentence what the word means and lists what is
+missing or left out, one row per cause, losses first, then what is not shown,
+then what was left out on purpose, each row labeled with that class (**Lost**,
+**Not shown**, **Left out**) so the tone is never the only channel, with the
+cause's exact count and the backend's own sentence as text. **Left out** rows
+carry no warning tone. The first twelve causes are
 listed and the rest are counted. When the answer did not read the stored files
 back, its qualifier is the panel's note. A read that fails draws **Completeness
 not read** in the neutral tone, never a verdict, and is tried again after 30

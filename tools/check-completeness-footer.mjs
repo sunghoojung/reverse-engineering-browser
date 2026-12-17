@@ -83,7 +83,8 @@ const pass = name => passed.push(name);
 // Each verdict in plain words, in a tone, with what is missing worst first.
 const words = [
   ['complete', 'Capture complete', 'ok', []],
-  ['complete_with_named_exclusions', 'Complete, with exclusions', 'limit', [cause('capture_limit_time', 'exclusion', 'The session stopped at its time limit.')]],
+  // Left out on purpose reads as whole: the same word and tone as complete, never a warning.
+  ['complete_with_named_exclusions', 'Capture complete', 'ok', [cause('captures_disabled', 'exclusion', 'Browser-internal evidence is off.', '2')]],
   ['unproven', 'Not proven complete', 'limit', [cause('browser_end_missing', 'unproven', 'The browser did not report its final counts.', '2')]],
   ['incomplete', 'Capture incomplete', 'loss', [cause('queue_drops', 'loss', 'The browser dropped events.', '12')]]
 ];
@@ -101,7 +102,7 @@ for (const [verdict, text, tone, causes] of words) {
   assert.equal(t.state.completeness.status, 'ready');
   assert.equal(t.chip().textContent, text, verdict);
   assert.equal(t.chip().dataset.tone, tone, verdict);
-  assert.equal(t.chip().getAttribute('aria-label'), `Capture completeness: ${text.toLowerCase()}`);
+  assert.equal(t.chip().getAttribute('aria-label'), `Capture completeness: ${text.toLowerCase()}${verdict === 'complete_with_named_exclusions' ? ', what was left out on purpose is listed in its panel' : ''}`);
   assert.equal(t.slot.hidden, false);
   t.chip().click();
   const panel = t.panel();
@@ -115,6 +116,37 @@ for (const [verdict, text, tone, causes] of words) {
   assert.equal(t.requests.length, 1, 'an ended session is read once');
 }
 pass('each verdict has a plain phrase, a tone and a panel; the record is read once');
+
+// What was left out on purpose is not a warning: a session with only named exclusions reads whole,
+// in the same word and tone as a complete one, and what was left out is one click away, in no
+// warning tone, each row labeled as left out on purpose with its exact count.
+{
+  const t = harness();
+  t.state.sessionEnded = true;
+  t.api.renderStatusCompleteness();
+  t.reply(t.requests[0], answer('complete_with_named_exclusions', [
+    cause('captures_disabled', 'exclusion', 'Browser-internal evidence and extension traffic are off.', '2'),
+    cause('capture_limits', 'exclusion', 'A function deny list narrowed the Wasm samples.', '18446744073709551615')
+  ]));
+  await t.settle();
+  const whole = harness();
+  whole.state.sessionEnded = true;
+  whole.api.renderStatusCompleteness();
+  whole.reply(whole.requests[0], answer('complete'));
+  await whole.settle();
+  assert.equal(t.chip().textContent, whole.chip().textContent, 'the same word as a session that left nothing out');
+  assert.equal(t.chip().dataset.tone, whole.chip().dataset.tone, 'the same tone');
+  assert.equal(t.chip().dataset.tone, 'ok');
+  t.chip().click();
+  const panel = t.panel();
+  const rows = [...panel.querySelectorAll('.ev-panel-row')];
+  assert.deepEqual(rows.map(row => row.querySelector('.ev-panel-label').textContent), ['Left out: captures disabled', 'Left out: capture limits']);
+  assert.deepEqual(rows.map(row => row.dataset.tone ?? ''), ['', ''], 'no row is in a warning tone');
+  assert.equal(rows[1].querySelector('.ev-panel-count').textContent, new Intl.NumberFormat().format(18446744073709551615n));
+  assert(/Nothing is missing/.test(panel.querySelector('.ev-panel-lede').textContent), 'the panel says nothing is missing');
+  assert(!/Lost|Not shown/.test(panel.textContent), 'nothing in the panel reads as a loss or as unproven');
+  pass('a session with only named exclusions reads whole, never as a warning, with what was left out one click away');
+}
 
 // What is missing: worst first, never by colour alone, counts exact, text only.
 {

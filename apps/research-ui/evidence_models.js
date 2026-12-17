@@ -559,8 +559,13 @@
       const COMPLETENESS_VERDICTS = {
         complete: {text: 'Capture complete', tone: 'ok',
           detail: 'Every record this capture produced is in the session folder.'},
-        complete_with_named_exclusions: {text: 'Complete, with exclusions', tone: 'limit',
-          detail: 'Every record the capture produced is here. Some things were left out on purpose, and they are listed.'},
+        // Whole, not a warning: the session's own settings (browser-internal and
+        // extension traffic are off by default) left things out on purpose, and
+        // nothing it captured is missing. Same word and tone as `complete`; the
+        // panel, one click away, lists what was left out and says so.
+        complete_with_named_exclusions: {text: 'Capture complete', tone: 'ok',
+          detail: 'Every record this capture produced is here. Nothing is missing: what is listed below was left out on purpose by this session\'s own settings.',
+          name: 'what was left out on purpose is listed in its panel'},
         unproven: {text: 'Not proven complete', tone: 'limit',
           detail: 'Nothing is proven lost, but records that would show the capture is whole are missing or disagree. Do not read this session as complete.'},
         incomplete: {text: 'Capture incomplete', tone: 'loss',
@@ -607,6 +612,6 @@
         if (typeof answer.qualifier === 'string' && answer.qualifier) notes.push(`${answer.qualifier[0].toUpperCase()}${answer.qualifier.slice(1)}.`);
         if (causes.length > rows.length) notes.push(`${RebEvidenceChips.formatCount(causes.length - rows.length)} more are not listed here.`);
         return {key: 'completeness', tone: verdict.tone, text: verdict.text, prefer: 'above',
-          name: `Capture completeness: ${verdict.text.toLowerCase()}${answer.qualifier ? `, ${answer.qualifier}` : ''}`,
+          name: `Capture completeness: ${verdict.text.toLowerCase()}${verdict.name ? `, ${verdict.name}` : ''}${answer.qualifier ? `, ${answer.qualifier}` : ''}`,
           breakdown: {title: 'Capture completeness', scope: 'this session', detail: verdict.detail, rows, note: notes.join(' ')}};
       }

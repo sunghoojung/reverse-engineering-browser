@@ -119,6 +119,13 @@ and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
 ## Twin runs
 
+`vmre.py VERB --endpoint-file FILE` answers the first questions about a virtual
+machine in a captured page over `reb-api mcp`, at the permission level you give:
+[vmre](vmre_kit/README.md). `agent-swarm.py` puts many agents on one owned
+session, as a load test and as a scripted run of the
+[swarm playbook](../docs/development/agent-swarm-playbook.md):
+[agent swarm](agent_swarm/README.md). `make agent-swarm-check` tests both.
+
 `twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
 and says whether they differ in ways capture should not cause.
 `check-twin-runs.py` measures, with an owned page and a real Brave, what each

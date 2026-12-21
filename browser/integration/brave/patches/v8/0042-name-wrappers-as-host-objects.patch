@@ -1,0 +1,246 @@
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index 0fa89f06..ecab6506 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -418,9 +418,20 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+   if (!IsJSReceiver(*object)) return EntityKind::kOther;
+   if (IsJSObject(*object)) {
+     Tagged<JSObject> js_object = Cast<JSObject>(*object);
++    // The instance type says which objects are the embedder's: one made from a
++    // FunctionTemplate, with or without handlers, and a realm's global. Blink's
++    // wrappers hold their C++ object through the CppHeap pointer and have no
++    // embedder field, so nothing else marks them. Module namespaces are special
++    // objects too and are not listed: their content is the page's, and the
++    // stream does not hold it. An unqualified IsJSApiWrapperObject(map) would
++    // test the Map object itself and always be false.
+     // An access check is the embedder's: reading such an object runs its
+     // callback, which the recording must not do for itself.
+-    if (IsJSApiWrapperObject(js_object->map()) ||
++    const InstanceType type = js_object->map()->instance_type();
++    if (InstanceTypeChecker::IsJSApiObject(type) ||
++        InstanceTypeChecker::IsJSSpecialApiObject(type) ||
++        InstanceTypeChecker::IsJSGlobalProxy(type) ||
++        InstanceTypeChecker::IsJSGlobalObject(type) ||
+         js_object->GetEmbedderFieldCount() > 0 ||
+         js_object->map()->is_access_check_needed()) {
+       return EntityKind::kHostObject;
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index c40acf33..e5608af8 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -25,6 +25,7 @@
+ #include <map>
+ #include <memory>
+ #include <mutex>
++#include <set>
+ #include <string>
+ #include <thread>
+ #include <vector>
+@@ -2104,6 +2105,149 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
+   host.DumpRecording(__func__);
+ }
+ 
++// --- The embedder's objects without an embedder field ---------------------------
++
++namespace {
++
++// What Blink hands a page. A DOM wrapper has no embedder field: it holds its
++// C++ object through the CppHeap pointer, and only the instance type of its map
++// says that it is the embedder's.
++struct EmbedderObjects {
++  v8::Global<v8::FunctionTemplate> element;
++  v8::Global<v8::FunctionTemplate> typed_element;  // with an instance type
++  v8::Global<v8::FunctionTemplate> dataset;        // with a named handler
++};
++EmbedderObjects* g_objects = nullptr;
++
++v8::Intercepted NothingNamed(v8::Local<v8::Name>,
++                             const v8::PropertyCallbackInfo<v8::Value>&) {
++  return v8::Intercepted::kNo;
++}
++
++v8::Local<v8::Object> NewOf(v8::Local<v8::Context> context,
++                            const v8::Global<v8::FunctionTemplate>& of) {
++  return of.Get(v8::Isolate::GetCurrent())
++      ->InstanceTemplate()
++      ->NewInstance(context)
++      .ToLocalChecked();
++}
++
++void HostMake(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  switch (info[0].As<v8::Int32>()->Value()) {
++    case 0:
++      info.GetReturnValue().Set(NewOf(context, g_objects->element));
++      break;
++    case 1:
++      info.GetReturnValue().Set(NewOf(context, g_objects->typed_element));
++      break;
++    case 2:
++      info.GetReturnValue().Set(NewOf(context, g_objects->dataset));
++      break;
++    case 3:
++      // The global of another frame.
++      info.GetReturnValue().Set(v8::Context::New(isolate)->Global());
++      break;
++    case 4: {
++      // The global of a frame that was removed or navigated.
++      v8::Local<v8::Context> frame = v8::Context::New(isolate);
++      v8::Local<v8::Object> global = frame->Global();
++      frame->DetachGlobal();
++      info.GetReturnValue().Set(global);
++      break;
++    }
++    default: {
++      // A special object that is not the embedder's: its content is the
++      // module's exports, which the stream does not describe.
++      v8::Local<v8::Module> module =
++          CompileModule(isolate, "ns.js", "export var a = 1;");
++      CHECK(module->InstantiateModule(context, ResolveModule).FromMaybe(false));
++      CHECK(!module->Evaluate(context).IsEmpty());
++      info.GetReturnValue().Set(module->GetModuleNamespace());
++      break;
++    }
++  }
++}
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebHostEmbedderObjectsWithoutEmbedderFieldsAreHostObjects) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostMake", HostMake});
++  host.Open(functions);
++  EmbedderObjects objects;
++  g_objects = &objects;
++  {
++    v8::Isolate* isolate = host.isolate();
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handle_scope(isolate);
++    auto make = [isolate](const char* name, uint16_t instance_type) {
++      v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(
++          isolate, nullptr, v8::Local<v8::Value>(), v8::Local<v8::Signature>(),
++          0, v8::ConstructorBehavior::kAllow,
++          v8::SideEffectType::kHasSideEffect, nullptr, instance_type);
++      made->SetClassName(Str(isolate, name));
++      return made;
++    };
++    objects.element.Reset(isolate, make("HTMLElement", 0));
++    objects.typed_element.Reset(isolate, make("HTMLLIElement", 1));
++    v8::Local<v8::FunctionTemplate> dataset = make("DOMStringMap", 0);
++    dataset->InstanceTemplate()->SetHandler(
++        v8::NamedPropertyHandlerConfiguration(NothingNamed));
++    objects.dataset.Reset(isolate, dataset);
++  }
++  CHECK_EQ(std::string("ok"),
++           host.Run("for (let i = 0; i < 6; i++) globalThis['made' + i] ="
++                    " hostMake(i); 'ok'"));
++  const Stream stream = host.Decode();
++  const std::vector<const HostRecord*> returns =
++      OfKind(stream, reb::kRecordReturn);
++  CHECK_EQ(6, returns.size());
++  auto returned = [&](size_t index) {
++    const std::string cell = ParseReturn(stream, *returns[index]).result;
++    const uint64_t number = std::stoull(cell.substr(cell.find('.') + 1));
++    return ParseEntity(stream, *FindEntity(stream, number));
++  };
++  // The host answers each as its calls are made, so none has content of its
++  // own, and none is content the contract does not describe.
++  for (size_t i = 0; i < 5; ++i) {
++    const EntityRecord entity = returned(i);
++    CHECK(entity.kind == reb::EntityKind::kHostObject);
++    CHECK_EQ(reb::kEntityNoContent, entity.flags);
++  }
++  CHECK_EQ(std::string("\"HTMLElement\""), returned(0).name);
++  CHECK_EQ(std::string("\"HTMLLIElement\""), returned(1).name);
++  CHECK_EQ(std::string("\"DOMStringMap\""), returned(2).name);
++  // The module namespace still makes the recording incomplete.
++  const EntityRecord names = returned(5);
++  CHECK(names.kind == reb::EntityKind::kOther);
++  CHECK_EQ(reb::kEntityUnsupportedContent, names.flags);
++  size_t undescribed = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    if ((ParseEntity(stream, *record).flags &
++         reb::kEntityUnsupportedContent) != 0) {
++      ++undescribed;
++    }
++  }
++  CHECK_EQ(1, undescribed);
++  // The page's own global, which the script has as its receiver.
++  const EnterRecord script =
++      ParseEnter(stream, *OfKind(stream, reb::kRecordEnter)[0]);
++  CHECK_EQ(3u, script.kind);
++  const uint64_t global = std::stoull(
++      script.receiver.substr(script.receiver.find('.') + 1));
++  CHECK(ParseEntity(stream, *FindEntity(stream, global)).kind ==
++        reb::EntityKind::kHostObject);
++  objects.element.Reset();
++  objects.typed_element.Reset();
++  objects.dataset.Reset();
++  g_objects = nullptr;
++  host.DumpRecording(__func__);
++}
++
+ // --- What V8 reads from the machine -------------------------------------------------
+ 
+ namespace {
+@@ -3531,6 +3675,15 @@ class Replayer final : public v8::NativeInputSource {
+         }
+         case reb::kRecordEnter:
+           open.push_back(at);
++          if ((record.payload & 0xff) == 3) {
++            size_t receiver = 0;
++            SkipCell(record.words, &receiver);
++            if (reb::CellTag(record.words[receiver]) ==
++                static_cast<uint8_t>(reb::Tag::kObject)) {
++              script_receivers_.insert(
++                  reb::ObjectNumber(record.words[receiver]));
++            }
++          }
+           break;
+         case reb::kRecordExit:
+           CHECK(!open.empty());
+@@ -3696,6 +3849,17 @@ class Replayer final : public v8::NativeInputSource {
+     const HostRecord& record = records()[definition->second.record];
+     const EntityRecord entity = ParseEntity(stream_, record);
+     v8::Local<v8::Context> context = Context();
++    if (script_receivers_.count(number) != 0) {
++      // The page's global, the receiver of its scripts. The stream defined it
++      // when a script entered, so reading it from the context is not a crossing
++      // the stream lacks. It is asked before the maker, which would make a
++      // second object of the global's interface.
++      CHECK(entity.kind == reb::EntityKind::kHostObject);
++      CHECK_EQ(0, entity.flags & reb::kEntityUnsupportedContent);
++      v8::Local<v8::Object> global = context->Global();
++      Bind(number, global);
++      return global;
++    }
+     if (maker_) {
+       v8::Local<v8::Value> made = maker_(entity.kind, Unquoted(entity.name));
+       if (!made.IsEmpty()) {
+@@ -3761,15 +3925,6 @@ class Replayer final : public v8::NativeInputSource {
+         Bind(number, resolver->GetPromise());
+         return resolver->GetPromise();
+       }
+-      case reb::EntityKind::kOther: {
+-        // The page's global, the receiver of its scripts. The stream defined
+-        // it when a script entered, so reading it from the context is not a
+-        // crossing the stream lacks.
+-        CHECK_EQ(0x40, (record.words[0] >> 48) & 0x40);
+-        v8::Local<v8::Object> global = context->Global();
+-        Bind(number, global);
+-        return global;
+-      }
+       case reb::EntityKind::kFunction: {
+         // Only a function the embedder made can be made again.
+         CHECK_EQ(0, record.words.back());
+@@ -4121,6 +4276,7 @@ class Replayer final : public v8::NativeInputSource {
+   size_t next_source_ = 0;
+   std::vector<std::string> results_;
+   std::map<uint64_t, Definition> definitions_;
++  std::set<uint64_t> script_receivers_;
+   std::vector<bool> group_buffer_;
+   std::vector<size_t> exit_of_;
+   std::map<uint64_t, v8::Global<v8::Value>> bound_;

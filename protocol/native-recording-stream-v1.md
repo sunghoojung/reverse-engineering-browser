@@ -665,7 +665,7 @@ later in the group, for a cycle.
 
 | Kind | Entity |
 | --- | --- |
-| 1 | host object: made from an embedder template, with embedder fields, or with an access check (reading it would run the embedder's check, so the recording does not read it) |
+| 1 | host object: made from an embedder template with or without embedder fields (V8's instance type says which; a DOM wrapper has none), a realm's global object, an object with embedder fields, or one with an access check (reading it would run the embedder's check, so the recording does not read it) |
 | 2 | function: any callable, including functions made by the embedder |
 | 3 | ordinary object whose prototype is `Object.prototype` or null |
 | 4 | array with the realm's `Array.prototype` |
@@ -674,7 +674,7 @@ later in the group, for a cycle.
 | 7 | typed array or `DataView` |
 | 8 | promise |
 | 9 | proxy |
-| 10 | any other JavaScript object: a date (whose time value is kept), a weak collection, a generator, a Wasm object and the like |
+| 10 | any other JavaScript object: a date (whose time value is kept), a weak collection, a module namespace, a generator, a Wasm object and the like |
 | 11 | symbol |
 | 12 | callback: an embedder function that page code can call, which has no JavaScript form |
 | 13 | `Map` |

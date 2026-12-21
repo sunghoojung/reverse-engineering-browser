@@ -12,10 +12,10 @@ index e2a2748..14e5e69 100644
      "test-sampler-api.cc",
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
 new file mode 100644
-index 0000000..2343d1b
+index 0000000..1fbea7f
 --- /dev/null
 +++ b/test/cctest/test-reb-light-recording.cc
-@@ -0,0 +1,1133 @@
+@@ -0,0 +1,1165 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -35,13 +35,12 @@ index 0000000..2343d1b
 +// hand in an isolate that was made without --reb-recording, so its interpreter
 +// has the stock handlers and its functions have no TraceEnter.
 +
++#include "include/v8-fast-api-calls.h"
 +#include "src/date/date.h"
 +#include "src/execution/frames-inl.h"
 +#include "src/execution/protectors-inl.h"
 +#include "src/objects/shared-function-info-inl.h"
 +#include "test/cctest/cctest.h"
-+
-+#include "include/v8-fast-api-calls.h"
 +
 +// The embedder, the stream reader and the replayer are those of
 +// test-reb-host-inputs.cc. Its tests are compiled here as plain functions that
@@ -54,24 +53,23 @@ index 0000000..2343d1b
 +
 +namespace {
 +
-+// --- A host that records only the inputs
-+// -----------------------------------------
++// --- A host that records only the inputs -------------------------------------
 +
 +enum class Tier { kIgnition, kSparkplug, kMaglev, kTurbofan, kAll };
 +enum class Mode { kNone, kInputs, kEverything };
 +
 +const char *TierName(Tier tier) {
 +  switch (tier) {
-+  case Tier::kIgnition:
-+    return "ignition";
-+  case Tier::kSparkplug:
-+    return "sparkplug";
-+  case Tier::kMaglev:
-+    return "maglev";
-+  case Tier::kTurbofan:
-+    return "turbofan";
-+  case Tier::kAll:
-+    return "all";
++    case Tier::kIgnition:
++      return "ignition";
++    case Tier::kSparkplug:
++      return "sparkplug";
++    case Tier::kMaglev:
++      return "maglev";
++    case Tier::kTurbofan:
++      return "turbofan";
++    case Tier::kAll:
++      return "all";
 +  }
 +  return "";
 +}
@@ -88,7 +86,7 @@ index 0000000..2343d1b
 +};
 +
 +class LightHost final {
-+public:
++ public:
 +  LightHost(const Setting &setting, v8::NativeInputSource *source)
 +      : ring_(1 << 16),
 +        natives_(&i::v8_flags.allow_natives_syntax, setting.natives),
@@ -103,8 +101,7 @@ index 0000000..2343d1b
 +        everything_(setting.mode == Mode::kEverything),
 +        host_(everything_, everything_ ? source : nullptr, 1 << 16),
 +        fast_api_(&i::v8_flags.turbo_fast_api_calls, setting.fast_api) {
-+    if (setting.mode == Mode::kInputs)
-+      StartInputs(source);
++    if (setting.mode == Mode::kInputs) StartInputs(source);
 +    if (setting.closed) {
 +      v8::Isolate::Scope isolate_scope(host_.isolate());
 +      v8::HandleScope handle_scope(host_.isolate());
@@ -121,7 +118,7 @@ index 0000000..2343d1b
 +  }
 +  Stream Decode() { return DecodeStream(Words()); }
 +
-+private:
++ private:
 +  // What Isolate::Init and the DateCache do under --reb-recording for the
 +  // inputs, and nothing of what the interpreter does for the flow.
 +  void StartInputs(v8::NativeInputSource *source) {
@@ -135,8 +132,7 @@ index 0000000..2343d1b
 +        static_cast<uint8_t>(i::IsolateExecutionModeFlag::kRecordsInputs);
 +    CHECK_NOT_NULL(i::RebHostInputs::Get(isolate));
 +    isolate->set_date_cache(new i::DateCache());
-+    if (source != nullptr)
-+      v8::SetNativeInputSource(host_.isolate(), source);
++    if (source != nullptr) v8::SetNativeInputSource(host_.isolate(), source);
 +    CHECK(v8::SetNativeRecordingSink(host_.isolate(), &ring_));
 +  }
 +
@@ -151,8 +147,7 @@ index 0000000..2343d1b
 +  i::FlagScope<bool> fast_api_;
 +};
 +
-+// --- Programs
-+// --------------------------------------------------------------------
++// --- Programs ----------------------------------------------------------------
 +
 +// Embedder functions only these tests have. Each has code of its own, so that
 +// a linker that folds equal functions leaves each its own address.
@@ -194,12 +189,12 @@ index 0000000..2343d1b
 +      Str(isolate, "level"), v8::FunctionTemplate::New(isolate, level));
 +  global->Set(isolate, "Counter", counter);
 +  global->Set(isolate, "hostTick", v8::FunctionTemplate::New(isolate, tick));
-+  global->Set(isolate, "hostFast",
-+              v8::FunctionTemplate::New(isolate, fast, v8::Local<v8::Value>(),
-+                                        v8::Local<v8::Signature>(), 1,
-+                                        v8::ConstructorBehavior::kThrow,
-+                                        v8::SideEffectType::kHasSideEffect,
-+                                        direct));
++  global->Set(
++      isolate, "hostFast",
++      v8::FunctionTemplate::New(isolate, fast, v8::Local<v8::Value>(),
++                                v8::Local<v8::Signature>(), 1,
++                                v8::ConstructorBehavior::kThrow,
++                                v8::SideEffectType::kHasSideEffect, direct));
 +}
 +
 +void InstallHot(v8::Isolate *isolate, v8::Local<v8::ObjectTemplate> global) {
@@ -241,6 +236,7 @@ index 0000000..2343d1b
 +  std::string define;
 +  int warm = 1;
 +  int hot = 1;
++  int rounds = 1;
 +  std::string after = "undefined";
 +  ExtraSetup install = InstallCounter;
 +  ExtraSetup replay_install = InstallCounterReplay;
@@ -251,32 +247,39 @@ index 0000000..2343d1b
 +  bool replays = true;
 +};
 +
-+// The same number of scripts at every tier, so script IDs agree.
++// The same number of scripts at every tier, so script IDs agree, and no text
++// twice: V8 answers a second compile of a text from its cache, with the ID of
++// the first. Optimized code that meets something new falls back to the
++// interpreter, so |rounds| compiles and calls program() again and again.
 +std::vector<std::string> Sources(const Program &program, Tier tier) {
-+  const char *prepare = "undefined";
++  std::string prepare = "undefined";
 +  std::string optimize = "undefined";
-+  if (tier == Tier::kSparkplug)
-+    optimize = "%CompileBaseline(program)";
++  if (tier == Tier::kSparkplug) optimize = "%CompileBaseline(program)";
 +  if (tier == Tier::kMaglev || tier == Tier::kTurbofan) {
 +    prepare = "%PrepareFunctionForOptimization(program)";
-+    optimize = tier == Tier::kMaglev ? "%OptimizeMaglevOnNextCall(program)"
-+                                     : "%OptimizeFunctionOnNextCall(program)";
++    optimize = prepare + (tier == Tier::kMaglev
++                              ? ";%OptimizeMaglevOnNextCall(program)"
++                              : ";%OptimizeFunctionOnNextCall(program)");
 +    if (!program.tier_up_wasm.empty()) {
 +      optimize += ";%WasmTierUpFunction(" + program.tier_up_wasm + ")";
 +    }
 +  }
-+  return {program.define + "\nundefined",
-+          prepare,
-+          "program(" + std::to_string(program.warm) + ")",
-+          optimize,
-+          "program(" + std::to_string(program.hot) + ")",
-+          program.after};
++  std::vector<std::string> sources = {
++      program.define + "\nundefined", prepare + "  // prepare",
++      "program(" + std::to_string(program.warm) + ")  // warm"};
++  for (int round = 0; round < program.rounds; ++round) {
++    const std::string number = "  // round " + std::to_string(round);
++    sources.push_back(optimize + number);
++    sources.push_back("program(" + std::to_string(program.hot) + ")" + number);
++  }
++  sources.push_back(program.after + "  // after");
++  return sources;
 +}
 +
 +struct LightOutcome {
 +  std::vector<std::string> results;
 +  Stream stream;
-+  std::string tier; // the tier of program() once it has run
++  std::string tier;  // the tier of program() once it has run
 +  int fast_calls = 0;
 +};
 +
@@ -299,16 +302,15 @@ index 0000000..2343d1b
 +  }
 +  outcome.fast_calls = g_fast_calls;
 +  outcome.stream = light.Decode();
-+  outcome.tier =
-+      light.Run("%ActiveTierIsIgnition(program) ? 'ignition' :"
-+                "%ActiveTierIsSparkplug(program) ? 'sparkplug' :"
-+                "%ActiveTierIsMaglev(program) ? 'maglev' :"
-+                "%ActiveTierIsTurbofan(program) ? 'turbofan' : 'none'");
++  outcome.tier = light.Run(
++      "%ActiveTierIsIgnition(program) ? 'ignition' :"
++      "%ActiveTierIsSparkplug(program) ? 'sparkplug' :"
++      "%ActiveTierIsMaglev(program) ? 'maglev' :"
++      "%ActiveTierIsTurbofan(program) ? 'turbofan' : 'none'");
 +  return outcome;
 +}
 +
-+// --- Comparing streams
-+// -------------------------------------------------------------
++// --- Comparing streams -------------------------------------------------------
 +
 +std::string InputName(const HostRecord &record,
 +                      const std::map<uint64_t, std::string> &callbacks) {
@@ -320,36 +322,36 @@ index 0000000..2343d1b
 +                                    : "callback" + std::to_string(number);
 +  };
 +  switch (record.kind) {
-+  case reb::kRecordEntity:
-+    return "entity";
-+  case reb::kRecordSlots:
-+    return "slots";
-+  case reb::kRecordCall:
-+    return "call" + std::to_string(record.payload >> 42) + ":" + callback();
-+  case reb::kRecordReturn:
-+    return "return:" + callback();
-+  case reb::kRecordEnter:
-+    return "enter" + std::to_string(low);
-+  case reb::kRecordExit:
-+    return "exit";
-+  case reb::kRecordBuffer:
-+    return "buffer";
-+  case reb::kRecordSettle:
-+    return "settle";
-+  case reb::kRecordCallback:
-+    return "question" + std::to_string(low);
-+  case reb::kRecordRead:
-+    return low == 1   ? "clock"
-+           : low == 2 ? "random_seed"
-+                      : "read" + std::to_string(low);
-+  case reb::kRecordLabel:
-+    return "label";
-+  case reb::kRecordWrite:
-+    return "write" + std::to_string(low);
-+  case reb::kRecordGet:
-+    return "get" + std::to_string(low);
-+  default:
-+    return "other";
++    case reb::kRecordEntity:
++      return "entity";
++    case reb::kRecordSlots:
++      return "slots";
++    case reb::kRecordCall:
++      return "call" + std::to_string(record.payload >> 42) + ":" + callback();
++    case reb::kRecordReturn:
++      return "return:" + callback();
++    case reb::kRecordEnter:
++      return "enter" + std::to_string(low);
++    case reb::kRecordExit:
++      return "exit";
++    case reb::kRecordBuffer:
++      return "buffer";
++    case reb::kRecordSettle:
++      return "settle";
++    case reb::kRecordCallback:
++      return "question" + std::to_string(low);
++    case reb::kRecordRead:
++      return low == 1   ? "clock"
++             : low == 2 ? "random_seed"
++                        : "read" + std::to_string(low);
++    case reb::kRecordLabel:
++      return "label";
++    case reb::kRecordWrite:
++      return "write" + std::to_string(low);
++    case reb::kRecordGet:
++      return "get" + std::to_string(low);
++    default:
++      return "other";
 +  }
 +}
 +
@@ -357,10 +359,8 @@ index 0000000..2343d1b
 +                                              const Program &program) {
 +  std::map<uint64_t, std::string> names;
 +  for (const HostRecord &record : stream.records) {
-+    if (record.kind != reb::kRecordCall)
-+      continue;
-+    if (names.size() == program.callbacks.size())
-+      break;
++    if (record.kind != reb::kRecordCall) continue;
++    if (names.size() == program.callbacks.size()) break;
 +    names.emplace(record.payload & ((uint64_t{1} << 42) - 1),
 +                  program.callbacks[names.size()]);
 +  }
@@ -381,8 +381,7 @@ index 0000000..2343d1b
 +int FirstDifference(const Stream &before, const Stream &after) {
 +  const size_t common = std::min(before.records.size(), after.records.size());
 +  for (size_t at = 0; at < common; ++at) {
-+    if (!(before.records[at] == after.records[at]))
-+      return static_cast<int>(at);
++    if (!(before.records[at] == after.records[at])) return static_cast<int>(at);
 +  }
 +  if (before.records.size() != after.records.size()) {
 +    return static_cast<int>(common);
@@ -395,17 +394,13 @@ index 0000000..2343d1b
 +// they are equal or name blobs of equal bytes.
 +bool SameWord(const Stream &before, uint64_t left, const Stream &after,
 +              uint64_t right) {
-+  if (left == right)
-+    return true;
++  if (left == right) return true;
 +  constexpr uint64_t kLow = (uint64_t{1} << 48) - 1;
-+  if ((left & ~kLow) != (right & ~kLow))
-+    return false;
++  if ((left & ~kLow) != (right & ~kLow)) return false;
 +  const uint64_t a = left & kLow;
 +  const uint64_t b = right & kLow;
-+  if (a == 0 || a > before.blobs.size())
-+    return false;
-+  if (b == 0 || b > after.blobs.size())
-+    return false;
++  if (a == 0 || a > before.blobs.size()) return false;
++  if (b == 0 || b > after.blobs.size()) return false;
 +  return before.blobs[a - 1] == after.blobs[b - 1];
 +}
 +
@@ -430,8 +425,7 @@ index 0000000..2343d1b
 +}
 +
 +void ShowDifference(const Stream &before, const Stream &after, int at) {
-+  if (at < 0)
-+    return;
++  if (at < 0) return;
 +  for (int k = std::max(0, at - 2); k < at + 3; ++k) {
 +    const size_t index = static_cast<size_t>(k);
 +    if (index < before.records.size()) {
@@ -446,10 +440,9 @@ index 0000000..2343d1b
 +
 +// A test runs every setting and fails at its end, so one job shows them all.
 +class Findings final {
-+public:
++ public:
 +  void Expect(bool holds, const std::string &what) {
-+    if (holds)
-+      return;
++    if (holds) return;
 +    std::printf("REB_LIGHT_UNEXPECTED %s\n", what.c_str());
 +    ++count_;
 +  }
@@ -458,7 +451,7 @@ index 0000000..2343d1b
 +    CHECK_EQ(0, count_);
 +  }
 +
-+private:
++ private:
 +  int count_ = 0;
 +};
 +
@@ -475,16 +468,12 @@ index 0000000..2343d1b
 +  const std::map<std::string, int> expected = CountInputs(reference, program);
 +  const std::map<std::string, int> found = CountInputs(stream, program);
 +  std::map<std::string, std::pair<int, int>> both;
-+  for (const auto &[name, count] : expected)
-+    both[name].first = count;
-+  for (const auto &[name, count] : found)
-+    both[name].second = count;
++  for (const auto &[name, count] : expected) both[name].first = count;
++  for (const auto &[name, count] : found) both[name].second = count;
 +  int differ = 0;
 +  for (const auto &[name, counts] : both) {
-+    if (counts.first != counts.second)
-+      ++differ;
-+    if (counts.first == counts.second && !all)
-+      continue;
++    if (counts.first != counts.second) ++differ;
++    if (counts.first == counts.second && !all) continue;
 +    std::printf("REB_LIGHT_INPUT %s input=%s ignition=%d kept=%d escaped=%d\n",
 +                Describe(program, setting).c_str(), name.c_str(), counts.first,
 +                counts.second, counts.first - counts.second);
@@ -497,13 +486,13 @@ index 0000000..2343d1b
 +                     const LightOutcome &reference, bool all) {
 +  LightOutcome outcome = RunLight(program, setting);
 +  const int at = FirstDifference(reference.stream, outcome.stream);
-+  std::printf("REB_LIGHT_STREAM %s ran_at=%s records_ignition=%zu records=%zu "
-+              "same_stream=%s same_results=%s fast_calls=%d\n",
-+              Describe(program, setting).c_str(), outcome.tier.c_str(),
-+              reference.stream.records.size(), outcome.stream.records.size(),
-+              at < 0 ? "yes" : "no",
-+              reference.results == outcome.results ? "yes" : "no",
-+              outcome.fast_calls);
++  std::printf(
++      "REB_LIGHT_STREAM %s ran_at=%s records_ignition=%zu records=%zu "
++      "same_stream=%s same_results=%s fast_calls=%d\n",
++      Describe(program, setting).c_str(), outcome.tier.c_str(),
++      reference.stream.records.size(), outcome.stream.records.size(),
++      at < 0 ? "yes" : "no",
++      reference.results == outcome.results ? "yes" : "no", outcome.fast_calls);
 +  const int differ =
 +      PrintInputs(program, setting, reference.stream, outcome.stream, all);
 +  if (at >= 0 && (differ == 0 || setting.closed)) {
@@ -513,8 +502,7 @@ index 0000000..2343d1b
 +  return outcome;
 +}
 +
-+// --- Replaying a light stream
-+// --------------------------------------------------------
++// --- Replaying a light stream ------------------------------------------------
 +
 +LightOutcome ReplayLight(const Program &program, const Stream &recorded,
 +                         Mode mode) {
@@ -565,8 +553,7 @@ index 0000000..2343d1b
 +  std::fflush(stdout);
 +}
 +
-+// --- The programs
-+// --------------------------------------------------------------------
++// --- The programs ------------------------------------------------------------
 +
 +// Each iteration meets the outside in each way a page's hot loop does.
 +Program HotProgram(int hot) {
@@ -609,8 +596,11 @@ index 0000000..2343d1b
 +  program.define =
 +      "var counter = new Counter(), magic = hostMagic(), list = [1, 2];\n"
 +      "var made = Object.defineProperty({}, 'x', {get: hostCount});\n"
-+      "var bound = hostSum.bind(null, 3);\n"
++      "var bound = hostEcho.bind(null, 3);\n"
 +      "function enter(x) { return x + Math.random(); }\n"
++      "counter.value; counter.value = 1; magic.foo; magic.bar = 1;"
++      " hostCount(); hostSum(1, 1); hostEcho(1); counter.inc();"
++      " hostCall(enter, 1); try { hostThrow(1); } catch (e) {}\n"
 +      "function program(n) {\n"
 +      "  var s = 0;\n"
 +      "  for (var i = 0; i < n; i++) {\n"
@@ -620,18 +610,31 @@ index 0000000..2343d1b
 +      "    s += list.map(hostSum)[1];\n"
 +      "    s += hostCall(enter, i);\n"
 +      "    s += made.x + bound(i);\n"
-+      "    s += hostSum.call(null, i, 2) + hostSum.apply(null, [i, 3]);\n"
-+      "    s += Reflect.apply(hostSum, null, [i, 4]);\n"
++      "    s += hostEcho.call(null, i, 2) + hostEcho.apply(null, [i, 3]);\n"
++      "    s += Reflect.apply(hostEcho, null, [i, 4]);\n"
 +      "    try { hostThrow(i); } catch (e) { s += e; }\n"
 +      "    Date.now(); new Date(); Math.random(); hostCount();\n"
 +      "  }\n"
 +      "  return s;\n"
 +      "}";
 +  program.warm = 200;
-+  program.hot = 1000;
++  program.hot = 300;
++  program.rounds = 5;
 +  program.install = InstallPaths;
 +  program.replay_install = nullptr;
 +  program.seed = 22;
++  program.callbacks = {"construct",
++                       "make_magic",
++                       "data_getter",
++                       "data_setter",
++                       "interceptor_get",
++                       "interceptor_set",
++                       "count_direct_and_accessor",
++                       "sum_in_map",
++                       "echo_call_apply_bound",
++                       "method",
++                       "enters_page",
++                       "throws"};
 +  program.replays = false;
 +  return program;
 +}
@@ -664,6 +667,7 @@ index 0000000..2343d1b
 +  program.name = name;
 +  program.define = "var out, log, r, p;\nfunction program() {\n" + body + "\n}";
 +  program.after = after;
++  program.rounds = 5;
 +  program.seed = seed;
 +  return program;
 +}
@@ -781,10 +785,9 @@ index 0000000..2343d1b
 +  }
 +}
 +
-+} // namespace
++}  // namespace
 +
-+// --- Which inputs escape at which tier
-+// -------------------------------------------------
++// --- Which inputs escape at which tier ---------------------------------------
 +
 +UNINITIALIZED_TEST(RebLightInputsOfAHotLoopAtEachTier) {
 +  Findings findings;
@@ -856,8 +859,7 @@ index 0000000..2343d1b
 +}
 +#endif
 +
-+// --- What depends on the tier itself
-+// -----------------------------------------------------
++// --- What depends on the tier itself -----------------------------------------
 +
 +// How deep a page can recurse is an input, and the frames of each tier have
 +// another size: the record holds bytes, which say nothing at another tier.
@@ -894,22 +896,19 @@ index 0000000..2343d1b
 +        ++overflows;
 +      }
 +    }
-+    std::printf("REB_LIGHT_STACK tier=%s ran_at=%s threw_and_depth=\"%s\" "
-+                "records=%d\n",
-+                TierName(tier), outcome.tier.c_str(), result.c_str(),
-+                overflows);
++    std::printf(
++        "REB_LIGHT_STACK tier=%s ran_at=%s threw_and_depth=\"%s\" "
++        "records=%d\n",
++        TierName(tier), outcome.tier.c_str(), result.c_str(), overflows);
 +    findings.Expect(result.rfind("true ", 0) == 0, "the stack overflowed");
 +    findings.Expect(overflows >= 1, "the overflow is a record");
-+    if (tier == Tier::kIgnition)
-+      ignition = result;
-+    if (result != ignition)
-+      ++differs;
++    if (tier == Tier::kIgnition) ignition = result;
++    if (result != ignition) ++differs;
 +  }
 +  findings.Expect(differs > 0, "a tier that reaches another depth");
 +}
 +
-+// --- What a replay can check
-+// --------------------------------------------------------------
++// --- What a replay can check -------------------------------------------------
 +
 +namespace {
 +
@@ -922,11 +921,9 @@ index 0000000..2343d1b
 +  i::Isolate *i_isolate = reinterpret_cast<i::Isolate *>(isolate);
 +  i::HandleScope scope(i_isolate);
 +  i::JavaScriptStackFrameIterator frames(i_isolate);
-+  if (frames.done())
-+    return;
++  if (frames.done()) return;
 +  const i::FrameSummary summary = i::FrameSummary::GetInnermost(frames.frame());
-+  if (!summary.IsJavaScript())
-+    return;
++  if (!summary.IsJavaScript()) return;
 +  const uint64_t function = static_cast<uint32_t>(
 +      summary.AsJavaScript().function()->shared()->StartPosition());
 +  const uint64_t offset = static_cast<uint32_t>(summary.code_offset());
@@ -935,8 +932,7 @@ index 0000000..2343d1b
 +}
 +
 +void HostPlace(const Info &info) {
-+  if (g_sums_places)
-+    SumPlace(info.GetIsolate());
++  if (g_sums_places) SumPlace(info.GetIsolate());
 +  info.GetReturnValue().Set(IntArg(info, 0) + 1);
 +}
 +
@@ -968,7 +964,7 @@ index 0000000..2343d1b
 +  return program;
 +}
 +
-+} // namespace
++}  // namespace
 +
 +// Equal inputs do not prove an equal run. Two runs that take other branches and
 +// cross with the same values write the same light stream; a sum of the places
@@ -1005,8 +1001,38 @@ index 0000000..2343d1b
 +  findings.Expect(places[0] != places[1], "the places differ");
 +}
 +
-+// --- Cost
-+// -----------------------------------------------------------------------------------
++// A second compile of the same text is answered from V8's compilation cache,
++// with the script of the first. With every flow word on, the cache is not used,
++// and the function has another script ID. The IDs are in the records of
++// functions that cross, so a light mode must keep the cache off or a replay
++// must map them.
++UNINITIALIZED_TEST(RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords) {
++  Findings findings;
++  for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
++    Setting setting;
++    setting.mode = mode;
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    light.host()->Open(CommonFunctions(), InstallCounter);
++    light.Run("1 + 1");
++    light.Run("1 + 1");
++    const Stream stream = light.Decode();
++    std::vector<uint64_t> scripts;
++    for (const HostRecord *entity :
++         EntitiesOfKind(stream, reb::EntityKind::kFunction)) {
++      scripts.push_back(entity->words.back());
++    }
++    const bool one = scripts.size() == 1 ||
++                     (scripts.size() == 2 && scripts[0] == scripts[1]);
++    std::printf("REB_LIGHT_SAME_TEXT mode=%s functions=%zu one_script=%s\n",
++                mode == Mode::kInputs ? "inputs_only" : "with_flow_words",
++                scripts.size(), one ? "yes" : "no");
++    findings.Expect(!scripts.empty() && one == (mode == Mode::kInputs),
++                    "scripts of a text that ran twice");
++  }
++}
++
++// --- Cost --------------------------------------------------------------------
 +
 +namespace {
 +
@@ -1018,8 +1044,14 @@ index 0000000..2343d1b
 +double Milliseconds(const Workload &workload, const Setting &setting,
 +                    size_t *words, size_t *calls) {
 +  double best = 0;
-+  // Fresh isolates, and the fastest of three: a shared machine only adds time.
-+  for (int attempt = 0; attempt < 3; ++attempt) {
++  // Fresh isolates, and the fastest of nine: a shared machine only adds time.
++  // The simulator is slow and its times say little, so it runs each once.
++#ifdef USE_SIMULATOR
++  constexpr int kAttempts = 1;
++#else
++  constexpr int kAttempts = 9;
++#endif
++  for (int attempt = 0; attempt < kAttempts; ++attempt) {
 +    LightHost light(setting, nullptr);
 +    CurrentHost current(light.host());
 +    light.host()->Open(CommonFunctions(), InstallPlace);
@@ -1029,8 +1061,7 @@ index 0000000..2343d1b
 +    CHECK_NE(0, result.rfind("exception", 0));
 +    const double ms =
 +        std::chrono::duration<double, std::milli>(end - begin).count();
-+    if (attempt == 0 || ms < best)
-+      best = ms;
++    if (attempt == 0 || ms < best) best = ms;
 +    if (attempt == 0 && setting.mode != Mode::kNone) {
 +      const std::vector<uint64_t> stream = light.Words();
 +      *words = stream.size();
@@ -1041,7 +1072,7 @@ index 0000000..2343d1b
 +  return best;
 +}
 +
-+} // namespace
++}  // namespace
 +
 +// The first three are the workloads of REB_JS_COST (test-reb-js-recording.cc)
 +// and are timed the same way, compilation included.
@@ -1062,7 +1093,7 @@ index 0000000..2343d1b
 +       "a.map(function(v) { return v + 1; }).filter(function(v) { return v & "
 +       "1; }).length;"},
 +      // A bytecode interpreter written in JavaScript, the shape of a page's own
-+      // virtual machine: 900000 steps, and the clock every 9000.
++      // virtual machine: 90000 steps, and the clock every 900.
 +      {"vm",
 +       "function run(steps) {\n"
 +       "  var code = [0, 1, 2, 3, 2, 1, 0, 3, 4], r = [1, 2, 3, 4], pc = 0;\n"
@@ -1074,18 +1105,20 @@ index 0000000..2343d1b
 +       "      case 3: r[3] = (r[3] >>> 1) + r[0] | 0; break;\n"
 +       "      default: pc = 0;\n"
 +       "    }\n"
-+       "    if (i % 9000 == 0) r[3] ^= Date.now() & 1;\n"
++       "    if (i % 900 == 0) r[3] ^= Date.now() & 1;\n"
 +       "  }\n"
 +       "  return r.length;\n"
 +       "}\n"
-+       "run(900000);"},
++       "run(90000);"},
 +      // Nothing but crossings: the worst a page can do to a light recording.
-+      {"crossings", "function cross(n) { var s = 0; for (var i = 0; i < n; i++)"
-+                    " s = (s + hostPlace(i)) | 0; return s; }\n"
-+                    "cross(50000);"},
-+      {"clock", "function clock(n) { var s = 0; for (var i = 0; i < n; i++)"
-+                " s = (s + Date.now()) | 0; return typeof s; }\n"
-+                "clock(50000);"},
++      {"crossings",
++       "function cross(n) { var s = 0; for (var i = 0; i < n; i++)"
++       " s = (s + hostPlace(i)) | 0; return s; }\n"
++       "cross(50000);"},
++      {"clock",
++       "function clock(n) { var s = 0; for (var i = 0; i < n; i++)"
++       " s = (s + Date.now()) | 0; return typeof s; }\n"
++       "clock(50000);"},
 +  };
 +  for (const Workload &workload : workloads) {
 +    double ignition = 0;
@@ -1113,8 +1146,7 @@ index 0000000..2343d1b
 +      recording.mode = Mode::kInputs;
 +      recording.closed = true;
 +      const double on = Milliseconds(workload, recording, &words, &inputs);
-+      if (tier == Tier::kIgnition)
-+        ignition = off;
++      if (tier == Tier::kIgnition) ignition = off;
 +      stock_at_all = off;
 +      inputs_at_all = on;
 +      std::printf(

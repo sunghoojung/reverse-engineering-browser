@@ -6,7 +6,7 @@ import re
 import statistics
 
 from .collect import SCHEMA
-from .facts import FACTS, rule
+from .facts import FACTS, failed, rule
 
 KNOWN = Path(__file__).parent / "known-differences.json"
 
@@ -36,14 +36,28 @@ def short(value):
     return text if len(text) <= 160 else text[:157] + "..."
 
 
+def unmeasured(collection):
+    """The facts at least one run gave no answer for, each with the reason."""
+    found = {}
+    for name in sorted({*FACTS, *collection["facts"]}):
+        values = collection["facts"].get(name) or ["not reported"]
+        reasons = [value for value in values if failed(name, value)]
+        if rule(name).ratio:
+            reasons += [f"not a number: {short(value)}" for value in values
+                        if value not in reasons and not isinstance(value, (int, float))]
+        if reasons:
+            share = "every run" if len(values) == 1 else f"{len(reasons)} of {len(values)} runs"
+            found[name] = f"{reasons[0]} in {share}"
+    return found
+
+
 def differences(a, b):
-    """Yield (fact, items) for each fact the two collections disagree on."""
-    for name in sorted({*a["facts"], *b["facts"]}):
-        left = a["facts"].get(name, ["not reported"])
-        right = b["facts"].get(name, ["not reported"])
+    """Yield (fact, items) for each fact both collections measured and disagree on."""
+    missing = {*unmeasured(a), *unmeasured(b)}
+    for name in sorted({*a["facts"], *b["facts"]} - missing):
+        left, right = a["facts"][name], b["facts"][name]
         ratio = rule(name).ratio
-        numbers = [value for value in left + right if isinstance(value, (int, float))]
-        if ratio and len(numbers) == len(left + right):
+        if ratio:
             # Another program can slow a whole run, so no run of the slower side
             # may be as fast as any run of the faster one.
             medians = statistics.median(left), statistics.median(right)
@@ -61,12 +75,29 @@ def differences(a, b):
                 yield name, [f"{sides[0]} | {sides[1]}"]
 
 
-def cause(known, name, item, collections=()):
-    """The known cause of one difference, when one of the browsers is one it applies to."""
+def affected(entry, collection):
+    """Whether what an entry blames is true of this browser."""
+    return (entry.get("session") in (None, collection["session"])
+            and entry.get("components") in (None, collection["components"])
+            and entry.get("debug_checks") in (None, any(collection["debug_checks"].values())))
+
+
+def cause(known, name, item, collections):
+    """The known cause of one difference.
+
+    An entry holds only when it is true of one browser and not of the other, and
+    when that browser is the one off in the way the entry says.
+    """
+    sides = item.rpartition(": ")[2].split(" | ")
     for entry in known:
-        applies = any(re.search(entry.get("browser", ""), collection["version"])
-                      and entry.get("session") in (None, collection["session"]) for collection in collections)
-        if applies and re.fullmatch(entry["fact"], name) and re.search(entry.get("item", ""), item):
+        which = [affected(entry, collection) for collection in collections]
+        if not re.fullmatch(entry["fact"], name) or which.count(True) != 1 or len(sides) != 2:
+            continue
+        own, other = sides if which[0] else sides[::-1]
+        if rule(name).ratio:
+            if (float(own) < float(other)) == rule(name).lower_is_worse:
+                return entry
+        elif (own, other) == (entry["own"], entry["other"]):
             return entry
     return None
 
@@ -80,6 +111,12 @@ def compare(options):
     known = json.loads(Path(options.known).read_text())["differences"]
     versions = a["version"].split()[-1], b["version"].split()[-1]
     print(f"A: {describe(a)}\nB: {describe(b)}")
+    missing = [(side, name, reason) for side, collection in (("A", a), ("B", b))
+               for name, reason in unmeasured(collection).items()]
+    if missing:
+        print("\nNOT MEASURED, so nothing is known about these:")
+        for side, name, reason in missing:
+            print(f"  {side}: {name}: {reason}")
     unexplained = 0
     counted = 0
     for name, found in differences(a, b):
@@ -103,12 +140,14 @@ def compare(options):
         print("\nVaries from run to run in both, so a difference inside it would not show:\n  " + ", ".join(random))
     if versions[0].split(".")[0] != versions[1].split(".")[0]:
         print("\nThe Chromium versions differ, which alone can explain any difference in names, headers or TLS.")
-    print(f"\n{len(FACTS)} facts listed, {counted} differences, {unexplained} unexplained")
-    return 1 if unexplained else 0
+    measured = len(set(FACTS) - {name for _, name, _ in missing})
+    print(f"\n{len(FACTS)} facts listed, {measured} measured in both, {counted} differences, {unexplained} unexplained")
+    return 1 if unexplained or missing else 0
 
 
 def describe(collection):
     how = f"live session, {collection['session']} capture" if collection["session"] else (
         "flags " + (" ".join(collection["flags"]) or "none beyond the unattended ones"))
     lists = "with filter lists" if collection["components"] else "without filter lists"
-    return f"{collection['version']}, {collection['runs']} runs, {how}, new profile {lists}"
+    checks = "with" if any(collection["debug_checks"].values()) else "without"
+    return f"{collection['version']}, {checks} debug checks, {collection['runs']} runs, {how}, new profile {lists}"

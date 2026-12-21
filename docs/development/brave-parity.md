@@ -30,7 +30,7 @@ flags, with capture as low as a session goes, and with the default capture.
 
 | What a page sees | Official | Ours | Cause | Fix |
 | --- | --- | --- | --- | --- |
-| Known ad and tracker scripts from another site | Blocked | Loaded | The browser has no Shields filter lists. Brave's update server answers a build without Brave's service key with status 403, and the launcher's `--disable-component-update` kept Brave from reading lists already in the profile | [Prepare the lists](#give-sessions-the-filter-lists) once; no rebuild |
+| Known ad and tracker scripts from another site | Blocked | Loaded | The browser has no Shields filter lists. Brave's update server answers a build without Brave's service key with status 403, and the launcher's `--disable-component-update` kept Brave from reading lists already in the profile | None yet. A session blocks nothing an ordinary visitor would have blocked |
 | Building and laying out 4000 elements | 13 ms | 120 ms | The v0.6.0 build is not an official one, which leaves Chromium's and V8's debug checks (`DCHECK`) in and optimization out. Compiling scripts takes 4 to 6 times as long, most other work about twice | Next build: `dcheck_always_on=false`, now in the distribution script |
 | Calls before a stack overflow | 14,100 | 11,300 | The same build | The same |
 | A hot Wasm loop | 9 ms | 9 ms with low capture, 34 ms with the default | Wasm dispatch capture keeps every Wasm function in V8's first compiler. The official Brave started with `--liftoff-only` alone takes 31 ms | Per session: `REB_NATIVE_WASM_DISPATCH=0 REB_NATIVE_WASM_CALL_INDIRECT=0`. Otherwise a V8 change |
@@ -74,7 +74,11 @@ ditto "brave-image/Brave Browser.app" "Brave Browser.app" && hdiutil detach ./br
 spctl -a -vv "Brave Browser.app"   # must name Brave Software, Inc.
 ```
 
-Then collect both and compare. `--session` starts the browser through the real
+Then collect both and compare. `components` starts the official Brave with an
+empty profile, waits about five minutes for the lists it downloads by itself, and
+keeps those Shields reads (12 MB): a new profile has none, and an ordinary
+visitor's has them. A session starts without lists, so `--components` works only
+without `--session`. `--session` starts the browser through the real
 launcher and needs the helpers of `make check`; leave it out for any browser
 without the project's switches.
 
@@ -82,14 +86,24 @@ without the project's switches.
 CHECK="python3 tools/check-brave-parity.py"
 $CHECK components --browser "Brave Browser.app" --out lists
 $CHECK collect --browser "Brave Browser.app" --components lists --out runs/official.json --runs 5
-$CHECK collect --browser "$RESEARCH_BRAVE" --components lists --session default --out runs/ours.json --runs 5
+$CHECK collect --browser "$RESEARCH_BRAVE" --session default --out runs/ours.json --runs 5
 $CHECK compare runs/official.json runs/ours.json
 ```
 
-`compare` prints each difference with its cause and exits 1 when one has none.
+`compare` prints each difference with its cause. It exits 1 when one has none,
+and when either browser failed to answer a listed fact in any run: two browsers
+that both timed out are not two browsers that agree. Collect again on a quieter
+machine first.
+
 Causes live in
 [`known-differences.json`](../../tools/brave_parity/known-differences.json), each
-bound to the browser or the session it was measured in. For a new difference,
+bound to what makes it true: capture as in a default session, a profile without
+lists, or a build with debug checks. It explains a difference only when that
+holds for one of the two browsers and that browser is the slower or unblocked
+one. `collect` reads whether debug checks are compiled in from the browser's own
+code, because two builds of one pin report the same version. So the first build
+without them has to stand on its own: whatever is still slow in it is reported
+as unexplained. For a new difference,
 find the cause before adding it: collect the research browser without
 `--session` to separate the build from the launcher, then add one launcher flag
 at a time with `--flag=--name`. Remove an entry when a build removes its
@@ -103,28 +117,6 @@ A value that could describe the machine is stored as a digest under
 `parity.key`, made beside the first collection. Two collections compare only
 under the same key. Do not commit either.
 
-## Give sessions the filter lists
-
-```sh
-python3 tools/check-brave-parity.py components \
-  --browser "Brave Browser.app" --out ~/.config/origin-trace/brave-components
-```
-
-This starts the official Brave with an empty profile, waits about five minutes
-for the lists it downloads by itself, and keeps those Shields reads (12 MB). From
-then on every session, from the app, `make live` or an agent, copies them into
-its profile, and Shields blocks what the official Brave blocks. The session
-summary says which lists it used and from when. Another folder is
-`REB_BRAVE_COMPONENTS=/path`; an empty value starts without lists, and a
-localhost-only session never uses them.
-
-With the lists, a script that Shields blocks does not run, so a session holds no
-evidence of what it would have done. That is what a visitor of the page gets.
-Start without lists to study such a script.
-
-Prepare the folder again with each refresh, or monthly: move the old one away
-first. Nothing downloads lists during a session.
-
 ## Stay current
 
 ```sh
@@ -136,7 +128,8 @@ only the upstream files the patches touch, and replays all patches on them in
 order. `--target v1.100.58` asks about one release. The
 [Brave currency](../../.github/workflows/brave-currency.yml) workflow runs it
 every Monday and writes the report to its job summary, nowhere else. It is green
-when it could measure, however far behind the pin is.
+when it could measure, however far behind the pin is, and red when a newer
+release has a title or package names it does not know.
 
 A patch that applies can still fail to compile or mean something else, so the
 report is a lower bound on the work. On 2026-12-21:
@@ -163,7 +156,7 @@ the major version, so a page sees an old browser from its first request.
    at most two versions behind. Build at once when a page under study treats the
    old version differently, or for a security fix in the wild.
 3. **After each build:** run the parity check against the official Brave of the
-   same version before the release, and prepare the filter lists again.
+   same version before the release.
 
 One refresh costs the maintainer one build on the Mac that builds Brave: 150 GiB
 free, a download of the new source, and a compile that takes hours because a new

@@ -33,6 +33,7 @@ REPOSITORIES = {"brave-core": "brave/brave-core", "chromium": "chromium/chromium
 # Desktop users get a release only when it carries a desktop package; some
 # releases are for phones alone.
 DESKTOP_ASSET = "Brave-Browser-arm64.dmg"
+PHONE_ASSET = re.compile(r"^brave-core-ios-|\.(apk|aab)(\.|$)")
 
 
 def pin(name):
@@ -47,19 +48,47 @@ def number(tag):
     return tuple(int(part) for part in tag.removeprefix("v").split("."))
 
 
+def is_desktop(release):
+    """Whether a release is a stable desktop one.
+
+    Brave marks its channel only in the title and its platform only in the
+    package names. A release that fits none of the known forms stops the report:
+    leaving it out would call an old pin current.
+    """
+    tag, title = release["tag_name"], release["name"] or ""
+    channel = re.match(r"(Release|Beta|Nightly) v", title)
+    if not channel:
+        raise SystemExit(f"Brave's release {tag} has the title {title.strip()!r}, which names no channel this check "
+                         "knows, so nothing was compared. Update is_desktop in tools/check-brave-currency.py")
+    if channel[1] != "Release":
+        return False
+    names = [asset["name"] for asset in release["assets"]]
+    if DESKTOP_ASSET in names:
+        return True
+    if names and all(PHONE_ASSET.search(name) for name in names):
+        return False
+    raise SystemExit(f"Brave's stable release {tag} has no {DESKTOP_ASSET} and is not for phones alone, so nothing was "
+                     "compared. Its packages were renamed or are still being uploaded")
+
+
 def stable_releases(oldest):
     """Every stable desktop release back to the given tag, oldest first."""
     found = []
+    marked = api("repos/brave/brave-browser/releases/latest")
     for page in range(1, 30):
         batch = api(f"repos/brave/brave-browser/releases?per_page=100&page={page}")
         for release in batch:
             if (not release["prerelease"] and not release["draft"]
                     and re.fullmatch(r"v\d+\.\d+\.\d+", release["tag_name"])
-                    and release["name"].startswith("Release ")
-                    and any(asset["name"] == DESKTOP_ASSET for asset in release["assets"])):
+                    and number(release["tag_name"]) >= number(oldest) and is_desktop(release)):
                 found.append(release)
         if not batch or any(release["tag_name"] == oldest for release in batch):
             break
+    # GitHub's own mark for the latest release is a second opinion on the list.
+    if not found or (marked["tag_name"] not in [release["tag_name"] for release in found]
+                     and (not re.fullmatch(r"v\d+\.\d+\.\d+", marked["tag_name"]) or is_desktop(marked))):
+        raise SystemExit(f"GitHub marks {marked['tag_name']} as Brave's latest release, and this check recognised "
+                         f"{len(found)} stable desktop releases without it, so nothing was compared")
     return sorted(found, key=lambda release: number(release["tag_name"]))
 
 

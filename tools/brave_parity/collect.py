@@ -3,6 +3,7 @@
 import hashlib
 import hmac
 import json
+import mmap
 import os
 from pathlib import Path
 import plistlib
@@ -14,11 +15,11 @@ import subprocess
 import tempfile
 import time
 
-from .facts import rule
+from .facts import failed, rule
 from .server import PAGE, ProbeServer
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMA = "reb-brave-parity-v1"
+SCHEMA = "reb-brave-parity-v2"
 # What a browser needs to start unattended with an empty profile: no welcome
 # page, no default-browser question, no Keychain dialog. The live session
 # launcher passes the same three.
@@ -29,6 +30,9 @@ START_SECONDS = 120
 # The component that holds Brave's default ad and tracker list.
 DEFAULT_FILTERS = "iodkpdagapdfkphljnddpjlldadblomo"
 COMPONENT_SECONDS = 900
+# Conditions that Chromium and V8 test only in a DCHECK. A build with debug
+# checks carries their text for its crash message; one without has no use for it.
+DEBUG_CHECK_TEXTS = {"chromium": b"CalledOnValidThread()", "v8": b"!isolate->has_exception()"}
 # As low as a session goes: one category, every optional capture off.
 LOW_CAPTURE = {
     "REB_CAPTURE_CATEGORY_MASK": "1", "REB_NATIVE_QUIET_MODE": "0",
@@ -49,6 +53,24 @@ def browser_binary(path):
     return path
 
 
+def debug_checks(binary):
+    """Whether Chromium's and V8's debug checks are compiled into a browser.
+
+    The version cannot say it: two builds of one pin report the same version.
+    """
+    found = dict.fromkeys(DEBUG_CHECK_TEXTS, False)
+    frameworks = binary.resolve().parent.parent / "Frameworks"
+    code = [path for path in frameworks.rglob("*") if path.is_file() and not path.is_symlink()
+            and path.stat().st_size and (path.suffix == ".dylib" or os.access(path, os.X_OK))]
+    if not code:
+        raise SystemExit(f"No browser code beside {binary}, so its debug checks cannot be read")
+    for path in code:
+        with path.open("rb") as handle, mmap.mmap(handle.fileno(), 0, access=mmap.ACCESS_READ) as content:
+            for name, text in DEBUG_CHECK_TEXTS.items():
+                found[name] = found[name] or content.find(text) >= 0
+    return found
+
+
 def load_key(path):
     """The private key of the digests, made once. Collections compare only under one key."""
     if not path.exists():
@@ -62,7 +84,10 @@ def protect(facts, key):
     """Replace every value that could describe this machine with a keyed digest."""
     kept = {}
     for name, value in facts.items():
-        if rule(name).digest:
+        if failed(name, value):
+            # Kept readable, or a comparison would take two failures for one answer.
+            value = value.split(":")[0]
+        elif rule(name).digest:
             text = json.dumps(value, sort_keys=True).encode()
             value = "digest:" + hmac.new(key, text, hashlib.sha256).hexdigest()[:16]
         kept[name] = value
@@ -118,7 +143,7 @@ def run_plain(binary, flags, scratch, components):
             stop(process)
 
 
-def run_session(binary, capture, scratch, components):
+def run_session(binary, capture, scratch):
     """One run through the live session launcher, viewer window left closed."""
     profile = scratch / "profile"
     environment = {name: value for name, value in os.environ.items() if not name.startswith("REB_")}
@@ -127,7 +152,6 @@ def run_session(binary, capture, scratch, components):
         "REB_LIVE_SESSION_ROOT": str(scratch / "sessions/live"),
         "REB_ACTIVE_ENDPOINT_FILE": str(scratch / "endpoint"),
         "REB_OPEN_COMMAND": "/usr/bin/true", "REB_ORIGIN_TRACE_APP": str(scratch),
-        "REB_BRAVE_COMPONENTS": str(components.resolve()) if components else "",
         **(LOW_CAPTURE if capture == "low" else {}),
     })
     with (scratch / "browser.log").open("wb") as log:
@@ -167,8 +191,11 @@ def prepare_components(options):
             if re.fullmatch("[a-p]{32}", identifier) and not re.search("NTP|Ads Resources", name):
                 shutil.copytree(manifest.parent, staged / identifier / version)
                 print(f"{version}  {name}")
+        # Copied beside the destination and renamed: the folder exists whole or not at all.
         output.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(staged, output)
+        with tempfile.TemporaryDirectory(prefix=f".{output.name}-", dir=output.parent) as beside:
+            shutil.copytree(staged, Path(beside) / "components")
+            (Path(beside) / "components").rename(output)
 
 
 def page_digest():
@@ -183,6 +210,7 @@ def collect(options):
     components = Path(options.components) if options.components else None
     key = load_key(Path(options.key) if options.key else output.parent / "parity.key")
     version = subprocess.run([binary, "--version"], capture_output=True, text=True, check=True).stdout.strip()
+    checks = debug_checks(binary)
     runs = []
     with tempfile.TemporaryDirectory(prefix="reb-parity-") as directory:
         directory = Path(directory).resolve()
@@ -190,7 +218,7 @@ def collect(options):
             scratch = directory / f"run-{index}"
             scratch.mkdir()
             try:
-                facts = (run_session(binary, options.session, scratch, components) if options.session
+                facts = (run_session(binary, options.session, scratch) if options.session
                          else run_plain(binary, options.flag, scratch, components))
             except SystemExit:
                 print((scratch / "browser.log").read_text(errors="replace")[-2000:])
@@ -206,6 +234,7 @@ def collect(options):
     output.write_text(json.dumps({
         "schema": SCHEMA, "version": version, "runs": len(runs), "session": options.session,
         "flags": options.flag, "unattended_flags": UNATTENDED, "components": bool(components),
+        "debug_checks": checks,
         "page": page_digest(), "key_check": hmac.new(key, b"reb-brave-parity", hashlib.sha256).hexdigest()[:16],
         "facts": facts,
     }, indent=1, sort_keys=True) + "\n")

@@ -6,7 +6,7 @@ digest still says "same" or "different", and nothing else. A fact this list
 does not name is kept as a digest too, so a new one never leaks by accident.
 
 ``ratio`` facts are measurements: two browsers differ only when one median is
-at least that many times the other.
+at least that many times the other. ``lower_is_worse`` says which way is worse.
 """
 
 from dataclasses import dataclass
@@ -17,6 +17,8 @@ class Fact:
     about: str
     digest: bool = False
     ratio: float = 0.0
+    lower_is_worse: bool = False
+    may_throw: bool = False  # an error is an answer, not a failed measurement
 
 
 FACTS = {
@@ -62,7 +64,7 @@ FACTS = {
     "js.stackFormat": Fact("Error.stack text of ten kinds of error"),
     "js.stackTraceLimit": Fact("Error.stackTraceLimit and the deepest stack kept"),
     "js.stackHooks": Fact("Calls to a page's Error.prepareStackTrace no page code asked for"),
-    "js.recursionDepth": Fact("Calls before a stack overflow", ratio=1.1),
+    "js.recursionDepth": Fact("Calls before a stack overflow", ratio=1.1, lower_is_worse=True),
     "js.engine": Fact("Wasm features, isolation, gc and Math results"),
     "js.locale": Fact("Locale, number format and ICU data size", digest=True),
     "js.timeZone": Fact("Time zone", digest=True),
@@ -96,7 +98,7 @@ FACTS = {
     "speed.fetch": Fact("One loopback fetch, ms", ratio=1.25),
     "shields.blocking": Fact("Which loopback scripts with ad-list paths Shields blocks"),
     "network.referrer": Fact("Referrer a cross-site fetch carries"),
-    "media.widevine": Fact("Whether Widevine is offered"),
+    "media.widevine": Fact("Whether Widevine is offered", may_throw=True),
     "headers.navigation": Fact("Headers of the page load, in order"),
     "headers.script": Fact("Headers of a script, in order"),
     "headers.style": Fact("Headers of a stylesheet, in order"),
@@ -112,6 +114,14 @@ FACTS = {
     "headers.acceptLanguage": Fact("Accept-Language values (Brave randomises the weight)", digest=True),
     "tls.clientHello": Fact("Cipher suites, extensions, groups and ALPN of the ClientHello"),
 }
+
+
+def failed(name, value):
+    """Whether a run has no answer for a fact, only the reason it has none."""
+    if not isinstance(value, str):
+        return False
+    return (value in ("timed out", "undefined", "not reported")
+            or value.startswith("threw ") and not rule(name).may_throw)
 
 
 def rule(name):

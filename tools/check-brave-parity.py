@@ -39,6 +39,8 @@ def main():
         parser.error("--runs must be at least 1")
     if options.session and options.flag:
         parser.error("--session takes its flags from the launcher")
+    if options.session and options.components:
+        parser.error("--components has no use with --session: the launcher starts Brave without them")
     collect.collect(options)
     return 0
 

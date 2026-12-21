@@ -1,11 +1,13 @@
 {
- "about": "Measured causes of differences between the research Brave and the official one. An entry explains a difference only for the browsers and sessions it names. Remove an entry once a build or a launcher change removes its difference.",
+ "about": "Measured causes of differences between the research Brave and the official one. An entry explains a difference only when its session, components or debug_checks value is true of exactly one of the two browsers, and that browser is the slower one, or shows the value in own where the other shows the one in other. Remove an entry once a build or a launcher change removes its difference.",
  "differences": [
   {
    "fact": "shields\\.blocking",
-   "item": "blocked",
+   "components": false,
+   "own": "loaded",
+   "other": "blocked",
    "kind": "profile",
-   "cause": "one profile has Shields' filter lists and the other has none. Brave's update server answers a build without Brave's service key with status 403, and --disable-component-update keeps Brave from reading lists a profile already has. Prepare them with the components command."
+   "cause": "this profile has none of Shields' filter lists and the other has them. Brave's update server answers a build without Brave's service key with status 403, and the launcher's --disable-component-update keeps Brave from reading lists a profile already has."
   },
   {
    "fact": "speed\\.webAssembly",
@@ -17,13 +19,13 @@
    "fact": "speed\\.webglParameter",
    "session": "default",
    "kind": "patch",
-   "cause": "Chromium patch 0006 records each WebGL call while the WebGL category is captured, on top of the debug checks of the build."
+   "cause": "Chromium patch 0006 records each WebGL call while the WebGL category is captured, on top of any debug checks of the build."
   },
   {
    "fact": "speed\\..*|js\\.recursionDepth",
-   "browser": "Development 157\\.1\\.99\\.0",
+   "debug_checks": true,
    "kind": "build",
-   "cause": "the v0.6.0 browser was built with is_official_build=false, which compiles Chromium's and V8's debug checks (DCHECK) in and leaves profile-guided and link-time optimization out."
+   "cause": "this browser was built with Chromium's and V8's debug checks (DCHECK) in, the default of is_official_build=false, which also leaves profile-guided and link-time optimization out."
   }
  ]
 }

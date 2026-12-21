@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 """Checks of the parity comparison and the currency report that need no browser and no network."""
 
+import argparse
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import re
@@ -18,6 +21,11 @@ KEY = bytes(32)
 
 def collection(**values):
     return {"facts": {name.replace("__", "."): value for name, value in values.items()}}
+
+
+def side(session=None, components=False, checks=False):
+    return {"schema": collect.SCHEMA, "version": "Synthetic 157.1.99.0", "runs": 3, "session": session, "flags": [],
+            "components": components, "debug_checks": {"chromium": checks, "v8": checks}, "page": "p", "key_check": "k"}
 
 
 def currency():
@@ -64,18 +72,86 @@ class Parity(unittest.TestCase):
             "speed.dom": ["11 | 85"],
         })
 
-    def test_a_cause_covers_only_the_lines_it_names(self):
+    def test_a_cause_covers_only_the_browser_it_is_true_of(self):
         known = json.loads(compare.KNOWN.read_text())["differences"]
         for entry in known:
             self.assertIn(entry["kind"], {"launch flag", "js flag", "patch", "profile", "build"})
             self.assertTrue(any(re.fullmatch(entry["fact"], name) for name in facts.FACTS), entry["fact"])
-        research = {"version": "Brave Browser Development 157.1.99.0", "session": "default"}
-        official = {"version": "Brave Browser 157.1.99.57", "session": None}
-        self.assertIsNone(compare.cause(known, "surface.globals", "only in B: global.reb function/0", (official, research)))
-        self.assertEqual(compare.cause(known, "speed.webAssembly", "6 | 27", (official, research))["kind"], "js flag")
-        low = compare.cause(known, "speed.webAssembly", "6 | 27", (official, {**research, "session": "low"}))
-        self.assertEqual(low["kind"], "build")
-        self.assertIsNone(compare.cause(known, "speed.dom", "10 | 90", (official, official)))
+
+        def kind(name, item, a, b):
+            entry = compare.cause(known, name, item, (a, b))
+            return entry and entry["kind"]
+        official, research = side(), side(session="default", checks=True)
+        self.assertIsNone(kind("surface.globals", "only in B: global.reb function/0", official, research))
+        self.assertEqual(kind("speed.webAssembly", "6 | 27", official, research), "js flag")
+        self.assertEqual(kind("speed.webAssembly", "6 | 27", official, side(session="low", checks=True)), "build")
+        self.assertEqual(kind("js.recursionDepth", "14142 | 11264", official, research), "build")
+        # The other browser is the slow one, or both were built the same way.
+        self.assertIsNone(kind("speed.dom", "90 | 10", official, research))
+        self.assertIsNone(kind("js.recursionDepth", "11264 | 14142", official, research))
+        self.assertIsNone(kind("speed.dom", "10 | 90", research, research))
+        # The next build has the same version and no debug checks, so they explain nothing.
+        self.assertIsNone(kind("speed.dom", "10 | 90", official, side(session="default")))
+
+    def test_only_missing_lists_explain_what_shields_loads(self):
+        known = json.loads(compare.KNOWN.read_text())["differences"]
+        lists, none = side(components=True), side()
+        item = "cross-site /script/su.js: blocked | loaded"
+        self.assertEqual(compare.cause(known, "shields.blocking", item, (lists, none))["kind"], "profile")
+        self.assertIsNone(compare.cause(known, "shields.blocking", item, (lists, lists)))
+        self.assertIsNone(compare.cause(known, "shields.blocking", item, (none, none)))
+        # The browser without lists is the one that blocks.
+        self.assertIsNone(compare.cause(known, "shields.blocking", item, (none, lists)))
+
+    def compare(self, a, b):
+        """The exit status and the text of one comparison of two collections."""
+        with tempfile.TemporaryDirectory() as directory:
+            paths = []
+            for index, values in enumerate((a, b)):
+                paths.append(Path(directory) / f"{index}.json")
+                paths[-1].write_text(json.dumps({**side(), **values}))
+            text = io.StringIO()
+            with contextlib.redirect_stdout(text):
+                status = compare.compare(argparse.Namespace(a=paths[0], b=paths[1], known=compare.KNOWN, limit=8))
+            return status, text.getvalue()
+
+    def test_a_comparison_fails_on_what_it_did_not_measure(self):
+        whole = {name: [1] for name in facts.FACTS}
+        self.assertEqual(self.compare({"facts": whole}, {"facts": whole})[0], 0)
+        status, text = self.compare({"facts": {}}, {"facts": {}})
+        self.assertEqual(status, 1)
+        self.assertIn(" 0 measured in both", text)
+        out = {**whole, "canvas.pixels": ["timed out"]}
+        status, text = self.compare({"facts": out}, {"facts": out})
+        self.assertEqual(status, 1)
+        self.assertIn("B: canvas.pixels: timed out in every run", text)
+        status, text = self.compare({"facts": {**whole, "speed.dom": [10, 11, 12]}},
+                                    {"facts": {**whole, "speed.dom": [100, "timed out", 110]}})
+        self.assertEqual(status, 1)
+        self.assertIn("B: speed.dom: timed out in 1 of 3 runs", text)
+        # Widevine is refused with an error, which is the answer.
+        refused = {**whole, "media.widevine": ["threw NotSupportedError: no"]}
+        self.assertEqual(self.compare({"facts": refused}, {"facts": refused})[0], 0)
+
+    def test_a_failed_digest_fact_still_reads_as_failed(self):
+        kept = collect.protect({"canvas.pixels": "timed out", "webgl.limits": "threw TypeError: private text"}, KEY)
+        self.assertEqual(kept, {"canvas.pixels": "timed out", "webgl.limits": "threw TypeError"})
+        self.assertEqual(set(compare.unmeasured({"facts": {name: [value] for name, value in kept.items()}})), set(facts.FACTS))
+
+    def test_debug_checks_are_read_from_the_browser_code(self):
+        with tempfile.TemporaryDirectory() as directory:
+            binary = Path(directory) / "Contents/MacOS/browser"
+            code = Path(directory) / "Contents/Frameworks/Synthetic Framework"
+            for path in (binary, code):
+                path.parent.mkdir(parents=True)
+                path.write_bytes(b"code")
+                path.chmod(0o700)
+            self.assertEqual(collect.debug_checks(binary), {"chromium": False, "v8": False})
+            code.write_bytes(b"..CalledOnValidThread()..")
+            self.assertEqual(collect.debug_checks(binary), {"chromium": True, "v8": False})
+            code.unlink()
+            with self.assertRaises(SystemExit):
+                collect.debug_checks(binary)
 
     def test_client_hello_drops_the_random_parts(self):
         parsed = server.parse_client_hello(client_hello([
@@ -107,6 +183,32 @@ class Currency(unittest.TestCase):
         touched, conflicts, clean = self.replay(b"one\nchanged\nthree\n", ("two", "2"), ("2", "II"))
         self.assertEqual([(name, path) for name, path, _ in conflicts], [("0000-synthetic.patch", "file.txt")])
         self.assertEqual((touched, clean), (1, []))
+
+    def releases(self, *found, latest=None):
+        """What the report recognises in these releases, the first being the pin."""
+        module = currency()
+        found = [{"tag_name": tag, "name": title, "prerelease": False, "draft": False,
+                  "assets": [{"name": name} for name in names]} for tag, title, *names in found]
+        marked = next((release for release in found if release["tag_name"] == latest), found[-1])
+        with mock.patch.object(module, "api", side_effect=lambda path: marked if path.endswith("/latest") else found):
+            return [release["tag_name"] for release in module.stable_releases(found[0]["tag_name"])]
+
+    def test_only_a_release_of_a_known_form_is_left_out(self):
+        pin = ("v1.0.1", "Release v1.0.1 (Chromium 1)", "Brave-Browser-arm64.dmg")
+        self.assertEqual(self.releases(
+            pin, ("v1.0.2", "Release v1.0.2 (Chromium 1)", "brave-core-ios-1.0.2.ipa"),
+            ("v1.2.0", "Nightly v1.2.0 (Chromium 2)", "Brave-Browser-Nightly-arm64.dmg"),
+            ("v1.1.0", "Release v1.1.0 (Chromium 2)", "Brave-Browser-arm64.dmg")), ["v1.0.1", "v1.1.0"])
+        self.assertEqual(self.releases(pin), ["v1.0.1"])
+        for newer in (("v1.1.0", "Release v1.1.0 (Chromium 2)", "Brave-arm64.dmg"),
+                      ("v1.1.0", "Brave v1.1.0", "Brave-Browser-arm64.dmg"),
+                      ("v1.1.0", "Release v1.1.0 (Chromium 2)")):
+            with self.subTest(newer), self.assertRaises(SystemExit) as stopped:
+                self.releases(pin, newer)
+            self.assertIn("nothing was compared", str(stopped.exception))
+        # A new form of tag is seen through GitHub's own mark for the latest release.
+        with self.assertRaises(SystemExit):
+            self.releases(pin, ("1.1.0", "Release v1.1.0 (Chromium 2)", "Brave-Browser-arm64.dmg"))
 
     def test_a_file_that_is_gone_is_said_to_be_gone(self):
         _, conflicts, _ = self.replay(None, ("two", "2"))

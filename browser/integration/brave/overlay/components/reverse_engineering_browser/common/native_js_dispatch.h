@@ -23,11 +23,18 @@ inline constexpr std::size_t kNativeJsDispatchSiteRecordSize = 44;
 // Holds 256 sites in their longest JSON form (about 340 bytes each).
 inline constexpr std::size_t kNativeJsDispatchSitesFileLimit = 128 * 1024;
 // Payload version 2 replaces version 1's sample indexes, which counted into
-// the removed per-configuration budgets, with a u32 ordinal.
-inline constexpr std::uint16_t kNativeJsDispatchPayloadVersion = 2;
+// the removed per-configuration budgets, with a u32 ordinal. Version 3 adds
+// the indexed read and compare chain shapes.
+inline constexpr std::uint16_t kNativeJsDispatchPayloadVersion = 3;
 inline constexpr std::size_t kNativeJsDispatchPayloadSize = 128;
 
-enum class NativeJsDispatchShape : std::uint8_t { kSwitch = 1, kIndexedCall = 2 };
+// The values of v8::JsDispatchShape.
+enum class NativeJsDispatchShape : std::uint8_t {
+  kSwitch = 1,
+  kIndexedCall = 2,
+  kIndexedRead = 3,
+  kCompareChain = 4,
+};
 enum class NativeJsDispatchSelectorKind : std::uint8_t {
   kInteger = 1,
   kNumber = 2,
@@ -54,7 +61,8 @@ inline constexpr std::uint8_t kNativeJsDispatchFlagMask = 0x0FU;
 
 // One armed site. The key is computed from the exact V8 script text:
 // SHA-256 over UTF-16LE code units, the UTF-16 length, and the UTF-16 offset
-// of the `switch` keyword or the callee's `[`.
+// of the `switch` keyword, the `[` of the indexed callee or read, or the
+// variable in an if ladder's first test.
 struct NativeJsDispatchSite final {
   std::array<std::uint8_t, 32> source_sha256{};
   std::uint32_t source_length = 0;
@@ -65,9 +73,9 @@ struct NativeJsDispatchSite final {
 
 [[nodiscard]] constexpr bool IsValidNativeJsDispatchSite(
     const NativeJsDispatchSite& site) noexcept {
-  return (site.shape == NativeJsDispatchShape::kSwitch ||
-          site.shape == NativeJsDispatchShape::kIndexedCall) &&
-         site.source_length != 0 && site.anchor_offset < site.source_length;
+  return site.shape >= NativeJsDispatchShape::kSwitch &&
+         site.shape <= NativeJsDispatchShape::kCompareChain && site.source_length != 0 &&
+         site.anchor_offset < site.source_length;
 }
 
 struct NativeJsDispatchObservationPayload final {
@@ -120,10 +128,10 @@ static_assert(offsetof(NativeJsDispatchObservationPayload, reserved) == 80);
 [[nodiscard]] constexpr bool IsValidNativeJsDispatchObservationPayload(
     const NativeJsDispatchObservationPayload& value) noexcept {
   if (value.protocol_version != kNativeJsDispatchPayloadVersion || value.payload_size != 128 ||
-      (value.shape != 1 && value.shape != 2) || value.selector_kind < 1 ||
-      value.selector_kind > 9 || (value.flags & ~kNativeJsDispatchFlagMask) != 0 ||
-      value.script_id == 0 || value.source_length == 0 ||
-      value.anchor_offset >= value.source_length || value.activation_id == 0)
+      value.shape < 1 || value.shape > 4 || value.selector_kind < 1 || value.selector_kind > 9 ||
+      (value.flags & ~kNativeJsDispatchFlagMask) != 0 || value.script_id == 0 ||
+      value.source_length == 0 || value.anchor_offset >= value.source_length ||
+      value.activation_id == 0)
     return false;
   const auto kind = static_cast<NativeJsDispatchSelectorKind>(value.selector_kind);
   if (kind == NativeJsDispatchSelectorKind::kBoolean) {
@@ -133,7 +141,8 @@ static_assert(offsetof(NativeJsDispatchObservationPayload, reserved) == 80);
     return false;
   }
   if ((value.flags & kNativeJsDispatchHandlerSpan) != 0) {
-    if (value.shape != static_cast<std::uint8_t>(NativeJsDispatchShape::kIndexedCall) ||
+    if ((value.shape != static_cast<std::uint8_t>(NativeJsDispatchShape::kIndexedCall) &&
+         value.shape != static_cast<std::uint8_t>(NativeJsDispatchShape::kIndexedRead)) ||
         value.handler_script_id == 0 || value.handler_start >= value.handler_end)
       return false;
   } else if (value.handler_script_id != 0 || value.handler_start != 0 || value.handler_end != 0) {
@@ -266,7 +275,7 @@ EncodeNativeJsDispatchSite(const NativeJsDispatchSite& site) noexcept {
       site.source_length |= static_cast<std::uint32_t>(record[32 + i]) << (8U * i);
       site.anchor_offset |= static_cast<std::uint32_t>(record[36 + i]) << (8U * i);
     }
-    if ((record[40] != 1 && record[40] != 2) || record[41] || record[42] || record[43])
+    if (record[41] || record[42] || record[43])
       return 0;
     site.shape = static_cast<NativeJsDispatchShape>(record[40]);
     if (!IsValidNativeJsDispatchSite(site))

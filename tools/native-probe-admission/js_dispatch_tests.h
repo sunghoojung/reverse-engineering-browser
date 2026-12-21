@@ -28,8 +28,8 @@ JsSiteTable MakeJsSites() {
       JsSite(1, 10, NativeJsDispatchShape::kSwitch),
       JsSite(1, 20, NativeJsDispatchShape::kIndexedCall),
       JsSite(2, 10, NativeJsDispatchShape::kSwitch),
-      JsSite(3, 30, NativeJsDispatchShape::kIndexedCall),
-      JsSite(4, 40, NativeJsDispatchShape::kSwitch),
+      JsSite(3, 30, NativeJsDispatchShape::kIndexedRead),
+      JsSite(4, 40, NativeJsDispatchShape::kCompareChain),
       JsSite(5, 50, NativeJsDispatchShape::kSwitch),
       JsSite(6, 60, NativeJsDispatchShape::kIndexedCall),
       JsSite(7, 70, NativeJsDispatchShape::kSwitch),
@@ -61,7 +61,8 @@ NativeJsDispatchObservationPayload JsPayload(std::size_t slot, std::uint32_t act
   payload.selector_low32 = 0xFFFFFFFEU;
   payload.activation_id = activation;
   payload.source_sha256 = site.source_sha256;
-  if (site.shape == NativeJsDispatchShape::kIndexedCall) {
+  if (site.shape == NativeJsDispatchShape::kIndexedCall ||
+      site.shape == NativeJsDispatchShape::kIndexedRead) {
     payload.flags = reb::kNativeJsDispatchHandlerSpan;
     payload.handler_script_id = 12;
     payload.handler_start = 100;
@@ -94,7 +95,7 @@ void ConfigureJs(NativeProbeQueue& queue,
 // Not inlined: main's frame must not also hold this test's 2.6 MB ring.
 [[gnu::noinline]] void NativeJsDispatchWire() {
   NativeJsDispatchObservationPayload value;
-  value.shape = 2;
+  value.shape = 3;
   value.selector_kind = 1;
   value.site_slot = 255;
   value.flags = reb::kNativeJsDispatchNewActivation | reb::kNativeJsDispatchHandlerSpan;
@@ -113,7 +114,7 @@ void ConfigureJs(NativeProbeQueue& queue,
   assert(reb::IsValidNativeJsDispatchObservationPayload(value));
   const auto bytes = reb::EncodeNativeJsDispatchObservationPayload(value);
   constexpr std::array<std::uint8_t, 48> head{
-      2,    0,    128,  0,    2,    1,    255,  9,    4,    3,    2,    1,
+      3,    0,    128,  0,    3,    1,    255,  9,    4,    3,    2,    1,
       8,    7,    6,    5,    0x0C, 0x0B, 0x0A, 9,    0x10, 0x0F, 0x0E, 0x0D,
       0x14, 0x13, 0x12, 0x11, 0x18, 0x17, 0x16, 0x15, 0x1C, 0x1B, 0x1A, 0x19,
       0x24, 0x23, 0x22, 0x21, 0x20, 0x1F, 0x1E, 0x1D, 0x28, 0x27, 0x26, 0x25};
@@ -134,12 +135,15 @@ void ConfigureJs(NativeProbeQueue& queue,
     return !reb::IsValidNativeJsDispatchObservationPayload(copy);
   };
   using P = NativeJsDispatchObservationPayload;
-  // The renderer writes only version 2; consumers also read version 1.
+  // The renderer writes only version 3; consumers also read 1 and 2.
   assert(rejected([](P& p) { p.protocol_version = 1; }));
-  assert(rejected([](P& p) { p.protocol_version = 3; }));
+  assert(rejected([](P& p) { p.protocol_version = 2; }));
+  assert(rejected([](P& p) { p.protocol_version = 4; }));
   assert(rejected([](P& p) { p.payload_size = 127; }));
   assert(rejected([](P& p) { p.shape = 0; }));
-  assert(rejected([](P& p) { p.shape = 3; }));
+  assert(rejected([](P& p) { p.shape = 5; }));
+  assert(!rejected([](P& p) { p.shape = 2; }));
+  assert(rejected([](P& p) { p.shape = 4; }));  // an if ladder with a handler span
   assert(rejected([](P& p) { p.selector_kind = 0; }));
   assert(rejected([](P& p) { p.selector_kind = 10; }));
   assert(!rejected([](P& p) { p.site_slot = 0; }));
@@ -207,7 +211,8 @@ void ConfigureJs(NativeProbeQueue& queue,
     copy[offset] = value_byte;
     return reb::DecodeNativeJsDispatchSites(copy, out);
   };
-  assert(mutated(40, 3) == 0 && mutated(40, 0) == 0 && mutated(41, 1) == 0 && mutated(43, 1) == 0);
+  assert(mutated(40, 3) == 1 && mutated(40, 4) == 1 && mutated(40, 5) == 0 && mutated(40, 0) == 0 &&
+         mutated(41, 1) == 0 && mutated(43, 1) == 0);
   auto anchor_at_end = std::vector<std::uint8_t>(record.begin(), record.end());
   anchor_at_end[32] = 20, anchor_at_end[33] = 0;  // source length 20 == anchor 20
   assert(reb::DecodeNativeJsDispatchSites(anchor_at_end, out) == 0);
@@ -219,7 +224,7 @@ void ConfigureJs(NativeProbeQueue& queue,
   assert(reb::DecodeNativeJsDispatchSites(duplicate, out) == 0);
   // Same anchor in different text is a different site.
   assert(reb::DecodeNativeJsDispatchSites(std::span(records).first(3 * 44), out) == 3);
-  std::cout << "PASS native JS dispatch wire: byte-exact version 2 payload, every validation "
+  std::cout << "PASS native JS dispatch wire: byte-exact version 3 payload, every validation "
                "rule, envelope and 44-byte site records for all 256 slots\n";
 }
 

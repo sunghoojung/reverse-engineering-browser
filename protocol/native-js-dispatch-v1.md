@@ -7,8 +7,8 @@ why each limit below exists, is
 
 ## Enablement
 
-Rebuild Brave with the tracked V8 patch `0010`, Chromium patch `0020` and the
-overlay. Launch a native live session with
+Rebuild Brave with the tracked V8 patches `0010` and `0034`, Chromium patch
+`0020` and the overlay. Launch a native live session with
 `REB_NATIVE_JS_DISPATCH_SITES=/absolute/path/sites.json`. The launcher adds
 `--js-flags=--reb-js-dispatch-capture` and
 `--reb-js-dispatch-sites=` with its own copy of the file. The category mask must
@@ -42,27 +42,39 @@ cause, and passes the browser a copy in this spelling from the session folder:
 
 - 1 to 256 sites, each `(source_sha256, anchor_offset)` unique. The bound is
   the record's one-byte site slot.
-- `shape` is `switch` or `indexed-call`.
+- `shape` is `switch`, `indexed-call`, `indexed-read` or `compare-chain`. The
+  last two need a browser built with V8 patch `0034`; an earlier one refuses a
+  whole file that names them. The launcher looks in the browser for the shapes
+  it knows, passes an earlier one only the first two, and prints how many sites
+  it left out. When none is left it refuses the launch.
 - `source_sha256` is SHA-256 over the script text as UTF-16LE code units.
   The text is the artifact decoded as strict UTF-8 with one leading U+FEFF
   removed; a lone surrogate, which compiled script text keeps as its own
   three-byte sequence ([compiled scripts](native-compiled-scripts-v3.md)), is
   its own code unit, not the U+FFFD a reader shows for it. `source_length` is
   its length in UTF-16 code units and `anchor_offset < source_length` is the
-  UTF-16 offset of the `switch` keyword or of the `[` that opens the callee's
-  computed member.
+  UTF-16 offset of the anchor, which depends on the shape:
+
+  | Shape | Source | Anchor |
+  | --- | --- | --- |
+  | `switch` | `switch (k)` | the `switch` keyword |
+  | `indexed-call` | `t[k](...)`, `t[k].call(...)`, `t[k].apply(...)` | the `[` |
+  | `indexed-read` | `t[k]` read as a value, as in `const h = t[k]` | the `[` |
+  | `compare-chain` | the first `k === 1` of an if ladder on `k` | the first character of `k` |
 - `artifact_id`, `artifact_sha256` (raw artifact bytes) and `byte_offset`
   (the static site's UTF-8 `location.byte_offset`) record where the site came
   from. The browser validates their format and does not use them for matching.
 
-The analyzer writes this file from static interpreter-candidate sites. Only
-`switch` and `indexed call` sites can be armed; see the review for the shapes
-that are refused and why.
+The analyzer writes this file from static interpreter-candidate sites. An
+aliased call (`const h = t[k]; h(s)`) is one entry, at its read. A self call
+(`h = h(s)`) is one entry for every read that can supply the next handler, all
+with the self call's `byte_offset`, or none. See the review for the forms that
+are refused and why.
 
 The browser sends the renderer only fixed 44-byte site records
 (little-endian): `source_sha256` (32 bytes), `source_length` (u32),
-`anchor_offset` (u32), `shape` (u8, 1 switch, 2 indexed call) and 3 zero
-bytes. The renderer never parses JSON.
+`anchor_offset` (u32), `shape` (u8, 1 switch, 2 indexed call, 3 indexed read,
+4 compare chain) and 3 zero bytes. The renderer never parses JSON.
 
 ## V8 embedder interface
 
@@ -118,13 +130,13 @@ protocol 3. `session_id`, `sequence_number`, `monotonic_time_ns`, `process_id`,
 `navigation_id`, `request_id` and `flags` are zero; `tab_id` may be set by the
 browser bridge. Wide identities are decimal strings in JSON.
 
-The payload is exactly 128 bytes, little-endian, version 2:
+The payload is exactly 128 bytes, little-endian, version 3:
 
 | Offset | Field | Type | Rule |
 | --- | --- | --- | --- |
-| 0 | version (2) | u16 | 1 is still read, as below |
+| 0 | version (3) | u16 | 1 and 2 are still read, as below |
 | 2 | size (128) | u16 | |
-| 4 | shape | u8 | 1 switch, 2 indexed call |
+| 4 | shape | u8 | 1 switch, 2 indexed call, 3 indexed read, 4 compare chain |
 | 5 | selector kind | u8 | 1 integer, 2 non-integer number, 3 string, 4 symbol, 5 undefined, 6 null, 7 boolean, 8 BigInt, 9 object |
 | 6 | site slot | u8 | 0 to 255, index in the site file |
 | 7 | flags | u8 | bit 0 new activation, bit 1 parent unknown, bit 2 parent search truncated, bit 3 handler span present; other bits zero |
@@ -141,12 +153,20 @@ The payload is exactly 128 bytes, little-endian, version 2:
 | 48 | source SHA-256 | 32 bytes | the armed site's key |
 | 80 | reserved, all zero | 48 bytes | |
 
-Version 1, written by earlier builds, is read with its own rules: site slot 0
+Version 2, written up to release v0.6.0, has the same layout and only shapes 1
+and 2. Version 1, written by earlier builds, is read with its own rules: site slot 0
 to 7, a u16 site sample index below 64 at 44 and a u16 configuration sample
 index below 256 at 46.
 
-A `switch` record has no handler span. An `indexed call` record has a handler
-span only when the callee is a JavaScript function with a script. Selector
+A `switch` or `compare chain` record has no handler span. An `indexed call`
+record has one only when the callee is a JavaScript function with a script, and
+an `indexed read` record only when the value read is one.
+
+An `indexed read` record says which handler the program picked, not that it
+called it. V8 cannot know what happens to a value it read; that the read feeds
+a call is the analyzer's static claim. A read that throws is not recorded. A
+`compare chain` record holds the value the first test compared, which is the
+value the whole ladder selects on, and does not say which arm ran. Selector
 contents beyond these bits, arguments, receivers and string contents are never
 copied. Unknown versions, sizes, enum values, flag bits, nonzero reserved bytes
 and inconsistent fields are rejected consistently by C++, Rust and
@@ -171,6 +191,13 @@ classified site whose `location.anchor_offset` (VM detector producer 1.10.0)
 maps to the record's UTF-16 anchor and has the same shape. A record that no
 analyzed artifact matches is counted as the analysis input-coverage omission
 `native-js-observation-unmatched`; it is never attached by URL or by guessing.
+A self call has several anchors, listed as `location.read_anchor_offsets` (VM
+detector producer 1.16.0); a record at any of them is that self call's. In a
+self call the loop function reads the first handler and each handler reads the
+next one before it returns, so every step after the first is an activation of
+its own whose parent is the loop's. Another armed interpreter that such a
+handler runs before its own read has `parent unknown`, because the handler's
+activation has not dispatched yet.
 Claims, nesting and the omissions are specified in
 [observed claims and nested guests](vm-opcode-workspace-v2.md#observed-claims-and-nested-guests).
 

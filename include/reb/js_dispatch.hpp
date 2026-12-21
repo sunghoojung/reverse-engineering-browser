@@ -14,11 +14,12 @@ namespace reb {
 // that text as UTF-16LE), source_length and anchor_offset. No argument,
 // receiver or string content is part of this record.
 //
-// Payload version 2 records every dispatch of up to 256 sites, each with a
-// u32 ordinal. Version 1, written by earlier builds, armed at most 8 sites and
-// recorded at most 64 dispatches per site and 256 per configuration; it stays
+// Payload version 3 adds the indexed read and compare chain shapes. Version 2,
+// with only the first two shapes, also recorded every dispatch of up to 256
+// sites, each with a u32 ordinal. Version 1, written by earlier builds, armed at most 8 sites and
+// recorded at most 64 dispatches per site and 256 per configuration. Both stay
 // readable.
-inline constexpr std::uint16_t kJsDispatchPayloadVersion = 2;
+inline constexpr std::uint16_t kJsDispatchPayloadVersion = 3;
 inline constexpr std::size_t kJsDispatchSiteLimit = 256;
 inline constexpr std::size_t kJsDispatchV1SiteLimit = 8;
 inline constexpr std::size_t kJsDispatchV1SampleBudget = 256;
@@ -27,6 +28,11 @@ inline constexpr std::size_t kJsDispatchV1SiteSampleBudget = 64;
 enum class JsDispatchShape : std::uint8_t {
   kSwitch = 1,
   kIndexedCall = 2,
+  // t[k] read as a value. The record names the handler the read picked and
+  // does not say that it was called.
+  kIndexedRead = 3,
+  // The first test of an if ladder on one variable.
+  kCompareChain = 4,
 };
 
 enum class JsDispatchSelectorKind : std::uint8_t {
@@ -66,7 +72,7 @@ struct JsDispatchObservationPayload final {
   std::uint32_t handler_end = 0;
   std::uint32_t activation_id = 0;
   std::uint32_t parent_activation_id = 0;
-  // Version 2: this dispatch's ordinal among the site's dispatches in its
+  // Versions 2 and 3: this dispatch's ordinal among the site's dispatches in its
   // configuration, from 0. A missing ordinal is a dropped record. Version 1
   // held the per-site index in the low 16 bits and the per-configuration
   // index in the high 16 bits.
@@ -161,15 +167,20 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
 // envelope so other boundaries can reuse them.
 [[nodiscard]] inline bool IsValidJsDispatchObservationPayload(
     const JsDispatchObservationPayload& value) noexcept {
-  const bool switch_shape = value.shape == static_cast<std::uint8_t>(JsDispatchShape::kSwitch);
-  const bool indexed_shape =
-      value.shape == static_cast<std::uint8_t>(JsDispatchShape::kIndexedCall);
+  // Only a shape that picks a function names one.
+  const bool handler_shape =
+      value.shape == static_cast<std::uint8_t>(JsDispatchShape::kIndexedCall) ||
+      value.shape == static_cast<std::uint8_t>(JsDispatchShape::kIndexedRead);
+  const auto last_shape = static_cast<std::uint8_t>(
+      value.protocol_version == kJsDispatchPayloadVersion ? JsDispatchShape::kCompareChain
+                                                          : JsDispatchShape::kIndexedCall);
   // Version 1 also bounded the slot and both packed indexes.
   const bool version = value.protocol_version == kJsDispatchPayloadVersion ||
+                       value.protocol_version == 2 ||
                        (value.protocol_version == 1 && value.site_slot < kJsDispatchV1SiteLimit &&
                         (value.site_ordinal & 0xFFFFU) < kJsDispatchV1SiteSampleBudget &&
                         (value.site_ordinal >> 16U) < kJsDispatchV1SampleBudget);
-  if (!version || value.payload_size != 128 || (!switch_shape && !indexed_shape) ||
+  if (!version || value.payload_size != 128 || value.shape < 1 || value.shape > last_shape ||
       value.selector_kind < 1 || value.selector_kind > 9 ||
       (value.flags & ~kJsDispatchKnownFlags) != 0 || value.script_id == 0 ||
       value.source_length == 0 || value.anchor_offset >= value.source_length ||
@@ -181,7 +192,7 @@ static_assert(offsetof(JsDispatchObservationPayload, reserved) == 80);
        value.selector_low32 != 0))
     return false;
   if ((value.flags & kJsDispatchHandlerSpan) != 0) {
-    if (!indexed_shape || value.handler_script_id == 0 || value.handler_start >= value.handler_end)
+    if (!handler_shape || value.handler_script_id == 0 || value.handler_start >= value.handler_end)
       return false;
   } else if (value.handler_script_id != 0 || value.handler_start != 0 || value.handler_end != 0) {
     return false;

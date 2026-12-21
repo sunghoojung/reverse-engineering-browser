@@ -41,7 +41,7 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 4294967294,
-          "description": "UTF-16 code-unit offset of the switch keyword or of the [ that opens the callee's computed member, in the decoded script text."
+          "description": "UTF-16 code-unit offset, in the decoded script text, of the switch keyword, of the [ that opens the computed member an indexed call calls or an indexed read reads, or of the compared variable in the first test of a compare chain."
         },
         "artifact_id": {
           "type": "string",
@@ -60,7 +60,8 @@
           "description": "UTF-8 location.byte_offset of the static site in the artifact. Provenance only."
         },
         "shape": {
-          "enum": ["switch", "indexed-call"]
+          "enum": ["switch", "indexed-call", "indexed-read", "compare-chain"],
+          "description": "Browsers built before V8 patch 0034 know only switch and indexed-call and refuse a file that names another shape; the launcher leaves those sites out for them."
         },
         "source_length": {
           "type": "integer",

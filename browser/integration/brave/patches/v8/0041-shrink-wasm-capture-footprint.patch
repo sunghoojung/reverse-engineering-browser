@@ -12,10 +12,10 @@ index d1d569ff9e8e12f4dd479873ef3ffd3e5a9d5e8d..c92beed7e995782624fb14e52842ae68
        "wasm/test-liftoff-inspection.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..2a106954232f1ae961caaba89dfcfd68891206cc
+index 0000000000000000000000000000000000000000..ed9fb963a9ff526b9c44ff76cbe77f3d8bdcb3e3
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
-@@ -0,0 +1,206 @@
+@@ -0,0 +1,210 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -125,13 +125,17 @@ index 0000000000000000000000000000000000000000..2a106954232f1ae961caaba89dfcfd68
 +// (module (func (export "f") (param i32) (result i32)
 +//   block local.get 0 i32.eqz br_if 0 end
 +//   local.get 0 i32.const 3 i32.add))
-+// The branch does nothing but keep V8 from inlining the body.
-+constexpr const char kHostLoop[] =
-+    "const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
-+    "[0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,"
-+    "10,17,1,15,0,2,64,32,0,69,13,0,11,32,0,65,3,106,11]))).exports.f;"
-+    "(function run(n) { let a = 0; for (let i = 0; i < n; i++) a = f(a);"
-+    "return a; })";
++// The branch does nothing but keep V8 from inlining the body. The last byte, a
++// custom section's, makes each mode's module its own: V8 would share the code
++// of an equal one, and so the probes it was compiled with.
++std::string HostLoop(int mode) {
++  return "const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
++         "[0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,"
++         "10,17,1,15,0,2,64,32,0,69,13,0,11,32,0,65,3,106,11,"
++         "0,3,1,120," + std::to_string(mode) + "]))).exports.f;"
++         "(function run(n) { let a = 0; for (let i = 0; i < n; i++) a = f(a);"
++         "return a; })";
++}
 +
 +}  // namespace
 +
@@ -164,7 +168,7 @@ index 0000000000000000000000000000000000000000..2a106954232f1ae961caaba89dfcfd68
 +    LocalContext env;
 +    v8::Isolate* isolate = env.isolate();
 +    v8::HandleScope handles(isolate);
-+    v8::Local<v8::Function> run = CompileRun(kHostLoop).As<v8::Function>();
++    v8::Local<v8::Function> run = CompileRun(HostLoop(mode).c_str()).As<v8::Function>();
 +    InstallExecution(isolate, mode == 2);
 +    entries = outermost_entries = 0;
 +    v8::Local<v8::Value> steps = v8::Integer::New(isolate, kSteps);

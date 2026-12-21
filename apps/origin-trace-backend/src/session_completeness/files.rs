@@ -196,6 +196,12 @@ fn partial_streams(artifacts: &Path) -> u64 {
         .count() as u64
 }
 
+/// The launcher's configuration beside `store`.
+pub fn configuration(store: &Path) -> Record {
+    let directory = store.parent().unwrap_or(Path::new("."));
+    json_record(&directory.join(CONFIGURATION_FILE), CONFIGURATION_BYTES)
+}
+
 /// The folder of `store`, with the artifact store at `artifacts`. The store's
 /// manifest is read until `deadline`, and the blobs it names are read back
 /// as well when `verify` is set.
@@ -207,7 +213,7 @@ pub fn read(store: &Path, artifacts: &Path, verify: bool, deadline: Instant) -> 
     Files {
         broker_stop: json_record(&sidecar_path(store, BROKER_STOP_SUFFIX), STOP_RECORD_BYTES),
         receiver_stop: json_record(&artifacts.join(RECEIVER_STOP_FILE), STOP_RECORD_BYTES),
-        configuration: json_record(&directory.join(CONFIGURATION_FILE), CONFIGURATION_BYTES),
+        configuration: configuration(store),
         clears: clears(&sidecar_path(store, CLEAR_JOURNAL_SUFFIX)),
         events_bytes: std::fs::metadata(store)
             .ok()

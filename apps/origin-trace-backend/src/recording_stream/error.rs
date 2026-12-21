@@ -37,6 +37,9 @@ pub enum Reason {
     /// The index beside the stream cannot be used; it is rebuilt from the
     /// stream, which stays the only authority.
     Index,
+    /// The index has grown since the read this one goes on from, and what it
+    /// says about the place asked for has changed.
+    Changed,
 }
 
 impl Reason {
@@ -56,6 +59,7 @@ impl Reason {
             Reason::UnknownKind => "unknown_kind",
             Reason::Limit => "limit",
             Reason::Index => "index",
+            Reason::Changed => "changed",
         }
     }
 }

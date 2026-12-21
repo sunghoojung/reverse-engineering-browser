@@ -7,15 +7,18 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <bit>
 #include <cassert>
 #include <cerrno>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <iostream>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -34,6 +37,8 @@
 #include "brave/components/reverse_engineering_browser/common/native_vm_finding.h"
 #include "brave/components/reverse_engineering_browser/common/page_guest_dispatch.h"
 #include "reb/wasm_dispatch.hpp"
+#include "src/wasm/reb-wasm-dispatch-skip.h"
+#include "v8/include/v8-native-wasm-dispatch.h"
 // clang-format on
 
 std::atomic<std::uint64_t> allocations{0};
@@ -2640,6 +2645,7 @@ void NativeWasmExecutionOutcomes() {
 #include "source_storage_tests.h"
 #include "wasm_backlog_tests.h"
 #include "wasm_module_record_tests.h"
+#include "wasm_skip_tests.h"
 
 // With no session the per-event hooks a renderer thread reaches make no
 // thread state: nothing is allocated on a thread that never saw capture.
@@ -2745,6 +2751,8 @@ int main() {
   Run<&NativeWasmExecutionOutcomes>();
   Run<&NativeWasmModuleBacklogIsCoalesced>();
   Run<&NativeWasmBacklogIdentityKeepsAFarOffset>();
+  Run<&NativeWasmSkipsLeaveTheSameRecords>();
+  Run<&NativeWasmSkipsEndFromAnotherThread>();
   Run<&NativeGuestModuleBacklogIsCoalesced>();
   Run<&NativeWasmCreditReturnsOnEveryRefusal>();
   Run<&NativeGuestCreditReturnsOnEveryRefusal>();

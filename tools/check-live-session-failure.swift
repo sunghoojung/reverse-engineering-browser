@@ -484,7 +484,7 @@ enum LiveSessionFailureChecks {
     // Every option replaces an inherited switch, and the profile and duration
     // never come from the environment.
     let panelEnvironment = ["REB_NATIVE_REQUEST_STACKS": "0", "REB_FRESH_PROFILE": "1", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-      "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "1"]
+      "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "1", "REB_BRAVE_COMPONENTS": "/lists"]
     let chosenDefaults = LiveSessionCoordinator.captureDefaults(
       environment: panelEnvironment, content: LiveCaptureContent.resolve(environment: panelEnvironment, mode: .content, modeChosen: true),
       options: optionDefaults)
@@ -492,6 +492,7 @@ enum LiveSessionFailureChecks {
       && chosenDefaults["REB_CAPTURE_BROWSER_INTERNAL"] == "0" && chosenDefaults["REB_NATIVE_DEBUGGER"] == "0"
       && chosenDefaults["REB_COMPLETE_RECORDING"] == "0",
       "the panel's options replace inherited switches")
+    precondition(chosenDefaults["REB_BRAVE_COMPONENTS"] == nil, "a make live session's filter lists reach a session the app starts")
     // A complete recording start carries request content in Content mode and
     // the full set in the environment the launcher reads, whatever is inherited.
     let completeEnvironment = ["REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "8", "REB_NATIVE_REQUEST_STACKS": "0"]

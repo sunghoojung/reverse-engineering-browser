@@ -57,10 +57,37 @@ enum Operand {
     Other,
 }
 
+/// One operand of a bytecode as a value analysis reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// A register the bytecode reads, by its operand value.
+    Reg(i64),
+    /// A register it writes.
+    RegOut(i64),
+    /// An immediate, a constant-pool index or a context slot.
+    Value(i64),
+    /// Which feedback slot it keeps its counters in: says nothing about what
+    /// it computes.
+    Slot,
+    /// More than one register, or a kind this reader has no name for.
+    Other,
+}
+
+/// Registers one operand names: `count` of them, the first by its operand
+/// value and each next one a value lower.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Registers {
+    pub first: i64,
+    pub count: u32,
+    pub read: bool,
+    pub written: bool,
+}
+
 #[derive(Clone, Debug)]
 struct OpInfo {
     name: String,
     operands: Vec<Operand>,
+    types: Vec<String>,
     sizes: [Vec<u8>; 3],
     class: JClass,
     /// The constant form of a jump takes its distance from the pool.
@@ -172,6 +199,7 @@ impl BytecodeTable {
             ops[op.id as usize] = Some(OpInfo {
                 name: op.name,
                 operands,
+                types: op.operands,
                 sizes: [a, b, c],
                 class,
                 through_pool,
@@ -236,6 +264,7 @@ pub struct JsCode {
     pub parameters: u32,
     pub registers: u32,
     pub bytecode_len: u32,
+    bytes: Vec<u8>,
 }
 
 fn le32(bytes: &[u8], at: usize) -> Result<u32> {
@@ -453,6 +482,7 @@ impl JsCode {
             parameters,
             registers,
             bytecode_len: code_bytes as u32,
+            bytes: code.to_vec(),
         })
     }
 
@@ -464,6 +494,105 @@ impl JsCode {
             .get(offset as usize)
             .copied()
             .filter(|o| *o != u32::MAX)
+    }
+
+    /// The operands of the bytecode at `ordinal`: type, value, and value read
+    /// as a signed number.
+    fn operands<'t>(
+        &self,
+        ordinal: u32,
+        table: &'t BytecodeTable,
+    ) -> impl Iterator<Item = (&'t str, u64, i64)> {
+        let insn = &self.insns[ordinal as usize];
+        let scale = if insn.op_offset == insn.offset {
+            0
+        } else if table.name(self.bytes[insn.offset as usize]) == "Wide" {
+            1
+        } else {
+            2
+        };
+        let mut at = insn.op_offset as usize + 1;
+        table.ops[insn.opcode as usize]
+            .iter()
+            .flat_map(move |info| info.types.iter().zip(&info.sizes[scale]))
+            .map(move |(name, size)| {
+                let size = *size as usize;
+                let mut raw = [0u8; 8];
+                raw[..size].copy_from_slice(&self.bytes[at..at + size]);
+                at += size;
+                let word = u64::from_le_bytes(raw);
+                let shift = 64 - 8 * size as u32;
+                let signed = if size == 0 {
+                    0
+                } else {
+                    ((word << shift) as i64) >> shift
+                };
+                (name.as_str(), word, signed)
+            })
+    }
+
+    /// The operands of the bytecode at `ordinal`. `table` is the one the code
+    /// was parsed with.
+    pub fn uses(&self, ordinal: u32, table: &BytecodeTable) -> Vec<Use> {
+        self.operands(ordinal, table)
+            .map(|(name, word, signed)| match name {
+                "Reg" => Use::Reg(signed),
+                "RegOut" => Use::RegOut(signed),
+                "FeedbackSlot" => Use::Slot,
+                "Imm" => Use::Value(signed),
+                other if other.starts_with("Reg") => Use::Other,
+                _ => Use::Value(word as i64),
+            })
+            .collect()
+    }
+
+    /// The registers the operands of the bytecode at `ordinal` name.
+    pub fn registers(&self, ordinal: u32, table: &BytecodeTable) -> Vec<Registers> {
+        let mut found: Vec<Registers> = Vec::new();
+        let mut list = None;
+        for (name, word, signed) in self.operands(ordinal, table) {
+            if name == "RegCount" {
+                // It counts the list it follows.
+                if let Some(at) = list.take() {
+                    let list: &mut Registers = &mut found[at];
+                    list.count = word.min(u32::MAX as u64) as u32;
+                }
+                continue;
+            }
+            let Some(kind) = name.strip_prefix("Reg") else {
+                continue;
+            };
+            if kind.ends_with("List") {
+                list = Some(found.len());
+            }
+            found.push(Registers {
+                first: signed,
+                count: match kind {
+                    k if k.ends_with("Pair") => 2,
+                    k if k.ends_with("Triple") => 3,
+                    _ => 1,
+                },
+                read: !kind.starts_with("Out"),
+                written: kind.contains("Out"),
+            });
+        }
+        found
+    }
+
+    /// Where control can go after the bytecode at `ordinal` when it does not
+    /// throw.
+    pub fn next(&self, ordinal: u32, out: &mut Vec<u32>) {
+        let insn = &self.insns[ordinal as usize];
+        match insn.class {
+            JClass::Plain | JClass::TraceEnter => out.push(ordinal + 1),
+            JClass::Jump | JClass::JumpLoop => out.push(insn.a),
+            JClass::JumpIf => out.extend([ordinal + 1, insn.a]),
+            JClass::Switch => {
+                out.push(ordinal + 1);
+                out.extend((0..insn.b).filter_map(|i| self.switch_target(ordinal, i).ok()));
+            }
+            _ => {}
+        }
     }
 
     /// The target of table entry `index` of the switch at `ordinal`.

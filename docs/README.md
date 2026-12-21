@@ -48,6 +48,8 @@ skills under `.agents/skills/`.
   the v0.6.0 build-day runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
+- [Filter lists for one session](development/brave-filter-lists.md): Shields'
+  lists in a `make live` session, what they change, and how a session records them
 - [Parity with the official Brave](development/brave-parity.md): what a page
   can tell apart, how to measure it again, and how to keep
   the pin current

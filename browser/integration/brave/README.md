@@ -707,6 +707,12 @@ is copied; `0022` adds the direct-caller arguments on the document observation;
 `0024` installs the jitless and left-Liftoff callback after `0023`. See
 [wire contract and verification limits](../../../protocol/native-wasm-dispatch-v1.md).
 
+V8 patch `0037` lets the generated code skip an execution that the renderer sink
+would only count. The sink decides (`SkipNativeWasmSite`), and
+`native_probe_transport.cc` gives it V8's counters and the IO-thread timer, so no
+Chromium patch is needed. See
+[the cost of an execution that is not kept](../../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept).
+
 `call_indirect` and `return_call_indirect` dispatch has a separate opt-in:
 `REB_NATIVE_WASM_CALL_INDIRECT=1`, or `--js-flags=--reb-wasm-call-indirect-dispatch`.
 Each record names the table slot and, when the entry is a function of the same
@@ -871,6 +877,16 @@ events and promise settlements so a reader can tell what the browser was doing
 compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
+
+V8 patch `0032` changes nothing that V8 records: it holds test programs only.
+`test-reb-dispatch.cc` records twenty small programs: nineteen interpreters of
+one guest program, one per way of picking the next handler (a `switch`, a table
+of functions, handlers that return the next one, `if` ladders, glued handlers, a
+Wasm `br_table`, a Wasm `call_indirect`, handlers that leave their work to
+another function with a tail call, and others), and one that is no interpreter. An executor in C++ runs the same guest program and
+leaves the numbers it ran, in order, in `dispatch.txt` beside each stream. The
+job that reads the recordings back must find the dispatcher and that exact order
+from the stream alone.
 
 V8 patch `0033` adds only tests, `test-reb-replay-values`: they replay the
 recording of a small guest VM in JavaScript or Wasm and read its state at every

@@ -184,7 +184,14 @@ fn agent_session_options_are_named_never_inherited() {
         json!({"source":"launcher","request_content":true,
             "canvas_images":false,"request_stacks":true,"document_start":"permitted",
             "js_invocation":{"state":"armed","live":false,"count":1,"digests":false},
-            "wasm_sampling":null,"native_debugger":false,"complete_recording":false})
+            "wasm_sampling":null,"native_debugger":false,"complete_recording":false,
+            "shields_lists":{"state":"unknown","default_list_version":null,
+                "default_list_sha256":null,"components":0}})
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4242").join("lists")).unwrap(),
+        "unset\n",
+        "filter lists in the caller's environment reach no agent session"
     );
     assert_eq!(
         std::fs::read_to_string(fixture.session("4242").join("live")).unwrap(),

@@ -96,6 +96,10 @@ def check_context(run: Run) -> None:
             "request_stacks": run.kind != "no-stacks", "document_start": "permitted"}
     problems = [f"capture_options.{key} {options.get(key)!r}, expected {value!r}"
                 for key, value in want.items() if options.get(key) != value]
+    # Filter lists would block some of the fixtures, on the Macs that have them.
+    lists = (options.get("shields_lists") or {}).get("state")
+    if lists != "off":
+        problems.append(f"capture_options.shields_lists.state {lists!r}, expected 'off'")
     # Content capture has no limits to report; a backend that names them is stale.
     if "content_limits" in options:
         problems.append(f"capture_options.content_limits {options['content_limits']}, expected none")

@@ -4,8 +4,8 @@ use super::{
     cursor::Item,
     error::{Reason, Result, StreamError},
     walk::{
-        CALLING, EMITTED, FLIGHT, FRESH, Frame, FrameKind, HOST, Leave, Micro, Prog, RET_BIT, Sink,
-        TAIL, Walker, counts_as_wasm, desync, halt_on, route,
+        CALLED, CALLING, EMITTED, FLIGHT, FRESH, Frame, FrameKind, HOST, Leave, Micro, Prog,
+        RET_BIT, Sink, TAIL, Walker, counts_as_wasm, desync, halt_on, route,
     },
     walk_js::Goal,
     wasm_map::{RET, WKind},
@@ -123,6 +123,9 @@ impl<'a> Walker<'a> {
         // A function that was never defined is found before it is entered.
         self.js_code(&frame)?;
         let caller = self.frames.last().copied();
+        if let Some(top) = self.frames.last_mut() {
+            top.flags |= CALLED;
+        }
         self.frames.push(frame);
         halt_on!(s.enter(self, caller.as_ref(), &frame));
         Ok(Prog::Go)
@@ -146,6 +149,9 @@ impl<'a> Walker<'a> {
         };
         self.wasm_code(&frame)?;
         let caller = self.frames.last().copied();
+        if let Some(top) = self.frames.last_mut() {
+            top.flags |= CALLED;
+        }
         self.frames.push(frame);
         self.wasm_frames += 1;
         halt_on!(s.enter(self, caller.as_ref(), &frame));

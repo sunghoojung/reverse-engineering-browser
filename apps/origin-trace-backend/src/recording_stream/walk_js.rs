@@ -14,7 +14,7 @@ use super::{
     cursor::Item,
     error::{Reason, Result, StreamError},
     js_code::JClass,
-    walk::{Bit, EMITTED, FLIGHT, Flow, Leave, Micro, PARKED, Prog, Sink, Walker, desync},
+    walk::{Bit, CALLED, EMITTED, FLIGHT, Flow, Leave, Micro, PARKED, Prog, Sink, Walker, desync},
     words::{SWITCH_NONE, kind},
 };
 
@@ -105,7 +105,7 @@ impl<'a> Walker<'a> {
             if f.flags & FLIGHT != 0 {
                 return Err(desync(self, "a frame that threw goes on"));
             }
-            f.flags &= !EMITTED;
+            f.flags &= !(EMITTED | CALLED);
             f.pc += 1;
             self.set_top(f);
         }

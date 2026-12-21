@@ -350,6 +350,15 @@ std::uint64_t ChunkWriter::Resume(std::string& damage, const std::vector<ChunkRe
     const int descriptor = open(path.c_str(), O_RDWR | O_CLOEXEC);
     ChunkHeader header{};
     struct stat info {};
+    // A recorder killed between making a chunk file and writing its header
+    // leaves a file that holds no word. Every word it was made for is still in
+    // the ring, because the ring counts a word as stored only after the write,
+    // so the file goes and the chunk is made again.
+    if (last && descriptor >= 0 && fstat(descriptor, &info) == 0 &&
+        info.st_size < static_cast<off_t>(kChunkHeaderBytes) && unlink(path.c_str()) == 0) {
+      close(descriptor);
+      break;
+    }
     if (descriptor < 0 || fstat(descriptor, &info) != 0 ||
         pread(descriptor, &header, sizeof(header), 0) != static_cast<ssize_t>(sizeof(header)) ||
         std::memcmp(header.magic, kChunkMagic, sizeof(kChunkMagic)) != 0 ||

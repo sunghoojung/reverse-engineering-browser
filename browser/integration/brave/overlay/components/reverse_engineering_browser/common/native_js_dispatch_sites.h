@@ -7,7 +7,6 @@
 #include <charconv>
 #include <cstdint>
 #include <initializer_list>
-#include <iterator>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -19,10 +18,12 @@ namespace reb {
 namespace native_js_dispatch_sites_detail {
 // The shape names a site file may use, or 0 for any other text.
 inline std::uint8_t Shape(const std::string* text) {
-  constexpr std::string_view kNames[] = {"switch", "indexed-call", "indexed-read", "compare-chain"};
-  for (std::uint8_t i = 0; text && i < std::size(kNames); ++i)
-    if (*text == kNames[i])
-      return static_cast<std::uint8_t>(i + 1);
+  std::uint8_t shape = 0;
+  for (const std::string_view name : {"switch", "indexed-call", "indexed-read", "compare-chain"}) {
+    ++shape;
+    if (text && *text == name)
+      return shape;
+  }
   return 0;
 }
 inline bool Keys(const base::DictValue& dict, std::initializer_list<std::string_view> keys) {

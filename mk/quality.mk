@@ -365,6 +365,7 @@ python-check: vm-lab-check
 	python3 tools/check-project-headers.py
 	python3 tools/check-live-acceptance-test.py
 	python3 tools/check-twin-runs-test.py
+	python3 tools/check-first-real-recording.py
 	python3 tools/check-macos-deployment-target.py --self-test
 	python3 tools/ci-scope-test.py
 	python3 tools/check-brave-parity-test.py

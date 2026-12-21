@@ -7,6 +7,9 @@ fn filtered_wasm_gap_is_a_policy_exclusion() {
     assert!(filtered.contains("excluded"));
     assert!(!filtered.contains("sampling budget"));
     assert!(gap_meaning("native_wasm_dispatch_function_budget_incomplete").contains("budget"));
+    // One worker's isolate can run out while the documents and the other
+    // workers of its process go on.
+    assert!(gap_meaning("native_js_dispatch_ids_exhausted").starts_with("One V8 isolate used"));
     let malformed = gap_meaning("native_wasm_dispatch_limit_or_invalid");
     assert!(malformed.contains("malformed"));
     assert!(!malformed.contains("sampling budget"));

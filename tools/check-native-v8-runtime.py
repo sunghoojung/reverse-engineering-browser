@@ -117,6 +117,11 @@ TEST_NAMES = [
     "test-reb-js-dispatch-reads/RebJsDispatchReadsAreInvisibleToThePage",
     "test-reb-js-dispatch-reads/RebJsDispatchReadsBytecodeLifetime",
     "test-reb-js-dispatch-reads/RebJsDispatchReadsAnchorOperand",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersKeepTheirOwnSitesAndRecords",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersFollowTheConfigurationAndEndWhole",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersTerminatedInsideADispatch",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersArmedLateReportAtTheNextCompile",
+    "test-reb-js-dispatch-workers/RebJsDispatchWorkersRefuseAnotherIsolatesCodeCache",
     "test-api/RebNativeJsInvocationDisabledAndUnarmedBytecodeIdentity",
     "test-api/RebNativeJsInvocationCompilePathOnlyForArmedScripts",
     "test-api/RebNativeJsInvocationArgumentsAndSynchronousSettlement",
@@ -518,6 +523,7 @@ def check_every_listed_test_file_runs():
         ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
         ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
         ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),
+        ("0040-observe-dispatch-in-worker-isolates.patch", "test-reb-js-dispatch-workers", 4),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")

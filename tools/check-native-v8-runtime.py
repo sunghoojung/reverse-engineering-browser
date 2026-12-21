@@ -218,6 +218,15 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
     "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
+    "test-reb-light-recording/RebLightInputsOfAHotLoopAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfOtherPathsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfHandwrittenProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfRandomProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfWasmImportsAtEachTier",
+    "test-reb-light-recording/RebLightStackOverflowDepthDependsOnTheTier",
+    "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
+    "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
+    "test-reb-light-recording/RebLightRecordingCostIsPrinted",
     "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
     "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
@@ -483,6 +492,7 @@ def check_every_listed_test_file_runs():
     for patch_name, test_file, least in (
         ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
+        ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
         ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()

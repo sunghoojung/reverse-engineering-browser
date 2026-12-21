@@ -872,6 +872,15 @@ recording of a small guest VM in JavaScript or Wasm and read its state at every
 dispatch through V8's debug interface, while the replay writes the same stream
 again. See [reading values from a replay](../../../docs/product/value-replay-v1.md).
 
+V8 patch `0035` adds only cctests (`test-reb-light-recording`). They ask whether
+the outside inputs can be recorded without the control-flow words while
+Sparkplug, Maglev and TurboFan run, so that a later replay adds the rest. Each
+program runs at each tier, its inputs are compared with the interpreter's, and
+the light stream is replayed with and without flow words. The tests start the
+recorder by hand; no flag, launcher option or reader knows such a recording. The
+job log holds the answers on the lines that begin with `REB_LIGHT_`: which input
+escapes at which tier, the replays and the cost.
+
 V8 patch `0036` adds only tests, `test-reb-replay-globals`: they replay a page that
 looks at its whole global on a global built from a dump of
 [`tools/global-shape`](../../../tools/global-shape/walk.js), whose walker the patch

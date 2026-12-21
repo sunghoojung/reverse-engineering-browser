@@ -1,0 +1,8 @@
+{
+  "name": "vm-benchmark-deps",
+  "private": true,
+  "dependencies": {
+    "js-virtualizer": "1.0.2",
+    "wasmoon": "1.16.0"
+  }
+}

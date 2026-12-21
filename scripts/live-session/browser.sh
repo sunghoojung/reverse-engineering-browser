@@ -10,6 +10,7 @@
 brave_arguments=(
   --user-data-dir="${profile_path}" \
   --disable-background-networking \
+  --disable-component-update \
   --disable-sync \
   --no-default-browser-check \
   --no-first-run \
@@ -20,14 +21,6 @@ brave_arguments=(
   --reb-category-mask="${category_mask}" \
   --reb-duration-seconds="${duration_seconds}"
 )
-# --disable-component-update also stops Brave from reading the components its
-# profile already holds. With prepared ones it is left out, and the updater is
-# pointed at an unused local port, since Brave's server would refuse it anyway.
-if [[ -n "${brave_components:-}" ]]; then
-  brave_arguments+=(--component-updater=url-source=http://127.0.0.1:9/)
-else
-  brave_arguments+=(--disable-component-update)
-fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   brave_arguments+=("--js-flags=${native_js_flags[*]}")
 fi

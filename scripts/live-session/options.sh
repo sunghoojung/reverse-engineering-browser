@@ -38,15 +38,6 @@ readonly token_path="${session_directory}/broker.token"
 # profile and wins over both.
 readonly fresh_profile="${REB_FRESH_PROFILE:-0}"
 readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${live_session_root%/*}/research-profiles}"
-# The filter lists of Shields, as folders the official Brave downloaded. Brave's
-# update server refuses a build without Brave's service key, so the research
-# browser has none of its own and a page finds that Shields blocks nothing.
-# tools/check-brave-parity.py components prepares the folder once
-# (docs/development/brave-parity.md). An empty value starts without them.
-brave_components="${REB_BRAVE_COMPONENTS-${HOME}/.config/origin-trace/brave-components}"
-if [[ -z "${REB_BRAVE_COMPONENTS:-}" && ! -d "${brave_components}" ]]; then
-  brave_components=""
-fi
 readonly native_console_directory="${session_directory}/native-console"
 readonly brave_cache_root="${REB_BRAVE_CACHE_ROOT:-}"
 readonly category_mask_setting="${REB_CAPTURE_CATEGORY_MASK:-4095}"
@@ -405,14 +396,6 @@ readonly profile_path profile_kind
 if [[ "${localhost_only}" != 0 && "${localhost_only}" != 1 ]]; then
   fail_live_session 2 "REB_LOCALHOST_ONLY must be 0 or 1."
 fi
-# A localhost-only session answers for its own fixtures, not for a visitor.
-if [[ "${localhost_only}" == 1 ]]; then
-  brave_components=""
-fi
-if [[ -n "${brave_components}" && ( "${brave_components}" != /* || ! -d "${brave_components}" ) ]]; then
-  fail_live_session 2 "REB_BRAVE_COMPONENTS must name an absolute folder of Brave components, or be empty."
-fi
-readonly brave_components
 if [[ "${embedded_session}" != 0 && "${embedded_session}" != 1 ]]; then
   fail_live_session 2 "REB_EMBEDDED_SESSION must be 0 or 1."
 fi

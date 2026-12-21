@@ -173,25 +173,6 @@ if [[ "${profile_kind}" != fresh ]] && profile_holder_pid="$(profile_holder)"; t
 fi
 trap - TERM INT
 
-# Copy each prepared component (<id>/<version>/manifest.json) the profile lacks.
-# Brave picks the newest version it finds in a profile and removes the others.
-# A copy is made beside its destination and renamed, so a stopped launch leaves
-# no half component behind for Brave to read.
-install_brave_components() {
-  local source="$1" profile="$2" manifest version target
-  for manifest in "${source}"/*/*/manifest.json; do
-    [[ -f "${manifest}" ]] || continue
-    version="${manifest%/manifest.json}"
-    target="${profile}/${version#"${source}/"}"
-    [[ ! -e "${target}" ]] || continue
-    rm -rf "${target}.partial" && mkdir -p "${target%/*}" &&
-      cp -R "${version}" "${target}.partial" && mv "${target}.partial" "${target}" || return 1
-  done
-}
-if [[ -n "${brave_components}" ]] && ! install_brave_components "${brave_components%/}" "${profile_path}"; then
-  fail_live_session 1 "Could not copy the Brave components in ${brave_components} into the browser profile ${profile_path}. Check free disk space, or start with REB_BRAVE_COMPONENTS= to go without them."
-fi
-
 # The project V8 flags are assembled before any helper starts, so a build that
 # cannot honor them is refused with nothing to stop and no window opened. Each
 # flag keeps the setting that requested it and the setting that turns it off.

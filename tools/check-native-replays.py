@@ -344,6 +344,10 @@ def check_browser_global(replays, program, folders, scratch):
     lines = compared.stdout.splitlines()
     assert compared.returncode in (0, 1) and lines, compared.stderr[-3000:]
     print("  " + lines[-1], flush=True)
+    # What is left: values the walker keeps only a digest of. The page is refused
+    # there by name. A new kind of difference is a change of the builder's.
+    other = [line for line in lines[:-1] if ': value: ["string",' not in line]
+    assert not other, (len(other), other[:20])
     answers = {}
     for folder in sorted(folders.iterdir()):
         if (folder / "global.json").is_file() or not folder.name.startswith(("dispatch-", "host-inputs-Replay-values")):

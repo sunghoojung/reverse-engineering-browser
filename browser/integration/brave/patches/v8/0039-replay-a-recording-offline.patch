@@ -485,10 +485,10 @@ index 00000000..fcec9dcd
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..775b2822
+index 00000000..7f07e2e8
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,847 @@
+@@ -0,0 +1,881 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -534,6 +534,12 @@ index 00000000..775b2822
 +bool NamesComeFirst(const std::string& name) {
 +  return name == "HTMLDocument" || name == "Document" ||
 +         name == "HTMLFormElement" || name == "DOMStringMap";
++}
++
++bool HasReadOnlyPrototype(const ShapeObject& object) {
++  const ShapeProperty* prototype = object.Find("prototype");
++  return prototype != nullptr && prototype->kind == "object" &&
++         (prototype->attributes & v8::ReadOnly) != 0;
 +}
 +
 +}  // namespace
@@ -892,6 +898,23 @@ index 00000000..775b2822
 +  }
 +}
 +
++// The constructor that the prototype object of the constructor |number| names,
++// or -1.
++int GlobalBuilder::OwnerOfThePrototypeOf(int number) const {
++  const ShapeProperty* prototype = shape_.objects[number].Find("prototype");
++  if (prototype == nullptr || prototype->object < 0) return -1;
++  const ShapeProperty* constructor =
++      shape_.objects[prototype->object].Find("constructor");
++  if (constructor == nullptr || constructor->object < 0) return -1;
++  const ShapeObject& owner = shape_.objects[constructor->object];
++  const ShapeProperty* back = owner.Find("prototype");
++  if (!owner.native || (owner.flags & 2) == 0 || back == nullptr ||
++      back->object != prototype->object) {
++    return -1;
++  }
++  return constructor->object;
++}
++
 +v8::Local<v8::FunctionTemplate> GlobalBuilder::TemplateOf(int number) {
 +  if (!templates_[number].IsEmpty()) return templates_[number].Get(isolate_);
 +  const ShapeObject& object = shape_.objects[number];
@@ -916,8 +939,18 @@ index 00000000..775b2822
 +  made->SetClassName(Text(object.function_name));
 +  ++functions_;
 +  if (constructs) {
++    // A second constructor for the objects of another, such as Option for those
++    // of HTMLOptionElement, has the prototype of the other.
++    const int owner = OwnerOfThePrototypeOf(number);
++    const bool shares = owner >= 0 && owner != number;
++    if (shares &&
++        (real_[owner].IsEmpty() || !templates_[owner].IsEmpty())) {
++      made->SetPrototypeProviderTemplate(TemplateOf(owner));
++    }
++    // Only a template can make this property read only.
++    if (HasReadOnlyPrototype(object)) made->ReadOnlyPrototype();
 +    const int parent = object.prototype;
-+    if (parent > 0 && shape_.objects[parent].native &&
++    if (!shares && parent > 0 && shape_.objects[parent].native &&
 +        (shape_.objects[parent].flags & 2) != 0 &&
 +        (real_[parent].IsEmpty() || !templates_[parent].IsEmpty())) {
 +      made->Inherit(TemplateOf(parent));
@@ -960,6 +993,7 @@ index 00000000..775b2822
 +      v8::ConstructorBehavior::kAllow);
 +  made->SetClassName(Text(object.function_name));
 +  ++functions_;
++  if (HasReadOnlyPrototype(object)) made->ReadOnlyPrototype();
 +  Behave(made->InstanceTemplate(), "", 0);
 +  templates_[number].Reset(isolate_, made);
 +  return made->InstanceTemplate();
@@ -1338,10 +1372,10 @@ index 00000000..775b2822
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..cebc0d71
+index 00000000..e79e312e
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,176 @@
+@@ -0,0 +1,177 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1470,6 +1504,7 @@ index 00000000..cebc0d71
 +  void MatchAll();
 +  void Behave(v8::Local<v8::ObjectTemplate> made, const std::string& name,
 +              int fields);
++  int OwnerOfThePrototypeOf(int number) const;
 +  v8::Local<v8::FunctionTemplate> TemplateOf(int number);
 +  bool Primitive(const ShapeProperty& property, v8::Local<v8::Value>* value);
 +  v8::Local<v8::Object> PlainObject(int number);
@@ -7295,7 +7330,7 @@ index 4a0a1aeb..28bd340d 100644
    i::FlagScope<bool> lazy_source_positions_;
  };
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..743c5871 100644
+index c40acf33..d3df3954 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -53,6 +53,9 @@
@@ -7807,7 +7842,16 @@ index c40acf33..743c5871 100644
    v8::Global<v8::Promise::Resolver> resolver_;
  };
  
-@@ -3362,836 +3259,50 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
+@@ -1915,6 +1812,8 @@ std::vector<CompileReport>* g_compile_reports = nullptr;
+ bool CompileReportsEnabled() { return true; }
+ 
+ void ObserveCompile(const v8::CompiledScript& script) {
++  // The scripts that DumpRecording runs once the test is done.
++  if (g_compile_reports == nullptr) return;
+   const Stream so_far = DecodeStream(g_host->Words());
+   size_t questions = 0;
+   for (const HostRecord* record : OfKind(so_far, reb::kRecordCallback)) {
+@@ -3362,836 +3261,50 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
  
  // --- Replay ----------------------------------------------------------------------------
  //
@@ -8674,7 +8718,7 @@ index c40acf33..743c5871 100644
    global->Set(isolate, "Counter", counter);
  }
  
-@@ -4204,6 +3315,7 @@ struct Scenario {
+@@ -4204,6 +3317,7 @@ struct Scenario {
  
  struct Outcome {
    std::vector<std::string> results;
@@ -8682,7 +8726,7 @@ index c40acf33..743c5871 100644
    Stream stream;
  };
  
-@@ -4221,6 +3333,7 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4221,6 +3335,7 @@ Outcome RunReal(const Scenario& scenario) {
    for (const std::string& source_text : scenario.sources) {
      outcome.results.push_back(host.Run(source_text));
    }
@@ -8690,7 +8734,7 @@ index c40acf33..743c5871 100644
    outcome.stream = host.Decode();
    // What the replay answers from is a real recording of an isolate with
    // embedder functions: the reader job reads it too. The replay's own stream
-@@ -4229,28 +3342,6 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4229,28 +3344,6 @@ Outcome RunReal(const Scenario& scenario) {
    return outcome;
  }
  
@@ -8719,7 +8763,7 @@ index c40acf33..743c5871 100644
  std::string Show(const HostRecord& record) {
    std::string text = "kind " + Hex(record.kind, 2) + " payload " +
                       Hex(record.payload, 12) + " words";
-@@ -4275,50 +3366,33 @@ void ShowStream(const Stream& stream, const char* why) {
+@@ -4275,50 +3368,33 @@ void ShowStream(const Stream& stream, const char* why) {
    std::fflush(stderr);
  }
  
@@ -8788,7 +8832,7 @@ index c40acf33..743c5871 100644
  }
  
  // A small deterministic generator, so a program is a function of its seed.
-@@ -4504,26 +3578,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
+@@ -4504,26 +3580,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
      CheckReplays(RandomScenario(seed));
    }
  }

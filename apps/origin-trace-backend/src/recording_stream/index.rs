@@ -691,9 +691,30 @@ impl Index {
             }
         }
         if !batch.bloom.is_empty() {
+            // At the end of the words, straight code runs on without a word of
+            // its own: this checkpoint took the place of the one the stretch
+            // began at, and the stretch before it is longer now.
+            let at: Option<i64> = tx
+                .query_row(
+                    "SELECT max(word) FROM checkpoint WHERE word < ?1",
+                    [snap.pos.word as i64],
+                    |r| r.get(0),
+                )
+                .map_err(sql)?;
+            let at = at.unwrap_or(0).min(batch.segment as i64);
+            let held: Option<Vec<u8>> = tx
+                .query_row("SELECT bloom FROM segment WHERE word = ?1", [at], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(sql)?;
+            let mut bits = batch.bloom.bits.clone();
+            for (bit, held) in bits.iter_mut().zip(held.unwrap_or_default()) {
+                *bit |= held;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO segment VALUES (?1, ?2)",
-                params![batch.segment as i64, &batch.bloom.bits[..]],
+                params![at, bits],
             )
             .map_err(sql)?;
         }

@@ -9,13 +9,20 @@ use super::{
     reference::{NO_CALLER, World},
 };
 use crate::recording_stream::{
+    build::build,
+    code_cache::CodeCache,
     dispatch::{Choice, Dispatcher, From, PageCursor},
-    error::Reason,
+    error::{Reason, Result},
+    index::Index,
     query::Item,
     reader::StreamReader,
+    source::{MemorySource, WordSource},
     walk::FuncKey,
 };
-use std::time::{Duration, Instant};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
 
 /// Builds the index as the service does, a slice of time after another.
 pub fn build_in_slices(reader: &StreamReader, slice: Duration) {
@@ -116,6 +123,53 @@ fn an_index_built_in_slices_holds_every_choice_and_every_run_of_a_site() {
     assert_eq!(steps(&sliced).len(), 400);
     assert_eq!(runs(&sliced, &best[0]), runs(&whole_reader, &best[0]));
     assert_eq!(runs(&sliced, &best[0]).len(), 400);
+}
+
+/// A stream that holds its first words until somebody has looked `looks` times,
+/// and then all of them: a producer that writes while a builder runs.
+struct Growing {
+    words: MemorySource,
+    held: u64,
+    looks: AtomicU64,
+}
+
+impl WordSource for Growing {
+    fn len(&self) -> u64 {
+        let left = self.looks.load(Ordering::Relaxed);
+        self.looks.store(left.saturating_sub(1), Ordering::Relaxed);
+        if left > 0 {
+            self.held
+        } else {
+            self.words.len()
+        }
+    }
+    fn read(&self, first: u64, out: &mut [u64]) -> Result<usize> {
+        self.words.read(first, out)
+    }
+}
+
+#[test]
+fn a_slice_of_the_builder_ends_though_the_stream_grows() {
+    let words = countdown(switch(), 3000).finish().0;
+    let total = words.len() as u64;
+    let source = Growing {
+        words: MemorySource(words),
+        held: total - 2000,
+        looks: AtomicU64::new(u64::MAX),
+    };
+    let folder = tempfile::tempdir().unwrap();
+    let mut index = Index::open(&folder.path().join("1.sqlite")).unwrap();
+    let codes = CodeCache::new();
+    let built = build(&source, &codes, &mut index, None).unwrap();
+    assert_eq!(built.words_read, total - 2000);
+    // The rest is written after the slice has looked once, or twice.
+    for looks in [1, 2] {
+        source.looks.store(looks, Ordering::Relaxed);
+        let slice = build(&source, &codes, &mut index, Some(Duration::ZERO)).unwrap();
+        assert!(slice.words_read < total - 1900, "{slice:?}");
+    }
+    let rest = build(&source, &codes, &mut index, None).unwrap();
+    assert!(rest.drained && rest.error.is_none(), "{rest:?}");
 }
 
 /// Many functions, each with a switch of its own that ran.

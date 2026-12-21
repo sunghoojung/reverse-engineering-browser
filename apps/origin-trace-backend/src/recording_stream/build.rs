@@ -70,8 +70,6 @@ struct BuildSink<'i> {
     /// Where the stretch being counted started.
     segment: u64,
     deadline: Option<Instant>,
-    /// Words the stream held when this call began.
-    end: u64,
     interval: u64,
     failed: Option<StreamError>,
     committed: Pos,
@@ -157,10 +155,9 @@ impl Sink for BuildSink<'_> {
             return Flow::Go;
         }
         let now = w.pos();
-        // The index holds one checkpoint per word, and a reader may stand at
-        // it: a second one in the same word would take its place. The end of
-        // the words has its own.
-        if now.word <= self.committed.word || now.word >= self.end {
+        // The index holds one checkpoint per word: a second one in the same
+        // word would take the place of the first.
+        if now.word <= self.committed.word {
             return Flow::Go;
         }
         let due = now.word.saturating_sub(self.committed.word) >= self.interval
@@ -281,7 +278,6 @@ pub fn build_every(
         new_functions: Vec::new(),
         segment: snapshot.pos.word,
         deadline: budget.map(|b| Instant::now() + b),
-        end: src.len(),
         interval: interval.max(1),
         failed: None,
         committed: snapshot.pos,

@@ -1,0 +1,1267 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 2728ed1..ae9735b 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -152,6 +152,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-random-number-generator.cc",
+     "test-reb-js-recording.cc",
+     "test-reb-recording.cc",
++    "test-reb-replay-globals.cc",
+     "test-reb-replay-values.cc",
+     "test-regexp.cc",
+     "test-sampler-api.cc",
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 0dd8316..c40acf3 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -20,6 +20,7 @@
+ #include <cstdio>
+ #include <cstdlib>
+ #include <cstring>
++#include <functional>
+ #include <iterator>
+ #include <map>
+ #include <memory>
+@@ -685,7 +686,12 @@ class RebHost final {
+             ExtraSetup extra = nullptr) {
+     v8::Isolate::Scope isolate_scope(isolate_);
+     v8::HandleScope handle_scope(isolate_);
+-    v8::Local<v8::ObjectTemplate> global = v8::ObjectTemplate::New(isolate_);
++    OpenGlobal(functions, extra, v8::ObjectTemplate::New(isolate_));
++  }
++
++  // The same with a template of the test's own.
++  void OpenGlobal(const std::vector<NamedCallback>& functions, ExtraSetup extra,
++                  v8::Local<v8::ObjectTemplate> global) {
+     for (const NamedCallback& function : functions) {
+       global->Set(isolate_, function.name,
+                   v8::FunctionTemplate::New(isolate_, function.callback));
+@@ -3388,6 +3394,13 @@ class Replayer final : public v8::NativeInputSource {
+     for (auto& entry : resolvers_) entry.second.Reset();
+   }
+ 
++  // Makes what the stream only names: an object of the embedder's (kHostObject,
++  // by the name of its constructor) or one of its functions (kFunction, by
++  // name). An empty handle leaves the entity to the replayer.
++  using Maker = std::function<v8::Local<v8::Value>(reb::EntityKind kind,
++                                                   const std::string& name)>;
++  void set_maker(Maker maker) { maker_ = std::move(maker); }
++
+   // Runs the scripts the stream's entries ask for, and plays what is left.
+   std::vector<std::string> RunMain() {
+     v8::Isolate::Scope isolate_scope(isolate_);
+@@ -3415,6 +3428,28 @@ class Replayer final : public v8::NativeInputSource {
+     }
+   }
+ 
++  // The getter of an interceptor or of a data property of the embedder, called
++  // by page code. False when the recorded one declined.
++  bool AnswerGetter(const v8::PropertyCallbackInfo<v8::Value>& info,
++                    int function) {
++    const HostRecord& call = NextCall(function);
++    BindCell(call.words[0], info.Holder());
++    const HostRecord* result = Play(true);
++    if (result == nullptr) FATAL("replay: a call with no return in the stream");
++    const uint64_t flags = result->payload >> 42;
++    if ((flags & 2) != 0) FATAL("replay: a return that is not replayable");
++    if ((flags & 4) != 0) return false;
++    size_t at = 0;
++    v8::HandleScope scope(isolate_);
++    v8::Local<v8::Value> value = Value(result->words, &at);
++    if ((flags & 1) != 0) {
++      isolate_->ThrowException(value);
++    } else {
++      info.GetReturnValue().Set(value);
++    }
++    return true;
++  }
++
+   v8::ModifyCodeGenerationFromStringsResult AnswerModify() {
+     const HostRecord& record = NextCallback(1);
+     size_t at = 0;
+@@ -3661,6 +3696,13 @@ class Replayer final : public v8::NativeInputSource {
+     const HostRecord& record = records()[definition->second.record];
+     const EntityRecord entity = ParseEntity(stream_, record);
+     v8::Local<v8::Context> context = Context();
++    if (maker_) {
++      v8::Local<v8::Value> made = maker_(entity.kind, Unquoted(entity.name));
++      if (!made.IsEmpty()) {
++        Bind(number, made);
++        return made;
++      }
++    }
+     switch (entity.kind) {
+       case reb::EntityKind::kObject: {
+         v8::Local<v8::Object> object = v8::Object::New(isolate_);
+@@ -3811,9 +3853,8 @@ class Replayer final : public v8::NativeInputSource {
+ 
+   // --- The walk ---
+ 
+-  // The page called the embedder: the next call of the stream, which names the
+-  // objects the page passed.
+-  void BeginCall(const Info& info, int function) {
++  // The page called the embedder: the next call of the stream.
++  const HostRecord& NextCall(int function) {
+     while (pos_ < records().size() &&
+            records()[pos_].kind != reb::kRecordCall) {
+       const HostRecord& record = records()[pos_];
+@@ -3831,7 +3872,12 @@ class Replayer final : public v8::NativeInputSource {
+       FATAL("replay: the page called function %d and the stream has no call",
+             function);
+     }
+-    const HostRecord& call = records()[pos_++];
++    return records()[pos_++];
++  }
++
++  // The same for a function, whose call names the objects the page passed.
++  void BeginCall(const Info& info, int function) {
++    const HostRecord& call = NextCall(function);
+     size_t at = 0;
+     BindCell(call.words[at], info.This());
+     SkipCell(call.words, &at);
+@@ -4069,6 +4115,7 @@ class Replayer final : public v8::NativeInputSource {
+   const Stream& stream_;
+   std::vector<std::string> sources_;
+   RebHost* host_ = nullptr;
++  Maker maker_;
+   v8::Isolate* isolate_ = nullptr;
+   size_t pos_ = 0;
+   size_t next_source_ = 0;
+diff --git a/test/cctest/test-reb-replay-globals.cc b/test/cctest/test-reb-replay-globals.cc
+new file mode 100644
+index 0000000..d11f585
+--- /dev/null
++++ b/test/cctest/test-reb-replay-globals.cc
+@@ -0,0 +1,1112 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Replaying a page whose global was built from a dump.
++//
++// A recording says what crossed between page and embedder. It does not say what
++// the page's global looks like: `typeof document`, `Object.keys(window)` and a
++// property descriptor cross nothing. These tests record a page of a small
++// embedder with interfaces shaped like a browser's, describe a fresh global of
++// that embedder with the walker of tools/global-shape, and replay the recording
++// on a global made from the description and none of the embedder's code.
++
++// The replayer and the readers of a stream are in the files of the tests before.
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
++#define REB_REPLAY_VALUES_INCLUDED
++#include "test/cctest/test-reb-replay-values.cc"
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name)                                        \
++  static void Test##Name();                                             \
++  CcTest register_test_##Name(Test##Name, __FILE__, #Name, true, false, \
++                              nullptr, nullptr);                        \
++  static void Test##Name()
++
++#include <array>
++#include <set>
++#include <sstream>
++#include <utility>
++
++#include "src/api/api-inl.h"
++#include "src/objects/property-descriptor.h"
++
++namespace {
++
++// --- The walker ------------------------------------------------------------------
++
++// tools/global-shape/walk.js, which describes the pages of a real browser. The
++// repository checks that the two are the same text.
++const char kWalker[] = R"JS(
++// Describes the shape of a JavaScript global: every object reached from it
++// through own properties and prototypes, and what each of their keys is.
++// It must run before any other script, in the page, frame or worker described.
++//
++// It holds names, kinds and digests, never a page or machine value. It reads
++// property descriptors, so it calls no getter, except the few named in GETTERS:
++// each gives back one browser object, whose shape is described and not its data.
++// docs/product/value-replay-v1.md says what the dump is for.
++//
++// One object is [class, prototype, flags, function, properties]:
++//   prototype   the number of another object, or null
++//   flags       1 callable, 2 constructor, 4 not extensible, 8 array
++//   function    null, or [name, length, text]; text is 1 when toString() says
++//               native code for that name, else a digest of the text
++//   properties  key, attributes and value, one after the other. Attributes are
++//               V8's: 1 read only, 2 not enumerable, 4 not configurable
++// A key that is a symbol starts with "@"; a string key that starts with "@" has
++// a second one. A value is the number of an object, or [kind, digest], or
++// ["get", getter, setter] for an accessor.
++'use strict';
++
++// A constant and not a function declaration, so that it is not itself a property
++// of the global.
++const describeGlobalShape = (root, options = {}) => {
++  const GETTERS = [
++    'document', 'navigator', 'location', 'history', 'screen', 'performance',
++    'crypto', 'caches', 'indexedDB', 'customElements', 'visualViewport',
++    'navigation', 'scheduler', 'trustedTypes', 'cookieStore', 'external',
++    'styleMedia', 'speechSynthesis', 'menubar', 'fonts', 'launchQueue',
++    'documentPictureInPicture', 'viewport', 'registration',
++  ];
++  const objects = [];
++  const numbers = new Map();
++  const queue = [];
++  const text = Function.prototype.toString;
++  const tag = Object.prototype.toString;
++
++  // 53 bits, for telling two values apart. It hides nothing from someone who
++  // can guess the value.
++  const digest = (string) => {
++    let a = 0xdeadbeef;
++    let b = 0x41c6ce57;
++    for (let at = 0; at < string.length; ++at) {
++      const unit = string.charCodeAt(at);
++      a = Math.imul(a ^ unit, 2654435761);
++      b = Math.imul(b ^ unit, 1597334677);
++    }
++    a = Math.imul(a ^ (a >>> 16), 2246822507) ^ Math.imul(b ^ (b >>> 13), 3266489909);
++    b = Math.imul(b ^ (b >>> 16), 2246822507) ^ Math.imul(a ^ (a >>> 13), 3266489909);
++    return (4294967296 * (2097151 & b) + (a >>> 0)).toString(36);
++  };
++  const isObject = (value) =>
++    (typeof value === 'object' && value !== null) || typeof value === 'function';
++  const keyText = (key) => typeof key === 'symbol' ? '@' + key.description
++    : key[0] === '@' ? '@' + key : key;
++  const number = (object) => {
++    let known = numbers.get(object);
++    if (known === undefined) {
++      known = numbers.size;
++      numbers.set(object, known);
++      queue.push(object);
++    }
++    return known;
++  };
++  const isConstructor = (object) => {
++    try {
++      Reflect.construct(Object, [], object);
++      return true;
++    } catch {
++      return false;
++    }
++  };
++  // A name of the interface, not of the page: these are kept as they are.
++  const isName = (key, owner) => key === Symbol.toStringTag ||
++    (typeof owner === 'function' && key === 'name');
++  const primitive = (value, key, owner, frozen) => {
++    const kind = value === null ? 'null' : typeof value;
++    if (kind === 'undefined' || kind === 'null') return [kind];
++    if (kind === 'symbol') return [kind, value.description];
++    if (kind === 'string' && isName(key, owner)) return [kind, digest(value), value];
++    // A replay needs the interface constants themselves. A dump that is only
++    // compared does not, so they are kept on request.
++    if (options.constants && frozen && kind !== 'string') {
++      return [kind, digest(String(value)), String(value)];
++    }
++    return [kind, digest(String(value))];
++  };
++  const describe = (object) => {
++    const callable = typeof object === 'function';
++    let about = null;
++    let flags = 0;
++    if (callable) {
++      flags |= isConstructor(object) ? 3 : 1;
++      const own = (key) => Object.getOwnPropertyDescriptor(object, key)?.value;
++      const name = own('name');
++      const length = own('length');
++      const source = text.call(object);
++      about = [
++        typeof name === 'string' ? name : null,
++        typeof length === 'number' ? length : null,
++        source === `function ${name}() { [native code] }` ? 1 : digest(source),
++      ];
++    }
++    if (!Object.isExtensible(object)) flags |= 4;
++    if (Array.isArray(object)) flags |= 8;
++    const properties = [];
++    for (const key of Reflect.ownKeys(object)) {
++      const found = Object.getOwnPropertyDescriptor(object, key);
++      if (found === undefined) {
++        properties.push(keyText(key), -1, ['gone']);
++        continue;
++      }
++      const accessor = 'get' in found;
++      const attributes = (accessor || found.writable ? 0 : 1) |
++        (found.enumerable ? 0 : 2) | (found.configurable ? 0 : 4);
++      let value;
++      if (accessor) {
++        value = ['get', found.get ? number(found.get) : null,
++          found.set ? number(found.set) : null];
++      } else if (isObject(found.value)) {
++        value = number(found.value);
++      } else {
++        value = primitive(found.value, key, object, (attributes & 5) === 5);
++      }
++      properties.push(keyText(key), attributes, value);
++    }
++    const prototype = Object.getPrototypeOf(object);
++    return [tag.call(object).slice(8, -1),
++      prototype === null ? null : number(prototype), flags, about, properties];
++  };
++  const drain = () => {
++    while (objects.length < queue.length) objects.push(describe(queue[objects.length]));
++  };
++
++  const roots = { global: number(root) };
++  drain();
++  // The global's own shape comes first, so these add to the end of the dump.
++  for (const name of options.getters ?? GETTERS) {
++    let holder = root;
++    while (holder !== null && !Object.hasOwn(holder, name)) {
++      holder = Object.getPrototypeOf(holder);
++    }
++    const getter = holder && Object.getOwnPropertyDescriptor(holder, name).get;
++    if (!getter) continue;
++    let value;
++    try {
++      value = getter.call(root);
++    } catch (error) {
++      roots[name] = String(error?.name);
++      continue;
++    }
++    roots[name] = isObject(value) ? number(value) : typeof value;
++    drain();
++  }
++  return {
++    schema: 'reb-global-shape-v1',
++    exposure: {
++      global: tag.call(root).slice(8, -1),
++      secure: root.isSecureContext === true,
++      isolated: root.crossOriginIsolated === true,
++    },
++    roots,
++    objects,
++  };
++};
++)JS";
++
++// Its result as lines, so that no reader of JSON is needed here.
++const char kDumpAsLines[] = R"JS(
++(function() {
++  const dump = describeGlobalShape(
++      globalThis, {constants: true, getters: ['document']});
++  const lines = [];
++  const put = (...values) => { for (const v of values) lines.push(String(v)); };
++  put(dump.objects.length);
++  for (const [name, prototype, flags, about, properties] of dump.objects) {
++    put(name, prototype === null ? -1 : prototype, flags, about ? 1 : 0);
++    if (about) put(about[0] ?? '', about[1] ?? 0, about[2]);
++    put(properties.length / 3);
++    for (let at = 0; at < properties.length; at += 3) {
++      const value = properties[at + 2];
++      put(properties[at], properties[at + 1]);
++      if (typeof value === 'number') put('object', value);
++      else if (value[0] === 'get') put('get', value[1] ?? -1, value[2] ?? -1);
++      else put(value[0], value.length > 2 ? 1 : 0, value.length > 2 ? value[2] : '');
++    }
++  }
++  const roots = Object.entries(dump.roots);
++  put(roots.length);
++  for (const [name, number] of roots) put(name, number);
++  return lines.join('\n');
++})()
++)JS";
++
++struct ShapeProperty {
++  std::string key;
++  int attributes = 0;
++  std::string kind;  // "object", "get", or the type of a primitive
++  int object = -1;   // the value, or the getter
++  int setter = -1;
++  bool known = false;  // whether the dump holds the primitive
++  std::string text;
++};
++
++struct ShapeObject {
++  std::string name;
++  int prototype = -1;
++  int flags = 0;
++  bool function = false;
++  std::string function_name;
++  int length = 0;
++  bool native = false;
++  std::vector<ShapeProperty> properties;
++
++  const ShapeProperty* Find(const std::string& key) const {
++    for (const ShapeProperty& property : properties) {
++      if (property.key == key) return &property;
++    }
++    return nullptr;
++  }
++};
++
++struct Shape {
++  std::vector<ShapeObject> objects;  // the global is number 0
++  std::vector<int> instances;        // objects a getter of the global gave
++};
++
++Shape ReadShape(const std::string& text) {
++  const std::vector<std::string> lines = Lines(text);
++  size_t at = 0;
++  auto word = [&]() -> const std::string& {
++    CHECK_LT(at, lines.size());
++    return lines[at++];
++  };
++  auto number = [&] { return std::atoi(word().c_str()); };
++  Shape shape;
++  shape.objects.resize(number());
++  for (ShapeObject& object : shape.objects) {
++    object.name = word();
++    object.prototype = number();
++    object.flags = number();
++    object.function = number() != 0;
++    if (object.function) {
++      object.function_name = word();
++      object.length = number();
++      object.native = word() == "1";
++    }
++    object.properties.resize(number());
++    for (ShapeProperty& property : object.properties) {
++      property.key = word();
++      property.attributes = number();
++      property.kind = word();
++      if (property.kind == "object") {
++        property.object = number();
++      } else if (property.kind == "get") {
++        property.object = number();
++        property.setter = number();
++      } else {
++        property.known = number() != 0;
++        property.text = word();
++      }
++    }
++  }
++  const int roots = number();
++  for (int k = 0; k < roots; ++k) {
++    const std::string name = word();
++    const int root = number();
++    if (name != "global") shape.instances.push_back(root);
++  }
++  CHECK_EQ(lines.size(), at);
++  return shape;
++}
++
++// --- The embedder ------------------------------------------------------------------
++
++// Five interfaces, a window whose chain has an object that answers for names,
++// interface objects that are made when first asked for, and one document.
++class LittleBrowser final {
++ public:
++  enum Interface { kEventTarget, kNode, kElement, kDocument, kWindow, kCount };
++
++  LittleBrowser() { g_browser = this; }
++  // Before the isolate goes.
++  void Close() {
++    for (auto& entry : interfaces_) entry.Reset();
++    document_.Reset();
++    g_browser = nullptr;
++  }
++
++  void Open(RebHost* host) {
++    v8::Isolate* isolate = host->isolate();
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handle_scope(isolate);
++    static const char* const kNames[] = {"EventTarget", "Node", "Element",
++                                         "Document", "Window"};
++    static const v8::FunctionCallback kConstructors[] = {
++        NoConstructor<0>, NoConstructor<1>, NoConstructor<2>, NoConstructor<3>,
++        NoConstructor<4>};
++    std::vector<v8::Local<v8::FunctionTemplate>> made;
++    for (int k = 0; k < kCount; ++k) {
++      v8::Local<v8::FunctionTemplate> interface =
++          v8::FunctionTemplate::New(isolate, kConstructors[k]);
++      interface->SetClassName(Str(isolate, kNames[k]));
++      interface->PrototypeTemplate()->Set(
++          v8::Symbol::GetToStringTag(isolate), Str(isolate, kNames[k]),
++          static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontEnum));
++      if (k != kWindow) interface->InstanceTemplate()->SetInternalFieldCount(1);
++      interfaces_[k].Reset(isolate, interface);
++      made.push_back(interface);
++    }
++    made[kNode]->Inherit(made[kEventTarget]);
++    made[kElement]->Inherit(made[kNode]);
++    made[kDocument]->Inherit(made[kNode]);
++
++    Operation(made[kEventTarget], "addEventListener", 2, AddEventListener);
++    Attribute(made[kNode]->PrototypeTemplate(), "nodeName", NodeName, nullptr);
++    Constant(made[kNode], "ELEMENT_NODE", 1);
++    Constant(made[kNode], "DOCUMENT_NODE", 9);
++    Operation(made[kNode], "contains", 1, Contains);
++    Attribute(made[kDocument]->PrototypeTemplate(), "title", Title, SetTitle);
++    Operation(made[kDocument], "createElement", 1, CreateElement);
++    // On the object itself, which no page can take away.
++    Attribute(made[kDocument]->InstanceTemplate(), "location", Location,
++              nullptr, v8::DontDelete);
++    Constant(made[kWindow], "TEMPORARY", 0);
++
++    v8::Local<v8::ObjectTemplate> global = made[kWindow]->InstanceTemplate();
++    Attribute(global, "window", WindowSelf, nullptr, v8::DontDelete);
++    Attribute(global, "document", DocumentOf, nullptr, v8::DontDelete);
++    Attribute(global, "name", Name, SetName);
++    static const v8::AccessorNameGetterCallback kLazy[] = {
++        Lazy<0>, Lazy<1>, Lazy<2>, Lazy<3>, Lazy<4>};
++    for (int k = kCount - 1; k >= 0; --k) {
++      global->SetLazyDataProperty(Str(isolate, kNames[k]), kLazy[k],
++                                  v8::Local<v8::Data>(), v8::DontEnum);
++    }
++    global->Set(isolate, "report", Method(isolate, "report", 1, Report));
++    global->Set(isolate, "alert", Method(isolate, "alert", 0, Alert));
++    host->OpenGlobal({}, nullptr, global);
++
++    v8::Local<v8::Context> context = host->context();
++    v8::Context::Scope context_scope(context);
++    auto function = [&](int k) {
++      return made[k]->GetFunction(context).ToLocalChecked();
++    };
++    auto prototype = [&](int k) {
++      return function(k)
++          ->Get(context, Str(isolate, "prototype"))
++          .ToLocalChecked()
++          .As<v8::Object>();
++    };
++    for (int k : {kNode, kWindow}) {
++      function(k)->SetPrototype(context, function(kEventTarget)).Check();
++    }
++    for (int k : {kElement, kDocument}) {
++      function(k)->SetPrototype(context, function(kNode)).Check();
++    }
++    v8::Local<v8::ObjectTemplate> names = v8::ObjectTemplate::New(isolate);
++    names->Set(v8::Symbol::GetToStringTag(isolate),
++               Str(isolate, "WindowProperties"),
++               static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontEnum));
++    names->SetHandler(v8::NamedPropertyHandlerConfiguration(
++        NamedElement, nullptr, nullptr, nullptr, nullptr,
++        v8::Local<v8::Value>(), kNamesFlags));
++    v8::Local<v8::Object> named = names->NewInstance(context).ToLocalChecked();
++    named->SetPrototype(context, prototype(kEventTarget)).Check();
++    prototype(kWindow)->SetPrototype(context, named).Check();
++  }
++
++  // The names are looked at after the properties of the chain, and never for a
++  // symbol: what Blink asks for on a window.
++  static constexpr v8::PropertyHandlerFlags kNamesFlags =
++      static_cast<v8::PropertyHandlerFlags>(
++          static_cast<int>(v8::PropertyHandlerFlags::kNonMasking) |
++          static_cast<int>(v8::PropertyHandlerFlags::kOnlyInterceptStrings));
++
++ private:
++  static LittleBrowser* g_browser;
++
++  static v8::Local<v8::FunctionTemplate> Method(v8::Isolate* isolate,
++                                                const std::string& name,
++                                                int length,
++                                                v8::FunctionCallback callback) {
++    v8::Local<v8::FunctionTemplate> method = v8::FunctionTemplate::New(
++        isolate, callback, v8::Local<v8::Value>(), v8::Local<v8::Signature>(),
++        length, v8::ConstructorBehavior::kThrow);
++    method->SetClassName(Str(isolate, name.c_str()));
++    return method;
++  }
++  static void Operation(v8::Local<v8::FunctionTemplate> interface,
++                        const char* name, int length,
++                        v8::FunctionCallback callback) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    interface->PrototypeTemplate()->Set(
++        isolate, name, Method(isolate, name, length, callback));
++  }
++  static void Attribute(v8::Local<v8::ObjectTemplate> target, const char* name,
++                        v8::FunctionCallback getter,
++                        v8::FunctionCallback setter,
++                        v8::PropertyAttribute attributes = v8::None) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    v8::Local<v8::FunctionTemplate> set;
++    if (setter != nullptr) {
++      set = Method(isolate, std::string("set ") + name, 1, setter);
++    }
++    target->SetAccessorProperty(
++        Str(isolate, name),
++        Method(isolate, std::string("get ") + name, 0, getter), set,
++        attributes);
++  }
++  static void Constant(v8::Local<v8::FunctionTemplate> interface,
++                       const char* name, int value) {
++    v8::Isolate* isolate = v8::Isolate::GetCurrent();
++    const v8::PropertyAttribute attributes =
++        static_cast<v8::PropertyAttribute>(v8::ReadOnly | v8::DontDelete);
++    interface->Set(Str(isolate, name), v8::Integer::New(isolate, value),
++                   attributes);
++    interface->PrototypeTemplate()->Set(
++        Str(isolate, name), v8::Integer::New(isolate, value), attributes);
++  }
++
++  v8::Local<v8::Object> NewObject(v8::Isolate* isolate, int k) {
++    return interfaces_[k]
++        .Get(isolate)
++        ->InstanceTemplate()
++        ->NewInstance(isolate->GetCurrentContext())
++        .ToLocalChecked();
++  }
++
++  // The number is used, so that a linker cannot make one function of them all.
++  template <int k>
++  static void NoConstructor(const Info& info) {
++    info.GetReturnValue().Set(k);
++  }
++  template <int k>
++  static void Lazy(v8::Local<v8::Name>,
++                   const v8::PropertyCallbackInfo<v8::Value>& info) {
++    v8::Isolate* isolate = info.GetIsolate();
++    info.GetReturnValue().Set(g_browser->interfaces_[k]
++                                  .Get(isolate)
++                                  ->GetFunction(isolate->GetCurrentContext())
++                                  .ToLocalChecked());
++  }
++  // A form of the page with the name `namedForm`.
++  static v8::Intercepted NamedElement(
++      v8::Local<v8::Name> name,
++      const v8::PropertyCallbackInfo<v8::Value>& info) {
++    v8::Isolate* isolate = info.GetIsolate();
++    v8::String::Utf8Value text(isolate, name);
++    if (std::string(*text) != "namedForm") return v8::Intercepted::kNo;
++    info.GetReturnValue().Set(g_browser->NewObject(isolate, kElement));
++    return v8::Intercepted::kYes;
++  }
++  static void DocumentOf(const Info& info) {
++    v8::Isolate* isolate = info.GetIsolate();
++    if (g_browser->document_.IsEmpty()) {
++      g_browser->document_.Reset(isolate,
++                                 g_browser->NewObject(isolate, kDocument));
++    }
++    info.GetReturnValue().Set(g_browser->document_.Get(isolate));
++  }
++  static void WindowSelf(const Info& info) {
++    info.GetReturnValue().Set(info.GetIsolate()->GetCurrentContext()->Global());
++  }
++  static void CreateElement(const Info& info) {
++    info.GetReturnValue().Set(
++        g_browser->NewObject(info.GetIsolate(), kElement));
++  }
++  static void Text(const Info& info, const char* text) {
++    info.GetReturnValue().Set(Str(info.GetIsolate(), text));
++  }
++  static void NodeName(const Info& info) { Text(info, "#document"); }
++  static void Title(const Info& info) { Text(info, "a title of the page"); }
++  static void Location(const Info& info) { Text(info, "http://127.0.0.1/"); }
++  static void Name(const Info& info) { Text(info, "main"); }
++  static void SetTitle(const Info& info) { Ignore(info, 1); }
++  static void SetName(const Info& info) { Ignore(info, 2); }
++  static void AddEventListener(const Info& info) { Ignore(info, 3); }
++  static void Report(const Info& info) { Ignore(info, 4); }
++  static void Alert(const Info& info) { Ignore(info, 5); }
++  static void Contains(const Info& info) {
++    info.GetReturnValue().Set(info[0]->IsObject());
++  }
++  static void Ignore(const Info& info, int which) {
++    g_host->counter = g_host->counter * 7 + which;
++  }
++
++  v8::Global<v8::FunctionTemplate> interfaces_[kCount];
++  v8::Global<v8::Object> document_;
++};
++LittleBrowser* LittleBrowser::g_browser = nullptr;
++
++// --- A global from a dump --------------------------------------------------------------
++
++// What the dump cannot say and these rules add. Each is a fact about the
++// embedder's classes, the same on every page:
++//   the objects of this class answer for names (an interceptor),
++const char kAnswersForNames[] = "WindowProperties";
++//   an interface object on the global is made at its first use, which is a call
++//   of the embedder, and every object of an interface has one embedder field.
++
++template <int k>
++void ReplayLazy(v8::Local<v8::Name>,
++                const v8::PropertyCallbackInfo<v8::Value>& info) {
++  g_replayer->AnswerGetter(info, 1000 + k);
++}
++v8::Intercepted ReplayNamed(v8::Local<v8::Name>,
++                            const v8::PropertyCallbackInfo<v8::Value>& info) {
++  return g_replayer->AnswerGetter(info, 2000) ? v8::Intercepted::kYes
++                                              : v8::Intercepted::kNo;
++}
++
++constexpr int kMostFunctions = 64;
++constexpr int kMostInterfaces = 16;
++
++template <int... k>
++v8::FunctionCallback FunctionEntry(int at, std::integer_sequence<int, k...>) {
++  static const v8::FunctionCallback table[] = {ReplayFunction<100 + k>...};
++  CHECK_LT(at, static_cast<int>(sizeof...(k)));
++  return table[at];
++}
++template <int... k>
++v8::AccessorNameGetterCallback LazyEntry(int at,
++                                         std::integer_sequence<int, k...>) {
++  static const v8::AccessorNameGetterCallback table[] = {ReplayLazy<k>...};
++  CHECK_LT(at, static_cast<int>(sizeof...(k)));
++  return table[at];
++}
++
++// Completes a fresh context until its global has the shape of a dump. What V8
++// made itself is found by walking both together; the rest is made here, before
++// any page code runs, with every function answered from the recording. Reads go
++// through V8's own functions, because some reads of the API are records.
++class GlobalFromShape final {
++ public:
++  explicit GlobalFromShape(const Shape& shape)
++      : shape_(shape),
++        real_(shape.objects.size()),
++        templates_(shape.objects.size()) {}
++
++  // The template of the global is that of the function that made it.
++  void Open(RebHost* host) {
++    isolate_ = host->isolate();
++    v8::Isolate::Scope isolate_scope(isolate_);
++    v8::HandleScope handle_scope(isolate_);
++    const int prototype = shape_.objects[0].prototype;
++    CHECK_LE(0, prototype);
++    const ShapeProperty* constructor =
++        shape_.objects[prototype].Find("constructor");
++    CHECK_NOT_NULL(constructor);
++    host->OpenGlobal({}, nullptr,
++                     TemplateOf(constructor->object)->InstanceTemplate());
++    v8::Context::Scope context_scope(host->context());
++    Complete();
++  }
++
++  // The entities of a stream that are objects or functions of the embedder.
++  v8::Local<v8::Value> Make(reb::EntityKind kind, const std::string& name) {
++    if (kind != reb::EntityKind::kHostObject &&
++        kind != reb::EntityKind::kFunction) {
++      return v8::Local<v8::Value>();
++    }
++    for (size_t n = 0; n < templates_.size(); ++n) {
++      if (templates_[n].IsEmpty() || (shape_.objects[n].flags & 2) == 0 ||
++          shape_.objects[n].function_name != name) {
++        continue;
++      }
++      if (kind == reb::EntityKind::kFunction) return real_[n].Get(isolate_);
++      v8::Local<v8::Object> object = templates_[n]
++                                         .Get(isolate_)
++                                         ->InstanceTemplate()
++                                         ->NewInstance(Context())
++                                         .ToLocalChecked();
++      for (int instance : shape_.instances) {
++        if (shape_.objects[instance].name != name) continue;
++        real_[instance].Reset(isolate_, object);
++        Complete(instance);
++        break;
++      }
++      return object;
++    }
++    return v8::Local<v8::Value>();
++  }
++
++  // Before the isolate goes.
++  void Close() {
++    for (auto& entry : real_) entry.Reset();
++    for (auto& entry : templates_) entry.Reset();
++  }
++
++  int made() const { return functions_; }
++  int found() const { return found_; }
++
++ private:
++  struct RealProperty {
++    v8::Local<v8::Name> key;
++    std::string text;
++    int attributes = 0;
++    bool accessor = false;
++    v8::Local<v8::Value> value;  // or the getter
++    v8::Local<v8::Value> setter;
++  };
++
++  v8::Local<v8::Context> Context() { return isolate_->GetCurrentContext(); }
++  i::Isolate* internal() { return reinterpret_cast<i::Isolate*>(isolate_); }
++
++  // As the walker writes a key.
++  std::string KeyText(v8::Local<v8::Name> key) {
++    if (key->IsSymbol()) {
++      v8::Local<v8::Value> description =
++          key.As<v8::Symbol>()->Description(isolate_);
++      return std::string("@") + *v8::String::Utf8Value(isolate_, description);
++    }
++    const std::string text = *v8::String::Utf8Value(isolate_, key);
++    return !text.empty() && text[0] == '@' ? "@" + text : text;
++  }
++  v8::Local<v8::Name> KeyOf(const std::string& text) {
++    if (text == "@Symbol.toStringTag") {
++      return v8::Symbol::GetToStringTag(isolate_);
++    }
++    if (text == "@Symbol.iterator") return v8::Symbol::GetIterator(isolate_);
++    if (text.size() > 1 && text[0] == '@') {
++      CHECK_EQ('@', text[1]);
++      return Str(isolate_, text.c_str() + 1);
++    }
++    return Str(isolate_, text.c_str());
++  }
++
++  std::vector<RealProperty> OwnProperties(v8::Local<v8::Object> object) {
++    i::Isolate* isolate = internal();
++    i::DirectHandle<i::JSReceiver> receiver =
++        v8::Utils::OpenDirectHandle(*object);
++    i::DirectHandle<i::FixedArray> keys =
++        i::KeyAccumulator::GetKeys(isolate, receiver,
++                                   i::KeyCollectionMode::kOwnOnly,
++                                   i::ALL_PROPERTIES,
++                                   i::GetKeysConversion::kConvertToString)
++            .ToHandleChecked();
++    std::vector<RealProperty> properties;
++    const uint32_t count = keys->ulength().value();
++    for (uint32_t at = 0; at < count; ++at) {
++      i::DirectHandle<i::Name> key(i::Cast<i::Name>(keys->get(at)), isolate);
++      i::PropertyDescriptor descriptor;
++      CHECK(i::JSReceiver::GetOwnPropertyDescriptor(isolate, receiver, key,
++                                                    &descriptor)
++                .FromJust());
++      RealProperty property;
++      property.key = v8::Utils::ToLocal(key);
++      property.text = KeyText(property.key);
++      property.attributes = static_cast<int>(descriptor.ToAttributes());
++      property.accessor =
++          i::PropertyDescriptor::IsAccessorDescriptor(&descriptor);
++      if (property.accessor) {
++        i::DirectHandle<i::Object> getter = descriptor.get();
++        i::DirectHandle<i::Object> setter = descriptor.set();
++        property.value = v8::Utils::ToLocal(getter);
++        property.setter = v8::Utils::ToLocal(setter);
++      } else {
++        i::DirectHandle<i::Object> value = descriptor.value();
++        property.value = v8::Utils::ToLocal(value);
++      }
++      properties.push_back(property);
++    }
++    return properties;
++  }
++
++  bool IsNumber(int number, v8::Local<v8::Value> value) {
++    if (number < 0) return value->IsUndefined();
++    return !real_[number].IsEmpty() && real_[number] == value;
++  }
++
++  // The object |number| of the dump is |value|, unless either is known already.
++  void Match(int number, v8::Local<v8::Value> value) {
++    if (number < 0 || !value->IsObject() || !real_[number].IsEmpty()) return;
++    for (const auto& known : real_) {
++      if (!known.IsEmpty() && known == value) return;
++    }
++    real_[number].Reset(isolate_, value.As<v8::Object>());
++    queue_.push_back(number);
++  }
++
++  // Walks from what is known to what V8 or a template already made.
++  void MatchAll() {
++    do {
++      while (!queue_.empty()) {
++        const int number = queue_.back();
++        queue_.pop_back();
++        v8::HandleScope scope(isolate_);
++        for (const RealProperty& real :
++             OwnProperties(real_[number].Get(isolate_))) {
++          const ShapeProperty* property =
++              shape_.objects[number].Find(real.text);
++          if (property == nullptr) continue;
++          if (real.accessor != (property->kind == "get")) continue;
++          Match(property->object, real.value);
++          if (real.accessor) Match(property->setter, real.setter);
++        }
++      }
++      // An object no property names is known by what inherits from it.
++      for (size_t n = 0; n < real_.size(); ++n) {
++        if (real_[n].IsEmpty()) continue;
++        v8::HandleScope scope(isolate_);
++        Match(shape_.objects[n].prototype,
++              real_[n].Get(isolate_)->GetPrototype());
++      }
++    } while (!queue_.empty());
++  }
++
++  v8::Local<v8::FunctionTemplate> TemplateOf(int number) {
++    if (!templates_[number].IsEmpty()) return templates_[number].Get(isolate_);
++    const ShapeObject& object = shape_.objects[number];
++    if (!object.native) FATAL("the dump has a function of a page");
++    const bool constructs = (object.flags & 2) != 0;
++    v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(
++        isolate_,
++        FunctionEntry(functions_++,
++                      std::make_integer_sequence<int, kMostFunctions>()),
++        v8::Local<v8::Value>(), v8::Local<v8::Signature>(), object.length,
++        constructs ? v8::ConstructorBehavior::kAllow
++                   : v8::ConstructorBehavior::kThrow);
++    made->SetClassName(Str(isolate_, object.function_name.c_str()));
++    // The first is the template of the global, whose object V8 makes.
++    if (constructs && functions_ > 1) {
++      made->InstanceTemplate()->SetInternalFieldCount(1);
++    }
++    templates_[number].Reset(isolate_, made);
++    return made;
++  }
++
++  v8::Local<v8::Value> Primitive(const ShapeProperty& property) {
++    if (property.kind == "undefined") return v8::Undefined(isolate_);
++    if (property.kind == "null") return v8::Null(isolate_);
++    if (!property.known) {
++      FATAL("the dump has no value for %s", property.key.c_str());
++    }
++    if (property.kind == "string") return Str(isolate_, property.text.c_str());
++    if (property.kind == "boolean") {
++      return v8::Boolean::New(isolate_, property.text == "true");
++    }
++    CHECK_EQ(std::string("number"), property.kind);
++    return v8::Number::New(isolate_,
++                           std::strtod(property.text.c_str(), nullptr));
++  }
++
++  v8::Local<v8::Object> AnswersForNames(const ShapeObject& object) {
++    v8::Local<v8::ObjectTemplate> made = v8::ObjectTemplate::New(isolate_);
++    for (const ShapeProperty& property : object.properties) {
++      made->Set(KeyOf(property.key), Primitive(property),
++                static_cast<v8::PropertyAttribute>(property.attributes));
++    }
++    made->SetHandler(v8::NamedPropertyHandlerConfiguration(
++        ReplayNamed, nullptr, nullptr, nullptr, nullptr,
++        v8::Local<v8::Value>(), LittleBrowser::kNamesFlags));
++    return made->NewInstance(Context()).ToLocalChecked();
++  }
++
++  void Complete() {
++    // Not Context::Global(), which is a read the recording does not have.
++    i::DirectHandle<i::JSReceiver> global(
++        i::Cast<i::JSReceiver>(internal()->native_context()->global_proxy()),
++        internal());
++    Match(0, v8::Utils::ToLocal(global));
++    MatchAll();
++    for (const auto& entry : real_) found_ += entry.IsEmpty() ? 0 : 1;
++    const std::set<int> instances(shape_.instances.begin(),
++                                  shape_.instances.end());
++    const int count = static_cast<int>(real_.size());
++    // The functions first: a prototype object comes with its constructor.
++    for (int n = 0; n < count; ++n) {
++      if (!real_[n].IsEmpty() || !shape_.objects[n].function) continue;
++      v8::Local<v8::Function> function =
++          TemplateOf(n)->GetFunction(Context()).ToLocalChecked();
++      Match(n, function);
++      MatchAll();
++    }
++    for (int n = 0; n < count; ++n) {
++      if (!real_[n].IsEmpty() || instances.count(n) != 0) continue;
++      if ((shape_.objects[n].flags & ~2) != 0) {
++        FATAL("the dump has an object of a kind that is not made here");
++      }
++      real_[n].Reset(isolate_, shape_.objects[n].name == kAnswersForNames
++                                   ? AnswersForNames(shape_.objects[n])
++                                   : v8::Object::New(isolate_));
++    }
++    for (int n = 0; n < count; ++n) {
++      if (instances.count(n) == 0) Complete(n);
++    }
++  }
++
++  bool IsSame(const RealProperty& real, const ShapeProperty& property) {
++    if (real.text != property.key || real.attributes != property.attributes ||
++        real.accessor != (property.kind == "get")) {
++      return false;
++    }
++    if (real.accessor) {
++      return IsNumber(property.object, real.value) &&
++             IsNumber(property.setter, real.setter);
++    }
++    if (property.kind == "object") return IsNumber(property.object, real.value);
++    return !real.value->IsObject();
++  }
++
++  // Gives one object its properties, in order, and its prototype.
++  void Complete(int number) {
++    v8::HandleScope scope(isolate_);
++    const ShapeObject& object = shape_.objects[number];
++    v8::Local<v8::Object> real = real_[number].Get(isolate_);
++    if (object.name != kAnswersForNames) {
++      const std::vector<RealProperty> own = OwnProperties(real);
++      const std::vector<ShapeProperty>& wanted = object.properties;
++      size_t same = 0;
++      while (same < own.size() && same < wanted.size() &&
++             IsSame(own[same], wanted[same])) {
++        ++same;
++      }
++      // V8 keeps the order in which properties were added, so everything after
++      // the first difference is added again.
++      std::map<std::string, v8::Local<v8::Value>> values;
++      for (size_t at = same; at < own.size(); ++at) {
++        values[own[at].text] = own[at].value;
++        if (!real->Delete(Context(), own[at].key).FromMaybe(false)) {
++          FATAL("cannot take %s away to put it in order", own[at].text.c_str());
++        }
++      }
++      for (size_t at = same; at < wanted.size(); ++at) {
++        auto known = values.find(wanted[at].key);
++        Define(number, real, wanted[at],
++               known == values.end() ? v8::Local<v8::Value>() : known->second);
++      }
++    }
++    v8::Local<v8::Value> prototype = v8::Null(isolate_);
++    if (object.prototype >= 0) {
++      CHECK(!real_[object.prototype].IsEmpty());
++      prototype = real_[object.prototype].Get(isolate_);
++    }
++    if (real->GetPrototype() != prototype) {
++      CHECK(real->SetPrototype(Context(), prototype).FromMaybe(false));
++    }
++  }
++
++  void Define(int owner, v8::Local<v8::Object> real,
++              const ShapeProperty& property, v8::Local<v8::Value> before) {
++    v8::Local<v8::Name> key = KeyOf(property.key);
++    const bool enumerable = (property.attributes & v8::DontEnum) == 0;
++    const bool configurable = (property.attributes & v8::DontDelete) == 0;
++    auto object = [&](int number) -> v8::Local<v8::Value> {
++      if (number < 0) return v8::Undefined(isolate_);
++      CHECK(!real_[number].IsEmpty());
++      return real_[number].Get(isolate_);
++    };
++    if (property.kind == "get") {
++      v8::PropertyDescriptor descriptor(object(property.object),
++                                        object(property.setter));
++      descriptor.set_enumerable(enumerable);
++      descriptor.set_configurable(configurable);
++      CHECK(real->DefineProperty(Context(), key, descriptor).FromMaybe(false));
++      return;
++    }
++    if (owner == 0 && property.kind == "object" &&
++        !templates_[property.object].IsEmpty() &&
++        (shape_.objects[property.object].flags & 2) != 0) {
++      CHECK(real->SetLazyDataProperty(
++                    Context(), key,
++                    LazyEntry(lazy_++, std::make_integer_sequence<
++                                           int, kMostInterfaces>()),
++                    v8::Local<v8::Value>(),
++                    static_cast<v8::PropertyAttribute>(property.attributes))
++                .FromMaybe(false));
++      return;
++    }
++    v8::Local<v8::Value> value;
++    if (property.kind == "object") {
++      value = object(property.object);
++    } else if (!before.IsEmpty() && !before->IsObject()) {
++      value = before;
++    } else {
++      value = Primitive(property);
++    }
++    v8::PropertyDescriptor descriptor(
++        value, (property.attributes & v8::ReadOnly) == 0);
++    descriptor.set_enumerable(enumerable);
++    descriptor.set_configurable(configurable);
++    CHECK(real->DefineProperty(Context(), key, descriptor).FromMaybe(false));
++  }
++
++  const Shape& shape_;
++  v8::Isolate* isolate_ = nullptr;
++  std::vector<v8::Global<v8::Object>> real_;
++  std::vector<v8::Global<v8::FunctionTemplate>> templates_;
++  std::vector<int> queue_;
++  int functions_ = 0;
++  int lazy_ = 0;
++  int found_ = 0;
++};
++
++// --- The page --------------------------------------------------------------------------
++
++// Looks at everything a fingerprint of the global looks at. Each text goes into
++// a hash whose branches the stream has, so that one other letter, attribute or
++// place in an order is another recording; the text itself goes to the embedder.
++const char kProbe[] = R"JS(
++var lines = [];
++var hash = 0;
++function note(value) {
++  const text = String(value);
++  for (let at = 0; at < text.length; at++) {
++    hash = (Math.imul(hash, 31) + text.charCodeAt(at)) | 0;
++    if (hash & 1) hash ^= 0x55; else hash += at;
++  }
++  lines.push(text);
++}
++function look(object) {
++  note(Object.prototype.toString.call(object));
++  for (const key of Reflect.ownKeys(object)) {
++    const found = Object.getOwnPropertyDescriptor(object, key);
++    note([String(key), found.writable, found.enumerable, found.configurable,
++          typeof found.value, typeof found.get, typeof found.set]);
++    for (const part of [found.value, found.get, found.set]) {
++      if (typeof part !== 'function') continue;
++      note([part.name, part.length, Function.prototype.toString.call(part),
++            Object.getPrototypeOf(part) === Function.prototype]);
++    }
++  }
++}
++note([typeof document, typeof Node, typeof missing, typeof alert]);
++note(['document' in window, 'Element' in window, 'missing' in window]);
++note(Object.keys(window));
++for (const key in window) note(key);
++for (let at = window; at !== null; at = Object.getPrototypeOf(at)) look(at);
++for (const made of [EventTarget, Node, Element, Document]) {
++  look(made);
++  look(made.prototype);
++}
++look(document);
++note([Object.getPrototypeOf(Document) === Node, document instanceof Node,
++      document instanceof Element, window instanceof EventTarget,
++      Node.prototype.constructor === Node]);
++if (Node.DOCUMENT_NODE === 9 && document.ELEMENT_NODE === 1) note('constants');
++note([typeof namedForm, 'namedForm' in window, namedForm instanceof Element,
++      Object.hasOwn(window, 'namedForm')]);
++note([document.title, document.nodeName, document.location, window.name]);
++document.title = 'another';
++const made = document.createElement('div');
++note([String(made), made instanceof Element, document.contains(made)]);
++document.addEventListener('click', note);
++try { alert.call.call(1); } catch (error) { note(error.name); }
++report(lines.join('\n'));
++lines.length + ' lines, ' + hash;
++)JS";
++
++std::string DumpOfAFreshGlobal() {
++  RebHost host(false);
++  CurrentHost current(&host);
++  LittleBrowser browser;
++  browser.Open(&host);
++  host.Run(kWalker);
++  const std::string dump = host.Run(kDumpAsLines);
++  browser.Close();
++  return dump;
++}
++
++struct GlobalReplay {
++  std::vector<uint64_t> words;
++  std::string result;
++  int made = 0;
++  int found = 0;
++};
++
++GlobalReplay ReplayOn(const Shape& shape, const std::vector<uint64_t>& words) {
++  const Stream stream = DecodeStream(words);
++  Replayer replayer(stream, SourcesOf(words, stream));
++  g_replayer = &replayer;
++  GlobalReplay replay;
++  {
++    RebHost host(true, &replayer, 1 << 16);
++    CurrentHost current(&host);
++    replayer.Attach(&host);
++    GlobalFromShape global(shape);
++    global.Open(&host);
++    replayer.set_maker([&global](reb::EntityKind kind, const std::string& name) {
++      return global.Make(kind, name);
++    });
++    const std::vector<std::string> results = replayer.RunMain();
++    CHECK_EQ(1, results.size());
++    replay.result = results[0];
++    replay.words = host.Words();
++    replay.made = global.made();
++    replay.found = global.found();
++    global.Close();
++    replayer.Reset();
++  }
++  g_replayer = nullptr;
++  return replay;
++}
++
++struct PageRun {
++  std::vector<uint64_t> words;
++  std::string result;
++};
++
++PageRun RecordProbe(bool keep) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  LittleBrowser browser;
++  browser.Open(&host);
++  PageRun run;
++  run.result = host.Run(kProbe);
++  run.words = host.Words();
++  browser.Close();
++  if (keep) host.DumpRecording("Replay globals");
++  return run;
++}
++
++}  // namespace
++
++// The replay of a page that looks at its whole global, on a global that was made
++// from a dump alone.
++UNINITIALIZED_TEST(RebReplayFollowsAPageOnAGlobalBuiltFromADump) {
++  const std::string dump = DumpOfAFreshGlobal();
++  // The dump of another fresh global of the embedder is the same text.
++  CHECK(dump == DumpOfAFreshGlobal());
++  const Shape shape = ReadShape(dump);
++  const PageRun recording = RecordProbe(true);
++  std::printf("reb replay globals, the page: %s\n", recording.result.c_str());
++  CHECK_NE(std::string::npos, recording.result.find(" lines, "));
++  const GlobalReplay replay = ReplayOn(shape, recording.words);
++  CheckSameWords("a page on a global from a dump", recording.words,
++                 replay.words);
++  CHECK_EQ(recording.result, replay.result);
++  std::printf("reb replay globals: %zu objects in the dump, %d of them V8's or "
++              "its template's, %d functions answered from the recording, %zu "
++              "words the same\n",
++              shape.objects.size(), replay.found, replay.made,
++              replay.words.size());
++}
++
++// One attribute or one place in an order that is not the page's is enough for
++// the replay to leave the recording.
++UNINITIALIZED_TEST(RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording) {
++  const Shape shape = ReadShape(DumpOfAFreshGlobal());
++  const PageRun recording = RecordProbe(false);
++  auto leaves = [&](const char* what, const std::string& key,
++                    const std::function<void(ShapeObject*, size_t)>& alter) {
++    Shape altered = shape;
++    bool found = false;
++    for (ShapeObject& object : altered.objects) {
++      for (size_t at = 0; at < object.properties.size() && !found; ++at) {
++        if (object.properties[at].key != key) continue;
++        found = true;
++        alter(&object, at);
++      }
++    }
++    CHECK(found);
++    const GlobalReplay replay = ReplayOn(altered, recording.words);
++    const size_t at = FirstDifference(recording.words, replay.words);
++    std::printf("reb replay globals, %s: left the recording at word %zu of "
++                "%zu\n",
++                what, at, recording.words.size());
++    CHECK_LT(at, recording.words.size());
++    CHECK_NE(recording.result, replay.result);
++  };
++  leaves("an attribute not enumerable", "nodeName",
++         [](ShapeObject* object, size_t at) {
++           object->properties[at].attributes ^= v8::DontEnum;
++         });
++  leaves("two properties in the other order", "createElement",
++         [](ShapeObject* object, size_t at) {
++           CHECK_LT(0, at);
++           std::swap(object->properties[at], object->properties[at - 1]);
++         });
++}
+diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
+index cdc0d5c..4b8ef84 100644
+--- a/test/cctest/test-reb-replay-values.cc
++++ b/test/cctest/test-reb-replay-values.cc
+@@ -28,12 +28,15 @@
+ #undef UNINITIALIZED_TEST
+ #define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
+ #include "test/cctest/test-reb-host-inputs.cc"
++// A file that wants what is here includes this one the same way.
++#ifndef REB_REPLAY_VALUES_INCLUDED
+ #undef UNINITIALIZED_TEST
+ #define UNINITIALIZED_TEST(Name)                                        \
+   static void Test##Name();                                             \
+   CcTest register_test_##Name(Test##Name, __FILE__, #Name, true, false, \
+                               nullptr, nullptr);                        \
+   static void Test##Name()
++#endif  // REB_REPLAY_VALUES_INCLUDED
+ 
+ #include <functional>
+ #include <optional>

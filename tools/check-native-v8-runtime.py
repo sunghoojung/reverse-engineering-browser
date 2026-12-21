@@ -218,6 +218,8 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
     "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
+    "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
+    "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayStopsWhereAnAlteredInputLeavesTheRecording",
@@ -481,6 +483,7 @@ def check_every_listed_test_file_runs():
     for patch_name, test_file, least in (
         ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
+        ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")

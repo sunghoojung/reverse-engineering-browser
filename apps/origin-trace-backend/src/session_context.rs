@@ -116,9 +116,9 @@ fn shields_lists(store: &Path) -> Value {
     };
     let lists = &configuration["shields_lists"];
     let text = |name: &str, valid: &dyn Fn(u8) -> bool| {
-        lists[name].as_str().filter(|text| {
-            !text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| valid(byte))
-        })
+        lists[name]
+            .as_str()
+            .filter(|text| !text.is_empty() && text.len() <= 64 && text.bytes().all(valid))
     };
     let version = text("default_list_version", &|byte| {
         byte.is_ascii_digit() || byte == b'.'

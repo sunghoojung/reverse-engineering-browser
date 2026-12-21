@@ -636,9 +636,11 @@ it.
   reads as `analyst_name` and `analyst_comment` at every level, like
   identifiers, so they go to the provider with the structural results. They
   are text a researcher or an agent wrote; never put a captured value in one.
-  A write is refused when its text holds a JSON web token, a bearer
-  credential, a credential header line or a long run of encoded data, which
-  catches a pasted value and not one retold in words. Request, source and VM
+  As a best-effort second line, a write is refused when its text looks like a
+  JSON web token, a bearer or basic credential, a cookie or authorization
+  header with a value, or a long run of encoded data. It does not catch a
+  short or word-like secret, a bare key or identifier without such a label, a
+  value split up, or one retold in words. Request, source and VM
   handler names are not joined into any read. See
   [Wasm annotations](protocol/wasm-annotations-v1.md).
 - The agent can instead use the researcher's own subscription. A ChatGPT

@@ -62,6 +62,9 @@ class NativeRefusalLedger final {
  public:
   static constexpr std::size_t kMaxStreams = 4096;
 
+  NativeRefusalLedger();
+  ~NativeRefusalLedger();
+
   void Add(const std::uint32_t process_id) noexcept {
     base::AutoLock lock(lock_);
     const auto found = counts_.find(process_id);
@@ -100,6 +103,11 @@ class NativeRefusalLedger final {
   mutable base::Lock lock_;
   std::map<std::uint32_t, std::uint64_t> counts_ GUARDED_BY(lock_);
 };
+
+// Chromium refuses a complex class's constructor or destructor defined inside
+// the class. This header is all there is of the ledger, so they are here.
+inline NativeRefusalLedger::NativeRefusalLedger() = default;
+inline NativeRefusalLedger::~NativeRefusalLedger() = default;
 
 }  // namespace reb
 

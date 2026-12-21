@@ -19,6 +19,7 @@
 #include <string>
 #include <string_view>
 
+#include "base/memory/raw_ptr.h"
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
 #include "brave/components/reverse_engineering_browser/renderer/native_compiled_script_scope.h"
 
@@ -72,7 +73,7 @@ struct NativeV8ScriptReport final {
   std::string_view name;
   // The text, still in V8; null when the compile had no string, as a refused
   // eval of an object.
-  NativeLazyScriptSource* source = nullptr;
+  raw_ptr<NativeLazyScriptSource> source = nullptr;
 };
 
 // One set of WebAssembly module bytes as V8 reported it (v8::WasmModuleReport).

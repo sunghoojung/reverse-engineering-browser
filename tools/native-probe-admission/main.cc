@@ -2632,6 +2632,7 @@ void NativeWasmExecutionOutcomes() {
 #include "compiled_script_tests.h"
 #include "debugger_observation_tests.h"
 #include "guest_sampler_tests.h"
+#include "js_dispatch_stress_tests.h"
 #include "js_dispatch_tests.h"
 #include "js_invocation_tests.h"
 #include "network_scope_tests.h"
@@ -2730,9 +2731,15 @@ void RunInFreshProcess() {
   }
 }
 
-int main() {
+int main(int argc, char** argv) {
   reb::mojom::NativeProbeHost host;
   transport.Connect(mojo::PendingRemote<reb::mojom::NativeProbeHost>(&host));
+  // The sanitizer runs want only the case whose threads really overlap.
+  if (argc == 2 && std::string_view(argv[1]) == "--js-dispatch-threads") {
+    Run<&NativeJsDispatchThreads>();
+    return 0;
+  }
+  assert(argc == 1);
   RunInFreshProcess<&recording_tests::RecordingChainNamesASecondIsolate>();
   Run<&InactiveHooksAllocateNothing>();
   Run<&NativeGuestAdmission>();
@@ -2759,6 +2766,7 @@ int main() {
   Run<&NativeGuestSampleLimitIsNamedBeforeBacklog>();
   Run<&NativeJsDispatchWire>();
   Run<&NativeJsDispatchAdmission>();
+  Run<&NativeJsDispatchThreads>();
   Run<&NativeJsInvocationRevisions>();
   Run<&NativeJsInvocationAdmission>();
   Run<&NativeJsInvocationOpenStarts>();

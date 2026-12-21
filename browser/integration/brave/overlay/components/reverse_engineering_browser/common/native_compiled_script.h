@@ -197,25 +197,25 @@ class NativeExactUtf8Encoder final {
 
   // `out` must hold MaxBytes(units.size()) bytes. Returns how many it wrote.
   [[nodiscard]] std::size_t Append(const std::span<const char16_t> units,
-                                   std::uint8_t* const out) noexcept {
+                                   const std::span<std::uint8_t> out) noexcept {
     std::size_t written = 0;
     for (const char16_t unit : units) {
       if (waiting_) {
         waiting_ = false;
         if (unit >= 0xDC00 && unit <= 0xDFFF) {
-          written += Pair(waiting_unit_, unit, out + written);
+          written += Pair(waiting_unit_, unit, out.subspan(written));
           ++seen_;
           continue;
         }
-        written += Lone(waiting_unit_, seen_ - 1, out + written);
+        written += Lone(waiting_unit_, seen_ - 1, out.subspan(written));
       }
       if (unit >= 0xD800 && unit <= 0xDBFF) {
         waiting_ = true;
         waiting_unit_ = unit;
       } else if (unit >= 0xDC00 && unit <= 0xDFFF) {
-        written += Lone(unit, seen_, out + written);
+        written += Lone(unit, seen_, out.subspan(written));
       } else {
-        written += Plain(unit, out + written);
+        written += Plain(unit, out.subspan(written));
       }
       ++seen_;
     }
@@ -223,7 +223,7 @@ class NativeExactUtf8Encoder final {
   }
 
   // Ends the text: a high surrogate still waiting is lone. `out` holds 3 bytes.
-  [[nodiscard]] std::size_t Finish(std::uint8_t* const out) noexcept {
+  [[nodiscard]] std::size_t Finish(const std::span<std::uint8_t> out) noexcept {
     if (!waiting_) {
       return 0;
     }
@@ -235,7 +235,7 @@ class NativeExactUtf8Encoder final {
   [[nodiscard]] std::uint32_t first_lone_surrogate_index() const noexcept { return first_lone_; }
 
  private:
-  static std::size_t Plain(const char16_t unit, std::uint8_t* const out) noexcept {
+  static std::size_t Plain(const char16_t unit, const std::span<std::uint8_t> out) noexcept {
     if (unit < 0x80) {
       out[0] = static_cast<std::uint8_t>(unit);
       return 1;
@@ -247,7 +247,7 @@ class NativeExactUtf8Encoder final {
     }
     return Three(unit, out);
   }
-  static std::size_t Three(const char16_t unit, std::uint8_t* const out) noexcept {
+  static std::size_t Three(const char16_t unit, const std::span<std::uint8_t> out) noexcept {
     out[0] = static_cast<std::uint8_t>(0xE0U | (unit >> 12U));
     out[1] = static_cast<std::uint8_t>(0x80U | ((unit >> 6U) & 0x3FU));
     out[2] = static_cast<std::uint8_t>(0x80U | (unit & 0x3FU));
@@ -255,7 +255,7 @@ class NativeExactUtf8Encoder final {
   }
   static std::size_t Pair(const char16_t high,
                           const char16_t low,
-                          std::uint8_t* const out) noexcept {
+                          const std::span<std::uint8_t> out) noexcept {
     const std::uint32_t point = 0x10000U + ((static_cast<std::uint32_t>(high) - 0xD800U) << 10U) +
                                 (static_cast<std::uint32_t>(low) - 0xDC00U);
     out[0] = static_cast<std::uint8_t>(0xF0U | (point >> 18U));
@@ -266,7 +266,7 @@ class NativeExactUtf8Encoder final {
   }
   std::size_t Lone(const char16_t unit,
                    const std::uint64_t index,
-                   std::uint8_t* const out) noexcept {
+                   const std::span<std::uint8_t> out) noexcept {
     if (lone_count_ == 0) {
       first_lone_ = static_cast<std::uint32_t>(std::min<std::uint64_t>(index, 0xFFFFFFFFU));
     }

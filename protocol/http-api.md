@@ -1964,10 +1964,10 @@ definition-heavy stream (1.03 times, measured, 4 imports per instance, at the
 default checkpoint cadence of 65,536 words); the answer names the
 table and the limit. `capture clear` removes the recording first (with its own
 checks: it refuses, removing nothing, while the recorder holds the folder) and
-`recording-index/` right after it, before the events and every other step, so
-that no later failure leaves the index behind; a clear that cannot remove the
-index answers 500 and finishes when repeated. An evidence package never
-contains either.
+`recording-index/` and the replays of it (`recording-replays/`) right after it,
+before the events and every other step, so that no later failure leaves them
+behind; a clear that cannot remove one answers 500 and finishes when repeated.
+An evidence package never contains any of them.
 
 ## Cross-references
 

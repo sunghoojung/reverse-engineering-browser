@@ -453,7 +453,6 @@ V8 script ID or frame token from selecting a previous document's source. Offline
 nonzero-navigation mismatch tests verify the workspace join contract, not a
 live navigation-ID producer.
 
-
 ### Runtime byte-buffer admission
 
 The renderer keeps a buffer only when its exact allocating script has a trusted
@@ -518,8 +517,6 @@ Snapshot reservations are owned by monotonically increasing generations, so a
 stale capture cannot consume or release a replacement configuration's quota.
 Generation checks reject stale work at admission boundaries, including after
 emitter callbacks; they do not wait for already-admitted in-flight transfers.
-
-
 
 ### Runtime buffer task-checkpoint timing
 
@@ -937,6 +934,16 @@ The patch needs no Chromium change. On a checkout that has the V8 patches up to
 ```sh
 git apply --include='src/*' <repository>/browser/integration/brave/patches/v8/0042-name-wrappers-as-host-objects.patch
 ```
+
+V8 patch `0039` moves the replaying code of those tests into a library,
+`src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
+folder. In V8 it changes three places a browser runs, each behind one pointer that
+only a replay sets: the name of a callback, a stack check and the depth of a stack
+overflow. The targets are `v8:reb_replay` and `v8:reb-replay`, only in a build that
+is no component build. `tools/check-native-replays.py` runs the program in the
+V8 jobs on every JavaScript recording the cctests left, reads both streams again by
+itself, and then breaks recordings on purpose. See
+[the replay tool](../../../docs/product/replay-tool-v1.md).
 
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,

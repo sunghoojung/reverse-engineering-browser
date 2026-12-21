@@ -316,8 +316,9 @@ it.
   valve for what no machine could hold, and then the stream says so. Its files
   are user-only, `capture clear` removes them (and refuses, removing nothing,
   while the recorder still holds the folder) together with the index a reader
-  builds from them (`recording-index/`, user-only), evidence packages never
-  contain either, and it stops visibly at the artifact receiver's disk
+  builds from them (`recording-index/`, user-only) and the replays of them
+  (`recording-replays/`, user-only), evidence packages never contain any of
+  these, and it stops visibly at the artifact receiver's disk
   reserve. See
   [Native recording stream](protocol/native-recording-stream-v1.md). The rules
   for turning it on are under
@@ -505,8 +506,9 @@ it.
   do not read or modify baseline tabs, production cookies, storage, or
   credentials. Never execute extracted code automatically or as a side effect
   of analysis.
-- The offline Wasm runner (`run_wasm_function`) is the only path that executes
-  captured code. It runs one function of a captured module only on an explicit
+- Two paths execute captured code, and no other may: the offline Wasm runner
+  (`run_wasm_function`) and the recording replay described after it. The runner
+  runs one function of a captured module only on an explicit
   researcher or agent request that sets `confirm_offline_execution`. It runs
   offline, in the pure `wasmi` interpreter (no JIT) inside the local backend,
   under a fuel limit, one total limit on the memory of all its memories, one
@@ -532,6 +534,26 @@ it.
   `confirm_offline_execution`. At Read only, Ask for actions and Auto-approve
   actions none of these tools is listed, and a call is refused before anything
   is sent.
+- The recording replay (`tools/replay-recording.py`, which starts `reb-replay`)
+  runs the code of one thread of a complete recording again, offline, to observe
+  that same run: the steps it took, and the values the researcher's recipe names.
+  It is for a session on a target the researcher owns or is authorized to test,
+  never for passive observation of public pages. It takes no input but the
+  recording, a description of the browser's global object and the recipe. Every
+  outside input the code asks for is answered from the recording, and the run
+  ends where it leaves the recording or asks for something the recording does
+  not hold. It is not a way to get new output from a target's code: do not alter
+  a recording, a description or the program to make tokens, signatures, requests
+  or any other result the recorded run did not make. Each run is one explicit
+  request with `--confirm-offline-execution`; nothing starts one automatically,
+  from analysis or on a schedule, and no API operation or MCP tool starts one.
+  The program is a process of its own with no network, and on macOS it can write
+  its own folder alone; where the network cannot be taken from it, nothing runs.
+  What it writes is a derived record, never captured evidence. It stays in the
+  session's `recording-replays/`, user-only, is as sensitive as the recording,
+  goes with it on `capture clear` and is never in an evidence package. An agent
+  may start a replay or read its files only when the researcher gave it Full
+  access.
 
 - The native Console defaults to a separate disposable browser profile. Explicit
   Live capture mode additionally requires a specifically selected native document

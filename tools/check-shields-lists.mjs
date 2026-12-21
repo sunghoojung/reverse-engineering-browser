@@ -3,7 +3,7 @@
 // and profiles, stopped by its first helper, so no browser starts.
 import assert from 'node:assert/strict';
 import {createHash} from 'node:crypto';
-import {access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises';
+import {access, chmod, lstat, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, symlink, writeFile} from 'node:fs/promises';
 import {spawn, spawnSync} from 'node:child_process';
 import {tmpdir} from 'node:os';
 import {dirname, join} from 'node:path';
@@ -19,6 +19,7 @@ const section = (from, to) => {
   return launcher.slice(start, end);
 };
 const defaultList = 'iodkpdagapdfkphljnddpjlldadblomo';
+const catalog = 'gkboaolpopklhgplhaaiboijnklogmbc';
 const otherList = 'mfddibmblmbccpadfndgakiopmmhebop';
 const folder = await realpath(await mkdtemp(join(tmpdir(), 'reb-shields-lists-')));
 const at = (...names) => join(folder, ...names);
@@ -31,12 +32,15 @@ try {
     await writeFile(at('bin', name), '#!/bin/sh\nexit 3\n');
     await chmod(at('bin', name), 0o755);
   }
+  // The launcher's first child says whether the setting is in what it was given.
+  await writeFile(at('bin/broker'), `#!/bin/sh\nprintf '%s' "\${REB_BRAVE_COMPONENTS-unset}" > '${at('handed on')}'\nexit 3\n`);
+  await chmod(at('bin/broker'), 0o755);
   const helper = at('bin/helper');
   const environment = {...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('REB_'))),
     REB_BRAVE_BINARY:at('bin/brave'), REB_LIVE_SESSION_ROOT:at('sessions'), REB_OPEN_COMMAND:'/usr/bin/true',
     REB_ACTIVE_ENDPOINT_FILE:at('endpoint'), REB_ORIGIN_TRACE_APP:folder, REB_CAPTURE_REQUEST_CONTENT:'0',
     REB_CAPTURE_CANVAS_IMAGES:'0', REB_NATIVE_REQUEST_STACKS:'0', REB_NATIVE_QUIET_MODE:'0',
-    REB_NATIVE_WASM_DISPATCH:'0', REB_NATIVE_WASM_CALL_INDIRECT:'0'};
+    REB_NATIVE_WASM_DISPATCH:'0', REB_NATIVE_WASM_CALL_INDIRECT:'0', REB_BROKER_BINARY:at('bin/broker')};
   for (const name of launcher.matchAll(/\$\{(REB_[A-Z_]+_BINARY):-/g)) {
     // Naming the removed transport is itself refused.
     if (name[1] !== 'REB_DEBUGGER_TRANSPORT_BINARY') environment[name[1]] ??= helper;
@@ -64,6 +68,8 @@ try {
   const prepare = async (path, version, text) => {
     await put(join(path, defaultList, version, 'manifest.json'), '{}');
     await put(join(path, defaultList, version, 'list.txt'), text);
+    await put(join(path, catalog, '1.0.3', 'manifest.json'), '{}');
+    await put(join(path, catalog, '1.0.3', 'list_catalog.json'), '[]');
     await put(join(path, otherList, '1.0.7', 'manifest.json'), '{}');
   };
   const lists = at('prepared lists');
@@ -71,7 +77,7 @@ try {
   const profile = at('profile');
   const compiled = join(profile, 'Default/adblock_cache/engine0.dat');
   const withLists = {REB_BRAVE_PROFILE:profile, REB_BRAVE_COMPONENTS:lists};
-  const loading = {state:'loading', default_list_version:'1.0.10', components:2,
+  const loading = {state:'loading', default_list_version:'1.0.10', components:3,
     default_list_sha256:createHash('sha256').update('||synthetic.test^\n').digest('hex')};
 
   // The profile gets exactly the prepared version, whatever it held: a newer one, which Brave would read
@@ -84,6 +90,9 @@ try {
   assert.equal(await readFile(join(profile, defaultList, '1.0.10/list.txt'), 'utf8'), '||synthetic.test^\n');
   assert.equal(await exists(compiled), false);
   assert.deepEqual(await recorded(), loading);
+
+  // It ends with this session: Origin Trace is opened with the launcher's environment, and starts sessions with its own.
+  assert.equal(await readFile(at('handed on'), 'utf8'), 'unset');
 
   // Then a session without lists on the same profile: nothing is left for Brave to load, and it says off.
   for (const settings of [{}, {REB_BRAVE_COMPONENTS:''}, {REB_LOCALHOST_ONLY:'1'}]) {
@@ -98,6 +107,65 @@ try {
   assert.deepEqual((await readdir(profile)).filter(name => name.includes('origin-trace')), [], 'nothing of a launch stays behind');
   console.log('PASS filter lists: the profile holds exactly the prepared version, and a session without lists, localhost-only too, finds none on a used profile');
 
+  // A read-only prepared folder does not make the profile read-only, and a read-only tree an older start left is removed.
+  const run = (...command) => assert.equal(spawnSync(command[0], command.slice(1)).status, 0, command.join(' '));
+  const readOnly = at('read-only lists');
+  await prepare(readOnly, '1.0.10', '||synthetic.test^\n');
+  run('chmod', '-R', 'a-w', readOnly);
+  try {
+    started(launch({...withLists, REB_BRAVE_COMPONENTS:readOnly}));
+    assert((await stat(join(profile, defaultList, '1.0.10'))).mode & 0o200, 'the copy is writable');
+    started(launch({REB_BRAVE_PROFILE:profile}));
+    started(launch(withLists));
+    await put(join(profile, '.origin-trace-lists.1', defaultList, 'list.txt'), 'half a copy');
+    await put(compiled, 'compiled');
+    run('chmod', '-R', 'a-w', join(profile, defaultList), join(profile, '.origin-trace-lists.1'), dirname(compiled));
+    started(launch({REB_BRAVE_PROFILE:profile}));
+    for (const path of [join(profile, defaultList), join(profile, '.origin-trace-lists.1'), compiled]) {
+      assert.equal(await exists(path), false, path);
+    }
+  } finally {
+    run('chmod', '-R', 'u+w', readOnly, profile);
+  }
+  console.log('PASS filter lists: a read-only folder and what an older start copied from one leave the profile usable');
+
+  // Nothing outside the profile is removed or written, and what a launch cannot vouch for is refused by name.
+  const stops = (settings, cause) => {
+    const result = launch(settings);
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, cause);
+    assert.doesNotMatch(result.stderr, /Event broker/);
+  };
+  const linked = at('linked');
+  const plain = {REB_BRAVE_PROFILE:linked};
+  await put(at('elsewhere/adblock_cache/engine0.dat'), 'outside');
+  await mkdir(linked);
+  await symlink(at('elsewhere'), join(linked, 'Default'));
+  stops(plain, /linked\/Default is a link/);
+  assert.equal(await readFile(at('elsewhere/adblock_cache/engine0.dat'), 'utf8'), 'outside');
+  await rm(at('elsewhere/adblock_cache'), {recursive:true});
+  started(launch(plain));
+  stops({...plain, REB_BRAVE_COMPONENTS:lists}, /its Default folder is not a link/);
+  await rm(join(linked, 'Default'));
+  const names = join(linked, 'origin-trace-shields-lists');
+  await symlink(at('written outside'), names);
+  for (const settings of [plain, {...plain, REB_BRAVE_COMPONENTS:lists}]) stops(settings, /origin-trace-shields-lists is not the file a live session wrote/);
+  assert.equal(await exists(at('written outside')), false);
+  await rm(names);
+  // A names file without its last newline still names its last list.
+  await put(join(linked, otherList, '1.0.7/manifest.json'), '{}');
+  await writeFile(names, `${defaultList}\n${otherList}`);
+  started(launch(plain));
+  assert.equal(await exists(join(linked, otherList)), false);
+  const claim = join(linked, '.origin-trace-launch');
+  await mkdir(claim);
+  stops(plain, /\.origin-trace-launch is not a link a live session made/);
+  assert.deepEqual(await readdir(claim), []);
+  await rm(claim, {recursive:true});
+  started(launch(plain));
+  await assert.rejects(lstat(claim), {code:'ENOENT'});
+  console.log('PASS filter lists: links and stray entries in the profile are refused or repaired, and nothing outside it is touched');
+
   // A folder that would block nothing is refused before anything starts, and names what it lacks.
   const refused = (settings, cause) => {
     const result = launch({REB_BRAVE_PROFILE:profile, ...settings});
@@ -111,9 +179,17 @@ try {
   const two = at('two');
   await prepare(two, '1.0.10', 'a');
   await prepare(two, '1.0.11', 'b');
-  for (const name of ['empty', 'damaged', 'two']) refused({REB_BRAVE_COMPONENTS:at(name)}, /does not hold Brave's default filter list/);
+  refused({REB_BRAVE_COMPONENTS:at('empty')}, /does not hold Brave's catalog of filter lists/);
+  for (const name of ['damaged', 'two']) refused({REB_BRAVE_COMPONENTS:at(name)}, /does not hold Brave's default filter list/);
   await rm(join(damaged, defaultList, '1.0.10/list.txt'));
   refused({REB_BRAVE_COMPONENTS:damaged}, /does not hold Brave's default filter list/);
+  const uncataloged = at('uncataloged');
+  await prepare(uncataloged, '1.0.10', 'a');
+  await rm(join(uncataloged, catalog), {recursive:true});
+  refused({REB_BRAVE_COMPONENTS:uncataloged}, /does not hold Brave's catalog of filter lists/);
+  await mkdir(join(uncataloged, catalog, '1.0.3'), {recursive:true});
+  await writeFile(join(uncataloged, catalog, '1.0.3/manifest.json'), '{}');
+  refused({REB_BRAVE_COMPONENTS:uncataloged}, /does not hold Brave's catalog of filter lists/);
   refused({REB_BRAVE_COMPONENTS:'relative'}, /must name an absolute folder/);
   refused({REB_BRAVE_COMPONENTS:at('missing')}, /must name an absolute folder/);
   refused({...withLists, REB_LOCALHOST_ONLY:'1'}, /takes no filter lists/);

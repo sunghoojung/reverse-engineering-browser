@@ -12,8 +12,8 @@ REB_BRAVE_COMPONENTS="$HOME/brave-lists" make live
 ```
 
 Without it a session has no lists, whatever its profile was used for before and
-whatever this Mac holds. The app has no option for them, and a session an agent
-starts never has them, even when the setting is in its environment
+whatever this Mac holds. The app has no option for them, and a session the app or
+an agent starts never has them, even when the setting is in its environment
 ([issue #664](https://github.com/sunghoojung/reverse-engineering-browser/issues/664)). A
 localhost-only session refuses them.
 
@@ -62,17 +62,20 @@ time, its regional lists and its owner's settings.
 The compiled lists are in `<profile>/*/adblock_cache`. Brave loads them at startup
 even with `--disable-component-update`, so a session without lists removes them
 as well. Brave writes them again whenever it has lists. This also happens in a
-profile named with `REB_BRAVE_PROFILE`.
+profile named with `REB_BRAVE_PROFILE`. The launcher removes nothing outside the
+profile: one whose `Default` folder is a link gets no lists, and does not start
+while compiled lists are behind that link.
 
 ## Prepare the folder
 
 The folder holds components as an official Brave downloaded them, each at
-`<id>/<version>/manifest.json`. The default list,
-`iodkpdagapdfkphljnddpjlldadblomo/<version>/list.txt`, must be there in exactly one
-version, or the session does not start. The `components` command of
+`<id>/<version>/manifest.json`. Two must be there in exactly one version, or the
+session does not start: the default list,
+`iodkpdagapdfkphljnddpjlldadblomo/<version>/list.txt`, and the catalog that tells
+Brave which lists there are,
+`gkboaolpopklhgplhaaiboijnklogmbc/<version>/list_catalog.json`. The `components` command of
 `tools/check-brave-parity.py` prepares one from an official Brave with an empty
-profile; that tool comes with the
-[parity check](https://github.com/sunghoojung/reverse-engineering-browser/pull/655).
+profile, as the [parity document](brave-parity.md) describes.
 Nothing downloads lists during a session: Brave's updater is pointed at an unused
 local port.
 

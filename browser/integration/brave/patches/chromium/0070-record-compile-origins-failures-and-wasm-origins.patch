@@ -1,5 +1,4 @@
 diff --git a/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc b/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
-index 6d024bb..02f10cc 100644
 --- a/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/js_event_handler_for_content_attribute.cc
 @@ -4,6 +4,11 @@
@@ -41,7 +40,6 @@ index 6d024bb..02f10cc 100644
      block.SetVerbose(true);
      v8::MaybeLocal<v8::Function> maybe_result =
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 386d9fa..2b19f1f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 @@ -32,6 +32,7 @@
@@ -61,7 +59,36 @@ index 386d9fa..2b19f1f 100644
  #include "brave/components/reverse_engineering_browser/common/native_runtime_snapshot_queue.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_debugger_observation.h"
  #include "brave/components/reverse_engineering_browser/renderer/native_probe_sink.h"
-@@ -247,6 +250,10 @@ bool NativeCompiledScriptCaptureEnabled() {
+@@ -209,28 +212,6 @@ std::uint64_t StableFrameId(const ExecutionContext& context) {
+   return token.Is<LocalFrameToken>() ? StableExecutionContextId(context) : 0;
+ }
+ 
+-void CaptureGeneratedSource(v8::Local<v8::Context> context,
+-                            const reb::NativeArtifactKind kind,
+-                            const reb::NativeArtifactCaptureOrigin capture_origin,
+-                            const base::span<const std::uint8_t> content) {
+-  reb::NativeProbeSink& sink = reb::NativeProbeSink::Get();
+-  if (!sink.IsArtifactCaptureEnabled()) {
+-    return;
+-  }
+-  ExecutionContext* execution_context = ToExecutionContext(context);
+-  if (!execution_context) {
+-    return;
+-  }
+-  const std::string source_url = execution_context->Url().GetString().Utf8();
+-  if (source_url.empty()) {
+-    return;
+-  }
+-  sink.CaptureGeneratedArtifact(
+-      kind, capture_origin, StableExecutionContextId(*execution_context),
+-      StableFrameId(*execution_context),
+-      std::string_view(source_url.data(), source_url.length()), content);
+-}
+-
+ static_assert(static_cast<int>(v8::CompiledScriptKind::kScript) ==
+               static_cast<int>(reb::NativeCompiledScriptKind::kScript));
+ static_assert(static_cast<int>(v8::CompiledScriptKind::kModule) ==
+@@ -247,6 +228,10 @@ bool NativeCompiledScriptCaptureEnabled() {
    return reb::NativeProbeSink::Get().IsArtifactCaptureEnabled();
  }
  
@@ -72,7 +99,7 @@ index 386d9fa..2b19f1f 100644
  std::string NativeStringUtf8(v8::Isolate* isolate,
                               v8::Local<v8::String> value,
                               const std::size_t size) {
-@@ -257,28 +264,157 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
+@@ -257,28 +242,157 @@ std::string NativeStringUtf8(v8::Isolate* isolate,
    return written == size ? utf8 : std::string();
  }
  
@@ -242,7 +269,7 @@ index 386d9fa..2b19f1f 100644
    std::string script_url;
    if (!script.name.IsEmpty()) {
      const std::size_t size = script.name->Utf8Length(isolate);
-@@ -286,21 +422,22 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -286,21 +400,22 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
        script_url = NativeStringUtf8(isolate, script.name, size);
      }
    }
@@ -280,7 +307,7 @@ index 386d9fa..2b19f1f 100644
    sink.RecordCompiledScript(compiled);
  }
  
-@@ -1205,22 +1342,52 @@ void ProbeWasmDispatchLimits() noexcept {
+@@ -1205,22 +1320,52 @@ void ProbeWasmDispatchLimits() noexcept {
    }
  }
  
@@ -318,13 +345,13 @@ index 386d9fa..2b19f1f 100644
 +  }
 +  if (!sink.IsArtifactCaptureEnabled()) {
 +    return;
-+  }
-+  ExecutionContext* execution_context = ToExecutionContext(report.context);
-+  if (!execution_context) {
-+    return;
    }
 -  CaptureGeneratedSource(context, reb::NativeArtifactKind::kWasm, capture_origin,
 -                         UNSAFE_BUFFERS(base::span(bytes, size)));
++  ExecutionContext* execution_context = ToExecutionContext(report.context);
++  if (!execution_context) {
++    return;
++  }
 +  v8::Isolate* isolate = v8::Isolate::GetCurrent();
 +  std::string context_url;
 +  reb::NativeCompileFacts facts = NativeCompileFactsOf(
@@ -348,7 +375,7 @@ index 386d9fa..2b19f1f 100644
  }
  
  struct PendingRuntimeBuffer {
-@@ -1604,6 +1771,34 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
+@@ -1604,6 +1749,34 @@ void SetCrashKeyString(v8::CrashKey key, std::string_view value) {
  
  }  // namespace
  
@@ -383,7 +410,7 @@ index 386d9fa..2b19f1f 100644
  void V8Initializer::MessageHandlerInMainThread(v8::Local<v8::Message> message,
                                                 v8::Local<v8::Value> data) {
    DCHECK(IsMainThread());
-@@ -2243,7 +2438,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+@@ -2243,7 +2416,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
        CaptureWasmCallIndirectDispatch, NativeWasmCallIndirectDispatchEnabled);
    isolate->SetCompiledScriptCallback(CaptureCompiledScript,
                                       NativeCompiledScriptCaptureEnabled);
@@ -394,7 +421,6 @@ index 386d9fa..2b19f1f 100644
                                          NativeWasmBrTableDispatchEnabled);
    isolate->SetWasmGuestDispatchCallback(
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
-index 7a85620..81f941f 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.h
 @@ -26,11 +26,18 @@
@@ -436,7 +462,6 @@ index 7a85620..81f941f 100644
  
  }  // namespace blink
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
-index 6a843e5..9357c4b 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_script_runner.cc
 @@ -26,9 +26,16 @@
@@ -578,7 +603,6 @@ index 6a843e5..9357c4b 100644
    constexpr const char* kTraceEventCategoryGroup = "v8,devtools.timeline";
    TRACE_EVENT_BEGIN(kTraceEventCategoryGroup, "v8.compileModule", "fileName",
 diff --git a/third_party/blink/renderer/core/script/classic_script.cc b/third_party/blink/renderer/core/script/classic_script.cc
-index c718ebb..c7eeb99 100644
 --- a/third_party/blink/renderer/core/script/classic_script.cc
 +++ b/third_party/blink/renderer/core/script/classic_script.cc
 @@ -115,7 +115,7 @@ ClassicScript* ClassicScript::CreateFromResource(
@@ -606,7 +630,6 @@ index c718ebb..c7eeb99 100644
  
  ClassicScript* ClassicScript::CreateUnspecifiedScript(
 diff --git a/third_party/blink/renderer/core/script/classic_script.h b/third_party/blink/renderer/core/script/classic_script.h
-index af086e1..fab8076 100644
 --- a/third_party/blink/renderer/core/script/classic_script.h
 +++ b/third_party/blink/renderer/core/script/classic_script.h
 @@ -94,6 +94,10 @@ class CORE_EXPORT ClassicScript final : public Script {

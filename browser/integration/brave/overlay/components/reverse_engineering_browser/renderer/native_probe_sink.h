@@ -17,6 +17,7 @@
 #include "brave/components/reverse_engineering_browser/common/native_wasm_guest.h"
 
 #include "base/component_export.h"
+#include "base/memory/raw_ptr_exclusion.h"
 #include "base/memory/raw_ref.h"
 #include "brave/components/reverse_engineering_browser/common/native_artifact_header.h"
 #include "brave/components/reverse_engineering_browser/common/native_compiled_script.h"
@@ -400,8 +401,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // `window` keeps a nonzero value, an instruction named by `skip_site` adds 1
   // to `skipped` in generated code and does not reach this sink.
   struct NativeWasmSkipControl final {
-    std::atomic<std::uint64_t>* window = nullptr;
-    std::atomic<std::uint64_t>* skipped = nullptr;
+    // Both address V8's static storage, which PartitionAlloc does not own.
+    RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* window = nullptr;
+    RAW_PTR_EXCLUSION std::atomic<std::uint64_t>* skipped = nullptr;
     // Names the instruction whose callback is running on this thread.
     void (*skip_site)() = nullptr;
   };

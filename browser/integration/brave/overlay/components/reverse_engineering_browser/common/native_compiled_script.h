@@ -11,6 +11,9 @@
 #include <cstdint>
 #include <span>
 #include <string_view>
+
+#include "base/memory/raw_ptr.h"
+
 namespace reb {
 
 // Values 1 to 5 match v8::CompiledScriptKind. A WebAssembly module is not a
@@ -142,7 +145,7 @@ struct NativeCompiledScript final {
   std::span<const std::uint8_t> source;
   // Instead of source, source_length and the lone surrogate fields: the text
   // still in V8, hashed in chunks and copied only when the sink sends it.
-  NativeLazyScriptSource* lazy_source = nullptr;
+  raw_ptr<NativeLazyScriptSource> lazy_source = nullptr;
   // A Wasm module's V8 error text for an outcome other than kCompiled, as the
   // page saw it. Empty when V8 gave none.
   std::string_view error_message;

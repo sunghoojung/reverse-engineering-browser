@@ -183,6 +183,12 @@ struct Write {
     function: Option<NodeId>,
     arithmetic: bool,
 }
+/// One write of a binding: where it stands and the function it runs in.
+#[derive(Clone, Copy)]
+struct Bound {
+    span: Span,
+    function: Option<NodeId>,
+}
 struct Candidate<'a> {
     node: NodeId,
     selector: &'a Expression<'a>,
@@ -261,7 +267,17 @@ struct Facts<'s, 'a> {
     writes: HashMap<Key<'a>, Vec<Write>>,
     parameters: HashSet<SymbolId>,
     changed_symbols: HashSet<SymbolId>,
-    symbol_write_counts: HashMap<SymbolId, usize>,
+    /// Every write of a binding, in one place whatever its form: assignment,
+    /// update, initializer, destructuring, loop head, catch parameter, and
+    /// function or class declaration, block functions included. Parameters
+    /// are in `parameters`.
+    bound: HashMap<SymbolId, Vec<Bound>>,
+    /// Bindings a module exports where it declares them.
+    exported: HashSet<SymbolId>,
+    /// Scopes a direct `eval` can see. It can write any binding in them.
+    eval_scopes: HashSet<ScopeId>,
+    /// Functions that name `arguments`, which can write a parameter.
+    arguments_users: HashSet<NodeId>,
     loop_tables: HashMap<NodeId, HashSet<Key<'a>>>,
     invoked_loops: HashMap<NodeId, NodeId>,
     /// Each function stored directly in a table literal: the table's key
@@ -303,6 +319,33 @@ impl<'s, 'a> Facts<'s, 'a> {
             .scoping()
             .get_reference(id.reference_id.get()?)
             .symbol_id()
+    }
+    fn bind(&mut self, symbol: SymbolId, span: Span, function: Option<NodeId>) {
+        self.bound
+            .entry(symbol)
+            .or_default()
+            .push(Bound { span, function });
+    }
+    fn bound(&self, symbol: SymbolId) -> &[Bound] {
+        self.bound.get(&symbol).map_or(&[], Vec::as_slice)
+    }
+    /// Whether code this source does not show can reach a binding: a direct
+    /// `eval` in its scope, or another script when it is global. A module's
+    /// own scope is private.
+    fn seen_by_other_code(&self, symbol: SymbolId) -> bool {
+        let scoping = self.semantic.scoping();
+        let scope = scoping.symbol_scope_id(symbol);
+        self.eval_scopes.contains(&scope)
+            || (scope == scoping.root_scope_id() && !self.semantic.source_type().is_module())
+    }
+    /// The same for writing it. No code can write a `const`.
+    fn written_by_other_code(&self, symbol: SymbolId) -> bool {
+        self.seen_by_other_code(symbol)
+            && !self
+                .semantic
+                .scoping()
+                .symbol_flags(symbol)
+                .is_const_variable()
     }
     fn key(&self, expression: &'a Expression<'a>, context: Context) -> Option<Key<'a>> {
         match expression.get_inner_expression() {

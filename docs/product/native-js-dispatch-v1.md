@@ -80,8 +80,19 @@ handler was called: V8 evaluates `ops[k]` without knowing what the program
 does with the value. The analyzer owns that link and arms a read only where its
 scope graph ties it to a call.
 
+One rule holds for all three. Every form that writes a variable counts as a
+write of it: an assignment, a second `var`, destructuring, a loop head, a
+function declaration in a block. A variable or table that code outside the
+analyzer's view can reach is refused, because its other writes cannot be found:
+one at the top level of a script that is not a module, one a module exports, or
+one in the scope of a direct `eval`. A `const` that holds a handler or an opcode
+stays armed there, since nothing can write it. A name inside a `with` is not
+followed.
+
 - **Aliased call.** The temporary is bound once, so one read supplies every
-  call of it. A temporary written twice is not a candidate. When a temporary is
+  call of it. A temporary written twice is not a candidate. A read inside its own
+  call (`h(s, h = ops[k])`) is refused: V8 has already chosen the callee, so the
+  read says nothing about that call. When a temporary is
   called twice, the first call keeps the read and the others are refused as
   `js-dispatch-read-shared`, because a record names one site.
 - **Self call.** The next handler comes from a read in the loop function or from
@@ -89,7 +100,8 @@ scope graph ties it to a call.
   observed at some of its reads would look complete and would not be. The
   analyzer must see every one, so it refuses unless the table is a variable
   bound once to a literal whose entries are all functions written there, every
-  use of the table only reads an entry or its length, and every value that can
+  use of the table only reads an entry or its length (a call in place, such as
+  `ops[k](s)` or `ops["push"](f)`, hands the table over as `this`), and every value that can
   reach the variable is a read of that table or ends the chain (`null`,
   `undefined`, a number or a boolean). A table held in an object field
   (`this.ops`) is refused, because its other uses cannot all be found.
@@ -97,7 +109,7 @@ scope graph ties it to a call.
   nothing changes it on the way. The analyzer checks that the first test begins
   its `if`, that every later test is in that `if` or after it in the same block,
   and that nothing writes the variable from the first test to the last, in this
-  function or another one. Otherwise the ladder stays unobservable. A ladder
+  function or another one, nor through `arguments`. Otherwise the ladder stays unobservable. A ladder
   written as nested `?:` is refused too.
 
 The cost model does not change: one runtime call at each armed read or first

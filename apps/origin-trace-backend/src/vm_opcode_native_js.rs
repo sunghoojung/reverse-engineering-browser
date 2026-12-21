@@ -756,11 +756,15 @@ pub(super) mod tests {
         assert_eq!((output.count, output.invalid), (0, 1));
     }
 
-    fn export(source: &str) -> Value {
+    fn exported(source: &str) -> Option<Value> {
         let roles = crate::vm::dispatch_roles("javascript", source.as_bytes()).unwrap();
         let artifact =
             json!({"artifact_id":"7","sha256":hex::encode(Sha256::digest(source.as_bytes()))});
-        arming(&artifact, source.as_bytes(), &roles).expect("interpreter candidates")
+        arming(&artifact, source.as_bytes(), &roles)
+    }
+
+    fn export(source: &str) -> Value {
+        exported(source).unwrap_or_else(|| panic!("no interpreter candidate: {source}"))
     }
 
     #[test]
@@ -1017,6 +1021,216 @@ pub(super) mod tests {
                 "{name}"
             );
         }
+    }
+
+    #[test]
+    fn every_form_that_writes_the_ladder_variable_between_its_tests_refuses_it() {
+        let ladder = |body: &str| {
+            format!("function l(c,f,x){{var p=0;while(p<c.length){{var o=c[p++];{body}}}}}")
+        };
+        let rest = "if(o===1){p+=2}if(o===2){p+=3}";
+        let writers = [
+            ("initializer", "var o=c[p++];"),
+            ("array pattern", "var [o]=f;"),
+            ("object pattern", "var {a:{o}}=f;"),
+            ("pattern with rest", "var [...o]=f;"),
+            ("for of", "for(var o of f){}"),
+            ("for in", "for(var o in f){}"),
+            ("for of pattern", "for(var [o] of f){}"),
+            ("assignment pattern", "[o]=f;"),
+            ("assignment in a head", "for(o of f){}"),
+            ("block function", "{function o(){}}"),
+            ("switch function", "switch(p){case 1:function o(){}}"),
+            ("direct eval", "eval(x);"),
+        ];
+        for (name, write) in writers {
+            for body in [
+                format!("if(o===0){{p+=1}}{write}{rest}"),
+                format!("if(o===0){{{write}}}{rest}"),
+            ] {
+                let arming = export(&ladder(&body));
+                assert_eq!(armed(&arming), [], "{name}: {body}");
+                assert_eq!(
+                    refused(&arming),
+                    [("if ladder", "js-dispatch-shape-unobservable")],
+                    "{name}: {body}"
+                );
+            }
+        }
+        let tests = format!("if(o===0){{p+=1}}{rest}");
+        for (name, source) in [
+            (
+                "another script can write a global",
+                format!("var c=[],p=0;while(p<c.length){{var o=c[p++];{tests}}}"),
+            ),
+            (
+                "arguments writes a parameter",
+                format!(
+                    "function l(o,c){{var p=0;while(p<c.length){{o=c[p++];if(o===0){{arguments[0]=1}}{rest}}}}}"
+                ),
+            ),
+            (
+                "a var writes the catch parameter it shadows",
+                format!(
+                    "function l(c){{var p=0;while(p<c.length){{try{{f()}}catch(o){{o=c[p++];if(o===0){{var o=1}}{rest}}}}}}}"
+                ),
+            ),
+            (
+                "a with object can hold the variable",
+                format!(
+                    "function l(c,w){{var p=0,o;while(p<c.length){{o=c[p++];with(w){{{tests}}}}}}}"
+                ),
+            ),
+        ] {
+            let arming = export(&source);
+            assert_eq!(armed(&arming), [], "{name}");
+            assert_eq!(arming["refused"].as_array().unwrap().len(), 1, "{name}");
+        }
+        // The same writes before the first test or after the last change nothing.
+        for source in [
+            ladder(&format!("var [o]=f;{tests}")),
+            ladder(&format!("{tests}var {{o}}=f;for(var o of f){{}}")),
+            format!("const c=[];let p=0;while(p<c.length){{const o=c[p++];{tests}}}export{{p}}"),
+        ] {
+            assert_eq!(armed(&export(&source)).len(), 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_self_call_with_another_supplier_or_a_reachable_table_is_refused() {
+        let add = "function(s){s.a+=1;return ops[c[p++]];}";
+        let halt = "function(s){return null;}";
+        let machine = |table: &str, rest: &str, after: &str| {
+            format!(
+                "function run(c,s,use){{var p=0;const ops={table};{rest}var h=ops[c[p++]];{after}while(h){{h=h(s);}}return s;}}"
+            )
+        };
+        let list = format!("[{add},{halt}]");
+        assert_eq!(armed(&export(&machine(&list, "", ""))).len(), 2);
+        for (table, rest, after) in [
+            // A computed method changes the table as a named one does.
+            (list.as_str(), "ops[\"push\"](use);", ""),
+            (&list, "ops[\"fill\"](use);", ""),
+            (&list, "ops[s.m](use);", ""),
+            (&list, "ops[s.m]?.(use);", ""),
+            (&list, "(ops[s.m])(use);", ""),
+            (&list, "ops[s.m]`x`;", ""),
+            (&list, "const t=ops;t[\"push\"](use);", ""),
+            (&list, "delete (ops[1]);", ""),
+            (&list, "[ops[1]]=[use];", ""),
+            // Called in place, a handler is given the table as `this`.
+            (&list, "ops[0](s);", ""),
+            (
+                "[function(s){this[1]=s;return ops[c[p++]];}]",
+                "ops[0](s);",
+                "",
+            ),
+            // An accessor is not an entry: it returns one.
+            (
+                "{get 0(){return ops[c[p++]];},1:function(s){return null;}}",
+                "",
+                "",
+            ),
+        ] {
+            let source = machine(table, rest, after);
+            let arming = export(&source);
+            assert_eq!(
+                armed(&arming)
+                    .iter()
+                    .filter(|(_, shape)| *shape == "indexed-read")
+                    .count(),
+                0,
+                "{source}"
+            );
+            assert!(
+                refused(&arming).contains(&("self call", "js-dispatch-shape-unobservable")),
+                "{source}"
+            );
+        }
+        // Any other form that writes the variable leaves the call tied to no
+        // table, so it is no interpreter candidate and there is no site.
+        for (rest, after) in [
+            ("", "var {h}=use;"),
+            ("", "var [h]=use;"),
+            ("", "for(var h of use){}"),
+            ("", "for(var h in use){}"),
+            ("", "if(s){function h(){}}"),
+            ("", "{function h(){}}"),
+            ("function h(){}", ""),
+        ] {
+            let source = machine(&list, rest, after);
+            assert!(exported(&source).is_none(), "{source}");
+        }
+        let source = machine(&list, "", "eval(s);");
+        assert_eq!(armed(&export(&source)), [], "{source}");
+        // Tables and variables of a script are global; a module's are its own
+        // unless it exports them.
+        let body = |ops: &str, h: &str, end: &str| {
+            format!(
+                "let p=0;const c=[],s={{}};{ops} ops={list};{h} h=ops[c[p++]];while(h){{h=h(s);}}{end}"
+            )
+        };
+        for (ops, h, end, count) in [
+            ("const", "let", "export{s};", 2),
+            ("const", "export let", "", 2),
+            ("export const", "let", "", 0),
+            ("const", "let", "export{ops};", 0),
+            ("const", "let", "export default ops;", 0),
+            ("const", "let", "export const t=ops;", 0),
+            ("var", "var", "", 0),
+            ("const", "let", "", 0),
+        ] {
+            let source = body(ops, h, end);
+            assert_eq!(armed(&export(&source)).len(), count, "{source}");
+        }
+        for source in [
+            format!(
+                "var c,p=0,ops={list};function run(s){{let h=ops[c[p++]];while(h){{h=h(s);}}}}"
+            ),
+            format!(
+                "var h;function run(c,s){{var p=0;const ops={list};h=ops[c[p++]];while(h){{h=h(s);}}}}"
+            ),
+        ] {
+            assert_eq!(armed(&export(&source)), [], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_temporary_with_another_writer_or_read_inside_its_call_is_not_armed() {
+        let machine =
+            |body: &str| format!("function a(c,t,u){{var p=0;while(p<c.length){{{body}}}}}");
+        assert_eq!(armed(&export(&machine("var h=t[c[p++]];h(p);"))).len(), 1);
+        // Every write of the temporary counts, so none of these calls is tied
+        // to the read at all.
+        for write in [
+            "var [h]=u;",
+            "var {h}=u;",
+            "for(var h of u){}",
+            "for(var h in u){}",
+            "{function h(){}}",
+        ] {
+            let source = machine(&format!(
+                "var h=t[c[p++]];{write}h(p);switch(c[p++]){{case 0:p+=1;break;case 1:p+=2;}}"
+            ));
+            let arming = export(&source);
+            assert!(
+                armed(&arming).iter().all(|(_, shape)| *shape == "switch"),
+                "{source}"
+            );
+        }
+        // The call reads its temporary before its arguments run: this read
+        // picks the handler of the next call.
+        for body in ["var h;h(p,h=t[c[p++]]);", "var h=t[c[p++]];eval(u);h(p);"] {
+            let arming = export(&machine(body));
+            assert_eq!(armed(&arming), [], "{body}");
+            assert_eq!(
+                refused(&arming),
+                [("aliased call", "js-dispatch-shape-unobservable")],
+                "{body}"
+            );
+        }
+        let global = "var c=[],t=[],p=0;while(p<c.length){var h=t[c[p++]];h(p);}";
+        assert_eq!(armed(&export(global)), []);
     }
 
     #[test]

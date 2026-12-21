@@ -245,6 +245,7 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightStreamHoldsTheTextsAReplayNeeds",
     "test-reb-light-recording/RebLightPlacesAreThoseOfAFrameWalk",
     "test-reb-light-recording/RebLightCostOfAPlaceIsPrinted",
+    "test-reb-light-recording/RebLightAWasmModuleTheEmbedderHandsInIsNotHeld",
     "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
     "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",

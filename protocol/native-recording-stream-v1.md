@@ -684,6 +684,20 @@ later in the group, for a cycle.
 | 15 | regular expression |
 | 16 | boxed primitive: the object a `Number`, `String`, `Boolean`, `BigInt` or `Symbol` wrapper makes |
 
+Two objects need no content although the stream holds none of them:
+
+- A `v8::External` holds a native pointer, which no stream can carry and the
+  page cannot read: its map has a null prototype and no property and takes none.
+  All the page can tell of it is that it is an object, and which one, and the
+  entity number says that.
+- A `WebAssembly.Module` or `Instance` is named by a record of this stream.
+  Where the page made it, a replay makes it again by running the page. Where the
+  embedder handed it in (a module posted to a worker, say), the replay has only
+  the stream: a module's bytes are in its `wasm_module` record, which the
+  recorder writes for that entity if none stood. Where the stream holds no
+  record, as in every light recording, the entity has flag bit 6 and the inputs
+  are not held.
+
 | Kind | Code | Words |
 | --- | --- | --- |
 | `0x30` | `host_entity` | payload: the entity number. descriptor; name cell; extra |
@@ -715,7 +729,8 @@ callback, one `int` cell, the kind of call it serves (the table of `host_call`);
 for a `Date` (kind 10, flag bit 6 clear), the time value as a `double` cell; for
 a Wasm module or instance (kind 10, flag bit 3), two `int` cells, 1 and the
 module number of its `wasm_module` record or 2 and the instance number of its
-`wasm_instance` record; for
+`wasm_instance` record, which stands before the entity (a reader refuses a
+number the stream has no record for); for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
 primitive (kind 16), one cell, the primitive it holds; none for anything else.

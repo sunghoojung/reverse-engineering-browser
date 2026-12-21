@@ -1,5 +1,5 @@
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 0fa89f06..74896d84 100644
+index 0fa89f06..99de43fd 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -39,7 +39,9 @@
@@ -12,17 +12,22 @@ index 0fa89f06..74896d84 100644
  #endif  // V8_ENABLE_WEBASSEMBLY
  
  #ifdef V8_INTL_SUPPORT
-@@ -293,9 +295,49 @@ void RebHostInputs::FlushGroup() {
-     GlobalHandles::Destroy(item.slot);
-   }
-   WritePending();
+@@ -275,6 +277,14 @@ void RebHostInputs::QueueRecord(uint8_t kind, uint64_t payload, Words words) {
+ 
+ void RebHostInputs::WritePending() {
+   if (pending_.empty()) return;
 +#if V8_ENABLE_WEBASSEMBLY
-+  // After the group: a record of another kind ends it.
++  // A reader demands the record an entity names before the entity. A record
++  // of another kind does not end a group.
 +  for (const auto& module : new_modules_) {
 +    wasm::reb::AppendModule(isolate_, module.second.get(), module.first);
 +  }
 +  new_modules_.clear();
 +#endif
+   std::vector<PendingRecord> pending;
+   pending.swap(pending_);
+   pending_words_ = 0;
+@@ -296,6 +306,39 @@ void RebHostInputs::FlushGroup() {
    items_ = 0;
  }
  
@@ -62,7 +67,7 @@ index 0fa89f06..74896d84 100644
  void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
                                  EntityKind kind, bool content) {
    worklist_.push_back(
-@@ -418,9 +460,23 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+@@ -418,9 +461,23 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
    if (!IsJSReceiver(*object)) return EntityKind::kOther;
    if (IsJSObject(*object)) {
      Tagged<JSObject> js_object = Cast<JSObject>(*object);
@@ -87,7 +92,7 @@ index 0fa89f06..74896d84 100644
          js_object->GetEmbedderFieldCount() > 0 ||
          js_object->map()->is_access_check_needed()) {
        return EntityKind::kHostObject;
-@@ -800,6 +856,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -800,6 +857,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
          case EntityKind::kOther:
            if (IsJSDate(*receiver)) {
              AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
@@ -491,3 +496,35 @@ index c40acf33..c48f8bce 100644
    std::vector<bool> group_buffer_;
    std::vector<size_t> exit_of_;
    std::map<uint64_t, v8::Global<v8::Value>> bound_;
+diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
+index 46ad2e78..87e4d83e 100644
+--- a/test/cctest/test-reb-light-recording.cc
++++ b/test/cctest/test-reb-light-recording.cc
+@@ -1688,3 +1688,27 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+     std::fflush(stdout);
+   }
+ }
++
++// A light recording has no record of a module, so one the embedder hands in
++// has content the stream lacks and the recording says so.
++UNINITIALIZED_TEST(RebLightAWasmModuleTheEmbedderHandsInIsNotHeld) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostMake", HostMake});
++  light.host()->Open(functions);
++  CHECK_EQ(std::string("ok"), light.Run("globalThis.made = hostMake(7); 'ok'"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  const std::string cell =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[0]).result;
++  const EntityRecord module = ParseEntity(
++      stream,
++      *FindEntity(stream, std::stoull(cell.substr(cell.find('.') + 1))));
++  CHECK(module.kind == reb::EntityKind::kOther);
++  CHECK_EQ(reb::kEntityNoContent | reb::kEntityUnsupportedContent,
++           module.flags);
++  CHECK(module.extra.empty());
++  CHECK_EQ(0, ModuleRecords(words, 1));
++}
++

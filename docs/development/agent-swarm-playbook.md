@@ -62,8 +62,8 @@ dispatcher's function and offset, the ordered list with counts, and this page.
 ## 2. Worker: claim, read, propose
 
 The first worker takes the dispatcher and writes the machine down there: the
-addresses of its counter, stack pointer and stop flag, and the functions of its
-table. The others wait for that note, because no handler can be read without it.
+addresses of its counter, stack pointer and stop flag, the scratch words its
+helpers use, and the functions of its table. The others wait for that note, because no handler can be read without it.
 
 **Claim** up to three functions in one `wasm_annotation_action`
 `set_wasm_annotations`, each entry with `expected_comment` set to the text you
@@ -77,40 +77,47 @@ by: worker-3
 Your name must be in the text. Two agents that write the same text both succeed,
 because the second one changed nothing. Functions listed in `not_saved` belong to
 somebody else: take others. Start at a different place in the list than your
-neighbors, and claims rarely meet.
+neighbors, and claims rarely meet. When you take a rejected function, keep its
+`review:` line in the claim, so the reason survives if you stop.
 
 **Read** with `get_wasm_pseudocode`. Follow a value with `get_wasm_value_flow`,
 see the paths with `get_wasm_function_graph`, and check the bytes with
 `inspect_wasm` from `byte_offset`. Library code is named by
 `get_wasm_identification`, so nobody has to read it.
 
-**Propose** a name and a note together in one entry, with `expected_comment` set
-to your claim and `expected_name` to the name you read (`null` for none). The two
-are compared apart: without the second, your name lands even if you lost the claim.
+**Propose** in one comment, with `expected_comment` set to your claim. The name is
+a line of it. **A worker never writes the name field**: names and comments are
+compared apart, so a worker that lost its claim could still put its name on
+somebody else's note.
 
 ```text
 status: proposed
+name: op_sub_const
 does: words 1; pop 1; push (s1 - k)
 evidence: session 7 artifact 1 bytes 26950-26982
 observed: stream 1 handler x40
 by: worker-3
 ```
 
-- **Name**: what it does, in lower case: `op_sub_const`, `vm_push`,
-  `vm_dispatch`. Unique in the module, because readable code shows names in
-  place of indexes. No agent name, no guess marks, no opcode number: numbers
-  change with every build.
+- **`name`**: the word for the effect, from `name_for` in
+  [reading.py](../../tools/agent_swarm/reading.py): `op_sub_const`, `op_lt_s`
+  (signed), `op_lt_u` (unsigned). An effect without a word there is
+  `op_other_f<index>`. It says no more than `does` does. Unique in the module.
+  No opcode number: numbers change with every build.
 - **`does`**: the effect, exact enough to test. `s1` was on top of the stack,
-  `s2` under it, `k` is the operand. The words are in
-  [reading.py](../../tools/agent_swarm/reading.py). Prose goes on no other line.
+  `s2` under it, `k` is the operand. Name **every** write outside the stack and
+  the scratch words. Operators are those of the readable code: `<`, `/`, `%` and
+  `>>` are signed; `<u`, `/u`, `%u` and `>>>` are not.
 - **`evidence`**: session, artifact and byte range from `get_wasm_functions`.
   Artifact IDs start again in each session, so an ID alone cites nothing. Never
   the bytes themselves.
-- **`observed`**: the count from `get_recording_dispatchers`, or
-  `never chosen in the recording`.
+- **`observed`**: exactly one of `stream S handler xN` with the count from
+  `get_recording_dispatchers`, `stream S entered xN` for a helper with the count
+  from `get_recording_functions`, `never chosen in the recording`, or
+  `not recorded in this build`.
 
-If you cannot tell what it does, write `status: open` and why. A blank costs
-less than a wrong name.
+There is no line for prose. If you cannot tell what a function does, write
+`status: open` and tell the lead why. A blank costs less than a wrong name.
 
 | The answer | Do |
 | --- | --- |
@@ -119,38 +126,73 @@ less than a wrong name.
 | 400, a limit | 80 characters for a name, 4,096 bytes for a comment, 1,000 entries for a write. Split it |
 | A structural summary in place of the document | It was over 128 KiB. Ask again with a smaller `row_limit` or `limit` |
 
-If a worker stops, the lead gives its work back **at once**: every note whose
-text is exactly that worker's claim is set to an empty comment, with
-`expected_comment` set to the claim. The others may all be waiting for it. The
-store does not say when a claim was written, so the lead has to know which
-workers are alive.
+If a worker stops or goes quiet, the lead gives its work back **at once**: every
+note that is that worker's claim goes back to what it was, empty or `rejected`
+with its reason, with `expected_comment` set to the claim. The others may all be
+waiting for it. If the worker returns, the store refuses its note. The store does
+not say when a claim was written, so the lead has to know which workers are alive.
 
 ## 3. Reviewer: test before trust
 
 The reviewer did not write the claim, and does not judge it by reading it again.
 For each `proposed` note (`get_wasm_annotations` with `filter: commented`):
 
-1. **Format**: only the lines above. An extra line may be a captured value;
-   reject it and do not repeat it.
+1. **Format**: each line above once, in that order, and nothing else. Match the
+   **whole** value of every line that has a fixed form (`name`, `evidence`,
+   `observed`, `by`): captured bytes hide behind a right beginning.
 2. **Citation**: the byte range is that function in `get_wasm_functions`.
-3. **Observation**: the count is the one in `get_recording_dispatchers`.
+3. **Observation**: read the count yourself, write down the line that is true, and
+   compare it with the note.
 4. **Run**: work out from `does` what the machine must hold afterwards, then
    run the function with `run_wasm_function`: write the counter, stack and
-   operand with `memory_writes`, read them back with `memory_reads`, and give
-   your prediction in `expect`. Use at least four states: two different numbers
-   in both orders, two equal ones, and zero on top. Stub only the imports the
-   claim names, so a call it leaves out traps.
+   operand with `memory_writes`, and give your prediction in `expect`.
+   - Use states that tell similar operations apart: two different numbers in both
+     orders, two equal ones, 0, 1, -1, the largest and the smallest signed number,
+     and numbers with the top bit set on each side. Do the same with the operand.
+   - Where the effect has no value, such as a division by zero, the run must trap.
+   - Compare **all other memory** too. Read it with `memory_reads` and compare the
+     `sha256` with memory as it was; a run with `limits.fuel` 1 gives that. Only
+     what was popped and the scratch words may differ. Fill the machine's area
+     with noise first, or a hidden write of zero shows nothing.
+   - Stub only the imports the claim names, so a call it leaves out traps.
+5. **Name**: it is the word for the effect that was just tested, and no other
+   function has it.
 
-Then replace the note, with `expected_comment` set to the text you judged:
-`status: accepted`, or `status: offline` when it ran as described but the
-recording never chose it, or `status: rejected`. Say why on a `review:` line. A
-rejected function goes back on the list, and the next worker reads the reason.
+Replace the note first, with `expected_comment` set to the text you judged. Only
+when that was saved, write the name field, with `expected_name`:
 
-When every handler that ran is accepted, check them **together**: read the
-captured program (`get_artifact_text`, `encoding: hex`), apply the notes one step
-at a time, and compare with the handler order from `get_recording_dispatchers`
-with `kind`, `id`, `function` and `offset`. The first step that differs names a
-wrong note, or something the notes do not say.
+| Result | Note | Name field |
+| --- | --- | --- |
+| Holds, and the recording ran it | `status: accepted` | the name |
+| Holds, but was never observed | `status: offline` | the name |
+| Does not hold | `status: rejected`, your own citation and a `review:` line. **Nothing the worker wrote**: any of it may be a captured value. Do not quote it in the reason | empty |
+
+A rejected function goes back on the list, and the next worker reads the reason.
+
+When every handler that ran is accepted, check their **order**: read the captured
+program (`get_artifact_text`, `encoding: hex`), apply the notes one step at a
+time, and compare with the handler order from `get_recording_dispatchers` with
+`kind`, `id`, `function` and `offset`. It shows that the notes have the right
+length for every instruction and account for the jumps taken. **It is no check of
+what the handlers compute.** The recording holds no values, so most wrong effects
+pass it: of 1,406 tries to give one handler another's description, 411 still gave
+the full order.
+
+### What this review cannot catch
+
+- **A name with meaning.** The checks only allow the plain word for a tested
+  effect. That `op_other_f98` is one round of a cipher, or that a handler exists
+  to hide a string, is a judgment. A model or a person that did not write it has
+  to make it, and it belongs in a report that says so, not in `accepted`.
+- **Effects outside the words of `does`**: 64-bit and floating point values, a
+  second memory, tables, globals, what an import does with its arguments. Reject
+  or leave `open`; do not stretch the words.
+- **A condition no test state meets**, such as a handler that acts differently for
+  one secret number. Read the branches with `get_wasm_function_graph` and add a
+  state for each.
+- **A captured value inside the allowed words**, such as a number in `does` that
+  the function really holds. It is a fact of the code, but a person decides if a
+  constant may be shared.
 
 ## 4. Lead: carry to the next build
 
@@ -158,10 +200,17 @@ wrong note, or something the notes do not say.
    half of the functions match, it is another program: start at step 1.
 2. `wasm_annotation_action` `carry_wasm_annotations` with `dry_run: true`, then
    without. It never replaces a note the new build has.
-3. A carried note still says `accepted` and still cites the old build. Set each
-   one to `status: proposed`, cite the new bytes, and move the old citation to a
-   `carried:` line. **Trust a status only when `evidence` names an artifact with
-   this module's digest.**
+3. Rewrite each note that was **carried**: its text is one of the old build's and
+   its `evidence` names the old artifact. Leave every other note alone, above all
+   a claim somebody already made in this build.
+   - `accepted`, `offline` and `proposed` become `proposed`, with the new bytes in
+     `evidence` and the old citation on a `carried:` line.
+   - `rejected` and `open` stay what they are, with the reason.
+   - Clear the name field of all of them. Until then the new build shows names
+     nobody tested there. The reviewer sets them again.
+
+   **Trust a status only when `evidence` names an artifact with this module's
+   digest.**
 4. Write the dispatcher's note again: its table has new function numbers.
 5. Reviewers run the carried notes on the new build. Workers take what was left
    out (`skipped`), which is where the build changed.

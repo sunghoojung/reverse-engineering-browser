@@ -117,7 +117,7 @@ expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
 and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
-## Twin runs
+## Many agents, and one virtual machine
 
 `vmre.py VERB --endpoint-file FILE` answers the first questions about a virtual
 machine in a captured page over `reb-api mcp`, at the permission level you give:
@@ -125,6 +125,8 @@ machine in a captured page over `reb-api mcp`, at the permission level you give:
 session, as a load test and as a scripted run of the
 [swarm playbook](../docs/development/agent-swarm-playbook.md):
 [agent swarm](agent_swarm/README.md). `make agent-swarm-check` tests both.
+
+## Twin runs
 
 `twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
 and says whether they differ in ways capture should not cause.

@@ -1,4 +1,4 @@
-# Native recording stream, version 1
+# Native recording stream, versions 1 and 2
 
 A recording stream says what one V8 isolate's thread executed, in order, with
 nothing dropped. A reader that has the stream can rebuild the exact sequence of
@@ -7,7 +7,10 @@ events and outside inputs belong to each point of it.
 
 Streams exist only in a session started with `complete_recording`
 (`--reb-complete-recording`, off by default), in a browser whose V8 runs with
-`--js-flags=--reb-recording`. Every other session has none and pays nothing.
+`--js-flags=--reb-recording`. Every other session has none and pays nothing,
+except one started with `light_recording`: its stream, version 2, holds what
+entered the page's code and none of its steps ([The light stream](#the-light-stream)).
+Everything below is about version 1 unless it says otherwise.
 The mode is for owned or explicitly authorized targets
 ([SAFETY.md](../SAFETY.md)). The page runs much slower, and its threads may wait
 for the writer instead of losing words.
@@ -80,7 +83,7 @@ branch word at index `word`. Other evidence names a place by stream and word.
 
 | Kind | Name | Payload | Words |
 | --- | --- | --- | --- |
-| `0x01` | `stream_begin` | version, 1 | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
+| `0x01` | `stream_begin` | version: 1, or 2 for a [light stream](#the-light-stream) | `t`; V8 version (`major<<48 \| minor<<32 \| build<<16 \| patch`); V8 flag hash; coverage |
 | `0x02` | `time` | 0 | `t` |
 | `0x03` | `event` | 0 | the 40 words of one 320-byte native event record |
 | `0x04` | `blob_begin` | blob kind | blob number, byte length |
@@ -800,6 +803,7 @@ any other way, while a range of it is watched, is a `host_buffer` record of flag
 | `0x3b` | `host_write` | bits 7..0 write kind | see below |
 | `0x3c` | `host_get` | bits 7..0 read kind | kinds 1 to 4: holder cell; key cell; result cell. Kind 5: the name of the API function as a string cell; holder cell; result cell |
 | `0x3d` | `host_more` | bits 7..0 the kind of the record it continues | the next words of that record, see below |
+| `0x3e` | `host_place` | the number of a place in the page's code | light streams only, see [The light stream](#the-light-stream) |
 
 A word that is not a cell is a *raw word*, written above as a number or a count.
 The `count` of a record (the count of argument cells of `host_call` and
@@ -901,7 +905,7 @@ callback only listens.
 | 1 | the clock: `Date.now()`, `new Date()` | one raw word, the milliseconds as the 64 bits of a double; none when flag bit 0 says it is the value of the last clock read |
 | 2 | the seed of one realm's `Math.random` | one raw word, the 64-bit seed V8 drew |
 | 3 | `Atomics.wait` returned | none; flags bits 15..8 are 0 `"ok"`, 1 `"not-equal"`, 2 `"timed-out"` |
-| 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes |
+| 4 | stack overflow thrown | two raw words: the bytes of stack used, the stack limit in bytes; in a light stream a third, how many functions of the page were on the stack |
 | 5 | a memory limit refused page code | two raw words: what was refused (1 array buffer allocation failed, 2 invalid array length, 3 invalid string length, 4 the heap reached its limit (the process then ends), 5 a Wasm memory refused to grow), then the size asked for, 0 when V8 does not know it |
 | 6 | configuration, before the first other record of kinds `0x30` to `0x3d` and again when the embedder tells V8 it changed (a stream with no outside input has none) | flags bit 8 set for a change. Five cells, one word each: locale name, time zone name, ICU version, time zone data version as string cells (`undefined` when V8 has none, always in a build without ICU), then an `int` cell that is 1 while V8 keeps the targets of weak references and finalization registries alive for the whole stream |
 | 7 | a `SharedArrayBuffer` or shared Wasm memory became visible to a second agent: the embedder serialized it for another thread | the buffer as an `object` cell, then an `int` cell, the id the embedder gave it. From here the page can read bytes another agent wrote with no crossing between: the claim that the stream holds every input ends for this memory (see Coverage) |
@@ -1014,7 +1018,7 @@ the stream and changes nothing the page sees.
 Coverage bit 2, the value 4 (`kCoversHostInputs`; bit 0 is the value 1,
 JavaScript, and bit 1 the value 2, Wasm), says every crossing in the first
 table is recorded. It is set only when the flags in force keep it true:
-`--reb-recording` on, and TurboFan, Maglev, `--turbo-fast-api-calls`,
+`--reb-recording` on (a light stream has its own rule, below), and TurboFan, Maglev, `--turbo-fast-api-calls`,
 `--fast-api-indexof`, `--fast-api-iterable-to-list` and the Wasm fast API off,
 since a compiled call to the embedder would not pass the observers. The
 observers sit where V8 calls the embedder or the machine. The embedder's side
@@ -1161,6 +1165,157 @@ host_return  payload callback 1:          "a=1" (short string)
 ```
 
 The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` in the low three bytes of the data (`0x13_00_00_00_00_31_3d_61`).
+
+## The light stream
+
+No browser has run this mode yet. Everything below was checked in V8's own tests
+and with made-up streams.
+
+A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
+a session gets from `light_recording`. It holds what came into the page's code
+from outside and none of the steps the code took. With the same inputs the same
+code takes the same steps, so a *replay* (the page's scripts run again in the
+same browser build, with every outside answer taken from the stream) can add the
+steps later. V8 therefore keeps every compiler, and the page runs near its own
+speed while it is recorded.
+
+**It says that it is one.** The version in `stream_begin` is 2 and the coverage
+is exactly 4 (outside inputs, and neither JavaScript nor Wasm). A reader of
+version 1 refuses the first record, so it can never show such a stream as a
+thread in which nothing ran. `--reb-recording` together with
+`--reb-recording-inputs` writes a stream of version 1, unchanged.
+
+**What it holds.** The common records except `task_begin` and `task_end`, the
+records of [Outside inputs](#outside-inputs), `js_script`, and `host_place`. It
+never holds a decision (a branch word of 1, which holds none, can stand
+anywhere), an entry word, `js_function` to `js_uncovered` (`0x10` to `0x16`) or
+a Wasm record (`0x20` to `0x2b`). A reader refuses a light stream with one of
+them: it is not what it says it is.
+
+**The scripts.** `js_script` and its text (the layout of
+[JavaScript](#javascript)) stand in a light stream before the first record that
+names the script, and at the latest when one of these happens:
+
+- the embedder compiles it (a script, a module, or a function from strings);
+- a function of it crosses to the embedder;
+- a call of the embedder is made from it (`host_place`).
+
+Each script ID has one, and the records can stand between the `entity` records
+of one group without ending it. The text a page compiles itself (`eval`,
+`new Function`) and that does none of the three has no record: a replay's page
+compiles it again from strings it already has. The bytes of a Wasm module cross
+as an input, so they are in the stream as a buffer.
+
+**Script IDs are labels.** V8 may answer a text it has compiled before from its
+cache, with the script it already has. Full recording does not use that cache.
+So one script ID of a light stream can stand for several scripts of the replay,
+never the other way round: a replay maps each of its scripts to the light
+stream's script with the same text (by digest), name and origin.
+
+**`host_place`: the check that a replay took the same path.** Two runs that go
+through different branches and then make the same calls with the same values
+write the same inputs. So a light stream also says *from where* in the page's
+code each call of the embedder was made. The payload is the number of the place,
+and the record stands only when the place differs from that of the call before:
+
+| Words | Meaning |
+| --- | --- |
+| three | A place named for the first time. Its number is one more than the last new one (the first is 1). The words are: script ID, with the kind of code in bits 63..32 (1 JavaScript, 2 Wasm); the function in bits 31..0 (V8's function literal ID, or the Wasm function index) with the instruction's offset in bits 63..32; and the function's start in the script's source (0 in Wasm). |
+| none | A place the stream named before, or 0: no code of the page is on the stack. |
+
+It stands before the `host_call` it belongs to, and before the entity records of
+that call, and before the `host_read` of kind 4 of a stack overflow. The place in
+force at the start of a stream is 0. The instruction is that of the innermost
+function of the page, the one a compiler may have inlined included, so it is the
+same whichever compiler made the running code. Its offset is the one the bytecode
+has without `--reb-recording`: full recording puts one instruction of 6 bytes at
+the start of every function, and V8 takes those off again before it answers
+through the API below. A call at the entry of a function (a stack check) has
+offset 0, and an instruction with a `Wide` or `ExtraWide` prefix is named by the
+instruction and not by its prefix, except at offset 0.
+
+What it cannot see: a difference in the path that changes neither the place nor
+the values of any later call. A replay that agrees on every call and every place
+has shown that and nothing more.
+
+**Stack overflow.** Optimized code has smaller frames, so the same page
+overflows at another depth in each compiler, and in the replay. The third word
+of `host_read` kind 4 is how many functions of the page were on the stack,
+inlined ones included and V8's own builtins not, which is what a replay can count
+and throw at.
+
+**How a replay asks.** A `v8::NativeInputSource` whose `ChecksCallPlaces()` is
+true is told each place through `ObserveCallPlace(const NativeCallPlace&)`, right
+before the call is recorded, whatever flag V8 runs with. The `NativeCallPlace`
+has the kind, script ID, function, offset and start of the table above. It
+changes nothing in the stream.
+
+**Coverage.** Bit 2 is set for a light stream while the flags in force keep it
+true: `--turbo-fast-api-calls`, `--fast-api-indexof`,
+`--fast-api-iterable-to-list` and the Wasm fast API are off, which
+`--reb-recording-inputs` sees to, and any tier may be on. V8 invalidates its
+`NoProfiling` protector when the isolate starts, because code compiled under it
+calls the embedder without passing the observers. The marks that end the claim
+are those of [Coverage and what is not recorded](#coverage-and-what-is-not-recorded).
+
+**What a light stream does not cover.** None of these leaves a mark, because V8
+cannot see them happen in optimized code:
+
+- the bits of a NaN that Wasm computes, and the results of relaxed SIMD: the
+  specification lets each compiler choose;
+- the instruction at which an interrupt of the embedder ran or execution was
+  terminated;
+- racing accesses to memory shared with another thread. The stream marks the
+  moment the memory is shared (`host_read` kind 7) and the claim ends there;
+- workers have streams of their own by the same rules, but no test has replayed
+  one.
+
+**What a page can still time.** A call of the embedder takes longer while it is
+recorded, and more so with the size of the values that cross and of the buffers the
+embedder holds; the first call from a place, and the compilation of a script (its text is written then),
+take longer once; and a stack overflow takes time that grows with its depth.
+Ordinary code between those is not slowed. A page can also see that weakly held
+objects are never released: as in a complete recording, V8 keeps the target of
+every `WeakRef` alive, so `deref` always answers it, and no callback of a
+`FinalizationRegistry` ever runs.
+
+`test/cctest/test-reb-light-recording.cc` prints the cost of each run in CI. With
+every compiler on, on the x64 runner (V8's test build with its internal checks on,
+no page, no DOM and no recorder process, so real times differ):
+
+| Workload | Without recording | Light | Complete | Light stream | Complete stream |
+| --- | --- | --- | --- | --- | --- |
+| calls between the page's functions | 1.35 ms | 1.32 ms (0.98x) | 84 ms (62x) | 360 B | 2.4 MB |
+| arithmetic in loops | 7.9 ms | 7.9 ms (1.00x) | 29 ms (3.7x) | 376 B | 180 KB |
+| builtins with callbacks | 8.3 ms | 7.4 ms (0.89x) | 293 ms (35x) | 488 B | 4.8 MB |
+| a small interpreter in JavaScript | 3.0 ms | 3.2 ms (1.07x) | 15 ms (5.2x) | 1.6 KB | 94 KB |
+| 50,000 calls of an empty browser function | 2.7 ms | 38 ms (14x) | 42 ms (15x) | 2.8 MB | 3.2 MB |
+| 50,000 reads of the clock | 7.7 ms | 8.8 ms (1.15x) | 11 ms (1.5x) | 400 KB | 825 KB |
+
+So a call of the embedder costs about 0.7 µs more for a call with small values, and a
+read of the clock about 20 ns. It costs more with large values, whose content is
+stored, or while the embedder holds a large buffer, because each call compares every
+byte of the ranges it was given; no test measures either. The last-but-one row has
+the worst ratio for a call with small values: the function called does nothing. The place of a call is 5 to 10 ns of it in compiled JavaScript and
+about 45 ns in the interpreter, because V8 remembers the place by return address;
+in Wasm the stack is walked each time, about 0.45 µs. The test fails when one of
+the first four rows is more than 1.5 times slower than without recording on x64.
+
+**The page may wait.** A thread of a light recording waits for room as a thread
+of a complete one does, for the same bounded time ([Shared ring](#shared-ring)).
+A stream with steps left out can still be read up to its gap; a replay cannot go
+past one lost input, because everything the page does after it can depend on it.
+So a lost input is worth a wait. There are few words to store, so waits are rare.
+
+**Whole.** Conditions 1, 2, 4 and 5 of [Complete](#complete) hold for a light
+stream as they stand. Condition 3 becomes: version 2, coverage exactly 4, no
+`js_script` without its text, and every `checkpoint` and `stream_end` names its
+own index. A light stream that meets them is never *whole*, because its steps are
+not in it. Its best verdict is `inputs_complete`, and only when it also has none
+of the marks; the step reads refuse it and name the replay.
+`reb-recording-verify`, which does not decode, says `INPUTS ONLY, STEPS NOT
+RECORDED`, writes `"inputs_only": true` beside `"complete": false`, and exits
+with 3.
 
 ## Shared ring
 
@@ -1504,7 +1659,7 @@ alone:
    A recording that holds no stream is not complete: nothing was recorded.
 2. The chunks are contiguous from word 0, their digests match, and they hold
    exactly `words` words.
-3. The first record is `stream_begin`, its coverage has bits 0 and 1 and no
+3. The first record is `stream_begin` of version 1, its coverage has bits 0 and 1 and no
    `js_uncovered` follows it, and every `checkpoint` and `stream_end` names its
    own index.
 4. Every record is whole. In a `producer_gone` stream the last may be cut short,

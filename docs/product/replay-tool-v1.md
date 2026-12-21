@@ -192,11 +192,13 @@ anyone knows which question it should answer.
 
 ## A light recording
 
-An inputs-only recording is one more kind of input, not a second program. The
-player only reads the outside input records, and the comparison only needs to skip
-what the recording does not hold. Three things have to be in that contract:
-
-1. the text of every script and module, as `js_script` and `wasm_module` have it;
-2. the number of each script, since function entities name their script by it;
-3. something to compare the path against, such as a digest of the decisions
-   between two crossings. Without it a replay is proved only at the crossings.
+An inputs-only recording (stream version 2,
+[the light stream](../../protocol/native-recording-stream-v1.md#the-light-stream))
+is one more kind of input, not a second program. **`reb-replay` does not play one
+yet: it refuses it at the first word and says why.** Its stream already holds what
+a player needs: the text and number of every script, and the place in the page's
+code of each call, which is how a replay can tell that it took another path. What
+is left to build in the program is to feed those inputs, to map its own script
+numbers to the stream's by text, name and origin, to compare the places
+(`v8::NativeInputSource::ChecksCallPlaces`) in place of the steps, and to throw a
+stack overflow at the recorded depth.

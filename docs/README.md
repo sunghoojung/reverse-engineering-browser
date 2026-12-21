@@ -37,6 +37,10 @@ skills under `.agents/skills/`.
 - [Agent feature coverage](development/agent-feature-coverage.md): every
   Origin Trace feature, the operations behind it and the permission level it
   needs, with what is not exposed and why.
+- [Agent swarm playbook](development/agent-swarm-playbook.md): how several
+  agents split, test and merge the work on one captured virtual machine.
+- [vmre](../tools/vmre_kit/README.md): a few commands for the first questions
+  about an interpreter in a captured page.
 - [Twin runs](../tools/twin_runs/README.md): comparing two stored sessions of
   one page to see whether capture changed what it did, and what each capture
   costs a page that times itself

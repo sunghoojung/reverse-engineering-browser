@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 13;
+const VERSION: i64 = 14;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -338,11 +338,12 @@ impl Index {
     pub fn begin(&self) -> Result<Option<Begin>> {
         Ok(self.meta_text("begin")?.and_then(|text| {
             let n: Vec<u64> = text.split(',').filter_map(|p| p.parse().ok()).collect();
-            (n.len() == 4).then(|| Begin {
+            (n.len() == 5).then(|| Begin {
                 time: n[0],
                 v8_version: n[1],
                 flag_hash: n[2],
                 coverage: n[3],
+                light: n[4] != 0,
             })
         }))
     }
@@ -585,8 +586,12 @@ impl Index {
             tx.execute(
                 "INSERT OR REPLACE INTO meta VALUES ('begin', ?1)",
                 [format!(
-                    "{},{},{},{}",
-                    begin.time, begin.v8_version, begin.flag_hash, begin.coverage
+                    "{},{},{},{},{}",
+                    begin.time,
+                    begin.v8_version,
+                    begin.flag_hash,
+                    begin.coverage,
+                    u8::from(begin.light)
                 )],
             )
             .map_err(sql)?;
@@ -1048,7 +1053,14 @@ fn encode_snapshot(s: &Snapshot) -> Vec<u8> {
         None => out.push(0),
     }
     let i = &s.inputs;
-    for v in [i.records, i.entities, i.crossings, i.lost] {
+    for v in [
+        i.records,
+        i.entities,
+        i.crossings,
+        i.lost,
+        i.places,
+        i.place,
+    ] {
         put(&mut out, v);
     }
     match i.first_lost {
@@ -1218,6 +1230,8 @@ fn decode_snapshot(bytes: &[u8]) -> Result<Snapshot> {
         entities: u64_(take(8)?),
         crossings: u64_(take(8)?),
         lost: u64_(take(8)?),
+        places: u64_(take(8)?),
+        place: u64_(take(8)?),
         ..Inputs::default()
     };
     if take(1)?[0] != 0 {

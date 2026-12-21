@@ -239,6 +239,12 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
     "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
     "test-reb-light-recording/RebLightRecordingCostIsPrinted",
+    "test-reb-light-recording/RebLightFlagKeepsTheCompilersAndDropsTheFastCalls",
+    "test-reb-light-recording/RebLightEachFastCallFlagBreaksTheCoverageClaim",
+    "test-reb-light-recording/RebLightLeavesTheFullStreamAsItWas",
+    "test-reb-light-recording/RebLightStreamHoldsTheTextsAReplayNeeds",
+    "test-reb-light-recording/RebLightPlacesAreThoseOfAFrameWalk",
+    "test-reb-light-recording/RebLightCostOfAPlaceIsPrinted",
     "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
@@ -512,20 +518,29 @@ REPLAY_PATCH = ROOT / "browser/integration/brave/patches/v8/0039-replay-a-record
 
 def check_every_listed_test_file_runs():
     """A cctest that a patch adds and no list names never runs in CI."""
-    for patch_name, test_file, least in (
-        ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
-        ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 3),
-        ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
-        ("0034-observe-the-read-that-picks-a-handler.patch", "test-reb-js-dispatch-reads", 6),
-        ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
-        ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
-        ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),
+    # A later patch may add tests to a file an earlier one made.
+    for patch_names, test_file, least in (
+        (("0031-record-outside-inputs.patch",), "test-reb-host-inputs", 40),
+        (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
+        (("0033-read-values-during-a-replay.patch",), "test-reb-replay-values", 5),
+        (("0034-observe-the-read-that-picks-a-handler.patch",), "test-reb-js-dispatch-reads", 6),
+        (("0035-measure-recording-inputs-alone.patch", "0038-record-inputs-alone-by-flag.patch"),
+         "test-reb-light-recording", 14),
+        (("0036-replay-a-page-on-a-global-from-a-dump.patch",), "test-reb-replay-globals", 1),
+        (("0037-skip-refused-wasm-dispatch.patch",), "wasm/test-reb-wasm-dispatch-skip", 8),
     ):
-        patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
-        start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
-        end = patch.find("\ndiff --git ", start + 1)
-        section = patch[start:end if end >= 0 else len(patch)]
-        written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+        written = set()
+        for patch_name in patch_names:
+            patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
+            start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
+            end = patch.find("\ndiff --git ", start + 1)
+            section = patch[start:end if end >= 0 else len(patch)]
+            named = {
+                sign: set(re.findall(
+                    rf"^\{sign}(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+                for sign in "+-"
+            }
+            written = (written - named["-"]) | named["+"]
         assert len(written) > least, written
         # The replay patch takes tests of these files away, which the replay
         # program's own check has, and adds some.

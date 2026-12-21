@@ -2,11 +2,15 @@
 
 The recorder carries a complete recording's streams from page threads to disk.
 It exists only in a session started with `complete_recording`
-(`REB_COMPLETE_RECORDING=1`, off by default) and is for owned or explicitly
+(`REB_COMPLETE_RECORDING=1`) or `light_recording` (`REB_LIGHT_RECORDING=1`), both
+off by default, and is for owned or explicitly
 authorized targets ([SAFETY.md](../../SAFETY.md)). The stream, the ring and the
 stored files are defined in the
 [native recording stream contract](../../protocol/native-recording-stream-v1.md);
-this page says how the service keeps that contract.
+this page says how the service keeps that contract. The recorder does not read the
+words it stores, so it treats a light recording as any other; the verifier does
+read each stream's first record, reports a sound light recording as `inputs_only`
+and ends with status 3 for it, never 0.
 
 ```text
 page thread -> ring file (shared mapping) -> recorder drain -> chunk files + manifest

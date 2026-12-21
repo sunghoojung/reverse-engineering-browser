@@ -51,9 +51,10 @@ pub struct StreamSummary {
 /// holds a stream, and every stream is whole.
 #[derive(Clone, Debug, Serialize)]
 pub struct RecordingSummary {
-    /// `complete`, `not_complete`, or `pending` while nothing failed yet and
-    /// something is not decided: a recorder still writing, an index still
-    /// being built.
+    /// `complete`, `inputs_complete`, `not_complete`, or `pending` while
+    /// nothing failed yet and something is not decided: a recorder still
+    /// writing, an index still being built. `inputs_complete` is a light
+    /// recording that holds every outside input; its steps are not recorded.
     pub verdict: &'static str,
     pub complete: bool,
     pub manifest_readable: bool,
@@ -66,6 +67,8 @@ pub struct RecordingSummary {
     /// Streams the manifest lists, and how many of them are whole.
     pub streams: u64,
     pub whole_streams: u64,
+    /// Light streams that hold every outside input. They have no steps.
+    pub inputs_complete_streams: u64,
     pub reasons: Vec<String>,
     /// Whether every outside input of the recording is held, told apart from
     /// `complete`, which is the control flow: a recording can be complete while
@@ -105,6 +108,14 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
     let whole = listed
         .iter()
         .filter(|s| s.verdict.as_ref().is_some_and(|v| v.whole))
+        .count() as u64;
+    let inputs_complete = listed
+        .iter()
+        .filter(|s| {
+            s.verdict
+                .as_ref()
+                .is_some_and(|v| v.verdict == "inputs_complete")
+        })
         .count() as u64;
     let mut reasons = Vec::new();
     let (mut failed, mut undecided) = (false, false);
@@ -171,7 +182,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             None => inputs_undecided = true,
         }
         match &stream.verdict {
-            Some(v) if v.whole => {}
+            Some(v) if v.whole || v.verdict == "inputs_complete" => {}
             Some(v) if v.verdict == "not_whole" => {
                 failed = true;
                 let why = v
@@ -186,7 +197,14 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
             }
         }
     }
-    let complete = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
+    let kept = !failed && !undecided && manifest.is_some_and(|m| !m.streams.is_empty());
+    let complete = kept && inputs_complete == 0;
+    if inputs_complete > 0 {
+        reasons.push(format!(
+            "{inputs_complete} of {} streams are light: they hold the outside inputs and no step, which only a replay can add",
+            listed.len()
+        ));
+    }
     let has_streams = manifest.is_some_and(|m| !m.streams.is_empty());
     if inputs_failed && input_reasons.is_empty() {
         input_reasons.push(
@@ -212,6 +230,8 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
     RecordingSummary {
         verdict: if complete {
             "complete"
+        } else if kept {
+            "inputs_complete"
         } else if failed {
             "not_complete"
         } else {
@@ -225,6 +245,7 @@ fn summarize(recording: &Recording, streams: &[StreamSummary]) -> RecordingSumma
         unlisted_streams: unlisted,
         streams: manifest.map_or(0, |m| m.streams.len() as u64),
         whole_streams: whole,
+        inputs_complete_streams: inputs_complete,
         reasons,
         inputs,
     }

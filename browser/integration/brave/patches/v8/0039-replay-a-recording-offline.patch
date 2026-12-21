@@ -1,8 +1,8 @@
 diff --git a/BUILD.gn b/BUILD.gn
-index 2d76c8b3..359e8f03 100644
+index ea0a5bca..85a3e910 100644
 --- a/BUILD.gn
 +++ b/BUILD.gn
-@@ -4436,6 +4436,7 @@ v8_header_set("v8_internal_headers") {
+@@ -4437,6 +4437,7 @@ v8_header_set("v8_internal_headers") {
      "src/execution/reb-host-inputs-format.h",
      "src/execution/reb-host-inputs.h",
      "src/execution/reb-recorder.h",
@@ -10,7 +10,7 @@ index 2d76c8b3..359e8f03 100644
      "src/execution/simulator-base.h",
      "src/execution/simulator.h",
      "src/execution/stack-guard.h",
-@@ -8943,6 +8944,62 @@ if (is_component_build) {
+@@ -8945,6 +8946,62 @@ if (is_component_build) {
    }
  }
  
@@ -74,7 +74,7 @@ index 2d76c8b3..359e8f03 100644
    sources = [
      "src/d8/async-hooks-wrapper.cc",
 diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
-index 125aacc8..3deb3242 100644
+index ef83e95a..4ce19738 100644
 --- a/src/execution/isolate.cc
 +++ b/src/execution/isolate.cc
 @@ -5,6 +5,7 @@
@@ -104,7 +104,7 @@ index 125aacc8..3deb3242 100644
    if (v8_flags.correctness_fuzzer_suppressions) {
      FATAL("Aborting on stack overflow");
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 08b8e2c3..89bdac90 100644
+index 0fa89f06..9c081b19 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -19,6 +19,7 @@
@@ -115,7 +115,7 @@ index 08b8e2c3..89bdac90 100644
  #include "src/flags/flags.h"
  #include "src/handles/global-handles-inl.h"
  #include "src/heap/factory.h"
-@@ -1329,8 +1330,13 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
+@@ -1381,8 +1382,13 @@ void RebHostInputs::NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
  
  // --- Crossings -------------------------------------------------------------
  
@@ -5022,10 +5022,10 @@ index 00000000..7f997a2f
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..c5343c49
+index 00000000..43983230
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,672 @@
+@@ -0,0 +1,680 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -5576,6 +5576,14 @@ index 00000000..c5343c49
 +Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
 +  if (stream_.begin.size() < 4) {
 +    End(At(Verdict::kRefused, "the stream does not begin with stream_begin", 0));
++  }
++  const uint64_t version = expected_.words[0] & Recorder::kMaxPayload;
++  if (version != 1) {
++    End(At(Verdict::kRefused,
++           "the stream is of version " + std::to_string(version) +
++               " and this program plays version 1: a light recording, of "
++               "version 2, holds no steps and is not played yet",
++           0));
 +  }
 +  constexpr uint64_t kNeeded = Recorder::kCoversJavaScript |
 +                               Recorder::kCoversWasm |
@@ -9126,19 +9134,19 @@ index c57a46d2..1dd9c05b 100644
    CHECK(std::find(stream.uncovered.begin(), stream.uncovered.end(), 3u) !=
          stream.uncovered.end());
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
-index b3b76904..afe75fa1 100644
+index 46ad2e78..0562df77 100644
 --- a/test/cctest/test-reb-light-recording.cc
 +++ b/test/cctest/test-reb-light-recording.cc
-@@ -24,7 +24,7 @@
- #include "src/objects/shared-function-info-inl.h"
+@@ -23,7 +23,7 @@
  #include "test/cctest/cctest.h"
+ #include "test/cctest/heap/heap-utils.h"
  
 -// The embedder, the stream reader and the replayer are those of
 +// The embedder and the stream reader are those of
  // test-reb-host-inputs.cc. Its tests are compiled here as plain functions that
  // nothing registers, so each still runs once, from its own file.
  #pragma push_macro("UNINITIALIZED_TEST")
-@@ -35,6 +35,836 @@
+@@ -34,6 +34,836 @@
  
  namespace {
  
@@ -9975,6 +9983,15 @@ index b3b76904..afe75fa1 100644
  // --- A host that records only the inputs -------------------------------------
  
  enum class Tier { kIgnition, kSparkplug, kMaglev, kTurbofan, kAll };
+@@ -103,7 +933,7 @@ class LightHost final {
+     if (directory == nullptr || *directory == '\0') return;
+     CHECK(mode_ == Mode::kInputs);
+     CHECK(v8::SetNativeRecordingSink(host_.isolate(), nullptr));
+-    WriteRecording("Light_" + name, ring_.Finished(), {});
++    WriteRecording("Light_" + name, ring_.Finished(), {}, "", {});
+   }
+ 
+  private:
 diff --git a/test/cctest/test-reb-replay-globals.cc b/test/cctest/test-reb-replay-globals.cc
 index 0e13f991..17b77373 100644
 --- a/test/cctest/test-reb-replay-globals.cc

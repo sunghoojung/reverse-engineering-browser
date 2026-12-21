@@ -327,6 +327,60 @@ fn complete_recording_turns_on_what_it_implies_and_refuses_contradictions() {
 }
 
 #[test]
+fn light_recording_keeps_request_content_and_takes_no_wasm_samples() {
+    let plain = StartOptions::from_json(&json!({}));
+    assert_eq!(plain.effective()["light_recording"], false);
+    assert!(plain.wasm_dispatch);
+    let light =
+        StartOptions::from_json(&json!({"light_recording":true,"confirm_sensitive_capture":true}));
+    light.validate().unwrap();
+    let ran = light.effective();
+    assert_eq!(ran["light_recording"], true);
+    assert_eq!(ran["request_content"], true);
+    for key in [
+        "complete_recording",
+        "wasm_dispatch",
+        "wasm_call_indirect",
+        "wasm_every_record",
+    ] {
+        assert_eq!(ran[key], false, "{key}");
+    }
+    for (change, message) in [
+        (json!({"complete_recording":true}), "two different"),
+        (json!({"request_content":false}), "request_content false"),
+        (json!({"wasm_dispatch":true}), "no Wasm samples"),
+        (json!({"wasm_call_indirect":true}), "no Wasm samples"),
+        (json!({"wasm_function_deny":[4]}), "no Wasm samples"),
+        (
+            json!({"category_mask":512}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1280}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1281}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"confirm_sensitive_capture":false}),
+            "passive observation",
+        ),
+    ] {
+        let mut value = json!({"light_recording":true,"confirm_sensitive_capture":true});
+        for (key, new) in change.as_object().unwrap() {
+            value[key] = new.clone();
+        }
+        let error = StartOptions::from_json(&value).validate().unwrap_err();
+        assert!(error.contains(message), "{value}: {error}");
+    }
+    for value in [json!(null), json!("true"), json!(1)] {
+        assert!(!StartOptions::from_json(&json!({"light_recording":value})).light_recording);
+    }
+}
+
+#[test]
 fn launcher_refusals_name_the_option_to_change() {
     let cause = "Brave does not define --reb-js-invocation-capture (from REB_NATIVE_JS_INVOCATION_SITES); turn it off with unset REB_NATIVE_JS_INVOCATION_SITES.";
     let named = with_option_names(cause);

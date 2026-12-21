@@ -9,14 +9,19 @@ use sha2::{Digest, Sha256};
 /// A stream that has its `stream_begin` and `stream_end` and nothing else, in
 /// the one chunk the contract's container holds, with its manifest.
 fn write_recording(server: &Server) {
+    write_recording_of(server, 1, 3);
+}
+
+/// The same, with the version and the coverage its `stream_begin` names.
+fn write_recording_of(server: &Server, version: u64, coverage: u64) {
     let header =
         |kind: u64, count: u64, payload: u64| 1u64 << 63 | kind << 56 | count << 48 | payload;
     let words = [
-        header(0x01, 4, 1),
+        header(0x01, 4, version),
         1_000,
         0x000f_0007_0001_0002,
         0xabcd,
-        3,
+        coverage,
         header(0x08, 1, 2),
         5,
     ];
@@ -126,6 +131,41 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
     let bytes = assert_contract_response(response, "get", "/api/recording/functions", 200).await;
     let functions: Value = serde_json::from_slice(&bytes).unwrap();
     assert_eq!(functions["functions"], json!([]));
+}
+
+/// A light recording is listed for what it is, and every read of steps is
+/// refused with the way to get them, not answered with an empty page.
+#[tokio::test]
+async fn a_light_stream_is_inputs_complete_and_every_read_of_its_steps_is_refused() {
+    let server = Server::start().await;
+    write_recording_of(&server, 2, 4);
+    let answer = whole_listing(&server).await;
+    let stream = &answer["streams"][0]["verdict"];
+    assert_eq!(stream["verdict"], "inputs_complete", "{stream:#}");
+    assert_eq!(stream["whole"], false);
+    assert_eq!(stream["records"], "inputs_only");
+    let recording = &answer["recording"];
+    assert_eq!(recording["complete"], false, "{recording:#}");
+    assert_eq!(recording["inputs_complete_streams"], 1);
+    for (name, rest) in [
+        ("functions", ""),
+        ("functions", "&kind=js&id=1"),
+        ("steps", ""),
+        ("site", "&kind=js&id=1&offset=0"),
+        ("dispatchers", ""),
+        ("dispatchers", "&kind=js&id=1&offset=0"),
+        ("locate", "&process_id=1&sequence=1"),
+    ] {
+        let route = format!("/api/recording/{name}");
+        let response = server.get(&format!("{route}?stream=1{rest}")).await;
+        let bytes = assert_contract_response(response, "get", &route, 409).await;
+        let refusal: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = refusal["error"].as_str().unwrap();
+        assert!(
+            text.contains("light recording") && text.contains("replay"),
+            "{route}: {text}"
+        );
+    }
 }
 
 /// A backend of a complete recording whose session folder holds a recording

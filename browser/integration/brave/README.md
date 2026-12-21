@@ -453,7 +453,6 @@ V8 script ID or frame token from selecting a previous document's source. Offline
 nonzero-navigation mismatch tests verify the workspace join contract, not a
 live navigation-ID producer.
 
-
 ### Runtime byte-buffer admission
 
 The renderer keeps a buffer only when its exact allocating script has a trusted
@@ -518,8 +517,6 @@ Snapshot reservations are owned by monotonically increasing generations, so a
 stale capture cannot consume or release a replacement configuration's quota.
 Generation checks reject stale work at admission boundaries, including after
 emitter callbacks; they do not wait for already-admitted in-flight transfers.
-
-
 
 ### Runtime buffer task-checkpoint timing
 
@@ -907,6 +904,21 @@ looks at its whole global on a global built from a dump of
 [`tools/global-shape`](../../../tools/global-shape/walk.js), whose walker the patch
 holds a copy of. Change both together.
 
+V8 patch `0038` makes that measurement a mode: `--js-flags=--reb-recording-inputs`,
+off by default, records the outside inputs alone. `--reb-recording` beside it wins,
+and its stream is unchanged. The light flag keeps every compiler, turns off fast
+API calls alone, and ends V8's NoProfiling
+protector when an isolate starts recording, because optimized code would
+otherwise call the browser without passing the recorder. The stream opens with
+version 2, so a reader of version 1 refuses it. It also holds each script's text and
+the place in the page that made each host call, by which a replay can tell that it
+took another path. See
+[the light stream](../../../protocol/native-recording-stream-v1.md#the-light-stream).
+The `RebLight*` cctests run the corpus of `0035` through the flag and print the
+cost table; `RebLightFlagKeepsTheCompilersAndDropsTheFastCalls` checks which flags
+it changes. The browser half needs no change: the launcher passes the same
+switches in both modes and only the V8 flag differs.
+
 V8 patch `0039` moves the replaying code of those tests into a library,
 `src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
 folder. In V8 it changes three places a browser runs, each behind one pointer that
@@ -970,7 +982,7 @@ a reader that has both bytecodes can read the same streams without the numbers.
 these dumps; a reader that follows both languages does.
 
 With `REB_COMPLETE_RECORDING=1` the launcher starts the recorder, adds
-`--js-flags=--reb-recording` (refused before any window opens by a Brave whose
+`--js-flags=--reb-recording` (`REB_LIGHT_RECORDING=1`: `--reb-recording-inputs`; refused before any window opens by a Brave whose
 V8 lacks the flag) and passes `--reb-complete-recording`,
 `--reb-recorder-socket=<path>` and the session's `--reb-broker-token-file`.
 Chromium patch `0072-record-recording-streams-per-isolate` is the whole change

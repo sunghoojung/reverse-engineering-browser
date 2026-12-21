@@ -1,0 +1,2085 @@
+diff --git a/BUILD.gn b/BUILD.gn
+index 2d76c8b..ea0a5bc 100644
+--- a/BUILD.gn
++++ b/BUILD.gn
+@@ -4432,6 +4432,7 @@ v8_header_set("v8_internal_headers") {
+     "src/execution/pointer-authentication.h",
+     "src/execution/protectors-inl.h",
+     "src/execution/protectors.h",
++    "src/execution/reb-call-places.h",
+     "src/execution/reb-host-call.h",
+     "src/execution/reb-host-inputs-format.h",
+     "src/execution/reb-host-inputs.h",
+@@ -6425,6 +6426,7 @@ v8_cluster_source_set("v8_base_without_compiler") {
+     "src/execution/messages.cc",
+     "src/execution/microtask-queue.cc",
+     "src/execution/protectors.cc",
++    "src/execution/reb-call-places.cc",
+     "src/execution/reb-host-inputs.cc",
+     "src/execution/reb-recorder.cc",
+     "src/execution/simulator-base.cc",
+diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
+index 8bd9de2..87a39b4 100644
+--- a/include/v8-native-recording.h
++++ b/include/v8-native-recording.h
+@@ -19,8 +19,14 @@ class Isolate;
+ 
+ // REB recording stream (protocol/native-recording-stream-v1.md): one ordered
+ // sequence of 64-bit words per isolate that says what its thread executed.
+-// Inactive unless V8 runs with --reb-recording (off by default).
++// Inactive unless V8 runs with --reb-recording or --reb-recording-inputs (both
++// off by default).
+ inline constexpr uint16_t kNativeRecordingVersion = 1;
++// The version of a light stream (--reb-recording-inputs): the outside inputs
++// alone, and none of the steps the page's code took. It is another number so
++// that a reader of version 1 refuses the stream and never takes it for a
++// recording in which nothing ran.
++inline constexpr uint16_t kNativeRecordingInputsVersion = 2;
+ 
+ // Bits 61..56 of a record word. Bit 63 is set in every record word and bit 62
+ // only in the one-word JavaScript function entry.
+@@ -58,6 +64,9 @@ enum class NativeRecordKind : uint8_t {
+   // 0x30 to 0x3d belong to outside inputs; see the contract.
+   kHostFirst = 0x30,
+   kHostLast = 0x3d,
++  // Where the page's code made the next call of the embedder; light streams
++  // only.
++  kHostPlace = 0x3e,
+ };
+ 
+ enum class NativeBlobKind : uint8_t {
+@@ -136,6 +145,22 @@ V8_EXPORT NativeRecordingPosition GetNativeRecordingPosition(Isolate* isolate);
+ // that never reached a sink included. 0 while it is recording.
+ V8_EXPORT uint64_t GetNativeRecordingLostWords(Isolate* isolate);
+ 
++// A place in the page's code: the function and the instruction in it, the same
++// whatever compiler made the running code.
++struct NativeCallPlace {
++  // 0 no code of the page, 1 JavaScript, 2 WebAssembly.
++  uint32_t kind = 0;
++  uint32_t script_id = 0;
++  // V8's function literal ID, which counts the functions of a script in the
++  // order they stand in it, or the WebAssembly function's index.
++  uint32_t function = 0;
++  // The offset of the instruction: in the function's bytecode, as it is without
++  // --reb-recording, or in the body of the WebAssembly function.
++  uint32_t offset = 0;
++  // Where the function starts in the script's source; 0 for WebAssembly.
++  uint32_t start = 0;
++};
++
+ // Where V8 reads the machine, for a test or a replay: what V8 would read from
+ // the clock, the random number source or the wait of Atomics.wait. Each method
+ // answers true when |*value| is the answer and false to read the machine as
+@@ -162,6 +187,13 @@ class V8_EXPORT NativeInputSource {
+   }
+   // Temporal.Now's clock: nanoseconds since the epoch.
+   virtual bool ReadTemporalClock(int64_t* nanoseconds) { return false; }
++
++  // A replay of a light recording that wants to know that its page takes the
++  // same path answers true, and is then told where each call of the embedder
++  // comes from, right before the call is recorded. This does not change the
++  // stream.
++  virtual bool ChecksCallPlaces() { return false; }
++  virtual void ObserveCallPlace(const NativeCallPlace& place) {}
+ };
+ 
+ // Installs |source|, or removes it with null. |source| must outlive the
+diff --git a/src/codegen/compiler.cc b/src/codegen/compiler.cc
+index c037885..5ed5885 100644
+--- a/src/codegen/compiler.cc
++++ b/src/codegen/compiler.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "src/codegen/compiler.h"
+ #include "src/execution/reb-host-call.h"
++#include "src/execution/reb-host-inputs.h"
+ 
+ #include <memory>
+ #include <optional>
+@@ -3379,6 +3380,13 @@ void Compiler::ObserveCompiledScript(Isolate* isolate,
+                                      DirectHandle<SharedFunctionInfo> shared,
+                                      Tagged<Context> realm,
+                                      v8::CompiledScriptKind kind) {
++  // A replay of a light recording compiles what the embedder compiled. What
++  // the page compiles itself (eval, Function) it will compile again.
++  if (V8_UNLIKELY(v8_flags.reb_recording_inputs) &&
++      kind != v8::CompiledScriptKind::kEval &&
++      kind != v8::CompiledScriptKind::kFunctionConstructor) {
++    RebHostInputs::NoteCompiledScript(isolate, shared);
++  }
+   const v8::CompiledScriptCallback callback =
+       isolate->compiled_script_callback();
+   const v8::CompiledScriptEnabledCallback enabled =
+diff --git a/src/execution/isolate.cc b/src/execution/isolate.cc
+index 125aacc..ef83e95 100644
+--- a/src/execution/isolate.cc
++++ b/src/execution/isolate.cc
+@@ -6524,18 +6524,23 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+   time_millis_at_init_ = heap_.MonotonicallyIncreasingTimeInMs();
+ 
+   // Before anything can compile or run. Building a snapshot records nothing.
+-  if (V8_UNLIKELY(v8_flags.reb_recording) && !create_heap_objects &&
+-      !serializer_enabled()) {
++  if (V8_UNLIKELY(v8_flags.reb_recording || v8_flags.reb_recording_inputs) &&
++      !create_heap_objects && !serializer_enabled()) {
++    // A light recording never says what the page's code did, whatever flags
++    // stand beside it.
++    const bool light = !v8_flags.reb_recording;
+     reb_recorder_.Start(
+         static_cast<uint64_t>(
+             base::TimeTicks::Now().since_origin().InNanoseconds()),
+         (uint64_t{V8_MAJOR_VERSION} << 48) | (uint64_t{V8_MINOR_VERSION} << 32) |
+             (uint64_t{V8_BUILD_NUMBER} << 16) | uint64_t{V8_PATCH_LEVEL},
+         FlagList::Hash(),
+-        RebRecorder::Coverage() |
++        (light ? 0 : RebRecorder::Coverage()) |
+             (RebHostInputs::GuaranteesCoverage()
+                  ? RebRecorder::kCoversHostInputs
+-                 : 0));
++                 : 0),
++        light ? v8::kNativeRecordingInputsVersion
++              : v8::kNativeRecordingVersion);
+     // Every call of the embedder takes the C++ path through
+     // ExternalCallbackScope, where it is recorded.
+     isolate_data_.execution_mode_.set(IsolateExecutionModeFlag::kRecordsInputs,
+@@ -6913,6 +6918,16 @@ bool Isolate::Init(SnapshotData* startup_snapshot_data,
+   // The startup snapshot may hold bytecode made without TraceEnter.
+   if (V8_UNLIKELY(v8_flags.reb_recording))
+     interpreter::RebDiscardUntracedHeap(this);
++  // While the NoProfiling protector is intact, Maglev and TurboFan call the
++  // embedder through a builtin that never asks whether calls are recorded.
++  // A light recording leaves those compilers on, so the protector goes before
++  // anything can be compiled.
++  if (V8_UNLIKELY(v8_flags.reb_recording_inputs) && reb_recorder_.active()) {
++    HandleScope scope(this);
++    if (Protectors::IsNoProfilingIntact(this)) {
++      Protectors::InvalidateNoProfiling(this);
++    }
++  }
+ 
+   delete setup_delegate_;
+   setup_delegate_ = nullptr;
+@@ -9164,7 +9179,9 @@ bool CaptureNativeStack(Isolate* isolate, NativeStackCapture& capture,
+                         callbacks);
+ }
+ 
+-bool IsNativeRecordingEnabled() { return i::v8_flags.reb_recording; }
++bool IsNativeRecordingEnabled() {
++  return i::v8_flags.reb_recording || i::v8_flags.reb_recording_inputs;
++}
+ 
+ void SetNativeInputSource(Isolate* isolate, NativeInputSource* source) {
+   i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+diff --git a/src/execution/reb-call-places.cc b/src/execution/reb-call-places.cc
+new file mode 100644
+index 0000000..6673693
+--- /dev/null
++++ b/src/execution/reb-call-places.cc
+@@ -0,0 +1,258 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#include "src/execution/reb-call-places.h"
++
++#include <algorithm>
++
++#include "src/base/hashing.h"
++#include "src/base/memory.h"
++#include "src/execution/frame-constants.h"
++#include "src/execution/frames-inl.h"
++#include "src/execution/isolate-inl.h"
++#include "src/flags/flags.h"
++#include "src/heap/heap-inl.h"
++#include "src/interpreter/bytecodes.h"
++#include "src/interpreter/reb-js-recording.h"
++#include "src/objects/abstract-code-inl.h"
++#include "src/objects/bytecode-array-inl.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/script-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++
++namespace v8::internal {
++
++namespace {
++
++constexpr uint32_t kJavaScript = 1;
++constexpr uint32_t kWasm = 2;
++
++// An offset in |bytecode| that every way to run it agrees on, counted from the
++// first bytecode a compiler made of the source. Two things move it. Under
++// --reb-recording each function starts with a TraceEnter. And when a bytecode
++// has a Wide or ExtraWide prefix, the interpreter's frame stands behind the
++// prefix, while the other compilers say where the prefix is.
++uint32_t PlainOffset(Tagged<AbstractCode> code, int offset) {
++  const int start =
++      v8_flags.reb_recording ? interpreter::kRebTraceEnterSize : 0;
++  // A stack check at the entry of a function is before the first bytecode.
++  if (offset <= start || code->kind() != CodeKind::INTERPRETED_FUNCTION) return 0;
++  Tagged<BytecodeArray> bytecode = code->GetBytecodeArray();
++  auto is_prefix = [&](int at) {
++    return at < bytecode->length() &&
++           interpreter::Bytecodes::IsPrefixScalingBytecode(
++               interpreter::Bytecodes::FromByte(bytecode->get(at)));
++  };
++  if (is_prefix(offset)) ++offset;
++  if (offset == start + 1 && is_prefix(start)) return 0;
++  return static_cast<uint32_t>(offset - start);
++}
++
++// Whether |shared| is a function of a script. V8's builtins are not: a
++// compiler may inline Array.prototype.map or leave it a call.
++bool IsOfScript(Tagged<SharedFunctionInfo> shared) {
++  return !shared->HasBuiltinId() && IsScript(shared->script());
++}
++
++v8::NativeCallPlace PlaceIn(Tagged<SharedFunctionInfo> shared,
++                            Tagged<AbstractCode> code, int offset) {
++  v8::NativeCallPlace place;
++  place.kind = kJavaScript;
++  place.script_id = static_cast<uint32_t>(Cast<Script>(shared->script())->id());
++  place.function =
++      static_cast<uint32_t>(shared->function_literal_id(kRelaxedLoad));
++  place.offset = PlainOffset(code, offset);
++  place.start = static_cast<uint32_t>(std::max(shared->StartPosition(), 0));
++  return place;
++}
++
++}  // namespace
++
++size_t RebCallPlaces::Hash::operator()(const v8::NativeCallPlace& place) const {
++  return base::hash_combine(place.kind, place.script_id, place.function,
++                            place.offset);
++}
++
++bool RebCallPlaces::Same::operator()(const v8::NativeCallPlace& a,
++                                     const v8::NativeCallPlace& b) const {
++  return a.kind == b.kind && a.script_id == b.script_id &&
++         a.function == b.function && a.offset == b.offset;
++}
++
++void RebCallPlaces::DropMovedCode() {
++  const uint32_t collections =
++      static_cast<uint32_t>(isolate_->heap()->ms_count());
++  if (V8_LIKELY(collections == collections_)) return;
++  collections_ = collections;
++  sites_.fill(Site());
++}
++
++uint64_t RebCallPlaces::NumberOf(const v8::NativeCallPlace& place,
++                                 Tagged<Script> script,
++                                 DirectHandle<Script>* new_script) {
++  const auto [found, added] = numbers_.emplace(place, places_.size() + 1);
++  if (added) {
++    places_.push_back(place);
++    if (!script.is_null()) *new_script = direct_handle(script, isolate_);
++  }
++  return found->second;
++}
++
++uint64_t RebCallPlaces::Current(DirectHandle<Script>* new_script) {
++  DropMovedCode();
++  // Every frame above the exit frame keeps the caller's frame pointer and the
++  // return address at the same two words, so V8's own frames are crossed
++  // without a look at what they are.
++  Address fp = isolate_->c_entry_fp(isolate_->thread_local_top());
++  for (int i = 0; i < kMaxThrough && fp != kNullAddress; ++i) {
++    const Address pc = StackFrame::unauthenticated_pc(
++        reinterpret_cast<Address*>(fp + CommonFrameConstants::kCallerPCOffset));
++    fp = base::Memory<Address>(fp + CommonFrameConstants::kCallerFPOffset);
++    const Site& site = sites_[IndexOf(pc)];
++    if (site.pc != pc || site.kind == SiteKind::kEmpty) break;
++    if (site.kind == SiteKind::kFixed) return site.place;
++    if (site.kind == SiteKind::kInterpreted) return Interpreted(fp, new_script);
++  }
++  return Walk(true, new_script);
++}
++
++uint64_t RebCallPlaces::CurrentByWalk(DirectHandle<Script>* new_script) {
++  return Walk(false, new_script);
++}
++
++uint64_t RebCallPlaces::Interpreted(Address fp,
++                                    DirectHandle<Script>* new_script) {
++  Tagged<JSFunction> function = Cast<JSFunction>(Tagged<Object>(
++      base::Memory<Address>(fp + StandardFrameConstants::kFunctionOffset)));
++  Tagged<SharedFunctionInfo> shared = function->shared();
++  if (!IsOfScript(shared)) return Walk(false, new_script);
++  // The interpreter put it there, as InterpretedFrame::GetBytecodeArray says.
++  Tagged<AbstractCode> code = Cast<AbstractCode>(
++      TrustedCast<BytecodeArray>(Tagged<Object>(base::Memory<Address>(
++          fp + InterpreterFrameConstants::kBytecodeArrayFromFp))));
++  const int raw = Smi::ToInt(Tagged<Object>(base::Memory<Address>(
++      fp + InterpreterFrameConstants::kBytecodeOffsetFromFp)));
++  return NumberOf(
++      PlaceIn(shared, code, raw - BytecodeArray::kHeaderSize + kHeapObjectTag),
++      Cast<Script>(shared->script()), new_script);
++}
++
++uint64_t RebCallPlaces::Walk(bool remember, DirectHandle<Script>* new_script) {
++  StackFrameIterator it(isolate_);
++  if (it.done()) return 0;
++  // The exit frame, or an entry frame when the embedder runs inside it.
++  if (it.frame()->is_entry() || it.frame()->is_construct_entry()) {
++    remember = false;
++  }
++  for (it.Advance(); !it.done(); it.Advance()) {
++    StackFrame* frame = it.frame();
++    if (frame->is_javascript()) {
++      const FrameSummaries summaries = JavaScriptFrame::cast(frame)->Summarize();
++      uint64_t place = 0;
++      bool in_wasm = false;
++      for (int i = summaries.size() - 1; i >= 0; --i) {
++        const FrameSummary& summary = summaries.frames[i];
++#if V8_ENABLE_WEBASSEMBLY
++        if (summary.IsWasmInlined()) {
++          in_wasm = true;
++          if (place != 0) continue;
++          const auto& wasm = summary.AsWasmInlined();
++          place = NumberOf({kWasm, static_cast<uint32_t>(wasm.script()->id()),
++                            wasm.function_index(),
++                            static_cast<uint32_t>(wasm.code_offset()), 0},
++                           Tagged<Script>(), new_script);
++          continue;
++        }
++#endif  // V8_ENABLE_WEBASSEMBLY
++        if (!summary.IsJavaScript()) continue;
++        Tagged<SharedFunctionInfo> shared =
++            summary.AsJavaScript().function()->shared();
++        if (place != 0 || !IsOfScript(shared)) continue;
++        place = NumberOf(PlaceIn(shared, *summary.AsJavaScript().abstract_code(),
++                                 summary.code_offset()),
++                         Cast<Script>(shared->script()), new_script);
++      }
++      // A frame of builtins alone: whoever called it says.
++      if (place == 0) {
++        remember = false;
++        continue;
++      }
++      if (remember && !in_wasm) {
++        Remember({frame->unauthenticated_pc(),
++                  frame->is_interpreted() ? 0 : place,
++                  frame->is_interpreted() ? SiteKind::kInterpreted
++                                          : SiteKind::kFixed});
++      }
++      return place;
++    }
++#if V8_ENABLE_WEBASSEMBLY
++    if (frame->is_wasm()) {
++      const FrameSummaries summaries = CommonFrame::cast(frame)->Summarize();
++      if (summaries.size() > 0 && summaries.frames.back().IsWasm()) {
++        const auto& wasm = summaries.frames.back().AsWasm();
++        return NumberOf({kWasm, static_cast<uint32_t>(wasm.script()->id()),
++                         wasm.function_index(),
++                         static_cast<uint32_t>(wasm.code_offset()), 0},
++                        Tagged<Script>(), new_script);
++      }
++      remember = false;
++      continue;
++    }
++#endif  // V8_ENABLE_WEBASSEMBLY
++    // Only frames V8's generated code makes are crossed by their two words.
++    // Wasm code goes away without a collection, and an entry frame keeps its
++    // caller elsewhere.
++    switch (frame->type()) {
++      case StackFrame::STUB:
++      case StackFrame::INTERNAL:
++      case StackFrame::BUILTIN:
++      case StackFrame::CONSTRUCT:
++      case StackFrame::FAST_CONSTRUCT:
++        if (remember) {
++          Remember({frame->unauthenticated_pc(), 0, SiteKind::kThrough});
++        }
++        break;
++      default:
++        remember = false;
++        break;
++    }
++  }
++  return 0;
++}
++
++uint64_t RebCallPlaces::CountFunctions() const {
++  uint64_t count = 0;
++  // A deep stack is one function calling itself, so most frames stand at the
++  // address of the one before.
++  Address last_pc = kNullAddress;
++  uint32_t last_functions = 0;
++  for (StackFrameIterator it(isolate_); !it.done(); it.Advance()) {
++    StackFrame* frame = it.frame();
++    if (!frame->is_javascript()) continue;
++    if (frame->is_interpreted() || frame->is_baseline()) {
++      Tagged<JSFunction> function = JavaScriptFrame::cast(frame)->function();
++      if (IsOfScript(function->shared())) ++count;
++      continue;
++    }
++    const Address pc = frame->unauthenticated_pc();
++    if (pc != last_pc) {
++      HandleScope scope(isolate_);
++      const FrameSummaries summaries =
++          JavaScriptFrame::cast(frame)->Summarize();
++      last_functions = 0;
++      for (const FrameSummary& summary : summaries.frames) {
++        if (summary.IsJavaScript() &&
++            IsOfScript(summary.AsJavaScript().function()->shared())) {
++          ++last_functions;
++        }
++      }
++      last_pc = pc;
++    }
++    count += last_functions;
++  }
++  return count;
++}
++
++}  // namespace v8::internal
+diff --git a/src/execution/reb-call-places.h b/src/execution/reb-call-places.h
+new file mode 100644
+index 0000000..5221e6f
+--- /dev/null
++++ b/src/execution/reb-call-places.h
+@@ -0,0 +1,106 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++#ifndef V8_EXECUTION_REB_CALL_PLACES_H_
++#define V8_EXECUTION_REB_CALL_PLACES_H_
++
++#include <array>
++#include <cstddef>
++#include <cstdint>
++#include <unordered_map>
++#include <vector>
++
++#include "include/v8-native-recording.h"
++#include "src/common/globals.h"
++#include "src/handles/handles.h"
++#include "src/objects/tagged.h"
++
++namespace v8::internal {
++
++class Isolate;
++class Script;
++
++// Where in the page's code the thread stands when it leaves it: the innermost
++// function of the page and the instruction in it. The answer is the same
++// whatever compiler made the running code, because it is the function and
++// bytecode a deoptimization would go back to. A light recording
++// (--reb-recording-inputs) writes it for each call of the embedder, so that a
++// replay that makes the same calls from other places is told apart.
++//
++// Optimized and baseline code stands at one place for one return address, so
++// the frame walk that finds a place is made once for each address. Isolate
++// thread only.
++class V8_EXPORT_PRIVATE RebCallPlaces final {
++ public:
++  explicit RebCallPlaces(Isolate* isolate) : isolate_(isolate) {}
++  RebCallPlaces(const RebCallPlaces&) = delete;
++  RebCallPlaces& operator=(const RebCallPlaces&) = delete;
++
++  // The number of the place under the innermost exit frame: 1, 2, 3 in the
++  // order places are first asked for, 0 when no code of the page is there.
++  // Needs a handle scope. |new_script| is set to the script of a place that is
++  // answered for the first time, and left alone otherwise and in Wasm.
++  uint64_t Current(DirectHandle<Script>* new_script);
++  // The same with a frame walk and nothing remembered: what Current must say.
++  uint64_t CurrentByWalk(DirectHandle<Script>* new_script);
++
++  uint64_t count() const { return places_.size(); }
++  const v8::NativeCallPlace& at(uint64_t number) const {
++    return places_[number - 1];
++  }
++
++  // How many functions of the page are on the stack, inlined ones included.
++  // V8's own builtins do not count, because a compiler may inline them away.
++  uint64_t CountFunctions() const;
++
++ private:
++  enum class SiteKind : uint8_t {
++    kEmpty,
++    // The return address stands at |place|.
++    kFixed,
++    // An interpreter frame: the place is in the frame.
++    kInterpreted,
++    // V8's own code: the caller of this frame says.
++    kThrough,
++  };
++  struct Site {
++    Address pc = kNullAddress;
++    uint64_t place = 0;
++    SiteKind kind = SiteKind::kEmpty;
++  };
++  static constexpr size_t kSites = 1024;
++  // V8's own frames crossed before the frame walk takes over.
++  static constexpr int kMaxThrough = 8;
++
++  static size_t IndexOf(Address pc) {
++    return static_cast<size_t>((pc >> 2) ^ (pc >> 12)) % kSites;
++  }
++  void DropMovedCode();
++  void Remember(const Site& site) { sites_[IndexOf(site.pc)] = site; }
++  uint64_t Interpreted(Address fp, DirectHandle<Script>* new_script);
++  uint64_t Walk(bool remember, DirectHandle<Script>* new_script);
++  uint64_t NumberOf(const v8::NativeCallPlace& place, Tagged<Script> script,
++                    DirectHandle<Script>* new_script);
++
++  struct Hash {
++    size_t operator()(const v8::NativeCallPlace& place) const;
++  };
++  struct Same {
++    bool operator()(const v8::NativeCallPlace& a,
++                    const v8::NativeCallPlace& b) const;
++  };
++
++  Isolate* const isolate_;
++  std::array<Site, kSites> sites_;
++  // A full collection may free or move code, so an address may then belong to
++  // other code.
++  uint32_t collections_ = 0;
++  std::vector<v8::NativeCallPlace> places_;
++  std::unordered_map<v8::NativeCallPlace, uint64_t, Hash, Same> numbers_;
++};
++
++}  // namespace v8::internal
++
++#endif  // V8_EXECUTION_REB_CALL_PLACES_H_
+diff --git a/src/execution/reb-host-inputs-format.h b/src/execution/reb-host-inputs-format.h
+index bdaedd0..c0da4cb 100644
+--- a/src/execution/reb-host-inputs-format.h
++++ b/src/execution/reb-host-inputs-format.h
+@@ -95,6 +95,8 @@ inline constexpr uint8_t kRecordGet = 0x3c;
+ // More words of the record of the kind in bits 7..0 of its payload, which did
+ // not fit in 255.
+ inline constexpr uint8_t kRecordMore = 0x3d;
++// Where the page's code made the next call of the embedder; light streams only.
++inline constexpr uint8_t kRecordPlace = 0x3e;
+ 
+ inline constexpr uint64_t kDataMask = (uint64_t{1} << 56) - 1;
+ inline constexpr int kTagShift = 56;
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index 08b8e2c..0fa89f0 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -22,6 +22,7 @@
+ #include "src/flags/flags.h"
+ #include "src/handles/global-handles-inl.h"
+ #include "src/heap/factory.h"
++#include "src/interpreter/reb-js-recording.h"
+ #include "src/objects/backing-store.h"
+ #include "src/objects/bigint.h"
+ #include "src/objects/js-array-buffer-inl.h"
+@@ -87,8 +88,11 @@ bool RebHostInputs::IsRecording(Isolate* isolate) {
+ 
+ // static
+ bool RebHostInputs::GuaranteesCoverage() {
+-  if (!v8_flags.reb_recording) return false;
+-  if (v8_flags.turbofan || v8_flags.maglev) return false;
++  if (v8_flags.reb_recording) {
++    if (v8_flags.turbofan || v8_flags.maglev) return false;
++  } else if (!v8_flags.reb_recording_inputs) {
++    return false;
++  }
+   if (v8_flags.turbo_fast_api_calls) return false;
+   if (v8_flags.fast_api_indexof || v8_flags.fast_api_iterable_to_list) {
+     return false;
+@@ -113,7 +117,8 @@ std::unordered_set<Address>& V8Callbacks() {
+ }  // namespace
+ 
+ void RebHostInputs::NoteV8Callback(Address callback) {
+-  if (!v8_flags.reb_recording || callback == kNullAddress) return;
++  if (!v8_flags.reb_recording && !v8_flags.reb_recording_inputs) return;
++  if (callback == kNullAddress) return;
+   base::MutexGuard guard(&V8CallbacksMutex());
+   V8Callbacks().insert(callback);
+ }
+@@ -201,7 +206,9 @@ RebHostInputs* RebHostInputs::Get(Isolate* isolate) {
+ }
+ 
+ RebHostInputs::RebHostInputs(Isolate* isolate)
+-    : isolate_(isolate), recorder_(isolate->reb_recorder()) {
++    : isolate_(isolate),
++      recorder_(isolate->reb_recorder()),
++      light_(v8_flags.reb_recording_inputs && !v8_flags.reb_recording) {
+   Accessors::NoteForRecording();
+   HandleScope scope(isolate);
+   // An ephemeron table, not a JSWeakMap: the first read of the machine can
+@@ -296,6 +303,50 @@ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
+        content});
+ }
+ 
++// --- Places and scripts of a light stream ----------------------------------
++
++RebCallPlaces& RebHostInputs::places() {
++  if (places_ == nullptr) places_ = std::make_unique<RebCallPlaces>(isolate_);
++  return *places_;
++}
++
++void RebHostInputs::NotePlace() {
++  const bool observed = source_ != nullptr && source_->ChecksCallPlaces();
++  if (!light_ && !observed) return;
++  HandleScope scope(isolate_);
++  const uint64_t known = places().count();
++  DirectHandle<Script> new_script;
++  const uint64_t place = places().Current(&new_script);
++  const v8::NativeCallPlace where =
++      place == 0 ? v8::NativeCallPlace() : places().at(place);
++  if (observed) source_->ObserveCallPlace(where);
++  if (!light_ || place == last_place_) return;
++  last_place_ = place;
++  Words words;
++  if (place > known) {
++    if (!new_script.is_null()) NoteScript(*new_script);
++    words = {where.script_id | (static_cast<uint64_t>(where.kind) << 32),
++             where.function | (static_cast<uint64_t>(where.offset) << 32),
++             where.start};
++  }
++  Append(reb_input::kRecordPlace, place, words);
++}
++
++void RebHostInputs::NoteScript(Tagged<Script> script) {
++  // A Wasm module has a script and no text; its bytes cross as an input.
++  if (!light_ || script->type() == Script::Type::kWasm) return;
++  if (!announced_scripts_.insert(script->id()).second) return;
++  interpreter::RebAppendScript(recorder_, script);
++}
++
++// static
++void RebHostInputs::NoteCompiledScript(
++    Isolate* isolate, DirectHandle<SharedFunctionInfo> shared) {
++  RebHostInputs* inputs = Get(isolate);
++  if (inputs == nullptr || !IsScript(shared->script())) return;
++  inputs->NoteScript(Cast<Script>(shared->script()));
++}
++
+ // --- Identity --------------------------------------------------------------
+ 
+ RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
+@@ -618,6 +669,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
+       Tagged<SharedFunctionInfo> shared = function->shared();
+       Tagged<HeapObject> script = shared->script();
+       if (IsScript(script)) {
++        NoteScript(Cast<Script>(script));
+         script_id = static_cast<uint32_t>(Cast<Script>(script)->id());
+         start = static_cast<uint32_t>(shared->StartPosition());
+       }
+@@ -1352,6 +1404,7 @@ void RebHostInputs::BeginCall(Call* call, const CallView& view) {
+   HandleScope scope(isolate_);
+   busy_ = true;
+   CompareHeldBuffers();
++  NotePlace();
+   Words words;
+   call->kind = view.kind;
+   call->callback = CallbackEntity(view.callback, view.kind, Handle<Object>());
+@@ -1831,7 +1884,8 @@ class RebTimezoneCache final : public base::TimezoneCache {
+ }  // namespace
+ 
+ base::TimezoneCache* RebWrapTimezoneCache(base::TimezoneCache* inner) {
+-  if (!v8_flags.reb_recording || inner == nullptr) return inner;
++  if (!v8_flags.reb_recording && !v8_flags.reb_recording_inputs) return inner;
++  if (inner == nullptr) return inner;
+   return new RebTimezoneCache(inner);
+ }
+ 
+@@ -1840,7 +1894,15 @@ void RebHostInputs::RecordMemoryLimit(uint32_t which, uint64_t size) {
+ }
+ 
+ void RebHostInputs::RecordStackOverflow(uint64_t used, uint64_t limit) {
+-  RecordRead(4, 0, {used, limit});
++  const bool was_busy = busy_;
++  busy_ = true;
++  NotePlace();
++  Words words = {used, limit};
++  // Frames of optimized code are smaller, so the same page reaches the limit
++  // deeper in it: a replay in the interpreter goes by the number of calls.
++  if (light_) words.push_back(places().CountFunctions());
++  RecordRead(4, 0, words);
++  busy_ = was_busy;
+ }
+ 
+ void RebHostInputs::RecordWaitAsync(int outcome, Handle<Object> promise) {
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 8e1e29f..4872fc5 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -24,6 +24,7 @@
+ #include "include/v8-persistent-handle.h"
+ #include "src/base/timezone-cache.h"
+ #include "src/base/vector.h"
++#include "src/execution/reb-call-places.h"
+ #include "src/execution/reb-host-inputs-format.h"
+ #include "src/handles/handles.h"
+ #include "src/objects/objects.h"
+@@ -40,6 +41,8 @@ class JSMap;
+ class JSReceiver;
+ class JSSet;
+ class RebRecorder;
++class Script;
++class SharedFunctionInfo;
+ class RebSlotsWriter;
+ 
+ // Which side of the boundary the thread is on. Page code that V8 runs for
+@@ -106,9 +109,10 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // Whether |isolate| records outside inputs now.
+   static bool IsRecording(Isolate* isolate);
+   // Whether the flags in force make the records complete: nothing reaches the
+-  // embedder or the machine without passing an observer. TurboFan and Maglev
+-  // call the embedder, and read the clock, without the builtins the observers
+-  // sit in; the fast API paths do not pass ExternalCallbackScope.
++  // embedder or the machine without passing an observer. The fast API paths do
++  // not pass ExternalCallbackScope. TurboFan and Maglev call the embedder
++  // without the builtins the observers sit in, unless the NoProfiling
++  // protector is gone, which only a light recording sees to.
+   static bool GuaranteesCoverage();
+   // The callbacks V8 itself installs through its API (the accessors of
+   // Accessors, the functions of WebAssembly) are not the embedder's: their
+@@ -140,6 +144,11 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // Temporal.Now (read kind 8).
+   static int64_t ObserveTemporalClock(Isolate* isolate, int64_t machine);
+ 
++  // The embedder compiled a script, a module or a function. A light stream
++  // holds the text before it runs.
++  static void NoteCompiledScript(Isolate* isolate,
++                                 DirectHandle<SharedFunctionInfo> shared);
++
+   explicit RebHostInputs(Isolate* isolate);
+   ~RebHostInputs();
+   RebHostInputs(const RebHostInputs&) = delete;
+@@ -230,6 +239,15 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   v8::NativeInputSource* input_source() const { return source_; }
+   void set_input_source(v8::NativeInputSource* source) { source_ = source; }
+ 
++  // Says where in the page's code the thread stands, in a light stream (a
++  // host_place record, when it is not where it stood last) and to an input
++  // source that asks. Right before a call of the embedder is recorded.
++  void NotePlace();
++  // The text of |script|, once in a light stream. Nothing in a full one, where
++  // the function that enters names it.
++  void NoteScript(Tagged<Script> script);
++  RebCallPlaces& places();
++
+   // The ranges of buffers with another holder, written when they changed.
+   void CompareHeldBuffers();
+   // A shared buffer became visible to another agent.
+@@ -349,6 +367,12 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+ 
+   Isolate* const isolate_;
+   RebRecorder& recorder_;
++  // --reb-recording-inputs: the stream holds the inputs and not the steps.
++  const bool light_;
++  std::unique_ptr<RebCallPlaces> places_;
++  uint64_t last_place_ = 0;
++  // The IDs of the scripts whose text a light stream holds.
++  std::unordered_set<int> announced_scripts_;
+   RebSide side_ = RebSide::kEmbedder;
+   bool busy_ = false;
+   // The configuration record stands before the first outside input.
+diff --git a/src/execution/reb-recorder.cc b/src/execution/reb-recorder.cc
+index aacb7a7..ce06fdc 100644
+--- a/src/execution/reb-recorder.cc
++++ b/src/execution/reb-recorder.cc
+@@ -37,15 +37,16 @@ uint64_t RebRecorder::Coverage() {
+ }
+ 
+ void RebRecorder::Start(uint64_t monotonic_ns, uint64_t v8_version,
+-                        uint64_t flag_hash, uint64_t coverage) {
++                        uint64_t flag_hash, uint64_t coverage,
++                        uint16_t version) {
+   CHECK_EQ(state_, State::kOff);
+   state_ = State::kPrelude;
+   cursor_->finished = &own_finished_;
+   cursor_->slot = MoreWords(0);
+   cursor_->slot->store(kEmptyBits, std::memory_order_relaxed);
+   const uint64_t words[] = {monotonic_ns, v8_version, flag_hash, coverage};
+-  AppendRecord(v8::NativeRecordKind::kStreamBegin, v8::kNativeRecordingVersion,
+-               words, std::size(words));
++  AppendRecord(v8::NativeRecordKind::kStreamBegin, version, words,
++               std::size(words));
+ }
+ 
+ bool RebRecorder::SetSink(v8::NativeRecordingSink* sink) {
+diff --git a/src/execution/reb-recorder.h b/src/execution/reb-recorder.h
+index 5bceaee..4d867e6 100644
+--- a/src/execution/reb-recorder.h
++++ b/src/execution/reb-recorder.h
+@@ -83,7 +83,8 @@ class V8_EXPORT_PRIVATE RebRecorder final {
+ 
+   // Starts the stream with its kStreamBegin record.
+   void Start(uint64_t monotonic_ns, uint64_t v8_version, uint64_t flag_hash,
+-             uint64_t coverage);
++             uint64_t coverage,
++             uint16_t version = v8::kNativeRecordingVersion);
+ 
+   // Hooks append only while this is true. It stays true after a stream ended:
+   // the words then go nowhere and lost_words() counts them, together with
+diff --git a/src/flags/flag-definitions.h b/src/flags/flag-definitions.h
+index 04a1371..96d6bd6 100644
+--- a/src/flags/flag-definitions.h
++++ b/src/flags/flag-definitions.h
+@@ -1701,9 +1701,12 @@ DEFINE_BOOL(turbo_fast_api_calls, V8_ENABLE_TURBOFAN_BOOL,
+ // A fast API call reaches the embedder without leaving a trace of its own, so
+ // a recording turns it off (src/execution/reb-host-inputs.h).
+ DEFINE_NEG_IMPLICATION(reb_recording, turbo_fast_api_calls)
++DEFINE_NEG_IMPLICATION(reb_recording_inputs, turbo_fast_api_calls)
+ // The same for the two fast API callbacks V8 runs on its own.
+ DEFINE_NEG_IMPLICATION(reb_recording, fast_api_indexof)
+ DEFINE_NEG_IMPLICATION(reb_recording, fast_api_iterable_to_list)
++DEFINE_NEG_IMPLICATION(reb_recording_inputs, fast_api_indexof)
++DEFINE_NEG_IMPLICATION(reb_recording_inputs, fast_api_iterable_to_list)
+ // Safety valves of the outside input records: the largest value (a string, a
+ // buffer, a bigint) and the most items one crossing may carry, past which a
+ // value is written as "not kept" with its reason. Far above what a machine
+@@ -2208,6 +2211,7 @@ DEFINE_EXPERIMENTAL_FEATURE(
+     "Enable direct calls from wasm to fast API functions with bound "
+     "call function to pass the receiver as first parameter")
+ DEFINE_NEG_IMPLICATION(reb_recording, wasm_fast_api)
++DEFINE_NEG_IMPLICATION(reb_recording_inputs, wasm_fast_api)
+ 
+ DEFINE_EXPERIMENTAL_FEATURE(
+     wasm_assert_types,
+@@ -3268,6 +3272,17 @@ DEFINE_IMPLICATION(reb_js_invocation_capture, reb_js_dispatch_capture)
+ DEFINE_BOOL(reb_recording, false,
+             "record every isolate's execution as one ordered stream (research "
+             "mode, the page runs much slower and may wait for the writer)")
++// The light recording: the same stream with the outside inputs alone (values the
++// embedder and the machine give the page, and what the page gives them), so
++// that a replay can run the page again and record the steps then. Every
++// compiler stays on, because each of them passes the observers once the
++// NoProfiling protector is gone (Isolate::Init) and the fast API calls are off.
++// The full recording wins when both are asked for: it holds all of this.
++DEFINE_BOOL(reb_recording_inputs, false,
++            "record what enters and leaves every isolate's page code as one "
++            "ordered stream, without the steps in between (research mode, the "
++            "page may wait for the writer)")
++DEFINE_NEG_IMPLICATION(reb_recording, reb_recording_inputs)
+ // JavaScript is recorded where Ignition runs it: TraceEnter and the traced
+ // handlers append to the stream, and no other tier does. So no tier above
+ // Ignition, and nothing that would run or rerun the bytecode generator
+diff --git a/src/heap/heap.cc b/src/heap/heap.cc
+index 337532a..0cd8ab6 100644
+--- a/src/heap/heap.cc
++++ b/src/heap/heap.cc
+@@ -7122,7 +7122,7 @@ bool Heap::HasDirtyJSFinalizationRegistries() {
+ void Heap::PostFinalizationRegistryCleanupTaskIfNeeded() {
+   // A recording never runs a finalization callback: when one runs depends on
+   // the collector, which a replay cannot reproduce.
+-  if (v8_flags.reb_recording) return;
++  if (v8_flags.reb_recording || v8_flags.reb_recording_inputs) return;
+   // Only one cleanup task is posted at a time.
+   if (!HasDirtyJSFinalizationRegistries() ||
+       is_finalization_registry_cleanup_task_posted_) {
+@@ -7234,7 +7234,7 @@ void Heap::KeepDuringJob(DirectHandle<HeapObject> target) {
+ void Heap::ClearKeptObjects() {
+   // A recording keeps the target of every WeakRef alive, so that `deref`
+   // answers the same in a replay.
+-  if (v8_flags.reb_recording) return;
++  if (v8_flags.reb_recording || v8_flags.reb_recording_inputs) return;
+   set_weak_refs_keep_during_job(ReadOnlyRoots(isolate()).undefined_value());
+ }
+ 
+diff --git a/src/interpreter/reb-js-recording.cc b/src/interpreter/reb-js-recording.cc
+index ad35743..1a7c330 100644
+--- a/src/interpreter/reb-js-recording.cc
++++ b/src/interpreter/reb-js-recording.cc
+@@ -416,11 +416,14 @@ void RebJsRecording::AppendBytecodeTable() {
+ }
+ 
+ void RebJsRecording::AnnounceScript(Tagged<Script> script) {
+-  const int id = script->id();
+-  if (!announced_scripts_.insert(id).second)
++  if (!announced_scripts_.insert(script->id()).second)
+     return;
++  RebAppendScript(isolate_->reb_recorder(), script);
++}
++
++void RebAppendScript(RebRecorder& recorder, Tagged<Script> script) {
++  const int id = script->id();
+   DisallowGarbageCollection no_gc;
+-  RebRecorder& recorder = isolate_->reb_recorder();
+ 
+   uint64_t flags = 0;
+   if (script->is_eval())
+diff --git a/src/interpreter/reb-js-recording.h b/src/interpreter/reb-js-recording.h
+index 249c6c5..cee1f8b 100644
+--- a/src/interpreter/reb-js-recording.h
++++ b/src/interpreter/reb-js-recording.h
+@@ -24,6 +24,7 @@ class InterpretedFrame;
+ class Isolate;
+ class JSFunction;
+ class NativeContext;
++class RebRecorder;
+ class Script;
+ class SharedFunctionInfo;
+ class StackFrame;
+@@ -246,6 +247,10 @@ class RebUnwindScope final {
+   bool catchable_ = true;
+ };
+ 
++// Appends js_script for |script| with its source and name, whether or not the
++// stream holds it already.
++void RebAppendScript(RebRecorder& recorder, Tagged<Script> script);
++
+ // The debugger restarts |frame|, which the unwinder removes without a handler.
+ // Records its unwind with the restart flag. Does nothing for other frames.
+ void RebRecordRestart(Isolate* isolate, StackFrame* frame);
+diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
+index 40e9b04..99ad73d 100644
+--- a/src/wasm/wasm-reb-recording.cc
++++ b/src/wasm/wasm-reb-recording.cc
+@@ -135,7 +135,11 @@ void Sha256Block(uint32_t state[8], const uint8_t* block) {
+ 
+ }  // namespace
+ 
+-bool Recording(Isolate* isolate) { return isolate->reb_recorder().active(); }
++// A light recording (--reb-recording-inputs) has a recorder too, and holds no
++// step of Wasm: its modules cross as inputs.
++bool Recording(Isolate* isolate) {
++  return v8_flags.reb_recording && isolate->reb_recorder().active();
++}
+ 
+ uint64_t FunctionReference(uint64_t instance_number, uint64_t function_index) {
+   CHECK_GE(instance_number, 1u);
+@@ -170,7 +174,7 @@ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]) {
+ void RegisterInstance(Isolate* isolate, Tagged<WasmTrustedInstanceData> data,
+                       const std::vector<uint64_t>& imports) {
+   RebRecorder& recorder = isolate->reb_recorder();
+-  if (!recorder.active()) return;
++  if (!Recording(isolate)) return;
+   CHECK_EQ(data->reb_instance_number(), 0u);
+   NativeModule* native_module = data->native_module();
+   bool is_new = false;
+@@ -357,7 +361,7 @@ void RecordResume(Isolate* isolate, const void* stack) {
+ void RecordCallee(Address implicit_arg, uint32_t target) {
+   Isolate* isolate = Isolate::Current();
+   RebRecorder& recorder = isolate->reb_recorder();
+-  if (!recorder.active()) return;
++  if (!Recording(isolate)) return;
+   DisallowGarbageCollection no_gc;
+   Tagged<TrustedObject> arg =
+       UncheckedCast<TrustedObject>(Tagged<Object>(implicit_arg));
+@@ -395,7 +399,7 @@ void NextWordOfCurrentIsolate() {
+ }
+ 
+ UnwindState::UnwindState(Isolate* isolate)
+-    : isolate_(isolate), active_(isolate->reb_recorder().active()) {}
++    : isolate_(isolate), active_(Recording(isolate)) {}
+ 
+ void UnwindState::FlushRun() {
+   if (run_ == 0) return;
+diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
+index b3b7690..46ad2e7 100644
+--- a/test/cctest/test-reb-light-recording.cc
++++ b/test/cctest/test-reb-light-recording.cc
+@@ -3,26 +3,25 @@
+ // License, v. 2.0. If a copy of the MPL was not distributed with this file,
+ // You can obtain one at https://mozilla.org/MPL/2.0/.
+ 
+-// Can a recording hold every outside input while the compilers run? These
+-// tests write the outside input records (kinds 0x30 to 0x3d) without the
+-// JavaScript and Wasm flow words, with each compiler in turn, and compare each
+-// stream with the one the interpreter alone writes. They print what escapes,
+-// what replays, and what a light recording costs:
++// The light recording (--reb-recording-inputs) holds every outside input while
++// all of V8's compilers run. These tests record each program with each compiler
++// in turn and compare the stream with the one the interpreter alone writes,
++// replay it, light and with every step, and check what tells a replay that took
++// another path. They print:
+ //   REB_LIGHT_INPUT   records of one input, interpreter against tier
+ //   REB_LIGHT_STREAM  one program at one tier: same stream or not
+-//   REB_LIGHT_REPLAY  one light stream replayed, light and with flow words
+-//   REB_LIGHT_COST    time without recording, with inputs, with everything
+-//
+-// No product flag exists for this. StartInputs() below starts the recorder by
+-// hand in an isolate that was made without --reb-recording, so its interpreter
+-// has the stock handlers and its functions have no TraceEnter.
++//   REB_LIGHT_REPLAY  one light stream replayed, light and with every step
++//   REB_LIGHT_PLACE   what it costs to say where the page called from
++//   REB_LIGHT_COST    time without recording, light, with everything
+ 
+ #include "include/v8-fast-api-calls.h"
+ #include "src/date/date.h"
+ #include "src/execution/frames-inl.h"
+ #include "src/execution/protectors-inl.h"
++#include "src/execution/reb-call-places.h"
+ #include "src/objects/shared-function-info-inl.h"
+ #include "test/cctest/cctest.h"
++#include "test/cctest/heap/heap-utils.h"
+ 
+ // The embedder, the stream reader and the replayer are those of
+ // test-reb-host-inputs.cc. Its tests are compiled here as plain functions that
+@@ -59,10 +58,8 @@ const char* TierName(Tier tier) {
+ struct Setting {
+   Tier tier = Tier::kIgnition;
+   Mode mode = Mode::kInputs;
+-  // Optimized code calls the embedder without looking at the execution mode as
+-  // long as V8's NoProfiling protector is intact. |closed| breaks it when the
+-  // recording starts, as a profiler that starts does.
+-  bool closed = true;
++  // Turns TurboFan's fast API calls back on after the isolate was made, which
++  // --reb-recording-inputs never does: the test must see them escape.
+   bool fast_api = false;
+   bool natives = true;
+ };
+@@ -80,55 +77,222 @@ class LightHost final {
+                                                setting.tier == Tier::kAll),
+         always_sparkplug_(&i::v8_flags.always_sparkplug,
+                           setting.tier == Tier::kSparkplug),
+-        everything_(setting.mode == Mode::kEverything),
+-        host_(everything_, everything_ ? source : nullptr, 1 << 16),
++        inputs_(&i::v8_flags.reb_recording_inputs,
++                setting.mode == Mode::kInputs),
++        mode_(setting.mode),
++        // It also turns the fast API calls off, as the flag's implications do.
++        host_(mode_ == Mode::kEverything,
++              mode_ == Mode::kEverything ? source : nullptr, 1 << 16),
+         fast_api_(&i::v8_flags.turbo_fast_api_calls, setting.fast_api) {
+-    if (setting.mode == Mode::kInputs) StartInputs(source);
+-    if (setting.closed) {
+-      v8::Isolate::Scope isolate_scope(host_.isolate());
+-      v8::HandleScope handle_scope(host_.isolate());
+-      if (i::Protectors::IsNoProfilingIntact(host_.internal())) {
+-        i::Protectors::InvalidateNoProfiling(host_.internal());
+-      }
+-    }
++    CHECK_NE(mode_ == Mode::kInputs,
++             i::Protectors::IsNoProfilingIntact(host_.internal()));
++    if (mode_ != Mode::kInputs) return;
++    if (source != nullptr) v8::SetNativeInputSource(host_.isolate(), source);
++    CHECK(v8::SetNativeRecordingSink(host_.isolate(), &ring_));
+   }
+ 
+   RebHost* host() { return &host_; }
+   std::string Run(const std::string& source) { return host_.Run(source); }
+   std::vector<uint64_t> Words() {
+-    return everything_ ? host_.Words() : ring_.Words();
++    return mode_ == Mode::kEverything ? host_.Words() : ring_.Words();
+   }
+-  Stream Decode() { return DecodeStream(Words()); }
+-
+- private:
+-  // What Isolate::Init and the DateCache do under --reb-recording for the
+-  // inputs, and nothing of what the interpreter does for the flow.
+-  void StartInputs(v8::NativeInputSource* source) {
+-    i::FlagScope<bool> recording(&i::v8_flags.reb_recording, true);
+-    i::Isolate* isolate = host_.internal();
+-    v8::Isolate::Scope isolate_scope(host_.isolate());
+-    v8::HandleScope handle_scope(host_.isolate());
+-    isolate->reb_recorder().Start(1, 1, 1, 0);
+-    *reinterpret_cast<uint8_t*>(
+-        isolate->isolate_data()->execution_mode_address()) |=
+-        static_cast<uint8_t>(i::IsolateExecutionModeFlag::kRecordsInputs);
+-    CHECK_NOT_NULL(i::RebHostInputs::Get(isolate));
+-    isolate->set_date_cache(new i::DateCache());
+-    if (source != nullptr) v8::SetNativeInputSource(host_.isolate(), source);
+-    CHECK(v8::SetNativeRecordingSink(host_.isolate(), &ring_));
++  // Leaves the stream for the job that reads every recording back
++  // (RebHost::DumpRecording). The last thing a test does with the host.
++  void Dump(const std::string& name) {
++    const char* directory = std::getenv("REB_JS_STREAM_DIR");
++    if (directory == nullptr || *directory == '\0') return;
++    CHECK(mode_ == Mode::kInputs);
++    CHECK(v8::SetNativeRecordingSink(host_.isolate(), nullptr));
++    WriteRecording("Light_" + name, ring_.Finished(), {});
+   }
+ 
++ private:
+   RebRing ring_;
+   i::FlagScope<bool> natives_;
+   i::FlagScope<bool> turbofan_;
+   i::FlagScope<bool> maglev_;
+   i::FlagScope<bool> sparkplug_;
+   i::FlagScope<bool> always_sparkplug_;
+-  const bool everything_;
++  i::FlagScope<bool> inputs_;
++  const Mode mode_;
+   RebHost host_;
+   i::FlagScope<bool> fast_api_;
+ };
+ 
++// --- What a light stream holds beside the inputs -----------------------------
++
++// A place a call came from, told by the text of its script: script IDs name the
++// same text differently in a replay.
++struct Place {
++  uint32_t kind = 0;
++  std::string text;
++  uint32_t function = 0;
++  uint32_t offset = 0;
++  uint32_t start = 0;
++  bool operator==(const Place& other) const {
++    return kind == other.kind && text == other.text &&
++           function == other.function && offset == other.offset &&
++           start == other.start;
++  }
++};
++
++struct Facts {
++  uint16_t version = 0;
++  uint64_t coverage = 0;
++  // Records by kind, and words outside a record: those are branch bits.
++  std::map<uint8_t, int> kinds;
++  int loose_words = 0;
++  // The texts by script ID, and which blobs they are.
++  std::map<uint32_t, std::string> texts;
++  std::vector<uint64_t> text_blobs;
++  int script_records = 0;
++  // Where each call, and each stack overflow, came from (light streams).
++  std::vector<Place> places;
++  // The words of each stack overflow.
++  std::vector<std::vector<uint64_t>> overflows;
++};
++
++// Reads |words| and checks the rules a reader of a light stream goes by: a
++// script's text stands before anything that names the script, and a place is
++// defined by the record that uses it first.
++Facts ReadFacts(const std::vector<uint64_t>& words) {
++  Facts facts;
++  const Stream stream = DecodeStream(words);
++  std::vector<Place> defined;
++  Place place;
++  for (size_t at = 0; at + 1 < words.size();) {
++    const uint64_t header = words[at];
++    if ((header & Recorder::kRecordBit) == 0 ||
++        (header & Recorder::kJsEntryBit) != 0) {
++      ++facts.loose_words;
++      ++at;
++      continue;
++    }
++    const uint8_t kind = (header >> Recorder::kRecordKindShift) & 0x3f;
++    const size_t count = (header >> Recorder::kRecordCountShift) & 0xff;
++    const uint64_t payload = header & Recorder::kMaxPayload;
++    const uint64_t* body = &words[at + 1];
++    ++facts.kinds[kind];
++    if (kind == static_cast<uint8_t>(v8::NativeRecordKind::kStreamBegin)) {
++      facts.version = static_cast<uint16_t>(payload);
++      facts.coverage = body[3];
++    } else if (kind == static_cast<uint8_t>(v8::NativeRecordKind::kBlobBegin) &&
++               payload ==
++                   static_cast<uint64_t>(v8::NativeBlobKind::kSourceText)) {
++      facts.text_blobs.push_back(body[0]);
++    } else if (kind == static_cast<uint8_t>(v8::NativeRecordKind::kJsScript)) {
++      CHECK_EQ(5, count);
++      ++facts.script_records;
++      facts.texts[static_cast<uint32_t>(payload)] =
++          body[0] == 0 ? "" : stream.blobs[body[0] - 1];
++    } else if (kind == reb::kRecordPlace) {
++      if (payload == 0) {
++        CHECK_EQ(0, count);
++        place = Place();
++      } else if (payload <= defined.size()) {
++        CHECK_EQ(0, count);
++        place = defined[payload - 1];
++      } else {
++        CHECK_EQ(defined.size() + 1, payload);
++        CHECK_EQ(3, count);
++        place.kind = static_cast<uint32_t>(body[0] >> 32);
++        const uint32_t script = static_cast<uint32_t>(body[0]);
++        CHECK(place.kind == 1 || place.kind == 2);
++        CHECK_EQ(place.kind == 1 ? 1 : 0, facts.texts.count(script));
++        place.text = place.kind == 1 ? facts.texts[script] : "wasm";
++        place.function = static_cast<uint32_t>(body[1]);
++        place.offset = static_cast<uint32_t>(body[1] >> 32);
++        place.start = static_cast<uint32_t>(body[2]);
++        defined.push_back(place);
++      }
++    } else if (kind == reb::kRecordCall) {
++      facts.places.push_back(place);
++    } else if (kind == reb::kRecordRead && (payload & 0xff) == 4) {
++      facts.places.push_back(place);
++      facts.overflows.emplace_back(body, body + count);
++    }
++    at += 1 + count;
++  }
++  // The last word is the one in progress: branch bits, none so far.
++  if (words.back() != Recorder::kEmptyBits) ++facts.loose_words;
++  return facts;
++}
++
++// Whether |facts| are of a stream that says it is light and holds no step.
++bool IsLight(const Facts& facts) {
++  if (facts.version != v8::kNativeRecordingInputsVersion) return false;
++  if (facts.coverage != kCoversHostInputs || facts.loose_words != 0) {
++    return false;
++  }
++  for (const auto& [kind, count] : facts.kinds) {
++    const bool allowed =
++        kind <= static_cast<uint8_t>(v8::NativeRecordKind::kStreamEnd) ||
++        kind == static_cast<uint8_t>(v8::NativeRecordKind::kJsScript) ||
++        kind >= static_cast<uint8_t>(v8::NativeRecordKind::kHostFirst);
++    if (!allowed) return false;
++  }
++  return true;
++}
++
++// The inputs, with the texts of scripts taken out: a test that forces a tier
++// does so with a script of another text.
++Stream InputsOf(const std::vector<uint64_t>& words, const Facts& facts) {
++  Stream stream = DecodeStream(words);
++  for (uint64_t blob : facts.text_blobs) stream.blobs[blob - 1].clear();
++  return stream;
++}
++
++// Passes the questions of V8 on to |inner| and notes where each call of the
++// embedder comes from, as a replay that checks its path does.
++class PlaceWatcher final : public v8::NativeInputSource {
++ public:
++  explicit PlaceWatcher(v8::NativeInputSource* inner) : inner_(inner) {}
++  bool ReadClock(double* milliseconds) override {
++    return inner_->ReadClock(milliseconds);
++  }
++  bool ReadRandomSeed(uint64_t* seed) override {
++    return inner_->ReadRandomSeed(seed);
++  }
++  bool ReadAtomicsWaitOutcome(int* outcome) override {
++    return inner_->ReadAtomicsWaitOutcome(outcome);
++  }
++  bool ReadTimeZone(int which, double time_ms, bool is_utc,
++                    double* milliseconds) override {
++    return inner_->ReadTimeZone(which, time_ms, is_utc, milliseconds);
++  }
++  bool ReadTemporalClock(int64_t* nanoseconds) override {
++    return inner_->ReadTemporalClock(nanoseconds);
++  }
++  bool ChecksCallPlaces() override { return true; }
++  void ObserveCallPlace(const v8::NativeCallPlace& place) override {
++    seen_.push_back(place);
++  }
++
++  std::vector<Place> Places(const Facts& facts) const {
++    std::vector<Place> places;
++    for (const v8::NativeCallPlace& seen : seen_) {
++      Place place;
++      place.kind = seen.kind;
++      if (seen.kind == 1) {
++        const auto text = facts.texts.find(seen.script_id);
++        CHECK(text != facts.texts.end());
++        place.text = text->second;
++      } else if (seen.kind == 2) {
++        place.text = "wasm";
++      }
++      place.function = seen.function;
++      place.offset = seen.offset;
++      place.start = seen.start;
++      places.push_back(place);
++    }
++    return places;
++  }
++
++ private:
++  v8::NativeInputSource* const inner_;
++  std::vector<v8::NativeCallPlace> seen_;
++};
++
+ // --- Programs ----------------------------------------------------------------
+ 
+ // Embedder functions only these tests have. Each has code of its own, so that
+@@ -261,6 +425,7 @@ std::vector<std::string> Sources(const Program& program, Tier tier) {
+ struct LightOutcome {
+   std::vector<std::string> results;
+   Stream stream;
++  Facts facts;
+   std::string tier;  // the tier of program() once it has run
+   int fast_calls = 0;
+ };
+@@ -283,12 +448,19 @@ LightOutcome RunLight(const Program& program, const Setting& setting) {
+     outcome.results.push_back(light.Run(source_text));
+   }
+   outcome.fast_calls = g_fast_calls;
+-  outcome.stream = light.Decode();
++  const std::vector<uint64_t> words = light.Words();
++  outcome.facts = ReadFacts(words);
++  outcome.stream = InputsOf(words, outcome.facts);
++  CHECK(IsLight(outcome.facts));
+   outcome.tier = light.Run(
+       "%ActiveTierIsIgnition(program) ? 'ignition' :"
+       "%ActiveTierIsSparkplug(program) ? 'sparkplug' :"
+       "%ActiveTierIsMaglev(program) ? 'maglev' :"
+       "%ActiveTierIsTurbofan(program) ? 'turbofan' : 'none'");
++  if (setting.tier == Tier::kTurbofan && !setting.fast_api) {
++    static int dumped = 0;
++    light.Dump(program.name + "_" + std::to_string(++dumped));
++  }
+   return outcome;
+ }
+ 
+@@ -460,7 +632,6 @@ class Findings final {
+ 
+ std::string Describe(const Program& program, const Setting& setting) {
+   return "program=" + program.name + " tier=" + TierName(setting.tier) +
+-         " protector=" + (setting.closed ? "invalid" : "intact") +
+          " fast_api=" + (setting.fast_api ? "on" : "off");
+ }
+ 
+@@ -491,14 +662,15 @@ LightOutcome Compare(const Program& program, const Setting& setting,
+   const int at = FirstDifference(reference.stream, outcome.stream);
+   std::printf(
+       "REB_LIGHT_STREAM %s ran_at=%s records_ignition=%zu records=%zu "
+-      "same_stream=%s same_results=%s fast_calls=%d\n",
++      "same_stream=%s same_places=%s same_results=%s fast_calls=%d\n",
+       Describe(program, setting).c_str(), outcome.tier.c_str(),
+       reference.stream.records.size(), outcome.stream.records.size(),
+       at < 0 ? "yes" : "no",
++      reference.facts.places == outcome.facts.places ? "yes" : "no",
+       reference.results == outcome.results ? "yes" : "no", outcome.fast_calls);
+   const int differ =
+       PrintInputs(program, setting, reference.stream, outcome.stream, all);
+-  if (at >= 0 && (differ == 0 || setting.closed)) {
++  if (at >= 0 && (differ == 0 || !setting.fast_api)) {
+     ShowDifference(reference.stream, outcome.stream, at);
+   }
+   std::fflush(stdout);
+@@ -507,16 +679,40 @@ LightOutcome Compare(const Program& program, const Setting& setting,
+ 
+ // --- Replaying a light stream ------------------------------------------------
+ 
+-LightOutcome ReplayLight(const Program& program, const Stream& recorded,
++// The scripts the embedder ran, in order, by nothing but the stream: each entry
++// of a script names its function, and the function names the script whose text
++// the stream holds.
++std::vector<std::string> SourcesOf(const LightOutcome& recorded) {
++  std::vector<std::string> sources;
++  for (const HostRecord* record :
++       OfKind(recorded.stream, reb::kRecordEnter)) {
++    if ((record->payload & 0xff) != 3) continue;
++    const HostRecord* function =
++        FindEntity(recorded.stream, reb::ObjectNumber(record->words[0]));
++    CHECK_NOT_NULL(function);
++    const uint32_t script = static_cast<uint32_t>(function->words.back());
++    const auto text = recorded.facts.texts.find(script);
++    CHECK(text != recorded.facts.texts.end());
++    // The scripts that force a tier do nothing in a replay, where the
++    // interpreter runs alone.
++    const bool forces = text->second[0] == '%';
++    sources.push_back(forces ? "undefined  // " + std::to_string(sources.size())
++                             : text->second);
++  }
++  return sources;
++}
++
++LightOutcome ReplayLight(const Program& program, const LightOutcome& recording,
+                          Mode mode) {
+-  const std::vector<std::string> sources = Sources(program, Tier::kIgnition);
+-  Replayer replayer(recorded, sources);
++  const Stream& recorded = recording.stream;
++  Replayer replayer(recorded, SourcesOf(recording));
++  PlaceWatcher watcher(&replayer);
+   g_replayer = &replayer;
+   LightOutcome outcome;
+   {
+     Setting setting;
+     setting.mode = mode;
+-    LightHost light(setting, &replayer);
++    LightHost light(setting, &watcher);
+     CurrentHost current(light.host());
+     replayer.Attach(light.host());
+     light.host()->Open(ReplayFunctions(), program.replay_install);
+@@ -528,7 +724,18 @@ LightOutcome ReplayLight(const Program& program, const Stream& recorded,
+           ReplayImport);
+     }
+     outcome.results = replayer.RunMain();
+-    outcome.stream = light.Decode();
++    const std::vector<uint64_t> words = light.Words();
++    outcome.facts = ReadFacts(words);
++    outcome.stream = InputsOf(words, outcome.facts);
++    // A light replay writes the places too, and says what it told the watcher.
++    if (mode == Mode::kInputs) {
++      CHECK(IsLight(outcome.facts));
++      CHECK(outcome.facts.places == watcher.Places(outcome.facts));
++    } else {
++      CHECK_EQ(v8::kNativeRecordingVersion, outcome.facts.version);
++      CHECK_EQ(0, outcome.facts.kinds[reb::kRecordPlace]);
++      outcome.facts.places = watcher.Places(outcome.facts);
++    }
+     replayer.Reset();
+   }
+   g_replayer = nullptr;
+@@ -538,18 +745,23 @@ LightOutcome ReplayLight(const Program& program, const Stream& recorded,
+ void CheckLightReplays(const Program& program, const LightOutcome& recorded,
+                        const char* tier, Findings* findings) {
+   for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
+-    const LightOutcome replayed = ReplayLight(program, recorded.stream, mode);
++    const LightOutcome replayed = ReplayLight(program, recorded, mode);
+     int renumbered = 0;
+     const int at = FirstDifferenceButNumbers(recorded.stream, replayed.stream,
+                                              &renumbered);
+     const bool results = recorded.results == replayed.results;
++    const bool places = recorded.facts.places == replayed.facts.places;
+     std::printf(
+         "REB_LIGHT_REPLAY program=%s recorded_at=%s replay=%s records=%zu "
+-        "same_results=%s same_inputs=%s scripts_renumbered=%d\n",
++        "same_results=%s same_inputs=%s calls=%zu same_places=%s "
++        "scripts_renumbered=%d\n",
+         program.name.c_str(), tier,
+         mode == Mode::kInputs ? "inputs_only" : "with_flow_words",
+         recorded.stream.records.size(), results ? "yes" : "no",
+-        at < 0 ? "yes" : "no", renumbered);
++        at < 0 ? "yes" : "no", recorded.facts.places.size(),
++        places ? "yes" : "no", renumbered);
++    findings->Expect(places, "places of a replay of " + program.name +
++                                 " recorded at " + tier);
+     findings->Expect(mode != Mode::kInputs || renumbered == 0,
+                      "script IDs of a light replay of " + program.name);
+     ShowDifference(recorded.stream, replayed.stream, at);
+@@ -765,29 +977,26 @@ Program RandomProgram(uint64_t seed) {
+   return Wrapped("random_" + std::to_string(seed), body, scenario.seed, end);
+ }
+ 
+-// Every program at every forced tier, with the protector intact and broken.
+-// Broken, each stream must be the interpreter's, word for word, and replay.
++// Every program at every forced tier: each stream must be the interpreter's,
++// word for word, name the same places, and replay.
+ void CompareAtEachTier(const std::vector<Program>& programs) {
+   Findings findings;
+   for (const Program& program : programs) {
+     const LightOutcome reference = RunLight(program, Setting{});
+     for (Tier tier : {Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
+-      for (bool closed : {false, true}) {
+-        Setting setting;
+-        setting.tier = tier;
+-        setting.closed = closed;
+-        const LightOutcome outcome =
+-            Compare(program, setting, reference, false);
+-        findings.Expect(reference.results == outcome.results,
+-                        "results of " + Describe(program, setting));
+-        findings.Expect(outcome.tier == TierName(tier),
+-                        "tier of " + Describe(program, setting));
+-        const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
+-        findings.Expect(same || (!closed && tier != Tier::kSparkplug),
+-                        "stream of " + Describe(program, setting));
+-        if (closed && same && tier == Tier::kTurbofan && program.replays) {
+-          CheckLightReplays(program, outcome, TierName(tier), &findings);
+-        }
++      Setting setting;
++      setting.tier = tier;
++      const LightOutcome outcome = Compare(program, setting, reference, false);
++      const std::string where = Describe(program, setting);
++      findings.Expect(reference.results == outcome.results,
++                      "results of " + where);
++      findings.Expect(outcome.tier == TierName(tier), "tier of " + where);
++      const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
++      findings.Expect(same, "stream of " + where);
++      findings.Expect(reference.facts.places == outcome.facts.places,
++                      "places of " + where);
++      if (same && tier == Tier::kTurbofan && program.replays) {
++        CheckLightReplays(program, outcome, TierName(tier), &findings);
+       }
+     }
+   }
+@@ -806,30 +1015,28 @@ UNINITIALIZED_TEST(RebLightInputsOfAHotLoopAtEachTier) {
+     // With every compiler on, V8 chooses when: the loop has to be long.
+     const Program program = HotProgram(tier == Tier::kAll ? 30000 : 3000);
+     const LightOutcome& reference = tier == Tier::kAll ? long_run : short_run;
+-    for (bool closed : {false, true}) {
+-      for (bool fast_api : {false, true}) {
+-        Setting setting;
+-        setting.tier = tier;
+-        setting.closed = closed;
+-        setting.fast_api = fast_api;
+-        const LightOutcome outcome = Compare(program, setting, reference, true);
+-        const std::string where = Describe(program, setting);
+-        findings.Expect(reference.results == outcome.results,
+-                        "results of " + where);
+-        const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
+-        const bool optimizes = tier == Tier::kMaglev ||
+-                               tier == Tier::kTurbofan || tier == Tier::kAll;
+-        const bool turbofans = tier == Tier::kTurbofan || tier == Tier::kAll;
+-        const bool escapes = (optimizes && !closed) || (turbofans && fast_api);
+-        findings.Expect(same == !escapes, "stream of " + where);
+-        if (tier != Tier::kAll) {
+-          findings.Expect(outcome.tier == TierName(tier), "tier of " + where);
+-        }
+-        findings.Expect((outcome.fast_calls > 0) == (turbofans && fast_api),
+-                        "fast calls of " + where);
+-        if (closed && !fast_api && same) {
+-          CheckLightReplays(program, outcome, TierName(tier), &findings);
+-        }
++    for (bool fast_api : {false, true}) {
++      Setting setting;
++      setting.tier = tier;
++      setting.fast_api = fast_api;
++      const LightOutcome outcome = Compare(program, setting, reference, true);
++      const std::string where = Describe(program, setting);
++      findings.Expect(reference.results == outcome.results,
++                      "results of " + where);
++      const bool same = FirstDifference(reference.stream, outcome.stream) < 0;
++      const bool turbofans = tier == Tier::kTurbofan || tier == Tier::kAll;
++      findings.Expect(same == !(turbofans && fast_api), "stream of " + where);
++      if (same) {
++        findings.Expect(reference.facts.places == outcome.facts.places,
++                        "places of " + where);
++      }
++      if (tier != Tier::kAll) {
++        findings.Expect(outcome.tier == TierName(tier), "tier of " + where);
++      }
++      findings.Expect((outcome.fast_calls > 0) == (turbofans && fast_api),
++                      "fast calls of " + where);
++      if (!fast_api && same) {
++        CheckLightReplays(program, outcome, TierName(tier), &findings);
+       }
+     }
+   }
+@@ -870,7 +1077,8 @@ UNINITIALIZED_TEST(RebLightInputsOfWasmImportsAtEachTier) {
+ // --- What depends on the tier itself -----------------------------------------
+ 
+ // How deep a page can recurse is an input, and the frames of each tier have
+-// another size: the record holds bytes, which say nothing at another tier.
++// another size. The bytes in the record say nothing at another tier; the number
++// of functions on the stack does.
+ UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
+   Findings findings;
+   Program program;
+@@ -892,22 +1100,33 @@ UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
+   program.after = "overflow() + ' ' + depth";
+   std::string ignition;
+   int differs = 0;
++  uint64_t beside = 0;
+   for (Tier tier :
+        {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
+     Setting setting;
+     setting.tier = tier;
+     const LightOutcome outcome = RunLight(program, setting);
+     const std::string& result = outcome.results.back();
+-    int overflows = 0;
+-    for (const HostRecord& record : outcome.stream.records) {
+-      if (record.kind == reb::kRecordRead && (record.payload & 0xff) == 4) {
+-        ++overflows;
+-      }
++    const size_t overflows = outcome.facts.overflows.size();
++    uint64_t functions = 0;
++    if (overflows > 0) {
++      CHECK_EQ(3, outcome.facts.overflows[0].size());
++      functions = outcome.facts.overflows[0][2];
+     }
+     std::printf(
+         "REB_LIGHT_STACK tier=%s ran_at=%s threw_and_depth=\"%s\" "
+-        "records=%d\n",
+-        TierName(tier), outcome.tier.c_str(), result.c_str(), overflows);
++        "records=%zu functions=%llu\n",
++        TierName(tier), outcome.tier.c_str(), result.c_str(), overflows,
++        static_cast<unsigned long long>(functions));
++    // The record counts the calls the page counted, and the same few functions
++    // around them at every tier: the script, overflow(), and the call that did
++    // not get to count itself.
++    const uint64_t depth = result.rfind("true ", 0) == 0
++                               ? std::strtoull(result.c_str() + 5, nullptr, 10)
++                               : 0;
++    if (tier == Tier::kIgnition) beside = functions - depth;
++    findings.Expect(functions - depth == beside && beside <= 3,
++                    std::string("functions on the stack at ") + TierName(tier));
+     findings.Expect(result.rfind("true ", 0) == 0, "the stack overflowed");
+     findings.Expect(overflows >= 1, "the overflow is a record");
+     if (tier == Tier::kIgnition) ignition = result;
+@@ -920,27 +1139,7 @@ UNINITIALIZED_TEST(RebLightStackOverflowDepthDependsOnTheTier) {
+ 
+ namespace {
+ 
+-bool g_sums_places = false;
+-uint64_t g_places = 0;
+-
+-// Where the page called from: the function and the bytecode of the call. Every
+-// tier knows both, because a deoptimization would need them.
+-void SumPlace(v8::Isolate* isolate) {
+-  i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
+-  i::HandleScope scope(i_isolate);
+-  i::JavaScriptStackFrameIterator frames(i_isolate);
+-  if (frames.done()) return;
+-  const i::FrameSummary summary = i::FrameSummary::GetInnermost(frames.frame());
+-  if (!summary.IsJavaScript()) return;
+-  const uint64_t function = static_cast<uint32_t>(
+-      summary.AsJavaScript().function()->shared()->StartPosition());
+-  const uint64_t offset = static_cast<uint32_t>(summary.code_offset());
+-  g_places = (g_places ^ (function << 32 | offset)) * 0x100000001b3ull;
+-  g_places ^= g_places >> 29;
+-}
+-
+ void HostPlace(const Info& info) {
+-  if (g_sums_places) SumPlace(info.GetIsolate());
+   info.GetReturnValue().Set(IntArg(info, 0) + 1);
+ }
+ 
+@@ -974,46 +1173,48 @@ Program PlaceProgram(int hidden) {
+ 
+ }  // namespace
+ 
+-// Equal inputs do not prove an equal run. Two runs that take other branches and
+-// cross with the same values write the same light stream; a sum of the places
+-// the calls came from tells them apart, and is the same at every tier.
++// Equal inputs do not prove an equal run: two runs that take other branches and
++// cross with the same values give and take the same. The places tell them apart,
++// and are the same at every tier.
+ UNINITIALIZED_TEST(RebLightReplayNeedsMoreThanEqualInputs) {
+   Findings findings;
+-  g_sums_places = true;
+-  uint64_t places[2] = {0, 0};
+-  Stream streams[2];
+-  std::vector<std::string> results[2];
++  std::vector<LightOutcome> runs;
++  const auto calls = [](const LightOutcome& outcome) {
++    std::vector<std::pair<uint32_t, uint32_t>> found;
++    for (const Place& place : outcome.facts.places) {
++      found.emplace_back(place.function, place.offset);
++    }
++    return found;
++  };
+   for (int hidden : {1, 2}) {
+     for (Tier tier :
+          {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
+       Setting setting;
+       setting.tier = tier;
+-      g_places = 1;
+-      const LightOutcome outcome = RunLight(PlaceProgram(hidden), setting);
+-      std::printf("REB_LIGHT_PLACES hidden=%d tier=%s ran_at=%s sum=%016llx\n",
++      LightOutcome outcome = RunLight(PlaceProgram(hidden), setting);
++      if (tier == Tier::kIgnition) runs.push_back(outcome);
++      std::printf("REB_LIGHT_PLACES hidden=%d tier=%s ran_at=%s calls=%zu "
++                  "place_records=%d\n",
+                   hidden, TierName(tier), outcome.tier.c_str(),
+-                  static_cast<unsigned long long>(g_places));
+-      if (tier == Tier::kIgnition) {
+-        places[hidden - 1] = g_places;
+-        streams[hidden - 1] = outcome.stream;
+-        results[hidden - 1] = outcome.results;
+-      }
+-      findings.Expect(places[hidden - 1] == g_places,
++                  outcome.facts.places.size(),
++                  outcome.facts.kinds[reb::kRecordPlace]);
++      findings.Expect(!outcome.facts.places.empty() &&
++                          runs.back().facts.places == outcome.facts.places,
+                       std::string("places at ") + TierName(tier));
+     }
+   }
+-  g_sums_places = false;
+-  findings.Expect(FirstDifference(streams[0], streams[1]) < 0,
++  findings.Expect(FirstDifference(runs[0].stream, runs[1].stream) < 0,
+                   "the runs have the same inputs");
+-  findings.Expect(results[0] == results[1], "the runs have the same results");
+-  findings.Expect(places[0] != places[1], "the places differ");
++  findings.Expect(runs[0].results == runs[1].results,
++                  "the runs have the same results");
++  findings.Expect(calls(runs[0]) != calls(runs[1]), "the places differ");
+ }
+ 
+ // A second compile of the same text is answered from V8's compilation cache,
+-// with the script of the first. With every flow word on, the cache is not used,
+-// and the function has another script ID. The IDs are in the records of
+-// functions that cross, so a light mode must keep the cache off or a replay
+-// must map them.
++// with the script of the first, so a light stream holds the text once. With
++// every flow word on the cache is not used, and the second function has another
++// script ID. The IDs are in the records of functions that cross, so a replay
++// goes by the texts: several of its scripts may be one of the light stream's.
+ UNINITIALIZED_TEST(RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords) {
+   Findings findings;
+   for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
+@@ -1024,7 +1225,15 @@ UNINITIALIZED_TEST(RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords) {
+     light.host()->Open(CommonFunctions(), InstallCounter);
+     light.Run("1 + 1");
+     light.Run("1 + 1");
+-    const Stream stream = light.Decode();
++    const std::vector<uint64_t> words = light.Words();
++    const Facts facts = ReadFacts(words);
++    const Stream stream = DecodeStream(words);
++    int texts = 0;
++    for (const auto& [id, text] : facts.texts) {
++      if (text == "1 + 1") ++texts;
++    }
++    findings.Expect(texts == (mode == Mode::kInputs ? 1 : 2),
++                    "records of a text that ran twice");
+     std::vector<uint64_t> scripts;
+     for (const HostRecord* entity :
+          EntitiesOfKind(stream, reb::EntityKind::kFunction)) {
+@@ -1040,13 +1249,297 @@ UNINITIALIZED_TEST(RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords) {
+   }
+ }
+ 
++// --- The flag ----------------------------------------------------------------
++
++// Starting V8 with the flag gives the recording the tests above make: every
++// compiler, and no fast API calls. With --reb-recording beside it the full
++// recording wins. Each cctest is a process of its own, so nothing is put back.
++UNINITIALIZED_TEST(RebLightFlagKeepsTheCompilersAndDropsTheFastCalls) {
++  const bool turbofan = i::v8_flags.turbofan;
++  const bool maglev = i::v8_flags.maglev;
++  const bool sparkplug = i::v8_flags.sparkplug;
++  CHECK(!i::v8_flags.reb_recording_inputs);
++  CHECK(!v8::IsNativeRecordingEnabled());
++  i::v8_flags.reb_recording_inputs = true;
++  i::FlagList::EnforceFlagImplications();
++  CHECK(v8::IsNativeRecordingEnabled());
++  CHECK(!i::v8_flags.reb_recording);
++  CHECK_EQ(turbofan, i::v8_flags.turbofan);
++  CHECK_EQ(maglev, i::v8_flags.maglev);
++  CHECK_EQ(sparkplug, i::v8_flags.sparkplug);
++  CHECK(i::v8_flags.turbofan);
++  CHECK(!i::v8_flags.turbo_fast_api_calls);
++  CHECK(!i::v8_flags.fast_api_indexof);
++  CHECK(!i::v8_flags.fast_api_iterable_to_list);
++#if V8_ENABLE_WEBASSEMBLY
++  CHECK(!i::v8_flags.wasm_fast_api);
++  CHECK(!i::v8_flags.liftoff_only);
++#endif
++  CHECK(i::RebHostInputs::GuaranteesCoverage());
++
++  i::v8_flags.reb_recording = true;
++  i::FlagList::EnforceFlagImplications();
++  CHECK(i::v8_flags.reb_recording);
++  CHECK(!i::v8_flags.reb_recording_inputs);
++  CHECK(!i::v8_flags.turbofan);
++  CHECK(v8::IsNativeRecordingEnabled());
++}
++
++// Each flag that lets a call of the embedder pass unseen takes the claim away.
++UNINITIALIZED_TEST(RebLightEachFastCallFlagBreaksTheCoverageClaim) {
++  const auto claims = [](const char* broken) {
++    const auto on = [&](const char* name) {
++      return std::strcmp(broken, name) == 0;
++    };
++    i::FlagScope<bool> inputs(&i::v8_flags.reb_recording_inputs, true);
++    i::FlagScope<bool> fast_api(&i::v8_flags.turbo_fast_api_calls,
++                                on("turbo_fast_api_calls"));
++    i::FlagScope<bool> indexof(&i::v8_flags.fast_api_indexof,
++                               on("fast_api_indexof"));
++    i::FlagScope<bool> iterable(&i::v8_flags.fast_api_iterable_to_list,
++                                on("fast_api_iterable_to_list"));
++#if V8_ENABLE_WEBASSEMBLY
++    i::FlagScope<bool> wasm(&i::v8_flags.wasm_fast_api, on("wasm_fast_api"));
++#endif
++    RebRing ring(1 << 10);
++    v8::Isolate::CreateParams params;
++    params.array_buffer_allocator = CcTest::array_buffer_allocator();
++    v8::Isolate* isolate = v8::Isolate::New(params);
++    CHECK(v8::SetNativeRecordingSink(isolate, &ring));
++    const Facts facts = ReadFacts(ring.Words());
++    isolate->Dispose();
++    CHECK_EQ(v8::kNativeRecordingInputsVersion, facts.version);
++    CHECK_EQ(0, facts.coverage & ~kCoversHostInputs);
++    return facts.coverage == kCoversHostInputs;
++  };
++  CHECK(claims("none"));
++  CHECK(!claims("turbo_fast_api_calls"));
++  CHECK(!claims("fast_api_indexof"));
++  CHECK(!claims("fast_api_iterable_to_list"));
++#if V8_ENABLE_WEBASSEMBLY
++  CHECK(!claims("wasm_fast_api"));
++#endif
++}
++
++// A full recording has nothing of the light one's: its readers know neither a
++// place nor a third word of a stack overflow.
++UNINITIALIZED_TEST(RebLightLeavesTheFullStreamAsItWas) {
++  Setting setting;
++  setting.mode = Mode::kEverything;
++  LightHost full(setting, nullptr);
++  CurrentHost current(full.host());
++  full.host()->Open(CommonFunctions(), InstallCounter);
++  CHECK_EQ(std::string("true"),
++           full.Run("function f(n) { return f(n + 1) + 1; }\n"
++                    "var caught = false; hostSum(1, 2);\n"
++                    "try { f(0); } catch (e) { caught = e instanceof RangeError;"
++                    " }\nString(caught)"));
++  Facts facts = ReadFacts(full.Words());
++  CHECK_EQ(v8::kNativeRecordingVersion, facts.version);
++  CHECK_EQ(0, facts.kinds[reb::kRecordPlace]);
++  CHECK_EQ(1, facts.kinds[reb::kRecordCall]);
++  CHECK_EQ(1, facts.overflows.size());
++  CHECK_EQ(2, facts.overflows[0].size());
++  CHECK_LT(0, facts.loose_words);
++  CHECK(!IsLight(facts));
++}
++
++namespace {
++
++void HostGive(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::ScriptCompiler::Source source(Str(isolate, "return given + 1;"));
++  v8::Local<v8::String> name = Str(isolate, "given");
++  info.GetReturnValue().Set(
++      v8::ScriptCompiler::CompileFunction(isolate->GetCurrentContext(), &source,
++                                          1, &name)
++          .ToLocalChecked());
++}
++
++}  // namespace
++
++// The text of a script stands in the stream when the embedder compiled it, and
++// when a function of it first crosses or calls, whichever comes first
++// (ReadFacts checks the order of the places). A text only the page compiled,
++// that never touches the outside, is not there: a replay makes it again.
++UNINITIALIZED_TEST(RebLightStreamHoldsTheTextsAReplayNeeds) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open({{"hostSum", HostSum},
++                      {"hostEcho", HostEcho},
++                      {"hostGive", HostGive}});
++  CHECK_EQ(std::string("7"),
++           light.Run("eval('(function unseen() { return 7; })')()"));
++  CHECK_EQ(std::string("3"), light.Run("eval('hostSum(1, 2)')"));
++  CHECK_EQ(std::string("function"),
++           light.Run("typeof hostEcho(eval('(function seen() {})'))"));
++  CHECK_EQ(std::string("5"), light.Run("hostGive()(4)"));
++  // A text V8 refuses never runs, and is no script.
++  CHECK_EQ(std::string("compile error"), light.Run("var ;"));
++  const std::vector<uint64_t> words = light.Words();
++  const Facts facts = ReadFacts(words);
++  CHECK(IsLight(facts));
++  const auto count = [&](const std::string& text) {
++    int found = 0;
++    for (const auto& [id, held] : facts.texts) found += held == text ? 1 : 0;
++    return found;
++  };
++  CHECK_EQ(1, count("eval('(function unseen() { return 7; })')()"));
++  CHECK_EQ(0, count("(function unseen() { return 7; })"));
++  CHECK_EQ(1, count("hostSum(1, 2)"));
++  CHECK_EQ(1, count("(function seen() {})"));
++  CHECK_EQ(1, count("hostGive()(4)"));
++  CHECK_EQ(1, count("return given + 1;"));
++  CHECK_EQ(facts.texts.size(), static_cast<size_t>(facts.script_records));
++  light.Dump("TheTextsAReplayNeeds");
++}
++
++// --- Where the page called from ----------------------------------------------
++
++namespace {
++
++std::unique_ptr<i::RebCallPlaces> g_call_places;
++uint64_t g_checked_places = 0;
++
++// What the remembered places say is what a walk of the frames says.
++void HostCheckPlace(const Info& info) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(info.GetIsolate());
++  i::HandleScope scope(isolate);
++  i::DirectHandle<i::Script> script;
++  const uint64_t first = g_call_places->Current(&script);
++  const uint64_t again = g_call_places->Current(&script);
++  const uint64_t walked = g_call_places->CurrentByWalk(&script);
++  CHECK_EQ(first, walked);
++  CHECK_EQ(again, walked);
++  ++g_checked_places;
++  if (g_checked_places % 499 == 0) {
++    i::heap::InvokeMajorGC(isolate->heap());
++    CHECK_EQ(walked, g_call_places->Current(&script));
++  }
++  info.GetReturnValue().Set(IntArg(info, 0) + 1);
++}
++
++// Nanoseconds of one answer, by the remembered places and by a walk.
++double g_place_ns[2] = {0, 0};
++
++void HostTimePlace(const Info& info) {
++  i::Isolate* isolate = reinterpret_cast<i::Isolate*>(info.GetIsolate());
++  constexpr int kTimes = 2000;
++  for (int walk : {0, 1}) {
++    uint64_t sum = 0;
++    const auto begin = std::chrono::steady_clock::now();
++    for (int i = 0; i < kTimes; ++i) {
++      i::HandleScope scope(isolate);
++      i::DirectHandle<i::Script> script;
++      sum += walk ? g_call_places->CurrentByWalk(&script)
++                  : g_call_places->Current(&script);
++    }
++    const auto end = std::chrono::steady_clock::now();
++    CHECK_NE(0, sum);
++    g_place_ns[walk] =
++        std::chrono::duration<double, std::nano>(end - begin).count() / kTimes;
++  }
++  info.GetReturnValue().Set(1);
++}
++
++}  // namespace
++
++// The places are remembered by address, and the collector frees and moves code
++// while the compilers make new code. The page calls from many functions, some
++// inlined, some through V8's own builtins, while both go on.
++UNINITIALIZED_TEST(RebLightPlacesAreThoseOfAFrameWalk) {
++  Setting setting;
++  setting.tier = Tier::kAll;
++  LightHost light(setting, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open({{"hostCheck", HostCheckPlace}});
++  g_call_places =
++      std::make_unique<i::RebCallPlaces>(light.host()->internal());
++  g_checked_places = 0;
++  const std::string result = light.Run(
++      "var getter = Object.defineProperty({}, 'x', {get: hostCheck});\n"
++      "function leaf(i) { return hostCheck(i); }\n"
++      "function middle(i) { return leaf(i) + leaf(i + 1); }\n"
++      "function made(n) { return Function('i', 'return hostCheck(i) + ' + n); "
++      "}\n"
++      "function wide(o, i) { return o.f(i) + getter.x; }\n"
++      "var s = 0;\n"
++      "for (var round = 0; round < 12; round++) {\n"
++      "  var f = made(round), o = {f: f};\n"
++      "  if (round & 1) o['p' + round] = 1;\n"
++      "  for (var i = 0; i < 400; i++) {\n"
++      "    s += f(i) + middle(i) + wide(o, i);\n"
++      "    s += [i, i + 1].map(hostCheck)[1] + [3].map(leaf)[0];\n"
++      "    s += Reflect.apply(hostCheck, null, [i]) + leaf.bind(null, i)();\n"
++      "  }\n"
++      "}\n"
++      "typeof s");
++  CHECK_EQ(std::string("number"), result);
++  std::printf("REB_LIGHT_PLACES_CHECKED calls=%llu places=%llu\n",
++              static_cast<unsigned long long>(g_checked_places),
++              static_cast<unsigned long long>(g_call_places->count()));
++  CHECK_LT(12 * 400 * 9, g_checked_places);
++  g_call_places.reset();
++}
++
++UNINITIALIZED_TEST(RebLightCostOfAPlaceIsPrinted) {
++  for (Tier tier :
++       {Tier::kIgnition, Tier::kSparkplug, Tier::kMaglev, Tier::kTurbofan}) {
++    Setting setting;
++    setting.tier = tier;
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    light.host()->Open({{"hostTime", HostTimePlace}});
++    g_call_places =
++        std::make_unique<i::RebCallPlaces>(light.host()->internal());
++    Program program;
++    program.define = "function program(n) { return hostTime(n); }";
++    for (const std::string& source : Sources(program, tier)) light.Run(source);
++    std::printf(
++        "REB_LIGHT_PLACE from=javascript tier=%s remembered_ns=%.0f "
++        "walked_ns=%.0f\n",
++        TierName(tier), g_place_ns[0], g_place_ns[1]);
++    g_call_places.reset();
++  }
++#if V8_ENABLE_WEBASSEMBLY
++  for (Tier tier : {Tier::kIgnition, Tier::kTurbofan}) {
++    Setting setting;
++    setting.tier = tier;
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    light.host()->Open({{"hostTwice", HostTimePlace}});
++    g_call_places =
++        std::make_unique<i::RebCallPlaces>(light.host()->internal());
++    const Program program = WasmProgram();
++    light.Run(program.define);
++    light.Run("instance.exports.run(1)");
++    if (tier == Tier::kTurbofan) {
++      light.Run("%WasmTierUpFunction(instance.exports.run)");
++    }
++    light.Run("instance.exports.run(2)");
++    std::printf(
++        "REB_LIGHT_PLACE from=wasm tier=%s remembered_ns=%.0f walked_ns=%.0f\n",
++        tier == Tier::kTurbofan ? "turbofan" : "liftoff", g_place_ns[0],
++        g_place_ns[1]);
++    g_call_places.reset();
++  }
++#endif
++  std::fflush(stdout);
++}
++
+ // --- Cost --------------------------------------------------------------------
+ 
+ namespace {
+ 
++// How much slower a page's own code may get in a light recording before the
++// cost test fails.
++[[maybe_unused]] constexpr double kCeiling = 1.5;
++
+ struct Workload {
+   const char* name;
+   const char* source;
++  // Code that hardly crosses, which the ceiling is for.
++  bool ordinary = true;
+ };
+ 
+ double Milliseconds(const Workload& workload, const Setting& setting,
+@@ -1085,6 +1578,7 @@ double Milliseconds(const Workload& workload, const Setting& setting,
+ // The first three are the workloads of REB_JS_COST (test-reb-js-recording.cc)
+ // and are timed the same way, compilation included.
+ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
++  Findings findings;
+   const Workload workloads[] = {
+       {"calls",
+        "function fib(n) { return n < 2 ? n : fib(n - 1) + fib(n - 2); }\n"
+@@ -1122,11 +1616,13 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+       {"crossings",
+        "function cross(n) { var s = 0; for (var i = 0; i < n; i++)"
+        " s = (s + hostPlace(i)) | 0; return s; }\n"
+-       "cross(50000);"},
++       "cross(50000);",
++       false},
+       {"clock",
+        "function clock(n) { var s = 0; for (var i = 0; i < n; i++)"
+        " s = (s + Date.now()) | 0; return typeof s; }\n"
+-       "clock(50000);"},
++       "clock(50000);",
++       false},
+   };
+   for (const Workload& workload : workloads) {
+     double ignition = 0;
+@@ -1145,23 +1641,42 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+       Setting stock;
+       stock.tier = tier;
+       stock.mode = Mode::kNone;
+-      stock.closed = false;
+       stock.natives = false;
+       size_t words = 0;
+       size_t inputs = 0;
+       const double off = Milliseconds(workload, stock, &words, &inputs);
+       Setting recording = stock;
+       recording.mode = Mode::kInputs;
+-      recording.closed = true;
+       const double on = Milliseconds(workload, recording, &words, &inputs);
+       if (tier == Tier::kIgnition) ignition = off;
++      // The ceiling: code of the page that does not cross runs at the speed it
++      // has without a recording. A shared machine makes a single measurement
++      // slow, never fast, so the smallest of three ratios is judged. The
++      // simulator's times say nothing.
++      double lowest = on / off;
++#ifndef USE_SIMULATOR
++      if (workload.ordinary) {
++        for (int again = 0; again < 2 && lowest > kCeiling; ++again) {
++          const double off_again =
++              Milliseconds(workload, stock, &words, &inputs);
++          const double on_again =
++              Milliseconds(workload, recording, &words, &inputs);
++          lowest = std::min(lowest, on_again / off_again);
++        }
++        findings.Expect(lowest <= kCeiling,
++                        std::string("the cost of ") + workload.name + " at " +
++                            TierName(tier));
++      }
++#endif  // USE_SIMULATOR
+       stock_at_all = off;
+       inputs_at_all = on;
+       std::printf(
+           "REB_LIGHT_COST workload=%s tier=%s no_recording_ms=%.2f "
+-          "inputs_only_ms=%.2f ratio=%.2fx inputs=%zu stream_bytes=%zu "
++          "inputs_only_ms=%.2f ratio=%.2fx lowest_ratio=%.2fx inputs=%zu "
++          "stream_bytes=%zu "
+           "ns_per_input=%.0f\n",
+-          workload.name, TierName(tier), off, on, on / off, inputs, words * 8,
++          workload.name, TierName(tier), off, on, on / off, lowest, inputs,
++          words * 8,
+           inputs > 0 ? (on - off) * 1e6 / static_cast<double>(inputs) : 0.0);
+     }
+     std::printf(
+@@ -1170,22 +1685,6 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+         "inputs_only_over_all_tiers=%.2fx stream_bytes=%zu\n",
+         workload.name, ignition, full, full / ignition, full / stock_at_all,
+         inputs_at_all / stock_at_all, full_words * 8);
+-    // The sum of the places alone, on the worst workload.
+-    if (std::string(workload.name) == "crossings") {
+-      Setting setting;
+-      setting.tier = Tier::kAll;
+-      setting.natives = false;
+-      size_t words = 0;
+-      size_t inputs = 0;
+-      g_sums_places = true;
+-      const double sums = Milliseconds(workload, setting, &words, &inputs);
+-      g_sums_places = false;
+-      std::printf(
+-          "REB_LIGHT_COST_PLACES inputs_only_ms=%.2f with_places_ms=%.2f "
+-          "ns_per_input=%.0f\n",
+-          inputs_at_all, sums,
+-          (sums - inputs_at_all) * 1e6 / static_cast<double>(inputs));
+-    }
+     std::fflush(stdout);
+   }
+ }

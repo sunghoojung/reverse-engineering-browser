@@ -482,7 +482,9 @@ its backend was given the debugger socket; whether the browser answers is
 `availability` in `get_native_debugger`), `complete_recording` (the session
 started with the complete recording experiment, which keeps request content,
 request stacks, Wasm dispatch and every Wasm record; it is a label, not a
-proof, and gaps and drops are still reported by `get_session_summary`), and
+proof, and gaps and drops are still reported by `get_session_summary`),
+`light_recording` (the session started with the light recording experiment: the
+page's outside inputs are recorded and its steps are not), and
 `js_invocation` with `state`
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
 `digests`. `shields_lists` says whether Shields blocked by filter lists
@@ -612,7 +614,7 @@ returns 409 `dependency_unavailable` for these actions.
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
 `extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
-`js_invocation_sites`,
+`light_recording`, `js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -629,8 +631,9 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger` and `complete_recording` are off. A switch
-whose bits the mask lacks stays off, except that `complete_recording` is refused with a mask that
+`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording` and
+`light_recording` are off. A switch
+whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
 `~/.config/origin-trace/agent-sessions/research-profiles`, so a sign-in
@@ -655,6 +658,7 @@ agent session.
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks, Wasm dispatch sampling and every Wasm record, and lets a page wait for room instead of dropping a record. It sets those four, so asking for it beside one of them `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
+| `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
 | `js_invocation_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Absolute path of a `native-js-invocation-sites-v1` file. Checked, then armed from a private copy under the agent session directory. Needs category bit 512. |
 | `js_invocation_saved_sites` | `REB_NATIVE_JS_INVOCATION_SITES` | Arms the agent sessions' own saved set, `~/.config/origin-trace/agent-sessions/js-invocation-sites-v1.json`, which `js_invocation_site_action` edits in an agent session, and follows it while the session runs: an empty set starts with nothing armed. Never the app's set. Not with `js_invocation_sites`. |
 | `js_invocation_digests` | `REB_NATIVE_JS_INVOCATION_DIGESTS=1` | Sensitive: needs named sites and the consent; on by default with both and request content. |
@@ -897,6 +901,10 @@ about renderers it could not record, and the `excluded_renderers` it counted. Th
 verifier's report (`recording-verification.json`, beside `recording/`) is read, never
 the recording's streams; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
+For a light recording `light_recording` is true, `inputs_only` says that the
+verifier found every stream sound and at least one light, and the state can also
+be `of_another_mode`: streams that hold steps in a session that asked for a light
+recording ([the light recording](capture-completeness-v1.md#the-light-recording)).
 
 `get_session_summary` carries a `completeness` member: the same `verdict` and
 `capture`, the `qualifier`, the cause codes by certainty (`losses`, `unproven`,
@@ -1756,7 +1764,7 @@ route template.
 ## Recording streams
 
 A session started with `complete_recording` keeps `recording/` beside its event
-store ([contract](native-recording-stream-v1.md)). Five read-only operations
+store ([contract](native-recording-stream-v1.md)). Six read-only operations
 (effect `analysis`, listed at every permission level) read it through the
 reader in `apps/origin-trace-backend/src/recording_stream/`. The answers carry
 no source, bytecode, module bytes or values. A Wasm function is named by its
@@ -1792,6 +1800,18 @@ call is one step whose callee takes the caller's place. The stand-in the stream
 keeps for a tail-called host function counts as no Wasm frame and owns nothing,
 so it is never in `frames`, `depth` or the frame count a trap or stop record
 must agree with.
+
+A stream says itself whether it holds steps. `records` is `steps_and_inputs`,
+`inputs_only` for a light stream, or `null` while its first words are not read.
+A light stream is never `whole` and its recording is never `complete`: read to
+its end with every input held, its verdict is `inputs_complete`, and so is the
+recording's (`inputs_complete_streams` counts them) when nothing else failed. The
+five operations below that read steps or counts of steps
+(`get_recording_functions`, `get_recording_steps`,
+`get_recording_site_executions`, `get_recording_dispatchers` and
+`locate_recording_event`) answer a light stream with 409 `state_conflict` from its
+first word on, never with an empty list: "no steps" would read as "nothing ran".
+The message names a replay of the recording as the way to get them.
 
 - `GET /api/recording/streams` (`list_recording_streams`): `recording`, the
   verdict of the recording as a whole, and `streams`, each stream with the

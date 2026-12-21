@@ -144,14 +144,17 @@ def check_recording(replays, folder):
     """The verdict of one recording, and what is wrong with it if anything."""
     name = folder.name
     answer = replays.run(folder, name)
+    # A light recording holds no steps, and the program says so by its version.
+    version = words_of(folder)[0] & (1 << 48) - 1
+    refused = REFUSED.get(name) if version == 1 else f"the stream is of version {version}"
     wrong = None
     if answer["verdict"] == "matched":
         differs = first_difference(words_of(folder), words_of(answer["out"] / "recording"))
         if differs is not None:
             wrong = f"called matched, and word {differs} differs"
-        elif name in REFUSED:
-            wrong = "matched, and the list says it is refused"
-    elif answer["verdict"] != "refused" or name not in REFUSED or REFUSED[name] not in answer["why"]:
+        elif refused:
+            wrong = "matched, and it is one that is refused"
+    elif answer["verdict"] != "refused" or not refused or refused not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
     if wrong and replays.failures:
         shutil.copytree(folder, replays.failures / name / "recorded", dirs_exist_ok=True)

@@ -18,7 +18,7 @@ fn whole_stream(stream: u64) -> StreamSpec {
 /// verifier of the recorder), the recording is also given to it, and the two
 /// must agree on whether it is complete. The verifier does not check
 /// condition 5, so no fixture here fails on that condition alone.
-fn summary(disk: &Disk) -> RecordingSummary {
+pub(super) fn summary(disk: &Disk) -> RecordingSummary {
     let service = Service::new();
     let listing = service.list(disk.session()).unwrap().unwrap();
     for stream in &listing.streams {
@@ -36,7 +36,7 @@ fn summary(disk: &Disk) -> RecordingSummary {
             .unwrap();
         let code = out.status.code().unwrap();
         assert!(
-            code == 0 || code == 1,
+            matches!(code, 0 | 1 | 3),
             "the verifier failed to run: {out:?}"
         );
         assert_eq!(
@@ -45,11 +45,18 @@ fn summary(disk: &Disk) -> RecordingSummary {
             "the reader and reb-recording-verify disagree: {summary:#?}\n{}",
             String::from_utf8_lossy(&out.stdout)
         );
+        // The verifier does not read the inputs, so what it calls inputs only
+        // the reader may still refuse for a value that was not held.
+        assert!(
+            summary.verdict != "inputs_complete" || code == 3,
+            "the reader and reb-recording-verify disagree: {summary:#?}\n{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
     }
     summary
 }
 
-fn reasons(s: &RecordingSummary) -> String {
+pub(super) fn reasons(s: &RecordingSummary) -> String {
     s.reasons.join(" | ")
 }
 

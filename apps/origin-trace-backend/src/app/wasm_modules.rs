@@ -109,7 +109,7 @@ impl App {
         move || store.names()
     }
     /// Runs an annotation write. Writers of one module wait for each other, so
-    /// this holds no reader permit: a queue of them never stops a read.
+    /// the wait holds no reader permit: a queue of them never stops a read.
     pub(super) async fn annotate(
         &self,
         work: impl FnOnce(&crate::wasm_annotations::Store, &AtomicBool) -> Result<Value>

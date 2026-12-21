@@ -32002,6 +32002,14 @@
           },
           "notice": {
             "type": "string"
+          },
+          "names_document": {
+            "enum": [
+              "malformed",
+              "ambiguous",
+              "unavailable"
+            ],
+            "description": "Present only when the older evidence-names document cannot be read, so names saved there by an earlier version may be missing from the copy."
           }
         }
       },

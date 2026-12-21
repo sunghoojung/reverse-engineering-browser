@@ -787,8 +787,15 @@ impl App {
             "/api/live-wasm/actions" => self.live_wasm.action(value),
             "/api/wasm/annotations/actions" => {
                 let (value, root) = (value.clone(), self.options.artifacts.clone());
+                // A carry compares two modules, as heavy as the module diff.
+                let reader = if crate::wasm_annotations::compares(&value) {
+                    let permit = self.io.clone().acquire_owned().await;
+                    Some(permit.map_err(|_| Error::new(503, "Evidence reader is unavailable"))?)
+                } else {
+                    None
+                };
                 self.annotate(move |store, cancelled| {
-                    crate::wasm_annotations::action(store, &root, &value, cancelled)
+                    crate::wasm_annotations::action(store, &root, &value, cancelled, reader)
                 })
                 .await
             }

@@ -329,3 +329,45 @@ async fn annotations_carry_to_another_build_over_trusted_matches_only() {
     )
     .await;
 }
+
+/// Nothing to copy and nothing that could be read are different answers.
+#[tokio::test]
+async fn a_carry_says_when_it_could_not_read_the_source() {
+    let server = Server::start().await;
+    let stored = store(&server, &[BUILD_A, BUILD_B]);
+    let sha = &stored[0].0;
+    let carry = |dry: bool| {
+        json!({"action":"carry_wasm_annotations","artifact_id":"1",
+        "compare_artifact_id":"2","dry_run":dry})
+    };
+    let empty = act(&server, carry(true), 200).await;
+    assert_eq!(empty["annotated_functions"], 0);
+    assert!(empty.get("names_document").is_none());
+    act(
+        &server,
+        json!({"action":"set_wasm_annotations","sha256":sha,"entries":[{"function":0,"name":"mix"}]}),
+        200,
+    )
+    .await;
+    let file = server
+        .root
+        .path()
+        .join(format!("analyst.json.wasm-annotations-v1/{sha}.json"));
+    let good = std::fs::read(&file).unwrap();
+    std::fs::write(&file, "{}").unwrap();
+    for dry in [true, false] {
+        let error = act(&server, carry(dry), 409).await;
+        assert!(error["error"].as_str().unwrap().contains(sha.as_str()));
+    }
+    std::fs::write(&file, good).unwrap();
+    // Names an earlier version saved may be missing from the copy.
+    let library = json!({"action":"replace_local_analyst_workspace","expected_generation":0,
+        "folders":[{"id":1,"name":"Analyst Workspace","parent_id":null}],
+        "files":[{"id":5,"folder_id":1,"name":"Evidence names.reb-names.json","kind":"scratchpad",
+            "language":"json","content":"{}"}]});
+    let saved = server.action("/api/local-analyst/actions", library).await;
+    assert_eq!(saved.status().as_u16(), 200);
+    let report = act(&server, carry(false), 200).await;
+    assert_eq!(report["copied"]["names"], 1);
+    assert_eq!(report["names_document"], "malformed");
+}

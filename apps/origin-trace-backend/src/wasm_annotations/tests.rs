@@ -68,6 +68,7 @@ impl Fixture {
             self.root.path(),
             &json!({"action": "set_wasm_annotations", "sha256": SHA, "entries": entries}),
             &AtomicBool::new(false),
+            None,
         )
     }
     pub(super) fn name(

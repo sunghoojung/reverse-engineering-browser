@@ -256,12 +256,18 @@ fn set(store: &Store, request: &Value) -> Result<Value> {
         "not_saved_omitted":conflicts + refused - listed.len(),"not_saved":listed}))
 }
 
+/// Whether an action compares two modules, which a reader permit bounds.
+pub fn compares(request: &Value) -> bool {
+    request["action"] == "carry_wasm_annotations"
+}
+
 /// `POST /api/wasm/annotations/actions`.
 pub fn action(
     store: &Store,
     artifacts: &std::path::Path,
     request: &Value,
     cancelled: &std::sync::atomic::AtomicBool,
+    reader: Option<tokio::sync::OwnedSemaphorePermit>,
 ) -> Result<Value> {
     match request["action"].as_str().unwrap_or("") {
         "set_wasm_annotations" => set(store, request),
@@ -277,7 +283,7 @@ pub fn action(
                 ],
                 "A carry request",
             )?;
-            super::carry(store, artifacts, request, cancelled)
+            super::carry(store, artifacts, request, cancelled, reader)
         }
         _ => Err(Error::bad("Wasm annotation action is invalid")),
     }

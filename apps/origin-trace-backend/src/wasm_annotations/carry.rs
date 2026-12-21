@@ -2,10 +2,11 @@
 //! over the functions `wasm_diff` matched. A match is a hypothesis, so the
 //! copy is an explicit action: it says which matches it trusts, never replaces
 //! an entry B already has, and reports everything it left behind.
-use super::{Edit, Field, Function, Outcome, Store};
+use super::{Edit, Field, Function, Outcome, Store, store::malformed};
 use crate::{
     error::{Error, Result},
     wasm_diff, wasm_graph,
+    wasm_names::Status,
 };
 use serde_json::{Value, json};
 use std::{
@@ -13,6 +14,7 @@ use std::{
     path::Path,
     sync::atomic::AtomicBool,
 };
+use tokio::sync::OwnedSemaphorePermit;
 use wasmparser::{Parser, Payload};
 
 /// The matches carried unless the caller says otherwise. The call graph and
@@ -100,7 +102,15 @@ fn kind(op: &wasmparser::Operator<'_>) -> u64 {
 }
 
 /// `POST /api/wasm/annotations/actions` `carry_wasm_annotations`.
-pub fn carry(store: &Store, root: &Path, request: &Value, cancelled: &AtomicBool) -> Result<Value> {
+/// `reader` is the reader permit the comparison runs under. It is given back
+/// before the write, which may wait for other writers.
+pub fn carry(
+    store: &Store,
+    root: &Path,
+    request: &Value,
+    cancelled: &AtomicBool,
+    reader: Option<OwnedSemaphorePermit>,
+) -> Result<Value> {
     let id = |field: &str| {
         request[field]
             .as_str()
@@ -123,6 +133,10 @@ pub fn carry(store: &Store, root: &Path, request: &Value, cancelled: &AtomicBool
         ));
     }
     let names = store.names();
+    // A file that cannot be read is not a module without annotations.
+    if names.view(&a_sha).status == Status::Malformed {
+        return Err(malformed(&a_sha));
+    }
     let empty = BTreeMap::new();
     let source: &BTreeMap<u32, Function> = names
         .module(&a_sha)
@@ -130,6 +144,7 @@ pub fn carry(store: &Store, root: &Path, request: &Value, cancelled: &AtomicBool
     let pairs: HashMap<u32, &wasm_diff::Pairing> =
         table.rows.iter().map(|row| (row.a, row)).collect();
     let placed = Placed::new(root, &a_id, &b_id, source, &pairs)?;
+    drop(reader);
 
     let mut report = Report::default();
     let mut edits: Vec<Edit> = Vec::new();
@@ -196,8 +211,9 @@ pub fn carry(store: &Store, root: &Path, request: &Value, cancelled: &AtomicBool
             Outcome::Limit(_) => report.skip(*from, "limit", 1),
         }
     }
+    let names_document = names.unusable_document();
     let revision = store.names().module(&b_sha).map(|module| module.revision);
-    Ok(json!({
+    let mut document = json!({
         "schema": "wasm-annotation-carry-v1",
         "artifact_id": a_id,
         "compare_artifact_id": b_id,
@@ -218,7 +234,11 @@ pub fn carry(store: &Store, root: &Path, request: &Value, cancelled: &AtomicBool
         "skipped_functions_omitted": report.rows.len().saturating_sub(MAX_LISTED),
         "revision": revision,
         "notice": "A match is a correspondence hypothesis, so a carried name or comment is one too. Nothing the second module already had was replaced.",
-    }))
+    });
+    if let Some(status) = names_document {
+        document["names_document"] = json!(status.as_str());
+    }
+    Ok(document)
 }
 
 fn entries(function: &Function) -> usize {

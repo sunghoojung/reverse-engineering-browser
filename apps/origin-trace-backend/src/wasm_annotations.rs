@@ -26,7 +26,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
-pub use actions::{action, set_function_name};
+pub use actions::{action, compares, set_function_name};
 pub use carry::carry;
 pub use listing::{PAGE_DEFAULT, Query, Source, list, modules};
 use store::Applied;

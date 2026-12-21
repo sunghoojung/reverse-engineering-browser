@@ -70,12 +70,26 @@ private temporary file that nothing reads.
 
 Both are returned to every connected agent at every permission level, so **never
 put a captured value into one**: no token, cookie, key, header value or body
-text. Cite the artifact ID and byte range, or the request ID, instead. As a
-second line, a write is refused with 400 when its text holds a JSON web token, a
-bearer credential, a `Cookie`, `Set-Cookie` or `Authorization` header line with
-a value, or an unbroken run of more than 128 encoded characters (longer than a
-SHA-512 digest, which a comment may cite). The answer never repeats the text.
-This check catches a pasted value, not a value split up or retold in words.
+text. Cite the artifact ID and byte range, or the request ID, instead.
+
+As a second line, a write whose text looks like a pasted credential is refused
+with 400, and the answer never repeats the text. The check is **best effort**:
+it reads shapes, anywhere in the text and in any letter case.
+
+| Refused | Shape |
+| --- | --- |
+| JSON web token | `eyJ` that no letter or digit precedes, and 20 or more token characters in all |
+| Bearer credential | `bearer`, then 20 or more characters that hold a digit, mix cases, or are letters only |
+| Basic credential | `basic`, then base64 that decodes to text with a colon |
+| Cookie | `Cookie` or `Set-Cookie` as a header, a JSON member or an assignment, with any cookie value of 8 or more characters |
+| Authorization | `Authorization` or `Proxy-Authorization` in the same forms, with a run of 16 or more characters that holds a digit, or of 20 or more that mixes cases or is letters only |
+| Encoded data | An unbroken run of more than 128 encoded characters, longer than a SHA-512 digest, which a comment may cite |
+
+It does not catch a secret shorter than these, one made of lower-case words and
+separators (which reads as an identifier), an API key, session ID or hash that
+stands alone without such a label, a value of another header, or a value split
+up, re-encoded or retold in words. Passing the check is not a sign that a text
+is safe to save.
 
 ## Bounds
 
@@ -86,8 +100,11 @@ This check catches a pasted value, not a value split up or retold in words.
 | Annotated modules | 256 | The module list is one answer below the MCP inline limit |
 | Entries in one bulk write | 1,000 | One request body of at most 32 MiB |
 
-A write that would pass a bound is refused and named, and nothing is cut. A
-write that shortens or clears text is always allowed.
+A write that would pass a bound is refused and named, and nothing is cut. The
+16 MiB count the text as JSON holds it, where a quote, a backslash or a line
+break takes two bytes, so a text of the same or a shorter length can be refused
+when it needs more of them. A module whose last annotation was cleared does not
+count as annotated.
 
 ## Writing
 
@@ -154,6 +171,11 @@ hypothesis, so this is an explicit action and never happens on a read.
 - A comment on an instruction moves by the instruction's position in the body,
   and only when both bodies are the same operators in the same order.
 - `dry_run: true` reports the same counts and writes nothing.
+- When a module's file cannot be read the call fails with 409 instead of
+  reporting nothing to copy. `names_document` is present when the older
+  evidence-names document cannot be read, so names saved there may be missing.
+- The comparison takes one of the backend's reader permits, as
+  `get_wasm_module_diff` does.
 
 The result is `wasm-annotation-carry-v1`: `copied` by kind, and `skipped`
 entries by reason.
@@ -200,7 +222,8 @@ The Wasm reads join the same store:
   `omitted_instructions` for those past 24 KiB.
 
 A read keeps the parsed files and lists the folder with one `stat` per file, so
-an unchanged store is never read again.
+an unchanged store is never read again. A file that could not be opened or read
+is reported as `malformed` for that answer only, and the next read tries again.
 
 The open UI asks for the module list on its 2 s tick with the last ETag and
 reads only the modules whose `tag` changed, so a name an agent saves appears in
@@ -222,6 +245,13 @@ names are **moved without loss**:
 - A name an earlier build saves later moves with the next write. If the store
   has another name for that function, the store's is shown and the older one is
   left where it is; neither is discarded.
+- Clearing a name also removes such an older one, before the module file is
+  written, so no name returns for a function whose name was cleared. The clear
+  is refused while the library cannot be read.
+- Several backends may move names at once. A name moves only under its module's
+  lease and only while the document is still the one it was read from, and a
+  clear takes the name out of the document under the same lease. A backend that
+  read the document before another one's clear reads it again.
 - A document that is malformed or exists more than once is left alone and no
   longer stops Wasm names from being saved. Reads then add `names_document`
   with the reason, because names may be missing.

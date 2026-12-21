@@ -74,6 +74,7 @@ pub mod vm_pack;
 mod vm_reachability;
 mod vm_request_links;
 pub mod wasm;
+mod wasm_annotations;
 pub mod wasm_call_index;
 mod wasm_constants;
 pub mod wasm_def_use;

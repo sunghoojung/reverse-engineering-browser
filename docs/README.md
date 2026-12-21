@@ -48,6 +48,9 @@ skills under `.agents/skills/`.
   the v0.6.0 build-day runbook, browser build, provenance, pinned hosting,
   pairing pin and publication
 - [Brave distribution builds](development/brave-distribution.md)
+- [Parity with the official Brave](development/brave-parity.md): what a page
+  can tell apart, how to measure it again, and how to keep
+  the pin current
 - [v0.3.2 companion-only release](development/companion-release.md) (historical)
 - [October 21, 2026 integrated development build](development/dev-build-2026-10-21.md):
   source revisions, available companion preview, validation results, and remaining

@@ -261,7 +261,7 @@ fn run_values_drop_digests_and_lengths_below_content_admission() {
         "expectation": {"all_match": true},
         "provenance": {"module_sha256": "cd".repeat(32)}
     });
-    let omitted = super::omit_content_fields(&record, None, 160, &[], true);
+    let omitted = super::omit_content_fields(&record, None, 160, &[], None, true);
     let dropped = super::drop_keys(&omitted, &keys);
     assert_eq!(
         dropped["results"][0]["value"],

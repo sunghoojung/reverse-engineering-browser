@@ -14,7 +14,7 @@ fn assert_named_pages_fit(
     bytes: &[u8],
     function: u32,
     line_limit: usize,
-    analyst: Option<&crate::wasm_names::Names>,
+    analyst: Option<&crate::wasm_annotations::Names>,
     each: &dyn Fn(&Value),
 ) -> usize {
     let directory = store(bytes);
@@ -136,9 +136,13 @@ fn every_page_fits_the_inline_limit_compact_and_pretty() {
 }
 
 #[test]
-fn every_page_fits_with_researcher_names_at_their_limits() {
-    use crate::wasm_names::{self, Cache, Status};
-    use crate::workspace::{Kind, Store};
+fn every_page_fits_with_researcher_names_and_comments_at_their_limits() {
+    use crate::{
+        wasm_annotations::{
+            Function, MAX_COMMENT_BYTES, MAX_INSTRUCTION_COMMENT_BYTES, Module, Names,
+        },
+        wasm_names,
+    };
     use sha2::{Digest, Sha256};
     // 520 functions with quote-heavy export names and a caller of every
     // one, so each window lists many quoted lines and callees.
@@ -157,83 +161,41 @@ fn every_page_fits_with_researcher_names_at_their_limits() {
     wat.push_str(" local.get 0))");
     let bytes = wat::parse_str(&wat).unwrap();
     let sha = hex::encode(Sha256::digest(&bytes));
-    // The caller and 499 callees are named, 500 names in all. Each name
-    // is quotes, which JSON escapes to two bytes, grown in turn until the
-    // compact document is exactly at its byte limit.
-    let named: Vec<u32> = std::iter::once(CALLEES)
-        .chain(0..wasm_names::MAX_NAMES as u32 - 1)
-        .collect();
-    let mut names: Vec<String> = named.iter().map(|index| format!("\"{index}\"")).collect();
-    let document = |names: &[String]| {
-        let functions: Vec<Value> = named
-            .iter()
-            .zip(names)
-            .map(|(index, name)| json!({"function": index, "name": name}))
-            .collect();
-        json!({"document_kind": wasm_names::KIND, "contract_version": 2,
-            "scope": "local-analyst-library", "requests": [], "artifacts": [], "vm_programs": [],
-            "wasm_modules": [{"sha256": sha, "functions": functions}]})
-        .to_string()
-    };
-    let mut size = document(&names).len();
-    let mut turn = 0;
-    while size < wasm_names::MAX_DOCUMENT_BYTES {
-        let name = &mut names[turn % named.len()];
-        turn += 1;
-        if name.chars().count() == wasm_names::MAX_CHARACTERS {
-            continue;
-        }
-        if size + 2 <= wasm_names::MAX_DOCUMENT_BYTES {
-            name.insert(0, '"');
-            size += 2;
-        } else {
-            name.insert(0, 'q');
-            size += 1;
-        }
+    // Every function is named and the caller is commented as far as the
+    // bounds allow, all of it quotes, which JSON escapes to two bytes.
+    let mut module = Module::default();
+    for index in 0..=CALLEES {
+        module.functions.insert(
+            index,
+            Function {
+                name: Some("\"".repeat(wasm_names::MAX_CHARACTERS)),
+                ..Function::default()
+            },
+        );
     }
-    let text = document(&names);
-    assert_eq!(text.len(), wasm_names::MAX_DOCUMENT_BYTES);
-    // Loaded the way the route loads it: from the Analyst library file.
-    let library = tempfile::tempdir().unwrap();
-    let store = Store::new(library.path().join("analyst.json"), Kind::Analyst);
-    store
-        .replace(
-            &json!({"action": "replace_local_analyst_workspace", "expected_generation": 0,
-            "folders": [{"id": 1, "name": "Analyst Workspace", "parent_id": null}],
-            "files": [{"id": 1, "folder_id": 1, "name": wasm_names::FILE_NAME, "kind": "scratchpad",
-                "language": "json", "content": text}]}),
-        )
-        .unwrap();
-    let analyst = Cache::default().get(&store);
-    assert_eq!(
-        analyst.status,
-        Status::Ready,
-        "a store at both limits is read"
-    );
-    assert_eq!(
-        analyst.module(&sha).map(|module| module.len()),
-        Some(wasm_names::MAX_NAMES)
-    );
-    let mut pairs: Vec<(u32, &str)> = named
-        .iter()
-        .copied()
-        .zip(names.iter().map(String::as_str))
-        .collect();
-    pairs.sort_unstable();
-    let expected: Vec<Value> = pairs
-        .iter()
-        .map(|(index, name)| json!([index, name]))
-        .collect();
-    let expected = Value::Array(expected);
+    let caller = module.functions.get_mut(&CALLEES).unwrap();
+    caller.comment = Some("\"".repeat(MAX_COMMENT_BYTES));
+    for at in 0..MAX_INSTRUCTION_COMMENT_BYTES / MAX_COMMENT_BYTES {
+        caller
+            .instructions
+            .insert(at as u64, "\"".repeat(MAX_COMMENT_BYTES));
+    }
+    let analyst = Names::of(vec![(sha.clone(), module)]);
     let cut = std::cell::Cell::new(0);
     let each = |document: &Value| {
-        assert_eq!(document["analyst_name"], names[0].as_str());
         assert_eq!(document["name"], "run", "the module's name stays");
-        assert_eq!(document["analyst_names"]["status"], "ready");
-        assert_eq!(document["analyst_names"]["module_sha256"], sha.as_str());
-        assert!(
-            document["analyst_names"]["functions"] == expected,
-            "every name survives on every page"
+        assert!(document["analyst_name"].is_string());
+        let names = &document["analyst_names"];
+        assert_eq!(names["status"], "ready");
+        assert_eq!(names["module_sha256"], sha.as_str());
+        assert_eq!(names["total"], CALLEES + 1);
+        assert!(!names["functions"].as_array().unwrap().is_empty());
+        let comments = &document["analyst_comments"];
+        let shown = comments["instructions"].as_array().unwrap().len();
+        assert_eq!(
+            shown as u64 + comments["omitted_instructions"].as_u64().unwrap(),
+            10,
+            "a comment that does not fit is counted"
         );
         if document["truncation"]["window_bytes"] == true {
             cut.set(cut.get() + 1);

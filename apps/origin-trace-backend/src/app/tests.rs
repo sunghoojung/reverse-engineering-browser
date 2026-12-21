@@ -369,3 +369,42 @@ async fn comparison_prebody_admission_waits_for_a_permit_and_releases_cancelled_
     server.abort();
     let _ = server.await;
 }
+
+/// A carry compares two modules, so it waits for a reader like the module diff.
+/// A plain annotation write does not, and a read never waits behind one.
+#[tokio::test]
+async fn an_annotation_carry_waits_for_a_reader_and_a_write_does_not() {
+    let root = tempfile::tempdir().unwrap();
+    let mut options = Options::parse_from(["origin-trace-backend"]);
+    options.store = root.path().join("events.jsonl");
+    options.trace_store = root.path().join("trace.jsonl");
+    options.signal_store = root.path().join("signals.jsonl");
+    options.artifacts = root.path().join("artifacts");
+    options.api_collection = root.path().join("collection.json");
+    options.local_analyst = root.path().join("analyst.json");
+    options.analyst_runner = Some(std::env::current_exe().unwrap());
+    let app = App::new(options, 0).await;
+    let permits = app.io.available_permits();
+    let held = app
+        .io
+        .clone()
+        .acquire_many_owned(permits as u32)
+        .await
+        .unwrap();
+    let path = "/api/wasm/annotations/actions";
+    let write = json!({"action": "set_wasm_annotations", "sha256": "a".repeat(64),
+        "entries": [{"function": 1, "name": "one"}]});
+    assert_eq!(app.post(path, &write).await.unwrap()["saved"], 1);
+    let carry = json!({"action": "carry_wasm_annotations", "artifact_id": "1",
+        "compare_artifact_id": "2"});
+    let mut waiting = std::pin::pin!(app.post(path, &carry));
+    assert!(
+        tokio::time::timeout(Duration::from_millis(500), &mut waiting)
+            .await
+            .is_err()
+    );
+    drop(held);
+    assert_eq!(waiting.await.unwrap_err().status, 404);
+    assert_eq!(app.io.available_permits(), permits);
+    app.stop().await;
+}

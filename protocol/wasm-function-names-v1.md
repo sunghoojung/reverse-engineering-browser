@@ -4,9 +4,9 @@ Researcher names for WebAssembly functions: rename `func 1337` to
 `encode_payload` once and every Wasm read, in the UI and through `reb-api mcp`,
 shows it. A name is interpretation, never evidence. It sits beside the captured
 identity (`func N`, the import, export and name-section names) and never
-replaces, hides or edits it. The storage, editor and general bounds are the
-[evidence names](../docs/product/evidence-names-v1.md) document; this contract
-adds the Wasm kind, its key and the read joins.
+replaces, hides or edits it. [Wasm annotations v1](wasm-annotations-v1.md) owns
+the store, its bounds, bulk writes, comments and carrying names to another
+build; this contract owns the key and the read joins.
 
 ## Key
 
@@ -26,8 +26,9 @@ shown.
 
 ## Stored form
 
-Names live in the evidence-names document (`Evidence names.reb-names.json`).
-Version 2 of that closed document adds one member:
+Names live in the [annotation store](wasm-annotations-v1.md), one file per
+module. Versions before it kept them in the evidence-names document
+(`Evidence names.reb-names.json`), whose version 2 adds one member:
 
 ```json
 {"document_kind": "reb-evidence-names", "contract_version": 2,
@@ -37,44 +38,33 @@ Version 2 of that closed document adds one member:
                    "functions": [{"function": 5, "name": "encode_payload"}]}]}
 ```
 
-- `wasm_modules` holds at most 64 module groups, one per SHA-256. A group has a
-  nonempty `functions` list; clearing its last name removes the group.
-- Each entry holds exactly `function` (an integer) and `name`. Unknown members,
-  duplicate indexes in one group and duplicate groups are refused.
-- Wasm names share the document's 500-name count, 80-character name rule and
+That form is still read, and the next annotation write moves its names into the
+store ([how](wasm-annotations-v1.md#names-saved-before-this-store)):
+
+- `wasm_modules` holds at most 64 module groups, one per SHA-256, each with a
+  nonempty `functions` list. Each entry holds exactly `function` (an integer)
+  and `name`. Unknown members, duplicate indexes and duplicate groups are
+  refused.
+- Names in it share the document's 500-name count, 80-character name rule and
   32 KiB byte bound with every other kind.
 - Every number is an integer written as one. A hand-edited `1.0` or `2e0` is
-  refused, by the backend's strict parser and by the UI, even where it equals
-  an integer, so both sides accept exactly the same documents.
-- Version 1 documents stay readable. Writers keep writing version 1 while no
-  Wasm name exists and switch to version 2 for the first one, so a build that
-  predates Wasm names keeps reading a library that has none.
-- A malformed, unsupported or ambiguous document (more than one candidate)
-  shows no names anywhere and is never overwritten or repaired.
+  refused even where it equals an integer.
 
 The backend (`apps/origin-trace-backend/src/wasm_names/document.rs`) and the UI
-(`apps/research-ui/evidence_names.js`) apply the same validation, so a
-document one refuses joins no name in the other either.
+(`apps/research-ui/evidence_names.js`) apply the same validation.
 
 ## Writing
 
-Two routes write names, both through `POST /api/local-analyst/actions`
-(`analyst_action`):
-
-- `set_wasm_function_name` with `sha256`, `function`, `name` and an optional
-  `expected_name` (the name last read, or `null` for an unnamed function). The
-  backend reads the library, changes only that entry and replaces one library
-  generation; other names, Analyst files and folders are kept. The name is
-  trimmed; an empty name clears it. When `expected_name` is present and the
-  saved name differs, nothing is written and the call fails with 409. A stale
-  library generation also fails with 409 and is never retried. The result is
-  `wasm-function-name-result-v1`: `key`, `sha256`, `function`, `name`,
-  `previous_name`, `changed`, `library_generation` and `file`. This action
-  needs `--allow-effects` (level A), and the caller never reads or resends the
-  other Analyst files, which the read-only levels omit.
-- `replace_local_analyst_workspace` with a whole library whose names file holds
-  the version 2 document, as the UI writes it. That needs the file contents,
-  so an agent can use it only at Full access.
+`set_wasm_function_name`, through `POST /api/local-analyst/actions`
+(`analyst_action`), with `sha256`, `function`, `name` and an optional
+`expected_name` (the name last read, or `null` for an unnamed function). The
+name is trimmed; an empty name clears it. When `expected_name` is present and
+the saved name differs, nothing is written and the call fails with 409. A write
+to another function never causes one. The result is
+`wasm-function-name-result-v2`: `key`, `sha256`, `function`, `name`,
+`previous_name`, `changed`, the module's `revision` and `file`. It needs
+`--allow-effects` (level A). `wasm_annotation_action` writes up to 1,000 names
+and comments in one call.
 
 ## Read joins
 
@@ -92,10 +82,20 @@ and one `analyst_names` status member. No captured field changes.
 | `get_flow_graph` | Wasm nodes carry `sha256` and `analyst_name`; every page carries `analyst_names` |
 | `get_request_stack` | Wasm frames carry `module_sha256` and `analyst_name`, in the stack and every task segment |
 
-`analyst_names` has `status` (`none`, `ready`, `malformed`, `ambiguous` or
-`unavailable`), `file`, `library_generation` and `notice`. A one-module read
-adds `module_sha256` and `functions`; a read that spans modules adds `joined`,
-the number of items named. Only `ready` joins names.
+`analyst_names` has `status` (`none`, `ready` or `malformed`) and `notice`, and
+`names_document` when the older document cannot be read. A read that spans
+modules adds `joined`, the number of items named, and `unreadable_modules` when
+a module's file is malformed. A one-module read adds:
+
+- `module_sha256` and `revision`, the count of the module's writes;
+- `functions`, the first names as `[index, name]` pairs in index order: at most
+  500 and 40 KiB, so the read keeps room for its own content;
+- `total`, how many names the module has, and `next_after`, which continues in
+  `get_wasm_annotations`.
+
+When they do not all fit, `get_wasm_function_graph` and `get_wasm_pseudocode`
+list the names of the functions they refer to instead, so a callee resolves in
+a module with any number of names; `next_after` is then null.
 
 `target_function_index` is structure, like `function_index`: a read that omits
 row text (the read-only permission levels) still names a call's target.
@@ -106,21 +106,15 @@ stored-evidence window runs, so they join names the same way. The
 
 ## Bounds
 
-- The Analyst library file is at most 1 MiB and the names document at most
-  32 KiB, so a parse is bounded. The backend keeps the parsed names behind a
-  cache keyed by the library file's device, inode, size and modification time:
-  an unchanged library costs one `stat` per read. Every library write renames a
-  new file into place, so a new generation always has a new inode.
-- A library without Wasm names leaves documents unchanged apart from the small
-  status member. The flow graph joins names while it encodes a generation's
-  nodes from typed values, and encodes again only when the library file
-  changes, so a page is a slice of that encoding and a name costs no parse of
-  the answer.
-- The UI asks every 2 s whether the library changed, with its last ETag.
-  `GET /api/local-analyst` answers an unchanged file with 304 from the same
-  `stat` (device, inode, size, modification time) and never reads it, so a name
-  an agent saves appears in an open window within one tick.
-- A one-module `functions` list holds at most 500 pairs.
+- The backend keeps each module's parsed names behind its file's device, inode,
+  size and modification time: an unchanged store costs a folder listing and one
+  `stat` per annotated module. Every write renames a new file into place, so
+  new content always has a new inode.
+- The flow graph joins names while it encodes a generation's nodes from typed
+  values, and encodes again only when the store changes, so a page is a slice
+  of that encoding.
+- The UI asks for changes every 2 s with its last ETag, so a name an agent saves
+  appears in an open window within one tick.
 
 ## Permission levels
 
@@ -136,10 +130,11 @@ Views that show a Wasm function (a readable view, identification suggestions, a
 module diff carrying names forward) use these instead of reading the document:
 
 - Rust, inside the backend: `wasm_names::key(sha256, index)`, the
-  `wasm_names::Cache` an `App` holds (`App::names_reader()`), then
-  `Names::function(sha256, index) -> Option<&str>`,
-  `Names::module(sha256)` and `Names::module_member(sha256, function_count)` for
-  the `analyst_names` member. `wasm_names::append_members` adds members to a
+  `wasm_annotations::Store` an `App` holds (`App::names_reader()`), then
+  `Names::function(sha256, index) -> Option<&str>`, `Names::module(sha256)`,
+  `Names::module_member(sha256, function_count, refers_to)` for the
+  `analyst_names` member and `Names::function_comments(sha256, index)` for
+  `analyst_comments`. `wasm_names::append_members` adds members to a
   document built as text.
 - JavaScript, in the UI: `RebEvidenceNames.wasmFunctionKey(sha256, index)`,
   `RebEvidenceNames.wasmFunctionName(sha256, index)` (a name or `null`), and
@@ -166,5 +161,5 @@ its trigger. A body row (an instruction or locals row) stands
 for the function that contains it, so F2 on one renames that function. Tree
 rows, tabs and the toolbar keep the file rename.
 
-A view that carries a name to another module (a diff match) must write it under
-the other module's own key; a name never follows a match implicitly.
+A name never follows a module diff match implicitly. `carry_wasm_annotations`
+writes it under the other module's own key and reports what it left behind.

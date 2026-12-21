@@ -108,7 +108,7 @@ const UNCLASSIFIED: u8 = 4;
 const RENUMBERED: u8 = 5;
 const IDENTICAL: u8 = 6;
 
-const METHODS: [&str; 7] = [
+pub(crate) const METHODS: [&str; 7] = [
     "identical",
     "normalized",
     "import_name",
@@ -434,6 +434,59 @@ fn diff_with(
     limits: Limits,
     cancelled: &AtomicBool,
 ) -> Result<Value> {
+    let report = report(root, a_id, b_id, limits, cancelled)?;
+    render(&report, page)
+}
+
+/// One matched or unmatched function of module A, for a caller that acts on
+/// the match table instead of showing it.
+pub(crate) struct Pairing {
+    pub(crate) status: &'static str,
+    pub(crate) method: Option<&'static str>,
+    pub(crate) a: u32,
+    pub(crate) b: Option<u32>,
+}
+pub(crate) struct Pairings {
+    pub(crate) a_sha256: Value,
+    pub(crate) b_sha256: Value,
+    /// Whether every function was compared.
+    pub(crate) complete: bool,
+    pub(crate) rows: Vec<Pairing>,
+}
+/// The whole table `diff` pages, A's side of it.
+pub(crate) fn pairings(
+    root: &Path,
+    a_id: &str,
+    b_id: &str,
+    cancelled: &AtomicBool,
+) -> Result<Pairings> {
+    let report = report(root, a_id, b_id, Limits::DEFAULT, cancelled)?;
+    Ok(Pairings {
+        a_sha256: report.a["sha256"].clone(),
+        b_sha256: report.b["sha256"].clone(),
+        complete: report.complete,
+        rows: report
+            .rows
+            .iter()
+            .filter_map(|row| {
+                Some(Pairing {
+                    status: STATUSES[row.status as usize],
+                    method: row.method.map(|method| METHODS[method as usize]),
+                    a: row.a?,
+                    b: row.b,
+                })
+            })
+            .collect(),
+    })
+}
+
+fn report(
+    root: &Path,
+    a_id: &str,
+    b_id: &str,
+    limits: Limits,
+    cancelled: &AtomicBool,
+) -> Result<Arc<Report>> {
     if a_id == b_id {
         return Err(Error::bad("Compare two different artifacts"));
     }
@@ -479,7 +532,7 @@ fn diff_with(
             report
         }
     };
-    render(&report, page)
+    Ok(report)
 }
 
 #[cfg(test)]

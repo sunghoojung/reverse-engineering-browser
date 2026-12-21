@@ -40,6 +40,7 @@ required_args=(
   'is_component_build=false'
   'is_official_build=false'
   'is_debug=false'
+  'dcheck_always_on=false'
   'target_cpu="arm64"'
   'brave_channel="development"'
   'skip_signing=true'

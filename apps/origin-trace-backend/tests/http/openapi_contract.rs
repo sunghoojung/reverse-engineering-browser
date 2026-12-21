@@ -66,7 +66,7 @@ fn openapi_references_and_native_only_operations_are_consistent() {
             assert!(ids.insert(id), "Duplicate operation ID: {id}");
         }
     }
-    assert_eq!(ids.len(), 84, "Review route coverage when the API changes");
+    assert_eq!(ids.len(), 86, "Review route coverage when the API changes");
     assert!(ids.contains("get_wasm_run_memory"));
     assert!(ids.contains("export_requests_har"));
     assert!(ids.contains("get_backend_map"));
@@ -179,7 +179,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             operation_count += 1;
         }
     }
-    assert_eq!(operation_count, 84);
+    assert_eq!(operation_count, 86);
     let schemas = &spec["components"]["schemas"];
     let mut action_count = 0;
     for name in [
@@ -193,6 +193,7 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
         "JsInvocationSiteAction",
         "LiveWasmAction",
         "BrowserAction",
+        "WasmAnnotationAction",
     ] {
         let variants = schemas[name]["oneOf"]
             .as_array()
@@ -256,8 +257,9 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
     // remove_document_start change an armed set without replacing it. The
     // twelve BrowserAction variants are click, type, press, scroll,
     // navigate, new_tab, back, forward, reload, switch_tab, close_tab and
-    // wait.
-    assert_eq!(action_count, 56);
+    // wait. The two WasmAnnotationAction variants are set_wasm_annotations and
+    // carry_wasm_annotations.
+    assert_eq!(action_count, 58);
     // Source checks intentionally follow the dispatch syntax. If it changes,
     // audit the new handler before updating this narrow test helper.
     fn arms<'a>(source: &'a str, start: &str, end: &str, indent: usize) -> BTreeSet<&'a str> {
@@ -304,6 +306,13 @@ fn execution_metadata_covers_operations_actions_and_dispatch_without_safe_defaul
             "async fn analyst_action(",
             "    async fn post(",
             12,
+        ),
+        (
+            "WasmAnnotationAction",
+            include_str!("../../src/wasm_annotations/actions.rs"),
+            "pub fn action(",
+            "Wasm annotation action is invalid",
+            8,
         ),
     ] {
         assert_eq!(

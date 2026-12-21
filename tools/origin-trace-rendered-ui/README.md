@@ -338,7 +338,9 @@ inert.
 as test39 does, using a markup-shaped researcher name, then closes Inspect and
 turns on **Readable** (from More when it has moved there). At both sizes the
 researcher name must sit beside the module's `readable_run` title as text,
-never in its place or in the listing. The folded
+never in its place or in the listing. A long, markup-shaped comment saved
+through the annotation route must show below the header as text and scroll in
+place. The folded
 load, the loop's `br_if` and the quoted, markup-shaped import name must show as
 text with one counted raw line, nothing clipped or overlapping and no captured
 markup in the DOM. Clicking a line and then the down arrow and Enter must each
@@ -433,7 +435,9 @@ a helper and an exported caller) in Sources Inspect, renames the helper with
 the pencil on its header row and Enter, and requires at both sizes that the
 italic name follows the unchanged captured header and the call row that
 targets it, and that F2 after a click on the call row opens the callee's
-editor. The Graph's **Functions** list must show the name beside `func 1`; the
+editor. A name saved for the import through the annotation route, as an agent
+saves one, must reach the open listing on the next poll. The Graph's
+**Functions** list must show the name beside `func 1`; the
 open popover covers the graph by design, so its layout is checked on its own
 and the Graph's once it closes. Choosing that row must put the name beside the
 Graph title. The Graph then moves to `func 2` while the last clicked Inspect

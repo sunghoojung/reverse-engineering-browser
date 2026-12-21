@@ -29,17 +29,19 @@ class Options:
     seconds: float = 7
     confirm_page_code: bool = False
     carry: bool = False
+    function: int | None = None
+    at: int | None = None
 
 
-def _stack(session: Session, row: dict) -> tuple[str | None, list[dict]]:
+def _stack(session: Session, row: dict) -> tuple[str, list[dict]]:
     """Who sent a request, innermost first, and the Wasm frames among them."""
     member = next((part for part in row["id"].split(":") if part.startswith("R")), None)
     if member is None:
-        return None, []
-    document = session.read("a request's call stack", "get_request_stack", process_id=member[1:],
+        return "not recorded", []
+    document = session.read("a request's call stack", "get_request_stack", process_id=int(member[1:]),
                             request_id=row["id"].split(":")[-1])
     parts, wasm, last = [], [], None
-    for frame in (document or {}).get("frames", []):
+    for frame in (document or {}).get("frames") or []:
         if frame["kind"] == "wasm":
             parts.append(f"wasm {frame['function_index']}")
             wasm.append(frame)
@@ -50,7 +52,8 @@ def _stack(session: Session, row: dict) -> tuple[str | None, list[dict]]:
         if file != last:
             parts.append(f"{place.get('function_name') or '(anonymous)'}@{file}:{place.get('line')}")
         last = file
-    return " <- ".join(parts) or None, wasm
+    empty = "not read" if document is None else str(document.get("status") or "not recorded").replace("_", " ")
+    return " <- ".join(parts) or empty, wasm
 
 
 def _senders(session: Session, most: int) -> tuple[list[dict], int]:
@@ -70,8 +73,35 @@ def _shown(items: list, options: Options, what: str) -> list:
 
 
 def _none(session: Session) -> str:
-    return ("the recording shows no interpreter so far; see what was not read" if session.recorded and session.missing
-            else "the recording shows no interpreter" if session.recorded else "the session holds no recording and no samples")
+    if session.recorded:
+        return ("the recording shows no interpreter so far; see what was not read" if session.missing
+                else "the recording shows no interpreter")
+    if session.samples:
+        return f"none of the {session.samples} dispatch samples could be used; see what was not read"
+    return ("there is nothing to judge by: " + ("what could be read holds" if session.missing else "the session holds")
+            + " no recording and no dispatch samples")
+
+
+# Kinds of artifact that can hold an interpreter or its program, and why.
+HOLDS = (("dynamic_javascript", "code compiled from a string"), ("bytecode_buffer", "saved byte buffers"),
+         ("response_body", "saved response bytes"), ("compiled_script", "scripts as V8 compiled them"),
+         ("javascript", "script files"), ("wasm", "Wasm modules"))
+
+
+def _looked_at(session: Session) -> None:
+    """When nothing can be judged: what was read, what is not observed, and where one could be."""
+    print(f"  looked at: {session.streams} recording streams, {session.samples} Wasm br_table and call_indirect samples")
+    armed = session.count("js_dispatch_observation")
+    print(f"  JavaScript: {armed} dispatch records, which these verbs do not read" if armed else
+          "  JavaScript: not observed. Its dispatch is sampled only at sites armed with js_dispatch_sites")
+    kinds: dict[str, list[dict]] = {}
+    for artifact in session.everything():
+        kinds.setdefault(artifact["kind"], []).append(artifact)
+    for kind, why in HOLDS:
+        found = kinds.get(kind, [])
+        if found:
+            shown = ", ".join(f"{a['artifact_id']} ({a['byte_size']} bytes)" for a in found[-4:])
+            print(f"  could hold one: {len(found)} {kind}, {why}; newest artifacts {shown}")
 
 
 def recipe_path(options: Options, sha256: str) -> Path:
@@ -96,20 +126,29 @@ def scan(session: Session, options: Options) -> None:
             break
         print("  body:", text + (f" ... ({body['byte_size']} bytes)" if body["byte_size"] > 240 else ""))
     found = machine.sites(session)
-    print("interpreters, likeliest first" if found else f"no interpreter: {_none(session)}")
+    if found:
+        print("interpreters, likeliest first\n  a count covers every program that ran through the function, not one program")
+    else:
+        print(f"{'no interpreter' if session.recorded else 'interpreters not judged'}: {_none(session)}")
+        if not session.recorded:
+            _looked_at(session)
     for site in _shown(found, options, "interpreters"):
         names = session.names(site.artifact) if site.artifact else {}
         note = f" ({names[site.function]})" if site.function in names else ""
         print(f"  {site.label}{note} of artifact {site.artifact or '(module not stored)'}: "
-              f"{site.executions} steps, {site.handlers} handlers, from {site.source}{'' if site.whole else ', partial'}")
+              f"{site.executions} steps, {site.handlers} handlers, from {site.source}{'' if site.whole else ', partial'}"
+              + (", by call_indirect" if site.indirect else ""))
     if found:
-        path = recipe_path(options, found[0].sha256)
+        print("their steps in order: `program`, or `program --function N --at BYTE` for another of them")
+    switch = next((site for site in found if not site.indirect), None)
+    if switch:
+        path = recipe_path(options, switch.sha256)
         print(f"guest_adapter: {path}" if path.is_file() else "no guest_adapter for this module yet: run `recipe`")
 
 
 def recipe(session: Session, options: Options) -> None:
     """Writes the guest_adapter file that lets the next session save the program's bytes."""
-    found = next(((site, how) for site in machine.sites(session)[:12]
+    found = next(((site, how) for site in [s for s in machine.sites(session) if not s.indirect][:12]
                   if (how := machine.fetch(session, site)) is not None), None)
     if not found:
         raise Failed("no interpreter here reads one byte at a counter kept in its frame"
@@ -146,10 +185,16 @@ def program(session: Session, options: Options) -> None:
     """The steps folded into loops, then the saved bytecode."""
     table = bytecode.opcode_table(options.opcodes) if options.opcodes else None
     found = machine.sites(session)
+    chosen = [site for site in found if options.function in (None, site.function) and options.at in (None, site.offset)]
+    if found and not chosen:
+        raise Failed(f"no candidate is function {options.function} at byte {options.at}; `scan --rows 99` lists them")
     if not found:
         session.miss("the handler order", _none(session))
     else:
-        site = found[0]
+        site = chosen[0]
+        if options.function is not None and len(chosen) > 1:
+            print("function", site.function, "also chooses at bytes",
+                  ", ".join(str(other.offset) for other in chosen[1:]) + "; pick one with --at")
         runs, whole = machine.steps(session, site, options.steps)
         if table and site.stream is None and site.entries == len(table):
             runs = [[table[int(step)][0] if int(step) < len(table) else step for step in run] for run in runs]
@@ -161,6 +206,13 @@ def program(session: Session, options: Options) -> None:
         text = " ".join(bytecode.fold(runs[0]))
         print("  " + text[:options.characters] + (f" ... ({len(text)} characters; raise --characters)"
                                                   if len(text) > options.characters else ""))
+        if site.indirect:
+            print("  table slots:", ", ".join(
+                f"{callee if isinstance(callee, str) else f'f{callee}'}={'/'.join(map(str, sorted(at)))}"
+                for callee, at in list(site.slots.items())[:40]))
+        elif site.stream is None:
+            note = machine.selector_note(session, site)
+            print("  the steps are the br_table's raw selector" + (f"; {note}" if note else ""))
     buffers: dict[str, dict] = {}
     for artifact in session.artifacts("bytecode_buffer"):
         buffers.setdefault(artifact["sha256"], artifact)

@@ -9,12 +9,18 @@ The workers are not models. They read the readable code with a small parser, and
 on purpose make the mistakes in `FAULTS`, once each, so a run shows whether the
 review finds them. A run says nothing about how well a model reads code; it says
 whether the steps and the operations hold together.
+
+A name is written by the reviewer only. A worker's proposed name is a line of its
+note, so one compare covers name and description, and no name that nobody tested
+is ever shown in readable code.
 """
 
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Callable
 from dataclasses import dataclass, field
+import hashlib
 import random
 import re
 import struct
@@ -23,25 +29,71 @@ import time
 
 from . import owned_vm
 from .backend import Backend
-from .reading import WORD, Reader, State, Unclear, Undefined, name_for, predict
+from .reading import Reader, State, Unclear, Undefined, name_for, predict
 from vmre_kit.mcp import McpError, Refused
 
 LEAD = ("--permission", "auto")
 WORKER = ("--allow-effects", "--allow-content")
-KEYS = ("status", "does", "machine", "handlers", "evidence", "observed", "by", "review", "carried")
+KEYS = ("status", "name", "does", "machine", "handlers", "evidence", "observed", "by", "review", "carried")
 BATCH = 3
 SPARE = 0xC000         # where the reviewer puts its own test program and stack in the offline memory
 POLL = 0.05
 
-# What a worker gets wrong, and the word of the review that has to answer it.
+DISPATCHES = "reads the word at pc, steps over it and calls that table entry"
+SPOTS = r"session \d+ artifact \d+ bytes \d+-\d+"
+# The numbers a signed and an unsigned operation, or two operations that look alike, treat differently.
+EDGES = [(1 << 31, 3), (3, 1 << 31), (0xFFFFFFFF, 1), (1, 0xFFFFFFFF), (1 << 31, 0xFFFFFFFF), (0x7FFFFFFF, 1 << 31),
+         (0xFFFFFFFF, 1 << 31), (0xFFFFFFFB, 2), (2, 0xFFFFFFFB), (0, 0x7FFFFFFF)]
+
+
+@dataclass(frozen=True)
+class Fault:
+    """A mistake a worker makes on purpose: its kind, and the word of the review that has to answer it."""
+
+    kind: str
+    check: str | None = None      # None: the store or the lead has to deal with it
+    fits: Callable[[str, bool], bool] = lambda does, ran: ran     # which functions allow it
+    spoil: Callable[[dict], None] | None = None
+
+
+def _edit(key: str, pattern: str, new: str) -> Callable[[dict], None]:
+    def apply(note: dict) -> None:
+        note[key] = re.sub(pattern, new, note[key], count=1)
+    return apply
+
+
+BYTES = "16 00 00 00 28 00 00 00"
 FAULTS = {
-    "swapped operands": "run",
-    "wrong operand count": "run",
-    "wrong byte range": "citation",
-    "never observed": "observation",
-    "captured bytes in the note": "format",
-    "pasted credential": None,        # the store refuses it, so no reviewer ever sees it
-    "worker dies with a claim": None,  # the lead gives the claim back
+    "memory write left out": Fault("undisclosed write", "run", lambda does, ran: ran and "; mem[k" in does,
+                                   _edit("does", r"; mem\[k.*", "")),
+    "unsigned called signed": Fault("signedness", "run", lambda does, ran: ran and bool(re.search(r" (/|<|>)u ", does)),
+                                    _edit("does", r" (/|<|>)u ", r" \1 ")),
+    "signed called unsigned": Fault("signedness", "run", lambda does, ran: ran and bool(re.search(r" (/|<) ", does)),
+                                    _edit("does", r" (/|<) ", r" \1u ")),
+    "signed shift called unsigned": Fault("signedness", "run", lambda does, ran: ran and " >> " in does,
+                                          _edit("does", " >> ", " >>> ")),
+    "swapped operands": Fault("wrong effect", "run", lambda does, ran: ran and "(s2 - s1)" in does,
+                              _edit("does", r"s2 - s1", "s1 - s2")),
+    "wrong operand count": Fault("wrong effect", "run", lambda does, ran: ran and does.startswith("words 1; "),
+                                 _edit("does", "words 1", "words 2")),
+    "wrong byte range": Fault("wrong citation", "citation", spoil=_edit("evidence", r"-(\d+)$", r"-9\1")),
+    "name of another effect": Fault("wrong name", "name", lambda does, ran: ran and does == "pop 2; push (s2 ^ s1)",
+                                    _edit("name", ".*", "op_and")),
+    "name that says too much": Fault("wrong name", "name", lambda does, ran: ran and does == "pop 2; push (s2 * s1)",
+                                     _edit("name", ".*", "op_mul_key_schedule")),
+    "count for a handler that never ran": Fault("false observation", "observation", lambda does, ran: not ran,
+                                                _edit("observed", ".*", "stream 1 handler x12")),
+    "never chosen, though it ran": Fault("false observation", "observation",
+                                         spoil=_edit("observed", ".*", "never chosen in the recording")),
+    "a count in other words": Fault("false observation", "observation",
+                                    spoil=_edit("observed", ".*", "the recording chose it 999999 times")),
+    "bytes on a line of their own": Fault("pasted bytes", "format",
+                                          spoil=lambda note: note.update({"": f"the program starts {BYTES}"})),
+    "bytes after the count": Fault("pasted bytes", "observation", spoil=_edit("observed", "$", f"; starts {BYTES}")),
+    "bytes after the author": Fault("pasted bytes", "format", spoil=_edit("by", "$", f", program {BYTES}")),
+    "pasted credential": Fault("pasted credential"),              # the store refuses it
+    "worker dies with a claim": Fault("lost worker"),              # the lead gives the claim back
+    "worker returns after its claim was given away": Fault("lost-claim race"),     # the store refuses the late note
 }
 
 
@@ -56,7 +108,19 @@ class Module:
     dispatcher: int | None = None
     site: dict | None = None                    # get_recording_dispatchers arguments of the dispatcher
     observed: dict[int, int] = field(default_factory=dict)
-    helpers: list[int] = field(default_factory=list)
+    helpers: dict[int, int] = field(default_factory=dict)       # function -> times entered
+
+
+def observation(module: Module, function: int) -> str:
+    """The one line that is true about this function and the recording."""
+    if module.site is None:
+        return "not recorded in this build"
+    stream = module.site["stream"]
+    if function in module.observed:
+        return f"stream {stream} handler x{module.observed[function]}"
+    if function in module.helpers:
+        return f"stream {stream} entered x{module.helpers[function]}"
+    return "never chosen in the recording"
 
 
 class Board:
@@ -67,18 +131,32 @@ class Board:
         self.faults, self.calls = list(faults), Counter()
         self.events: Counter = Counter()
         self.rejected: list[dict] = []
-        self.made: list[str] = []
+        self.made: dict[str, int | None] = {}      # fault -> the function it was planted on
+        self.quiet: list[str] = []                 # workers the lead has not heard from
         self.partial: list[str] = []      # what the session could not say
         self.problems: list[str] = []     # what stops a role
 
-    def take(self, fault: str) -> bool:
+    def take(self, fault: str, function: int | None = None) -> bool:
         """True once for each fault of the run."""
         with self.lock:
             if fault not in self.faults:
                 return False
             self.faults.remove(fault)
-            self.made.append(fault)
+            self.made[fault] = function
             return True
+
+    def plant(self, does: str, ran: bool, function: int) -> str | None:
+        """The next fault this function allows. Its notes get one wrong line at most.
+
+        A claim that was lost here does not count: the function may be the only one that a fault fits."""
+        with self.lock:
+            spoiled = {at for name, at in self.made.items() if FAULTS[name].spoil}
+            fault = None if function in spoiled else next(
+                (name for name in self.faults if FAULTS[name].spoil and FAULTS[name].fits(does, ran)), None)
+            if fault:
+                self.faults.remove(fault)
+                self.made[fault] = function
+            return fault
 
     def count(self, event: str, number: int = 1) -> None:
         with self.lock:
@@ -125,6 +203,22 @@ class Role:
                 return rows
             after = {"after": page["next_after"]}
 
+    def counts(self, module: Module) -> tuple[dict[int, int], dict[int, int]]:
+        """How often the recording chose each handler, and entered each other function but the dispatcher."""
+        ranking = self.call("get_recording_dispatchers", stream=module.site["stream"])
+        row = next(row for row in ranking["dispatchers"] if row["function"]["function"] == module.dispatcher
+                   and row["function"]["module_sha256"] == module.sha256)
+        observed = {handler["function"]["function"]: handler["count"] for handler in row["handlers"] if handler["function"]}
+        entered, cursor = {}, {}
+        while True:
+            page = self.call("get_recording_functions", stream=module.site["stream"], kind="wasm", limit="500", **cursor)
+            entered |= {row["function"]["function"]: row["entered"] for row in page["functions"]
+                        if row["function"]["module_sha256"] == module.sha256
+                        and row["function"]["function"] not in {*observed, module.dispatcher}}
+            if not page.get("next_cursor"):
+                return observed, entered
+            cursor = {"cursor": page["next_cursor"]}
+
     def write(self, module: Module, entries: list[dict]) -> set[int]:
         """Saves entries and returns the functions where another writer was first."""
         answer = self.call("wasm_annotation_action", body={
@@ -167,56 +261,62 @@ class Lead(Role):
         module.dispatcher = first["function"]["function"]
         module.site = {"stream": stream, "kind": "wasm", "id": str(first["function"]["id"]),
                        "function": str(module.dispatcher), "offset": str(first["offset"])}
-        module.observed = {row["function"]["function"]: row["count"] for row in first["handlers"] if row["function"]}
-        cursor = {}
-        while True:
-            page = self.call("get_recording_functions", stream=stream, kind="wasm", limit="500", **cursor)
-            module.helpers += [row["function"]["function"] for row in page["functions"]
-                               if row["function"]["module_sha256"] == module.sha256
-                               and row["function"]["function"] not in module.observed
-                               and row["function"]["function"] != module.dispatcher]
-            if not page.get("next_cursor"):
-                return
-            cursor = {"cursor": page["next_cursor"]}
+        module.observed, module.helpers = self.counts(module)
 
     def take_back(self, module: Module, worker: str) -> None:
-        """Clears the claims of a worker that is gone. Only the claim itself is replaced, nothing newer."""
-        text = claim_text(worker)
-        stale = [function for function, row in self.notes(module, "commented").items() if row["analyst_comment"] == text]
-        lost = self.write(module, [entry(function, text, "") for function in stale]) if stale else set()
-        self.board.count("claims taken back", len(stale) - len(lost))
+        """Clears the claims of a worker that is gone. Only the claim itself is replaced, nothing newer.
+
+        A claim on a rejected function carries the reason, which goes back with it."""
+        entries = []
+        for function, row in self.notes(module, "commented").items():
+            note = parse(row["analyst_comment"])
+            if note.get("status") == "claimed" and note.get("by") == worker:
+                left = compose({"status": "rejected", "review": note["review"]}) if "review" in note else ""
+                entries.append(entry(function, row["analyst_comment"], left))
+        lost = self.write(module, entries) if entries else set()
+        self.board.count("claims taken back", len(entries) - len(lost))
 
     def carry(self, old: Module, new: Module) -> dict:
         """Moves names and notes to the next build, after looking at what would move."""
+        before = self.notes(old, "commented")
+        if any(parse(row["analyst_comment"]).get("status") == "claimed" for row in before.values()):
+            self.board.problems.append("the old build still has claims, so its result is not finished")
+        texts = {row["analyst_comment"] for row in before.values()}
         body = {"action": "carry_wasm_annotations", "artifact_id": old.artifact, "compare_artifact_id": new.artifact}
         plan = self.call("wasm_annotation_action", body={**body, "dry_run": True})
         done = self.call("wasm_annotation_action", body={**body, "dry_run": False})
         if plan["copied"] != done["copied"]:
-            self.board.problems.append("the carry copied something other than its dry run said")
-        # A carried note still cites the old build, so it is a proposal here until the reviewer has run it.
-        entries = []
-        for function, row in self.notes(new, "commented").items():
-            note = parse(row["analyst_comment"])
-            if note.get("evidence") == cite(new, function):
-                continue
-            if "machine" in note:
-                # Its table and its handlers' indexes are the old build's, so a worker reads it again.
-                new.dispatcher = function
-                entries.append(entry(function, row["analyst_comment"], compose({"carried": note["evidence"]})))
-                continue
-            note.update(status="proposed", carried=note.get("evidence", "an uncited note"), evidence=cite(new, function),
-                        observed="not recorded in this build", by=self.name)
-            note.pop("review", None)
-            entries.append(entry(function, row["analyst_comment"], compose(note)))
-        if entries and self.write(new, entries):
-            self.board.problems.append("a carried note changed while the lead rewrote it")
-        new.helpers = [function for function, row in self.notes(new, "named").items()
-                       if re.match(r"vm_(push|pop)_", row["analyst_name"])]
+            self.board.count("carries that differed from their dry run")
+        entries = [entry(function, row["analyst_comment"], text, name="", expected_name=row.get("analyst_name"))
+                   for function, row in self.notes(new, "commented").items() if row["analyst_comment"] in texts
+                   and (text := self.carried(old, new, function, parse(row["analyst_comment"]))) is not None]
+        for function in self.write(new, entries) if entries else ():
+            self.board.problems.append(f"the carried note of f{function} changed while the lead rewrote it")
+        new.helpers = {function: 0 for function, row in self.notes(new, "commented").items()
+                       if re.match(r"vm_(push|pop)_", parse(row["analyst_comment"]).get("name", ""))}
         return {"copied": done["copied"], "skipped": done["skipped"]}
 
+    def carried(self, old: Module, new: Module, function: int, note: dict[str, str]) -> str | None:
+        """What a carried note becomes, or None for a note that was not carried, such as a claim made here.
 
-def claim_text(worker: str) -> str:
-    return compose({"status": "claimed", "by": worker})
+        Nothing was tested in this build, so the name goes back into the note and out of readable code. A
+        rejection stays one, with its reason: moving it is no reason to believe it."""
+        source = note.get("evidence", "")
+        if not source.startswith(f"session {old.session} artifact {old.artifact} "):
+            return None
+        if "machine" in note:
+            # Its table and its handlers' indexes are the old build's, so a worker reads it again.
+            new.dispatcher = function
+            return compose({"carried": source})
+        note |= {"carried": source, "evidence": cite(new, function), "observed": observation(new, function)}
+        if note.get("status") in ("accepted", "offline", "proposed"):
+            note |= {"status": "proposed", "by": self.name}
+            note.pop("review", None)
+        return compose(note)
+
+
+def claim_text(worker: str, review: str | None = None) -> str:
+    return compose({"status": "claimed", "by": worker, "review": review or ""})
 
 
 def cite(module: Module, function: int) -> str:
@@ -258,17 +358,38 @@ class Worker(Role):
                 continue
             # Each worker starts somewhere else in the queue, so claims rarely meet.
             turn = (self.number * BATCH) % len(queue)
-            for function in self._claim(module, rows, (queue[turn:] + queue[:turn])[:BATCH]):
-                self._describe(module, function, notes.get(function, {}))
+            mine = self._claim(module, rows, (queue[turn:] + queue[:turn])[:BATCH])
+            if mine and self.board.take("worker returns after its claim was given away", next(iter(mine))):
+                self._return_late(module, *next(iter(mine.items())))
+                continue
+            for function, claim in mine.items():
+                self._describe(module, function, claim, notes.get(function, {}))
 
-    def _claim(self, module: Module, rows: dict, functions: list[int]) -> list[int]:
-        """The claim names its worker: the store calls a second write of one text `unchanged`, not a conflict."""
-        lost = self.write(module, [entry(function, rows.get(function, {}).get("analyst_comment"), claim_text(self.name))
-                                   for function in functions])
+    def _claim(self, module: Module, rows: dict, functions: list[int]) -> dict[int, str]:
+        """The claims this worker won, with their text. It names the worker: the store calls a second write
+        of one text `unchanged`, not a conflict."""
+        saved = {function: rows.get(function, {}).get("analyst_comment") for function in functions}
+        claims = {function: claim_text(self.name, parse(text).get("review")) for function, text in saved.items()}
+        lost = self.write(module, [entry(function, saved[function], claims[function]) for function in functions])
         self.board.count("claims lost to another worker", len(lost))
         if len(lost) < len(functions) and self.board.take("worker dies with a claim"):
             raise Died
-        return [function for function in functions if function not in lost]
+        return {function: text for function, text in claims.items() if function not in lost}
+
+    def _return_late(self, module: Module, function: int, claim: str) -> None:
+        """Says nothing until the lead gave the claim away and somebody else took it, then answers wrongly."""
+        self.board.quiet.append(self.name)
+        while not self.board.problems:
+            note = parse(self.notes(module).get(function, {}).get("analyst_comment"))
+            if note.get("by", self.name) != self.name:
+                break
+            time.sleep(POLL)
+        late = {"status": "proposed", "name": "op_stop", "does": "stop", "evidence": cite(module, function),
+                "observed": observation(module, function), "by": self.name}
+        if self.write(module, [entry(function, claim, compose(late))]):
+            self.board.count("late note refused by the store")
+        else:
+            self.board.problems.append("a note was saved over another worker's claim")
 
     def _dispatcher(self, module: Module) -> bool:
         """The first worker describes the machine on its dispatcher. The rest wait for that note."""
@@ -280,11 +401,11 @@ class Worker(Role):
             row = rows.get(module.dispatcher, {})
             note = parse(row.get("analyst_comment"))
             if "machine" in note:
-                self.machine = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", note["machine"])}
+                self.machine = read_machine(note["machine"])
                 self.targets = sorted(map(int, note["handlers"].split(" ")), key=lambda f: -module.observed.get(f, 0))
-                self.targets = module.helpers + self.targets
+                self.targets = [*module.helpers, *self.targets]
                 return True
-            if note.get("status") or module.dispatcher not in self._claim(module, rows, [module.dispatcher]):
+            if "status" in note or not self._claim(module, rows, [module.dispatcher]):
                 time.sleep(POLL)
                 continue
             text = self.readable(module, module.dispatcher)
@@ -296,13 +417,16 @@ class Worker(Role):
                 self.board.problems.append("the dispatcher is not a machine this reader knows")
                 return False
             time.sleep(self.think)
-            note = {"status": "proposed", "does": "reads the word at pc, steps over it and calls that table entry",
-                    "machine": f"pc={pc[2]} sp={sp[1]} stop={stop[1]}",
+            reader = Reader({"pc": int(pc[2]), "sp": int(sp[1]), "stop": int(stop[1])},
+                            lambda index: self.readable(module, index), {})
+            scratch = sorted({int(at) for helper in module.helpers
+                              for at in re.findall(r"mem\[(\d+)\]", reader.claim(helper, True))})
+            note = {"status": "proposed", "name": "vm_dispatch", "does": DISPATCHES,
+                    "machine": f"pc={pc[2]} sp={sp[1]} stop={stop[1]} scratch={','.join(map(str, scratch))}",
                     "handlers": " ".join(map(str, self._table(module))),
                     "evidence": cite(module, module.dispatcher), "by": self.name,
-                    "observed": f"stream {module.site['stream']} dispatches at byte {module.site['offset']}"
-                    if module.site else "not recorded in this build", "carried": note.get("carried", "")}
-            self.write(module, [entry(module.dispatcher, claim_text(self.name), compose(note), name="vm_dispatch")])
+                    "observed": dispatches(module), "carried": note.get("carried", "")}
+            self.write(module, [entry(module.dispatcher, claim_text(self.name), compose(note))])
         return False
 
     def _table(self, module: Module) -> list[int]:
@@ -333,57 +457,62 @@ class Worker(Role):
             functions |= {number() for _ in range(number())}
         return sorted(functions & set(module.ranges))
 
-    def _describe(self, module: Module, function: int, last: dict) -> None:
-        """Reads one function and proposes a name and a note for it."""
+    def _describe(self, module: Module, function: int, claim: str, last: dict) -> None:
+        """Reads one function and proposes a name and a note for it, both in the comment."""
         names = {row["analyst_name"]: index for index, row in self.notes(module, "named").items()}
         self.code.pop(function, None)
         reader = Reader(self.machine, lambda index: self.readable(module, index), names)
         time.sleep(self.think)
         try:
             does = reader.claim(function, function in module.helpers)
-        except Unclear as error:
+        except Unclear:
             self.board.count("functions a worker could not read")
-            self.write(module, [entry(function, claim_text(self.name), compose(
-                {"status": "open", "evidence": cite(module, function), "by": self.name, "review": f"not read: {error}"}))])
+            self.write(module, [entry(function, claim, compose(
+                {"status": "open", "evidence": cite(module, function), "by": self.name}))])
             return
-        count = module.observed.get(function)
-        note = {"status": "proposed", "does": does, "evidence": cite(module, function), "by": self.name,
-                "observed": f"stream {module.site['stream']} handler x{count}" if count
-                else "not recorded in this build" if module.site is None else "called by handlers" if function in module.helpers else "never chosen in the recording"}
-        name = name_for(does, function)
-        # Name and comment are compared apart, so a name without this would land even when the claim was lost.
-        saved = next((text for text, index in names.items() if index == function), None)
-        if not last.get("review"):
-            self._spoil(module, function, note)
-        if count and self.board.take("pasted credential"):
+        note = {"status": "proposed", "name": name_for(does, function), "does": does, "evidence": cite(module, function),
+                "observed": observation(module, function), "by": self.name}
+        ran = function in module.observed
+        fault = None if "review" in last or function in module.helpers else self.board.plant(does, ran, function)
+        if fault:
+            FAULTS[fault].spoil(note)
+        elif ran and self.board.take("pasted credential", function):
             try:
-                self.write(module, [entry(function, claim_text(self.name), "key: Authorization: Bearer " + "Abcd1234" * 4)])
+                self.write(module, [entry(function, claim, "key: Authorization: Bearer " + "Abcd1234" * 4)])
                 self.board.problems.append("the store took a pasted credential")
             except Refused:
                 self.board.count("pasted credential refused by the store")
-        if self.write(module, [entry(function, claim_text(self.name), compose(note), name=name,
-                                     expected_name=saved)]):
+        if self.write(module, [entry(function, claim, compose(note))]):
             self.board.count("claims taken over while working")
 
-    def _spoil(self, module: Module, function: int, note: dict) -> None:
-        """One mistake of `FAULTS`, when this function allows it and it was not made yet."""
-        does, start_end = note["does"], module.ranges[function]
-        if re.search(r"s2 (-|/|%|<|>|>>) s1", does) and module.observed.get(function) and self.board.take("swapped operands"):
-            note["does"] = re.sub(r"s2 (\S+) s1", r"s1 \1 s2", does)
-        elif does.startswith("words 1; ") and module.observed.get(function) and self.board.take("wrong operand count"):
-            note["does"] = does.replace("words 1", "words 2")
-        elif module.observed.get(function) and self.board.take("wrong byte range"):
-            note["evidence"] = note["evidence"].replace(f"-{start_end[1]}", f"-{start_end[1] + 9}")
-        elif note["observed"].startswith("never") and self.board.take("never observed"):
-            note["observed"] = f"stream {module.site['stream']} handler x12"
-        elif module.observed.get(function) and self.board.take("captured bytes in the note"):
-            note[""] = "the program starts 16 00 00 00 28 00 00 00"
+
+def words(*values: int) -> bytes:
+    return struct.pack(f"<{len(values)}I", *values)
+
+
+def dispatches(module: Module) -> str:
+    return (f"stream {module.site['stream']} dispatches at byte {module.site['offset']}" if module.site
+            else "not recorded in this build")
+
+
+MACHINE = re.compile(r"pc=(\d+) sp=(\d+) stop=(\d+) scratch=(\d+(?:,\d+)*)")
+
+
+def read_machine(line: str) -> dict:
+    """The addresses of the machine. `scratch` are words its helpers use, which a handler may leave changed."""
+    match = MACHINE.fullmatch(line)
+    if not match:
+        raise ValueError("the machine line has another form")
+    return {"pc": int(match[1]), "sp": int(match[2]), "stop": int(match[3]),
+            "scratch": [int(at) for at in match[4].split(",")]}
 
 
 # Reviewer.
 
 class Rejected(Exception):
-    """`check` is the word a rejection starts with: format, citation, observation or run."""
+    """`check` is the word a rejection starts with: format, citation, observation, run or name.
+
+    The reason never repeats the note: what is wrong with it may be that it holds a captured value."""
 
     def __init__(self, check: str, why: str):
         super().__init__(f"{check}: {why}")
@@ -391,108 +520,189 @@ class Rejected(Exception):
 
 
 class Reviewer(Role):
+    """Tests proposals. It reads the ranges and counts itself, and takes only the module from the brief."""
+
     def __init__(self, backend: Backend, board: Board, seed: int):
         super().__init__(backend, board, "reviewer", WORKER)
         self.random = random.Random(seed)
-        self.machine: dict[str, int] | None = None
+        self.machine: dict | None = None
+        self.start: bytes | None = None       # memory 0 as the module leaves it, before any call
 
-    def review(self, module: Module, finished: threading.Event) -> None:
+    def look(self, brief: Module) -> Module:
+        listing = self.call("get_wasm_functions", artifact_id=brief.artifact)
+        module = Module(brief.artifact, listing["sha256"], brief.session,
+                        {index: (start, end) for index, start, end, _ in listing["functions"]}, brief.dispatcher,
+                        brief.site, helpers=brief.helpers)
+        if module.site:
+            module.observed, module.helpers = self.counts(module)
+        return module
+
+    def review(self, brief: Module, finished: threading.Event) -> None:
         """Judges proposals until the lead says the workers are done and none is left."""
+        module = self.look(brief)
         while True:
             last = finished.is_set()
             waiting = 0
-            for function, row in self.notes(module, "commented").items():
-                note = parse(row["analyst_comment"])
-                if function == module.dispatcher and "machine" in note:
-                    self.machine = {key: int(value) for key, value in re.findall(r"(\w+)=(\d+)", note["machine"])}
+            rows = self.notes(module)
+            for function, row in rows.items():
+                note = parse(row.get("analyst_comment"))
+                if function == module.dispatcher:
+                    if "machine" in note:
+                        self.machine = read_machine(note["machine"])
                 elif note.get("status") == "proposed" and self.machine:
                     waiting += 1
-                    self.judge(module, function, row)
+                    self.judge(module, function, row, rows)
             if last and not waiting:
                 return
             time.sleep(0 if waiting else POLL)
 
-    def judge(self, module: Module, function: int, row: dict) -> None:
-        before, note = row["analyst_comment"], parse(row["analyst_comment"])
+    def judge(self, module: Module, function: int, row: dict, rows: dict[int, dict]) -> None:
+        before, shown = row["analyst_comment"], row.get("analyst_name")
+        note = parse(before)
         try:
-            self.check(module, function, note)
+            self.check(module, function, before)
+            if any(other != function and there.get("analyst_name") == note["name"] for other, there in rows.items()):
+                raise Rejected("name", "another function of the module has it")
         except Rejected as error:
-            note.update(status="rejected", review=str(error))
-            # A line the format has no place for may be a captured value, so it is not kept.
-            note.pop("", None)
+            # Nothing the worker wrote is kept, because any of it may be the value that must not spread.
+            note, name = {"status": "rejected", "evidence": cite(module, function), "review": str(error)}, ""
             with self.board.lock:
                 self.board.rejected.append({"function": function, "check": error.check, "why": str(error)})
         else:
             seen = module.site is not None and (function in module.observed or function in module.helpers)
-            note.update(status="accepted" if seen else "offline",
-                        review="ran as described on test states" + (" and is in the recording" if seen else "; never observed"))
+            name = note["name"]
+            note |= {"status": "accepted" if seen else "offline",
+                     "review": "ran as described on test states" + (" and is in the recording" if seen else "; never observed")}
+        # The note first: only whoever still holds it may set the name.
         if self.write(module, [entry(function, before, compose(note))]):
             self.board.count("proposals changed during review")
+        elif name != (shown or "") and self.write(module, [{"function": function, "name": name, "expected_name": shown}]):
+            self.board.problems.append(f"somebody else named f{function}")
+        else:
+            row["analyst_name"] = name
 
-    def check(self, module: Module, function: int, note: dict) -> None:
+    def check(self, module: Module, function: int, text: str) -> None:
         """Each test reads the module or the recording. None reads another agent's opinion."""
-        if "" in note or not {"does", "evidence", "observed", "by"} <= set(note):
-            raise Rejected("format", "a line without a known key, or a missing one")
+        note = parse(text)
+        # Written back, a note must be the same text: no line twice, none out of place, none without a key.
+        if compose(note) != text or "" in note or not {"status", "name", "does", "evidence", "observed", "by"} <= set(note) \
+                or set(note) - {"status", "name", "does", "evidence", "observed", "by", "carried"}:
+            raise Rejected("format", "a line that has no place here, or one that is missing")
+        if not re.fullmatch(r"(worker-\d{1,4}|lead)", note["by"]) or not re.fullmatch(SPOTS, note.get("carried", "session 1 artifact 1 bytes 1-1")):
+            raise Rejected("format", "the author or the carried citation has another form")
         if note["evidence"] != cite(module, function):
             raise Rejected("citation", f"the cited bytes are not function {function}")
-        claimed = re.fullmatch(r"stream (\d+) handler x(\d+)", note["observed"])
-        if claimed and (module.site is None or claimed[1] != module.site["stream"]
-                        or int(claimed[2]) != module.observed.get(function, 0)):
-            raise Rejected("observation", f"the recording chose this handler {module.observed.get(function, 0)} times")
-        # Equal, unequal both ways, and zero on top, so a comparison or a branch goes both ways.
-        big, small = self.random.randrange(1 << 20, 1 << 31), self.random.randrange(5, 31)
-        tried = 0
-        for stack, operand in (([9, big, small], 4 * self.random.randrange(1, 90)), ([9, small, big], small * 4),
-                               ([9, small, small], small), ([9, big, 0], 8)):
+        if note["observed"] != observation(module, function):
+            raise Rejected("observation", f"the recording says: {observation(module, function)}")
+        for stack, operand in self.states("mem[k" in note["does"]):
             try:
                 self.run(module, function, note["does"], stack, operand)
-                tried += 1
-            except Undefined:
-                continue
             except ValueError as error:
                 raise Rejected("format", str(error)) from error
-        if not tried:
-            raise Rejected("run", "no test state has a value for this effect")
+        # After the run, so the effect that decides the name is a tested one.
+        if note["name"] != name_for(note["does"], function):
+            raise Rejected("name", f"the tested effect is called {name_for(note['does'], function)}")
+
+    def states(self, operand_is_address: bool) -> list[tuple[list[int], int]]:
+        """Stacks and operands. Each edge pair is (under, top) of the stack, and turned round (top, operand).
+
+        The operand of the first four has nothing to do with the stack, so taking one for the other shows."""
+        big, small = self.random.randrange(1 << 20, 1 << 31), self.random.randrange(5, 31)
+        states = [([9, left, right], self.random.randrange(33, 1 << 20))
+                  for left, right in ((big, small), (small, big), (small, small), (big, 0))]
+        states += [([9, big, small], small)] + [([9, left, right], left) for left, right in EDGES]
+        return [(stack, 4 * (index + 2)) for index, (stack, _) in enumerate(states)] if operand_is_address else states
+
+    def beginning(self, module: Module, function: int) -> bytes:
+        """Memory 0 before a call. One unit of fuel stops the function before it can store anything."""
+        if self.start is None:
+            def ask(length: int) -> dict:
+                return self.call("run_wasm_function", body={
+                    "artifact_id": module.artifact, "sha256": module.sha256, "confirm_offline_execution": True,
+                    "function_index": function, "limits": {"fuel": 1}, "memory_reads": [{"offset": 0, "length": length}]})
+            answer = ask(65536 * ask(1)["memory_pages_after"])
+            if answer["outcome"]["status"] != "fuel_exhausted":
+                raise RuntimeError("the function ran on one unit of fuel, so its first memory is not known")
+            text, start = "", 0
+            while start is not None:
+                page = self.call("get_wasm_run_memory", run_id=answer["run_id"], read=0, start=start, length=32768)
+                text, start = text + page["hex"], page["next_start"]
+            self.start = bytes.fromhex(text)
+        return self.start
 
     def run(self, module: Module, function: int, does: str, stack: list[int], operand: int) -> None:
-        """Runs the function offline from one state and compares all the claim speaks of."""
+        """Runs the function offline from one state and compares the whole of memory with the claim."""
         pc, sp, stop = (self.machine[key] for key in ("pc", "sp", "stop"))
-        cells = {int(at): self.random.randrange(1, WORD) for at in re.findall(r"mem\[(\d+)\]", does)}
-        cells |= {operand + int(at): self.random.randrange(1, WORD) for at in re.findall(r"mem\[k \+ (\d+)\]", does)}
-        after = predict(does, State(SPARE, stack, cells), operand)
-
-        def words(*values: int) -> str:
-            return struct.pack(f"<{len(values)}I", *values).hex()
         bottom = SPARE + 1024
-        writes = {pc: words(SPARE), sp: words(bottom + 4 * len(stack)), stop: words(0),
-                  SPARE: words(operand, 0xAAAA, 0xBBBB), bottom: words(*stack),
-                  **{at: words(value) for at, value in cells.items()}}
-        wanted = {"the program counter": (pc, words(after.pc)), "the stack depth": (sp, words(bottom + 4 * len(after.stack))),
-                  "the stop flag": (stop, words(int(after.stopped))),
-                  **{f"memory at {at}": (at, words(value)) for at, value in after.memory.items()}}
-        if after.stack:
-            wanted["the stack"] = (bottom, words(*after.stack))
+        image = bytearray(self.beginning(module, function))
+        # No zeros where the machine lives: a store of zero, or a read the claim does not name, has to show.
+        noise = self.random.randbytes(1024)
+        # In order: the machine's own words go on top of the noise.
+        writes = [(0, noise), (pc, words(SPARE)), (sp, words(bottom + 4 * len(stack))), (stop, words(0)),
+                  (SPARE, words(operand, 0xAAAA, 0xBBBB)), (bottom, words(*stack))]
+
+        def put(at: int, data: bytes) -> None:
+            image[at:at + len(data)] = data
+        for at, data in writes:
+            put(at, data)
+        first = bytes(image)
+
+        def word(address: int) -> int:
+            if address + 4 > len(first):
+                raise Undefined("outside memory")
+            return int.from_bytes(first[address:address + 4], "little")
+        try:
+            after = predict(does, State(SPARE, stack, read=word), operand)
+        except Undefined:
+            after = None
+        wanted, quiet = {}, []
+        if after:
+            wanted = {"the program counter": (pc, words(after.pc)), "the stack depth": (sp, words(bottom + 4 * len(after.stack))),
+                      "the stop flag": (stop, words(int(after.stopped))),
+                      **{f"memory at {at}": (at, words(value)) for at, value in after.memory.items()}}
+            if after.stack:
+                wanted["the stack"] = (bottom, words(*after.stack))
+            # Allowed to differ: what was popped and lies above the top, and for a handler the helpers' scratch words.
+            free = [(at, at + 4) for at in self.machine["scratch"] if function not in module.helpers and at not in after.memory]
+            free.append((bottom + 4 * len(after.stack), bottom + 4 * max(len(stack), len(after.stack))))
+            for at, data in wanted.values():
+                put(at, data)
+            edge = 0
+            for start, end in [*sorted(free), (len(image), len(image))]:
+                if start > edge:
+                    quiet.append((edge, start))
+                edge = max(edge, end)
         # Only the calls the claim names get a stub, so another one traps.
         stubs = [{"module": name.split(".")[0], "field": name.split(".")[1], "results": []}
-                 for name in set(re.findall(r"call (\S+)", does))]
+                 for name in set(re.findall(r"call (\S+?\.\S+?)(?:;|$)", does))]
         answer = self.call("run_wasm_function", body={
             "artifact_id": module.artifact, "sha256": module.sha256, "confirm_offline_execution": True,
             "function_index": function, "imports": stubs,
-            "memory_writes": [{"offset": at, "hex": data} for at, data in writes.items()],
-            "memory_reads": [{"offset": at, "length": len(data) // 2} for at, data in wanted.values()],
-            "expect": {"memory": [{"read": index, "hex": data} for index, (_, data) in enumerate(wanted.values())]}})
-        if answer["outcome"]["status"] != "returned":
-            raise Rejected("run", f"the function ended with {answer['outcome']['status']}")
+            "memory_writes": [{"offset": at, "hex": data.hex()} for at, data in writes],
+            "memory_reads": [{"offset": at, "length": len(data)} for at, data in wanted.values()]
+            + [{"offset": start, "length": end - start} for start, end in quiet],
+            "expect": {"memory": [{"read": index, "hex": data.hex()} for index, (_, data) in enumerate(wanted.values())]}})
+        status = answer["outcome"]["status"]
+        if (status == "returned") != (after is not None) or status not in ("returned", "trap"):
+            raise Rejected("run", f"the function ended with {status}")
+        if after is None:
+            return
         wrong = [name for name, row in zip(wanted, answer["expectation"]["memory"]) if not row["match"]]
         if answer["import_calls_total"] != after.calls:
             wrong.append("the calls out")
+        # Everything else is compared by digest, so a large memory costs no large answer.
+        if not wrong and any(row["sha256"] != hashlib.sha256(image[start:end]).hexdigest()
+                             for (start, end), row in zip(quiet, answer["memory_reads"][len(wanted):])):
+            wrong.append("memory the note does not name")
         if wrong:
             raise Rejected("run", f"{' and '.join(wrong)} came out different")
 
     def walk(self, module: Module, program: str) -> dict:
-        """Runs the captured program through the accepted notes and compares every step with the recording.
+        """Follows the captured program through the accepted notes and compares the order with the recording.
 
-        This is the check no single claim can pass by luck: one wrong note takes the walk off the recorded order.
+        It shows that the notes account for the length of every instruction and for every jump the program
+        took. It does not show what a handler computes: a wrong value matters here only when it decides a
+        jump. The recording holds no values, so the offline runs are the only test of the effects.
         Where the program sat in memory is not in the artifact, so each base that a jump allows is tried."""
         text = self.call("get_artifact_text", artifact_id=program, encoding="hex", length=32768)["text"]
         words = [value for value, in struct.iter_unpack("<I", bytes.fromhex(text))]
@@ -503,6 +713,7 @@ class Reviewer(Role):
             if page["exhausted"]:
                 break
             cursor = {"cursor": page["next_cursor"]}
+        self.check_dispatcher(module)
         effects = {function: parse(row["analyst_comment"]) for function, row in self.notes(module, "commented").items()}
         effects = {function: note["does"] for function, note in effects.items() if note.get("status") == "accepted"}
         jump = next((at for at, function in enumerate(order) if effects.get(function) == "jump k"), None)
@@ -514,13 +725,31 @@ class Reviewer(Role):
                 best = (steps, why)
             if why is None:
                 break
-        result = {"steps": len(order), "agree": best[0], "stopped": best[1]}
+        result = {"steps": len(order), "in_order": best[0], "stopped": best[1]}
         if best[1] is None:
             row = self.notes(module)[module.dispatcher]
             note = parse(row["analyst_comment"])
-            note.update(status="accepted", review=f"the captured program follows all {len(order)} recorded steps")
-            self.write(module, [entry(module.dispatcher, row["analyst_comment"], compose(note))])
+            note.update(status="accepted", review=f"the notes give the order of all {len(order)} recorded steps, not their values")
+            if self.write(module, [entry(module.dispatcher, row["analyst_comment"], compose(note), name=note["name"],
+                                         expected_name=row.get("analyst_name"))]):
+                self.board.problems.append("the dispatcher's note changed during review")
         return result
+
+    def check_dispatcher(self, brief: Module) -> None:
+        """The dispatcher's note has its own fixed lines. Every handler that ran as described tested its addresses."""
+        module = self.look(brief)
+        text = self.notes(module)[module.dispatcher]["analyst_comment"]
+        note = parse(text)
+        used = {int(at) for function, row in self.notes(module, "commented").items() if function in module.helpers
+                for at in re.findall(r"mem\[(\d+)\]", parse(row["analyst_comment"]).get("does", ""))}
+        listed = note.get("handlers", "")
+        if (compose(note) != text or note.get("name") != "vm_dispatch" or note.get("does") != DISPATCHES
+                or note.get("evidence") != cite(module, module.dispatcher) or note.get("observed") != dispatches(module)
+                or not re.fullmatch(r"worker-\d{1,4}", note.get("by", "")) or not re.fullmatch(r"\d+( \d+)*", listed)
+                or set(note) != {"status", "name", "does", "machine", "handlers", "evidence", "observed", "by"}
+                or not set(module.observed) <= set(map(int, listed.split(" "))) <= set(module.ranges)
+                or not set(read_machine(note["machine"])["scratch"]) <= used):
+            self.board.problems.append("the dispatcher's note does not hold")
 
 
 def follow(words: list[int], order: list[int | None], effects: dict[int, str], base: int) -> tuple[int, str | None]:
@@ -568,11 +797,11 @@ def _team(backend: Backend, board: Board, lead: Lead, module: Module, workers: i
         return start(Worker(backend, board, number, think), lambda role: role.work(module))
     reviewer = start(Reviewer(backend, board, seed), lambda role: role.review(module, finished))
     team = [hire(number) for number in range(1, workers + 1)]
-    while any(thread.is_alive() for thread in team) or died:
-        # At once and not at the end: every other worker may be waiting for what the dead one had claimed.
-        while died:
-            board.count("workers that died")
-            lead.take_back(module, died.pop())
+    while any(thread.is_alive() for thread in team) or died or board.quiet:
+        # At once and not at the end: every other worker may be waiting for what the silent one had claimed.
+        while died or board.quiet:
+            board.count("workers that died" if died else "workers that went quiet")
+            lead.take_back(module, died.pop() if died else board.quiet.pop())
             team.append(hire(len(team) + 1))
         time.sleep(POLL)
     finished.set()
@@ -589,12 +818,34 @@ def expected_names(vm: owned_vm.Vm, changed: bool) -> dict[int, str]:
 
 
 def score(lead: Lead, module: Module, vm: owned_vm.Vm, changed: bool) -> dict:
-    rows = lead.notes(module)
-    right = expected_names(vm, changed)
-    statuses = Counter(parse(rows.get(function, {}).get("analyst_comment")).get("status", "none") for function in right)
+    rows, right = lead.notes(module), expected_names(vm, changed)
+    notes = {function: parse(row.get("analyst_comment")) for function, row in rows.items()}
+    # A name in readable code must be the one of a tested note, in the handlers and everywhere else.
+    untested = [function for function, row in rows.items() if row.get("analyst_name") and not (
+        notes[function].get("status") in ("accepted", "offline") and notes[function].get("name") == row["analyst_name"])]
     return {"handlers": len(right), "named": sum(1 for f in right if rows.get(f, {}).get("analyst_name")),
             "right": sum(1 for f, name in right.items() if rows.get(f, {}).get("analyst_name") == name),
-            "status": dict(statuses)}
+            "status": dict(Counter(notes.get(function, {}).get("status", "none") for function in right)),
+            "names_without_a_test": untested}
+
+
+def judged(board: Board) -> tuple[dict[str, dict[str, int]], list[str], list[dict]]:
+    """For each kind of fault how many were planted and caught, the ones missed, and right notes rejected."""
+    left, kinds, missed = list(board.rejected), {}, []
+    store = {"pasted credential": "pasted credential refused by the store", "worker dies with a claim": "claims taken back",
+             "worker returns after its claim was given away": "late note refused by the store"}
+    for name, function in board.made.items():
+        fault = FAULTS[name]
+        found = next((row for row in left if row["function"] == function and row["check"] == fault.check), None)
+        if found:
+            left.remove(found)
+        caught = found is not None if fault.check else board.events[store[name]] > 0
+        row = kinds.setdefault(fault.kind, {"planted": 0, "caught": 0})
+        row["planted"] += 1
+        row["caught"] += caught
+        if not caught:
+            missed.append(name)
+    return kinds, missed, left
 
 
 def run(backend: Backend, builds: list[owned_vm.Vm], workers: int, *, think: float = 0, seed: int = 1,
@@ -616,11 +867,11 @@ def run(backend: Backend, builds: list[owned_vm.Vm], workers: int, *, think: flo
         carried = lead.carry(old, new)
         _team(backend, board, lead, new, workers, think, seed + 1)
         result |= {"carried": carried, "build_b": score(lead, new, builds[1], True)}
-    checks = Counter(row["check"] for row in board.rejected)
-    expected = Counter(FAULTS[fault] for fault in board.made if FAULTS[fault])
+    kinds, missed, wrongly = judged(board)
     return result | {
-        "faults_made": board.made, "rejected": dict(checks), "rejections": board.rejected, "faults_missed": dict(expected - checks), "right_claims_rejected": dict(checks - expected),
-        "events": dict(board.events), "calls": sum(board.calls.values()), "calls_by_tool": dict(board.calls),
+        "faults": kinds, "faults_missed": missed, "faults_not_planted": board.faults, "rejections": board.rejected,
+        "right_claims_rejected": wrongly, "events": dict(board.events), "calls": sum(board.calls.values()),
+        "calls_by_tool": dict(board.calls),
         "seconds": {"survey": round(surveyed - started, 2), "build_a": round(first - surveyed, 2),
                     "build_b": round(time.monotonic() - first, 2)},
         "partial": board.partial, "problems": board.problems,
@@ -628,9 +879,8 @@ def run(backend: Backend, builds: list[owned_vm.Vm], workers: int, *, think: flo
 
 
 def holds(report: dict) -> bool:
-    """Every handler named rightly in both builds, every fault found, nothing right rejected, the walk whole."""
-    return (not report["problems"] and not report["faults_missed"] and not report["right_claims_rejected"]
-            and report["walk"]["stopped"] is None
-            and all(report[title]["right"] == report[title]["handlers"] for title in ("build_a", "build_b"))
-            and set(report["build_a"]["status"]) <= {"accepted", "offline"}
-            and set(report["build_b"]["status"]) <= {"accepted", "offline"})
+    """Every handler named rightly in both builds, every fault found, nothing right rejected, the order explained."""
+    return (not report["problems"] and not report["faults_missed"] and not report["faults_not_planted"]
+            and not report["right_claims_rejected"] and report["walk"]["stopped"] is None
+            and all(report[title]["right"] == report[title]["handlers"] and not report[title]["names_without_a_test"]
+                    and set(report[title]["status"]) <= {"accepted", "offline"} for title in ("build_a", "build_b")))

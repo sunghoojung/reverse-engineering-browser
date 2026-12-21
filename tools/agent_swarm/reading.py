@@ -13,24 +13,70 @@ A claim's `does:` line uses these words, separated by `; `:
     mem[E] = F         F written at an address outside the stack; mem[E] in an expression reads one
     jump E             the program goes on at address E
     if E jump F else next
-    call MODULE.NAME   a call of the page, before or after which nothing else happens
+    call MODULE.NAME   a call of the page
     stop               the machine's stop flag set
+
+Every operation has its own parentheses, as in `((s1 ^ 7) * 9)`. The operators
+are those of the readable code: `<`, `/`, `%` and `>>` are signed, `<u`, `/u`,
+`%u` and `>>>` are not. A name in a claim says the same with `_s` or `_u`.
 """
 
 from __future__ import annotations
 
-import ast
+from collections.abc import Callable
 from dataclasses import dataclass, field
 import re
 
 WORD = 0xFFFF_FFFF
-OPERATORS = {"+": "+", "-": "-", "*": "*", "/u": "/", "%u": "%", "&": "&", "|": "|", "^": "^", ">>>": ">>", "<<": "<<",
-             "==": "==", "!=": "!=", "<u": "<", ">u": ">"}
-TOKEN = re.compile(r"\s*(i32\.load|\d+|t\d+|offset|/u|%u|<u|>u|>>>|<<|==|!=|[-+*&|^(),])")
 
 
 class Undefined(Exception):
     """The claimed effect has no value in this state: a division by zero, which the machine traps on."""
+
+
+def _signed(value: int) -> int:
+    return value - (1 << 32) if value >= 1 << 31 else value
+
+
+def _divide(left: int, right: int) -> int:
+    """Signed, rounded toward zero, with the two traps of i32.div_s."""
+    if right == 0 or (left, right) == (1 << 31, WORD):
+        raise Undefined("no quotient")
+    size = abs(_signed(left)) // abs(_signed(right))
+    return size if (left ^ right) < 1 << 31 else -size
+
+
+def _remainder(left: int, right: int) -> int:
+    if right == 0:
+        raise Undefined("no remainder")
+    size = abs(_signed(left)) % abs(_signed(right))
+    return size if left < 1 << 31 else -size
+
+
+def _unsigned(operation):
+    def apply(left: int, right: int) -> int:
+        if right == 0:
+            raise Undefined("a division by zero")
+        return operation(left, right)
+    return apply
+
+
+# The readable code's operator, the word for it in a name, and what it gives.
+OPERATORS = {
+    "+": ("add", lambda a, b: a + b), "-": ("sub", lambda a, b: a - b), "*": ("mul", lambda a, b: a * b),
+    "/": ("div_s", _divide), "/u": ("div_u", _unsigned(lambda a, b: a // b)),
+    "%": ("rem_s", _remainder), "%u": ("rem_u", _unsigned(lambda a, b: a % b)),
+    "&": ("and", lambda a, b: a & b), "|": ("or", lambda a, b: a | b), "^": ("xor", lambda a, b: a ^ b),
+    "<<": ("shl", lambda a, b: a << (b & 31)), ">>": ("shr_s", lambda a, b: _signed(a) >> (b & 31)),
+    ">>>": ("shr_u", lambda a, b: a >> (b & 31)), "==": ("eq", lambda a, b: a == b), "!=": ("ne", lambda a, b: a != b),
+    "<": ("lt_s", lambda a, b: _signed(a) < _signed(b)), "<u": ("lt_u", lambda a, b: a < b),
+    ">": ("gt_s", lambda a, b: _signed(a) > _signed(b)), ">u": ("gt_u", lambda a, b: a > b),
+    "<=": ("le_s", lambda a, b: _signed(a) <= _signed(b)), "<=u": ("le_u", lambda a, b: a <= b),
+    ">=": ("ge_s", lambda a, b: _signed(a) >= _signed(b)), ">=u": ("ge_u", lambda a, b: a >= b),
+}
+_SIGNS = "|".join(re.escape(sign) for sign in sorted(OPERATORS, key=len, reverse=True))
+TOKEN = re.compile(rf"\s*(i32\.load|\d+|t\d+|offset|{_SIGNS}|[(),])")
+WORDS = re.compile(rf"\s*(\d+|k|s\d+|mem|{_SIGNS}|[()\[\]])")
 
 
 class Unclear(Exception):
@@ -164,7 +210,7 @@ class Reader:
             right, tokens = self._operand(tokens[1:], temporaries)
             if left[0] in ("pc", "sp") and right[0] == "value" and right[1].isdigit() and sign in "+-":
                 return (left[0], left[1] + int(right[1]) * (1 if sign == "+" else -1)), tokens
-            return ("value", f"({self._text(left)} {OPERATORS[sign]} {self._text(right)})"), tokens
+            return ("value", f"({self._text(left)} {sign} {self._text(right)})"), tokens
         return left, tokens
 
     def _operand(self, tokens: list[str], temporaries: dict) -> tuple[tuple, list[str]]:
@@ -185,11 +231,9 @@ class Reader:
         raise Unclear(f"no words for: {head}")
 
 
-NAMES = {"+": "add", "-": "sub", "*": "mul", "/": "div", "%": "rem", "&": "and", "|": "or", "^": "xor", "<<": "shl",
-         ">>": "shr", "==": "eq", "!=": "ne", "<": "lt", ">": "gt"}
 SHAPES = [
-    (r"pop 2; push \(s2 (\S+) s1\)", lambda m: f"op_{NAMES[m[1]]}"),
-    (r"words 1; pop 1; push \(s1 (\S+) k\)", lambda m: f"op_{NAMES[m[1]]}_const"),
+    (r"pop 2; push \(s2 (\S+) s1\)", lambda m: f"op_{OPERATORS[m[1]][0]}"),
+    (r"words 1; pop 1; push \(s1 (\S+) k\)", lambda m: f"op_{OPERATORS[m[1]][0]}_const"),
     (r"pop 1; push \(\(s1 \^ (\d+)\) \* \d+\)", lambda m: f"op_mix_{int(m[1]):x}"),
     (r"words 1; push k", lambda m: "op_push_const"),
     (r"pop 1; push s1; push s1", lambda m: "op_dup"),
@@ -212,75 +256,96 @@ def name_for(does: str, function: int) -> str:
                 f"op_other_f{function}")
 
 
-def _evaluate(text: str, values: dict[str, int], memory: dict[int, int]) -> int:
-    """An expression of the claim's words over 32-bit numbers."""
-    def visit(node) -> int:
-        if isinstance(node, ast.Constant) and type(node.value) is int:
-            return node.value & WORD
-        if isinstance(node, ast.Name) and node.id in values:
-            return values[node.id]
-        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Name) and node.value.id == "mem":
-            return memory.get(visit(node.slice), 0)
-        if isinstance(node, ast.BinOp):
-            left, right, kind = visit(node.left), visit(node.right), type(node.op).__name__
-            if kind in ("Div", "Mod"):
-                if right == 0:
-                    raise Undefined(text)
-                return left // right if kind == "Div" else left % right
-            results = {"Add": left + right, "Sub": left - right, "Mult": left * right, "BitAnd": left & right,
-                       "BitOr": left | right, "BitXor": left ^ right, "RShift": left >> (right & 31),
-                       "LShift": left << (right & 31)}
-            if kind in results:
-                return results[kind] & WORD
-        if isinstance(node, ast.Compare) and len(node.ops) == 1:
-            left, right = visit(node.left), visit(node.comparators[0])
-            results = {"Eq": left == right, "NotEq": left != right, "Lt": left < right, "Gt": left > right}
-            if type(node.ops[0]).__name__ in results:
-                return int(results[type(node.ops[0]).__name__])
-        raise ValueError(f"not a word of a claim: {text}")
-    try:
-        return visit(ast.parse(text, mode="eval").body)
-    except SyntaxError as error:
-        raise ValueError(f"not a word of a claim: {text}") from error
-
-
 @dataclass
 class State:
-    """The machine before or after one instruction. `memory` holds words outside the stack."""
+    """The machine before or after one instruction. `memory` holds the words written so far outside
+    the stack, and `read` gives the word at any other address."""
 
     pc: int
     stack: list[int]
     memory: dict[int, int] = field(default_factory=dict)
     stopped: bool = False
     calls: int = 0
+    read: Callable[[int], int] = lambda address: 0
+
+    def word(self, address: int) -> int:
+        return self.memory[address] if address in self.memory else self.read(address)
+
+
+def _evaluate(text: str, values: dict[str, int], state: State) -> int:
+    """An expression of the claim's words over 32-bit numbers."""
+    tokens, at = [], 0
+    while at < len(text):
+        match = WORDS.match(text, at)
+        if not match:
+            raise ValueError("a word no claim has")
+        tokens.append(match[1])
+        at = match.end()
+    tokens.reverse()
+
+    def take(wanted: str) -> None:
+        if not tokens or tokens.pop() != wanted:
+            raise ValueError("an expression that does not close")
+
+    def operand(depth: int = 0) -> int:
+        if not tokens or depth > 40:
+            raise ValueError("an expression that does not end")
+        head = tokens.pop()
+        if head.isdigit() and int(head) <= WORD:
+            return int(head)
+        if head == "mem":
+            take("[")
+            address = binary(depth + 1)
+            take("]")
+            return state.word(address)
+        if head == "(":
+            value = binary(depth + 1)
+            take(")")
+            return value
+        if head not in values:
+            raise ValueError("a value the machine does not have here")
+        return values[head]
+
+    def binary(depth: int) -> int:
+        left = operand(depth)
+        if tokens and tokens[-1] in OPERATORS:
+            apply = OPERATORS[tokens.pop()][1]
+            left = int(apply(left, operand(depth))) & WORD
+        return left
+    value = operand()
+    if tokens:
+        raise ValueError("an operation without parentheses")
+    return value
 
 
 def predict(does: str, before: State, operand: int) -> State:
-    """The state after the claimed effect. ValueError for words with no meaning, Undefined for a trap."""
+    """The state after the claimed effect. ValueError for words with no meaning, Undefined for a trap.
+
+    An error never repeats the claim: its text may be something that must not be passed on."""
     values = {"k": operand, **{f"s{depth}": value for depth, value in enumerate(reversed(before.stack), 1)}}
-    after = State(before.pc, list(before.stack), dict(before.memory), before.stopped, before.calls)
+    after = State(before.pc, list(before.stack), dict(before.memory), before.stopped, before.calls, before.read)
 
     def number(text: str) -> int:
-        return _evaluate(text, values, before.memory)
+        return _evaluate(text, values, before)
     for part in (does.split("; ") if does != "nothing" else []):
-        if match := re.fullmatch(r"words (\d+)", part):
+        if match := re.fullmatch(r"words ([1-9])", part):
             after.pc += 4 * int(match[1])
-        elif match := re.fullmatch(r"pop (\d+)", part):
+        elif match := re.fullmatch(r"pop ([1-9])", part):
             if int(match[1]) > len(after.stack):
-                raise ValueError(f"{part}, with {len(after.stack)} values on the stack")
+                raise ValueError("more values popped than the stack has")
             del after.stack[len(after.stack) - int(match[1]):]
         elif match := re.fullmatch(r"push (.+)", part):
             after.stack.append(number(match[1]))
         elif match := re.fullmatch(r"mem\[(.+?)\] = (.+)", part):
-            after.memory[number(match[1])] = number(match[2])
+            after.memory[number(f"({match[1]})")] = number(match[2])
         elif match := re.fullmatch(r"jump (.+)", part):
             after.pc = number(match[1])
         elif match := re.fullmatch(r"if (.+) jump (.+) else next", part):
             after.pc = number(match[2]) if number(match[1]) else before.pc + 4
-        elif re.fullmatch(r"call \S+", part):
+        elif re.fullmatch(r"call [A-Za-z_]\w*\.[A-Za-z_]\w*", part):
             after.calls += 1
         elif part == "stop":
             after.stopped = True
         else:
-            raise ValueError(f"not a word of a claim: {part}")
+            raise ValueError("a part no claim has")
     return after

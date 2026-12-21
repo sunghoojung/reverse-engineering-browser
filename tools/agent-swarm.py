@@ -54,12 +54,14 @@ def print_playbook(report: dict) -> None:
         row = report[title]
         print(f"  {title}: {row['named']} of {row['handlers']} handlers named, {row['right']} rightly, {row['status']}")
     walk = report["walk"]
-    print(f"  captured program against the recording: {walk['agree']} of {walk['steps']} steps agree"
+    print(f"  order of the captured program: {walk['in_order']} of {walk['steps']} recorded steps (no values are compared)"
           + (f", stopped: {walk['stopped']}" if walk["stopped"] else ""))
     print(f"  carried to the next build: {report['carried']['copied']}, left out {report['carried']['skipped']}")
+    for kind, row in report["faults"].items():
+        print(f"  planted, {kind}: {row['caught']} of {row['planted']} caught")
     for row in report["rejections"]:
         print(f"  rejected f{row['function']}: {row['why']}")
-    for name in ("events", "faults_missed", "right_claims_rejected", "partial", "problems"):
+    for name in ("events", "faults_missed", "faults_not_planted", "right_claims_rejected", "partial", "problems"):
         if report[name]:
             print(f"  {name.replace('_', ' ')}: {report[name]}")
 

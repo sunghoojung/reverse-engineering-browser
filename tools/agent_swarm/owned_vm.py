@@ -32,8 +32,8 @@ LOCALS, STACK, CODE = 64, 1024, 4096
 SESSION = "7"
 MODULE_A, BYTECODE, MODULE_B = "1", "2", "3"
 # The operators a handler may apply to the two values it popped.
-OPERATORS = {"add": 0x6A, "sub": 0x6B, "mul": 0x6C, "div": 0x6E, "rem": 0x70, "and": 0x71, "xor": 0x73,
-             "shr": 0x76, "eq": 0x46, "ne": 0x47, "lt": 0x49, "gt": 0x4B}
+OPERATORS = {"add": 0x6A, "sub": 0x6B, "mul": 0x6C, "div_u": 0x6E, "rem_u": 0x70, "and": 0x71, "xor": 0x73,
+             "shr_u": 0x76, "eq": 0x46, "ne": 0x47, "lt_u": 0x49, "gt_u": 0x4B, "div_s": 0x6D, "shr_s": 0x75, "lt_s": 0x48}
 # A build of another program gives these handlers another constant, so they change and the rest do not.
 CHANGED_IN_B = {"mix_0", "mix_1"}
 
@@ -284,7 +284,7 @@ def _program(vm: Vm) -> list[int]:
 
 def never_run() -> set[str]:
     """Handlers the program holds no use of, so nothing observed can back a claim about them."""
-    return {"gt", "gt_const", "rem_const", "eq_const"}
+    return {"gt_u", "gt_u_const", "rem_u_const", "eq_const"}
 
 
 def record(vm: Vm) -> tuple[list[int], int]:

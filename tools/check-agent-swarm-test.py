@@ -7,6 +7,7 @@ shown a broken state here, because a check that cannot fail proves nothing.
 
 from __future__ import annotations
 
+from collections import Counter
 import contextlib
 import fcntl
 from pathlib import Path
@@ -18,7 +19,7 @@ import unittest
 
 from agent_swarm import owned_vm, playbook, stress
 from agent_swarm.backend import Backend
-from agent_swarm.reading import State, Undefined, predict
+from agent_swarm.reading import WORD, State, Undefined, name_for, predict
 from vmre_kit.mcp import TARGET, Client
 
 
@@ -61,13 +62,39 @@ class Words(unittest.TestCase):
                                 ("pop 1; if (s1 == 0) jump k else next", 104, [7]), ("nothing", 100, [7, 3])):
             after = predict(does, before, 8)
             self.assertEqual((after.pc, after.stack), (pc, stack), does)
-        self.assertEqual(before, State(100, [7, 3], {72: 5}))
+        self.assertEqual((before.pc, before.stack, before.memory), (100, [7, 3], {72: 5}))
         self.assertEqual(predict("words 1; pop 1; mem[k + 64] = s1", before, 8).memory, {72: 3})
-        with self.assertRaises(Undefined):
-            predict("pop 2; push (s2 / s1)", State(0, [1, 0]), 0)
-        for text in ("adds them", "push __import__('os')", "push s9", "pop 5", "push (s1", "push s1.real"):
-            with self.assertRaises(ValueError, msg=text):
+        for does in ("pop 2; push (s2 /u s1)", "pop 2; push (s2 / s1)", "pop 2; push (s2 % s1)"):
+            with self.assertRaises(Undefined):
+                predict(does, State(0, [1, 0]), 0)
+        for text in ("adds them", "push __import__('os')", "push s9", "pop 5", "push (s1", "push s1.real", "push s1 + s2",
+                     "words 1; ", "push 99999999999", "call a.b(c)", "push " + "(" * 5000):
+            with self.assertRaises(ValueError, msg=text[:40]) as caught:
                 predict(text, before, 8)
+            self.assertNotIn(text, str(caught.exception))
+
+    def test_signed_and_unsigned_are_different_words(self) -> None:
+        minus, least = 0xFFFFFFFB, 1 << 31
+        for expression, value in (("(s2 < s1)", 1), ("(s2 <u s1)", 0), ("(s2 > s1)", 0), ("(s2 >u s1)", 1), ("(s2 / s1)", 0xFFFFFFFE),
+                                  ("(s2 /u s1)", minus // 2), ("(s2 % s1)", WORD), ("(s2 %u s1)", 1), ("(s2 >> s1)", 0xFFFFFFFE),
+                                  ("(s2 >>> s1)", minus >> 2), ("(s2 <= s1)", 1), ("(s2 >=u s1)", 1)):
+            self.assertEqual(predict(f"push {expression}", State(0, [minus, 2]), 0).stack[-1], value, expression)
+        with self.assertRaises(Undefined):
+            predict("push (s2 / s1)", State(0, [least, WORD]), 0)
+        self.assertEqual(predict("push (s2 % s1)", State(0, [least, WORD]), 0).stack[-1], 0)
+
+    def test_the_order_check_says_nothing_about_values(self) -> None:
+        """Its limit, kept here so nobody calls it a check of the effects again."""
+        words, order = [5, 40, 5, 41, 6, 9], [1, 1, 2, 3]
+        notes = {1: "words 1; push k", 2: "pop 2; push (s2 + s1)", 3: "stop"}
+        for effect in ("pop 2; push (s2 + s1)", "pop 2; push (s2 * s1)", "nothing"):
+            self.assertEqual(playbook.follow(words, order, {**notes, 2: effect}, 400), (4, None))
+
+    def test_a_lost_claim_does_not_use_up_the_only_function_a_fault_fits(self) -> None:
+        board = playbook.Board(["worker dies with a claim", "swapped operands", "wrong byte range"])
+        self.assertTrue(board.take("worker dies with a claim", 7))
+        self.assertEqual(board.plant("words 1; pop 2; push (s2 - s1)", True, 7), "swapped operands")
+        self.assertIsNone(board.plant("words 1; pop 2; push (s2 - s1)", True, 7))
 
     def test_a_walk_stops_at_the_first_step_the_notes_cannot_explain(self) -> None:
         words, order = [5, 40, 6, 9], [1, 2, 3]
@@ -130,33 +157,110 @@ class OnABackend(unittest.TestCase):
     def test_the_playbook_names_every_handler_and_the_review_finds_every_fault(self) -> None:
         report = playbook.run(self.backend, self.builds, 3)
         self.assertTrue(playbook.holds(report), report)
-        self.assertEqual(sorted(report["faults_made"]), sorted(playbook.FAULTS))
-        self.assertEqual(report["rejected"], {"run": 2, "citation": 1, "observation": 1, "format": 1})
+        self.assertEqual({kind: row["planted"] for kind, row in report["faults"].items()},
+                         dict(Counter(fault.kind for fault in playbook.FAULTS.values())))
         never = len(owned_vm.never_run())
-        self.assertEqual(report["build_a"]["status"], {"accepted": 42 - never, "offline": never})
-        self.assertEqual(report["build_b"]["status"], {"offline": 42})
-        self.assertEqual(report["walk"]["agree"], self.facts["dispatches"])
-        self.assertEqual(report["events"]["claims taken back"], 1)
-        self.assertEqual(report["events"]["pasted credential refused by the store"], 1)
-        self._a_wrong_effect_is_rejected()
+        count = len(self.builds[0].handlers)
+        self.assertEqual(report["build_a"]["status"], {"accepted": count - never, "offline": never})
+        self.assertEqual(report["build_b"]["status"], {"offline": count})
+        self.assertEqual(report["walk"]["in_order"], self.facts["dispatches"])
 
-    def _a_wrong_effect_is_rejected(self) -> None:
-        """Every third handler's note with another handler's effect, on the session the playbook left."""
+    def modules(self) -> tuple[playbook.Lead, playbook.Reviewer, playbook.Module, playbook.Module]:
+        """A lead and a reviewer at work, with the machine already described."""
         board = playbook.Board([])
-        with playbook.Lead(self.backend, board, "lead", playbook.LEAD) as lead, \
-                playbook.Reviewer(self.backend, board, 5) as reviewer:
-            module = next(module for module in lead.survey() if module.site)
-            rows = lead.notes(module, "commented")
-            notes = {function: playbook.parse(rows[function]["analyst_comment"]) for function in self.builds[0].truth}
-            reviewer.machine = {"pc": owned_vm.PC, "sp": owned_vm.SP, "stop": owned_vm.HALTED}
-            order = sorted(notes)
-            for place in range(0, len(order), 3):
-                function = order[place]
-                note = notes[function]
-                reviewer.check(module, function, note)
-                with self.assertRaises(playbook.Rejected, msg=note["does"]) as caught:
-                    reviewer.check(module, function, {**note, "does": notes[order[place - 1]]["does"]})
-                self.assertEqual(caught.exception.check, "run")
+        lead, reviewer = playbook.Lead(self.backend, board, "lead", playbook.LEAD), playbook.Reviewer(self.backend, board, 5)
+        self.addCleanup(lead.client.close)
+        self.addCleanup(reviewer.client.close)
+        self.backend.wait_for_index(lead.client)
+        found = lead.survey()
+        reviewer.machine = {"pc": owned_vm.PC, "sp": owned_vm.SP, "stop": owned_vm.HALTED,
+                            "scratch": [owned_vm.RIGHT, owned_vm.LEFT, owned_vm.RESULT]}
+        old = next(module for module in found if module.site)
+        return lead, reviewer, old, next(module for module in found if module is not old)
+
+    def function(self, name: str, new: bool = False) -> int:
+        vm = self.builds[new]
+        return {**vm.handlers, **vm.helpers}[name]
+
+    def note(self, module: playbook.Module, handler: str, does: str, **changes) -> dict:
+        function = self.function(handler, module.site is None)
+        return {"status": "proposed", "name": name_for(does, function), "does": does,
+                "evidence": playbook.cite(module, function), "observed": playbook.observation(module, function),
+                "by": "worker-1", **changes}
+
+    def test_a_wrong_note_is_rejected_for_the_right_reason(self) -> None:
+        _, reviewer, module, _ = self.modules()
+        pop = "pop 2; push (s2 {} s1)".format
+        secret = "16 00 00 00 28"
+        ran = playbook.observation(module, self.builds[0].handlers["xor"])
+        right = [("sub", pop("-")), ("lt_s", pop("<")), ("lt_u", pop("<u")), ("shr_s", pop(">>")), ("div_s", pop("/")),
+                 ("gt_u", pop(">u")), ("store_local", "words 1; pop 1; mem[k + 64] = s1"), ("dup", "pop 1; push s1; push s1"),
+                 ("lt_s_const", "words 1; pop 1; push (s1 < k)"), ("div_s_const", "words 1; pop 1; push (s1 / k)"),
+                 ("pop_left", f"pop 1; mem[{owned_vm.LEFT}] = s1"), ("push", f"push mem[{owned_vm.RESULT}]")]
+        wrong = [
+            ("run", "sub", pop("+"), {}), ("run", "lt_s", pop("<u"), {}), ("run", "lt_u", pop("<"), {}),
+            ("run", "shr_s", pop(">>>"), {}), ("run", "div_s", pop("/u"), {}), ("run", "gt_u", pop(">"), {}),
+            ("run", "lt_s_const", "words 1; pop 1; push (s1 <u k)", {}), ("run", "store_local", "words 1; pop 1", {}),
+            ("run", "pop_left", "pop 1", {}), ("run", "push", "push mem[20]", {}), ("run", "div_s_const", pop("/"), {}),
+            ("run", "host_call", "pop 1", {}), ("run", "drop", "nothing", {}),
+            ("name", "xor", pop("^"), {"name": "op_and"}), ("name", "xor", pop("^"), {"name": "op_xor_values"}),
+            ("observation", "xor", pop("^"), {"observed": "the recording chose it 999999 times"}),
+            ("observation", "xor", pop("^"), {"observed": "never chosen in the recording"}),
+            ("observation", "gt_u", pop(">u"), {"observed": ran}),
+            ("observation", "xor", pop("^"), {"observed": f"{ran}; program starts {secret}"}),
+            ("format", "xor", pop("^"), {"by": f"worker-1, program {secret}"}),
+            ("format", "xor", pop("^"), {"carried": secret}), ("format", "xor", pop("^"), {"": secret}),
+            ("format", "xor", pop("^"), {"machine": secret}), ("format", "xor", f"{pop('^')}; {secret}", {}),
+            ("format", "xor", pop("^"), {"by": f"worker-1\nby: {secret}\nby: worker-1"}),
+            ("citation", "xor", pop("^"), {"evidence": "session 7 artifact 1 bytes 1-2"})]
+        for handler, does in right:
+            reviewer.check(module, self.function(handler), playbook.compose(self.note(module, handler, does)))
+        for check, handler, does, changes in wrong:
+            text = playbook.compose(self.note(module, handler, does, **changes))
+            with self.assertRaises(playbook.Rejected, msg=text) as caught:
+                reviewer.check(module, self.function(handler), text)
+            self.assertEqual(caught.exception.check, check, text)
+            self.assertNotIn(secret, str(caught.exception))
+
+    def test_a_rejection_takes_the_name_away_and_keeps_none_of_the_text(self) -> None:
+        lead, reviewer, module, _ = self.modules()
+        function = self.builds[0].handlers["mul"]
+        note = playbook.compose(self.note(module, "mul", "pop 2; push (s2 * s1)", name="op_add_values"))
+        lead.write(module, [playbook.entry(function, None, note, name="op_add_values")])
+        rows = lead.notes(module)
+        reviewer.judge(module, function, rows[function], rows)
+        row = lead.notes(module)[function]
+        self.assertIsNone(row.get("analyst_name"))
+        self.assertEqual(playbook.parse(row["analyst_comment"]), {
+            "status": "rejected", "evidence": playbook.cite(module, function), "review": "name: the tested effect is called op_mul"})
+
+    def test_a_carry_keeps_rejections_and_leaves_live_claims_alone(self) -> None:
+        lead, _, old, new = self.modules()
+        at, there = self.builds[0].handlers, self.builds[1].handlers
+        accepted = playbook.compose(self.note(old, "xor", "pop 2; push (s2 ^ s1)", status="accepted", review="ran as described"))
+        rejected = playbook.compose({"status": "rejected", "evidence": playbook.cite(old, at["sub"]), "review": "run: the stack"})
+        self.assertEqual(lead.write(old, [playbook.entry(at["xor"], None, accepted, name="op_xor"),
+                                          playbook.entry(at["and"], None, accepted, name="op_and"),
+                                          playbook.entry(at["sub"], None, rejected)]), set())
+        claim = playbook.claim_text("worker-9")
+        lead.write(old, [playbook.entry(at["ne"], None, claim)])      # the same words, left over in the old build
+        lead.write(new, [playbook.entry(there["and"], None, claim)])
+        lead.carry(old, new)
+        rows = lead.notes(new)
+        moved = playbook.parse(rows[there["xor"]]["analyst_comment"])
+        self.assertEqual((moved["status"], moved["name"], moved["carried"], moved["evidence"], "review" in moved),
+                         ("proposed", "op_xor", playbook.cite(old, at["xor"]), playbook.cite(new, there["xor"]), False))
+        self.assertIsNone(rows[there["xor"]].get("analyst_name"))
+        self.assertEqual(rows[there["and"]]["analyst_comment"], claim)
+        kept = playbook.parse(rows[there["sub"]]["analyst_comment"])
+        self.assertEqual((kept["status"], kept["review"]), ("rejected", "run: the stack"))
+        self.assertEqual(lead.board.problems, ["the old build still has claims, so its result is not finished"])
+        # A worker claims the rejected function and dies: the reason is still there.
+        held = playbook.claim_text("worker-3", kept["review"])
+        lead.write(new, [playbook.entry(there["sub"], rows[there["sub"]]["analyst_comment"], held)])
+        lead.take_back(new, "worker-3")
+        self.assertEqual(playbook.parse(lead.notes(new)[there["sub"]]["analyst_comment"]),
+                         {"status": "rejected", "review": "run: the stack"})
 
 
 if __name__ == "__main__":

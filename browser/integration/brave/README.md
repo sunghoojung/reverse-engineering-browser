@@ -867,6 +867,15 @@ compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
 
+V8 patch `0035` adds only cctests (`test-reb-light-recording`). They ask whether
+the outside inputs can be recorded without the control-flow words while
+Sparkplug, Maglev and TurboFan run, so that a later replay adds the rest. Each
+program runs at each tier, its inputs are compared with the interpreter's, and
+the light stream is replayed with and without flow words. The tests start the
+recorder by hand; no flag, launcher option or reader knows such a recording. The
+job log holds the answers on the lines that begin with `REB_LIGHT_`: which input
+escapes at which tier, the replays and the cost.
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`

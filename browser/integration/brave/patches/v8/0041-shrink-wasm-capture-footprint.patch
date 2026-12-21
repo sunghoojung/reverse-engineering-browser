@@ -1,5 +1,5 @@
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index d1d569ff..c92beed7 100644
+index d1d569ff9e8e12f4dd479873ef3ffd3e5a9d5e8d..c92beed7e995782624fb14e52842ae68feec90bd 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
 @@ -293,6 +293,7 @@ v8_cluster_source_set("cctest_sources") {
@@ -12,10 +12,10 @@ index d1d569ff..c92beed7 100644
        "wasm/test-liftoff-inspection.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
 new file mode 100644
-index 00000000..fb01b31e
+index 0000000000000000000000000000000000000000..461b1c48878b9afdb6d02c6e6dc97d690eaf004e
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
-@@ -0,0 +1,205 @@
+@@ -0,0 +1,201 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -81,12 +81,6 @@ index 00000000..fb01b31e
 +void ObserveBrTable(v8::Local<v8::Context>, const uint8_t*, size_t, uint32_t,
 +                    uint32_t, uint32_t, uint32_t, v8::WasmDirectCaller,
 +                    uint32_t) {
-+  ++dispatch_calls;
-+  if (skip_dispatch) v8::SkipWasmDispatchSite();
-+}
-+void ObserveCallIndirect(v8::Local<v8::Context>, const uint8_t*, size_t,
-+                         uint32_t, uint32_t, uint32_t, uint32_t,
-+                         v8::WasmCallIndirectResolution, uint32_t) {
 +  ++dispatch_calls;
 +  if (skip_dispatch) v8::SkipWasmDispatchSite();
 +}
@@ -162,6 +156,8 @@ index 00000000..fb01b31e
 +  for (int mode = 0; mode < 3; ++mode) {
 +    DispatchFlags flags(mode != 0);
 +    FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, true);
++    // A body that TurboFan inlines into the JavaScript loop is no call.
++    FlagScope<bool> inlined(&v8_flags.wasm_in_js_inlining_body, false);
 +    LocalContext env;
 +    v8::Isolate* isolate = env.isolate();
 +    v8::HandleScope handles(isolate);

@@ -44,11 +44,11 @@ TEST(NativeJsDispatchSites, ExactRecords) {
   EXPECT_EQ(sites[1].anchor_offset, 300U);
 }
 TEST(NativeJsDispatchSites, EveryShape) {
-  const std::string_view names[] = {"switch", "indexed-call", "indexed-read", "compare-chain"};
-  for (std::uint8_t n = 0; n < 4; ++n) {
-    const auto records = ParseNativeJsDispatchSites(ManySites(1, names[n]));
-    ASSERT_EQ(records.size(), kNativeJsDispatchSiteRecordSize) << names[n];
-    EXPECT_EQ(records[40], n + 1) << names[n];
+  std::uint8_t code = 0;
+  for (const std::string_view name : {"switch", "indexed-call", "indexed-read", "compare-chain"}) {
+    const auto records = ParseNativeJsDispatchSites(ManySites(1, name));
+    ASSERT_EQ(records.size(), kNativeJsDispatchSiteRecordSize) << name;
+    EXPECT_EQ(records[40], ++code) << name;
   }
 }
 TEST(NativeJsDispatchSites, RejectsAmbiguityAndUnsupportedInputs) {

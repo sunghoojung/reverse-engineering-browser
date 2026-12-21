@@ -179,12 +179,15 @@ class OnASession(unittest.TestCase):
                 "entries": [{"function": self.builds[0].handlers["add"], "name": "op_add"}]})
         dry = self.tool("builds", "--permission", "auto")
         self.assertIn('would copy: {"comments": 0, "instruction_comments": 0, "names": 1}', dry.stdout)
+        self.assertEqual(self.named_in_the_new_build(), [])
         self.assertEqual(self.tool("builds", "--permission", "read-only").returncode, 3)
         self.assertIn("  copied:", self.tool("builds", "--permission", "auto", "--carry").stdout)
+        self.assertEqual(self.named_in_the_new_build(), [(self.builds[1].handlers["add"], "op_add")])
+
+    def named_in_the_new_build(self) -> list[tuple[int, str]]:
         with self.backend.client("--permission", "read-only") as client:
             rows = client.call("get_wasm_annotations", artifact_id=owned_vm.MODULE_B)["rows"]
-        self.assertEqual([(row["function"], row["analyst_name"]) for row in rows],
-                         [(self.builds[1].handlers["add"], "op_add")])
+        return [(row["function"], row["analyst_name"]) for row in rows]
 
     def samples(self, **_) -> dict:
         rows = [{"artifact_id": BYTE_MACHINE, "monotonic_time_ns": str(1000 * index), "wasm_observation": {

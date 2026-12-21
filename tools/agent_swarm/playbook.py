@@ -341,6 +341,13 @@ class Worker(Role):
             self.code[function] = self.call("get_wasm_pseudocode", artifact_id=module.artifact, function=function)["text"]
         return self.code[function]
 
+    def write(self, module: Module, entries: list[dict]) -> set[int]:
+        """The store takes a name and refuses the comment beside it, so a worker that writes one may put it
+        on somebody else's note. The reviewer would replace it later, which hides the mistake: say it here."""
+        if any("name" in row for row in entries):
+            self.board.problems.append(f"{self.name} wrote the name field")
+        return super().write(module, entries)
+
     def work(self, module: Module) -> None:
         """Claims, reads and describes until nothing is left that this worker could do."""
         if self.machine is None and not self._dispatcher(module):

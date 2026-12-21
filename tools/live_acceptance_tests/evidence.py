@@ -461,9 +461,16 @@ class Evidence(unittest.TestCase):
             log.flush()
             self.run_.session.document["log_file"] = log.name
             self.backend.context = {"capture_options": {"request_content": True, "canvas_images": True,
-                                                        "request_stacks": True, "document_start": "permitted"}}
+                                                        "request_stacks": True, "document_start": "permitted",
+                                                        "shields_lists": {"state": "off"}}}
             driver.check_context(self.run_)
             self.assertEqual(self.report.lines[-1].status, "PASS")
+            # Filter lists would block some fixtures, so a result must not depend on them.
+            for lists in ({"state": "loaded"}, {"state": "unknown"}, None):
+                self.backend.context["capture_options"]["shields_lists"] = lists
+                driver.check_context(self.run_)
+                self.assertIn("capture_options.shields_lists.state", self.report.lines[-1].detail)
+            self.backend.context["capture_options"]["shields_lists"] = {"state": "off"}
             self.run_.kind = "metadata"
             driver.check_context(self.run_)
             self.assertEqual(self.report.lines[-1].status, "FAIL")

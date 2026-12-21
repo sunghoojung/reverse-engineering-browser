@@ -77,7 +77,9 @@ instrumented Brave and is not established by these offline checks.
 through a Brave built from this tree. It serves the owned fixtures in
 `live_acceptance/` on 127.0.0.1, plus `localhost` at the same port as a second
 site, and starts one visibly labeled `--localhost-only` session per kind, each
-with `--fresh-profile` so no browser state carries from one kind to the next:
+with `--fresh-profile` so no browser state carries from one kind to the next, and
+without [filter lists](../docs/development/brave-filter-lists.md), whatever the Mac
+holds:
 
 | Session | Start | Areas |
 | --- | --- | --- |

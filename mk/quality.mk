@@ -199,6 +199,7 @@ native-only-check: $(UI_STARTUP_DEPS)
 	node tools/check-debugger-pause-ui.mjs
 	node tools/check-native-only-startup.cjs
 	node tools/check-native-only-launch.mjs
+	node tools/check-shields-lists.mjs
 	node tools/check-recorder-launch.mjs
 	python3 tools/native-js-invocation-site.py --self-test
 

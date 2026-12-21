@@ -15,23 +15,32 @@
 //!   place of its own, the function entered is the handler instead.
 //!
 //! Candidates are ranked, never declared: a tokenizer's `switch` over
-//! characters has the same form as an interpreter's. Nothing here knows the
+//! characters has the same form as an interpreter's, and so has the one V8 puts
+//! at the start of a generator or an async function to go on where it stopped. Nothing here knows the
 //! numbers of the bytecode, so two numbers that run one handler are one handler
 //! in the answer.
+//!
+//! What one place chooses between is read from what ran so far: whether a
+//! branch goes on to a call that chooses depends on the functions that call has
+//! entered. So a page of a sequence names the reading it was made with, and a
+//! page made with another is refused.
 use super::{
     dispatch_tree,
     error::{Reason, Result, StreamError},
     js_code::{JClass, JsCode},
     query::{FnDesc, Scan, describe, describe_with_text},
-    reader::StreamReader,
-    walk::{Flow, Frame, FuncKey, Leave, Sink, Walker},
+    reader::{Indexed, Progress, StreamReader},
+    registry::Registry,
+    walk::{CALLED, Flow, Frame, FuncKey, Leave, Sink, Walker},
     wasm_map::WKind,
     words::Pos,
 };
 use serde::Serialize;
+use sha2::{Digest, Sha256};
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
-    time::Duration,
+    fmt,
+    time::{Duration, Instant},
 };
 
 /// Handlers a place must have reached to be a candidate. Two is any branch.
@@ -79,6 +88,60 @@ pub struct Dispatcher {
     pub handlers_truncated: bool,
 }
 
+/// The ranking, and how much it rests on.
+#[derive(Clone, Debug)]
+pub struct Ranking {
+    pub dispatchers: Vec<Dispatcher>,
+    /// Functions that went on in enough different ways to be looked at.
+    pub candidate_functions: usize,
+    /// How many of them were, the busiest first.
+    pub examined_functions: usize,
+    /// The time ran out before all of them were.
+    pub budget_exhausted: bool,
+    /// Every candidate was looked at and the counts are the whole stream's.
+    pub complete: bool,
+    /// The index the counts were read from.
+    pub progress: Progress,
+}
+
+/// Where a page of a sequence goes on, and how the place was read for the pages
+/// before it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PageCursor {
+    step: u64,
+    reading: u64,
+}
+
+impl PageCursor {
+    pub fn parse(text: &str) -> Option<Self> {
+        let (step, reading) = text.split_once('.')?;
+        let digits = |t: &str, radix| t.chars().all(|c| c.is_digit(radix));
+        if reading.len() != 16 || !digits(step, 10) || !digits(reading, 16) {
+            return None;
+        }
+        Some(Self {
+            step: step.parse().ok()?,
+            reading: u64::from_str_radix(reading, 16).ok()?,
+        })
+    }
+}
+
+impl fmt::Display for PageCursor {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{:016x}", self.step, self.reading)
+    }
+}
+
+/// Where a read of a sequence begins.
+#[derive(Clone, Copy, Debug)]
+pub enum From {
+    Start,
+    /// Only choices after this step.
+    Step(u64),
+    /// Where an earlier page ended.
+    Page(PageCursor),
+}
+
 #[derive(Clone, Debug, Serialize)]
 pub struct Choice {
     /// Steps of the stream before the handler begins.
@@ -97,9 +160,12 @@ pub struct Sequence {
     pub offset: u32,
     pub form: &'static str,
     pub choices: Vec<Choice>,
-    pub next_after_step: Option<u64>,
+    /// Where the next page goes on.
+    pub next_cursor: Option<String>,
     pub exhausted: bool,
     pub index_complete: bool,
+    #[serde(skip)]
+    pub progress: Progress,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -128,6 +194,17 @@ impl Plan {
         } else {
             "branch"
         }
+    }
+
+    /// Which decisions and calls are the choice and what each stands for: two
+    /// pages with one reading name handlers alike.
+    fn reading(&self) -> u64 {
+        let mut leaves: Vec<_> = self.leaves.iter().collect();
+        leaves.sort_unstable();
+        let mut calls = self.calls.clone();
+        calls.sort_unstable();
+        let digest = Sha256::digest(format!("{}:{leaves:?}:{calls:?}", self.root));
+        u64::from_be_bytes(digest[..8].try_into().expect("a digest has 32 bytes"))
     }
 }
 
@@ -169,29 +246,17 @@ fn comes_to(code: &JsCode, from: u32, to: u32) -> bool {
         if at == to {
             return true;
         }
-        let Some(insn) = code.insns.get(at as usize) else {
-            continue;
-        };
-        if std::mem::replace(&mut seen[at as usize], true) {
+        if (at as usize) >= seen.len() || std::mem::replace(&mut seen[at as usize], true) {
             continue;
         }
-        match insn.class {
-            JClass::Plain | JClass::TraceEnter => open.push(at + 1),
-            JClass::Jump | JClass::JumpLoop => open.push(insn.a),
-            JClass::JumpIf => open.extend([at + 1, insn.a]),
-            JClass::Switch => {
-                open.push(at + 1);
-                open.extend((0..insn.b).filter_map(|index| code.switch_target(at, index).ok()));
-            }
-            _ => {}
-        }
+        code.next(at, &mut open);
     }
     false
 }
 
 impl StreamReader {
-    fn places(&self, key: FuncKey) -> Result<Places> {
-        let reg = self.registry()?;
+    fn places(&self, indexed: &Indexed, key: FuncKey) -> Result<Places> {
+        let reg = &indexed.reg;
         let ordinal_of = |offset: Option<u32>| {
             offset.ok_or_else(|| {
                 StreamError::new(
@@ -200,14 +265,14 @@ impl StreamReader {
                 )
             })
         };
-        let sites = self.with_index(|i| i.sites(key))?;
-        let calls = self.with_index(|i| i.call_sites(key))?;
+        let sites = indexed.index.sites(key)?;
+        let calls = indexed.index.call_sites(key)?;
         let mut outcomes = HashMap::new();
         let mut callees: BTreeMap<u32, Vec<(FuncKey, u64)>> = BTreeMap::new();
         let mut plans = Vec::new();
         let offsets: Vec<u32>;
         if key.wasm {
-            let code = self.codes.wasm(&self.files, &reg, key.id, key.func)?;
+            let code = self.codes.wasm(&self.files, reg, key.id, key.func)?;
             for (offset, outcome, count) in sites {
                 outcomes.insert((ordinal_of(code.ordinal(offset))?, outcome), count);
             }
@@ -233,8 +298,8 @@ impl StreamReader {
                 }
             }
         } else {
-            let code = self.codes.js(&self.files, &reg, key.id)?;
-            let table = self.codes.table(&self.files, &reg)?;
+            let code = self.codes.js(&self.files, reg, key.id)?;
+            let table = self.codes.table(&self.files, reg)?;
             for (offset, outcome, count) in sites {
                 outcomes.insert((ordinal_of(code.ordinal(offset))?, outcome), count);
             }
@@ -302,12 +367,17 @@ impl StreamReader {
         })
     }
 
-    fn position(&self, key: FuncKey, ordinal: u32, exact_place: bool) -> Result<Option<u32>> {
+    fn position(
+        &self,
+        reg: &Registry,
+        key: FuncKey,
+        ordinal: u32,
+        exact_place: bool,
+    ) -> Result<Option<u32>> {
         if key.wasm {
             return Ok(None);
         }
-        let reg = self.registry()?;
-        let code = self.codes.js(&self.files, &reg, key.id)?;
+        let code = self.codes.js(&self.files, reg, key.id)?;
         let Some(insn) = code.insns.get(ordinal as usize) else {
             return Ok(None);
         };
@@ -334,7 +404,12 @@ impl StreamReader {
         }
     }
 
-    fn dispatcher(&self, places: &Places, plan: &Plan) -> Result<Option<Dispatcher>> {
+    fn dispatcher(
+        &self,
+        reg: &Registry,
+        places: &Places,
+        plan: &Plan,
+    ) -> Result<Option<Dispatcher>> {
         let mut counts: BTreeMap<Target, u64> = BTreeMap::new();
         for (decision, target) in &plan.leaves {
             if let Some(count) = places.outcomes.get(decision)
@@ -364,7 +439,6 @@ impl StreamReader {
         order.sort_by_key(|(target, count)| (std::cmp::Reverse(*count), *target));
         let handler_count = order.len();
         order.truncate(MAX_HANDLERS);
-        let reg = self.registry()?;
         let mut handlers = Vec::with_capacity(order.len());
         for (target, count) in order {
             let mut handler = Handler {
@@ -375,18 +449,18 @@ impl StreamReader {
                 source_position: None,
             };
             match target {
-                Target::Function(key) => handler.function = Some(describe(&reg, key)),
+                Target::Function(key) => handler.function = Some(describe(reg, key)),
                 Target::Place(at) | Target::Through(at) => {
                     handler.offset = places.offsets.get(at as usize).copied();
-                    handler.source_position = self.position(places.key, at, true)?;
+                    handler.source_position = self.position(reg, places.key, at, true)?;
                 }
             }
             handlers.push(handler);
         }
         Ok(Some(Dispatcher {
-            function: describe_with_text(&reg, places.key),
+            function: describe_with_text(reg, places.key),
             offset: places.offsets[plan.root as usize],
-            source_position: self.position(places.key, plan.root, false)?,
+            source_position: self.position(reg, places.key, plan.root, false)?,
             form: plan.form(),
             executions,
             handler_count,
@@ -399,16 +473,26 @@ impl StreamReader {
 
     /// The places that chose between many handlers, the likeliest dispatcher
     /// first. A call that a branch candidate goes on to is part of that
-    /// candidate and not listed again.
-    pub fn dispatchers(&self, limit: usize) -> Result<Vec<Dispatcher>> {
-        let functions = self.with_index(|i| i.varied_functions(MIN_HANDLERS, MAX_FUNCTIONS))?;
+    /// candidate and not listed again. All counts are of one moment of the
+    /// index. At least one function is looked at however short the budget is.
+    pub fn dispatchers(&self, limit: usize, budget: Duration) -> Result<Ranking> {
+        let began = Instant::now();
+        let indexed = self.indexed()?;
+        let functions = indexed.index.varied_functions(MIN_HANDLERS)?;
         let mut found = Vec::new();
-        for key in functions {
-            let places = self.places(key)?;
+        let mut examined = 0;
+        let mut late = false;
+        for key in functions.iter().copied().take(MAX_FUNCTIONS) {
+            if examined > 0 && began.elapsed() >= budget {
+                late = true;
+                break;
+            }
+            examined += 1;
+            let places = self.places(&indexed, key)?;
             let mut part_of = Vec::new();
             let mut own = Vec::new();
             for plan in &places.plans {
-                if let Some(d) = self.dispatcher(&places, plan)? {
+                if let Some(d) = self.dispatcher(&indexed.reg, &places, plan)? {
                     if plan.form() == "branch" {
                         part_of.extend(plan.calls.iter().map(|at| places.offsets[*at as usize]));
                     }
@@ -421,34 +505,57 @@ impl StreamReader {
             found.sort_by(|a, b| b.score.total_cmp(&a.score));
             found.truncate(limit);
         }
-        Ok(found)
+        let progress = indexed.progress;
+        Ok(Ranking {
+            dispatchers: found,
+            candidate_functions: functions.len(),
+            examined_functions: examined,
+            budget_exhausted: late,
+            complete: progress.complete && progress.error.is_none() && examined == functions.len(),
+            progress,
+        })
     }
 
     /// What the dispatcher at `offset` of a function chose each time, in
-    /// order, after `after_step`.
+    /// order.
     pub fn dispatch_sequence(
         &self,
         key: FuncKey,
         offset: u32,
-        after_step: Option<u64>,
+        from: From,
         limit: usize,
         budget: Duration,
     ) -> Result<Sequence> {
-        let progress = self.progress()?;
-        let places = self.places(key)?;
+        let indexed = self.indexed()?;
+        let places = self.places(&indexed, key)?;
         // A branch and a call never stand at one offset.
         let plan = places
             .plans
             .iter()
-            .find(|p| places.offsets[p.root as usize] == offset)
-            .ok_or_else(|| {
-                StreamError::new(
-                    Reason::Undefined,
-                    format!(
-                        "offset {offset} is no place of that function that chooses between handlers"
-                    ),
-                )
-            })?;
+            .find(|p| places.offsets[p.root as usize] == offset);
+        let after_step = match from {
+            From::Start => None,
+            From::Step(step) => Some(step),
+            From::Page(cursor) => {
+                if plan.is_none_or(|p| p.reading() != cursor.reading) {
+                    return Err(StreamError::new(
+                        Reason::Changed,
+                        format!(
+                            "more of the recording is indexed now, and the place at offset {offset} chooses between other handlers than the pages before this one say; read its sequence again from the start"
+                        ),
+                    ));
+                }
+                Some(cursor.step)
+            }
+        };
+        let plan = plan.ok_or_else(|| {
+            StreamError::new(
+                Reason::Undefined,
+                format!(
+                    "offset {offset} is no place of that function that chooses between handlers"
+                ),
+            )
+        })?;
         let mut sink = ChoiceSink {
             key,
             plan,
@@ -457,16 +564,17 @@ impl StreamReader {
             limit: limit.clamp(1, super::query::MAX_PAGE),
             hits: Vec::new(),
             called: None,
+            tail: None,
             full: false,
         };
-        let next = self.scan(&mut sink, key, after_step, budget)?;
+        let next = self.scan(&indexed, &mut sink, key, after_step, budget)?;
         if next.is_none() && !sink.full {
             // A call that is the last thing the stream shows of its frame.
             sink.settle(None);
         }
         let next = if sink.full { sink.last_step() } else { next };
         Ok(Sequence {
-            function: describe(&*self.registry()?, key),
+            function: describe(&indexed.reg, key),
             offset,
             form: plan.form(),
             choices: sink
@@ -478,9 +586,13 @@ impl StreamReader {
                     handler: target.map(|t| Self::name(t, &places.offsets)),
                 })
                 .collect(),
-            next_after_step: next,
             exhausted: next.is_none(),
-            index_complete: progress.complete,
+            next_cursor: next.map(|step| {
+                let reading = plan.reading();
+                PageCursor { step, reading }.to_string()
+            }),
+            index_complete: indexed.progress.complete,
+            progress: indexed.progress,
         })
     }
 }
@@ -489,12 +601,14 @@ struct ChoiceSink<'p> {
     key: FuncKey,
     plan: &'p Plan,
     after_step: Option<u64>,
-    stop_at: Option<Pos>,
+    stop_at: Option<(Pos, u64)>,
     limit: usize,
     hits: Vec<(u64, u32, Option<Target>)>,
     /// A call of the plan that ran and has entered nothing yet: the step after
     /// it and the depth it ran at.
     called: Option<(u64, u32)>,
+    /// The tail call whose target is about to be entered.
+    tail: Option<(FuncKey, u32)>,
     full: bool,
 }
 
@@ -523,7 +637,9 @@ impl ChoiceSink<'_> {
     }
     fn ran(&mut self, w: &Walker, f: &Frame, from: u32, to: u32) -> Flow {
         for at in &self.plan.calls {
-            if (from..to).contains(at) && self.mine(w, f) {
+            // A bytecode that jumps or returns calls out first and runs after.
+            let entered = *at == f.pc && f.flags & CALLED != 0;
+            if (from..to).contains(at) && !entered && self.mine(w, f) {
                 let step = w.step + (*at - from) as u64 + 1;
                 if self.called.is_some() && self.settle(None) == Flow::Stop {
                     return Flow::Stop;
@@ -536,7 +652,7 @@ impl ChoiceSink<'_> {
 }
 
 impl Scan for ChoiceSink<'_> {
-    fn stop_at(&mut self, place: Option<Pos>) {
+    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
         self.stop_at = place;
     }
     fn full(&self) -> bool {
@@ -550,7 +666,7 @@ impl Scan for ChoiceSink<'_> {
 impl Sink for ChoiceSink<'_> {
     fn boundary(&mut self, w: &Walker) -> Flow {
         match self.stop_at {
-            Some(stop) if w.pos() >= stop => Flow::Stop,
+            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
             _ => Flow::Go,
         }
     }
@@ -575,10 +691,13 @@ impl Sink for ChoiceSink<'_> {
         }
     }
     fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
-        let Some(caller) = caller else {
-            return self.settle(None);
-        };
-        if !(self.plan.calls.contains(&caller.pc) && self.mine(w, caller)) {
+        // The instruction that made the call, unless it has entered something
+        // before: that was its choice.
+        let site = self.tail.take().or_else(|| {
+            let frame = caller.filter(|f| f.flags & CALLED == 0)?;
+            Some((w.func_key(frame), frame.pc))
+        });
+        if !site.is_some_and(|(key, at)| key == self.key && self.plan.calls.contains(&at)) {
             return self.settle(None);
         }
         let target = Some(Target::Function(w.func_key(callee)));
@@ -586,7 +705,12 @@ impl Sink for ChoiceSink<'_> {
         // A call the frame made before this read began has the same step.
         self.hit(step, depth, target)
     }
-    fn leave(&mut self, _w: &Walker, _f: &Frame, _how: Leave) -> Flow {
+    fn leave(&mut self, w: &Walker, f: &Frame, how: Leave) -> Flow {
+        if how == Leave::Replaced {
+            // The entry of its target follows at once.
+            self.tail = Some((w.func_key(f), f.pc));
+            return Flow::Go;
+        }
         self.settle(None)
     }
 }

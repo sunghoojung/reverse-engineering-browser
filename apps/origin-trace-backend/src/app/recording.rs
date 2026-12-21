@@ -15,6 +15,7 @@ use super::{App, Query};
 use crate::{
     error::{Code, Error, Result},
     recording_stream::{
+        dispatch::{From, PageCursor},
         error::{Reason, StreamError},
         query::{Cursor, Detail, MAX_PAGE},
         reader::{Place, StreamReader},
@@ -28,7 +29,7 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const DEFAULT_BUDGET_MS: u64 = 2_000;
 const MAX_BUDGET_MS: u64 = 10_000;
 const EDGE_LIMIT: usize = 64;
-/// Candidates one answer lists: each holds up to 256 handlers.
+/// Candidates one answer lists: each holds up to 128 handlers.
 const MAX_DISPATCHERS: usize = 20;
 
 /// A failure of the reader as the answer to a request. Damage in the recording
@@ -38,6 +39,7 @@ fn failure(error: StreamError) -> Error {
         Reason::Undefined => (404, Code::InvalidRequest),
         Reason::Io | Reason::Index => (500, Code::ApplicationFailed),
         Reason::Limit => (422, Code::ResourceLimit),
+        Reason::Changed => (409, Code::StateConflict),
         _ => (422, Code::ProtocolError),
     };
     Error::new(status, error.to_string()).with_code(code)
@@ -293,6 +295,7 @@ impl App {
                 "function",
                 "offset",
                 "after_step",
+                "cursor",
                 "limit",
                 "budget_ms",
             ],
@@ -300,38 +303,53 @@ impl App {
         )?;
         let (stream, reader) = self.recording_reader(&q).await?;
         if q.one("offset")?.is_none() {
-            if q.any(&["kind", "id", "function", "after_step", "budget_ms"]) {
+            if q.any(&["kind", "id", "function", "after_step", "cursor"]) {
                 return Err(Error::bad(
-                    "kind, id, function, after_step and budget_ms need offset: they name one dispatcher",
+                    "kind, id, function, after_step and cursor need offset: they name one dispatcher",
                 ));
             }
             let limit = q.limit(5, MAX_DISPATCHERS)?;
+            let budget = budget_of(&q)?;
             return self
                 .blocking(move || {
-                    let found = reader.dispatchers(limit).map_err(failure)?;
+                    let ranking = reader.dispatchers(limit, budget).map_err(failure)?;
                     Ok(json!({
                         "schema": "recording-dispatchers-v1",
                         "stream": stream,
-                        "dispatchers": found,
-                        "index": reader.progress().map_err(failure)?,
+                        "dispatchers": ranking.dispatchers,
+                        "candidate_functions": ranking.candidate_functions,
+                        "examined_functions": ranking.examined_functions,
+                        "budget_exhausted": ranking.budget_exhausted,
+                        "complete": ranking.complete,
+                        "index": ranking.progress,
                     }))
                 })
                 .await;
         }
         let key = required_function(&q)?;
         let offset = q.number("offset", None, 32, false)? as u32;
-        let after = optional_step(&q)?;
+        let from = match (optional_step(&q)?, q.one("cursor")?) {
+            (None, None) => From::Start,
+            (Some(step), None) => From::Step(step),
+            (None, Some(text)) => From::Page(
+                PageCursor::parse(text)
+                    .ok_or_else(|| Error::bad("cursor must be the next_cursor of a page"))?,
+            ),
+            (Some(_), Some(_)) => {
+                return Err(Error::bad("Specify after_step or cursor, not both"));
+            }
+        };
         let limit = q.limit(100, MAX_PAGE)?;
         let budget = budget_of(&q)?;
         self.blocking(move || {
             let sequence = reader
-                .dispatch_sequence(key, offset, after, limit, budget)
+                .dispatch_sequence(key, offset, from, limit, budget)
                 .map_err(failure)?;
             Ok(json!({
                 "schema": "recording-dispatch-sequence-v1",
                 "stream": stream,
                 "sequence": sequence,
-                "index": reader.progress().map_err(failure)?,
+                "index": sequence.progress,
             }))
         })
         .await

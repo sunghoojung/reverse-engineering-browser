@@ -10,46 +10,38 @@
 //!
 //! A handler is matched to a number by where it stands, not by how often it
 //! ran: `/*op3*/` stands before the text of number 3's handler.
+use super::{
+    dispatch_reads::{build_in_slices, runs, stands},
+    dispatch_small::key_of,
+    reader::all_steps,
+};
 use crate::recording_stream::{
     code_cache::CodeCache,
-    dispatch::{Choice, Dispatcher},
+    dispatch::{Choice, Dispatcher, From, PageCursor},
+    query::Detail,
     reader::StreamReader,
     registry::blob_bytes,
     source::Recording,
-    walk::FuncKey,
 };
-use std::{
-    collections::{BTreeMap, BTreeSet},
-    fs,
-    path::Path,
-    sync::Arc,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, path::Path, sync::Arc, time::Duration};
 
 const BUDGET: Duration = Duration::from_secs(60);
-
-fn key_of(d: &Dispatcher) -> FuncKey {
-    FuncKey {
-        wasm: d.function.kind == "wasm",
-        id: d.function.id,
-        func: d.function.function,
-    }
-}
 
 /// The whole sequence, read `page` choices at a time.
 fn sequence(reader: &StreamReader, d: &Dispatcher, page: usize) -> Vec<Choice> {
     let mut out: Vec<Choice> = Vec::new();
-    let mut after = None;
+    let mut from = From::Start;
     loop {
         let got = reader
-            .dispatch_sequence(key_of(d), d.offset, after, page, BUDGET)
+            .dispatch_sequence(key_of(d), d.offset, from, page, BUDGET)
             .unwrap();
+        assert!(!got.choices.is_empty() || got.exhausted, "a page goes on");
         out.extend(got.choices);
-        if got.exhausted {
+        let Some(next) = got.next_cursor else {
+            assert!(got.exhausted);
             return out;
-        }
-        assert_ne!(got.next_after_step, after, "a page goes on from its place");
-        after = got.next_after_step;
+        };
+        from = From::Page(PageCursor::parse(&next).unwrap());
     }
 }
 
@@ -88,7 +80,7 @@ fn names(reader: &StreamReader, shape: &str, d: &Dispatcher) -> Vec<(String, Str
                     "op{}",
                     places.iter().position(|p| Some(*p) == h.offset).unwrap()
                 )
-            } else if shape == "wasm-call-indirect" {
+            } else if ["wasm-call-indirect", "wasm-tail-call"].contains(&shape) {
                 format!("op{}", h.function.as_ref().unwrap().function)
             } else {
                 let own = h.function.as_ref().unwrap_or(&d.function);
@@ -106,8 +98,10 @@ fn names(reader: &StreamReader, shape: &str, d: &Dispatcher) -> Vec<(String, Str
 struct Case {
     shape: String,
     truth: Vec<(u32, u32)>,
-    _scratch: tempfile::TempDir,
+    _scratch: Vec<tempfile::TempDir>,
     reader: StreamReader,
+    /// The same stream, its index built a slice of time after another.
+    sliced: StreamReader,
 }
 
 /// A folder V8's tests left. One without `dispatch.txt` holds some other
@@ -119,15 +113,25 @@ fn open_case(folder: &Path) -> Option<Case> {
         return None;
     }
     let name = name.strip_prefix("dispatch-").unwrap_or("");
-    let scratch = tempfile::tempdir().unwrap();
-    std::os::unix::fs::symlink(folder, scratch.path().join("recording")).unwrap();
-    let recording = Recording::open(scratch.path()).unwrap().unwrap();
-    let reader =
-        StreamReader::open(&recording, scratch.path(), 1, Arc::new(CodeCache::new())).unwrap();
+    let open = || {
+        let scratch = tempfile::tempdir().unwrap();
+        std::os::unix::fs::symlink(folder, scratch.path().join("recording")).unwrap();
+        let recording = Recording::open(scratch.path()).unwrap().unwrap();
+        let codes = Arc::new(CodeCache::new());
+        let reader = StreamReader::open(&recording, scratch.path(), 1, codes).unwrap();
+        (scratch, reader)
+    };
+    let (scratch, reader) = open();
     // Many checkpoints, so that a read crosses them and pages begin at them.
     reader.set_checkpoint_interval(256);
     let built = reader.build(None).unwrap();
     assert!(built.error.is_none() && built.drained, "{name}: {built:?}");
+    let (other, sliced) = open();
+    if !name.is_empty() {
+        // A checkpoint in every word, wherever in it a choice ended.
+        sliced.set_checkpoint_interval(1);
+        build_in_slices(&sliced, Duration::from_millis(20));
+    }
     Some(Case {
         shape: name.to_string(),
         truth: truth
@@ -137,14 +141,25 @@ fn open_case(folder: &Path) -> Option<Case> {
                 (parts.next().unwrap(), parts.next().unwrap())
             })
             .collect(),
-        _scratch: scratch,
+        _scratch: vec![scratch, other],
         reader,
+        sliced,
     })
+}
+
+/// The frames on the stack when the interpreter of a shape first chooses: the
+/// script and the function that holds the loop, with the function that takes one
+/// step, or the export of the Wasm module, above them.
+fn first_depth(shape: &str) -> u32 {
+    match shape {
+        "step" | "wasm-br-table" | "wasm-call-indirect" | "wasm-tail-call" => 3,
+        _ => 2,
+    }
 }
 
 fn check(case: &Case) -> Result<String, String> {
     let (shape, reader) = (case.shape.as_str(), &case.reader);
-    let found = reader.dispatchers(5).unwrap();
+    let found = reader.dispatchers(5, BUDGET).unwrap().dispatchers;
     let list = |found: &[Dispatcher]| {
         found
             .iter()
@@ -176,8 +191,6 @@ fn check(case: &Case) -> Result<String, String> {
         return Err("pages of 100 and of 1000 differ".into());
     }
     let names = names(reader, shape, best);
-    let depths: BTreeSet<u32> = got.iter().map(|c| c.depth).collect();
-    let depths: Vec<u32> = depths.into_iter().collect();
     let read: Vec<(Option<String>, u32)> = got
         .iter()
         .map(|c| {
@@ -187,16 +200,14 @@ fn check(case: &Case) -> Result<String, String> {
                     .find(|(id, _)| id == h)
                     .map_or_else(|| format!("unlisted {h}"), |(_, n)| n.clone())
             });
-            (
-                name,
-                depths.iter().position(|d| *d == c.depth).unwrap() as u32,
-            )
+            (name, c.depth)
         })
         .collect();
     let want: Vec<(Option<String>, u32)> = case
         .truth
         .iter()
-        .map(|(op, depth)| (expected(shape, *op), *depth))
+        // A nested run stands on the handler that began it and its own loop.
+        .map(|(op, depth)| (expected(shape, *op), first_depth(shape) + 2 * depth))
         .collect();
     if read != want {
         let at = read
@@ -213,6 +224,27 @@ fn check(case: &Case) -> Result<String, String> {
             list(&found)
         ));
     }
+    // The same answers whatever slices the index was built in, and for the
+    // reader of one site too.
+    let again = case.sliced.dispatchers(5, BUDGET).unwrap().dispatchers;
+    let same = |a: &Dispatcher, b: &Dispatcher| a.offset == b.offset && a.handlers == b.handlers;
+    if found.len() != again.len() || !found.iter().zip(&again).all(|(a, b)| same(a, b)) {
+        return Err(format!("built in slices it ranks {}", list(&again)));
+    }
+    for page in [100, 1000] {
+        let steps = sequence(&case.sliced, best, page);
+        if steps.iter().map(|c| c.step).ne(got.iter().map(|c| c.step)) {
+            return Err(format!("built in slices it chose {} times", steps.len()));
+        }
+    }
+    let (one, other) = (runs(reader, best), runs(&case.sliced, best));
+    if one != other || one.len() < got.len() {
+        return Err(format!(
+            "its first instruction ran {} times, and {} built in slices",
+            one.len(),
+            other.len()
+        ));
+    }
     Ok(format!(
         "{} choices exact; candidates: {}",
         read.len(),
@@ -221,12 +253,24 @@ fn check(case: &Case) -> Result<String, String> {
 }
 
 /// The ranking counts from the index and the sequence walks the stream: for
-/// every candidate of any program both must see the same choices.
+/// every candidate of any program both must see the same choices, at the places
+/// the list of executed instructions gives them. A call chooses once each time
+/// it runs.
 fn counts_agree(case: &Case) -> usize {
-    let found = case.reader.dispatchers(5).unwrap();
+    let found = case.reader.dispatchers(5, BUDGET).unwrap().dispatchers;
+    let steps = if found.is_empty() {
+        Vec::new()
+    } else {
+        all_steps(&case.reader, Detail::Instruction, 1000)
+    };
     for d in &found {
+        let choices = sequence(&case.reader, d, 1000);
+        stands(&steps, d, &choices, false);
+        if d.form == "call" {
+            assert_eq!(choices.len(), runs(&case.reader, d).len());
+        }
         let mut walked: BTreeMap<String, u64> = BTreeMap::new();
-        for choice in sequence(&case.reader, d, 1000) {
+        for choice in choices {
             if let Some(handler) = choice.handler {
                 *walked.entry(handler).or_default() += 1;
             }
@@ -258,7 +302,7 @@ fn the_recordings_name_every_dispatcher_and_the_order_of_its_handlers() {
         all.len()
     );
     let cases: Vec<&Case> = all.iter().filter(|c| !c.shape.is_empty()).collect();
-    assert!(cases.len() >= 19, "{} interpreters recorded", cases.len());
+    assert!(cases.len() >= 20, "{} interpreters recorded", cases.len());
     let mut failures = Vec::new();
     for case in cases {
         let result = check(case);

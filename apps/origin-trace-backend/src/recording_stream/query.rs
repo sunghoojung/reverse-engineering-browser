@@ -9,8 +9,9 @@
 //! or values: those stay behind the content permission and are not here.
 use super::{
     error::{Reason, Result, StreamError},
+    index::{Checkpoint, Index},
     js_code::JClass,
-    reader::{Place, StreamReader},
+    reader::{Indexed, Place, StreamReader},
     registry::{Registry, script_flag},
     stats::EventRow,
     verify::Verdict,
@@ -457,7 +458,7 @@ struct SiteSink {
     key: FuncKey,
     ordinal: u32,
     after_step: Option<u64>,
-    stop_at: Option<Pos>,
+    stop_at: Option<(Pos, u64)>,
     limit: usize,
     hits: Vec<SiteHit>,
     full: bool,
@@ -500,7 +501,8 @@ impl SiteSink {
 /// A sink that looks for the executions of something in one function, and that
 /// `StreamReader::scan` drives over the stretches the function ran in.
 pub(super) trait Scan: Sink {
-    fn stop_at(&mut self, place: Option<Pos>);
+    /// Where to stop: a boundary of the walk, as its position and step.
+    fn stop_at(&mut self, place: Option<(Pos, u64)>);
     /// It holds as many hits as were asked for, and there is one more.
     fn full(&self) -> bool;
     /// The step of the last hit it holds.
@@ -508,7 +510,7 @@ pub(super) trait Scan: Sink {
 }
 
 impl Scan for SiteSink {
-    fn stop_at(&mut self, place: Option<Pos>) {
+    fn stop_at(&mut self, place: Option<(Pos, u64)>) {
         self.stop_at = place;
     }
     fn full(&self) -> bool {
@@ -522,7 +524,7 @@ impl Scan for SiteSink {
 impl Sink for SiteSink {
     fn boundary(&mut self, w: &Walker) -> Flow {
         match self.stop_at {
-            Some(stop) if w.pos() >= stop => Flow::Stop,
+            Some(stop) if (w.pos(), w.step) >= stop => Flow::Stop,
             _ => Flow::Go,
         }
     }
@@ -743,7 +745,8 @@ impl StreamReader {
         budget: Duration,
     ) -> Result<SitePage> {
         let limit = limit_of(limit);
-        let reg = self.registry()?;
+        let indexed = self.indexed()?;
+        let reg = indexed.reg.clone();
         let ordinal = if key.wasm {
             self.codes
                 .wasm(&self.files, &reg, key.id, key.func)?
@@ -757,7 +760,6 @@ impl StreamReader {
                 format!("offset {offset} is no instruction of that function"),
             )
         })?;
-        let progress = self.progress()?;
         let mut sink = SiteSink {
             key,
             ordinal,
@@ -767,14 +769,14 @@ impl StreamReader {
             hits: Vec::new(),
             full: false,
         };
-        let next = self.scan(&mut sink, key, after_step, budget)?;
+        let next = self.scan(&indexed, &mut sink, key, after_step, budget)?;
         Ok(SitePage {
             function: describe(&reg, key),
             offset,
             hits: sink.hits,
             next_after_step: next,
             exhausted: next.is_none(),
-            index_complete: progress.complete,
+            index_complete: indexed.progress.complete,
         })
     }
 
@@ -784,14 +786,24 @@ impl StreamReader {
     /// was read.
     pub(super) fn scan<S: Scan>(
         &self,
+        indexed: &Indexed,
         sink: &mut S,
         key: FuncKey,
         after_step: Option<u64>,
         budget: Duration,
     ) -> Result<Option<u64>> {
         let began = Instant::now();
-        let first = self.start_for(Place::Step(after_step.unwrap_or(0)))?;
-        let words = self.with_index(|i| i.checkpoint_words(first.word(), MAX_STRETCHES + 1))?;
+        let index = &indexed.index;
+        let walker = |at: &Checkpoint| {
+            Walker::resume(&self.files, &self.codes, indexed.reg.clone(), &at.snapshot)
+        };
+        let checkpoint = |word: u64| {
+            index
+                .checkpoint_before_word(word)?
+                .ok_or_else(|| StreamError::new(Reason::Index, "a stretch has no checkpoint"))
+        };
+        let first = indexed.start_for(Place::Step(after_step.unwrap_or(0)))?;
+        let words = index.checkpoint_words(first.word(), MAX_STRETCHES + 1)?;
         // The checkpoint every stretch before which was read or skipped.
         let mut passed = None;
         let mut exhausted = true;
@@ -802,22 +814,21 @@ impl StreamReader {
             if let Some(place) = passed
                 && began.elapsed() > budget
                 && (sink.last_step().is_some()
-                    || self.step_before(place)? > after_step.unwrap_or(0))
+                    || step_before(index, place)? > after_step.unwrap_or(0))
             {
                 exhausted = false;
                 break;
             }
-            let bloom = self.with_index(|i| i.bloom_at(a))?;
+            let bloom = index.bloom_at(a)?;
             if !bloom.is_some_and(|b| b.may_contain(key)) {
                 passed = Some(b);
                 continue;
             }
-            let start = self
-                .with_index(|i| i.checkpoint_before_word(a))?
-                .ok_or_else(|| StreamError::new(Reason::Index, "a stretch has no checkpoint"))?;
-            sink.stop_at(Some(Pos::new(b, 0)));
-            let mut walker = self.walker_at(&start)?;
-            walker.run(sink)?;
+            // The stretch ends where the next begins, which can be in the
+            // middle of a word of decisions.
+            let end = checkpoint(b)?;
+            sink.stop_at(Some((end.snapshot.pos, end.step())));
+            walker(&checkpoint(a)?)?.run(sink)?;
             if sink.full() {
                 exhausted = false;
                 break;
@@ -831,12 +842,8 @@ impl StreamReader {
                 _ => None,
             };
             if let Some(word) = tail {
-                let start = self
-                    .with_index(|i| i.checkpoint_before_word(word))?
-                    .ok_or_else(|| StreamError::new(Reason::Index, "no checkpoint"))?;
                 sink.stop_at(None);
-                let mut walker = self.walker_at(&start)?;
-                walker.run(sink)?;
+                walker(&checkpoint(word)?)?.run(sink)?;
                 if sink.full() {
                     exhausted = false;
                 }
@@ -853,16 +860,9 @@ impl StreamReader {
         // Nothing was found in what there was time for: go on where the read
         // got to.
         let place = passed.unwrap_or_else(|| first.word());
-        Ok(Some(self.step_before(place)?.max(after_step.unwrap_or(0))))
-    }
-
-    /// The step to go on after so that nothing from the checkpoint at `word`
-    /// on is missed: an instruction that runs first after it has the
-    /// checkpoint's own step.
-    fn step_before(&self, word: u64) -> Result<u64> {
-        Ok(self
-            .with_index(|i| i.checkpoint_before_word(word))?
-            .map_or(0, |c| c.step().saturating_sub(1)))
+        Ok(Some(
+            step_before(index, place)?.max(after_step.unwrap_or(0)),
+        ))
     }
 
     /// Where an event copy stands in the flow.
@@ -986,6 +986,15 @@ impl StreamReader {
     pub fn verdict_now(&self) -> Result<Verdict> {
         self.verdict(Some(Duration::ZERO))
     }
+}
+
+/// The step to go on after so that nothing from the checkpoint at `word` on is
+/// missed: an instruction that runs first after it has the checkpoint's own
+/// step.
+fn step_before(index: &Index, word: u64) -> Result<u64> {
+    Ok(index
+        .checkpoint_before_word(word)?
+        .map_or(0, |c| c.step().saturating_sub(1)))
 }
 
 fn facts(row: &EventRow) -> EventFacts {

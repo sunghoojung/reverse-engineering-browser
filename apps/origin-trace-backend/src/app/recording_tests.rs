@@ -463,6 +463,8 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
     assert_eq!(best["form"], "branch", "{ranked:#}");
     assert_eq!(best["executions"], 6);
     assert_eq!(best["handler_count"], 4);
+    assert_eq!(ranked["complete"], true);
+    assert_eq!(ranked["index"]["error"], Value::Null);
     let place = format!(
         "stream=1&kind=js&id={}&offset={}",
         best["function"]["id"], best["offset"]
@@ -471,8 +473,8 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
     let first = ask(&app, "dispatchers", &format!("{place}&limit=4"))
         .await
         .unwrap();
-    let after = first["sequence"]["next_after_step"].as_u64().unwrap();
-    let rest = ask(&app, "dispatchers", &format!("{place}&after_step={after}"))
+    let cursor = first["sequence"]["next_cursor"].as_str().unwrap();
+    let rest = ask(&app, "dispatchers", &format!("{place}&cursor={cursor}"))
         .await
         .unwrap();
     assert_eq!(rest["sequence"]["exhausted"], true, "{rest:#}");
@@ -490,7 +492,10 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
     for query in [
         "stream=1&kind=js",
         "stream=1&after_step=1",
-        "stream=1&budget_ms=5",
+        "stream=1&cursor=1.0123456789abcdef",
+        "stream=1&budget_ms=0",
+        "stream=1&kind=js&id=0&offset=1&cursor=7",
+        "stream=1&kind=js&id=0&offset=1&after_step=1&cursor=1.0123456789abcdef",
         "stream=1&limit=nope",
         "stream=1&offset=1",
         "stream=1&kind=js&id=0&function=0&offset=1",
@@ -499,6 +504,10 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
         let answer = app_route(&app, "dispatchers", query).await;
         assert_eq!(status(answer), 400, "{query}");
     }
+    // A page that was read another way is not gone on with.
+    let (step, _) = cursor.split_once('.').unwrap();
+    let other = format!("{place}&cursor={step}.0123456789abcdef");
+    assert_eq!(status(app_route(&app, "dispatchers", &other).await), 409);
     let nowhere = app_route(&app, "dispatchers", "stream=1&kind=js&id=0&offset=1").await;
     assert_eq!(status(nowhere), 404);
     app.stop().await;

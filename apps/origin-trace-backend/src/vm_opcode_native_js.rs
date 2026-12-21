@@ -1,5 +1,6 @@
 //! Native JavaScript dispatch observations: one record per admitted dispatch
-//! at an armed `switch` or `t[k](...)` site. A record names its site by the
+//! at an armed `switch`, `t[k](...)` or if ladder, or per keyed read `t[k]`
+//! that picks the handler an aliased or self call runs. A record names its site by the
 //! script text V8 compiled, never by artifact ID or URL, so it joins the
 //! workspace artifact only when that artifact decodes to the same text.
 use crate::{
@@ -132,10 +133,10 @@ struct Payload {
     handler: Option<(u32, u32, u32)>,
     activation: u32,
     parent: u32,
-    /// Version 2: the record's ordinal among its site's records in the
+    /// Versions 2 and 3: the record's ordinal among its site's records in the
     /// configuration. Version 1: its per-site sample index.
     site_sample: u32,
-    /// The version 1 per-configuration sample index; version 2 has none.
+    /// The version 1 per-configuration sample index; later versions have none.
     sample: Option<u32>,
     sha256: [u8; 32],
 }
@@ -146,11 +147,13 @@ const PARENT_TRUNCATED: u8 = 4;
 const HANDLER_SPAN: u8 = 8;
 
 /// The payload table of `protocol/native-js-dispatch-v1.md`, rule by rule.
+/// Version 3 added the read and if ladder shapes; earlier versions keep the
+/// two shapes their builds could observe.
 fn payload(bytes: &[u8]) -> Option<Payload> {
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("fixed"));
     if bytes.len() != 128
-        || !matches!(u16_at(0), 1 | 2)
+        || !matches!(u16_at(0), 1..=3)
         || u16_at(2) != 128
         || bytes[80..].iter().any(|byte| *byte != 0)
     {
@@ -159,6 +162,8 @@ fn payload(bytes: &[u8]) -> Option<Payload> {
     let shape = match bytes[4] {
         1 => "switch",
         2 => "indexed-call",
+        3 if u16_at(0) == 3 => "indexed-read",
+        4 if u16_at(0) == 3 => "compare-chain",
         _ => return None,
     };
     let kind = *SELECTOR_KINDS.get(usize::from(bytes[5]).checked_sub(1)?)?;
@@ -173,7 +178,8 @@ fn payload(bytes: &[u8]) -> Option<Payload> {
         (u32_at(44), None)
     };
     let handler = if flags & HANDLER_SPAN != 0 {
-        if shape != "indexed-call" || handler_script == 0 || start >= end {
+        if !matches!(shape, "indexed-call" | "indexed-read") || handler_script == 0 || start >= end
+        {
             return None;
         }
         Some((handler_script, start, end))
@@ -443,9 +449,11 @@ pub(super) fn gap_omission(artifact: &Value, gaps: &[Gap]) -> Option<Value> {
     Some(json!({"reason":"native-js-dispatch-incomplete","detail":detail}))
 }
 
-/// The site file for this artifact's interpreter-candidate `switch` and
-/// `indexed call` sites, with every refused candidate and its reason.
+/// The site file for this artifact's interpreter candidates, with every
+/// refused candidate and its reason. A self call takes one entry for every
+/// read that feeds it, all of them or none.
 pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Value> {
+    use crate::vm::dispatch_shape::javascript::{ANCHOR_UNOBSERVABLE, ANCHOR_UNRESOLVED};
     let candidates = roles
         .js_sites()
         .iter()
@@ -455,51 +463,52 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
         return None;
     }
     let key = source_key(bytes);
-    let anchors = match (&key, lone_surrogates::text(bytes)) {
-        (Some(key), Some((text, _))) => utf16_offsets(
-            &text,
-            key.bom,
-            &candidates
-                .iter()
-                .map(|site| site.anchor.unwrap_or(usize::MAX))
-                .collect::<Vec<_>>(),
-        ),
-        _ => vec![None; candidates.len()],
+    let offsets = candidates
+        .iter()
+        .flat_map(|site| site.anchors.iter().copied())
+        .collect::<Vec<_>>();
+    let positions = match (&key, lone_surrogates::text(bytes)) {
+        (Some(key), Some((text, _))) => utf16_offsets(&text, key.bom, &offsets),
+        _ => vec![None; offsets.len()],
     };
+    let mut positions = positions.into_iter();
     let mut sites = Vec::new();
     let mut refused = Vec::new();
-    for (site, anchor) in candidates.iter().zip(anchors) {
-        let reason = match (&key, site.shape(), site.anchor, anchor) {
-            (None, ..) => Some("js-dispatch-source-not-utf8"),
-            (_, None, ..) => Some(crate::vm::dispatch_shape::javascript::ANCHOR_UNOBSERVABLE),
-            (_, Some(_), None, _) => Some(
-                site.refusal
-                    .as_deref()
-                    .unwrap_or(crate::vm::dispatch_shape::javascript::ANCHOR_UNRESOLVED),
-            ),
-            (_, Some(_), Some(_), None) => {
-                Some(crate::vm::dispatch_shape::javascript::ANCHOR_UNRESOLVED)
+    for site in candidates {
+        let anchors = positions
+            .by_ref()
+            .take(site.anchors.len())
+            .collect::<Option<Vec<_>>>();
+        let reason = match (&key, site.shape(), anchors) {
+            (None, ..) => "js-dispatch-source-not-utf8",
+            (_, None, _) => ANCHOR_UNOBSERVABLE,
+            (_, _, None) => ANCHOR_UNRESOLVED,
+            (_, _, Some(anchors)) if anchors.is_empty() => {
+                site.refusal.as_deref().unwrap_or(ANCHOR_UNRESOLVED)
             }
-            _ if sites.len() >= SITE_LIMIT => Some("js-dispatch-site-limit"),
-            _ => None,
+            (_, _, Some(anchors)) if sites.len() + anchors.len() > SITE_LIMIT => {
+                "js-dispatch-site-limit"
+            }
+            (Some(key), Some(shape), Some(anchors)) => {
+                sites.extend(anchors.into_iter().map(|anchor| {
+                    json!({
+                        "anchor_offset": anchor,
+                        "artifact_id": artifact["artifact_id"],
+                        "artifact_sha256": artifact["sha256"],
+                        "byte_offset": site.byte_offset,
+                        "shape": shape,
+                        "source_length": key.length,
+                        "source_sha256": hex::encode(key.sha256),
+                    })
+                }));
+                continue;
+            }
         };
-        let key = key.as_ref();
-        match (reason, key, anchor) {
-            (None, Some(key), Some(anchor)) => sites.push(json!({
-                "anchor_offset": anchor,
-                "artifact_id": artifact["artifact_id"],
-                "artifact_sha256": artifact["sha256"],
-                "byte_offset": site.byte_offset,
-                "shape": site.shape().expect("armable shape"),
-                "source_length": key.length,
-                "source_sha256": hex::encode(key.sha256),
-            })),
-            (reason, ..) => refused.push(json!({
-                "byte_offset": site.byte_offset,
-                "instruction": site.instruction,
-                "reason": reason.unwrap_or(crate::vm::dispatch_shape::javascript::ANCHOR_UNRESOLVED),
-            })),
-        }
+        refused.push(json!({
+            "byte_offset": site.byte_offset,
+            "instruction": site.instruction,
+            "reason": reason,
+        }));
     }
     // base::JSONWriter writes sorted keys without whitespace; serde_json
     // maps are sorted, so the compact rendering is the canonical file.
@@ -607,11 +616,16 @@ pub(super) mod tests {
             put(b, 44, site_sample, 2);
             put(b, 46, sample, 2);
         };
-        let rejected: [Mutation<'_>; 17] = [
-            ("version", &|b| b[0] = 3),
+        let rejected: [Mutation<'_>; 19] = [
+            ("version", &|b| b[0] = 4),
             ("version zero", &|b| b[0] = 0),
             ("size", &|b| b[2] = 127),
-            ("shape", &|b| b[4] = 3),
+            ("shape", &|b| {
+                b[0] = 3;
+                b[4] = 5;
+            }),
+            ("read shape before version 3", &|b| b[4] = 3),
+            ("ladder shape before version 3", &|b| b[4] = 4),
             ("kind", &|b| b[5] = 10),
             ("flags", &|b| b[7] = 16),
             ("script", &|b| put(b, 8, 0, 4)),
@@ -667,16 +681,28 @@ pub(super) mod tests {
             put(b, 40, 1, 4);
             b[7] = PARENT_UNKNOWN;
         }));
-        let indexed = |start: u32, end: u32, script: u32| {
+        let spanned = |shape: u8, start: u32, end: u32, script: u32| {
             let mut bytes = base;
-            bytes[4] = 2;
+            bytes[0] = 3;
+            bytes[4] = shape;
             bytes[7] = HANDLER_SPAN;
             put(&mut bytes, 24, script, 4);
             put(&mut bytes, 28, start, 4);
             put(&mut bytes, 32, end, 4);
             payload(&bytes).is_some()
         };
-        assert!(indexed(1, 2, 9) && !indexed(2, 2, 9) && !indexed(1, 2, 0));
+        // A read carries the function it picked, as a call the one it ran.
+        for shape in [2, 3] {
+            assert!(spanned(shape, 1, 2, 9), "{shape}");
+            assert!(!spanned(shape, 2, 2, 9) && !spanned(shape, 1, 2, 0));
+        }
+        assert!(!spanned(1, 1, 2, 9) && !spanned(4, 1, 2, 9));
+        for shape in 1..=4 {
+            assert!(mutate(&|b| {
+                b[0] = 3;
+                b[4] = shape;
+            }));
+        }
     }
 
     #[test]
@@ -730,15 +756,19 @@ pub(super) mod tests {
         assert_eq!((output.count, output.invalid), (0, 1));
     }
 
-    fn export(source: &str) -> Value {
+    fn exported(source: &str) -> Option<Value> {
         let roles = crate::vm::dispatch_roles("javascript", source.as_bytes()).unwrap();
         let artifact =
             json!({"artifact_id":"7","sha256":hex::encode(Sha256::digest(source.as_bytes()))});
-        arming(&artifact, source.as_bytes(), &roles).expect("interpreter candidates")
+        arming(&artifact, source.as_bytes(), &roles)
+    }
+
+    fn export(source: &str) -> Value {
+        exported(source).unwrap_or_else(|| panic!("no interpreter candidate: {source}"))
     }
 
     #[test]
-    fn arming_export_writes_the_canonical_site_file_and_refuses_unobservable_shapes() {
+    fn arming_export_writes_the_canonical_site_file() {
         // 257 owned switch interpreters: 256 are armed, the last is the limit.
         let loops = (0..=SITE_LIMIT)
             .map(|n| format!("function r{n}(c){{var p=0;while(p<c.length){{switch(c[p++]){{case 0:p+=1;break;case 1:p+=2;break;}}}}}}\n"))
@@ -773,43 +803,434 @@ pub(super) mod tests {
         assert!(file.starts_with("{\"sites\":[{\"anchor_offset\":"));
         assert!(file.ends_with("}],\"version\":1}"));
 
-        // Shapes the probe cannot observe are refused with their reason.
-        let shapes = "function a(c,t){var p=0;while(p<c.length){const h=t[c[p++]];h(p);}}\n\
-            function l(c){var p=0;while(p<c.length){var o=c[p++];if(o===0){p+=1}else if(o===1){p+=2}else if(o===2){p+=3}}}\n\
-            function o(c,t){var p=0;while(p<c.length){t[c[p++]]?.(p);}}\n\
-            function k(c,t){var p=0;while(p<c.length){t /* [ */ [c[p++]](p);}}";
-        let arming = export(shapes);
-        let refused = arming["refused"]
-            .as_array()
-            .unwrap()
-            .iter()
+        // A comment holding `[` before the real bracket is skipped.
+        let commented = "function k(c,t){var p=0;while(p<c.length){t /* [ */ [c[p++]](p);}}";
+        let arming = export(commented);
+        assert_eq!(
+            armed(&arming),
+            [(commented.find("[c[p++]](p)").unwrap(), "indexed-call")]
+        );
+    }
+
+    /// (anchor, shape) of every armed entry. The sources below are ASCII, so
+    /// an anchor is also a byte offset.
+    fn armed(arming: &Value) -> Vec<(usize, &str)> {
+        let rows = arming["sites"].as_array().unwrap();
+        rows.iter()
+            .map(|row| {
+                (
+                    row["anchor_offset"].as_u64().unwrap() as usize,
+                    row["shape"].as_str().unwrap(),
+                )
+            })
+            .collect()
+    }
+
+    fn refused(arming: &Value) -> Vec<(&str, &str)> {
+        let rows = arming["refused"].as_array().unwrap();
+        rows.iter()
             .map(|row| {
                 (
                     row["instruction"].as_str().unwrap(),
                     row["reason"].as_str().unwrap(),
                 )
             })
-            .collect::<Vec<_>>();
-        assert!(
-            refused.contains(&("aliased call", "js-dispatch-shape-unobservable")),
-            "{refused:?}"
-        );
-        assert!(
-            refused.contains(&("if ladder", "js-dispatch-shape-unobservable")),
-            "{refused:?}"
-        );
-        assert!(
-            refused.contains(&("indexed call", "js-dispatch-shape-unobservable")),
-            "{refused:?}"
-        );
-        // A comment holding `[` before the real bracket is skipped.
-        let armed = arming["sites"].as_array().unwrap();
-        assert_eq!(armed.len(), 1, "{arming:#}");
+            .collect()
+    }
+
+    #[test]
+    fn an_aliased_call_is_armed_at_the_read_its_temporary_holds() {
+        let source =
+            "function a(c,t){var p=0;while(p<c.length){const h=(t) /* [ */ [c[p++]];h(p);}}";
+        let arming = export(source);
         assert_eq!(
-            armed[0]["anchor_offset"],
-            shapes.rfind("[c[p++]](p)").unwrap()
+            armed(&arming),
+            [(source.find("[c[p++]]").unwrap(), "indexed-read")]
         );
-        assert_eq!(armed[0]["shape"], "indexed-call");
+        // The entry names the call as its static site.
+        assert_eq!(
+            arming["sites"][0]["byte_offset"],
+            source.find("h(p)").unwrap()
+        );
+        assert_eq!(refused(&arming), []);
+
+        // Called twice, one read picks the handler of both calls: the first
+        // call keeps it and the second says so.
+        let twice = "function a(c,t){var p=0;while(p<c.length){const h=t[c[p++]];h(p);h(p);}}";
+        let arming = export(twice);
+        assert_eq!(armed(&arming).len(), 1);
+        assert_eq!(
+            arming["sites"][0]["byte_offset"],
+            twice.find("h(p)").unwrap()
+        );
+        assert_eq!(
+            refused(&arming),
+            [("aliased call", "js-dispatch-read-shared")]
+        );
+
+        // An optional read is no candidate, and an optional call is refused.
+        let optional = "function o(c,t){var p=0;while(p<c.length){t[c[p++]]?.(p);}}";
+        assert_eq!(
+            refused(&export(optional)),
+            [("indexed call", "js-dispatch-shape-unobservable")]
+        );
+    }
+
+    #[test]
+    fn a_self_call_is_armed_at_every_read_that_feeds_it_or_at_none() {
+        let machine = |table: &str, rest: &str| {
+            format!(
+                "function run(c,s,use){{let p=0;const ops=[{table}];{rest}let h=ops[c[p++]];while(h){{h=h(s);}}return s;}}"
+            )
+        };
+        let add = "function(s){s.a+=1;return ops[c[p++]];}";
+        let halt = "function(s){return null;}";
+        let source = machine(&format!("{add},(s)=>ops[c[p++]],{halt}"), "");
+        let arming = export(&source);
+        let reads = source
+            .match_indices("ops[c[p++]]")
+            .map(|(at, _)| (at + 3, "indexed-read"))
+            .collect::<Vec<_>>();
+        assert_eq!(reads.len(), 3);
+        assert_eq!(armed(&arming), reads);
+        for site in arming["sites"].as_array().unwrap() {
+            assert_eq!(site["byte_offset"], source.find("h=h(s)").unwrap());
+        }
+        assert_eq!(refused(&arming), []);
+
+        // One unknown source of the next handler refuses every read: a chain
+        // seen at some of its reads would look complete.
+        for (name, source) in [
+            (
+                "a handler returns something else",
+                machine(&format!("{add},function(s){{return s.next;}}"), ""),
+            ),
+            (
+                "an entry is not written in the table",
+                machine(&format!("{add},use"), ""),
+            ),
+            (
+                "the table is passed on",
+                machine(&format!("{add},{halt}"), "use(ops);"),
+            ),
+            (
+                "an alias of the table is passed on",
+                machine(&format!("{add},{halt}"), "const t=ops;use(t);"),
+            ),
+            (
+                "a method can change the table",
+                machine(&format!("{add},{halt}"), "ops.push(use);"),
+            ),
+            (
+                "an entry is replaced",
+                machine(&format!("{add},{halt}"), "ops[1]=use;"),
+            ),
+            (
+                "an entry is replaced through an alias",
+                machine(&format!("{add},{halt}"), "const t=ops;t[1]=use;"),
+            ),
+        ] {
+            let arming = export(&source);
+            assert_eq!(armed(&arming), [], "{name}");
+            assert_eq!(
+                refused(&arming),
+                [("self call", "js-dispatch-shape-unobservable")],
+                "{name}"
+            );
+        }
+
+        // Two entries are left; the chain needs three, so it takes none.
+        let loops = (0..SITE_LIMIT - 2)
+            .map(|n| format!("function r{n}(c){{var p=0;while(p<c.length){{switch(c[p++]){{case 0:p+=1;break;case 1:p+=2;break;}}}}}}\n"))
+            .collect::<String>();
+        let full = format!("{loops}{source}");
+        let arming = export(&full);
+        assert_eq!(armed(&arming).len(), SITE_LIMIT - 2);
+        assert_eq!(refused(&arming), [("self call", "js-dispatch-site-limit")]);
+    }
+
+    #[test]
+    fn an_if_ladder_is_armed_only_when_its_first_test_stands_for_the_chain() {
+        let machine =
+            |body: &str| format!("function l(c,f){{var p=0,o;while(p<c.length){{{body}}}}}");
+        let anchor = |source: &str, test: &str| source.find(test).unwrap();
+        for (name, body, test, offset) in [
+            (
+                "else if",
+                "o=c[p++];if(o===0){p+=1}else if(o===1){p+=2}else if(o===2){p+=3}",
+                "o===0",
+                0,
+            ),
+            (
+                "separate ifs",
+                "o=c[p++];if(o==0){p+=1}if(o==1){p+=2}if(o==2){p+=3}",
+                "o==0",
+                0,
+            ),
+            (
+                "constant first",
+                "o=c[p++];if(0===o){p+=1}else if(1===o){p+=2}else if(2===o){p+=3}",
+                "0===o",
+                4,
+            ),
+            (
+                "either of two",
+                "o=c[p++];if((o===0||o===1)&&p){p+=1}else if(o===2){p+=3}",
+                "o===0",
+                0,
+            ),
+            (
+                "after another test",
+                "o=c[p++];if(p>9){p+=1}else if(o===0){p+=1}else if(o===1){p+=2}else if(o===2){p+=3}",
+                "o===0",
+                0,
+            ),
+        ] {
+            let source = machine(body);
+            let arming = export(&source);
+            assert_eq!(
+                armed(&arming),
+                [(anchor(&source, test) + offset, "compare-chain")],
+                "{name}"
+            );
+        }
+        for (name, body) in [
+            (
+                "written between tests",
+                "o=c[p++];if(o===0){o=c[p++]}if(o===1){p+=2}if(o===2){p+=3}",
+            ),
+            (
+                "a later test runs alone",
+                "o=c[p++];if(p>9){if(o===0){p+=1}}if(o===1){p+=2}if(o===2){p+=3}",
+            ),
+            (
+                "first test may be skipped",
+                "o=c[p++];if(p>9&&o===0){p+=1}if(o===1){p+=2}if(o===2){p+=3}",
+            ),
+            ("no if", "o=c[p++];p+=o===0?1:o===1?2:o===2?3:4"),
+            (
+                "another function writes it",
+                "o=c[p++];const g=()=>{o=1};if(o===0){g()}if(o===1){p+=2}if(o===2){p+=3}",
+            ),
+        ] {
+            let arming = export(&machine(body));
+            assert_eq!(armed(&arming), [], "{name}");
+            assert_eq!(
+                refused(&arming),
+                [("if ladder", "js-dispatch-shape-unobservable")],
+                "{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn every_form_that_writes_the_ladder_variable_between_its_tests_refuses_it() {
+        let ladder = |body: &str| {
+            format!("function l(c,f,x){{var p=0;while(p<c.length){{var o=c[p++];{body}}}}}")
+        };
+        let rest = "if(o===1){p+=2}if(o===2){p+=3}";
+        let writers = [
+            ("initializer", "var o=c[p++];"),
+            ("array pattern", "var [o]=f;"),
+            ("object pattern", "var {a:{o}}=f;"),
+            ("pattern with rest", "var [...o]=f;"),
+            ("for of", "for(var o of f){}"),
+            ("for in", "for(var o in f){}"),
+            ("for of pattern", "for(var [o] of f){}"),
+            ("assignment pattern", "[o]=f;"),
+            ("assignment in a head", "for(o of f){}"),
+            ("block function", "{function o(){}}"),
+            ("switch function", "switch(p){case 1:function o(){}}"),
+            ("direct eval", "eval(x);"),
+        ];
+        for (name, write) in writers {
+            for body in [
+                format!("if(o===0){{p+=1}}{write}{rest}"),
+                format!("if(o===0){{{write}}}{rest}"),
+            ] {
+                let arming = export(&ladder(&body));
+                assert_eq!(armed(&arming), [], "{name}: {body}");
+                assert_eq!(
+                    refused(&arming),
+                    [("if ladder", "js-dispatch-shape-unobservable")],
+                    "{name}: {body}"
+                );
+            }
+        }
+        let tests = format!("if(o===0){{p+=1}}{rest}");
+        for (name, source) in [
+            (
+                "another script can write a global",
+                format!("var c=[],p=0;while(p<c.length){{var o=c[p++];{tests}}}"),
+            ),
+            (
+                "arguments writes a parameter",
+                format!(
+                    "function l(o,c){{var p=0;while(p<c.length){{o=c[p++];if(o===0){{arguments[0]=1}}{rest}}}}}"
+                ),
+            ),
+            (
+                "a var writes the catch parameter it shadows",
+                format!(
+                    "function l(c){{var p=0;while(p<c.length){{try{{f()}}catch(o){{o=c[p++];if(o===0){{var o=1}}{rest}}}}}}}"
+                ),
+            ),
+            (
+                "a with object can hold the variable",
+                format!(
+                    "function l(c,w){{var p=0,o;while(p<c.length){{o=c[p++];with(w){{{tests}}}}}}}"
+                ),
+            ),
+        ] {
+            let arming = export(&source);
+            assert_eq!(armed(&arming), [], "{name}");
+            assert_eq!(arming["refused"].as_array().unwrap().len(), 1, "{name}");
+        }
+        // The same writes before the first test or after the last change nothing.
+        for source in [
+            ladder(&format!("var [o]=f;{tests}")),
+            ladder(&format!("{tests}var {{o}}=f;for(var o of f){{}}")),
+            format!("const c=[];let p=0;while(p<c.length){{const o=c[p++];{tests}}}export{{p}}"),
+        ] {
+            assert_eq!(armed(&export(&source)).len(), 1, "{source}");
+        }
+    }
+
+    #[test]
+    fn a_self_call_with_another_supplier_or_a_reachable_table_is_refused() {
+        let add = "function(s){s.a+=1;return ops[c[p++]];}";
+        let halt = "function(s){return null;}";
+        let machine = |table: &str, rest: &str, after: &str| {
+            format!(
+                "function run(c,s,use){{var p=0;const ops={table};{rest}var h=ops[c[p++]];{after}while(h){{h=h(s);}}return s;}}"
+            )
+        };
+        let list = format!("[{add},{halt}]");
+        assert_eq!(armed(&export(&machine(&list, "", ""))).len(), 2);
+        for (table, rest, after) in [
+            // A computed method changes the table as a named one does.
+            (list.as_str(), "ops[\"push\"](use);", ""),
+            (&list, "ops[\"fill\"](use);", ""),
+            (&list, "ops[s.m](use);", ""),
+            (&list, "ops[s.m]?.(use);", ""),
+            (&list, "(ops[s.m])(use);", ""),
+            (&list, "ops[s.m]`x`;", ""),
+            (&list, "const t=ops;t[\"push\"](use);", ""),
+            (&list, "delete (ops[1]);", ""),
+            (&list, "[ops[1]]=[use];", ""),
+            // Called in place, a handler is given the table as `this`.
+            (&list, "ops[0](s);", ""),
+            (
+                "[function(s){this[1]=s;return ops[c[p++]];}]",
+                "ops[0](s);",
+                "",
+            ),
+            // An accessor is not an entry: it returns one.
+            (
+                "{get 0(){return ops[c[p++]];},1:function(s){return null;}}",
+                "",
+                "",
+            ),
+        ] {
+            let source = machine(table, rest, after);
+            let arming = export(&source);
+            assert_eq!(
+                armed(&arming)
+                    .iter()
+                    .filter(|(_, shape)| *shape == "indexed-read")
+                    .count(),
+                0,
+                "{source}"
+            );
+            assert!(
+                refused(&arming).contains(&("self call", "js-dispatch-shape-unobservable")),
+                "{source}"
+            );
+        }
+        // Any other form that writes the variable leaves the call tied to no
+        // table, so it is no interpreter candidate and there is no site.
+        for (rest, after) in [
+            ("", "var {h}=use;"),
+            ("", "var [h]=use;"),
+            ("", "for(var h of use){}"),
+            ("", "for(var h in use){}"),
+            ("", "if(s){function h(){}}"),
+            ("", "{function h(){}}"),
+            ("function h(){}", ""),
+        ] {
+            let source = machine(&list, rest, after);
+            assert!(exported(&source).is_none(), "{source}");
+        }
+        let source = machine(&list, "", "eval(s);");
+        assert_eq!(armed(&export(&source)), [], "{source}");
+        // Tables and variables of a script are global; a module's are its own
+        // unless it exports them.
+        let body = |ops: &str, h: &str, end: &str| {
+            format!(
+                "let p=0;const c=[],s={{}};{ops} ops={list};{h} h=ops[c[p++]];while(h){{h=h(s);}}{end}"
+            )
+        };
+        for (ops, h, end, count) in [
+            ("const", "let", "export{s};", 2),
+            ("const", "export let", "", 2),
+            ("export const", "let", "", 0),
+            ("const", "let", "export{ops};", 0),
+            ("const", "let", "export default ops;", 0),
+            ("const", "let", "export const t=ops;", 0),
+            ("var", "var", "", 0),
+            ("const", "let", "", 0),
+        ] {
+            let source = body(ops, h, end);
+            assert_eq!(armed(&export(&source)).len(), count, "{source}");
+        }
+        for source in [
+            format!(
+                "var c,p=0,ops={list};function run(s){{let h=ops[c[p++]];while(h){{h=h(s);}}}}"
+            ),
+            format!(
+                "var h;function run(c,s){{var p=0;const ops={list};h=ops[c[p++]];while(h){{h=h(s);}}}}"
+            ),
+        ] {
+            assert_eq!(armed(&export(&source)), [], "{source}");
+        }
+    }
+
+    #[test]
+    fn a_temporary_with_another_writer_or_read_inside_its_call_is_not_armed() {
+        let machine =
+            |body: &str| format!("function a(c,t,u){{var p=0;while(p<c.length){{{body}}}}}");
+        assert_eq!(armed(&export(&machine("var h=t[c[p++]];h(p);"))).len(), 1);
+        // Every write of the temporary counts, so none of these calls is tied
+        // to the read at all.
+        for write in [
+            "var [h]=u;",
+            "var {h}=u;",
+            "for(var h of u){}",
+            "for(var h in u){}",
+            "{function h(){}}",
+        ] {
+            let source = machine(&format!(
+                "var h=t[c[p++]];{write}h(p);switch(c[p++]){{case 0:p+=1;break;case 1:p+=2;}}"
+            ));
+            let arming = export(&source);
+            assert!(
+                armed(&arming).iter().all(|(_, shape)| *shape == "switch"),
+                "{source}"
+            );
+        }
+        // The call reads its temporary before its arguments run: this read
+        // picks the handler of the next call.
+        for body in ["var h;h(p,h=t[c[p++]]);", "var h=t[c[p++]];eval(u);h(p);"] {
+            let arming = export(&machine(body));
+            assert_eq!(armed(&arming), [], "{body}");
+            assert_eq!(
+                refused(&arming),
+                [("aliased call", "js-dispatch-shape-unobservable")],
+                "{body}"
+            );
+        }
+        let global = "var c=[],t=[],p=0;while(p<c.length){var h=t[c[p++]];h(p);}";
+        assert_eq!(armed(&export(global)), []);
     }
 
     #[test]
@@ -827,7 +1248,7 @@ pub(super) mod tests {
 
     const FIXTURE: &[u8] =
         include_bytes!("../../../tools/fixtures/native-js-dispatch/two-level-vm.js");
-    const GOLDEN_VALID: [&str; 8] = [
+    const GOLDEN_VALID: [&str; 11] = [
         "default",
         "indexed",
         "nested",
@@ -836,6 +1257,9 @@ pub(super) mod tests {
         "wide-identities",
         "last-slot",
         "version-1",
+        "version-2",
+        "indexed-read",
+        "compare-chain",
     ];
 
     fn golden(exe: &str, case: &str) -> Value {
@@ -873,6 +1297,8 @@ pub(super) mod tests {
             "size",
             "truncated",
             "shape",
+            "version-2-shape",
+            "compare-chain-handler",
             "kind",
             "version-1-slot",
             "flags",

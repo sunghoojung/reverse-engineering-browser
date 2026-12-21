@@ -159,9 +159,18 @@ int main(int argc, char** argv) {
     native.header.sequence_number = 205;
     native.header.monotonic_time_ns = 59;
   } else if (mode == "last-slot") {
-    // Every one-byte slot and u32 ordinal is a version 2 value.
+    // Every one-byte slot and u32 ordinal is valid since version 2.
     payload.site_slot = static_cast<std::uint8_t>(reb::kJsDispatchSiteLimit - 1);
     payload.site_ordinal = std::numeric_limits<std::uint32_t>::max();
+  } else if (mode == "version-2") {
+    // Evidence from the build before the read and ladder shapes.
+    payload.protocol_version = 2;
+  } else if (mode == "indexed-read") {
+    // The fixture has no such site: these two prove the wire, not a claim.
+    payload = indexed();
+    payload.shape = static_cast<std::uint8_t>(Shape::kIndexedRead);
+  } else if (mode == "compare-chain") {
+    payload.shape = static_cast<std::uint8_t>(Shape::kCompareChain);
   } else if (mode == "version-1") {
     // Evidence from an earlier build: slot 0, site index 1, index 5.
     payload.protocol_version = 1;
@@ -177,14 +186,21 @@ int main(int argc, char** argv) {
     if (mode == "reserved")
       payload.reserved[0] = std::byte{1};
     else if (mode == "version")
-      payload.protocol_version = 3;
+      payload.protocol_version = 4;
     else if (mode == "size")
       payload.payload_size = 127;
     else if (mode == "truncated")
       native.header.payload_size = 127;
     else if (mode == "shape")
-      payload.shape = 3;
-    else if (mode == "kind")
+      payload.shape = 5;
+    else if (mode == "version-2-shape") {
+      payload = indexed();
+      payload.protocol_version = 2;
+      payload.shape = static_cast<std::uint8_t>(Shape::kIndexedRead);
+    } else if (mode == "compare-chain-handler") {
+      payload = indexed();
+      payload.shape = static_cast<std::uint8_t>(Shape::kCompareChain);
+    } else if (mode == "kind")
       payload.selector_kind = 10;
     else if (mode == "version-1-slot") {
       payload.protocol_version = 1;

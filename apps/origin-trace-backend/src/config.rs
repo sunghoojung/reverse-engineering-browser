@@ -80,6 +80,10 @@ pub struct Options {
     pub session_wasm_function_deny_count: Option<u32>,
     #[arg(long, requires = "socket")]
     pub session_wasm_module_allowlist: bool,
+    /// JavaScript dispatch sites the launcher left out because this Brave
+    /// cannot observe their shape. The session summary reports it.
+    #[arg(long, requires = "socket", value_parser = clap::value_parser!(u32).range(1..=256))]
+    pub session_js_dispatch_left_out: Option<u32>,
     /// Every record: no per-window pacing and no per-function or per-site
     /// allowance, so it names neither.
     #[arg(

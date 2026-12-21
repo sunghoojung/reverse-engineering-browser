@@ -22,7 +22,10 @@ impl<'s, 'a> Facts<'s, 'a> {
             writes: HashMap::new(),
             parameters: HashSet::new(),
             changed_symbols: HashSet::new(),
-            symbol_write_counts: HashMap::new(),
+            bound: HashMap::new(),
+            exported: HashSet::new(),
+            eval_scopes: HashSet::new(),
+            arguments_users: HashSet::new(),
             loop_tables: HashMap::new(),
             invoked_loops: HashMap::new(),
             table_functions: HashMap::new(),
@@ -93,7 +96,25 @@ impl<'s, 'a> Facts<'s, 'a> {
                             && let Some(symbol) = reference.symbol_id()
                         {
                             facts.changed_symbols.insert(symbol);
-                            *facts.symbol_write_counts.entry(symbol).or_default() += 1;
+                            facts.bind(symbol, node.kind().span(), context.function);
+                        }
+                    }
+                    if reference.name == "arguments"
+                        && let Some(function) = context.this
+                    {
+                        facts.arguments_users.insert(function);
+                    }
+                }
+                AstKind::Function(function) if function.is_declaration() => {
+                    if let Some(symbol) = function.id.as_ref().and_then(|id| id.symbol_id.get()) {
+                        let outer = facts.context(nodes.parent_id(id)).function;
+                        facts.bind(symbol, function.span, outer);
+                    }
+                }
+                AstKind::CatchParameter(parameter) => {
+                    for binding in parameter.pattern.get_binding_identifiers() {
+                        if let Some(symbol) = binding.symbol_id.get() {
+                            facts.bind(symbol, parameter.span, context.function);
                         }
                     }
                 }
@@ -103,11 +124,53 @@ impl<'s, 'a> Facts<'s, 'a> {
                     }
                 }
                 AstKind::VariableDeclarator(d) => {
+                    let declaration = nodes.parent_id(id);
+                    let head = match nodes.parent_kind(declaration) {
+                        AstKind::ForInStatement(f) => {
+                            f.left.span() == nodes.kind(declaration).span()
+                        }
+                        AstKind::ForOfStatement(f) => {
+                            f.left.span() == nodes.kind(declaration).span()
+                        }
+                        _ => false,
+                    };
+                    let exported = matches!(
+                        nodes.parent_kind(declaration),
+                        AstKind::ExportDeclaration(_)
+                    );
+                    for binding in d.id.get_binding_identifiers() {
+                        let Some(symbol) = binding.symbol_id.get() else {
+                            continue;
+                        };
+                        if exported {
+                            facts.exported.insert(symbol);
+                        }
+                        if d.init.is_none() && !head {
+                            continue;
+                        }
+                        facts.changed_symbols.insert(symbol);
+                        facts.bind(symbol, d.span, context.function);
+                        if !matches!(nodes.kind(declaration), AstKind::VariableDeclaration(list) if list.kind == VariableDeclarationKind::Var)
+                        {
+                            continue;
+                        }
+                        // `var x = 1` where a catch parameter is also `x`
+                        // writes that parameter.
+                        for scope in scoping.scope_ancestors(node.scope_id()) {
+                            if !meter.charge(1) || scoping.scope_flags(scope).is_var() {
+                                break;
+                            }
+                            if let Some(shadow) = scoping.get_binding(scope, binding.name)
+                                && shadow != symbol
+                            {
+                                facts.bind(shadow, d.span, context.function);
+                            }
+                        }
+                    }
                     if let (BindingPattern::BindingIdentifier(binding), Some(value)) =
                         (&d.id, &d.init)
                         && let Some(symbol) = binding.symbol_id.get()
                     {
-                        *facts.symbol_write_counts.entry(symbol).or_default() += 1;
                         facts.add_definition(
                             Key::Symbol(symbol),
                             value,
@@ -157,6 +220,15 @@ impl<'s, 'a> Facts<'s, 'a> {
                     }
                 }
                 AstKind::CallExpression(call) => {
+                    if !call.optional
+                        && matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval")
+                    {
+                        for scope in scoping.scope_ancestors(node.scope_id()) {
+                            if !meter.charge(1) || !facts.eval_scopes.insert(scope) {
+                                break;
+                            }
+                        }
+                    }
                     if let Expression::StaticMemberExpression(member) =
                         call.callee.get_inner_expression()
                         && matches!(
@@ -231,6 +303,11 @@ impl<'s, 'a> Facts<'s, 'a> {
                     }
                 }
                 AstKind::Class(class) => {
+                    if class.is_declaration()
+                        && let Some(symbol) = class.id.as_ref().and_then(|id| id.symbol_id.get())
+                    {
+                        facts.bind(symbol, class.span, context.function);
+                    }
                     if let Some(heritage) = &class.heritage {
                         match heritage.expression.get_inner_expression() {
                             Expression::Identifier(id) => {
@@ -430,9 +507,57 @@ impl<'s, 'a> Facts<'s, 'a> {
                     .insert(member.property.name.as_str());
             }
         }
+        // Annex B block functions can copy into an existing var binding at
+        // runtime. Oxc resolves the block and outer references correctly, but
+        // this implicit assignment has no IdentifierReference write node.
+        // It comes before the first question about a binding's writes.
+        // The hoist preflight bounds all ancestor work in this pass.
+        for node in nodes.iter() {
+            let AstKind::Function(function) = node.kind() else {
+                continue;
+            };
+            if !function.is_declaration()
+                || function.r#async
+                || function.generator
+                || scoping.scope_flags(node.scope_id()).is_strict_mode()
+                || matches!(
+                    nodes.parent_kind(node.id()),
+                    AstKind::Program(_) | AstKind::FunctionBody(_)
+                )
+            {
+                continue;
+            }
+            let Some(id) = &function.id else { continue };
+            let function_span = function.span;
+            for scope in scoping.scope_ancestors(node.scope_id()) {
+                if !meter.charge(1) {
+                    break;
+                }
+                if scoping.scope_flags(scope).is_var() {
+                    if let Some(symbol) = scoping.get_binding(scope, id.name) {
+                        let flags = scoping.symbol_flags(symbol);
+                        if flags.is_function_scoped_declaration() || flags.is_function() {
+                            facts.changed_symbols.insert(symbol);
+                            let function = facts.context(nodes.parent_id(node.id())).function;
+                            facts.bind(symbol, function_span, function);
+                        }
+                    }
+                    break;
+                }
+                // An intervening lexical declaration suppresses Annex B. A
+                // simple catch parameter does not.
+                if scope != node.scope_id()
+                    && scoping
+                        .get_binding(scope, id.name)
+                        .is_some_and(|symbol| !scoping.symbol_flags(symbol).is_catch_variable())
+                {
+                    break;
+                }
+            }
+        }
         let mut comparisons = HashMap::<
             (Option<NodeId>, Option<NodeId>, SymbolId),
-            (NodeId, &Expression<'a>, HashSet<u64>),
+            (NodeId, &Expression<'a>, HashSet<u64>, Span),
         >::new();
         for node in nodes.iter() {
             if !meter.charge(1) {
@@ -461,8 +586,11 @@ impl<'s, 'a> Facts<'s, 'a> {
                         let context = facts.context(node.id());
                         let group = comparisons
                             .entry((context.function, context.loop_id, symbol))
-                            .or_insert_with(|| (node.id(), expression, HashSet::new()));
+                            .or_insert_with(|| {
+                                (node.id(), expression, HashSet::new(), binary.span)
+                            });
                         group.2.insert(value.to_bits());
+                        group.3 = binary.span;
                     }
                 }
                 AstKind::AssignmentExpression(assignment)
@@ -483,15 +611,20 @@ impl<'s, 'a> Facts<'s, 'a> {
                             instruction: "self call",
                             arms: None,
                             strings: false,
-                            probe: Probe::Unobservable,
+                            probe: Probe::SelfCall,
                         });
                     }
                 }
                 _ => (),
             }
         }
-        for (_, (node, selector, constants)) in comparisons {
+        for ((_, _, symbol), (node, selector, constants, last)) in comparisons {
             if constants.len() >= crate::vm::dispatch_shape::MIN_COMPARE_ARMS {
+                let probe = if facts.first_test_stands_for_chain(node, symbol, last) {
+                    Probe::Compare(selector.get_inner_expression().span().start)
+                } else {
+                    Probe::Unobservable
+                };
                 facts.candidates.push(Candidate {
                     node,
                     selector,
@@ -500,49 +633,8 @@ impl<'s, 'a> Facts<'s, 'a> {
                     instruction: "if ladder",
                     arms: Some(constants.len() as u64),
                     strings: false,
-                    probe: Probe::Unobservable,
+                    probe,
                 });
-            }
-        }
-        // Annex B block functions can copy into an existing var binding at
-        // runtime. Oxc resolves the block and outer references correctly, but
-        // this implicit assignment has no IdentifierReference write node.
-        // The hoist preflight bounds all ancestor work in this pass.
-        for node in nodes.iter() {
-            let AstKind::Function(function) = node.kind() else {
-                continue;
-            };
-            if !function.is_declaration()
-                || function.r#async
-                || function.generator
-                || scoping.scope_flags(node.scope_id()).is_strict_mode()
-                || matches!(
-                    nodes.parent_kind(node.id()),
-                    AstKind::Program(_) | AstKind::FunctionBody(_)
-                )
-            {
-                continue;
-            }
-            let Some(id) = &function.id else { continue };
-            for scope in scoping.scope_ancestors(node.scope_id()) {
-                if !meter.charge(1) {
-                    break;
-                }
-                if scoping.scope_flags(scope).is_var() {
-                    if let Some(symbol) = scoping.get_binding(scope, id.name)
-                        && scoping
-                            .symbol_flags(symbol)
-                            .is_function_scoped_declaration()
-                    {
-                        facts.changed_symbols.insert(symbol);
-                        *facts.symbol_write_counts.entry(symbol).or_default() += 1;
-                    }
-                    break;
-                }
-                // An intervening lexical declaration suppresses Annex B.
-                if scope != node.scope_id() && scoping.get_binding(scope, id.name).is_some() {
-                    break;
-                }
             }
         }
         // A call through a temporary bound once to an indexed table read
@@ -557,7 +649,7 @@ impl<'s, 'a> Facts<'s, 'a> {
             let Some(&[definition]) = facts.definitions.get(&key).map(Vec::as_slice) else {
                 continue;
             };
-            if facts.symbol_write_counts.get(&symbol) != Some(&1)
+            if facts.bound(symbol).len() != 1
                 || facts.parameters.contains(&symbol)
                 || definition.function != context.function
                 || facts.scope_opaque(definition.scope)
@@ -584,7 +676,23 @@ impl<'s, 'a> Facts<'s, 'a> {
                 instruction: "aliased call",
                 arms: None,
                 strings: false,
-                probe: Probe::Unobservable,
+                // The call has read its temporary before its arguments run, so
+                // a read inside them picks a later call's handler.
+                probe: if member.optional {
+                    Probe::Optional
+                } else if facts.written_by_other_code(symbol)
+                    || nodes
+                        .get_node(node)
+                        .span()
+                        .contains_inclusive(definition.value.span())
+                {
+                    Probe::Unobservable
+                } else {
+                    Probe::Member {
+                        object_end: member.object.span().end,
+                        key_start: member.expression.span().start,
+                    }
+                },
             });
         }
         let resolved = facts
@@ -636,7 +744,7 @@ impl<'s, 'a> Facts<'s, 'a> {
             .iter()
             .filter_map(|(key, definitions)| match (key, definitions.as_slice()) {
                 (Key::Symbol(symbol), [definition])
-                    if facts.symbol_write_counts.get(symbol) == Some(&1)
+                    if facts.bound(*symbol).len() == 1
                         && !facts.scope_opaque(definition.scope)
                         && matches!(
                             definition.value.get_inner_expression(),

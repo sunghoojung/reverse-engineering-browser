@@ -101,6 +101,7 @@ impl App {
         let artifacts = self.options.artifacts.clone();
         let store = self.options.store.clone();
         let instance = self.instance_id.clone();
+        let left_out = self.options.session_js_dispatch_left_out;
         let mut summary = self
             .blocking(move || {
                 let mut indexes = indexes
@@ -121,6 +122,7 @@ impl App {
                     std::time::Instant::now() + session_summary::FOLD,
                 )?;
                 session_summary::add_response_bodies(&mut summary, counts);
+                session_summary::add_js_dispatch_left_out(&mut summary, left_out);
                 Ok(summary)
             })
             .await?;

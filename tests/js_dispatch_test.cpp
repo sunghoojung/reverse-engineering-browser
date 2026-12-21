@@ -25,7 +25,7 @@ void Check(const bool condition, const char* const message) {
 }
 
 // The renderer encoder (overlay) and the core decoder each own a copy of the
-// version-2 layout. Set one field at a time to a distinct value and require
+// version-3 layout. Set one field at a time to a distinct value and require
 // identical bytes and identical cross-decoding, so the copies cannot drift.
 template <class OverlayField, class CoreField, class Value>
 void CheckField(OverlayField reb::NativeJsDispatchObservationPayload::*overlay_field,
@@ -168,11 +168,30 @@ void CheckValidation() {
   Expect("tab zero", [](auto& e) { e.header.tab_id = 0; }, true);
   // Payload rules.
   ExpectPayload("reserved", [](P& p) { p.reserved[47] = std::byte{1}; }, false);
-  ExpectPayload("version", [](P& p) { p.protocol_version = 3; }, false);
+  ExpectPayload("version", [](P& p) { p.protocol_version = 4; }, false);
   ExpectPayload("version zero", [](P& p) { p.protocol_version = 0; }, false);
   ExpectPayload("size", [](P& p) { p.payload_size = 127; }, false);
   ExpectPayload("shape zero", [](P& p) { p.shape = 0; }, false);
-  ExpectPayload("shape", [](P& p) { p.shape = 3; }, false);
+  ExpectPayload("shape", [](P& p) { p.shape = 5; }, false);
+  // Version 3 added two shapes; earlier versions keep the first two.
+  for (std::uint16_t version = 2; version <= 3; ++version) {
+    for (std::uint8_t shape = 1; shape <= 4; ++shape) {
+      const auto shaped = [=](bool span) {
+        return [=](P& p) {
+          p.protocol_version = version;
+          p.shape = shape;
+          if (!span) {
+            p.flags = static_cast<std::uint8_t>(p.flags & ~reb::kJsDispatchHandlerSpan);
+            p.handler_script_id = p.handler_start = p.handler_end = 0;
+          }
+        };
+      };
+      const bool known = version == 3 || shape <= 2;
+      ExpectPayload("versioned shape", shaped(false), known);
+      ExpectPayload("versioned shape with a handler", shaped(true),
+                    known && (shape == 2 || shape == 3));
+    }
+  }
   ExpectPayload("kind zero", [](P& p) { p.selector_kind = 0; }, false);
   ExpectPayload("kind", [](P& p) { p.selector_kind = 10; }, false);
   ExpectPayload("slot zero", [](P& p) { p.site_slot = 0; }, true);
@@ -288,7 +307,7 @@ void CheckValidation() {
     Check(!reb::DecodeJsDispatchObservationPayload(std::span(event.inline_payload).first(size),
                                                    decoded),
           "truncated decode");
-  Check(event.inline_payload[0] == std::byte{2} && event.inline_payload[1] == std::byte{0} &&
+  Check(event.inline_payload[0] == std::byte{3} && event.inline_payload[1] == std::byte{0} &&
             event.inline_payload[2] == std::byte{128} && event.inline_payload[3] == std::byte{0} &&
             event.inline_payload[6] == std::byte{0xff} &&
             event.inline_payload[20] == std::byte{0xff} &&

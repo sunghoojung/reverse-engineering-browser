@@ -669,6 +669,24 @@ pub fn build(
     }))
 }
 
+/// Says that the launch left out dispatch sites this Brave cannot observe. The
+/// stored evidence cannot say it: a site that was never armed leaves no record
+/// and no gap, exactly like code that never ran.
+pub fn add_js_dispatch_left_out(summary: &mut Value, left_out: Option<u32>) {
+    let Some(left_out) = left_out else { return };
+    let mut item = check(
+        "js_dispatch_sites_left_out",
+        "warning",
+        format!(
+            "{left_out} JavaScript dispatch sites were not armed: this Brave was built before handler reads (indexed-read) and if ladders (compare-chain) could be observed. Nothing in this session says whether that code ran. Use the Brave Browser Development build released with this Origin Trace to arm them."
+        ),
+    );
+    item["count"] = json!(left_out.to_string());
+    if let Some(checks) = summary["checks"].as_array_mut() {
+        checks.push(item);
+    }
+}
+
 /// Every request's response body case, counted from the request index's rows,
 /// and a check naming the bodies the browser proxy can never see. An index
 /// that cannot answer leaves the counts unavailable, with its reason.

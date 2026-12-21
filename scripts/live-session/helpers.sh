@@ -241,6 +241,11 @@ if [[ "${native_wasm_dispatch}" == 1 || "${native_wasm_call_indirect}" == 1 ]]; 
     ui_arguments+=(--session-wasm-module-allowlist)
   fi
 fi
+# Dispatch sites this Brave could not observe, so a reader of the session
+# summary does not take their silence for code that never ran.
+if (( js_dispatch_left_out > 0 )); then
+  ui_arguments+=(--session-js-dispatch-left-out "${js_dispatch_left_out}")
+fi
 # The session header says which functions this capture tracks, or why not.
 if [[ -n "${js_invocation_session_state}" ]]; then
   ui_arguments+=(--js-invocation-session-sites "${native_js_invocation_sites}"

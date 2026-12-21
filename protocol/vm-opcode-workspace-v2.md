@@ -369,7 +369,7 @@ an interpreter-candidate site of the same metered classification:
 | `native-guest` | `native_guest_samples` | `exact` function and module offset | br_table selector | opcode the adapter decoded from the guest snapshot | `br-table-arm` |
 | `native-wasm` | `native_wasm_observations` | `exact` | br_table selector | null; a selector is not a guest opcode | `br-table-arm` |
 | `native-wasm-indirect` | `resolved` rows of `native_wasm_indirect_observations` | `exact` | table slot | null | `table-entry`: table and callee function |
-| `native-js` | `native_js_observations` | `exact` site anchor | integer selector | the selector, the dispatched case value or table index | `switch-case`, or `handler-span`, the invoked function's bytes |
+| `native-js` | `native_js_observations` | `exact` site anchor | integer selector | the selector, the dispatched case value or table index | `switch-case`, `compare-case`, or `handler-span`, the invoked or picked function's bytes |
 | `dispatch-sample` | native JavaScript `samples` | `sole-interpreter-candidate` or `artifact` | null | sampled opcode | `handler-index`, the sampler's selected handler |
 
 Producer 2.17.0 adds `native-js`. Each row of `native_js_observations` is one
@@ -379,8 +379,10 @@ UTF-16LE SHA-256 and length equal the artifact decoded as strict UTF-8 with
 one leading U+FEFF removed. Its UTF-16 anchor and handler positions are mapped
 back to artifact bytes; a position that is not a UTF-16 boundary of that text
 makes the record invalid. A row joins the classified site with the same
-`location.anchor_offset` and shape, so its claim names that site exactly, with
-line, column and `anchor_offset`. Only an integer selector is an opcode. A
+`location.anchor_offset`, or with that byte among its
+`location.read_anchor_offsets`, and the same shape, so its claim names that site
+exactly, with line, column and the row's `anchor_offset`. Only an integer
+selector is an opcode. A
 `switch` claim's static claim is the case of that value inside that switch and
 outside every switch nested in it (`agrees`, or `withheld` or `absent` without
 one). An indexed-call claim's static claim is the table entry for the opcode: it
@@ -395,6 +397,15 @@ Producer 2.18.0 reads payload version 2, which records every dispatch of up to
 configuration, and its `sample_index` is null. A version 1 row keeps its 8
 slots, its per-site index below 64 and its per-configuration index below 256.
 The arming export lists at most 256 sites.
+
+Producer 2.22.0 reads payload version 3, whose rows can also have the shapes
+`indexed-read` and `compare-chain`. An `indexed-read` row at an aliased or self
+call gives a `handler-span` claim, compared as an indexed-call claim is: it says
+which handler the read picked, not that the handler was called. A self call's
+claims are kept apart by read, so they show which handler picked the next one.
+A `compare-chain` row gives a `compare-case` claim with the compared value; it
+does not say which arm ran, and recovery names no handler for an if ladder, so
+its static claim is never `agrees` or `disagrees`.
 
 Producer 2.19.0 reads a native Wasm `sample_index` as its capture
 configuration's ordinal for that stream, from 0 to 4294967294, because the
@@ -467,7 +478,7 @@ null, out of bounds, from another instance or unresolved,
 and `observed-claims-unsited` for dispatch samples without a usable site.
 Producers before 2.21.0 kept 256 claims and named the rest
 `observed-claim-limit`. Native JavaScript rows add
-`native-js-observation-unsited` (no classified switch or indexed call at the
+`native-js-observation-unsited` (no classified site of that shape at the
 anchor) and `native-js-selector-not-integer`; malformed records of this text
 are `native-js-observation-invalid`, and retention past 4096 rows is
 `native-js-observation-limit`. Renderer losses named by
@@ -533,21 +544,31 @@ dispatch, a call-stack relation; rows whose parent was unknown or whose search
 was truncated never link. Activations that name a parent but fail a rule are
 counted as `nested-guest-unproven`.
 
+A parent with an `indexed-read` row before the child's first row never links
+either (producer 2.22.0). A `switch` or `indexed-call` row is written where the
+handler starts; a read row is written where the handler is picked, and the
+program can pick another or call something else before it calls this one. Which
+handler was running is then unknown, so none is named.
+
 ### Native JavaScript arming export
 
 A JavaScript workspace with at least one interpreter-candidate site carries
 `js_dispatch_arming`: the `native-js-dispatch-sites-v1` site file for its
-`switch` and `indexed call` interpreter candidates, at most 256 in source order,
-from the full classification. Each site names the artifact, its raw digest and
+interpreter candidates, at most 256 entries in source order, from the full
+classification. A self call takes one entry for each read that feeds it, and
+none when they do not all fit. Each site names the artifact, its raw digest and
 static `byte_offset`, the shape, the decoded text's UTF-16LE SHA-256 and length,
 and the UTF-16 anchor. `file` is the exact canonical file text (sorted keys, no
 whitespace, as base::JSONWriter writes it), or null when nothing can be armed.
 Its size follows from its sites, about 280 bytes each, so 256 sites stay inside
 the 128 KiB a site file holds.
 Every interpreter candidate that is not armed is listed in `refused` with
-`js-dispatch-shape-unobservable` (aliased call, self call, if ladder, optional
-chain), `js-dispatch-anchor-unresolved`, `js-dispatch-site-limit` past the 256
-sites a site file can arm (the record's one-byte slot), or
+`js-dispatch-shape-unobservable` (an optional chain, a self call with an unknown
+source of its next handler, or an if ladder whose first test does not stand for
+the chain; before 2.22.0 every aliased call, self call and if ladder),
+`js-dispatch-anchor-unresolved`, `js-dispatch-read-shared` (its read already
+arms another site), `js-dispatch-site-limit` past the 256 sites a site file can
+arm (the record's one-byte slot), or
 `js-dispatch-source-not-utf8`. `omitted_refused_count` is always 0; earlier
 revisions listed 64 refused sites and counted the rest there. The file is served by `get_vm_opcode_workspace`;
 for example `reb-api get_vm_opcode_workspace` piped to

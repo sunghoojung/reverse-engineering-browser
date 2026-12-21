@@ -12,6 +12,7 @@
 #include "base/command_line.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/logging.h"
 #include "base/no_destructor.h"
 #include "base/process/process_handle.h"
 #include "base/strings/string_number_conversions.h"
@@ -220,6 +221,10 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
     }
     js_dispatch_sites_ = ParseNativeJsDispatchSites(json);
     if (js_dispatch_sites_.empty()) {
+      // The launcher looks for this text to learn which shapes a build knows
+      // (scripts/live-session/preflight.sh); change both together.
+      LOG(ERROR) << "Refused the JavaScript dispatch site file. Known shapes: "
+                    "switch, indexed-call, indexed-read, compare-chain";
       guest_adapter_json_.clear();
       return false;
     }

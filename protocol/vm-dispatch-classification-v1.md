@@ -231,18 +231,30 @@ range.
 
 `location.anchor_offset` is where the
 [native JavaScript dispatch probe](native-js-dispatch-v1.md) anchors the site,
-as an artifact byte offset: the `switch` keyword (equal to `byte_offset`), or
+as an artifact byte offset: the `switch` keyword (equal to `byte_offset`),
 the `[` that opens the callee's computed member of an `indexed call`, including
-the receiver member of `t[k].call(...)` and `t[k].apply(...)`. V8 records the
-same two positions for `SwitchStatement` and a keyed `Property`, so the anchor,
-not the call's start, names one site exactly even when two calls start at the
-same byte. The Oxc worker finds the `[` from the AST: it scans forward from the
+the receiver member of `t[k].call(...)` and `t[k].apply(...)`, the `[` of the
+read an `aliased call`'s temporary holds, or the variable in the first test of
+an `if ladder`. V8 records the same positions for `SwitchStatement`, a keyed
+`Property` and a variable, so the anchor, not the call's start, names one site
+exactly even when two calls start at the same byte. The Oxc worker finds the `[`
+from the AST: it scans forward from the
 end of the member's object, skipping only whitespace, comments, `)` and `?.`,
-and leaves the anchor null if anything else precedes the bracket. It is null
-for WebAssembly, for aliased calls, self calls and if ladders, which have no
-single dispatching node, and for optional-chain calls (`t?.[k]()`,
-`t[k]?.()`), which the probe does not instrument. A null anchor never changes
-the role; it only means the site cannot be armed.
+and leaves the anchor null if anything else precedes the bracket.
+
+A `self call` has one anchor for every read that can supply its next handler,
+so its `anchor_offset` is null and `location.read_anchor_offsets` lists the `[`
+of each, in source order. The list is present only when every such read is
+known; the [probe review](../docs/product/native-js-dispatch-v1.md#handlers-picked-before-the-call)
+has the rule, and the one for if ladders. An aliased or indexed call whose read
+already anchors another site has a null anchor.
+
+`anchor_offset` is also null for WebAssembly, for optional-chain calls
+(`t?.[k]()`, `t[k]?.()`), which the probe does not instrument, and for if
+ladders whose first test does not stand for the chain. VM detector producers
+before 1.16.0 left it null for every aliased call and if ladder and had no
+`read_anchor_offsets`. A missing anchor never changes the role; it only means
+the site cannot be armed.
 
 `call_indirect` sites keep `table`: table index, type index, and the real table
 slots whose function signature equals the call type, scanned once per table

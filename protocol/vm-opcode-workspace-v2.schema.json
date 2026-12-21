@@ -2891,7 +2891,16 @@
                 "null"
               ],
               "minimum": 0,
-              "description": "JavaScript only: artifact byte offset where the native dispatch probe anchors the site, the switch keyword or the [ that opens the callee's computed member. Null for WebAssembly and for sites the probe cannot observe: aliased calls, self calls, if ladders and optional-chain calls."
+              "description": "JavaScript only: artifact byte offset where the native JavaScript dispatch probe anchors this site: the switch keyword, the [ that opens the computed member an indexed call calls or an aliased call's temporary holds, or the compared variable in an if ladder's first test. Null for Wasm, for optional chains, for a self call, whose anchors are read_anchor_offsets, and for sites without one resolvable anchor."
+            },
+            "read_anchor_offsets": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "description": "Self calls the native JavaScript dispatch probe can observe, only: artifact byte offsets of the [ of every keyed read that supplies the next handler, in source order. Absent on every other site and from documents of VM detector producers before 1.16.0."
             }
           }
         },
@@ -3235,7 +3244,10 @@
               ],
               "properties": {
                 "kind": {
-                  "const": "switch-case"
+                  "enum": [
+                    "switch-case",
+                    "compare-case"
+                  ]
                 },
                 "case_value": {
                   "type": "integer",
@@ -3561,6 +3573,7 @@
                   "kind": {
                     "enum": [
                       "switch-case",
+                      "compare-case",
                       "handler-span"
                     ]
                   }
@@ -4024,7 +4037,10 @@
                       ],
                       "properties": {
                         "kind": {
-                          "const": "switch-case"
+                          "enum": [
+                            "switch-case",
+                            "compare-case"
+                          ]
                         },
                         "case_value": {
                           "type": "integer",
@@ -4216,7 +4232,9 @@
         "shape": {
           "enum": [
             "switch",
-            "indexed-call"
+            "indexed-call",
+            "indexed-read",
+            "compare-chain"
           ]
         },
         "site_slot": {
@@ -4319,7 +4337,7 @@
               }
             }
           ],
-          "description": "The function an indexed call invoked. Byte offsets are null when it belongs to another script."
+          "description": "The function an indexed call invoked or an indexed read picked. Byte offsets are null when it belongs to another script."
         },
         "activation_id": {
           "type": "integer",
@@ -4354,7 +4372,7 @@
           "maximum": 4294967295
         },
         "sample_index": {
-          "description": "The payload version 1 per-configuration sample index; null for version 2, which records every dispatch.",
+          "description": "The payload version 1 per-configuration sample index; null for later versions, which record every dispatch.",
           "type": [
             "integer",
             "null"
@@ -4368,7 +4386,10 @@
           "if": {
             "properties": {
               "shape": {
-                "const": "switch"
+                "enum": [
+                  "switch",
+                  "compare-chain"
+                ]
               }
             }
           },
@@ -4406,7 +4427,7 @@
       ]
     },
     "jsDispatchArming": {
-      "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter-candidate switch and indexed-call sites, at most 256 in source order (8 before producer 2.18.0), and every refused interpreter candidate. file is the exact canonical file text, or null when nothing can be armed.",
+      "description": "Producer 2.17.0 and later: the native-js-dispatch-sites-v1 file for this artifact's interpreter candidates, at most 256 entries in source order (8 before producer 2.18.0), and every refused interpreter candidate. A self call takes one entry for each read that feeds it, all or none (producer 2.22.0). file is the exact canonical file text, or null when nothing can be armed.",
       "type": "object",
       "additionalProperties": false,
       "required": [
@@ -4478,7 +4499,9 @@
               "shape": {
                 "enum": [
                   "switch",
-                  "indexed-call"
+                  "indexed-call",
+                  "indexed-read",
+                  "compare-chain"
                 ]
               },
               "source_length": {
@@ -4520,6 +4543,7 @@
                 "enum": [
                   "js-dispatch-shape-unobservable",
                   "js-dispatch-anchor-unresolved",
+                  "js-dispatch-read-shared",
                   "js-dispatch-site-limit",
                   "js-dispatch-source-not-utf8"
                 ]

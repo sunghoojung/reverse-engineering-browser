@@ -17,6 +17,9 @@ pub enum NativeProbeFile {
     GuestAdapter,
     /// native-js-dispatch-sites-v1
     JsDispatchSites,
+    /// native-js-dispatch-sites-v1 with only its `switch` and `indexed-call`
+    /// sites, for a browser that refuses a file naming any other shape
+    JsDispatchCallSites,
 }
 
 /// Brave reads every number with `FindInt`, a 32-bit signed integer.
@@ -44,7 +47,7 @@ impl NativeProbeFile {
     fn limit(self) -> usize {
         match self {
             Self::GuestAdapter => 8192,
-            Self::JsDispatchSites => 131_072,
+            Self::JsDispatchSites | Self::JsDispatchCallSites => 131_072,
         }
     }
 }
@@ -66,13 +69,15 @@ pub fn canonical(kind: NativeProbeFile, bytes: &[u8]) -> Result<Vec<u8>, String>
     if bytes.len() > kind.limit() {
         return Err(format!("is longer than {} bytes", kind.limit()));
     }
-    let document = vm_pack::parse(bytes)
+    let mut document = vm_pack::parse(bytes)
         .map_err(|_| "is not one JSON object with unique keys and whole numbers".to_owned())?;
     let schema = match (kind, document["version"].as_u64()) {
         (NativeProbeFile::GuestAdapter, Some(1)) => &ADAPTER_V1,
         (NativeProbeFile::GuestAdapter, Some(2)) => &ADAPTER_V2,
         (NativeProbeFile::GuestAdapter, _) => return Err("needs \"version\" 1 or 2".into()),
-        (NativeProbeFile::JsDispatchSites, _) => &DISPATCH_SITES,
+        (NativeProbeFile::JsDispatchSites | NativeProbeFile::JsDispatchCallSites, _) => {
+            &DISPATCH_SITES
+        }
     };
     if let Some(error) = schema.iter_errors(&document).next() {
         let place = error.instance_path.to_string();
@@ -84,6 +89,14 @@ pub fn canonical(kind: NativeProbeFile, bytes: &[u8]) -> Result<Vec<u8>, String>
     match kind {
         NativeProbeFile::GuestAdapter => adapter_order(&document)?,
         NativeProbeFile::JsDispatchSites => dispatch_sites(&document)?,
+        NativeProbeFile::JsDispatchCallSites => {
+            dispatch_sites(&document)?;
+            let sites = document["sites"].as_array_mut().expect("checked schema");
+            sites.retain(|site| site["shape"] == "switch" || site["shape"] == "indexed-call");
+            if sites.is_empty() {
+                return Err("names no switch or indexed-call site".into());
+            }
+        }
     }
     vm::canonical(&document).map_err(|error| format!("cannot be written: {error}"))
 }

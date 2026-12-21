@@ -761,7 +761,8 @@ All CDP capture/transport functionality has been removed from the companion.
 ## Native JavaScript dispatch (opt-in)
 
 Rebuilt browsers can record live dispatch at up to 256 static interpreter-candidate
-JavaScript sites (`switch` and `t[k](...)`) named in an analyzer-written site
+JavaScript sites (`switch`, `t[k](...)`, the read `t[k]` that picks a handler
+called elsewhere, and the first test of an if ladder) named in an analyzer-written site
 file. Launch with `REB_NATIVE_JS_DISPATCH_SITES=/absolute/path/sites.json`; the
 launcher adds `--js-flags=--reb-js-dispatch-capture` and
 `--reb-js-dispatch-sites=<path>`, and the session requires the VM category. The
@@ -771,7 +772,11 @@ until restart, and sends the renderer fixed 44-byte site records. Chromium patch
 are never armed. Every dispatch is recorded through the ordinary renderer ring
 with its site's ordinal, and every refusal is a coalesced `gap`. V8 patch
 `0023` and Chromium patch `0066` removed the earlier 8-site limit and the 256
-and 64 sample budgets.
+and 64 sample budgets. V8 patch `0034` added the read and the if ladder; the
+`test-reb-js-dispatch-reads` cctests check both against small guest programs in
+the native V8 CI jobs. The launcher recognises a browser with that patch by the
+shape names in its site-file error message, and gives an earlier browser only
+the sites it can read.
 
 The V8 flag sends only a script that an armed site names through the capture
 compile path (no code cache, no compilation cache, a main-thread recompile of a

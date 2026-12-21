@@ -300,6 +300,14 @@ call type a `call_indirect` site uses, listed once with every matching slot.
 A site still lists the first 32 of those slots, so the document grows with sites
 plus slots rather than sites times slots. The profile digest is unchanged.
 
+Producer `1.16.0` gives aliased calls and if ladders an `anchor_offset`, and
+self calls `location.read_anchor_offsets`, where the native JavaScript dispatch
+probe can observe them. Every form that writes a variable now counts as a write
+of it, wherever it is declared, so a call whose handler has another source is no
+longer tied to a table it only sometimes reads; such a site loses the handler
+table role and may stop being an interpreter candidate. Other roles, the scoring
+rules and the profile digest are unchanged.
+
 The generic JavaScript signal families include:
 
 - a persistent loop with switch, function-array, object-map, or indirect

@@ -202,6 +202,7 @@
         if (claim.handler.kind === 'handler-index') return `handler ${claim.handler.handler_index}`;
         if (claim.handler.kind === 'table-entry') return `function ${claim.handler.callee_function_index}`;
         if (claim.handler.kind === 'switch-case') return `case ${claim.handler.case_value}`;
+        if (claim.handler.kind === 'compare-case') return `compared value ${claim.handler.case_value}`;
         if (claim.handler.kind === 'handler-span') return claim.handler.byte_offset === null
           ? 'handler outside this script' : `handler bytes ${claim.handler.byte_offset} + ${claim.handler.byte_size}`;
         return claim.handler.is_default ? `default arm ${claim.handler.arm}` : `arm ${claim.handler.arm}`;
@@ -250,7 +251,11 @@
           const selector = claim.selector === null ? '' : `${claim.handler.kind === 'table-entry' ? 'slot' : 'selector'} ${claim.selector} to `;
           summary.append(textElement('span', 'vm-native-row-identity', `${vmObservedStreamLabels[claim.stream]} · ${vmObservedSiteText(claim)}`), document.createElement('br'),
             textElement('span', 'vm-native-row-position', `${opcode} · ${selector}${vmObservedHandlerText(claim)} · ${vmCountText(claim.sample_count, 'sample')}`));
-          row.append(summary, textElement('p', 'vm-effect-detail vm-observed-static', vmObservedStaticText(claim)),
+          row.append(summary, textElement('p', 'vm-effect-detail vm-observed-static', vmObservedStaticText(claim)));
+          if (claim.stream === 'native-js' && vmNativeJsShapes[vmNativeJsClaimSite(workspace, claim)?.instruction] === 'indexed-read') {
+            row.append(textElement('p', 'vm-effect-detail', 'Observed where the handler is read from its table. The read picked this handler; the record does not show the call that follows.'));
+          }
+          row.append(
             textElement('p', 'vm-effect-detail', vmObservedEventsText(claim.events, claim.sample_count)),
             textElement('pre', 'vm-effect-detail vm-evidence-audit', JSON.stringify(claim, null, 2)));
           return row;
@@ -297,7 +302,7 @@
       // and pass with REB_NATIVE_JS_DISPATCH_SITES; nothing here arms a probe.
       function renderVmJsDispatchArming(arming, panel) {
         panel.append(textElement('h4', '', 'Native probe sites'),
-          textElement('p', 'vm-workspace-notice', `${vmCountText(arming.sites.length, 'interpreter-candidate site')} can be armed for the native JavaScript dispatch probe (at most 8). A rebuilt browser reads the file below only from an explicit launch setting.`));
+          textElement('p', 'vm-workspace-notice', `${vmCountText(arming.sites.length, 'interpreter-candidate anchor')} can be armed for the native JavaScript dispatch probe (at most 256). A self call takes one for every read that can supply its next handler. A rebuilt browser reads the file below only from an explicit launch setting.`));
         for (const site of arming.sites) {
           panel.append(textElement('p', 'vm-effect-detail', `${site.shape} · byte ${site.byte_offset} · UTF-16 anchor ${site.anchor_offset}`));
         }

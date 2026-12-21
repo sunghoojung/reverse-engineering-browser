@@ -1,0 +1,961 @@
+diff --git a/include/v8-callbacks.h b/include/v8-callbacks.h
+index 7e9fbcd..e95ad79 100644
+--- a/include/v8-callbacks.h
++++ b/include/v8-callbacks.h
+@@ -762,6 +762,12 @@ enum class JsDispatchShape : uint8_t {
+   kSwitch = 1,
+   // t[k](...), t[k].call(...) or t[k].apply(...); the anchor is the `[`.
+   kIndexedCall = 2,
++  // t[k] read as a value, such as `const h = t[k]` before h(...); the anchor
++  // is the `[`. The observation says what was read, not that it was called.
++  kIndexedRead = 3,
++  // x === c or c === x (or ==), the first test of an if ladder on x; the
++  // anchor is the first character of the variable x.
++  kCompareChain = 4,
+ };
+ 
+ struct JsDispatchSite {
+@@ -795,9 +801,9 @@ struct JsDispatchObservation {
+   // Integer: low 32 bits of the two's-complement value. Boolean: 0 or 1.
+   // Every other kind: 0. No string, symbol, BigInt or object content.
+   uint32_t selector_low32;
+-  // Nonzero only for an indexed call whose callee is a JSFunction with a
+-  // Script; then handler_start < handler_end are its SharedFunctionInfo
+-  // StartPosition and EndPosition.
++  // Nonzero only for an indexed call whose callee, or an indexed read whose
++  // value, is a JSFunction with a Script; then handler_start < handler_end
++  // are its SharedFunctionInfo StartPosition and EndPosition.
+   int handler_script_id;
+   uint32_t handler_start;
+   uint32_t handler_end;
+diff --git a/src/interpreter/bytecode-generator.cc b/src/interpreter/bytecode-generator.cc
+index aae3682..6f1b67e 100644
+--- a/src/interpreter/bytecode-generator.cc
++++ b/src/interpreter/bytecode-generator.cc
+@@ -1735,6 +1735,14 @@ Property* RebIndexedCallProperty(Call* expr) {
+   }
+ }
+ 
++// Whether t[k] is a plain keyed read. Optional chain links, super and private
++// names are never instrumented, as for an indexed call.
++bool RebIsIndexedRead(Property* property) {
++  return !property->is_optional_chain_link() &&
++         !property->IsPrivateReference() &&
++         Property::GetAssignType(property) == KEYED_PROPERTY;
++}
++
+ // Whether a function directly contains an armed site, without descending
+ // into inner functions, which compile separately. A function without one
+ // keeps exactly its unarmed bytecode.
+@@ -1758,6 +1766,17 @@ class RebArmedSiteFinder final
+       found_ =
+           keyed != nullptr &&
+           anchors_.Contains(JsDispatchShape::kIndexedCall, keyed->position());
++      // The callee t[k] of t[k](...) is an indexed call, never a read. A call
++      // is visited before its callee.
++      callee_ = call->expression();
++    } else if (Property* property = node->AsProperty()) {
++      found_ =
++          property != callee_ && RebIsIndexedRead(property) &&
++          anchors_.Contains(JsDispatchShape::kIndexedRead,
++                            property->position());
++    } else if (CompareOperation* compare = node->AsCompareOperation()) {
++      found_ = ArmedOperand(compare, compare->left()) ||
++               ArmedOperand(compare, compare->right());
+     }
+     return !found_;
+   }
+@@ -1765,8 +1784,15 @@ class RebArmedSiteFinder final
+   bool found() const { return found_; }
+ 
+  private:
++  bool ArmedOperand(CompareOperation* compare, Expression* operand) const {
++    return Token::IsEqualityOp(compare->op()) && operand->IsVariableProxy() &&
++           anchors_.Contains(JsDispatchShape::kCompareChain,
++                             operand->position());
++  }
++
+   FunctionLiteral* const root_;
+   const RebJsDispatchAnchors& anchors_;
++  Expression* callee_ = nullptr;
+   bool found_ = false;
+ };
+ 
+@@ -7100,6 +7126,11 @@ void BytecodeGenerator::VisitOptionalChain(OptionalChain* expr) {
+ }
+ 
+ void BytecodeGenerator::VisitProperty(Property* expr) {
++  if (V8_UNLIKELY(reb_activation_.is_valid()) && RebIsIndexedRead(expr) &&
++      reb_armed_.Contains(JsDispatchShape::kIndexedRead, expr->position())) {
++    BuildRebIndexedRead(expr);
++    return;
++  }
+   AssignType property_kind = Property::GetAssignType(expr);
+   if (property_kind != NAMED_SUPER_PROPERTY &&
+       property_kind != KEYED_SUPER_PROPERTY) {
+@@ -7424,6 +7455,37 @@ void BytecodeGenerator::BuildRebIndexedCallee(Property* property,
+   VisitPropertyLoadForRegister(args->last_register(), property, callee);
+ }
+ 
++void BytecodeGenerator::BuildRebIndexedRead(Property* expr) {
++  // Mirrors VisitProperty and VisitPropertyLoad for t[k]. A read that throws
++  // leaves here before the trace, so only a finished read is reported.
++  Register object = VisitForRegisterValue(expr->obj());
++  VisitForAccumulatorValueAsPropertyKey(expr->key());
++  RegisterAllocationScope trace_scope(this);
++  RegisterList trace = register_allocator()->NewRegisterList(5);
++  Register value = register_allocator()->NewRegister();
++  builder()->StoreAccumulatorInRegister(trace[1]);
++  builder()->SetExpressionPosition(expr);
++  BuildLoadKeyedProperty(object, feedback_spec()->AddKeyedLoadICSlot());
++  builder()->StoreAccumulatorInRegister(value);
++  BuildRebJsDispatchTrace(trace, value, JsDispatchShape::kIndexedRead,
++                          expr->position());
++  builder()->LoadAccumulatorWithRegister(value);
++}
++
++void BytecodeGenerator::BuildRebCompareTrace(Expression* operand,
++                                             Register value) {
++  if (V8_LIKELY(!reb_activation_.is_valid()) || !operand->IsVariableProxy() ||
++      !reb_armed_.Contains(JsDispatchShape::kCompareChain,
++                           operand->position())) {
++    return;
++  }
++  RegisterAllocationScope trace_scope(this);
++  RegisterList trace = register_allocator()->NewRegisterList(5);
++  builder()->MoveRegister(value, trace[1]);
++  BuildRebJsDispatchTrace(trace, Register::invalid_value(),
++                          JsDispatchShape::kCompareChain, operand->position());
++}
++
+ void BytecodeGenerator::BuildRebJsDispatchTrace(RegisterList trace,
+                                                 Register handler,
+                                                 JsDispatchShape shape,
+@@ -8315,7 +8377,21 @@ void BytecodeGenerator::VisitCompareOperation(CompareOperation* expr) {
+     }
+ 
+     Register lhs = VisitForRegisterValue(expr->left());
++    if (V8_UNLIKELY(reb_activation_.is_valid()) &&
++        Token::IsEqualityOp(expr->op())) {
++      BuildRebCompareTrace(expr->left(), lhs);
++    }
+     VisitForAccumulatorValue(expr->right());
++    if (V8_UNLIKELY(reb_activation_.is_valid()) &&
++        Token::IsEqualityOp(expr->op()) && expr->right()->IsVariableProxy() &&
++        reb_armed_.Contains(JsDispatchShape::kCompareChain,
++                            expr->right()->position())) {
++      RegisterAllocationScope value_scope(this);
++      Register rhs = register_allocator()->NewRegister();
++      builder()->StoreAccumulatorInRegister(rhs);
++      BuildRebCompareTrace(expr->right(), rhs);
++      builder()->LoadAccumulatorWithRegister(rhs);
++    }
+     builder()->SetExpressionPosition(expr);
+     FeedbackSlot slot;
+     if (expr->op() == Token::kIn) {
+diff --git a/src/interpreter/bytecode-generator.h b/src/interpreter/bytecode-generator.h
+index 17670af..1f3e76b 100644
+--- a/src/interpreter/bytecode-generator.h
++++ b/src/interpreter/bytecode-generator.h
+@@ -427,6 +427,8 @@ class BytecodeGenerator final : public AstVisitor<BytecodeGenerator> {
+   void BuildRebIndexedCallee(Property* property, Property* keyed, Register key,
+                              RegisterList* args, Register callee,
+                              Register* handler);
++  void BuildRebIndexedRead(Property* expr);
++  void BuildRebCompareTrace(Expression* operand, Register value);
+   void BuildRebJsDispatchTrace(RegisterList trace, Register handler,
+                                JsDispatchShape shape, int position);
+   void VisitArgumentsObject(Variable* variable);
+diff --git a/src/interpreter/reb-js-dispatch.cc b/src/interpreter/reb-js-dispatch.cc
+index 9ba66e8..5f0ebb0 100644
+--- a/src/interpreter/reb-js-dispatch.cc
++++ b/src/interpreter/reb-js-dispatch.cc
+@@ -203,8 +203,8 @@ bool RebJsDispatch::Sync(Isolate* isolate) {
+     to.shape = from.shape;
+     // Positions travel as Smi operands, so they must stay within a string.
+     to.usable =
+-        (from.shape == JsDispatchShape::kSwitch ||
+-         from.shape == JsDispatchShape::kIndexedCall) &&
++        from.shape >= JsDispatchShape::kSwitch &&
++        from.shape <= JsDispatchShape::kCompareChain &&
+         from.source_length != 0 &&
+         from.source_length <= static_cast<uint32_t>(String::kMaxLength) &&
+         from.anchor_offset < from.source_length;
+@@ -425,10 +425,8 @@ Tagged<Object> RebJsDispatch::Trace(Isolate* isolate, Tagged<Object> activation,
+   Tagged<SharedFunctionInfo> shared = closure->shared();
+   if (!IsScript(shared->script())) return activation;
+   Tagged<Script> script = Cast<Script>(shared->script());
+-  const JsDispatchShape shape = (encoded_anchor & 1) != 0
+-                                    ? JsDispatchShape::kIndexedCall
+-                                    : JsDispatchShape::kSwitch;
+-  const uint32_t anchor = static_cast<uint32_t>(encoded_anchor >> 1);
++  const JsDispatchShape shape = AnchorShape(encoded_anchor);
++  const uint32_t anchor = static_cast<uint32_t>(AnchorPosition(encoded_anchor));
+   const RebSiteSet mask = BindingMask(script);
+   size_t slot = site_count_;
+   for (size_t i = 0; i < site_count_; ++i) {
+@@ -481,7 +479,9 @@ Tagged<Object> RebJsDispatch::Trace(Isolate* isolate, Tagged<Object> activation,
+   observation.anchor_offset = anchor;
+   observation.shape = shape;
+   RebClassifySelector(selector, &observation);
+-  if (shape == JsDispatchShape::kIndexedCall && IsJSFunction(handler)) {
++  if ((shape == JsDispatchShape::kIndexedCall ||
++       shape == JsDispatchShape::kIndexedRead) &&
++      IsJSFunction(handler)) {
+     Tagged<SharedFunctionInfo> target = Cast<JSFunction>(handler)->shared();
+     if (IsScript(target->script())) {
+       const int target_script = Cast<Script>(target->script())->id();
+diff --git a/src/interpreter/reb-js-dispatch.h b/src/interpreter/reb-js-dispatch.h
+index a253986..b98f904 100644
+--- a/src/interpreter/reb-js-dispatch.h
++++ b/src/interpreter/reb-js-dispatch.h
+@@ -91,9 +91,9 @@ class RebArmedFunctions final {
+ };
+ 
+ // Armed JavaScript dispatch anchors for one function. An anchor is the UTF-16
+-// source position of a `switch` keyword or of the `[` that opens an indexed
+-// callee, together with its shape. Grown only while bytecode is generated
+-// for an armed function, never on a dispatch.
++// source position of a `switch` keyword, of the `[` that opens an indexed
++// callee or read, or of a compared variable, together with its shape. Grown
++// only while bytecode is generated for an armed function, never on a dispatch.
+ struct RebJsDispatchAnchors {
+   struct Anchor {
+     int position;
+@@ -152,10 +152,21 @@ class RebJsDispatch final {
+                        Tagged<Object> selector, Tagged<Object> handler,
+                        Tagged<JSFunction> closure, int encoded_anchor);
+ 
+-  // The Smi operand a trace passes: position and shape of its anchor.
++  // The Smi operand a trace passes: position and shape of its anchor. A
++  // position below String::kMaxLength leaves a 31-bit Smi one low bit and the
++  // sign, which together name the four shapes.
+   static int EncodeAnchor(v8::JsDispatchShape shape, int position) {
+-    return (position << 1) |
+-           (shape == v8::JsDispatchShape::kIndexedCall ? 1 : 0);
++    const int index = static_cast<int>(shape) - 1;
++    const int value = (position << 1) | (index & 1);
++    return index < 2 ? value : ~value;
++  }
++  static v8::JsDispatchShape AnchorShape(int encoded) {
++    const int value = encoded < 0 ? ~encoded : encoded;
++    return static_cast<v8::JsDispatchShape>((encoded < 0 ? 3 : 1) +
++                                            (value & 1));
++  }
++  static int AnchorPosition(int encoded) {
++    return (encoded < 0 ? ~encoded : encoded) >> 1;
+   }
+ 
+  private:
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index e2a2748..41c4b11 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -159,6 +159,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-strings.cc",
+     "test-swiss-name-dictionary-infra.cc",
+     "test-swiss-name-dictionary.cc",
++    "test-reb-js-dispatch-reads.cc",
+     "test-trace-event.cc",
+     "test-transitions.cc",
+     "test-transitions.h",
+diff --git a/test/cctest/test-reb-js-dispatch-reads.cc b/test/cctest/test-reb-js-dispatch-reads.cc
+new file mode 100644
+index 0000000..33a8ec3
+--- /dev/null
++++ b/test/cctest/test-reb-js-dispatch-reads.cc
+@@ -0,0 +1,694 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Proves what --reb-js-dispatch-capture says about interpreters that pick a
++// handler before they call it (protocol/native-js-dispatch-v1.md):
++//
++//   const h = ops[k]; h(s)     the keyed read is armed
++//   h = h(s)                   every keyed read that feeds h is armed
++//   if (x === 1) ... else if   the first test of x is armed
++//
++// Each program is a small virtual machine whose guest code the test wrote, so
++// the test knows which opcode comes next and which handler belongs to it, and
++// checks the records against that. In the sources, /*R*/ stands before the
++// `[` of an armed read and /*C*/ before an armed variable, so a comment always
++// separates the object from its bracket.
++
++#include <algorithm>
++#include <cstdint>
++#include <cstdio>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <utility>
++#include <vector>
++
++#include "include/v8-callbacks.h"
++#include "include/v8-context.h"
++#include "include/v8-isolate.h"
++#include "include/v8-script.h"
++#include "src/api/api-inl.h"
++#include "src/codegen/compiler.h"
++#include "src/execution/isolate-inl.h"
++#include "src/flags/flags.h"
++#include "src/interpreter/bytecode-array-iterator.h"
++#include "src/interpreter/reb-js-dispatch.h"
++#include "src/objects/js-function-inl.h"
++#include "src/objects/objects-inl.h"
++#include "src/objects/script-inl.h"
++#include "src/objects/shared-function-info-inl.h"
++#include "src/utils/sha-256.h"
++#include "test/cctest/cctest.h"
++#include "test/cctest/heap/heap-utils.h"
++#include "test/common/flag-utils.h"
++
++namespace {
++
++using Shape = v8::JsDispatchShape;
++using Kind = v8::JsDispatchSelectorKind;
++
++struct Embedder {
++  uint64_t epoch = 0;
++  std::vector<v8::JsDispatchSite> sites;
++  std::vector<v8::JsDispatchObservation> records;
++  std::vector<uint32_t> late;
++};
++Embedder* embedder = nullptr;
++
++uint64_t Epoch() { return embedder ? embedder->epoch : 0; }
++size_t Sites(uint64_t epoch, v8::JsDispatchSite* sites, size_t capacity) {
++  if (embedder == nullptr || epoch != embedder->epoch) return 0;
++  const size_t count = std::min(capacity, embedder->sites.size());
++  std::copy_n(embedder->sites.begin(), count, sites);
++  return count;
++}
++bool Enabled(uint64_t epoch, uint32_t) {
++  return embedder != nullptr && epoch == embedder->epoch;
++}
++void Observe(v8::Local<v8::Context> context, uint64_t epoch,
++             const v8::JsDispatchObservation& observation) {
++  CHECK(!context.IsEmpty());
++  CHECK_EQ(epoch, embedder->epoch);
++  const v8::JsDispatchSite& site = embedder->sites[observation.slot];
++  CHECK_EQ(site.anchor_offset, observation.anchor_offset);
++  CHECK_EQ(site.source_length, observation.source_length);
++  CHECK(site.shape == observation.shape);
++  CHECK_EQ(0, std::memcmp(site.source_sha256, observation.source_sha256, 32));
++  CHECK_NE(0u, observation.activation_id);
++  embedder->records.push_back(observation);
++  embedder->records.back().source_sha256 = nullptr;
++}
++void Status(uint64_t, uint32_t slot, v8::JsDispatchSiteStatus status, int) {
++  CHECK(status == v8::JsDispatchSiteStatus::kCompiledBeforeArming);
++  embedder->late.push_back(slot);
++}
++
++class Capture final {
++ public:
++  explicit Capture(v8::Isolate* isolate)
++      : isolate_(isolate),
++        flag_(&i::v8_flags.reb_js_dispatch_capture, true) {
++    embedder = &state_;
++    v8::JsDispatchCallbacks callbacks;
++    callbacks.epoch = &Epoch;
++    callbacks.sites = &Sites;
++    callbacks.enabled = &Enabled;
++    callbacks.observe = &Observe;
++    callbacks.status = &Status;
++    isolate_->SetJsDispatchCallbacks(callbacks);
++  }
++  ~Capture() {
++    isolate_->SetJsDispatchCallbacks({});
++    embedder = nullptr;
++  }
++  Capture(const Capture&) = delete;
++  Capture& operator=(const Capture&) = delete;
++
++  void Arm(std::vector<v8::JsDispatchSite> sites) {
++    ++state_.epoch;
++    state_.sites = std::move(sites);
++    state_.records.clear();
++    state_.late.clear();
++  }
++  std::vector<v8::JsDispatchObservation>& records() { return state_.records; }
++  std::vector<uint32_t>& late() { return state_.late; }
++
++ private:
++  v8::Isolate* const isolate_;
++  i::FlagScope<bool> flag_;
++  Embedder state_;
++};
++
++v8::JsDispatchSite Site(const std::string& source, size_t anchor,
++                        Shape shape) {
++  CHECK_LT(anchor, source.size());
++  std::vector<uint8_t> units;
++  for (char c : source) {
++    units.push_back(static_cast<uint8_t>(c));
++    units.push_back(0);
++  }
++  v8::JsDispatchSite site{};
++  i::SHA256_hash(units.data(), units.size(), site.source_sha256);
++  site.source_length = static_cast<uint32_t>(source.size());
++  site.anchor_offset = static_cast<uint32_t>(anchor);
++  site.shape = shape;
++  return site;
++}
++
++// A site behind every |marker| of |source|, in source order.
++std::vector<v8::JsDispatchSite> Marked(const std::string& source,
++                                       const std::string& marker,
++                                       Shape shape) {
++  std::vector<v8::JsDispatchSite> sites;
++  for (size_t at = source.find(marker); at != std::string::npos;
++       at = source.find(marker, at + 1)) {
++    sites.push_back(Site(source, at + marker.size(), shape));
++    if (shape != Shape::kCompareChain) {
++      CHECK_EQ('[', source[at + marker.size()]);
++    }
++  }
++  CHECK(!sites.empty());
++  return sites;
++}
++std::vector<v8::JsDispatchSite> Reads(const std::string& source) {
++  return Marked(source, "/*R*/", Shape::kIndexedRead);
++}
++std::vector<v8::JsDispatchSite> Compares(const std::string& source) {
++  return Marked(source, "/*C*/", Shape::kCompareChain);
++}
++
++i::Handle<i::JSFunction> Function(const char* expression) {
++  return i::Cast<i::JSFunction>(
++      v8::Utils::OpenHandle(*CompileRun(expression)));
++}
++
++struct Bytecode {
++  std::vector<uint8_t> bytes;
++  int registers = 0;
++  int traces = 0;
++  bool operator==(const Bytecode&) const = default;
++};
++Bytecode BytecodeOf(const char* expression) {
++  v8::HandleScope scope(CcTest::isolate());
++  i::DirectHandle<i::JSFunction> function = Function(expression);
++  CHECK(function->shared()->HasBytecodeArray());
++  i::Handle<i::BytecodeArray> array(
++      function->shared()->GetBytecodeArray(CcTest::i_isolate()),
++      CcTest::i_isolate());
++  Bytecode result;
++  result.registers = array->register_count();
++  for (int at = 0; at < array->length(); ++at) {
++    result.bytes.push_back(array->get(at));
++  }
++  for (i::interpreter::BytecodeArrayIterator it(array); !it.done();
++       it.Advance()) {
++    if (it.current_bytecode() == i::interpreter::Bytecode::kCallRuntime &&
++        it.GetRuntimeIdOperand(0) == i::Runtime::kRebTraceJsDispatch) {
++      ++result.traces;
++    }
++  }
++  return result;
++}
++
++// The record read opcode |opcode| and found |handler|.
++void CheckHandler(const v8::JsDispatchObservation& record, uint32_t slot,
++                  uint32_t opcode, i::DirectHandle<i::JSFunction> handler) {
++  CHECK_EQ(slot, record.slot);
++  CHECK(record.selector_kind == Kind::kInteger);
++  CHECK_EQ(opcode, record.selector_low32);
++  CHECK_EQ(record.script_id, record.handler_script_id);
++  CHECK_EQ(static_cast<uint32_t>(handler->shared()->StartPosition()),
++           record.handler_start);
++  CHECK_EQ(static_cast<uint32_t>(handler->shared()->EndPosition()),
++           record.handler_end);
++}
++
++// A guest program: |length| opcodes below |count|, the same on every run.
++std::vector<uint32_t> Guest(uint32_t seed, int length, uint32_t count) {
++  std::vector<uint32_t> code;
++  for (int at = 0; at < length; ++at) {
++    seed = seed * 1103515245u + 12345u;
++    code.push_back((seed >> 16) % count);
++  }
++  return code;
++}
++std::string Array(const std::vector<uint32_t>& code) {
++  std::string text = "[";
++  for (uint32_t opcode : code) text += std::to_string(opcode) + ",";
++  return text + "]";
++}
++
++std::string Text(v8::Local<v8::Value> value) {
++  v8::String::Utf8Value text(CcTest::isolate(), value);
++  return std::string(*text, text.length());
++}
++
++}  // namespace
++
++// const h = ops[k]; ... h(s): one record per read, in the order of the guest
++// program, with the opcode and the handler it selected. The table may itself
++// be the result of a read, and a key with a side effect runs once.
++TEST(RebJsDispatchReadsAliasedCall) {
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  Capture capture(env.isolate());
++  const std::string source =
++      "var ops = [function(s) { s.a = s.a + 1 | 0; },"
++      "function(s) { s.a = s.a * 3 | 0; }, s => { s.a ^= 5; }];"
++      "function run(code) { var s = {a: 1}; for (var pc = 0; "
++      "pc < code.length;) { const h = ops/*R*/[code[pc++]]; h(s); } "
++      "return s.a; }"
++      "var pages = {main: ops};"
++      "function paged(code) { var s = {a: 1}, pc = 0, h; "
++      "while (pc < code.length) { h = (pages['main'])/*R*/[code[pc++]]; "
++      "h.call(null, s); } return s.a; }";
++  const std::vector<v8::JsDispatchSite> sites = Reads(source);
++  CHECK_EQ(2, sites.size());
++  const std::vector<uint32_t> code = Guest(7, 500, 3);
++
++  // What the page computes without a probe.
++  CompileRun(source.c_str());
++  const std::string plain =
++      Text(CompileRun(("'' + run(" + Array(code) + ")").c_str()));
++  CHECK_EQ(0, BytecodeOf("run").traces);
++
++  capture.Arm(sites);
++  LocalContext armed;
++  CompileRun(source.c_str());
++  i::DirectHandle<i::JSFunction> handlers[] = {
++      Function("ops[0]"), Function("ops[1]"), Function("ops[2]")};
++  uint32_t slot = 0;
++  for (const char* name : {"run", "paged"}) {
++    capture.records().clear();
++    CHECK_EQ(plain, Text(CompileRun(
++                        ("'' + " + std::string(name) + "(" + Array(code) + ")")
++                            .c_str())));
++    CHECK_EQ(1, BytecodeOf(name).traces);
++    const auto& records = capture.records();
++    CHECK_EQ(code.size(), records.size());
++    for (size_t at = 0; at < code.size(); ++at) {
++      CheckHandler(records[at], slot, code[at], handlers[code[at]]);
++      CHECK_EQ(at == 0, records[at].new_activation);
++      CHECK_EQ(records[0].activation_id, records[at].activation_id);
++    }
++    ++slot;
++  }
++}
++
++// h = h(s): the loop reads the first handler and each handler reads the next
++// one, so the reads together are the guest program. A handler's read belongs
++// to the handler's own activation, whose parent is the loop's.
++TEST(RebJsDispatchReadsSelfCall) {
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  Capture capture(env.isolate());
++  const std::string source =
++      "var code, pc;"
++      "var ops = [function(s) { s.a = s.a + 1 | 0; "
++      "return ops/*R*/[code[pc++]]; },"
++      "function(s) { s.a = s.a * 3 | 0; return ops/*R*/[code[pc++]]; },"
++      "s => (s.a ^= 5, ops/*R*/[code[pc++]]),"
++      "function() { return null; }];"
++      "function run(program) { code = program; pc = 0; var s = {a: 1}; "
++      "let h = ops/*R*/[code[pc++]]; while (h) h = h(s); return s.a; }";
++  std::vector<uint32_t> code = Guest(11, 500, 3);
++  code.push_back(3);
++  const std::string call = "'' + run(" + Array(code) + ")";
++  CompileRun(source.c_str());
++  const std::string plain = Text(CompileRun(call.c_str()));
++
++  capture.Arm(Reads(source));
++  LocalContext armed;
++  CompileRun(source.c_str());
++  CHECK_EQ(plain, Text(CompileRun(call.c_str())));
++  i::DirectHandle<i::JSFunction> handlers[] = {
++      Function("ops[0]"), Function("ops[1]"), Function("ops[2]"),
++      Function("ops[3]")};
++  const auto& records = capture.records();
++  CHECK_EQ(code.size(), records.size());
++  constexpr uint32_t kLoopSlot = 3;
++  for (size_t at = 0; at < code.size(); ++at) {
++    // The handler that ran before read this opcode; the loop read the first.
++    CheckHandler(records[at], at == 0 ? kLoopSlot : code[at - 1], code[at],
++                 handlers[code[at]]);
++    CHECK(records[at].new_activation);
++    CHECK(!records[at].parent_unknown);
++    CHECK_EQ(at == 0 ? 0 : records[0].activation_id,
++             records[at].parent_activation_id);
++  }
++}
++
++// if (x === 0) ... else if (x === 1): the first test runs once for each value
++// of x that enters the ladder, whichever arm it ends in, so it stands for the
++// whole ladder. The variable may be on either side.
++TEST(RebJsDispatchReadsCompareChain) {
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  Capture capture(env.isolate());
++  const std::string source =
++      "function run(code) { var a = 1; for (var pc = 0; pc < code.length;) { "
++      "var x = code[pc++]; if (/*C*/x === 0) { a = a + 1 | 0; } "
++      "else if (x === 1) { a = a * 3 | 0; } else if (x === 2) { a ^= 5; } "
++      "else { a = -a | 0; } } return a; }"
++      "function right(code) { let a = 1; for (const x of code) { "
++      "if (0 == /*C*/x) { a = a + 1 | 0; continue; } "
++      "if (1 == x) { a = a * 3 | 0; continue; } "
++      "if (2 == x) { a ^= 5; continue; } a = -a | 0; } return a; }";
++  const std::vector<uint32_t> code = Guest(13, 500, 4);
++  CompileRun(source.c_str());
++  const std::string call = "(" + Array(code) + ")";
++  const std::string plain = Text(CompileRun(("'' + run" + call).c_str()));
++
++  capture.Arm(Compares(source));
++  LocalContext armed;
++  CompileRun(source.c_str());
++  uint32_t slot = 0;
++  for (const char* name : {"run", "right"}) {
++    capture.records().clear();
++    CHECK_EQ(plain,
++             Text(CompileRun(("'' + " + std::string(name) + call).c_str())));
++    CHECK_EQ(1, BytecodeOf(name).traces);
++    const auto& records = capture.records();
++    CHECK_EQ(code.size(), records.size());
++    for (size_t at = 0; at < code.size(); ++at) {
++      CHECK_EQ(slot, records[at].slot);
++      CHECK(records[at].selector_kind == Kind::kInteger);
++      CHECK_EQ(code[at], records[at].selector_low32);
++      CHECK_EQ(0, records[at].handler_script_id);
++    }
++    ++slot;
++  }
++  capture.records().clear();
++  CompileRun("run(['s', 1.5, undefined, -1])");
++  const auto& kinds = capture.records();
++  CHECK_EQ(4, kinds.size());
++  CHECK(kinds[0].selector_kind == Kind::kString);
++  CHECK(kinds[1].selector_kind == Kind::kNumber);
++  CHECK(kinds[2].selector_kind == Kind::kUndefined);
++  CHECK_EQ(0xffffffffu, kinds[3].selector_low32);
++}
++
++// What V8 does with a site that is not such a read, and what it can not know.
++TEST(RebJsDispatchReadsRefusedAndUncalled) {
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  Capture capture(env.isolate());
++  {
++    // An optional chain link, the callee of a direct call, a store and a
++    // private member are no indexed reads: nothing is emitted for them.
++    const std::string source =
++        "function f(s) { return s + 1; } var t = [f];"
++        "function link(k) { const h = t?./*R*/[k]; return h(1); }"
++        "function callee(k) { return t/*R*/[k](1); }"
++        "function store(k) { const u = []; u/*R*/[k] = f; return u[k](1); }"
++        "link(0); callee(0); store(0);";
++    capture.Arm(Reads(source));
++    LocalContext context;
++    CHECK_EQ(2, CompileRun(source.c_str())
++                    ->Int32Value(context.local())
++                    .FromJust());
++    for (const char* name : {"link", "callee", "store"}) {
++      CHECK_EQ(0, BytecodeOf(name).traces);
++    }
++    // An unarmed link and callee keep their plain bytecode.
++    const Bytecode link = BytecodeOf("link");
++    const Bytecode callee = BytecodeOf("callee");
++    CHECK(capture.records().empty());
++    capture.Arm({});
++    LocalContext plain;
++    CompileRun(source.c_str());
++    CHECK(link == BytecodeOf("link"));
++    CHECK(callee == BytecodeOf("callee"));
++  }
++  {
++    // The value is read and never called, or is not a function: the record
++    // says what the read found and claims no call.
++    const std::string source =
++        "function f(s) { return s; } var t = [f, 7];"
++        "function run(k) { const h = t/*R*/[k]; if (k > 1) return 1; "
++        "return typeof h; }";
++    capture.Arm(Reads(source));
++    LocalContext context;
++    CompileRun(source.c_str());
++    CHECK_EQ(std::string("function,number,1"),
++             Text(CompileRun("[run(0), run(1), run(2)].join()")));
++    const auto& records = capture.records();
++    CHECK_EQ(3, records.size());
++    CheckHandler(records[0], 0, 0, Function("f"));
++    CHECK_EQ(0, records[1].handler_script_id);
++    CHECK_EQ(0u, records[1].handler_end);
++    CHECK_EQ(0, records[2].handler_script_id);
++  }
++  {
++    // A temporary written twice: only the armed write's read is recorded, so
++    // a caller that arms one of them sees part of the calls. The analyzer
++    // refuses such a temporary.
++    const std::string source =
++        "function f(s) { return s; } function g(s) { return -s; }"
++        "var t = [f, g];"
++        "function run(k) { let h = t/*R*/[k]; if (k) h = t[0]; "
++        "return h(k); }";
++    capture.Arm(Reads(source));
++    LocalContext context;
++    CompileRun(source.c_str());
++    CHECK_EQ(1, CompileRun("run(1)")->Int32Value(context.local()).FromJust());
++    CHECK_EQ(1, capture.records().size());
++    CheckHandler(capture.records()[0], 0, 1, Function("g"));
++  }
++  {
++    // A read that throws is not reported.
++    const std::string source =
++        "var t; function run(k) { const h = t/*R*/[k]; return h(); }";
++    capture.Arm(Reads(source));
++    LocalContext context;
++    CompileRun(source.c_str());
++    CHECK_EQ(std::string("TypeError"),
++             Text(CompileRun("try { run(0) } catch (e) { e.name }")));
++    CHECK(capture.records().empty());
++  }
++}
++
++// Every kind of place a keyed read and a comparison can stand in, run with
++// and without the probe: the page sees the same values, the same order of
++// getters, traps and conversions, and the same errors at the same positions.
++TEST(RebJsDispatchReadsAreInvisibleToThePage) {
++  LocalContext env;
++  v8::HandleScope scope(env.isolate());
++  Capture capture(env.isolate());
++  const std::string source =
++      "var log = []; function note(n, v) { log.push(n); return v; }\n"
++      "function attempt(f) { try { log.push(String(f())); } "
++      "catch (e) { log.push(e.stack); } }\n"
++      "var ops = [function a(x) { return x + 1; }, "
++      "function b(x) { return x * 2; }];\n"
++      "var key = {[Symbol.toPrimitive](hint) { return note(hint, 1); }};\n"
++      "var trap = new Proxy(ops, {get(t, k, r) { note('get ' + String(k)); "
++      "return Reflect.get(t, k, r); }});\n"
++      "var getter = {get 0() { return note('getter', ops[0]); }, "
++      "get 1() { throw new Error('from getter'); }};\n"
++      "attempt(function() { const h = ops/*R*/[key]; return h(4); });\n"
++      "attempt(function() { const h = trap/*R*/[key]; return h(4); });\n"
++      "attempt(function() { const h = getter/*R*/[0]; return h(4); });\n"
++      "attempt(function() { const h = getter/*R*/[1]; return h(4); });\n"
++      "attempt(function() { const h = undefined/*R*/[note('key', 0)]; "
++      "return h(4); });\n"
++      "attempt(function() { const h = ops/*R*/[9]; return h(4); });\n"
++      "attempt(function() { const h = note('object', ops)/*R*/"
++      "[note('key', 1)]; return h(note('argument', 4)); });\n"
++      "attempt(function() { return early; const early = ops/*R*/[0]; });\n"
++      "attempt(function() { const k = 1; const h = (k > 0 ? ops : null)"
++      "/*R*/[k & 1]; return [h/*R*/['name'], h/*R*/['length'], "
++      "typeof ops/*R*/[0], ops/*R*/[1] === h, !ops/*R*/[5]].join(); });\n"
++      "attempt(function() { let n = 0; for (const k in ops) "
++      "{ const h = ops/*R*/[k]; n += h(3); } return n; });\n"
++      "attempt(function() { function* g() { const h = ops/*R*/"
++      "[yield 'first']; yield h(5); const i = ops/*R*/[0]; "
++      "return i(h(yield 'second')); } const it = g(); "
++      "return [it.next().value, it.next(1).value, it.next().value, "
++      "it.next(6).value].join(); });\n"
++      "attempt(function() { return Math.max(1, ops/*R*/[0](2), "
++      "(0, ops/*R*/[1])(9), ...[ops/*R*/[1].length]); });\n"
++      "attempt(function() { class T { run(k) { this.k = k; "
++      "const h = this/*R*/[k]; return h.call(this, 1); } "
++      "go(x) { return this.k + x; } } return new T().run('go'); });\n"
++      "attempt(function() { (function(k) { arguments[0] = 1; "
++      "const h = ops/*R*/[k]; return note(h(8)); })(0); });\n"
++      "attempt(function() { let h = ops/*R*/[0]; "
++      "return `${h(1)}${ops/*R*/[1]}`; });\n"
++      "attempt(function() { return /*C*/late === 1; let late = 1; });\n"
++      "attempt(function() { let x = key; return [/*C*/x == 1, "
++      "1 == /*C*/x, /*C*/x === x, note('left', x) == /*C*/x].join(); });\n"
++      "attempt(function() { return /*C*/missing === 1; });\n"
++      "attempt(function() { const x = 'a'; return [/*C*/x === 'a', "
++      "/*C*/x === undefined, /*C*/x == null, /*C*/x === true, "
++      "typeof /*C*/x === 'string', /*C*/x !== 'a'].join(); });\n"
++      "log.join('\\n');";
++  const std::string plain = Text(CompileRun(source.c_str()));
++  // The errors and conversions above really happened.
++  for (const char* expected :
++       {"from getter", "is not a function", "Cannot read properties",
++        "before initialization", "missing is not defined", "first,10,second",
++        "get 1", "getter"}) {
++    if (plain.find(expected) == std::string::npos) {
++      printf("missing \"%s\" in:\n%s\n", expected, plain.c_str());
++      CHECK(false);
++    }
++  }
++  std::vector<v8::JsDispatchSite> sites = Reads(source);
++  const std::vector<v8::JsDispatchSite> compares = Compares(source);
++  sites.insert(sites.end(), compares.begin(), compares.end());
++  capture.Arm(sites);
++  {
++    LocalContext armed;
++    const std::string seen = Text(CompileRun(source.c_str()));
++    if (seen != plain) {
++      printf("plain:\n%s\narmed:\n%s\n", plain.c_str(), seen.c_str());
++    }
++    CHECK_EQ(plain, seen);
++    CHECK_GT(capture.records().size(), 20);
++  }
++}
++
++// The rules the call probes keep, at the read: an unarmed function has its
++// plain bytecode, a changed configuration does not mix shapes, and flushing,
++// lazy compilation, late arming, the code cache and the tiers behave alike.
++TEST(RebJsDispatchReadsBytecodeLifetime) {
++  i::FlagScope<bool> natives(&i::v8_flags.allow_natives_syntax, true);
++  i::FlagScope<bool> flush(&i::v8_flags.flush_bytecode, true);
++#ifdef V8_ENABLE_SPARKPLUG
++  // Baseline code would keep the bytecode from being flushed.
++  i::FlagScope<bool> sparkplug(&i::v8_flags.sparkplug, false);
++  i::FlagScope<bool> always_sparkplug(&i::v8_flags.always_sparkplug, false);
++#endif  // V8_ENABLE_SPARKPLUG
++  LocalContext env;
++  v8::Isolate* isolate = env.isolate();
++  i::Isolate* i_isolate = CcTest::i_isolate();
++  v8::HandleScope scope(isolate);
++  Capture capture(isolate);
++  const std::string source =
++      "var ops = [function(x) { return x + 1; }, "
++      "function(x) { return x * 2; }];"
++      "function run(code) { var r = 1; for (var i = 0; i < code.length; i++) "
++      "{ const h = ops/*R*/[code[i]]; r = h(r); } return r; }"
++      "function outer() { return function inner(code) { var r = 0; "
++      "for (var i = 0; i < code.length; i++) { var x = code[i]; "
++      "if (/*C*/x === 0) r++; else if (x === 1) r--; else if (x === 2) r = 0; "
++      "} return r; }; }"
++      "run([0]);";
++  std::vector<v8::JsDispatchSite> sites = Reads(source);
++  sites.push_back(Compares(source)[0]);
++  auto flush_bytecode = [&](i::IndirectHandle<i::JSFunction> target) {
++    i::SharedFunctionInfo::EnsureOldForTesting(target->shared());
++    i::DisableConservativeStackScanningScopeForTesting no_stack_scanning(
++        CcTest::heap());
++    i::heap::InvokeMajorGC(CcTest::heap());
++    CHECK(!target->shared()->is_compiled());
++  };
++
++  CompileRun(source.c_str());
++  const Bytecode plain = BytecodeOf("run");
++  CHECK_EQ(0, plain.traces);
++
++  // Late: run has bytecode, inner has none yet.
++  capture.Arm(sites);
++  CHECK_EQ(3, CompileRun("run([1, 0])")->Int32Value(env.local()).FromJust());
++  CHECK_EQ(1, CompileRun("outer()([0, 0, 1])")
++                  ->Int32Value(env.local())
++                  .FromJust());
++  CHECK_EQ(1, capture.late().size());
++  CHECK_EQ(0u, capture.late()[0]);
++  CHECK_EQ(3, capture.records().size());
++  CHECK_EQ(1u, capture.records()[0].slot);
++  CHECK(plain == BytecodeOf("run"));
++
++  // Flushed bytecode comes back armed.
++  i::IndirectHandle<i::JSFunction> run = Function("run");
++  flush_bytecode(run);
++  capture.records().clear();
++  CHECK_EQ(3, CompileRun("run([1, 0])")->Int32Value(env.local()).FromJust());
++  CHECK_EQ(1, BytecodeOf("run").traces);
++  CHECK_EQ(2, capture.records().size());
++  CHECK(run->shared()->optimization_disabled(i::CodeKind::TURBOFAN_JS));
++  CHECK(run->shared()->optimization_disabled(i::CodeKind::MAGLEV));
++
++  // The same `[` armed as another shape is another site.
++  std::vector<v8::JsDispatchSite> other = sites;
++  other[0].shape = Shape::kIndexedCall;
++  capture.Arm(other);
++  CompileRun("run([1, 0])");
++  CHECK(capture.records().empty());
++  CHECK_EQ(1, capture.late().size());
++  capture.Arm(sites);
++  CompileRun("run([1, 0])");
++  CHECK_EQ(2, capture.records().size());
++
++#ifdef V8_ENABLE_SPARKPLUG
++  {
++    i::FlagScope<bool> baseline(&i::v8_flags.sparkplug, true);
++    i::IsCompiledScope compiled(run->shared()->is_compiled_scope(i_isolate));
++    if (i::Compiler::CompileBaseline(
++            i_isolate, run, i::Compiler::CLEAR_EXCEPTION, &compiled)) {
++      capture.records().clear();
++      CHECK_EQ(3,
++               CompileRun("run([1, 0])")->Int32Value(env.local()).FromJust());
++      CHECK_EQ(2, capture.records().size());
++    }
++  }
++#endif  // V8_ENABLE_SPARKPLUG
++
++  // A function without a site keeps its plain bytecode in a script that arms
++  // another one, whichever of the new forms it holds.
++  {
++    const std::string pair =
++        "var ops = [function(x) { return x + 1; }, "
++        "function(x) { return x * 2; }];"
++        "function armed(code) { var r = 1; "
++        "for (var i = 0; i < code.length; i++) "
++        "{ const h = ops/*R*/[code[i]]; r = h(r); } return r; }"
++        "function beside(code) { var r = 1; var t; "
++        "for (var i = 0; i < code.length; i++) { var x = code[i]; "
++        "const h = ops[x]; r = h(r); t = ops[x]; t = t(r); "
++        "if (x === 0) r++; else if (x === 1) r--; else if (x === 2) r = 0; "
++        "} return r; }"
++        "armed([0]) + beside([0, 1]);";
++    capture.Arm({});
++    LocalContext before;
++    const std::string result = Text(CompileRun(pair.c_str()));
++    const Bytecode unarmed = BytecodeOf("beside");
++    CHECK_EQ(0, BytecodeOf("armed").traces);
++    capture.Arm(Reads(pair));
++    LocalContext after;
++    CHECK_EQ(result, Text(CompileRun(pair.c_str())));
++    CHECK_EQ(1, BytecodeOf("armed").traces);
++    CHECK_EQ(1, capture.records().size());
++    CHECK_EQ(0, BytecodeOf("beside").traces);
++    CHECK(unarmed == BytecodeOf("beside"));
++  }
++
++  // A code cache of the plain script is refused, and none is written.
++  capture.Arm({});
++  v8::ScriptCompiler::CachedData* cache = nullptr;
++  {
++    LocalContext context;
++    v8::ScriptOrigin origin(v8_str("reb-js-dispatch-reads.js"));
++    v8::ScriptCompiler::Source text(v8_str(source.c_str()), origin);
++    cache = v8::ScriptCompiler::CreateCodeCache(
++        v8::ScriptCompiler::Compile(context.local(), &text,
++                                    v8::ScriptCompiler::kEagerCompile)
++            .ToLocalChecked()
++            ->GetUnboundScript());
++    CHECK_NOT_NULL(cache);
++  }
++  capture.Arm(sites);
++  {
++    LocalContext context;
++    v8::ScriptOrigin origin(v8_str("reb-js-dispatch-reads.js"));
++    v8::ScriptCompiler::Source text(v8_str(source.c_str()), origin, cache);
++    v8::Local<v8::Script> script =
++        v8::ScriptCompiler::Compile(context.local(), &text,
++                                    v8::ScriptCompiler::kConsumeCodeCache)
++            .ToLocalChecked();
++    CHECK(text.GetCachedData()->rejected);
++    capture.records().clear();
++    script->Run(context.local()).ToLocalChecked();
++    CHECK_EQ(1, capture.records().size());
++    CHECK_NULL(v8::ScriptCompiler::CreateCodeCache(script->GetUnboundScript()));
++  }
++}
++
++// The four shapes and the largest position share one 31-bit Smi.
++TEST(RebJsDispatchReadsAnchorOperand) {
++  using i::interpreter::RebJsDispatch;
++  for (Shape shape : {Shape::kSwitch, Shape::kIndexedCall, Shape::kIndexedRead,
++                      Shape::kCompareChain}) {
++    for (int position : {0, 1, 12345, (1 << 29) - 1}) {
++      const int encoded = RebJsDispatch::EncodeAnchor(shape, position);
++      CHECK_LE(-(1 << 30), encoded);
++      CHECK_GE((1 << 30) - 1, encoded);
++      CHECK(shape == RebJsDispatch::AnchorShape(encoded));
++      CHECK_EQ(position, RebJsDispatch::AnchorPosition(encoded));
++    }
++  }
++}

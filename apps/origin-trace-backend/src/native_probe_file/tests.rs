@@ -113,6 +113,39 @@ fn broken_dispatch_sites_name_their_cause() {
     assert!(refused(JsDispatchSites, &twice).starts_with("is not valid at /sites/1: an earlier"));
 }
 
+/// The launcher's form of a file for a browser that refuses the shapes V8 patch
+/// 0034 added: the sites it knows, unchanged, or a cause when none is left.
+#[test]
+fn call_sites_leave_out_every_read_and_ladder() {
+    let mut document = sites();
+    let site = document["sites"][0].clone();
+    let mut shaped = |shape: &str, anchor: u64| {
+        let mut site = site.clone();
+        site["shape"] = json!(shape);
+        site["anchor_offset"] = json!(anchor);
+        document["sites"].as_array_mut().unwrap().push(site);
+    };
+    shaped("indexed-read", 130);
+    shaped("indexed-call", 140);
+    shaped("compare-chain", 150);
+    let text = document.to_string();
+    let all = canonical(JsDispatchSites, text.as_bytes()).unwrap();
+    let all: Value = serde_json::from_slice(&all).unwrap();
+    assert_eq!(all, document);
+    let kept = canonical(JsDispatchCallSites, text.as_bytes()).unwrap();
+    let kept: Value = serde_json::from_slice(&kept).unwrap();
+    assert_eq!(
+        kept["sites"],
+        json!([document["sites"][0], document["sites"][2]])
+    );
+    document["sites"][0]["shape"] = json!("indexed-read");
+    document["sites"][2]["shape"] = json!("indexed-read");
+    assert_eq!(
+        refused(JsDispatchCallSites, &document),
+        "names no switch or indexed-call site"
+    );
+}
+
 #[test]
 fn the_prepared_file_is_private_and_the_input_unchanged() {
     use std::os::unix::fs::PermissionsExt;

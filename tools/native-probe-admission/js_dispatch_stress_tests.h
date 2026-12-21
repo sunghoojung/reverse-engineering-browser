@@ -8,7 +8,9 @@
 #include <deque>
 #include <map>
 #include <set>
-#include <tuple>
+#include <utility>
+
+#include "js_dispatch_tests.h"
 
 namespace {
 // How long one wait of the stress may take before it is a hang, sanitizers and

@@ -182,6 +182,9 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // switch would apply silently; only the named option turns it on.
         "REB_NATIVE_PROMISE_STACKS",
         "REB_BRAVE_BINARY",
+        // Filter lists change what a page loads, and no start option names
+        // them yet, so an inherited folder must not turn them on unseen.
+        "REB_BRAVE_COMPONENTS",
         "REB_CAPTURE_DURATION_SECONDS",
     ] {
         command.env_remove(name);

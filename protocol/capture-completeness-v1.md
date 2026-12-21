@@ -537,6 +537,8 @@ socket, token or secret:
 {"schema":"reb-capture-configuration-v1","complete_recording":false,
  "artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
+ "shields_lists":{"state":"off","default_list_version":null,
+  "default_list_sha256":null,"components":0},
  "captures":{"request_content":true,"canvas_images":true,"wasm_dispatch":true,
   "wasm_call_indirect":true,"wasm_every_record":false,"request_stacks":true,
   "promise_stacks":false,"js_invocation_sites":false,"browser_internal":false,
@@ -549,6 +551,14 @@ socket, token or secret:
   "wasm_module_allowlist_sha256":null,"js_invocation_sites_sha256":null,
   "artifact_disk_reserve_mib":null}}
 ```
+
+`shields_lists` says whether Shields blocked by filter lists. The launcher writes
+it as `off` or `loading`, and replaces the file once with `loaded` or
+`not_confirmed` when Brave has started. It does not change the verdict: a script
+that Shields blocked did not run, so nothing of it was captured or lost, and
+`complete` never says that a page behaved as it would in another browser. A
+configuration from before it has none and stays readable
+([filter lists](../docs/development/brave-filter-lists.md)).
 
 A capture that needs the browser's help is only recorded if the browser has it,
 and asking for it from a browser without it records nothing: Chromium ignores

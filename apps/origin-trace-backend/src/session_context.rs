@@ -91,6 +91,7 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
         // Passed only for a session whose Brave defines the switch, beside the
         // request content it needs; a label, not a proof of completeness.
         "complete_recording": live && options.session_complete_recording,
+        "shields_lists": shields_lists(&options.store),
         "js_invocation": {
             "state": invocation["state"],
             "live": invocation["live"],
@@ -99,6 +100,40 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
         },
         "wasm_sampling": wasm_sampling(options),
     })
+}
+
+/// Whether Shields blocked by filter lists in this session, from the launcher's
+/// stored configuration, so a stored session answers as the live one did. The
+/// launcher writes `loaded` only after Brave compiled the lists it was given. A
+/// session without the record, or with one the launcher does not write, is
+/// `unknown`, never `off`.
+fn shields_lists(store: &Path) -> Value {
+    use crate::session_completeness::files::{Record, configuration};
+    let unknown = json!({"state": "unknown", "default_list_version": null,
+        "default_list_sha256": null, "components": 0});
+    let Record::Present(configuration) = configuration(store) else {
+        return unknown;
+    };
+    let lists = &configuration["shields_lists"];
+    let text = |name: &str, valid: &dyn Fn(u8) -> bool| {
+        lists[name].as_str().filter(|text| {
+            !text.is_empty() && text.len() <= 64 && text.bytes().all(|byte| valid(byte))
+        })
+    };
+    let version = text("default_list_version", &|byte| {
+        byte.is_ascii_digit() || byte == b'.'
+    });
+    let digest = text("default_list_sha256", &|byte| byte.is_ascii_hexdigit());
+    let named = version.is_some() && digest.is_some_and(|digest| digest.len() == 64);
+    match (lists["state"].as_str(), lists["components"].as_u64()) {
+        (Some("off"), Some(0)) => json!({"state": "off", "default_list_version": null,
+            "default_list_sha256": null, "components": 0}),
+        (Some(state @ ("loading" | "loaded" | "not_confirmed")), Some(count)) if named => {
+            json!({"state": state, "default_list_version": version,
+                "default_list_sha256": digest, "components": count})
+        }
+        _ => unknown,
+    }
 }
 
 /// The browser's full Wasm records per stream per sample window
@@ -317,6 +352,44 @@ mod tests {
             ],
         ] {
             assert!(parse(arguments).is_err(), "{arguments:?}");
+        }
+    }
+
+    #[test]
+    fn filter_lists_are_read_from_the_stored_configuration_and_never_guessed() {
+        let folder = tempfile::tempdir().unwrap();
+        let store = folder.path().join("events.jsonl");
+        let answer = |configuration: Option<Value>| {
+            let path = folder.path().join("capture-configuration-v1.json");
+            match configuration {
+                Some(value) => std::fs::write(path, value.to_string()).unwrap(),
+                None => drop(std::fs::remove_file(path)),
+            }
+            shields_lists(&store)
+        };
+        let off = json!({"state":"off","default_list_version":null,"default_list_sha256":null,"components":0});
+        let loaded = json!({"state":"loaded","default_list_version":"1.0.24557",
+            "default_list_sha256":"a".repeat(64),"components":15});
+        for lists in [&off, &loaded] {
+            assert_eq!(&answer(Some(json!({"shields_lists": lists}))), lists);
+        }
+        assert_eq!(answer(None)["state"], "unknown");
+        assert_eq!(answer(Some(json!({})))["state"], "unknown");
+        for (field, value) in [
+            ("state", json!("official")),
+            ("default_list_version", json!("/private/path")),
+            ("default_list_version", Value::Null),
+            ("default_list_sha256", json!("abc")),
+            ("components", json!("many")),
+        ] {
+            let mut changed = loaded.clone();
+            changed[field] = value;
+            assert_eq!(
+                answer(Some(json!({"shields_lists": changed}))),
+                json!({"state":"unknown","default_list_version":null,
+                    "default_list_sha256":null,"components":0}),
+                "{field}"
+            );
         }
     }
 

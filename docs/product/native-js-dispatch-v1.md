@@ -147,8 +147,9 @@ scripts with equal text are the same site, by design: a reload compiles a new
 V8 `Script` with a new script ID, and the probe must follow it. An artifact
 decoded by Blink with a different charset produces a different key and never
 binds; that absence is reported, not inferred. Inline scripts and worker
-scripts have no captured JavaScript artifact today, so the analyzer has
-nothing to arm for them.
+scripts are artifacts since
+[compiled-script capture](../../protocol/native-compiled-scripts-v3.md), which
+stores the text V8 compiled, so their key needs no charset.
 
 ## Bytecode flushing
 
@@ -281,17 +282,27 @@ flushing discards optimized code together with the bytecode it was built from.
   records' one-byte slot names, in an immutable file for the browser
   lifetime, as with the Wasm guest adapter. The browser validates it and sends
   it with each renderer configuration. The renderer sink owns the active
-  configuration generation, the per-site ordinals and expiry.
+  configuration generation and expiry, and each thread its per-site ordinals.
 - **Per isolate, pulled by V8.** V8 holds a fixed per-isolate copy of the
   armed sites and the embedder epoch. It pulls the epoch from the embedder at
   generation and at each trace, and refreshes the sites when the epoch changes,
   so configuration can change on any thread without V8 calls from that thread.
   Epoch 0 means inactive: disable, expiry or a configuration without sites
   clears the armed table, and new compiles emit plain bytecode.
-- **Per document.** Arming matches script text, not documents. Each
-  observation is admitted only in a live local document context and carries
-  its frame identity. Workers, worklets and service workers have no arming and
-  are unsupported.
+- **Per realm.** Arming matches script text, not documents. An observation
+  is admitted from a live local document, with its frame identity, or from a
+  worker or worklet, with its own context and its owner's.
+- **Workers.** A worker is one more isolate on its own thread. All V8 state of
+  the probe is in the isolate, and the renderer sink's configuration is read
+  through atomics, so only two limits kept workers out: patch `0020` installed
+  the callbacks on the main thread only, and Blink admitted only a document.
+  Patch `0073` removes both. The counts the renderer shared between threads
+  moved into each thread, because a shared ordinal cannot say which thread
+  lost a record and one thread's gap hid another's. The V8 half is checked by
+  `test-reb-js-dispatch-workers`: isolates on their own threads with different
+  site files and with the same script, a configuration that changes under
+  running workers, a worker terminated inside a dispatch, late arming, and a
+  code cache from an unarmed isolate.
 - **Expiry.** The embedder's admission predicate rechecks session, category,
   generation and expiry before any frame walk or handle. Already armed bytecode
   keeps its call after expiry and returns at that check.
@@ -344,12 +355,12 @@ A walk that hits the 64-frame bound is flagged as truncated.
 | Frames walked for a parent | 64 | `parent_search_truncated` flag in the record |
 | Activation parents retained | the 256 most recent | an older activation's later dispatches carry `parent_unknown`; its first dispatch carries the parent |
 | Armed functions | every one whose script lives | entries of collected scripts are dropped; no loss |
-| Activation IDs per isolate | 2^30 - 1 | one coalesced `gap` (`native_js_dispatch_ids_exhausted`) per configuration |
+| Activation IDs per isolate | 2^30 - 1 | one coalesced `gap` (`native_js_dispatch_ids_exhausted`) per thread and configuration |
 | Script bindings cached per epoch | 64 | the oldest is evicted and rehashed on demand; no loss |
 | Renderer ring | 8,192 records | existing visible drop counter and a missing site ordinal |
 
 Every refusal of an admitted sample before the ring (emitter rejected,
-invalid record) is one coalesced gap per configuration and reason. A
+invalid record) is one coalesced gap per thread, configuration and reason. A
 `compiled_before_arming` status is a gap naming the site slot. Nothing copies
 arguments, receivers or string contents: a string, symbol, BigInt or object
 selector records only its kind, a number records its low 32 bits only when it
@@ -379,8 +390,8 @@ optimizing an armed function, reopens this review.
 
 | Layer | Change |
 | --- | --- |
-| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests |
-| Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit only live local documents |
+| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests; patch `v8/0040` adds only the worker isolate cctests |
+| Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit live local documents; patch `chromium/0073`: install them in every isolate, admit workers and worklets through `renderer/native_js_dispatch_blink.h` |
 | Overlay | wire header, site-file parsing, renderer ordinals and gaps, Mojo configuration, browser forwarding |
 | Protocol and analyzer | event `js_dispatch_observation`, C++/Rust/JavaScript validators, site-scoped JavaScript observed claims, JavaScript nesting through the parent activation, arming export |
 

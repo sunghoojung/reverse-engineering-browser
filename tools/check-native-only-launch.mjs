@@ -593,6 +593,10 @@ exec /bin/sleep "$@"
 if [ "$1" = --prepare ]; then
   printf '%s\\n' "$*" >> ${quote(prepared)}
   if ${quote(systemGrep)} -q broken "$4"; then echo 'is not valid at /sites/0: a broken rule' >&2; exit 1; fi
+  if [ "$2" = js-dispatch-call-sites ]; then
+    if ! ${quote(systemGrep)} -q '"shape":"switch"' "$4"; then echo 'names no switch or indexed-call site' >&2; exit 1; fi
+    printf '{"calls only":1}' > "$6"; exit 0
+  fi
   tr -d ' \\n' < "$4" > "$6"; exit 0
 fi
 ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
@@ -1057,6 +1061,35 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
       [`${prefix}${setting} ${written} is not valid at /sites/0: a broken rule`]);
     assert.deepEqual(refusal.receipts, [], 'A refused probe file must start no helper and no browser');
   }
+  // A Brave from before the read and if ladder shapes refuses a whole file
+  // that names one. Its launch keeps the sites it can observe, says how many it
+  // left out, and is refused when none is left; a newer Brave gets them all.
+  const shapeNames = 'switch, indexed-call, indexed-read, compare-chain';
+  const readFixture = await braveApp({framework: [...allNames, shapeNames]});
+  const shaped = at('shaped.json');
+  const copy = async () => readFile((await lines(prepared))[0].match(/--output (.+)$/)[1], 'utf8');
+  const mixedSites = '{"sites":[{"shape":"switch"},{"shape":"indexed-read"},{"shape":"compare-chain"}],"version":1}';
+  await writeFile(shaped, mixedSites);
+  const shapedSwitches = {...switches.packaged, REB_NATIVE_JS_DISPATCH_SITES:shaped};
+  const keptAll = await launchWith(readFixture.executable, shapedSwitches);
+  assert.deepEqual(keptAll.receipts, ['broker'], keptAll.stderr);
+  assert.equal(await copy(), mixedSites);
+  assert.doesNotMatch(keptAll.stdout, /left out/);
+  const olderBrave = await launchWith(release.executable, shapedSwitches);
+  assert.deepEqual(olderBrave.receipts, ['broker'], olderBrave.stderr);
+  assert.match(olderBrave.stdout, /This Brave cannot observe handler reads or if ladders, so 2 of the JavaScript dispatch sites are left out\./);
+  assert.equal(await copy(), '{"calls only":1}');
+  await writeFile(shaped, '{"sites":[{"shape":"indexed-read"}],"version":1}');
+  const nothingLeft = await launchWith(release.executable, shapedSwitches);
+  assert.equal(nothingLeft.status, 1, nothingLeft.stderr);
+  assert.match(nothingLeft.stderr, /cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: .*names no switch or indexed-call site/);
+  assert.deepEqual(nothingLeft.receipts, []);
+  // The text the launcher looks for is the one the browser code holds. Two
+  // adjacent literals there become one string.
+  const sessionSource = await readFile(join(root, 'browser/integration/brave/overlay/components/reverse_engineering_browser/browser/native_probe_session.cc'), 'utf8');
+  assert(sessionSource.includes(`"${shapeNames}"`));
+  assert((await readFile(join(root, 'scripts/live-session/preflight.sh'), 'utf8')).includes(`'${shapeNames}'`));
+  console.log('PASS a Brave without the read and if ladder shapes is launched with the sites it knows and says how many were left out');
   console.log('PASS native probe files reach Brave as checked copies in the session folder; a broken one stops the launch with its cause before any helper');
   accepted(await launchWith(release.executable, switches.packaged), packaged, release.framework);
   const componentDll = await braveApp({marker: '@rpath/libchrome_dll.dylib', libv8: allNames});

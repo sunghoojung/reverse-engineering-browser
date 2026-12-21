@@ -362,6 +362,27 @@ require_brave_v8_flags() {
     fail_live_session 1 "Brave at ${brave_binary} does not define the requested V8 ${missing_noun} ${missing} in ${image}. V8 would stop at ${first_missing} and ignore every later --js-flags entry, so that evidence would be silently missing. Use the Brave Browser Development build released with this Origin Trace, or rebuild Brave from this checkout, or turn that capture off with ${opt_outs}."
   fi
 }
+# A Brave built before the read and if ladder shapes refuses a whole site file
+# that names one. The analyzer writes them beside the shapes such a Brave can
+# observe, so they are left out for it, and the count is printed, instead of
+# losing every site. The text looked for is in the browser code that knows them.
+js_dispatch_left_out=0
+if [[ -n "${native_js_dispatch_sites:-}" ]] &&
+   js_dispatch_left_out="$(LC_ALL=C grep -a -o -E '"shape":"(indexed-read|compare-chain)"' \
+     "${native_js_dispatch_sites}" | wc -l | tr -d ' ')" &&
+   js_dispatch_image="$(locate_brave_browser_image "${brave_binary}")"; then
+  js_dispatch_scan_status=0
+  scan_brave_v8_image "${js_dispatch_image}" \
+    'switch, indexed-call, indexed-read, compare-chain' || js_dispatch_scan_status=$?
+  if (( js_dispatch_scan_status != 1 )); then
+    js_dispatch_left_out=0
+  elif js_dispatch_cause="$("${vm_analyzer}" --prepare js-dispatch-call-sites \
+       --input "${native_js_dispatch_sites}" --output "${native_js_dispatch_sites}" 2>&1)"; then
+    echo "This Brave cannot observe handler reads or if ladders, so ${js_dispatch_left_out} of the JavaScript dispatch sites are left out. Use the Brave Browser Development build released with this Origin Trace to arm them."
+  else
+    fail_live_session 1 "Brave at ${brave_binary} cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: it was built before handler reads and if ladders could be armed, and the file ${js_dispatch_cause//$'\n'/ }. Use the Brave Browser Development build released with this Origin Trace, or unset REB_NATIVE_JS_DISPATCH_SITES."
+  fi
+fi
 # Invocation identity arms function entries at bytecode generation and takes
 # the dispatch flag's compile-path settings by implication. Sites the packaged
 # app saved are asked for only if this Brave defines the flag: one built before

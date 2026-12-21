@@ -407,6 +407,19 @@ A `compare-chain` row gives a `compare-case` claim with the compared value; it
 does not say which arm ran, and recovery names no handler for an if ladder, so
 its static claim is never `agrees` or `disagrees`.
 
+Producer 2.23.0 reads payload version 4 and adds three fields to every native
+JavaScript row. `realm` says where the dispatch ran (`document`,
+`dedicated-worker`, `shared-worker`, `service-worker`, `worklet` or
+`audio-worklet`). `context_id` is the record's `frame_id`: the document's frame,
+or the worker's own context, which is the execution context of its
+`script_compiled` records and a `frame_id` filter of `get_events`.
+`owner_context_id` is the `context_id` of the document or worker that created
+it, or null. A document's row needs an artifact of its frame; a worker's row
+joins every artifact of the session with its text, so a page and a worker that
+run one script share a workspace and its claims, and the rows tell them apart.
+Nesting links two activations only in one thread and one `context_id`. Rows of
+earlier producers have none of the three fields and were documents'.
+
 Producer 2.19.0 reads a native Wasm `sample_index` as its capture
 configuration's ordinal for that stream, from 0 to 4294967294, because the
 browser now paces each stream per one-second window instead of keeping its

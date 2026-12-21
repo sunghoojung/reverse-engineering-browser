@@ -35,7 +35,8 @@
       function isVmJavaScriptNestedGuests(workspace, nested) {
         const rows = workspace.native_js_observations ?? [];
         const byEvent = new Map(rows.map(row => [vmSampleEventKey(row.event), row]));
-        const scope = row => `${row.event.session_id}:${row.event.process_id}:${row.thread_id}`;
+        // The context keeps apart two workers that had one thread ID in turn.
+        const scope = row => `${row.event.session_id}:${row.event.process_id}:${row.thread_id}:${row.context_id ?? ''}`;
         const grouped = vmGroupByKey(rows, row => `${scope(row)}:${row.activation_id}`);
         const activations = new Map();
         const activation = (sample, id) => {

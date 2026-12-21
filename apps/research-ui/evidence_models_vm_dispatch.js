@@ -248,10 +248,20 @@
       const vmNativeJsSelectorKinds = ['integer', 'number', 'string', 'symbol', 'undefined', 'null', 'boolean', 'bigint', 'object'];
       // Producer 2.17.0 and later: native JavaScript dispatch rows of this
       // artifact's script text. Offsets are artifact bytes.
+      const vmNativeJsRealms = ['document', 'dedicated-worker', 'shared-worker', 'service-worker', 'worklet', 'audio-worklet'];
+      // Producer 2.23.0 names where a row ran; an older row has none of the
+      // three fields and was a document's.
+      function vmNativeJsRealmValid(row) {
+        if (['realm', 'context_id', 'owner_context_id'].every(key => row[key] === undefined)) return true;
+        return vmNativeJsRealms.includes(row.realm) && isCanonicalInteger(row.context_id, 1n, uint64Max) &&
+          (row.owner_context_id === null ? row.realm !== 'dedicated-worker'
+            : ['dedicated-worker', 'worklet', 'audio-worklet'].includes(row.realm) && isCanonicalInteger(row.owner_context_id, 1n, uint64Max));
+      }
       function isNativeJsObservation(row) {
-        if (!vmWorkspaceExact(row, ['event', 'monotonic_time_ns', 'thread_id', 'shape', 'site_slot', 'script_id', 'anchor_offset',
+        if (!vmWorkspaceExact(row, ['event', 'monotonic_time_ns', 'thread_id', ...(row?.realm === undefined ? [] : ['realm', 'context_id', 'owner_context_id']),
+          'shape', 'site_slot', 'script_id', 'anchor_offset',
           'selector_kind', 'selector', 'selector_bits', 'handler', 'activation_id', 'parent_activation_id', 'new_activation',
-          'parent_unknown', 'parent_search_truncated', 'site_sample_index', 'sample_index']) ||
+          'parent_unknown', 'parent_search_truncated', 'site_sample_index', 'sample_index']) || !vmNativeJsRealmValid(row) ||
           !vmSampleEvent(row.event) || !isCanonicalInteger(row.monotonic_time_ns, 1n, uint64Max) ||
           !isSafeIntegerInRange(row.thread_id, 1, 0xffffffff) || !vmNativeJsShapeNames.includes(row.shape) ||
           !isSafeIntegerInRange(row.site_slot, 0, 255) || !isSafeIntegerInRange(row.script_id, 1, 0xffffffff) ||

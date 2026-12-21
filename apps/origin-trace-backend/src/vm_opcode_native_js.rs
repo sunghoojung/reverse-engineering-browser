@@ -120,6 +120,17 @@ pub(crate) const SELECTOR_KINDS: [&str; 9] = [
     "object",
 ];
 
+/// Where a dispatch ran, by the payload's realm byte. Versions 1 to 3 were
+/// written for documents only.
+const REALMS: [&str; 6] = [
+    "document",
+    "dedicated-worker",
+    "shared-worker",
+    "service-worker",
+    "worklet",
+    "audio-worklet",
+];
+
 /// One decoded payload, before its offsets are mapped to artifact bytes.
 struct Payload {
     shape: &'static str,
@@ -133,12 +144,15 @@ struct Payload {
     handler: Option<(u32, u32, u32)>,
     activation: u32,
     parent: u32,
-    /// Versions 2 and 3: the record's ordinal among its site's records in the
-    /// configuration. Version 1: its per-site sample index.
+    /// The record's ordinal among its site's records in the configuration, of
+    /// its own thread since version 4. Version 1: its per-site sample index.
     site_sample: u32,
     /// The version 1 per-configuration sample index; later versions have none.
     sample: Option<u32>,
     sha256: [u8; 32],
+    realm: &'static str,
+    /// The context that created this one, if it has one.
+    owner: Option<u64>,
 }
 
 const NEW_ACTIVATION: u8 = 1;
@@ -148,24 +162,40 @@ const HANDLER_SPAN: u8 = 8;
 
 /// The payload table of `protocol/native-js-dispatch-v1.md`, rule by rule.
 /// Version 3 added the read and if ladder shapes; earlier versions keep the
-/// two shapes their builds could observe.
+/// two shapes their builds could observe. Version 4 added the realm and owner.
 fn payload(bytes: &[u8]) -> Option<Payload> {
     let u16_at = |at: usize| u16::from_le_bytes([bytes[at], bytes[at + 1]]);
     let u32_at = |at: usize| u32::from_le_bytes(bytes[at..at + 4].try_into().expect("fixed"));
     if bytes.len() != 128
-        || !matches!(u16_at(0), 1..=3)
+        || !matches!(u16_at(0), 1..=4)
         || u16_at(2) != 128
-        || bytes[80..].iter().any(|byte| *byte != 0)
+        || bytes[89..].iter().any(|byte| *byte != 0)
     {
         return None;
     }
     let shape = match bytes[4] {
         1 => "switch",
         2 => "indexed-call",
-        3 if u16_at(0) == 3 => "indexed-read",
-        4 if u16_at(0) == 3 => "compare-chain",
+        3 if u16_at(0) >= 3 => "indexed-read",
+        4 if u16_at(0) >= 3 => "compare-chain",
         _ => return None,
     };
+    let owner = u64::from_le_bytes(bytes[80..88].try_into().expect("fixed"));
+    let realm = if u16_at(0) >= 4 {
+        *REALMS.get(usize::from(bytes[88]).checked_sub(1)?)?
+    } else if bytes[88] == 0 {
+        "document"
+    } else {
+        return None;
+    };
+    // Only a worklet may go either way.
+    if match realm {
+        "dedicated-worker" => owner == 0,
+        "worklet" | "audio-worklet" => false,
+        _ => owner != 0,
+    } {
+        return None;
+    }
     let kind = *SELECTOR_KINDS.get(usize::from(bytes[5]).checked_sub(1)?)?;
     let (slot, flags) = (bytes[6], bytes[7]);
     let (script, anchor, length, selector) = (u32_at(8), u32_at(12), u32_at(16), u32_at(20));
@@ -219,6 +249,8 @@ fn payload(bytes: &[u8]) -> Option<Payload> {
         site_sample,
         sample,
         sha256: bytes[48..80].try_into().expect("fixed"),
+        realm,
+        owner: (owner != 0).then_some(owner),
     })
 }
 
@@ -265,12 +297,17 @@ fn decode(event: &Value) -> Option<Payload> {
 }
 
 /// The probe key of a valid record, for counting records whose script text
-/// no analyzed artifact has. Scoped like the workspace join.
+/// no analyzed artifact has. Scoped like the workspace join: a document's
+/// record to its frame, a worker's to its session, with an empty frame.
 pub(crate) fn event_key(event: &Value) -> Option<(String, String, [u8; 32], u32)> {
     let payload = decode(event)?;
     Some((
         event["session_id"].as_str()?.to_owned(),
-        event["frame_id"].as_str()?.to_owned(),
+        if payload.realm == "document" {
+            event["frame_id"].as_str()?.to_owned()
+        } else {
+            String::new()
+        },
         payload.sha256,
         payload.length,
     ))
@@ -285,8 +322,11 @@ pub(super) struct Observations {
     pub invalid: u64,
 }
 
-/// Records of this artifact's text in its session and frame. Records of
-/// other text belong to other artifacts and are not counted here.
+/// Records of this artifact's text in its session: a document's only in the
+/// artifact's frame, a worker's or worklet's wherever the text was captured.
+/// A worker's text is stored once a session, under the context that compiled
+/// it first, so its frame cannot be asked for. Records of other text belong to
+/// other artifacts and are not counted here.
 pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Observations {
     let mut output = Observations::default();
     if artifact["kind"] != "javascript"
@@ -305,12 +345,14 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
         .iter()
         .filter(|event| event["type"] == "js_dispatch_observation")
     {
-        if event["session_id"] != artifact["session_id"]
-            || event["frame_id"] != artifact["frame_id"]
-        {
+        if event["session_id"] != artifact["session_id"] {
             continue;
         }
+        let same_frame = event["frame_id"] == artifact["frame_id"];
         let Some(payload) = decode(event) else {
+            if !same_frame {
+                continue;
+            }
             // A malformed record is counted where its key names this text.
             output.invalid += u64::from(
                 hex::decode(event["payload"].as_str().unwrap_or(""))
@@ -320,7 +362,10 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             );
             continue;
         };
-        if payload.sha256 != key.sha256 || payload.length != key.length {
+        if payload.sha256 != key.sha256
+            || payload.length != key.length
+            || (payload.realm == "document" && !same_frame)
+        {
             continue;
         }
         decoded.push((event, payload));
@@ -366,6 +411,9 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             "event": super::event_reference(event),
             "monotonic_time_ns": event["monotonic_time_ns"],
             "thread_id": event["thread_id"],
+            "realm": payload.realm,
+            "context_id": event["frame_id"],
+            "owner_context_id": payload.owner.map(|owner| owner.to_string()),
             "shape": payload.shape,
             "site_slot": payload.slot,
             "script_id": payload.script,
@@ -616,8 +664,19 @@ pub(super) mod tests {
             put(b, 44, site_sample, 2);
             put(b, 46, sample, 2);
         };
-        let rejected: [Mutation<'_>; 19] = [
-            ("version", &|b| b[0] = 4),
+        let rejected: [Mutation<'_>; 26] = [
+            ("version", &|b| b[0] = 5),
+            ("realm before version 4", &|b| b[88] = 1),
+            ("owner before version 4", &|b| b[87] = 1),
+            ("no realm", &|b| b[0] = 4),
+            ("realm", &|b| (b[0], b[88]) = (4, 7)),
+            ("document owner", &|b| (b[0], b[88], b[87]) = (4, 1, 1)),
+            ("service worker owner", &|b| {
+                (b[0], b[88], b[80]) = (4, 4, 1)
+            }),
+            ("dedicated worker without owner", &|b| {
+                (b[0], b[88]) = (4, 2)
+            }),
             ("version zero", &|b| b[0] = 0),
             ("size", &|b| b[2] = 127),
             ("shape", &|b| {
@@ -650,6 +709,22 @@ pub(super) mod tests {
         ];
         for (name, change) in rejected {
             assert!(!mutate(change), "{name}");
+        }
+        for (realm, name) in REALMS.iter().enumerate() {
+            for owner in [0, 1 << 63] {
+                let mut bytes = base;
+                (bytes[0], bytes[88]) = (4, realm as u8 + 1);
+                bytes[80..88].copy_from_slice(&u64::to_le_bytes(owner));
+                let valid = match *name {
+                    "dedicated-worker" => owner != 0,
+                    "worklet" | "audio-worklet" => true,
+                    _ => owner == 0,
+                };
+                assert_eq!(payload(&bytes).is_some(), valid, "{name} {owner}");
+                if let Some(row) = payload(&bytes) {
+                    assert_eq!((row.realm, row.owner.unwrap_or(0)), (*name, owner));
+                }
+            }
         }
         // Version 2 takes every slot and ordinal; version 1 stays readable.
         let last = {
@@ -754,6 +829,38 @@ pub(super) mod tests {
             &[event(4, &record(astral, 1, 0))],
         );
         assert_eq!((output.count, output.invalid), (0, 1));
+    }
+
+    #[test]
+    fn a_worker_record_joins_its_text_in_any_frame_of_the_session() {
+        let source = "switch (x) {}";
+        let mut bytes = record(source, 0, 7);
+        (bytes[0], bytes[88], bytes[80]) = (4, 2, 1);
+        let mut worker = event(1, &bytes);
+        worker["frame_id"] = json!("77");
+        // The text a worker compiled is an artifact of no frame, or one of a
+        // page that ran the same text first.
+        for frame in ["0", "1", "9"] {
+            let artifact = json!({"kind":"javascript","session_id":"1","frame_id":frame});
+            let output = collect(&artifact, source.as_bytes(), std::slice::from_ref(&worker));
+            assert_eq!((output.count, output.invalid), (1, 0), "{frame}");
+            let row = &output.rows[0];
+            assert_eq!(
+                (&row["realm"], &row["context_id"], &row["owner_context_id"]),
+                (&json!("dedicated-worker"), &json!("77"), &json!("1"))
+            );
+            let other = json!({"kind":"javascript","session_id":"2","frame_id":frame});
+            assert_eq!(
+                collect(&other, source.as_bytes(), std::slice::from_ref(&worker)).count,
+                0
+            );
+        }
+        assert_eq!(event_key(&worker).unwrap().1, "");
+        let document = event(2, &record(source, 0, 7));
+        assert_eq!(event_key(&document).unwrap().1, "1");
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"0"});
+        let output = collect(&artifact, source.as_bytes(), &[document]);
+        assert_eq!(output.count, 0, "a document's record needs its frame");
     }
 
     fn exported(source: &str) -> Option<Value> {
@@ -1248,7 +1355,7 @@ pub(super) mod tests {
 
     const FIXTURE: &[u8] =
         include_bytes!("../../../tools/fixtures/native-js-dispatch/two-level-vm.js");
-    const GOLDEN_VALID: [&str; 11] = [
+    const GOLDEN_VALID: [&str; 15] = [
         "default",
         "indexed",
         "nested",
@@ -1260,6 +1367,10 @@ pub(super) mod tests {
         "version-2",
         "indexed-read",
         "compare-chain",
+        "version-3",
+        "dedicated-worker",
+        "service-worker",
+        "worklet-without-owner",
     ];
 
     fn golden(exe: &str, case: &str) -> Value {
@@ -1298,6 +1409,13 @@ pub(super) mod tests {
             "truncated",
             "shape",
             "version-2-shape",
+            "worker-without-owner",
+            "document-owner",
+            "shared-worker-owner",
+            "realm-zero",
+            "realm",
+            "version-3-realm",
+            "version-3-owner",
             "compare-chain-handler",
             "kind",
             "version-1-slot",
@@ -1340,10 +1458,12 @@ pub(super) mod tests {
             }
         }
         // The product path: the owned fixture, every valid record but the
-        // wide-identity one, through the store, workspace and schema.
+        // wide-identity one, and a worker of its document, through the store,
+        // workspace and schema.
         let root = tempfile::tempdir().unwrap();
         let events = GOLDEN_VALID[..5]
             .iter()
+            .chain(&["dedicated-worker"])
             .map(|case| golden(&exe, case))
             .collect::<Vec<_>>();
         let manifest = golden_artifact(root.path(), &events[0]);
@@ -1364,7 +1484,14 @@ pub(super) mod tests {
         .unwrap();
         let workspace = &document["workspaces"][0];
         assert_eq!(workspace["runtime"], "javascript", "{document:#}");
-        assert_eq!(workspace["native_js_observation_count"], 5);
+        assert_eq!(workspace["native_js_observation_count"], 6);
+        let rows = workspace["native_js_observations"].as_array().unwrap();
+        let worker = rows
+            .iter()
+            .find(|row| row["realm"] == "dedicated-worker")
+            .unwrap();
+        assert_eq!(worker["owner_context_id"], rows[0]["context_id"]);
+        assert_ne!(worker["context_id"], rows[0]["context_id"]);
         let claims = workspace["observed_claims"].as_array().unwrap();
         assert!(claims.iter().all(|claim| claim["stream"] == "native-js"));
         assert_eq!(claims.len(), 4, "{claims:#?}");

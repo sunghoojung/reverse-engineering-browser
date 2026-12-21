@@ -34,7 +34,7 @@ use crate::{
     event_index::Indexes,
     evidence::Blobs,
     lone_surrogates, request_stack,
-    wasm_names::Names,
+    wasm_annotations::Names,
 };
 use axum::body::Bytes;
 use build::{Graph, Plan, SegmentRead};

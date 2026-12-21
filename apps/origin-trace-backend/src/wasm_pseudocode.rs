@@ -416,7 +416,7 @@ pub fn pseudocode_named(
     function: u32,
     line_offset: usize,
     line_limit: usize,
-    analyst: Option<&crate::wasm_names::Names>,
+    analyst: Option<&crate::wasm_annotations::Names>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
     if line_limit == 0 || line_limit > MAX_LINE_LIMIT {
@@ -572,7 +572,13 @@ pub fn pseudocode_named(
             if let Some(name) = names.function(sha, function) {
                 document["analyst_name"] = json!(name);
             }
-            document["analyst_names"] = names.module_member(sha, scan.module.function_count());
+            if let Some(comments) = names.function_comments(sha, function) {
+                document["analyst_comments"] = comments;
+            }
+            let mut refers_to = window::callees(lift, line_offset, count);
+            refers_to.push(function);
+            document["analyst_names"] =
+                names.module_member(sha, scan.module.function_count(), &refers_to);
         }
         let mut merged = 0usize;
         let frames_truncated = window_document(

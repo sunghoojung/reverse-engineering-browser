@@ -23,7 +23,7 @@ use serde_json::Value;
 use std::{path::Path, sync::atomic::AtomicBool};
 
 pub(crate) use document::function_graph_to;
-pub(crate) use index::function_index_named;
+pub(crate) use index::{Functions, function_index_named, functions};
 pub(crate) use operands::operands;
 
 /// Web engines reject a body above this size, so a longer one cannot have run.

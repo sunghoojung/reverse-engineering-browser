@@ -13,7 +13,7 @@ use super::{
 use crate::{
     error::{Error, Result},
     request_stack,
-    wasm_names::Names,
+    wasm_annotations::Names,
 };
 use axum::body::Bytes;
 use serde::Serialize;

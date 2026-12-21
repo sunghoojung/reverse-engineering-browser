@@ -326,8 +326,9 @@ pub struct App {
     /// The recording streams of the session, one reader each and one index
     /// worker; `capture clear` removes them with the evidence.
     recordings: Arc<crate::recording_stream::service::Service>,
-    /// Researcher Wasm function names, reread only when the library changes.
-    wasm_names: Arc<crate::wasm_names::Cache>,
+    /// Researcher names and comments on Wasm functions, reread only when a
+    /// file changes.
+    annotations: Arc<crate::wasm_annotations::Store>,
     /// The Analyst library's last ETag and the file state it was computed
     /// from, so the UI's 2 s names poll costs one `stat` while nothing changed.
     analyst_etag: Arc<std::sync::Mutex<Option<(crate::wasm_names::Fingerprint, String)>>>,
@@ -374,11 +375,13 @@ impl App {
             options.js_invocation_session_generation.as_deref(),
             &invocation_sites,
         ));
+        let workspace = Arc::new(Store::new(options.local_analyst.clone(), Kind::Analyst));
         let app = Arc::new(Self {
             port,
             ui_root: options.ui_root(),
             collection: Arc::new(Store::new(options.api_collection.clone(), Kind::Collection)),
-            workspace: Arc::new(Store::new(options.local_analyst.clone(), Kind::Analyst)),
+            annotations: Arc::new(crate::wasm_annotations::Store::new(workspace.clone())),
+            workspace,
             decoder: Decoder::new(options.worker(
                 &options.decoder,
                 "OriginTraceDecoder",
@@ -441,7 +444,6 @@ impl App {
             gaps: Arc::default(),
             flow_graph: Arc::default(),
             recordings: Arc::default(),
-            wasm_names: Arc::default(),
             analyst_etag: Arc::default(),
             events: Arc::new(Mutex::new(event_window::EventWindowCache::default())),
             artifact_lookup: Arc::default(),
@@ -571,6 +573,9 @@ impl App {
             "/api/wasm" => self.wasm_route(q).await?,
             "/api/wasm/search" => self.wasm_search_route(q).await?,
             "/api/wasm/identification" => self.wasm_identification_route(q).await?,
+            "/api/wasm/annotations" => {
+                return self.wasm_annotations_route(raw_query, headers).await;
+            }
             "/api/artifact-map" => self.artifact_map_route(q).await?,
             "/api/api-collection" | "/api/local-analyst" => {
                 return self.library_route(path, headers).await;
@@ -764,9 +769,10 @@ impl App {
                 self.analyst.run(run, selected).await
             }
             "set_wasm_function_name" => {
-                let store = self.workspace.clone();
-                self.blocking(move || crate::wasm_names::set_function_name(&store, &value))
-                    .await
+                self.annotate(move |store, _| {
+                    crate::wasm_annotations::set_function_name(store, &value)
+                })
+                .await
             }
             "cancel_local_analyst_script" => {
                 validation::fields(&value, &["action", "run_id"], "Analyst cancellation")?;
@@ -779,6 +785,13 @@ impl App {
     async fn post(&self, path: &str, value: &Value) -> Result<Value> {
         match path {
             "/api/live-wasm/actions" => self.live_wasm.action(value),
+            "/api/wasm/annotations/actions" => {
+                let (value, root) = (value.clone(), self.options.artifacts.clone());
+                self.annotate(move |store, cancelled| {
+                    crate::wasm_annotations::action(store, &root, &value, cancelled)
+                })
+                .await
+            }
             "/api/native-debugger/actions" => {
                 // The command blocks on the peer socket, so it does not run
                 // on an async worker.

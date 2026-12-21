@@ -174,13 +174,9 @@ pub(super) async fn probe_mcp_health(
 ) -> Result<McpHealth, Box<dyn std::error::Error>> {
     let mut url = root_url(base)?;
     url.set_path("/api/health");
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs_f64(timeout))
-        .build()?;
-    let response = match client
+    let response = match super::exchange::loopback_client()?
         .get(url)
+        .timeout(Duration::from_secs_f64(timeout))
         .header("accept", "application/json")
         .send()
         .await

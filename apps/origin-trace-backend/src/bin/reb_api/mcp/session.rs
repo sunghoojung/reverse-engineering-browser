@@ -120,12 +120,7 @@ pub(super) async fn start_session(
 /// Ends the session this connection started before it starts another, so a
 /// retry with new options does not leave the old browser running.
 pub(super) async fn end_started(base: &str, instance: Option<&str>, timeout: f64) {
-    let Ok(client) = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(std::time::Duration::from_secs_f64(timeout))
-        .build()
-    else {
+    let Ok(client) = super::super::exchange::loopback_client() else {
         return;
     };
     let mut request = client
@@ -133,6 +128,7 @@ pub(super) async fn end_started(base: &str, instance: Option<&str>, timeout: f64
             "{}/api/session/actions",
             base.trim_end_matches('/')
         ))
+        .timeout(std::time::Duration::from_secs_f64(timeout))
         .json(&json!({"action": "end", "confirm": true}));
     if let Some(instance) = instance {
         request = request.header("x-reb-expected-instance", instance);

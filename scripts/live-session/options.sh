@@ -38,6 +38,15 @@ readonly token_path="${session_directory}/broker.token"
 # profile and wins over both.
 readonly fresh_profile="${REB_FRESH_PROFILE:-0}"
 readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${live_session_root%/*}/research-profiles}"
+# A folder with the filter lists of Shields for this one session, prepared from
+# an official Brave (docs/development/brave-filter-lists.md). Unset, the session
+# has none. There is no default folder: whether lists are on must follow from how
+# the session was started, not from what a Mac happens to hold.
+brave_components="${REB_BRAVE_COMPONENTS:-}"
+readonly brave_components="${brave_components%/}"
+# Origin Trace is opened with this environment and starts later sessions with
+# its own, so the setting ends here, with the session it was given for.
+unset REB_BRAVE_COMPONENTS
 readonly native_console_directory="${session_directory}/native-console"
 readonly brave_cache_root="${REB_BRAVE_CACHE_ROOT:-}"
 readonly category_mask_setting="${REB_CAPTURE_CATEGORY_MASK:-4095}"
@@ -395,6 +404,13 @@ fi
 readonly profile_path profile_kind
 if [[ "${localhost_only}" != 0 && "${localhost_only}" != 1 ]]; then
   fail_live_session 2 "REB_LOCALHOST_ONLY must be 0 or 1."
+fi
+if [[ -n "${brave_components}" && ( "${brave_components}" != /* || ! -d "${brave_components}" ) ]]; then
+  fail_live_session 2 "REB_BRAVE_COMPONENTS must name an absolute folder of Brave's filter lists."
+fi
+# A localhost-only session answers for its own fixtures, not for a visitor.
+if [[ -n "${brave_components}" && "${localhost_only}" == 1 ]]; then
+  fail_live_session 2 "REB_LOCALHOST_ONLY=1 takes no filter lists. Leave out REB_BRAVE_COMPONENTS."
 fi
 if [[ "${embedded_session}" != 0 && "${embedded_session}" != 1 ]]; then
   fail_live_session 2 "REB_EMBEDDED_SESSION must be 0 or 1."

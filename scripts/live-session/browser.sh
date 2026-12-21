@@ -10,7 +10,6 @@
 brave_arguments=(
   --user-data-dir="${profile_path}" \
   --disable-background-networking \
-  --disable-component-update \
   --disable-sync \
   --no-default-browser-check \
   --no-first-run \
@@ -21,6 +20,14 @@ brave_arguments=(
   --reb-category-mask="${category_mask}" \
   --reb-duration-seconds="${duration_seconds}"
 )
+# --disable-component-update also keeps Brave from reading the lists its profile
+# holds. With lists it is left out, and the updater is pointed at an unused local
+# port, since Brave's server would refuse it anyway.
+if [[ "${shields_lists_state:-off}" == loading ]]; then
+  brave_arguments+=(--component-updater=url-source=http://127.0.0.1:9/)
+else
+  brave_arguments+=(--disable-component-update)
+fi
 if [[ ${#native_js_flags[@]} -gt 0 ]]; then
   brave_arguments+=("--js-flags=${native_js_flags[*]}")
 fi
@@ -125,6 +132,23 @@ sleep 0.25
 if ! kill -0 "${brave_pid}" 2>/dev/null; then
   fail_live_session 1 "Brave stopped during native startup. See: ${brave_log}"
 fi
+
+# The launcher removed the compiled lists of earlier sessions, so this file
+# appears only when Brave has compiled the ones it was given. A page opened before
+# that is not blocked, so the session is not shown as ready until then.
+if [[ "${shields_lists_state:-off}" == loading ]]; then
+  shields_lists_state=not_confirmed
+  shields_lists_deadline=$((SECONDS + 30))
+  while ((SECONDS < shields_lists_deadline)) && kill -0 "${brave_pid}" 2>/dev/null; do
+    if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" ]]; then
+      shields_lists_state=loaded
+      break
+    fi
+    sleep 0.1
+  done
+  record_shields_lists_state "${shields_lists_state}"
+fi
+readonly shields_lists_state
 
 # This launch never opens a DevTools transport. Preserve the existing native
 # provenance value; it is not a promise that instrumentation is undetectable.

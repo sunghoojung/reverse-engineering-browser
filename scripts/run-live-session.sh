@@ -50,7 +50,7 @@ if ! live_session_launcher="$(resolve_physical_path "${BASH_SOURCE[0]}")"; then
 fi
 readonly live_session_launcher
 readonly live_session_parts="${live_session_launcher%/*}/live-session"
-for live_session_part in options preflight configuration cleanup helpers browser summary session-end; do
+for live_session_part in options preflight shields-lists configuration cleanup helpers browser summary session-end; do
   if [[ ! -f "${live_session_parts}/${live_session_part}.sh" || ! -r "${live_session_parts}/${live_session_part}.sh" ]]; then
     fail_live_session 1 "The live session launcher ${live_session_launcher} is missing its part live-session/${live_session_part}.sh, which must sit beside it as in scripts/ of a checkout or Contents/Resources/ of Origin Trace.app. Copy the launcher together with its live-session folder."
   fi
@@ -62,6 +62,9 @@ source "${live_session_parts}/options.sh"
 # The session folder, Brave, its profile and V8 flags, before any helper.
 # shellcheck source=live-session/preflight.sh
 source "${live_session_parts}/preflight.sh"
+# The filter lists of Shields in the profile, or none.
+# shellcheck source=live-session/shields-lists.sh
+source "${live_session_parts}/shields-lists.sh"
 # The effective capture configuration, stored beside the evidence before any
 # child starts.
 # shellcheck source=live-session/configuration.sh

@@ -41628,6 +41628,49 @@
                 "type": "boolean",
                 "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary, and get_session_completeness judges the recording from the launcher's verification report. A session started for passive observation never turns it on."
               },
+              "shields_lists": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "state",
+                  "default_list_version",
+                  "default_list_sha256",
+                  "components"
+                ],
+                "description": "Whether Brave's Shields blocked by filter lists in this session, from the session's stored capture configuration, so a stored session answers too. off: none, and Shields blocks almost nothing an ordinary Brave would block. loading: copied into the profile, Brave has not answered yet. loaded: Brave compiled them at this start, by the version and digest named here. not_confirmed: given to Brave, which did not compile them in time, so whether it blocks is not known. unknown: the session holds no such record. With lists, blocked scripts never run and leave no evidence of what they would do, and Brave changes pages: it removes elements, answers some requests with stand-ins and runs scripts of its own, which are recorded as javascript artifacts under the page's URL. Set only by REB_BRAVE_COMPONENTS for make live; a session started with start_live_session or reb-api session start has none. Not required: a backend from before this object omits it.",
+                "properties": {
+                  "state": {
+                    "type": "string",
+                    "enum": [
+                      "off",
+                      "loading",
+                      "loaded",
+                      "not_confirmed",
+                      "unknown"
+                    ]
+                  },
+                  "default_list_version": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "maxLength": 64,
+                    "description": "The one version of Brave's default list in the profile."
+                  },
+                  "default_list_sha256": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "pattern": "^[0-9a-f]{64}$"
+                  },
+                  "components": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "List and resource components copied into the profile."
+                  }
+                }
+              },
               "js_invocation": {
                 "type": "object",
                 "additionalProperties": false,

@@ -197,6 +197,10 @@ cleanup() {
     stop_processes "${browser_stop_grace}" "${brave_pid}"
     brave_pid=""
   fi
+  # The next session may open the profile now (shields-lists.sh).
+  if declare -F release_profile >/dev/null; then
+    release_profile
+  fi
   stop_processes 5 "${analyzer_pid}" "${broker_pid}" \
     "${artifact_receiver_pid}" "${ui_pid}" ${unrecorded[@]+"${unrecorded[@]}"}
   artifact_receiver_pid=""

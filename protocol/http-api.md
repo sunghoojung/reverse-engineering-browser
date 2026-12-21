@@ -485,7 +485,12 @@ request stacks, Wasm dispatch and every Wasm record; it is a label, not a
 proof, and gaps and drops are still reported by `get_session_summary`), and
 `js_invocation` with `state`
 (`not_armed`, `armed`, `browser_unsupported` or `unreadable`), `count` and
-`digests`. `run-live-session.sh` passes the backend
+`digests`. `shields_lists` says whether Shields blocked by filter lists
+(`state` `off`, `loading`, `loaded`, `not_confirmed` or `unknown`) and names the
+default list's version and digest. It is read from the session's stored
+`capture-configuration-v1.json`, so a stored session answers too, and a session
+without that record is `unknown`, never `off`
+([filter lists](../docs/development/brave-filter-lists.md)). `run-live-session.sh` passes the backend
 `--session-request-content`, `--session-canvas-images`,
 `--session-request-stacks`, `--session-document-start` and, only after it
 found the browser able to record completely, `--session-complete-recording`;
@@ -666,6 +671,8 @@ content and target, and an agent names a sensitive switch `false` when the
 question does not need what it keeps. Named invocation sites are strict:
 `REB_NATIVE_JS_INVOCATION_IF_SUPPORTED` is removed, so a Brave without
 invocation capture refuses the start instead of silently dropping the sites.
+`REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
+an agent session has none.
 The start result's `options` (and `js_invocation_sites_armed`), the first
 line of the launch log (`Agent session options: {...}`) and the session
 context's `capture_options` show what the session runs with. A launcher

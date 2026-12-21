@@ -560,7 +560,7 @@ index bdaedd0..c0da4cb 100644
  inline constexpr uint64_t kDataMask = (uint64_t{1} << 56) - 1;
  inline constexpr int kTagShift = 56;
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 08b8e2c..6501bed 100644
+index 08b8e2c..0fa89f0 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
 @@ -22,6 +22,7 @@
@@ -606,7 +606,7 @@ index 08b8e2c..6501bed 100644
    Accessors::NoteForRecording();
    HandleScope scope(isolate);
    // An ephemeron table, not a JSWeakMap: the first read of the machine can
-@@ -296,6 +303,48 @@ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
+@@ -296,6 +303,50 @@ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
         content});
  }
  
@@ -640,7 +640,9 @@ index 08b8e2c..6501bed 100644
 +}
 +
 +void RebHostInputs::NoteScript(Tagged<Script> script) {
-+  if (!light_ || !announced_scripts_.insert(script->id()).second) return;
++  // A Wasm module has a script and no text; its bytes cross as an input.
++  if (!light_ || script->type() == Script::Type::kWasm) return;
++  if (!announced_scripts_.insert(script->id()).second) return;
 +  interpreter::RebAppendScript(recorder_, script);
 +}
 +
@@ -655,7 +657,7 @@ index 08b8e2c..6501bed 100644
  // --- Identity --------------------------------------------------------------
  
  RebHostInputs::Identity RebHostInputs::EntityOf(Handle<HeapObject> object) {
-@@ -618,6 +667,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
+@@ -618,6 +669,7 @@ void RebHostInputs::DefineEntity(const Item& item) {
        Tagged<SharedFunctionInfo> shared = function->shared();
        Tagged<HeapObject> script = shared->script();
        if (IsScript(script)) {
@@ -663,7 +665,7 @@ index 08b8e2c..6501bed 100644
          script_id = static_cast<uint32_t>(Cast<Script>(script)->id());
          start = static_cast<uint32_t>(shared->StartPosition());
        }
-@@ -1352,6 +1402,7 @@ void RebHostInputs::BeginCall(Call* call, const CallView& view) {
+@@ -1352,6 +1404,7 @@ void RebHostInputs::BeginCall(Call* call, const CallView& view) {
    HandleScope scope(isolate_);
    busy_ = true;
    CompareHeldBuffers();
@@ -671,7 +673,7 @@ index 08b8e2c..6501bed 100644
    Words words;
    call->kind = view.kind;
    call->callback = CallbackEntity(view.callback, view.kind, Handle<Object>());
-@@ -1831,7 +1882,8 @@ class RebTimezoneCache final : public base::TimezoneCache {
+@@ -1831,7 +1884,8 @@ class RebTimezoneCache final : public base::TimezoneCache {
  }  // namespace
  
  base::TimezoneCache* RebWrapTimezoneCache(base::TimezoneCache* inner) {
@@ -681,7 +683,7 @@ index 08b8e2c..6501bed 100644
    return new RebTimezoneCache(inner);
  }
  
-@@ -1840,7 +1892,15 @@ void RebHostInputs::RecordMemoryLimit(uint32_t which, uint64_t size) {
+@@ -1840,7 +1894,15 @@ void RebHostInputs::RecordMemoryLimit(uint32_t which, uint64_t size) {
  }
  
  void RebHostInputs::RecordStackOverflow(uint64_t used, uint64_t limit) {

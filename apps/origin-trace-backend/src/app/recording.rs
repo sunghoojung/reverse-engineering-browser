@@ -1,6 +1,7 @@
 //! Recording stream routes: the streams of a session with their verdicts, one
 //! function's counts, the steps of an execution from any place, every run of
-//! one site, and where an event stands in the flow.
+//! one site, the places that chose between many handlers, and where an event
+//! stands in the flow.
 //!
 //! The recording is read where the session keeps it, beside the event store.
 //! A result never carries source, bytecode, module bytes or values: functions
@@ -14,6 +15,7 @@ use super::{App, Query};
 use crate::{
     error::{Code, Error, Result},
     recording_stream::{
+        dispatch::{From, PageCursor},
         error::{Reason, StreamError},
         query::{Cursor, Detail, MAX_PAGE},
         reader::{Place, StreamReader},
@@ -27,6 +29,8 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 const DEFAULT_BUDGET_MS: u64 = 2_000;
 const MAX_BUDGET_MS: u64 = 10_000;
 const EDGE_LIMIT: usize = 64;
+/// Candidates one answer lists: each holds up to 128 handlers.
+const MAX_DISPATCHERS: usize = 20;
 
 /// A failure of the reader as the answer to a request. Damage in the recording
 /// is the stored evidence's, not the request's, so it is not a 400.
@@ -35,6 +39,7 @@ fn failure(error: StreamError) -> Error {
         Reason::Undefined => (404, Code::InvalidRequest),
         Reason::Io | Reason::Index => (500, Code::ApplicationFailed),
         Reason::Limit => (422, Code::ResourceLimit),
+        Reason::Changed => (409, Code::StateConflict),
         _ => (422, Code::ProtocolError),
     };
     Error::new(status, error.to_string()).with_code(code)
@@ -260,24 +265,11 @@ impl App {
             &[],
         )?;
         let (stream, reader) = self.recording_reader(&q).await?;
-        let wasm = optional_kind(&q)?.ok_or_else(|| Error::bad("kind is required: wasm or js"))?;
-        let id = q.number("id", None, 32, false)? as u32;
-        let func = if wasm {
-            q.number("function", None, 32, false)? as u32
-        } else {
-            if q.one("function")?.is_some() {
-                return Err(Error::bad("A JavaScript function has no function index"));
-            }
-            0
-        };
+        let key = required_function(&q)?;
         let offset = q.number("offset", None, 32, false)? as u32;
-        let after = q
-            .one("after_step")?
-            .map(|_| q.number("after_step", None, 64, false))
-            .transpose()?;
+        let after = optional_step(&q)?;
         let limit = q.limit(100, MAX_PAGE)?;
         let budget = budget_of(&q)?;
-        let key = FuncKey { wasm, id, func };
         self.blocking(move || {
             let page = reader
                 .site(key, offset, after, limit, budget)
@@ -287,6 +279,77 @@ impl App {
                 "stream": stream,
                 "site": page,
                 "index": reader.progress().map_err(failure)?,
+            }))
+        })
+        .await
+    }
+
+    /// Without `offset`, the places that chose between many handlers, the
+    /// likeliest dispatcher first; with one, what that place chose each time.
+    pub(super) async fn recording_dispatchers_route(&self, q: Query) -> Result<Value> {
+        q.only(
+            &[
+                "stream",
+                "kind",
+                "id",
+                "function",
+                "offset",
+                "after_step",
+                "cursor",
+                "limit",
+                "budget_ms",
+            ],
+            &[],
+        )?;
+        let (stream, reader) = self.recording_reader(&q).await?;
+        if q.one("offset")?.is_none() {
+            if q.any(&["kind", "id", "function", "after_step", "cursor"]) {
+                return Err(Error::bad(
+                    "kind, id, function, after_step and cursor need offset: they name one dispatcher",
+                ));
+            }
+            let limit = q.limit(5, MAX_DISPATCHERS)?;
+            let budget = budget_of(&q)?;
+            return self
+                .blocking(move || {
+                    let ranking = reader.dispatchers(limit, budget).map_err(failure)?;
+                    Ok(json!({
+                        "schema": "recording-dispatchers-v1",
+                        "stream": stream,
+                        "dispatchers": ranking.dispatchers,
+                        "candidate_functions": ranking.candidate_functions,
+                        "examined_functions": ranking.examined_functions,
+                        "budget_exhausted": ranking.budget_exhausted,
+                        "complete": ranking.complete,
+                        "index": ranking.progress,
+                    }))
+                })
+                .await;
+        }
+        let key = required_function(&q)?;
+        let offset = q.number("offset", None, 32, false)? as u32;
+        let from = match (optional_step(&q)?, q.one("cursor")?) {
+            (None, None) => From::Start,
+            (Some(step), None) => From::Step(step),
+            (None, Some(text)) => From::Page(
+                PageCursor::parse(text)
+                    .ok_or_else(|| Error::bad("cursor must be the next_cursor of a page"))?,
+            ),
+            (Some(_), Some(_)) => {
+                return Err(Error::bad("Specify after_step or cursor, not both"));
+            }
+        };
+        let limit = q.limit(100, MAX_PAGE)?;
+        let budget = budget_of(&q)?;
+        self.blocking(move || {
+            let sequence = reader
+                .dispatch_sequence(key, offset, from, limit, budget)
+                .map_err(failure)?;
+            Ok(json!({
+                "schema": "recording-dispatch-sequence-v1",
+                "stream": stream,
+                "sequence": sequence,
+                "index": sequence.progress,
             }))
         })
         .await
@@ -329,6 +392,27 @@ fn optional_kind(q: &Query) -> Result<Option<bool>> {
 fn optional_u32(q: &Query, key: &str) -> Result<Option<u32>> {
     q.one(key)?
         .map(|_| q.number(key, None, 32, false).map(|n| n as u32))
+        .transpose()
+}
+
+/// The function a request about one place must name.
+fn required_function(q: &Query) -> Result<FuncKey> {
+    let wasm = optional_kind(q)?.ok_or_else(|| Error::bad("kind is required: wasm or js"))?;
+    let id = q.number("id", None, 32, false)? as u32;
+    let func = if wasm {
+        q.number("function", None, 32, false)? as u32
+    } else {
+        if q.one("function")?.is_some() {
+            return Err(Error::bad("A JavaScript function has no function index"));
+        }
+        0
+    };
+    Ok(FuncKey { wasm, id, func })
+}
+
+fn optional_step(q: &Query) -> Result<Option<u64>> {
+    q.one("after_step")?
+        .map(|_| q.number("after_step", None, 64, false))
         .transpose()
 }
 

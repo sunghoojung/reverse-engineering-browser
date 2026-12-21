@@ -873,6 +873,16 @@ compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
 
+V8 patch `0032` changes nothing that V8 records: it holds test programs only.
+`test-reb-dispatch.cc` records twenty small programs: nineteen interpreters of
+one guest program, one per way of picking the next handler (a `switch`, a table
+of functions, handlers that return the next one, `if` ladders, glued handlers, a
+Wasm `br_table`, a Wasm `call_indirect`, handlers that leave their work to
+another function with a tail call, and others), and one that is no interpreter. An executor in C++ runs the same guest program and
+leaves the numbers it ran, in order, in `dispatch.txt` beside each stream. The
+job that reads the recordings back must find the dispatcher and that exact order
+from the stream alone.
+
 V8 patch `0033` adds only tests, `test-reb-replay-values`: they replay the
 recording of a small guest VM in JavaScript or Wasm and read its state at every
 dispatch through V8's debug interface, while the replay writes the same stream

@@ -78,6 +78,10 @@ async fn a_session_without_a_recording_answers_by_contract() {
             "/api/recording/site",
         ),
         (
+            "/api/recording/dispatchers?stream=1",
+            "/api/recording/dispatchers",
+        ),
+        (
             "/api/recording/locate?stream=1&process_id=1&sequence=1",
             "/api/recording/locate",
         ),

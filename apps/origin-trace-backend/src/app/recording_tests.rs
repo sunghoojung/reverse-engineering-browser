@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::recording_stream::tests::{
+    dispatch_small::switched,
     files::{Disk, StreamSpec},
     reader::{looped, scripted, scripted_at},
 };
@@ -47,6 +48,14 @@ async fn ask(app: &App, route: &str, query: &str) -> Result<Value> {
         "site" => (
             app.recording_site_route(q).await,
             "RecordingSite".to_owned(),
+        ),
+        "dispatchers" => (
+            app.recording_dispatchers_route(q).await,
+            if query.contains("&offset=") {
+                "RecordingDispatchSequence".to_owned()
+            } else {
+                "RecordingDispatchers".to_owned()
+            },
         ),
         "locate" => (
             app.recording_locate_route(q).await,
@@ -116,6 +125,7 @@ async fn a_session_without_a_recording_says_so_and_names_no_stream() {
         ("functions", "stream=1"),
         ("steps", "stream=1"),
         ("site", "stream=1&kind=wasm&id=1&function=0&offset=0"),
+        ("dispatchers", "stream=1"),
         ("locate", "stream=1&process_id=1&sequence=1"),
     ] {
         let answer = app_route(&app, route, query).await;
@@ -206,6 +216,7 @@ async fn app_route(app: &App, route: &str, query: &str) -> Result<Value> {
         "functions" => app.recording_functions_route(q).await,
         "steps" => app.recording_steps_route(q).await,
         "site" => app.recording_site_route(q).await,
+        "dispatchers" => app.recording_dispatchers_route(q).await,
         "locate" => app.recording_locate_route(q).await,
         _ => unreachable!(),
     }
@@ -436,5 +447,68 @@ async fn a_stream_the_reader_cannot_decode_is_an_error_about_the_recording() {
         Err(error) => assert!(matches!(error.status, 422 | 500), "{}", error.message),
         Ok(page) => assert_eq!(page["at_end"], false, "{page:#}"),
     }
+    app.stop().await;
+}
+
+#[tokio::test]
+async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_content() {
+    let disk = Disk::new();
+    disk.write(&[StreamSpec::new(1, switched(), "ended")], true);
+    let app = app_in(disk.session()).await;
+    let reader = app.recordings.reader(disk.session(), 1).unwrap();
+    reader.set_checkpoint_interval(8);
+    reader.build(None).unwrap();
+    let ranked = ask(&app, "dispatchers", "stream=1").await.unwrap();
+    let best = &ranked["dispatchers"][0];
+    assert_eq!(best["form"], "branch", "{ranked:#}");
+    assert_eq!(best["executions"], 6);
+    assert_eq!(best["handler_count"], 4);
+    assert_eq!(ranked["complete"], true);
+    assert_eq!(ranked["index"]["error"], Value::Null);
+    let place = format!(
+        "stream=1&kind=js&id={}&offset={}",
+        best["function"]["id"], best["offset"]
+    );
+    // Two pages are the whole order, and name handlers the ranking listed.
+    let first = ask(&app, "dispatchers", &format!("{place}&limit=4"))
+        .await
+        .unwrap();
+    let cursor = first["sequence"]["next_cursor"].as_str().unwrap();
+    let rest = ask(&app, "dispatchers", &format!("{place}&cursor={cursor}"))
+        .await
+        .unwrap();
+    assert_eq!(rest["sequence"]["exhausted"], true, "{rest:#}");
+    let names: Vec<&Value> = [&first, &rest]
+        .iter()
+        .flat_map(|page| page["sequence"]["choices"].as_array().unwrap())
+        .map(|choice| &choice["handler"])
+        .collect();
+    assert_eq!(names.len(), 6);
+    assert!(names[0] == names[1] && names[1] == names[2]);
+    let handlers = best["handlers"].as_array().unwrap();
+    for name in &names {
+        assert!(handlers.iter().any(|h| h["handler"] == **name), "{name}");
+    }
+    for query in [
+        "stream=1&kind=js",
+        "stream=1&after_step=1",
+        "stream=1&cursor=1.0123456789abcdef",
+        "stream=1&budget_ms=0",
+        "stream=1&kind=js&id=0&offset=1&cursor=7",
+        "stream=1&kind=js&id=0&offset=1&after_step=1&cursor=1.0123456789abcdef",
+        "stream=1&limit=nope",
+        "stream=1&offset=1",
+        "stream=1&kind=js&id=0&function=0&offset=1",
+        "",
+    ] {
+        let answer = app_route(&app, "dispatchers", query).await;
+        assert_eq!(status(answer), 400, "{query}");
+    }
+    // A page that was read another way is not gone on with.
+    let (step, _) = cursor.split_once('.').unwrap();
+    let other = format!("{place}&cursor={step}.0123456789abcdef");
+    assert_eq!(status(app_route(&app, "dispatchers", &other).await), 409);
+    let nowhere = app_route(&app, "dispatchers", "stream=1&kind=js&id=0&offset=1").await;
+    assert_eq!(status(nowhere), 404);
     app.stop().await;
 }

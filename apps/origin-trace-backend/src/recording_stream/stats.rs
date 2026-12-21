@@ -115,16 +115,22 @@ pub struct Stats {
     /// JavaScript one, which does not change with how the code is decoded.
     pub sites: FastMap<(FuncKey, u32, u32), u64>,
     pub edges: FastMap<EdgeKey, u64>,
+    /// (caller, the site it called from, callee) to times entered, the site
+    /// as in `sites`. The host is no caller here: it has no site.
+    pub calls: FastMap<(FuncKey, u32, FuncKey), u64>,
 }
 
 impl Stats {
     pub fn is_empty(&self) -> bool {
-        self.funcs.is_empty() && self.sites.is_empty() && self.edges.is_empty()
+        self.funcs.is_empty()
+            && self.sites.is_empty()
+            && self.edges.is_empty()
+            && self.calls.is_empty()
     }
     /// Distinct counters held: the sink flushes when this is large, so a
     /// huge program cannot grow the table without bound between checkpoints.
     pub fn len(&self) -> usize {
-        self.funcs.len() + self.sites.len() + self.edges.len()
+        self.funcs.len() + self.sites.len() + self.edges.len() + self.calls.len()
     }
 }
 

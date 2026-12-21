@@ -46,6 +46,11 @@ pub const FLIGHT: u16 = 64;
 /// something called out of first: its own decision (a jump, a return) comes
 /// after the callee, as for any frame that waits at its call.
 pub const PARKED: u16 = 128;
+/// The instruction the frame is at has entered a function already. A builtin
+/// or a host function it calls can call back many times, and a tail call puts
+/// its target above the same caller: only the first entry is what the
+/// instruction called. Gone as soon as the frame is at another instruction.
+pub const CALLED: u16 = 256;
 
 /// Whether a frame is one of V8's Wasm frames. The stand-in a tail call to a
 /// host function leaves is not: it only holds the place of the host function
@@ -165,7 +170,9 @@ pub trait Sink {
         Flow::Go
     }
     /// A frame was pushed. `caller` is the frame it was called from, which is
-    /// parked at its call.
+    /// parked at its call; its `CALLED` flag says that the call entered
+    /// something before. After a tail call it is the frame below the one that
+    /// left, which did not make the call.
     fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
         Flow::Go
     }
@@ -264,6 +271,9 @@ pub struct Walker<'a> {
     /// a function, a trap. So this is no place to go on from when the stream
     /// grows.
     pub guessed: bool,
+    /// Stop where the words end instead of guessing on: what an answer over a
+    /// stream that still grows may say.
+    pub settled_only: bool,
     /// Index of a record the stream ends inside.
     pub cut: Option<u64>,
     pub(super) rec: Box<Record>,
@@ -310,6 +320,7 @@ impl<'a> Walker<'a> {
             inputs: Inputs::default(),
             fed_step: 0,
             guessed: false,
+            settled_only: false,
             cut: None,
             rec: Box::new(Record::empty()),
             cur_wasm: None,
@@ -432,8 +443,12 @@ impl<'a> Walker<'a> {
         Ok(code)
     }
 
-    pub(super) fn set_top(&mut self, f: Frame) {
-        *self.frames.last_mut().expect("a frame is on the stack") = f;
+    pub(super) fn set_top(&mut self, mut f: Frame) {
+        let top = self.frames.last_mut().expect("a frame is on the stack");
+        if top.pc != f.pc {
+            f.flags &= !CALLED;
+        }
+        *top = f;
     }
 
     pub(super) fn bit(&mut self) -> Result<Bit> {
@@ -487,6 +502,9 @@ impl<'a> Walker<'a> {
         if at_end && !self.guessed {
             // The last place the words settle: the sink may keep it.
             halt_on!(s.boundary(self));
+        }
+        if at_end && self.settled_only {
+            return Ok(Prog::End);
         }
         let before = self.cursor.pos();
         let result = self.advance(s);

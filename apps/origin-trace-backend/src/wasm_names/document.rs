@@ -1,19 +1,20 @@
 //! The closed names document, validated exactly as
-//! `apps/research-ui/evidence_names.js` validates it, and how one library
-//! generation's document is found among its files.
+//! `apps/research-ui/evidence_names.js` validates it, how one library
+//! generation's document is found among its files, and the Wasm names versions
+//! before the annotation store kept in it.
 use super::{
-    KIND, MAX_CHARACTERS, MAX_DOCUMENT_BYTES, MAX_GROUPS, MAX_NAMES, MAX_SAFE_INTEGER, Names,
-    SUFFIX, Status, key,
+    KIND, MAX_CHARACTERS, MAX_DOCUMENT_BYTES, MAX_GROUPS, MAX_NAMES, MAX_SAFE_INTEGER, SUFFIX,
+    Status, key,
 };
 use crate::{
     error::{Error, Result},
     evidence_package,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// Names by module SHA-256, then function index.
-pub(super) type Modules = HashMap<String, BTreeMap<u32, String>>;
+pub(crate) type Modules = HashMap<String, BTreeMap<u32, String>>;
 
 fn exact<'a>(value: &'a Value, fields: &[&str]) -> Option<&'a Map<String, Value>> {
     let object = value.as_object()?;
@@ -29,31 +30,30 @@ fn decimal(value: &Value, max: u64) -> bool {
             && text.parse::<u64>().is_ok_and(|n| n <= max)
     })
 }
-pub(super) fn hash(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| {
-        text.len() == 64
-            && text
-                .bytes()
-                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
-    })
+pub(crate) fn is_hash(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+fn hash(value: &Value) -> bool {
+    value.as_str().is_some_and(is_hash)
 }
 fn offset(value: &Value) -> Option<u64> {
     value.as_u64().filter(|n| *n <= MAX_SAFE_INTEGER)
 }
-fn forbidden(c: char) -> bool {
+pub(crate) fn forbidden(c: char) -> bool {
     matches!(c as u32,
         0x0000..=0x001f | 0x007f..=0x009f | 0x061c | 0x200b..=0x200f | 0x2028..=0x202e
         | 0x2060..=0x2069 | 0xfeff)
 }
 /// Plain single-line text of 1 to 80 code points without surrounding
 /// whitespace, control, invisible or direction-override characters.
-pub fn valid_name(value: &Value) -> bool {
-    value.as_str().is_some_and(|text| {
-        !text.is_empty()
-            && text.trim() == text
-            && text.chars().count() <= MAX_CHARACTERS
-            && !text.chars().any(forbidden)
-    })
+pub fn valid_name(text: &str) -> bool {
+    !text.is_empty()
+        && text.trim() == text
+        && text.chars().count() <= MAX_CHARACTERS
+        && !text.chars().any(forbidden)
 }
 /// Trims, and refuses what `valid_name` refuses. An empty result clears.
 pub fn normalize_name(input: &str) -> Result<String> {
@@ -128,7 +128,7 @@ pub(super) fn validate(doc: &Value) -> Option<Modules> {
     }
     let mut keys: HashSet<String> = HashSet::new();
     let mut admit = |key: String, name: &Value| -> bool {
-        valid_name(name) && keys.insert(key) && keys.len() <= MAX_NAMES
+        name.as_str().is_some_and(valid_name) && keys.insert(key) && keys.len() <= MAX_NAMES
     };
     for entry in requests {
         let entry = exact(entry, &REQUEST_ENTRY)?;
@@ -239,16 +239,16 @@ fn read_document(file: &Value) -> Option<(Value, Modules)> {
 }
 
 /// What `locate` found in one library generation.
-pub(super) struct Located<'a> {
-    pub(super) status: Status,
-    pub(super) file: Option<&'a Value>,
-    pub(super) document: Option<Value>,
-    pub(super) names: Modules,
+struct Located<'a> {
+    status: Status,
+    file: Option<&'a Value>,
+    document: Option<Value>,
+    names: Modules,
 }
 
 /// A suffix only makes a malformed document discoverable; ordinary JSON files
 /// are never adopted by name alone. Several candidates are ambiguous.
-pub(super) fn locate(library: &Value) -> Located<'_> {
+fn locate(library: &Value) -> Located<'_> {
     let candidates: Vec<&Value> = library["files"]
         .as_array()
         .into_iter()
@@ -290,18 +290,99 @@ pub(super) fn locate(library: &Value) -> Located<'_> {
     }
 }
 
-pub(super) fn names_of(library: &Value) -> Names {
-    let located = locate(library);
-    Names {
-        status: located.status,
-        generation: library["generation"].as_u64(),
-        file: located
-            .file
-            .and_then(|file| file["name"].as_str().map(str::to_owned)),
-        modules: if located.status == Status::Ready {
-            located.names
-        } else {
-            HashMap::new()
-        },
+/// The Wasm names one library generation still holds in its names document.
+#[derive(Debug)]
+pub(crate) struct Legacy {
+    pub(super) status: Status,
+    modules: Modules,
+}
+impl Legacy {
+    pub(crate) fn unavailable() -> Self {
+        Self {
+            status: Status::Unavailable,
+            modules: HashMap::new(),
+        }
     }
+    pub(crate) fn is_empty(&self) -> bool {
+        self.modules.is_empty()
+    }
+    pub(crate) fn modules(&self) -> &Modules {
+        &self.modules
+    }
+    pub(crate) fn each(&self) -> impl Iterator<Item = (&str, u32, &str)> {
+        self.modules.iter().flat_map(|(sha, functions)| {
+            functions
+                .iter()
+                .map(move |(function, name)| (sha.as_str(), *function, name.as_str()))
+        })
+    }
+    /// Why the document's names are missing, when they are.
+    pub(crate) fn unusable(&self) -> Option<Status> {
+        (!matches!(self.status, Status::None | Status::Ready)).then_some(self.status)
+    }
+}
+pub(crate) fn legacy_of(library: &Value) -> Legacy {
+    let located = locate(library);
+    Legacy {
+        status: located.status,
+        modules: located.names,
+    }
+}
+
+/// The library replacement that drops every Wasm name from the names document
+/// except those `keep` admits, or None when there is nothing to drop. Every other name, file
+/// and folder is resent as it is, and the generation it was read at refuses a
+/// concurrent change.
+pub(crate) fn without_wasm_names(
+    library: &Value,
+    keep: impl Fn(&str, u32) -> bool,
+) -> Option<Value> {
+    let located = locate(library);
+    let (own, mut document) = (located.file?, located.document?);
+    let object = document.as_object_mut()?;
+    let mut modules = object.remove("wasm_modules")?.as_array()?.clone();
+    let before: usize = located.names.values().map(BTreeMap::len).sum();
+    for module in &mut modules {
+        let sha = module["sha256"].as_str()?.to_owned();
+        module["functions"].as_array_mut()?.retain(|entry| {
+            entry["function"]
+                .as_u64()
+                .and_then(|function| u32::try_from(function).ok())
+                .is_some_and(|function| keep(&sha, function))
+        });
+    }
+    modules.retain(|module| {
+        module["functions"]
+            .as_array()
+            .is_some_and(|functions| !functions.is_empty())
+    });
+    let after: usize = modules
+        .iter()
+        .filter_map(|module| Some(module["functions"].as_array()?.len()))
+        .sum();
+    if after == before && before > 0 {
+        return None;
+    }
+    // Without Wasm names the document is version 1 again.
+    let empty = modules.is_empty();
+    object.insert("contract_version".into(), json!(if empty { 1 } else { 2 }));
+    if !empty {
+        object.insert("wasm_modules".into(), Value::Array(modules));
+    }
+    let content = document.to_string();
+    let files: Vec<Value> = library["files"]
+        .as_array()?
+        .iter()
+        .map(|file| {
+            let content = if file["id"] == own["id"] {
+                json!(content)
+            } else {
+                file["content"].clone()
+            };
+            json!({"id":file["id"],"folder_id":file["folder_id"],"name":file["name"],
+                "kind":file["kind"],"language":file["language"],"content":content})
+        })
+        .collect();
+    Some(json!({"action":"replace_local_analyst_workspace",
+        "expected_generation":library["generation"],"folders":library["folders"],"files":files}))
 }

@@ -1,0 +1,31 @@
+{
+ "about": "Measured causes of differences between the research Brave and the official one. An entry explains a difference only when its session, components or debug_checks value is true of exactly one of the two browsers, and that browser is the slower one, or shows the value in own where the other shows the one in other. Remove an entry once a build or a launcher change removes its difference.",
+ "differences": [
+  {
+   "fact": "shields\\.blocking",
+   "components": false,
+   "own": "loaded",
+   "other": "blocked",
+   "kind": "profile",
+   "cause": "this profile has none of Shields' filter lists and the other has them. Brave's update server answers a build without Brave's service key with status 403, and the launcher's --disable-component-update keeps Brave from reading lists a profile already has."
+  },
+  {
+   "fact": "speed\\.webAssembly",
+   "session": "default",
+   "kind": "js flag",
+   "cause": "--reb-wasm-br-table-dispatch and --reb-wasm-call-indirect-dispatch (V8 patch 0007) imply --liftoff-only, so no Wasm function is ever optimized."
+  },
+  {
+   "fact": "speed\\.webglParameter",
+   "session": "default",
+   "kind": "patch",
+   "cause": "Chromium patch 0006 records each WebGL call while the WebGL category is captured, on top of any debug checks of the build."
+  },
+  {
+   "fact": "speed\\..*|js\\.recursionDepth",
+   "debug_checks": true,
+   "kind": "build",
+   "cause": "this browser was built with Chromium's and V8's debug checks (DCHECK) in, the default of is_official_build=false, which also leaves profile-guided and link-time optimization out."
+  }
+ ]
+}

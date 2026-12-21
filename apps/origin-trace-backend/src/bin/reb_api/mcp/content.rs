@@ -109,6 +109,8 @@ pub(super) fn short_string(text: &str, limit: usize) -> bool {
 /// `page_keys` are the extra keys one operation declares as page content in
 /// `x-reb-mcp.paused_values`. A property name read out of a paused page can
 /// carry a secret as well as its value, so it is omitted with the values.
+/// `kept_key` is the member that holds a researcher's own text in this
+/// operation (`researcher_text_key`); it is kept whole.
 /// With `fields` false only those keys are omitted: that is the case of a
 /// caller that may read stored content but is not allowed values out of a
 /// paused page.
@@ -117,8 +119,12 @@ pub(super) fn omit_content_fields(
     key: Option<&str>,
     string_chars: usize,
     page_keys: &[String],
+    kept_key: Option<&str>,
     fields: bool,
 ) -> Value {
+    if key.is_some() && key == kept_key {
+        return value.clone();
+    }
     if fields && key.is_some_and(omitted_content_key) {
         return content_omission(value);
     }
@@ -135,7 +141,9 @@ pub(super) fn omit_content_fields(
         Value::Array(items) => Value::Array(
             items
                 .iter()
-                .map(|item| omit_content_fields(item, key, string_chars, page_keys, fields))
+                .map(|item| {
+                    omit_content_fields(item, key, string_chars, page_keys, kept_key, fields)
+                })
                 .collect(),
         ),
         Value::Object(fields_of) => Value::Object(
@@ -144,13 +152,34 @@ pub(super) fn omit_content_fields(
                 .map(|(name, child)| {
                     (
                         name.clone(),
-                        omit_content_fields(child, Some(name), string_chars, page_keys, fields),
+                        omit_content_fields(
+                            child,
+                            Some(name),
+                            string_chars,
+                            page_keys,
+                            kept_key,
+                            fields,
+                        ),
                     )
                 })
                 .collect(),
         ),
         other => other.clone(),
     }
+}
+
+/// The member `x-reb-mcp.researcher_text` declares for operation `name`: text
+/// a researcher or agent wrote, returned at every level however long it is.
+/// It is named per operation, so a captured document cannot use the member to
+/// pass its own text.
+pub(super) fn researcher_text_key<'a>(spec: &'a Value, name: &str) -> Option<&'a str> {
+    let policy = &spec["x-reb-mcp"]["researcher_text"];
+    policy["operations"]
+        .as_array()?
+        .iter()
+        .any(|listed| listed == name)
+        .then(|| policy["key"].as_str())
+        .flatten()
 }
 
 /// The page-content keys `name` declares, empty for every other operation.

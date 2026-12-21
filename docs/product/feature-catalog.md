@@ -109,5 +109,5 @@ Authorization, capture, and privacy rules are defined in
 - Authorization, local-only operation, capture, and privacy rules are defined
   in [`SAFETY.md`](../../SAFETY.md).
 - Never block the renderer for UI, storage, network delivery, or an agent.
-- Measure compatibility, performance, event drops, and resource usage against the matching official Brave release.
+- Measure compatibility, performance, event drops, and resource usage against the matching official Brave release. What a page can read is measured by the [parity check](../development/brave-parity.md).
 - Treat observational equivalence as a measured engineering target, not an absolute guarantee.

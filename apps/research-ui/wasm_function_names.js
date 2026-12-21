@@ -4,9 +4,9 @@
  * the function index in the full index space (imports included), so it
  * follows identical module bytes across sessions. It is shown beside the
  * captured identity (`func N`, import, export and name-section names) and
- * never replaces it. Names are stored by evidence_names.js; this module only
+ * never replaces it. evidence_names.js reads and saves names; this module only
  * reads them, renders them as text and starts its inline editor.
- * Contract: protocol/wasm-function-names-v1.md. */
+ * Contract: protocol/wasm-function-names-v1.md, protocol/wasm-annotations-v1.md. */
 (function () {
   'use strict';
   const names = () => globalThis.RebEvidenceNames;

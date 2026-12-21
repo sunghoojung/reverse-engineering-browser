@@ -12,10 +12,10 @@ index d1d569ff9e8e12f4dd479873ef3ffd3e5a9d5e8d..c92beed7e995782624fb14e52842ae68
        "wasm/test-liftoff-inspection.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..ed9fb963a9ff526b9c44ff76cbe77f3d8bdcb3e3
+index 0000000000000000000000000000000000000000..7c839ce2d6604a2af1fc4ec5507b9c582a5dc3d6
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
-@@ -0,0 +1,210 @@
+@@ -0,0 +1,216 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -125,9 +125,8 @@ index 0000000000000000000000000000000000000000..ed9fb963a9ff526b9c44ff76cbe77f3d
 +// (module (func (export "f") (param i32) (result i32)
 +//   block local.get 0 i32.eqz br_if 0 end
 +//   local.get 0 i32.const 3 i32.add))
-+// The branch does nothing but keep V8 from inlining the body. The last byte, a
-+// custom section's, makes each mode's module its own: V8 would share the code
-+// of an equal one, and so the probes it was compiled with.
++// The last byte, a custom section's, makes each mode's module its own: V8 would
++// share the code of an equal one, and so the probes it was compiled with.
 +std::string HostLoop(int mode) {
 +  return "const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
 +         "[0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,"
@@ -162,9 +161,12 @@ index 0000000000000000000000000000000000000000..ed9fb963a9ff526b9c44ff76cbe77f3d
 +  for (int mode = 0; mode < 3; ++mode) {
 +    DispatchFlags flags(mode != 0);
 +    FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, true);
-+    // A body that TurboFan inlines into the JavaScript loop is no call.
-+    FlagScope<bool> inlined(&v8_flags.wasm_in_js_inlining_body, false);
-+    FlagScope<bool> old_inlined(&v8_flags.turbo_inline_js_wasm_calls, false);
++    // What the dispatch flags imply; a FlagScope sets one flag alone.
++    FlagScope<bool> tier_up(&v8_flags.wasm_tier_up, false);
++    FlagScope<bool> dynamic_tiering(&v8_flags.wasm_dynamic_tiering, false);
++    // A body that is inlined into the JavaScript loop is no call.
++    FlagScope<bool> turbofan(&v8_flags.turbofan, false);
++    FlagScope<bool> maglev(&v8_flags.maglev, false);
 +    LocalContext env;
 +    v8::Isolate* isolate = env.isolate();
 +    v8::HandleScope handles(isolate);
@@ -179,6 +181,10 @@ index 0000000000000000000000000000000000000000..ed9fb963a9ff526b9c44ff76cbe77f3d
 +                               .FromJust());
 +    });
 +    InstallExecution(isolate, false);
++    std::printf("REB_WASM_ENTRY loop=host mode=%d calls=%llu outermost=%llu\n",
++                mode, static_cast<unsigned long long>(entries),
++                static_cast<unsigned long long>(outermost_entries));
++    std::fflush(stdout);
 +    if (mode == 2) CHECK_EQ(uint64_t{9} * kSteps, outermost_entries);
 +  }
 +  std::printf(

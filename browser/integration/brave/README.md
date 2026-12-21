@@ -707,6 +707,12 @@ is copied; `0022` adds the direct-caller arguments on the document observation;
 `0024` installs the jitless and left-Liftoff callback after `0023`. See
 [wire contract and verification limits](../../../protocol/native-wasm-dispatch-v1.md).
 
+V8 patch `0037` lets the generated code skip an execution that the renderer sink
+would only count. The sink decides (`SkipNativeWasmSite`), and
+`native_probe_transport.cc` gives it V8's counters and the IO-thread timer, so no
+Chromium patch is needed. See
+[the cost of an execution that is not kept](../../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept).
+
 `call_indirect` and `return_call_indirect` dispatch has a separate opt-in:
 `REB_NATIVE_WASM_CALL_INDIRECT=1`, or `--js-flags=--reb-wasm-call-indirect-dispatch`.
 Each record names the table slot and, when the entry is a function of the same

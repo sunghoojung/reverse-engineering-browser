@@ -1081,6 +1081,13 @@ function are one handler, several steps glued into one are one handler, and
 `Math.imul`). Handlers that each call the next from a place of their own have
 no one dispatcher; the ranking then lists several places with a part each.
 
+## 37. Take a virtual machine apart with several agents
+
+The [agent swarm playbook](agent-swarm-playbook.md) has the steps, the note
+format and the permission of each role. The
+[vmre kit](../../tools/vmre_kit/README.md) runs recipes 14, 21, 29, 30 and 36
+for one page as a few commands.
+
 ## Response shapes at a glance
 
 | Tool | Look at |

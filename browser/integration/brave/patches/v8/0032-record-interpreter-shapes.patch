@@ -1,16 +1,16 @@
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index e2a2748..ab2af2e 100644
+index e2a2748..e122f12 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -150,6 +150,8 @@ v8_cluster_source_set("cctest_sources") {
-     "test-profile-generator.cc",
-     "test-ptr-compr-cage.cc",
-     "test-random-number-generator.cc",
+@@ -145,6 +145,8 @@ v8_cluster_source_set("cctest_sources") {
+     "test-js-weak-refs.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
 +    "test-reb-dispatch-data.h",
 +    "test-reb-dispatch.cc",
-     "test-reb-js-recording.cc",
-     "test-reb-recording.cc",
-     "test-regexp.cc",
+     "test-reb-host-inputs.cc",
+     "test-orderedhashtable.cc",
+     "test-profile-generator.cc",
 diff --git a/test/cctest/test-reb-dispatch-data.h b/test/cctest/test-reb-dispatch-data.h
 new file mode 100644
 index 0000000..a959093

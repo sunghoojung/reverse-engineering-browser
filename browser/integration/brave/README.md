@@ -877,6 +877,11 @@ leaves the numbers it ran, in order, in `dispatch.txt` beside each stream. The
 job that reads the recordings back must find the dispatcher and that exact order
 from the stream alone.
 
+V8 patch `0033` adds only tests, `test-reb-replay-values`: they replay the
+recording of a small guest VM in JavaScript or Wasm and read its state at every
+dispatch through V8's debug interface, while the replay writes the same stream
+again. See [reading values from a replay](../../../docs/product/value-replay-v1.md).
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`

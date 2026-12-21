@@ -221,6 +221,12 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
     "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
+    "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayStopsWhereAnAlteredInputLeavesTheRecording",
+    "test-reb-replay-values/RebReplayFindsAnAlteredInputThatChangesNoDecision",
+    "test-reb-replay-values/RebReplayReadsAWasmMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayCostOfReadingADispatch",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -473,16 +479,21 @@ def check_run_tests():
     assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
 
 
-def check_every_host_input_test_runs():
-    """A cctest of the outside input records that is in no list never runs in CI."""
-    patch = (ROOT / "browser/integration/brave/patches/v8/0031-record-outside-inputs.patch").read_text()
-    start = patch.index("diff --git a/test/cctest/test-reb-host-inputs.cc")
-    end = patch.find("\ndiff --git ", start + 1)
-    section = patch[start:end if end >= 0 else len(patch)]
-    written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
-    assert len(written) > 40, written
-    listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith("test-reb-host-inputs/")}
-    assert written == listed, (sorted(written - listed), sorted(listed - written))
+def check_every_listed_test_file_runs():
+    """A cctest that a patch adds and no list names never runs in CI."""
+    for patch_name, test_file, least in (
+        ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
+        ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 2),
+        ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
+    ):
+        patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
+        start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
+        end = patch.find("\ndiff --git ", start + 1)
+        section = patch[start:end if end >= 0 else len(patch)]
+        written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+        assert len(written) > least, written
+        listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(test_file + "/")}
+        assert written == listed, (sorted(written - listed), sorted(listed - written))
 
 
 def check_gn_arguments():
@@ -503,7 +514,7 @@ def check_gn_arguments():
 
 def self_test():
     check_run_tests()
-    check_every_host_input_test_runs()
+    check_every_listed_test_file_runs()
     check_gn_arguments()
     patches = sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch"))
     assert patches

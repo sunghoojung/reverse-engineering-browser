@@ -44,6 +44,9 @@ readonly research_profile_root="${REB_RESEARCH_PROFILE_ROOT:-${live_session_root
 # the session was started, not from what a Mac happens to hold.
 brave_components="${REB_BRAVE_COMPONENTS:-}"
 readonly brave_components="${brave_components%/}"
+# Origin Trace is opened with this environment and starts later sessions with
+# its own, so the setting ends here, with the session it was given for.
+unset REB_BRAVE_COMPONENTS
 readonly native_console_directory="${session_directory}/native-console"
 readonly brave_cache_root="${REB_BRAVE_CACHE_ROOT:-}"
 readonly category_mask_setting="${REB_CAPTURE_CATEGORY_MASK:-4095}"

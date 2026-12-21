@@ -464,6 +464,9 @@ if [[ "${light_recording}" == 1 ]]; then
         -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
     fail_live_session 2 "REB_LIGHT_RECORDING takes no Wasm samples, which would slow the page it is to leave near its own speed: leave the REB_NATIVE_WASM switches unset. A replay of the recording has every step."
   fi
+  if (( category_mask != 4095 )); then
+    fail_live_session 2 "REB_LIGHT_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset."
+  fi
 fi
 if [[ "${complete_recording}" == 1 ]]; then
   recording_mode=complete

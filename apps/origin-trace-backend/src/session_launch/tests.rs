@@ -351,7 +351,18 @@ fn light_recording_keeps_request_content_and_takes_no_wasm_samples() {
         (json!({"wasm_dispatch":true}), "no Wasm samples"),
         (json!({"wasm_call_indirect":true}), "no Wasm samples"),
         (json!({"wasm_function_deny":[4]}), "no Wasm samples"),
-        (json!({"category_mask":512}), "Network and Artifact"),
+        (
+            json!({"category_mask":512}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1280}),
+            "light_recording records every category",
+        ),
+        (
+            json!({"category_mask":1281}),
+            "light_recording records every category",
+        ),
         (
             json!({"confirm_sensitive_capture":false}),
             "passive observation",

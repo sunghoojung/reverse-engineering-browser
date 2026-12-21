@@ -485,6 +485,9 @@ impl StartOptions {
         {
             return Err("light_recording takes no Wasm samples, which would slow the page it is to leave near its own speed, so leave wasm_dispatch, wasm_call_indirect and every Wasm sample option unset. A replay of the recording has every step".into());
         }
+        if self.category_mask.is_some_and(|mask| mask != 4095) {
+            return Err("light_recording records every category, so category_mask must be 4095 or left unset".into());
+        }
         if !self.confirm_sensitive_capture {
             return Err("light_recording keeps every value the pages receive, request paths, queries and bodies, headers including Cookie, Set-Cookie and Authorization, and every response body. It requires confirm_sensitive_capture and a target you own or are authorized to test; it is never for passive observation of public pages".into());
         }

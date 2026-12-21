@@ -959,6 +959,8 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
     [{REB_COMPLETE_RECORDING:'1'}, `${prefix}REB_COMPLETE_RECORDING and REB_LIGHT_RECORDING name two different recordings of one session. Set one of them.`],
     [{REB_CAPTURE_REQUEST_CONTENT:'0'}, lightContent],
     [{REB_CAPTURE_CATEGORY_MASK:'512'}, lightContent],
+    ...['1280', '1281'].map(mask => [{REB_CAPTURE_CATEGORY_MASK:mask},
+      `${prefix}REB_LIGHT_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset.`]),
     [{REB_NATIVE_WASM_DISPATCH:'1'}, noSamples],
     [{REB_NATIVE_WASM_CALL_INDIRECT:'1'}, noSamples],
     [{REB_LIGHT_RECORDING:'yes'}, `${prefix}REB_LIGHT_RECORDING must be 0 or 1.`],

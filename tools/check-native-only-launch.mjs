@@ -218,6 +218,41 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
   console.log('PASS content sessions without limits: the launcher labels request content and no limit, names no removed budget, media switch or store size, and refuses an unreadable disk reserve; the Wasm sampling labels count allowances and filters; SAFETY.md says so');
 }
 
+// Prepared Shields components are copied into the profile once each, and only then may Brave read the components
+// of its profile. Its updater is pointed at a closed local port: no session asks Brave's server for them.
+{
+  const folder = await mkdtemp(join(tmpdir(), 'reb-components-'));
+  try {
+    const source = join(folder, 'with space');
+    const profile = join(folder, 'profile');
+    for (const version of ['1.0.1', '1.0.2']) {
+      await mkdir(join(source, 'synthetic', version), {recursive:true});
+      await writeFile(join(source, 'synthetic', version, 'manifest.json'), version);
+    }
+    await mkdir(join(source, 'synthetic', 'no-manifest'));
+    await mkdir(join(profile, 'synthetic', '1.0.1'), {recursive:true});
+    await writeFile(join(profile, 'synthetic', '1.0.1', 'manifest.json'), 'already here');
+    const install = section('install_brave_components() {', 'if [[ -n "${brave_components}" ]] && ! install');
+    const copy = from => spawnSync(shell, ['-c', `set -euo pipefail; ${install}
+install_brave_components "$1" "$2"`, 'sh', from, profile], {encoding:'utf8'});
+    for (let pass = 0; pass < 2; pass += 1) {
+      const result = copy(source);
+      assert.equal(result.status, 0, result.stderr);
+      assert.deepEqual((await readdir(join(profile, 'synthetic'))).sort(), ['1.0.1', '1.0.2']);
+    }
+    assert.equal(await readFile(join(profile, 'synthetic/1.0.1/manifest.json'), 'utf8'), 'already here');
+    assert.equal(await readFile(join(profile, 'synthetic/1.0.2/manifest.json'), 'utf8'), '1.0.2');
+    const switches = section('if [[ -n "${brave_components:-}" ]]; then', 'if [[ ${#native_js_flags[@]} -gt 0 ]]; then\n  brave_arguments+=');
+    const pass = value => spawnSync(shell, ['-c', `set -eu; brave_arguments=(); ${value}; ${switches}
+printf '%s\\n' "\${brave_arguments[@]}"`], {encoding:'utf8'}).stdout.trimEnd().split('\n');
+    assert.deepEqual(pass('brave_components=""'), ['--disable-component-update']);
+    assert.deepEqual(pass('brave_components=/prepared'), ['--component-updater=url-source=http://127.0.0.1:9/']);
+  } finally {
+    await rm(folder, {recursive:true, force:true});
+  }
+  console.log('PASS Shields components: copied into the profile once, never over what it holds, and the component updater stays off the network with and without them');
+}
+
 // Complete recording reaches Brave only as the launcher's verified state, never as the setting alone, and only
 // beside the request content it needs. A summary names it on and off, and what turning it on costs.
 {
@@ -412,7 +447,7 @@ console.log('PASS native JS invocation sites opt-in, VM-category gate, sensitive
 // already running does. The closing one outlives a slow first look by a second
 // and still ends well inside the release wait.
 {
-  const holderCode = section('# A stopped launcher must not leave children behind', '# The project V8 flags');
+  const holderCode = section('# A stopped launcher must not leave children behind', '# Copy each prepared component');
   const quick = holderCode.replace('profile_release_wait_seconds=10', 'profile_release_wait_seconds=4');
   assert.notEqual(quick, holderCode, 'The release wait is a named bound');
   const profiles = await realpath(await mkdtemp(join(tmpdir(), 'reb-profile-holder-')));

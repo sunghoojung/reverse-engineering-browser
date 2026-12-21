@@ -35,6 +35,11 @@ case "${profile_kind}" in
   fresh) echo "Browser profile: a fresh profile for this session only, ${profile_path}" ;;
   *) echo "Browser profile: ${profile_path} (REB_BRAVE_PROFILE)" ;;
 esac
+if [[ -n "${brave_components}" ]]; then
+  echo "Shields filter lists: ${brave_components}, prepared $(date -r "${brave_components}" +%Y-%m-%d); Shields blocks as in the official Brave"
+else
+  echo "Shields filter lists: none, so Shields blocks no request that the official Brave would (docs/development/brave-parity.md)"
+fi
 if [[ "${capture_canvas_images}" == 1 ]]; then
   echo "Canvas image capture: enabled for this session; outputs may contain sensitive page content"
 else

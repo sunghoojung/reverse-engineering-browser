@@ -226,7 +226,7 @@ fn eight_agents_name_five_thousand_functions_without_losing_a_write() {
         &mut reader,
         "get_xrefs",
         json!({"kind": "artifact", "session_id": "1", "artifact_id": "1",
-            "byte_offset": offsets[&1].to_string()}),
+            "byte_offset": offsets[&1]}),
     );
     assert_eq!(references["selection"]["analyst_name"], name(1));
 

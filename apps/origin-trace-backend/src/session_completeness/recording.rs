@@ -1,5 +1,5 @@
-//! A session started with `complete_recording` is only complete if its
-//! recording is (protocol/capture-completeness-v1.md, "The complete
+//! A session started with `complete_recording` or `light_recording` is only
+//! as good as its recording (protocol/capture-completeness-v1.md, "The complete
 //! recording"). The recorder and `reb-recording-verify` decide that: the
 //! launcher stores the verifier's JSON report beside the recording folder, and
 //! this reads it, never the recording's streams. What is judged here is the
@@ -47,6 +47,18 @@ pub const GAP_REASONS: [&str; 3] = [
 pub const QUALIFIER: &str =
     "recording checked by conditions 1 to 4 of its contract, not by the decoder";
 
+/// The same for a light recording, whose report can say less.
+pub const LIGHT_QUALIFIER: &str = "recording checked by conditions 1 to 4 of its contract, not by the decoder, so whether every input value was held is not in this verdict: list_recording_streams says it";
+
+/// What the session was started to record.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    /// Every step (`complete_recording`).
+    Complete,
+    /// The outside inputs alone (`light_recording`).
+    Light,
+}
+
 /// A stream the report says is not whole.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NotWhole {
@@ -57,12 +69,20 @@ pub struct NotWhole {
     pub state: String,
     /// The first condition it fails, as the verifier words it.
     pub failure: String,
+    /// A light stream with nothing wrong with it: it is not whole because it
+    /// holds no step, which is what a light recording asked for.
+    pub light_and_sound: bool,
 }
 
 /// What a well-formed report says, bounded.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Verification {
     pub complete: bool,
+    /// Nothing is missing and at least one stream is light: the outside
+    /// inputs are recorded and the steps are not.
+    pub inputs_only: bool,
+    /// Streams of which conditions 1 to 4 hold, light ones included.
+    pub sound_streams: u64,
     /// The session the recording's manifest names; None when it was not read.
     pub session_id: Option<String>,
     pub manifest_readable: bool,
@@ -262,6 +282,8 @@ impl Report {
         let mut reasons = browser.clone();
         let mut verification = Verification {
             complete,
+            inputs_only: false,
+            sound_streams: 0,
             session_id: None,
             manifest_readable,
             closed: false,
@@ -273,7 +295,13 @@ impl Report {
             not_whole: Vec::new(),
             condition_5_checked,
         };
+        // Reports written before light recording have none of its fields.
+        let inputs_only = match &value["inputs_only"] {
+            Value::Null => false,
+            _ => flag(value, "inputs_only", &mut problems),
+        };
         let mut derived = manifest_readable && browser.is_empty();
+        let mut derived_inputs_only = false;
         if value["manifest_readable"] == false {
             match value["manifest_error"].as_str() {
                 Some(error) => reasons.push(format!(
@@ -313,13 +341,18 @@ impl Report {
                         .to_owned(),
                 );
             }
-            derived = derived
-                && verification.streams > 0
-                && verification.whole_streams == verification.streams;
+            let nothing_missing = derived && verification.streams > 0;
+            derived = nothing_missing && verification.whole_streams == verification.streams;
+            derived_inputs_only =
+                nothing_missing && !derived && verification.sound_streams == verification.streams;
         }
         if problems.is_empty() && complete != derived {
             problems.push("complete disagrees with the rest of the report".to_owned());
         }
+        if problems.is_empty() && inputs_only != derived_inputs_only {
+            problems.push("inputs_only disagrees with the rest of the report".to_owned());
+        }
+        verification.inputs_only = inputs_only;
         if !problems.is_empty() {
             return Self::Malformed(problems);
         }
@@ -337,7 +370,7 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
         problems.push("streams is not a list".to_owned());
         return;
     };
-    let mut whole = 0u64;
+    let (mut whole, mut sound, mut lights) = (0u64, 0u64, 0u64);
     let mut malformed = false;
     for entry in list {
         let mut own = Vec::new();
@@ -348,6 +381,10 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
         let _ = whole_number(entry, "words", &mut own);
         let _ = whole_number(entry, "records", &mut own);
         let is_whole = flag(entry, "whole", &mut own);
+        let light = match &entry["light"] {
+            Value::Null => false,
+            _ => flag(entry, "light", &mut own),
+        };
         let failures = sentences(entry, "failures", &mut own);
         let state = entry["state"].as_str().map(str::to_owned);
         if state.is_none() {
@@ -356,10 +393,11 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
         let conditions = entry["conditions"]
             .as_array()
             .and_then(|list| list.iter().map(Value::as_bool).collect::<Option<Vec<_>>>())
-            .filter(|list| list.len() == 4);
+            .filter(|list| list.len() == 4)
+            .map(|held| held.iter().all(|one| *one));
         match conditions {
             None => own.push("conditions is not four true or false".to_owned()),
-            Some(held) if is_whole != held.iter().all(|one| *one) => {
+            Some(all) if is_whole != (all && !light) => {
                 own.push("whole disagrees with its conditions".to_owned());
             }
             Some(_) => {}
@@ -368,6 +406,9 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
             malformed = true;
             continue;
         }
+        let all_hold = conditions == Some(true);
+        lights += u64::from(light);
+        sound += u64::from(all_hold);
         if is_whole {
             whole += 1;
         } else if verification.not_whole.len() < KEPT {
@@ -377,7 +418,12 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
                 thread_id,
                 thread_kind,
                 state: state.unwrap_or_default(),
-                failure: failures.into_iter().next().unwrap_or_default(),
+                failure: if light && all_hold {
+                    "it is a light stream, which holds no step".to_owned()
+                } else {
+                    failures.into_iter().next().unwrap_or_default()
+                },
+                light_and_sound: light && all_hold,
             });
         }
     }
@@ -386,6 +432,11 @@ fn streams(value: &Value, verification: &mut Verification, problems: &mut Vec<St
     }
     verification.streams = list.len() as u64;
     verification.whole_streams = whole;
+    verification.sound_streams = sound;
+    let said = value["light_streams"].as_u64();
+    if !malformed && (lights > 0 || said.is_some()) && said != Some(lights) {
+        problems.push("light_streams disagrees with the streams".to_owned());
+    }
     if value["whole_streams"].as_u64() != Some(whole) && !malformed {
         problems.push("whole_streams disagrees with the streams".to_owned());
     }
@@ -404,9 +455,22 @@ fn thread_kind(kind: u64) -> &'static str {
 }
 
 /// The `complete_recording` the configuration records, when it records one.
-pub fn complete_recording(files: &Files) -> Option<bool> {
+fn complete_recording(files: &Files) -> Option<bool> {
     match &files.configuration {
         Record::Present(configuration) => configuration["complete_recording"].as_bool(),
+        _ => None,
+    }
+}
+
+/// What the configuration says the session was started to record, if anything.
+pub fn mode(files: &Files) -> Option<Mode> {
+    if complete_recording(files) == Some(true) {
+        return Some(Mode::Complete);
+    }
+    match &files.configuration {
+        Record::Present(configuration) if configuration["light_recording"] == true => {
+            Some(Mode::Light)
+        }
         _ => None,
     }
 }
@@ -486,11 +550,28 @@ fn stale(files: &Files, report: &Verification) -> Option<Cause> {
     ))
 }
 
+/// The streams that are not what the mode asked for: not whole in a complete
+/// recording, not sound in a light one.
+fn short_streams(report: &Verification, mode: Mode) -> u64 {
+    report.streams.saturating_sub(match mode {
+        Mode::Complete => report.whole_streams,
+        Mode::Light => report.sound_streams,
+    })
+}
+
+fn bad_streams(report: &Verification, mode: Mode) -> impl Iterator<Item = &NotWhole> {
+    report
+        .not_whole
+        .iter()
+        .filter(move |stream| mode == Mode::Complete || !stream.light_and_sound)
+}
+
 /// The report's reasons and counts in words.
-fn account(report: &Verification) -> String {
+fn account(report: &Verification, mode: Mode) -> String {
     let mut parts = report.reasons.clone();
-    if report.streams > 0 && report.whole_streams < report.streams {
-        let first = report.not_whole.first().map(|stream| {
+    let short = short_streams(report, mode);
+    if short > 0 {
+        let first = bad_streams(report, mode).next().map(|stream| {
             format!(
                 " (first: stream {}, {} of process {}, {}{}{})",
                 stream.stream,
@@ -503,7 +584,7 @@ fn account(report: &Verification) -> String {
         });
         parts.push(format!(
             "{} of {} streams are not whole{}",
-            report.streams - report.whole_streams,
+            short,
             report.streams,
             first.unwrap_or_default()
         ));
@@ -543,11 +624,11 @@ fn excluded_renderers(inputs: &Inputs<'_>) -> u64 {
 /// that say so: the verifier's report, when it was judged and says the
 /// recording is not complete, and the browser's gap events. One cause lists
 /// both, so a renderer that is named by each is one loss told twice.
-fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
-    let report = judged.filter(|report| !report.complete);
+fn lost(judged: Option<&Verification>, events: &[(&str, u64)], mode: Mode) -> Cause {
+    let report = judged.filter(|report| !met(report, mode));
     let mut parts = Vec::new();
     if let Some(report) = report {
-        parts.push(format!("the verifier reports: {}", account(report)));
+        parts.push(format!("the verifier reports: {}", account(report, mode)));
     }
     let named: u64 = events.iter().map(|(_, count)| *count).sum();
     if named > 0 {
@@ -565,8 +646,16 @@ fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
         "recording_incomplete",
         Certainty::Loss,
         format!(
-            "The complete recording lost page execution: {}. Nothing a missing renderer or stream ran is in it.",
-            parts.join("; ")
+            "The {}: {}. Nothing a missing renderer or stream {} is in it.",
+            match mode {
+                Mode::Complete => "complete recording lost page execution",
+                Mode::Light => "light recording lost outside inputs",
+            },
+            parts.join("; "),
+            match mode {
+                Mode::Complete => "ran",
+                Mode::Light => "received",
+            }
         ),
     )
     .with(
@@ -583,9 +672,7 @@ fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
     };
     let (reasons, omitted) = listed(report.reasons.iter().map(|reason| json!(reason)).collect());
     let (streams, streams_omitted) = listed(
-        report
-            .not_whole
-            .iter()
+        bad_streams(report, mode)
             .map(|stream| {
                 json!({"stream": text(stream.stream), "process_id": text(stream.process_id),
                     "thread_id": text(stream.thread_id),
@@ -598,12 +685,7 @@ fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
         .reasons_total
         .saturating_sub(report.reasons.len() as u64);
     cause = cause
-        .count(
-            report
-                .streams
-                .saturating_sub(report.whole_streams)
-                .max(report.reasons_total),
-        )
+        .count(short_streams(report, mode).max(report.reasons_total))
         .with("reasons", reasons)
         .with("reasons_omitted", json!(text(omitted + hidden)))
         .with("streams_not_whole", streams)
@@ -611,6 +693,14 @@ fn lost(judged: Option<&Verification>, events: &[(&str, u64)]) -> Cause {
         .with("streams", json!(text(report.streams)))
         .with("whole_streams", json!(text(report.whole_streams)));
     cause
+}
+
+/// Whether the report says the recording is all its mode can be.
+fn met(report: &Verification, mode: Mode) -> bool {
+    match mode {
+        Mode::Complete => report.complete,
+        Mode::Light => report.inputs_only,
+    }
 }
 
 /// What the recording adds to the verdict, and the answer's `recording` part.
@@ -624,7 +714,7 @@ pub(super) fn assess(
     let files = inputs.files;
     let recording = &files.recording;
     let said = complete_recording(files);
-    if said != Some(true) {
+    let Some(mode) = mode(files) else {
         // A configuration that is missing or unreadable is its own cause.
         let readable = matches!(files.configuration, Record::Present(_));
         if readable && (recording.folder || recording.report != Report::Absent) {
@@ -642,7 +732,7 @@ pub(super) fn assess(
             ));
         }
         return (json!({"complete_recording": said}), None);
-    }
+    };
     let events = gap_events(inputs);
     let live = broker.ending == Ending::Live || recording.recorder_active == Some(true);
     let mut state = "judged";
@@ -699,8 +789,30 @@ pub(super) fn assess(
             }
         }
     }
-    if judged.is_some_and(|report| !report.complete) || !events.is_empty() {
-        causes.push(lost(judged, &events));
+    // Whole streams where light ones were asked for: more than was asked, and
+    // still not the recording the configuration describes.
+    let holds_steps =
+        |report: &Verification| report.complete || (report.inputs_only && report.whole_streams > 0);
+    if mode == Mode::Light && judged.is_some_and(holds_steps) {
+        judged = None;
+        state = "of_another_mode";
+        causes.push(Cause::new(
+            "configuration_contradicts_store",
+            Certainty::Unproven,
+            "The capture configuration says the session was a light recording, but the streams of its recording hold steps. One of them does not describe this session, so nothing is judged from the recording.",
+        ));
+    }
+    if judged.is_some_and(|report| !met(report, mode)) || !events.is_empty() {
+        causes.push(lost(judged, &events, mode));
+    }
+    // Named whatever else is wrong, because it is what the mode leaves out, but
+    // never of a recording that was just found to hold steps.
+    if mode == Mode::Light && state != "of_another_mode" {
+        causes.push(Cause::new(
+            "recording_steps_not_recorded",
+            Certainty::Exclusion,
+            "The session was started as a light recording: it stores what came in from outside the pages' code and not the steps that code took. Replaying it with full recording on is the way to get the steps. This is a named exclusion, not a loss.",
+        ));
     }
     let renderers = excluded_renderers(inputs);
     if renderers > 0 {
@@ -717,7 +829,7 @@ pub(super) fn assess(
         );
     }
     let mut answer = json!({
-        "complete_recording": true,
+        "complete_recording": mode == Mode::Complete,
         "state": state,
         "complete": judged.map(|report| report.complete),
         "gap_events": events.iter()
@@ -725,6 +837,10 @@ pub(super) fn assess(
             .collect::<Vec<_>>(),
         "excluded_renderers": text(renderers),
     });
+    if mode == Mode::Light {
+        answer["light_recording"] = json!(true);
+        answer["inputs_only"] = json!(judged.map(|report| report.inputs_only));
+    }
     if let Some(report) = judged {
         answer["streams"] = json!(text(report.streams));
         answer["whole_streams"] = json!(text(report.whole_streams));
@@ -736,8 +852,11 @@ pub(super) fn assess(
         });
     }
     let qualifier = judged
-        .is_some_and(|report| report.complete && !report.condition_5_checked)
-        .then_some(QUALIFIER);
+        .is_some_and(|report| met(report, mode) && !report.condition_5_checked)
+        .then_some(match mode {
+            Mode::Complete => QUALIFIER,
+            Mode::Light => LIGHT_QUALIFIER,
+        });
     (answer, qualifier)
 }
 

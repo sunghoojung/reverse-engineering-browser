@@ -261,10 +261,10 @@ index e2a2748..76164a7 100644
      "test-ptr-compr-cage.cc",
 diff --git a/test/cctest/test-reb-js-dispatch-reads.cc b/test/cctest/test-reb-js-dispatch-reads.cc
 new file mode 100644
-index 0000000..26c9efc
+index 0000000..33a8ec3
 --- /dev/null
 +++ b/test/cctest/test-reb-js-dispatch-reads.cc
-@@ -0,0 +1,665 @@
+@@ -0,0 +1,694 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -884,6 +884,35 @@ index 0000000..26c9efc
 +    }
 +  }
 +#endif  // V8_ENABLE_SPARKPLUG
++
++  // A function without a site keeps its plain bytecode in a script that arms
++  // another one, whichever of the new forms it holds.
++  {
++    const std::string pair =
++        "var ops = [function(x) { return x + 1; }, "
++        "function(x) { return x * 2; }];"
++        "function armed(code) { var r = 1; "
++        "for (var i = 0; i < code.length; i++) "
++        "{ const h = ops/*R*/[code[i]]; r = h(r); } return r; }"
++        "function beside(code) { var r = 1; var t; "
++        "for (var i = 0; i < code.length; i++) { var x = code[i]; "
++        "const h = ops[x]; r = h(r); t = ops[x]; t = t(r); "
++        "if (x === 0) r++; else if (x === 1) r--; else if (x === 2) r = 0; "
++        "} return r; }"
++        "armed([0]) + beside([0, 1]);";
++    capture.Arm({});
++    LocalContext before;
++    const std::string result = Text(CompileRun(pair.c_str()));
++    const Bytecode unarmed = BytecodeOf("beside");
++    CHECK_EQ(0, BytecodeOf("armed").traces);
++    capture.Arm(Reads(pair));
++    LocalContext after;
++    CHECK_EQ(result, Text(CompileRun(pair.c_str())));
++    CHECK_EQ(1, BytecodeOf("armed").traces);
++    CHECK_EQ(1, capture.records().size());
++    CHECK_EQ(0, BytecodeOf("beside").traces);
++    CHECK(unarmed == BytecodeOf("beside"));
++  }
 +
 +  // A code cache of the plain script is refused, and none is written.
 +  capture.Arm({});

@@ -129,7 +129,7 @@ index 0dd8316..c40acf3 100644
    size_t next_source_ = 0;
 diff --git a/test/cctest/test-reb-replay-globals.cc b/test/cctest/test-reb-replay-globals.cc
 new file mode 100644
-index 0000000..d11f585
+index 0000000..0e13f99
 --- /dev/null
 +++ b/test/cctest/test-reb-replay-globals.cc
 @@ -0,0 +1,1112 @@
@@ -396,12 +396,12 @@ index 0000000..d11f585
 +  }
 +};
 +
-+struct Shape {
++struct GlobalShape {
 +  std::vector<ShapeObject> objects;  // the global is number 0
 +  std::vector<int> instances;        // objects a getter of the global gave
 +};
 +
-+Shape ReadShape(const std::string& text) {
++GlobalShape ReadShape(const std::string& text) {
 +  const std::vector<std::string> lines = Lines(text);
 +  size_t at = 0;
 +  auto word = [&]() -> const std::string& {
@@ -409,7 +409,7 @@ index 0000000..d11f585
 +    return lines[at++];
 +  };
 +  auto number = [&] { return std::atoi(word().c_str()); };
-+  Shape shape;
++  GlobalShape shape;
 +  shape.objects.resize(number());
 +  for (ShapeObject& object : shape.objects) {
 +    object.name = word();
@@ -709,7 +709,7 @@ index 0000000..d11f585
 +// through V8's own functions, because some reads of the API are records.
 +class GlobalFromShape final {
 + public:
-+  explicit GlobalFromShape(const Shape& shape)
++  explicit GlobalFromShape(const GlobalShape& shape)
 +      : shape_(shape),
 +        real_(shape.objects.size()),
 +        templates_(shape.objects.size()) {}
@@ -1059,7 +1059,7 @@ index 0000000..d11f585
 +    CHECK(real->DefineProperty(Context(), key, descriptor).FromMaybe(false));
 +  }
 +
-+  const Shape& shape_;
++  const GlobalShape& shape_;
 +  v8::Isolate* isolate_ = nullptr;
 +  std::vector<v8::Global<v8::Object>> real_;
 +  std::vector<v8::Global<v8::FunctionTemplate>> templates_;
@@ -1142,7 +1142,7 @@ index 0000000..d11f585
 +  int found = 0;
 +};
 +
-+GlobalReplay ReplayOn(const Shape& shape, const std::vector<uint64_t>& words) {
++GlobalReplay ReplayOn(const GlobalShape& shape, const std::vector<uint64_t>& words) {
 +  const Stream stream = DecodeStream(words);
 +  Replayer replayer(stream, SourcesOf(words, stream));
 +  g_replayer = &replayer;
@@ -1195,7 +1195,7 @@ index 0000000..d11f585
 +  const std::string dump = DumpOfAFreshGlobal();
 +  // The dump of another fresh global of the embedder is the same text.
 +  CHECK(dump == DumpOfAFreshGlobal());
-+  const Shape shape = ReadShape(dump);
++  const GlobalShape shape = ReadShape(dump);
 +  const PageRun recording = RecordProbe(true);
 +  std::printf("reb replay globals, the page: %s\n", recording.result.c_str());
 +  CHECK_NE(std::string::npos, recording.result.find(" lines, "));
@@ -1213,11 +1213,11 @@ index 0000000..d11f585
 +// One attribute or one place in an order that is not the page's is enough for
 +// the replay to leave the recording.
 +UNINITIALIZED_TEST(RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording) {
-+  const Shape shape = ReadShape(DumpOfAFreshGlobal());
++  const GlobalShape shape = ReadShape(DumpOfAFreshGlobal());
 +  const PageRun recording = RecordProbe(false);
 +  auto leaves = [&](const char* what, const std::string& key,
 +                    const std::function<void(ShapeObject*, size_t)>& alter) {
-+    Shape altered = shape;
++    GlobalShape altered = shape;
 +    bool found = false;
 +    for (ShapeObject& object : altered.objects) {
 +      for (size_t at = 0; at < object.properties.size() && !found; ++at) {

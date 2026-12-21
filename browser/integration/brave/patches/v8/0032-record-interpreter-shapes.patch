@@ -655,10 +655,10 @@ index 0000000..a959093
 +#endif  // V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
 diff --git a/test/cctest/test-reb-dispatch.cc b/test/cctest/test-reb-dispatch.cc
 new file mode 100644
-index 0000000..8977084
+index 0000000..f38f86b
 --- /dev/null
 +++ b/test/cctest/test-reb-dispatch.cc
-@@ -0,0 +1,293 @@
+@@ -0,0 +1,299 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -758,6 +758,11 @@ index 0000000..8977084
 +        wasm_in_js_inlining_wrapper_(&i::v8_flags.wasm_in_js_inlining_wrapper,
 +                                     false),
 +        wasm_inlining_(&i::v8_flags.wasm_inlining, false),
++        // The command line turns this off with wasm_inlining. A flag set here
++        // implies nothing, and with this one left on a call_indirect reads a
++        // feedback vector that a function without inlining does not have.
++        wasm_inlining_call_indirect_(&i::v8_flags.wasm_inlining_call_indirect,
++                                     false),
 +        wasm_deopt_(&i::v8_flags.wasm_deopt, false),
 +        wasm_growable_stacks_(&i::v8_flags.wasm_growable_stacks, false),
 +#endif
@@ -787,6 +792,7 @@ index 0000000..8977084
 +  i::FlagScope<bool> wasm_in_js_inlining_body_;
 +  i::FlagScope<bool> wasm_in_js_inlining_wrapper_;
 +  i::FlagScope<bool> wasm_inlining_;
++  i::FlagScope<bool> wasm_inlining_call_indirect_;
 +  i::FlagScope<bool> wasm_deopt_;
 +  i::FlagScope<bool> wasm_growable_stacks_;
 +#endif

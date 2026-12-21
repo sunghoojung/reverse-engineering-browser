@@ -254,10 +254,14 @@ TEST_NAMES = [
     "test-reb-wasm-dispatch-skip/RebWasmSkipPreservesLiveValues",
     "test-reb-wasm-dispatch-skip/RebWasmGuestCaptureIsNeverSkipped",
     "test-reb-wasm-dispatch-skip/RebWasmSkipRefusesWrongUse",
-    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneIsolate",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneGroup",
     "test-reb-wasm-dispatch-skip/RebWasmSkippedDispatchCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmHostCallsAreCounted",
+    "test-reb-wasm-footprint/RebWasmHostCallsAcrossJavaScript",
+    "test-reb-wasm-footprint/RebWasmProbesOffEmitNothing",
     "test-reb-wasm-footprint/RebWasmEntryCostIsPrinted",
-    "test-reb-wasm-footprint/RebWasmFarApartCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmFarApartInstructionsKeepTheirSkips",
+    "test-reb-wasm-footprint/RebWasmGroupCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -520,13 +524,20 @@ def check_every_listed_test_file_runs():
         ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
         ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
         ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),
-        ("0041-shrink-wasm-capture-footprint.patch", "wasm/test-reb-wasm-footprint", 1),
+        ("0041-shrink-wasm-capture-footprint.patch", "wasm/test-reb-wasm-footprint", 5),
     ):
-        patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
-        start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
-        end = patch.find("\ndiff --git ", start + 1)
-        section = patch[start:end if end >= 0 else len(patch)]
-        written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+        written = set()
+        for patch_path in sorted((ROOT / "browser/integration/brave/patches/v8").glob("*.patch")):
+            patch = patch_path.read_text()
+            start = patch.find(f"diff --git a/test/cctest/{test_file}.cc")
+            assert start >= 0 or patch_path.name != patch_name, patch_name
+            if start < 0:
+                continue
+            end = patch.find("\ndiff --git ", start + 1)
+            section = patch[start:end if end >= 0 else len(patch)]
+            # A later patch may rename one of the tests.
+            for sign, change in (("-", written.difference_update), (r"\+", written.update)):
+                change(re.findall(rf"^{sign}(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
         assert len(written) > least, written
         listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(Path(test_file).name + "/")}
         assert written == listed, (sorted(written - listed), sorted(listed - written))

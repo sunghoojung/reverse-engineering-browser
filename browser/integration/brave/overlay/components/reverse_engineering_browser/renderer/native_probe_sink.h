@@ -396,30 +396,46 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   void SetNativeWasmIndirectEmitter(NativeWasmIndirectEmitter emitter) noexcept;
   [[nodiscard]] bool IsNativeWasmIndirectEnabled() const noexcept;
   void RecordNativeWasmIndirect(NativeWasmIndirectObservation observation) noexcept;
-  // V8's skips of one stream (v8/include/v8-native-wasm-dispatch.h): while
-  // `window` keeps a nonzero value, an instruction named by `skip_site` adds 1
-  // to `skipped` in generated code and does not reach this sink.
+  // V8's skips of one stream (v8/include/v8-native-wasm-dispatch.h): while a
+  // group's window keeps a value other than 0, an instruction that `skip_site`
+  // named in that group adds 1 to a count of its isolate in generated code and
+  // does not reach this sink. While it is kNativeWasmUnobserved, none does.
+  enum class NativeWasmSkipGroup : std::uint8_t { kDocument, kWorker, kWorklet, kUnassigned };
+  static constexpr std::size_t kNativeWasmSkipGroupCount = 4;
+  static constexpr std::uint64_t kNativeWasmUnobserved = 1;
   struct NativeWasmSkipControl final {
-    std::atomic<std::uint64_t>* window = nullptr;
-    std::atomic<std::uint64_t>* skipped = nullptr;
-    // Names the instruction whose callback is running on this thread.
-    void (*skip_site)() = nullptr;
+    std::array<std::atomic<std::uint64_t>*, kNativeWasmSkipGroupCount> windows{};
+    // Names the instruction whose callback is running on this thread. The
+    // isolate's count of this stream, or null when it is not skipped.
+    const std::atomic<std::uint64_t>* (*skip_site)(NativeWasmSkipGroup) = nullptr;
   };
-  // Must call EndNativeWasmSkips(budget_epoch) on another thread after
-  // `delay_ns`, however busy this one is.
-  using NativeWasmSkipDeadline = void (*)(std::uint64_t budget_epoch,
-                                          std::uint64_t delay_ns) noexcept;
+  // Each must call its function on another thread after `delay_ns`, however
+  // busy this one is: EndNativeWasmSkips(budget_epoch), and
+  // FinishNativeWasmSampling(generation).
+  using NativeWasmTimer = void (*)(std::uint64_t argument, std::uint64_t delay_ns) noexcept;
   // Once, before the first session. Without it no instruction is skipped.
-  // Only an execution that ends as nothing but one more of its window's
-  // omitted count, for a reason that holds until the window closes, asks V8
-  // to skip its instruction. The skipped ones join that count when the window
-  // closes, so the records are the ones a call per execution would leave.
+  // In a document, only an execution that ends as nothing but one more of its
+  // window's omitted count, for a reason that holds until the window closes,
+  // asks V8 to skip its instruction. The skipped ones join that count when the
+  // window closes, so the records are the ones a call per execution would
+  // leave. In a worker or worklet no execution is ever recorded or counted: a
+  // named scope gap says so for the whole session, and each instruction is
+  // skipped from the first execution after that gap is stored. Between
+  // sessions every instruction of every isolate is skipped.
   void SetNativeWasmSkips(const NativeWasmSkipControl& br_table,
                           const NativeWasmSkipControl& call_indirect,
-                          NativeWasmSkipDeadline deadline) noexcept;
+                          NativeWasmTimer window_end,
+                          NativeWasmTimer sampling_end) noexcept;
   // The window of `budget_epoch` or its session has ended: executions call
   // again, and the first one turns the window over. Any thread.
   void EndNativeWasmSkips(std::uint64_t budget_epoch) noexcept;
+  // Sampling ends this long before a session's time limit, and the last
+  // window's omitted counts are sent this long after that: past the limit
+  // nothing is admitted, and the last window would have no count at all. A
+  // session that records every execution has no such count and no early end.
+  static constexpr std::uint64_t kNativeWasmFinalCountLeadNs = 250'000'000;
+  static constexpr std::uint64_t kNativeWasmFinalCountSettleNs = 10'000'000;
+  void FinishNativeWasmSampling(std::uint64_t generation) noexcept;
   // Published by the next SetEmitters. Empty lists and zero caps pace only
   // by the window budgets. Invalid policies are ignored.
   void SetNativeWasmSampleBudgetPolicy(const NativeWasmSampleBudgetPolicy& policy) noexcept;
@@ -447,18 +463,19 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   using NativeWasmLimitProbe = void (*)() noexcept;
   void SetNativeWasmLimitProbe(NativeWasmLimitProbe probe) noexcept;
   void ProbeNativeWasmLimits() const noexcept;
-  // Host-visible Wasm call ledger. Entry and exit stay paired after a
-  // window's outcome budget is spent; that budget only refuses records.
+  // Execution outcomes of the Wasm calls from the host. V8 numbers each such
+  // call in generated code, recorded or not, and calls nothing for it; this
+  // sink keeps what it knows of the one open on a thread, from the first
+  // sample it keeps in it. A window's outcome budget only refuses records.
   // These never call the frame-id provider or allocate V8 handles.
   void SetNativeWasmExecutionEmitter(NativeWasmExecutionEmitter emitter) noexcept;
   [[nodiscard]] bool IsNativeWasmExecutionEnabled() const noexcept;
-  // True when this call opened a new host-visible ledger entry. A nested
-  // frame or an outermost tail callee returns false.
-  bool NoteWasmHostCallEntered(bool outermost,
-                               bool function_known,
-                               std::uint32_t function_index) noexcept;
-  void NoteWasmHostCallReturned() noexcept;
-  void NoteWasmTailCall() noexcept;
+  // The number of the host call this thread is in, or 0 (v8::CurrentWasmHostCall),
+  // and the same after starting one if there is none (v8::EnsureWasmHostCall).
+  // Without them no outcome is recorded.
+  using NativeWasmHostCallNumber = std::uint64_t (*)();
+  void SetNativeWasmHostCalls(NativeWasmHostCallNumber current,
+                              NativeWasmHostCallNumber ensure) noexcept;
   [[nodiscard]] NativeWasmExecutionHeartbeat PollWasmExecutionHeartbeat() noexcept;
   // Nanoseconds until this thread's open call should be forced into a stack
   // check, or kNativeWasmExecutionNoNudge when it has nothing pending.
@@ -474,11 +491,11 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   // call leaves the request for a thread that has one. Replacing the
   // configuration clears it.
   void RequestWasmExecutionInterrupt() noexcept;
-  // Whether this thread has a host call open in the current configuration,
-  // the only case ReportWasmTrap records, so a trap without one converts no
+  // Whether this thread is in a host call while outcomes are recorded, the
+  // only case ReportWasmTrap records, so a trap without one converts no
   // document URL. Allocates nothing and takes no lock.
   [[nodiscard]] bool IsWasmHostCallOpen() const noexcept;
-  // Closes the open host call. Unknown function or offset must be passed
+  // V8 closes the host call after this. Unknown function or offset must be passed
   // with the known flag clear and the integer 0; a nonzero unknown is refused.
   void ReportWasmTrap(NativeWasmExecutionReason reason,
                       NativeWasmExecutionBounds bounds,
@@ -932,18 +949,27 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                      std::uint64_t budget_epoch,
                                      std::atomic<std::uint64_t>& capped) noexcept;
   // One stream's use of V8's skips. The control is set once, before
-  // native_wasm_skip_deadline_ publishes it.
+  // native_wasm_window_end_ publishes it.
   struct NativeWasmSkips {
     NativeWasmSkipControl control{};
+    // The count of the isolate that runs the document; null before its first
+    // skip. It lives as long as the process.
+    std::atomic<const std::atomic<std::uint64_t>*> skipped{nullptr};
     // The budget epoch whose skips are open or were last open.
     std::atomic<std::uint64_t> epoch{0};
-    // The part of *control.skipped already in an omitted count.
+    // The part of *skipped already in an omitted count.
     std::atomic<std::uint64_t> counted{0};
   };
   void SkipNativeWasmSite(NativeWasmSkips& skips,
                           const VmAdmission& admission,
                           std::uint64_t budget_epoch,
                           NativeWasmOmission reason) noexcept;
+  // An execution in a worker or worklet whose scope gap is stored.
+  void SkipNativeWasmScope(bool call_indirect,
+                           NativeWasmScopeGap gap,
+                           std::uint64_t generation) noexcept;
+  // Every window of both streams: 0, or kNativeWasmUnobserved.
+  void SetNativeWasmObserved(bool observed) noexcept;
   void CloseNativeWasmSkips() noexcept;
   static void CloseNativeWasmSkips(NativeWasmSkips& skips) noexcept;
   // The skips of `budget_epoch` not counted yet.
@@ -1127,7 +1153,10 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   NativeWasmOverflowAccount native_wasm_indirect_overflow_{};
   NativeWasmSkips native_wasm_skips_{};
   NativeWasmSkips native_wasm_indirect_skips_{};
-  std::atomic<NativeWasmSkipDeadline> native_wasm_skip_deadline_{nullptr};
+  std::atomic<NativeWasmTimer> native_wasm_window_end_{nullptr};
+  std::atomic<NativeWasmTimer> native_wasm_sampling_end_{nullptr};
+  // When br_table and call_indirect sampling ends in this configuration.
+  std::atomic<std::uint64_t> native_wasm_sampling_ends_ns_{0};
   // The newest budget epoch that has a deadline, and the newest whose
   // deadline has passed. Skips open only between the two.
   std::atomic<std::uint64_t> native_wasm_skip_armed_epoch_{0};
@@ -1169,6 +1198,8 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                          std::span<const std::uint8_t> module_bytes) noexcept;
   std::atomic<NativeWasmExecutionEmitter> native_wasm_execution_emitter_{nullptr};
   std::atomic<NativeWasmExecutionNudge> native_wasm_execution_nudge_{nullptr};
+  std::atomic<NativeWasmHostCallNumber> native_wasm_current_host_call_{nullptr};
+  std::atomic<NativeWasmHostCallNumber> native_wasm_ensure_host_call_{nullptr};
   std::atomic<std::uint64_t> native_wasm_execution_window_claims_{0};
   // Per budget epoch, like native_wasm_gap_epochs_: input, a full window, and
   // a module the artifact credit cannot take.

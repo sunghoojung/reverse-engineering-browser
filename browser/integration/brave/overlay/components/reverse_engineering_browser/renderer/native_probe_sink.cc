@@ -1705,7 +1705,22 @@ void NativeProbeSink::SetEmitters(const NativeRendererProbeEmitter emitter,
   runtime_buffer_gate_.store(
       active && (category_mask & NativeProbeCategoryMask(NativeProbeCategory::kVm)) != 0 ? 1 : 0,
       std::memory_order_relaxed);
-  config_generation_.fetch_add(1, std::memory_order_release);
+  // Steps are observed again before the generation that admits them is even.
+  constexpr auto wasm_categories = NativeProbeCategoryMask(NativeProbeCategory::kVm) |
+                                   NativeProbeCategoryMask(NativeProbeCategory::kArtifact);
+  const bool samples_wasm = active && (category_mask & wasm_categories) == wasm_categories;
+  SetNativeWasmObserved(samples_wasm);
+  const auto now = MonotonicTimeNs();
+  const auto remaining = expires_at_monotonic_ns > now ? expires_at_monotonic_ns - now : 0;
+  const auto sampling_end = native_wasm_sampling_end_.load(std::memory_order_acquire);
+  const bool counts_last =
+      samples_wasm && sampling_end && !native_wasm_budget_policy_.every_record && remaining != 0;
+  const auto lead = counts_last ? std::min(kNativeWasmFinalCountLeadNs, remaining / 2) : 0;
+  native_wasm_sampling_ends_ns_.store(active ? expires_at_monotonic_ns - lead : 0,
+                                      std::memory_order_relaxed);
+  const auto generation = config_generation_.fetch_add(1, std::memory_order_release) + 1;
+  if (counts_last)
+    sampling_end(generation, remaining - lead + std::min(kNativeWasmFinalCountSettleNs, lead / 2));
 }
 
 bool NativeProbeSink::CanAdmitEvent(const NativeProbeEvent& event,
@@ -3693,22 +3708,31 @@ bool NativeProbeSink::NoteNativeWasmOverflowOmitted(NativeWasmOverflowAccount& a
 
 void NativeProbeSink::SetNativeWasmSkips(const NativeWasmSkipControl& br_table,
                                          const NativeWasmSkipControl& call_indirect,
-                                         const NativeWasmSkipDeadline deadline) noexcept {
-  if (!br_table.window || !br_table.skipped || !br_table.skip_site || !call_indirect.window ||
-      !call_indirect.skipped || !call_indirect.skip_site || !deadline ||
-      native_wasm_skip_deadline_.load(std::memory_order_acquire))
+                                         const NativeWasmTimer window_end,
+                                         const NativeWasmTimer sampling_end) noexcept {
+  const auto complete = [](const NativeWasmSkipControl& control) {
+    return control.skip_site && std::ranges::all_of(control.windows, [](const auto* const window) {
+             return window != nullptr;
+           });
+  };
+  if (!complete(br_table) || !complete(call_indirect) || !window_end || !sampling_end ||
+      native_wasm_window_end_.load(std::memory_order_acquire))
     return;
   native_wasm_skips_.control = br_table;
   native_wasm_indirect_skips_.control = call_indirect;
-  native_wasm_skip_deadline_.store(deadline, std::memory_order_release);
+  native_wasm_sampling_end_.store(sampling_end, std::memory_order_relaxed);
+  native_wasm_window_end_.store(window_end, std::memory_order_release);
+  // Set before the first session: until it starts nobody observes.
+  if (session_id_.load(std::memory_order_acquire) == 0)
+    SetNativeWasmObserved(false);
 }
 
 void NativeProbeSink::SkipNativeWasmSite(NativeWasmSkips& skips,
                                          const VmAdmission& admission,
                                          const std::uint64_t budget_epoch,
                                          const NativeWasmOmission reason) noexcept {
-  const auto deadline = native_wasm_skip_deadline_.load(std::memory_order_acquire);
-  if (!deadline)
+  const auto window_end = native_wasm_window_end_.load(std::memory_order_acquire);
+  if (!window_end)
     return;
   switch (reason) {
     case NativeWasmOmission::kBudget:
@@ -3725,7 +3749,9 @@ void NativeProbeSink::SkipNativeWasmSite(NativeWasmSkips& skips,
     case NativeWasmOmission::kModuleBacklog:
       return;  // The next execution of the site may be kept.
   }
-  if (skips.control.window->load(std::memory_order_acquire) == 0) {
+  constexpr auto kGroup = NativeWasmSkipGroup::kDocument;
+  auto* const shared = skips.control.windows[static_cast<std::size_t>(kGroup)];
+  if (shared->load(std::memory_order_acquire) == 0) {
     auto armed = native_wasm_skip_armed_epoch_.load(std::memory_order_acquire);
     if (armed > budget_epoch)
       return;
@@ -3734,19 +3760,20 @@ void NativeProbeSink::SkipNativeWasmSite(NativeWasmSkips& skips,
       const auto now = MonotonicTimeNs();
       const auto ends = std::min(native_wasm_window_started_ns_.load(std::memory_order_acquire) +
                                      kNativeWasmSampleWindowNs,
-                                 expires_at_monotonic_ns_.load(std::memory_order_relaxed));
-      deadline(budget_epoch, ends > now ? ends - now : 0);
+                                 native_wasm_sampling_ends_ns_.load(std::memory_order_relaxed));
+      window_end(budget_epoch, ends > now ? ends - now : 0);
     }
     if (skips.epoch.load(std::memory_order_acquire) != budget_epoch) {
-      // Skips that arrived after their own window closed belong to none.
-      skips.counted.store(skips.control.skipped->load(std::memory_order_relaxed),
-                          std::memory_order_relaxed);
+      // Skips that arrived after their own window closed belong to none, and so
+      // do those of the time between two sessions.
+      if (const auto* const skipped = skips.skipped.load(std::memory_order_acquire))
+        skips.counted.store(skipped->load(std::memory_order_relaxed), std::memory_order_relaxed);
       skips.epoch.store(budget_epoch, std::memory_order_release);
     }
     const auto window = native_wasm_skip_next_window_.fetch_add(1, std::memory_order_relaxed);
     if (window > std::numeric_limits<std::uint32_t>::max())
       return;
-    skips.control.window->store(window << 32, std::memory_order_seq_cst);
+    shared->store(window << 32, std::memory_order_seq_cst);
     // Whoever ends the window or the configuration changes one of these before
     // it stores 0, so either the change is seen here or that 0 comes later.
     if (native_wasm_skip_ended_epoch_.load(std::memory_order_seq_cst) >= budget_epoch ||
@@ -3756,17 +3783,69 @@ void NativeProbeSink::SkipNativeWasmSite(NativeWasmSkips& skips,
       return;
     }
   }
-  skips.control.skip_site();
+  const auto* const skipped = skips.control.skip_site(kGroup);
+  // The first skip of the document's isolate. What it counted before is none
+  // of this window's.
+  if (skipped && skips.skipped.load(std::memory_order_acquire) != skipped) {
+    skips.counted.store(skipped->load(std::memory_order_relaxed), std::memory_order_relaxed);
+    skips.skipped.store(skipped, std::memory_order_release);
+  }
+}
+
+void NativeProbeSink::SkipNativeWasmScope(const bool call_indirect,
+                                          const NativeWasmScopeGap gap,
+                                          const std::uint64_t generation) noexcept {
+  if (!native_wasm_window_end_.load(std::memory_order_acquire) ||
+      (gap != NativeWasmScopeGap::kWorker && gap != NativeWasmScopeGap::kWorklet))
+    return;
+  // One gap covers every worker of this process for this configuration, so
+  // one window does too. A worklet has its own gap.
+  const auto group = gap == NativeWasmScopeGap::kWorker ? NativeWasmSkipGroup::kWorker
+                                                        : NativeWasmSkipGroup::kWorklet;
+  const auto& control = (call_indirect ? native_wasm_indirect_skips_ : native_wasm_skips_).control;
+  auto* const shared = control.windows[static_cast<std::size_t>(group)];
+  std::uint64_t seen = shared->load(std::memory_order_acquire);
+  if (seen == 0) {
+    const auto next = native_wasm_skip_next_window_.fetch_add(1, std::memory_order_relaxed);
+    if (next > std::numeric_limits<std::uint32_t>::max())
+      return;
+    std::uint64_t window = next << 32;
+    // Another worker may open it first.
+    shared->compare_exchange_strong(seen, window, std::memory_order_seq_cst);
+    // SetEmitters turns the generation odd before it closes every window, so
+    // either that is seen here or its store comes later.
+    if (config_generation_.load(std::memory_order_seq_cst) != generation) {
+      shared->compare_exchange_strong(window, 0, std::memory_order_seq_cst);
+      return;
+    }
+  }
+  static_cast<void>(control.skip_site(group));
+}
+
+void NativeProbeSink::SetNativeWasmObserved(const bool observed) noexcept {
+  if (!native_wasm_window_end_.load(std::memory_order_acquire))
+    return;
+  for (const NativeWasmSkips* const skips : {&native_wasm_skips_, &native_wasm_indirect_skips_}) {
+    for (auto* const window : skips->control.windows)
+      window->store(observed ? 0 : kNativeWasmUnobserved, std::memory_order_seq_cst);
+  }
 }
 
 // static
 void NativeProbeSink::CloseNativeWasmSkips(NativeWasmSkips& skips) noexcept {
-  if (skips.control.window)
-    skips.control.window->store(0, std::memory_order_seq_cst);
+  auto* const window =
+      skips.control.windows[static_cast<std::size_t>(NativeWasmSkipGroup::kDocument)];
+  if (!window)
+    return;
+  // Between sessions the timer of the last one has nothing to end.
+  auto open = window->load(std::memory_order_seq_cst);
+  while (open != 0 && open != kNativeWasmUnobserved &&
+         !window->compare_exchange_weak(open, 0, std::memory_order_seq_cst)) {
+  }
 }
 
 void NativeProbeSink::CloseNativeWasmSkips() noexcept {
-  if (!native_wasm_skip_deadline_.load(std::memory_order_acquire))
+  if (!native_wasm_window_end_.load(std::memory_order_acquire))
     return;
   CloseNativeWasmSkips(native_wasm_skips_);
   CloseNativeWasmSkips(native_wasm_indirect_skips_);
@@ -3781,12 +3860,25 @@ void NativeProbeSink::EndNativeWasmSkips(const std::uint64_t budget_epoch) noexc
   CloseNativeWasmSkips();
 }
 
+void NativeProbeSink::FinishNativeWasmSampling(const std::uint64_t generation) noexcept {
+  // Sampling ended a moment ago, so no thread adds to these counts any more.
+  if (config_generation_.load(std::memory_order_acquire) != generation ||
+      MonotonicTimeNs() < native_wasm_sampling_ends_ns_.load(std::memory_order_relaxed))
+    return;
+  CloseNativeWasmSkips();
+  PublishNativeWasmOverflow(native_wasm_overflow_, native_wasm_skips_,
+                            NativeProbeType::kWasmDispatchOverflow);
+  PublishNativeWasmOverflow(native_wasm_indirect_overflow_, native_wasm_indirect_skips_,
+                            NativeProbeType::kWasmIndirectOverflow);
+}
+
 // static
 std::uint64_t NativeProbeSink::TakeNativeWasmSkipped(NativeWasmSkips& skips,
                                                      const std::uint64_t budget_epoch) noexcept {
-  if (!skips.control.skipped || skips.epoch.load(std::memory_order_acquire) != budget_epoch)
+  const auto* const count = skips.skipped.load(std::memory_order_acquire);
+  if (!count || skips.epoch.load(std::memory_order_acquire) != budget_epoch)
     return 0;
-  const auto skipped = skips.control.skipped->load(std::memory_order_relaxed);
+  const auto skipped = count->load(std::memory_order_relaxed);
   auto counted = skips.counted.load(std::memory_order_relaxed);
   while (counted < skipped) {
     if (skips.counted.compare_exchange_weak(counted, skipped, std::memory_order_relaxed))
@@ -4035,10 +4127,10 @@ bool NativeProbeSink::IsNativeWasmDispatchEnabled() const noexcept {
   const auto categories = category_mask_.load(std::memory_order_relaxed);
   constexpr auto required = NativeProbeCategoryMask(NativeProbeCategory::kVm) |
                             NativeProbeCategoryMask(NativeProbeCategory::kArtifact);
-  const bool active = (categories & required) == required &&
-                      session_id_.load(std::memory_order_relaxed) != 0 &&
-                      emitter_.load(std::memory_order_relaxed) != nullptr &&
-                      MonotonicTimeNs() < expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+  const bool active =
+      (categories & required) == required && session_id_.load(std::memory_order_relaxed) != 0 &&
+      emitter_.load(std::memory_order_relaxed) != nullptr &&
+      MonotonicTimeNs() < native_wasm_sampling_ends_ns_.load(std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_acquire);
   return active && config_generation_.load(std::memory_order_acquire) == generation &&
          native_wasm_budget_epoch_.load(std::memory_order_acquire) == epoch;
@@ -4309,10 +4401,10 @@ bool NativeProbeSink::IsNativeWasmIndirectEnabled() const noexcept {
   const auto categories = category_mask_.load(std::memory_order_relaxed);
   constexpr auto required = NativeProbeCategoryMask(NativeProbeCategory::kVm) |
                             NativeProbeCategoryMask(NativeProbeCategory::kArtifact);
-  const bool active = (categories & required) == required &&
-                      session_id_.load(std::memory_order_relaxed) != 0 &&
-                      emitter_.load(std::memory_order_relaxed) != nullptr &&
-                      MonotonicTimeNs() < expires_at_monotonic_ns_.load(std::memory_order_relaxed);
+  const bool active =
+      (categories & required) == required && session_id_.load(std::memory_order_relaxed) != 0 &&
+      emitter_.load(std::memory_order_relaxed) != nullptr &&
+      MonotonicTimeNs() < native_wasm_sampling_ends_ns_.load(std::memory_order_relaxed);
   std::atomic_thread_fence(std::memory_order_acquire);
   return active && config_generation_.load(std::memory_order_acquire) == generation &&
          native_wasm_budget_epoch_.load(std::memory_order_acquire) == epoch;
@@ -4399,10 +4491,15 @@ bool NativeProbeSink::NoteNativeWasmScopeGap(const bool call_indirect,
       auto claimed = admission.generation - 1;
       slot.compare_exchange_strong(claimed, retained ? admission.generation : previous,
                                    std::memory_order_acq_rel);
+      if (retained)
+        SkipNativeWasmScope(call_indirect, gap, admission.generation);
       return retained;
     }
   }
-  return previous == admission.generation;
+  if (previous != admission.generation)
+    return false;
+  SkipNativeWasmScope(call_indirect, gap, admission.generation);
+  return true;
 }
 void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation observation) noexcept {
   if (!IsNativeWasmIndirectEnabled())
@@ -4536,16 +4633,14 @@ void NativeProbeSink::RecordNativeWasmIndirect(NativeWasmIndirectObservation obs
 
 namespace {
 
+// What this sink knows of one host call: from the first sample it keeps in it.
 struct WasmHostCall {
   std::uint64_t generation = 0;
-  std::uint32_t depth = 0;
-  std::uint32_t invocation_id = 0;
-  std::uint64_t opened_at_ns = 0;
+  // V8's number of the call; 0 when this holds none.
+  std::uint64_t number = 0;
+  std::uint64_t first_noted_ns = 0;
   bool still_emitted = false;
-  bool tail_pending = false;
   bool has_site = false;
-  bool entry_function_known = false;
-  std::uint32_t entry_function = 0;
   std::uint32_t site_function = 0;
   std::uint32_t site_offset = 0;
   std::uint32_t site_sample = 0;
@@ -4559,52 +4654,44 @@ struct WasmHostCall {
   // The site's document URL; empty when none. Cleared, not freed, so its
   // capacity serves the thread's later calls.
   std::string url;
-  // The thread's next invocation ID; CloseHostCall keeps it.
-  std::uint32_t next_invocation_id = 1;
 };
 
-// Null on a thread that never opened a host call while capture was active.
+// Null on a thread that noted no host call while capture was active.
 WasmHostCall* FindHostCall() noexcept {
   SinkThreadState* const state = FindSinkThreadState();
   return state ? state->wasm.get() : nullptr;
 }
 
-// Made by the first host call a thread opens while capture is active.
-WasmHostCall& EnsureHostCall() {
-  SinkThreadState& state = EnsureSinkThreadState();
-  if (!state.wasm) {
-    state.wasm = std::make_unique<WasmHostCall>();
-  }
-  return *state.wasm;
-}
-
-void CloseHostCall(WasmHostCall& call) noexcept {
+void ForgetHostCall(WasmHostCall& call) noexcept {
   // Field clears, not a value assignment: this runs on the Wasm thread.
-  call.depth = 0;
-  call.invocation_id = 0;
+  call.number = 0;
   call.still_emitted = false;
-  call.tail_pending = false;
   call.has_site = false;
-  call.entry_function_known = false;
-  call.entry_function = 0;
   call.url.clear();
 }
 
-void OpenHostCall(WasmHostCall& call,
-                  const std::uint64_t generation,
-                  const std::uint64_t now,
-                  const bool function_known,
-                  const std::uint32_t function_index) noexcept {
-  auto& next = call.next_invocation_id;
-  const std::uint32_t id = next == 0 ? 1U : next;
-  next = id == 0xffffffffu ? 1U : id + 1U;
-  CloseHostCall(call);
-  call.generation = generation;
-  call.depth = 1;
-  call.invocation_id = id;
-  call.opened_at_ns = now;
-  call.entry_function_known = function_known;
-  call.entry_function = function_known ? function_index : 0;
+// This thread's notes on the host call `number`, begun now unless it already
+// holds that call. A call that ended without a trap leaves its notes to the
+// next one, whose number is another.
+WasmHostCall& EnsureHostCall(const std::uint64_t generation,
+                             const std::uint64_t number,
+                             const std::uint64_t now) {
+  SinkThreadState& state = EnsureSinkThreadState();
+  if (!state.wasm)
+    state.wasm = std::make_unique<WasmHostCall>();
+  WasmHostCall& call = *state.wasm;
+  if (call.number != number || call.generation != generation) {
+    ForgetHostCall(call);
+    call.generation = generation;
+    call.number = number;
+    call.first_noted_ns = now;
+  }
+  return call;
+}
+
+// The record has 32 bits, and 0 is no call.
+std::uint32_t WasmInvocationId(const std::uint64_t number) noexcept {
+  return static_cast<std::uint32_t>((number - 1) % 0xffffffffULL) + 1;
 }
 
 }  // namespace
@@ -4614,8 +4701,6 @@ void NativeProbeSink::SetNativeWasmExecutionEmitter(NativeWasmExecutionEmitter e
 }
 
 bool NativeProbeSink::IsNativeWasmExecutionEnabled() const noexcept {
-  // Entry and exit keep using this after the outcome budget is spent, so the
-  // depth stays paired. The budget is enforced when a record is emitted.
   // Do not call the frame-id provider: Blink's implementation re-enters V8.
   const auto generation = config_generation_.load(std::memory_order_acquire);
   if (generation == 0 || (generation & 1U) != 0 ||
@@ -4682,80 +4767,10 @@ bool NativeProbeSink::NoteNativeWasmExecutionOmission(const VmAdmission& admissi
   return previous == budget_epoch;
 }
 
-bool NativeProbeSink::NoteWasmHostCallEntered(const bool outermost,
-                                              const bool function_known,
-                                              std::uint32_t function_index) noexcept {
-  // A call left open by an earlier configuration stays until the next use
-  // while capture is active: every reader compares its generation first.
-  if (!IsNativeWasmExecutionEnabled())
-    return false;
-  auto& call = EnsureHostCall();
-  const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.depth != 0 && call.generation != generation)
-    CloseHostCall(call);
-  if (!function_known)
-    function_index = 0;
-  if (!outermost) {
-    if (call.depth == 0) {
-      OpenHostCall(call, generation, MonotonicTimeNs(), function_known, function_index);
-      return true;
-    }
-    if (call.depth != 0xffffffffu) {
-      ++call.depth;
-      call.tail_pending = false;
-    }
-    return false;
-  }
-  // A tail call replaced the outermost frame. The callee's prologue sees a
-  // non-Wasm caller while this host call is still the one that entered.
-  if (call.depth != 0 && call.tail_pending) {
-    call.tail_pending = false;
-    return false;
-  }
-  if (call.depth != 0)
-    CloseHostCall(call);
-  OpenHostCall(call, generation, MonotonicTimeNs(), function_known, function_index);
-  return true;
-}
-
-void NativeProbeSink::NoteWasmHostCallReturned() noexcept {
-  if (!IsNativeWasmExecutionEnabled())
-    return;
-  WasmHostCall* const open = FindHostCall();
-  if (!open)
-    return;
-  auto& call = *open;
-  const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.generation != generation) {
-    CloseHostCall(call);
-    return;
-  }
-  if (call.depth == 0)
-    return;
-  --call.depth;
-  call.tail_pending = false;
-  if (call.depth == 0)
-    CloseHostCall(call);
-}
-
-void NativeProbeSink::NoteWasmTailCall() noexcept {
-  if (!IsNativeWasmExecutionEnabled())
-    return;
-  WasmHostCall* const open = FindHostCall();
-  if (!open)
-    return;
-  auto& call = *open;
-  const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.generation != generation) {
-    CloseHostCall(call);
-    return;
-  }
-  if (call.depth > 1) {
-    --call.depth;
-    return;
-  }
-  if (call.depth == 1)
-    call.tail_pending = true;
+void NativeProbeSink::SetNativeWasmHostCalls(const NativeWasmHostCallNumber current,
+                                             const NativeWasmHostCallNumber ensure) noexcept {
+  native_wasm_current_host_call_.store(current, std::memory_order_release);
+  native_wasm_ensure_host_call_.store(ensure, std::memory_order_release);
 }
 
 void NativeProbeSink::NoteWasmInstrumentedSite(const std::uint64_t generation,
@@ -4773,12 +4788,12 @@ void NativeProbeSink::NoteWasmInstrumentedSite(const std::uint64_t generation,
   if (!IsNativeWasmExecutionEnabled() || source_url.empty() ||
       source_url.size() > kNativeArtifactMaxUrlBytes)
     return;
-  auto& call = EnsureHostCall();
-  if (call.depth != 0 && call.generation != generation)
-    CloseHostCall(call);
-  // No prologue was reported. The deadline starts at this instruction.
-  if (call.depth == 0 || call.generation != generation)
-    OpenHostCall(call, generation, MonotonicTimeNs(), true, function_index);
+  // One that ran on after a call from inside it had ended has no number yet.
+  const auto ensure = native_wasm_ensure_host_call_.load(std::memory_order_acquire);
+  const std::uint64_t number = ensure ? ensure() : 0;
+  if (number == 0)
+    return;
+  auto& call = EnsureHostCall(generation, number, MonotonicTimeNs());
   call.has_site = true;
   call.site_function = function_index;
   call.site_offset = module_byte_offset;
@@ -4815,7 +4830,7 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
     return false;
   admission.frame_id = frame_id;
   const WasmHostCall* const open = FindHostCall();
-  if (!open || open->invocation_id == 0 || open->generation != admission.generation)
+  if (!open || open->number == 0 || open->generation != admission.generation)
     return false;
   const auto& call = *open;
   NativeWasmExecutionObservation observation;
@@ -4830,7 +4845,7 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
   observation.execution_context_id = execution_context_id;
   observation.document_token_high = document_token_high;
   observation.document_token_low = document_token_low;
-  observation.invocation_id = call.invocation_id;
+  observation.invocation_id = WasmInvocationId(call.number);
   observation.function_index = function_index;
   observation.module_byte_offset = module_byte_offset;
   observation.related_sample_index = related_sample;
@@ -4893,9 +4908,8 @@ bool NativeProbeSink::EmitWasmExecution(const NativeWasmExecutionKind kind,
 }
 
 bool NativeProbeSink::IsWasmHostCallOpen() const noexcept {
-  const WasmHostCall* const call = FindHostCall();
-  return call && call->depth != 0 &&
-         call->generation == config_generation_.load(std::memory_order_acquire);
+  const auto current = native_wasm_current_host_call_.load(std::memory_order_acquire);
+  return current && IsNativeWasmExecutionEnabled() && current() != 0;
 }
 
 void NativeProbeSink::ReportWasmTrap(const NativeWasmExecutionReason reason,
@@ -4910,16 +4924,12 @@ void NativeProbeSink::ReportWasmTrap(const NativeWasmExecutionReason reason,
                                      const std::uint64_t document_token_high,
                                      const std::uint64_t document_token_low,
                                      const std::span<const std::uint8_t> module_bytes) noexcept {
-  WasmHostCall* const open = FindHostCall();
-  if (!open)
+  const auto current = native_wasm_current_host_call_.load(std::memory_order_acquire);
+  const std::uint64_t number = current ? current() : 0;
+  if (number == 0 || !IsNativeWasmExecutionEnabled())
     return;
-  auto& call = *open;
-  const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.depth == 0 || call.generation != generation) {
-    if (call.generation != generation)
-      CloseHostCall(call);
-    return;
-  }
+  auto& call =
+      EnsureHostCall(config_generation_.load(std::memory_order_acquire), number, MonotonicTimeNs());
   const bool stashed = !call.url.empty();
   const auto stream = call.has_site ? call.site_stream : NativeWasmExecutionStream::kNone;
   const auto sample = call.has_site ? call.site_sample : kNativeWasmExecutionNoSample;
@@ -4931,24 +4941,23 @@ void NativeProbeSink::ReportWasmTrap(const NativeWasmExecutionReason reason,
       stashed ? call.document_token_high : document_token_high,
       stashed ? call.document_token_low : document_token_low, call.has_site ? call.js_state : 0,
       call.has_site ? call.js_id : 0, module_bytes));
-  CloseHostCall(call);
+  ForgetHostCall(call);
 }
 
 std::uint64_t NativeProbeSink::WasmExecutionNudgeDelayNs() const noexcept {
   constexpr std::uint64_t kRetryNs = 50'000'000ULL;
-  const WasmHostCall* const open = FindHostCall();
-  if (!open)
+  const WasmHostCall* const noted = FindHostCall();
+  if (!noted || !noted->has_site || noted->still_emitted || !IsWasmHostCallOpen())
     return kNativeWasmExecutionNoNudge;
-  const auto& call = *open;
-  if (call.depth == 0 || !call.has_site || call.still_emitted || call.url.empty())
-    return kNativeWasmExecutionNoNudge;
-  const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.generation != generation || !IsNativeWasmExecutionEnabled())
+  const auto& call = *noted;
+  const auto current = native_wasm_current_host_call_.load(std::memory_order_acquire);
+  if (call.number != current() ||
+      call.generation != config_generation_.load(std::memory_order_acquire))
     return kNativeWasmExecutionNoNudge;
   const auto now = MonotonicTimeNs();
-  if (now < call.opened_at_ns)
+  if (now < call.first_noted_ns)
     return kNativeWasmExecutionNoNudge;
-  const auto elapsed = now - call.opened_at_ns;
+  const auto elapsed = now - call.first_noted_ns;
   if (elapsed >= kNativeWasmExecutionDeadlineNs)
     return kRetryNs;
   return kNativeWasmExecutionDeadlineNs - elapsed;
@@ -4959,52 +4968,44 @@ void NativeProbeSink::SetNativeWasmExecutionNudge(const NativeWasmExecutionNudge
 }
 
 NativeWasmExecutionHeartbeat NativeProbeSink::PollWasmExecutionHeartbeat() noexcept {
-  WasmHostCall* const open = FindHostCall();
-  if (!open)
+  // Consume a request only on a thread that is inside a host call. Another
+  // isolate's stack check must not drop it.
+  if (!IsWasmHostCallOpen())
     return NativeWasmExecutionHeartbeat::kContinue;
-  auto& call = *open;
+  const auto current = native_wasm_current_host_call_.load(std::memory_order_acquire);
   const auto generation = config_generation_.load(std::memory_order_acquire);
-  if (call.depth != 0 && call.generation != generation)
-    CloseHostCall(call);
-  // Consume only on a thread that is inside the requested configuration's
-  // call. Another isolate's stack check must not drop the request.
-  const auto requested = wasm_execution_interrupt_generation_.load(std::memory_order_acquire);
-  if (requested != 0 && requested == generation && call.depth != 0 &&
-      call.generation == generation) {
-    auto expected = requested;
-    if (wasm_execution_interrupt_generation_.compare_exchange_strong(expected, 0,
-                                                                     std::memory_order_acq_rel)) {
-      const bool function_known = call.has_site || call.entry_function_known;
-      const std::uint32_t function = call.has_site ? call.site_function : call.entry_function;
-      const bool offset_known = call.has_site;
-      const std::uint32_t offset = offset_known ? call.site_offset : 0;
-      const auto stream = call.has_site ? call.site_stream : NativeWasmExecutionStream::kNone;
-      const auto sample = call.has_site ? call.site_sample : kNativeWasmExecutionNoSample;
-      if (!call.url.empty()) {
-        static_cast<void>(EmitWasmExecution(
-            NativeWasmExecutionKind::kTrap, NativeWasmExecutionReason::kInterrupt,
-            NativeWasmExecutionBounds::kNone, function_known, function, offset_known, offset,
-            stream, sample, call.execution_context_id, call.frame_id, call.url,
-            call.document_token_high, call.document_token_low, call.has_site ? call.js_state : 0,
-            call.has_site ? call.js_id : 0, {}));
-      }
-      CloseHostCall(call);
-      return NativeWasmExecutionHeartbeat::kInterrupt;
+  WasmHostCall* const noted = FindHostCall();
+  // Without a kept sample there is no document to name in a record.
+  const bool known =
+      noted && noted->has_site && noted->number == current() && noted->generation == generation;
+  const auto emit = [&](const NativeWasmExecutionKind kind,
+                        const NativeWasmExecutionReason reason) {
+    const auto& call = *noted;
+    static_cast<void>(EmitWasmExecution(
+        kind, reason, NativeWasmExecutionBounds::kNone, true, call.site_function, true,
+        call.site_offset, call.site_stream, call.site_sample, call.execution_context_id,
+        call.frame_id, call.url, call.document_token_high, call.document_token_low, call.js_state,
+        call.js_id, {}));
+  };
+  auto requested = wasm_execution_interrupt_generation_.load(std::memory_order_acquire);
+  if (requested != 0 && requested == generation &&
+      wasm_execution_interrupt_generation_.compare_exchange_strong(requested, 0,
+                                                                   std::memory_order_acq_rel)) {
+    if (known) {
+      emit(NativeWasmExecutionKind::kTrap, NativeWasmExecutionReason::kInterrupt);
+      ForgetHostCall(*noted);
     }
+    // V8 closes the call and throws.
+    return NativeWasmExecutionHeartbeat::kInterrupt;
   }
-  if (call.depth == 0 || !call.has_site || call.still_emitted || call.url.empty() ||
-      !IsNativeWasmExecutionEnabled())
+  if (!known || noted->still_emitted)
     return NativeWasmExecutionHeartbeat::kContinue;
   const auto now = MonotonicTimeNs();
-  if (now < call.opened_at_ns || now - call.opened_at_ns < kNativeWasmExecutionDeadlineNs)
+  if (now < noted->first_noted_ns || now - noted->first_noted_ns < kNativeWasmExecutionDeadlineNs)
     return NativeWasmExecutionHeartbeat::kContinue;
-  static_cast<void>(EmitWasmExecution(
-      NativeWasmExecutionKind::kStillExecuting, NativeWasmExecutionReason::kUnknown,
-      NativeWasmExecutionBounds::kNone, true, call.site_function, true, call.site_offset,
-      call.site_stream, call.site_sample, call.execution_context_id, call.frame_id, call.url,
-      call.document_token_high, call.document_token_low, call.js_state, call.js_id, {}));
+  emit(NativeWasmExecutionKind::kStillExecuting, NativeWasmExecutionReason::kUnknown);
   // One attempt. A refused record already filled its gap or its sequence slot.
-  call.still_emitted = true;
+  noted->still_emitted = true;
   return NativeWasmExecutionHeartbeat::kContinue;
 }
 

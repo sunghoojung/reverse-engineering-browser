@@ -74,8 +74,10 @@ constexpr TimeDelta Milliseconds(const std::int64_t value) {
 // Rounded up: a task never runs before its time.
 // The exact value stays readable for a test that keeps nanoseconds.
 inline std::atomic<std::int64_t> test_nanoseconds{0};
+inline thread_local std::int64_t test_thread_nanoseconds{0};
 inline TimeDelta Nanoseconds(const std::int64_t value) {
   test_nanoseconds = value;
+  test_thread_nanoseconds = value;
   return {(value + 999'999) / 1'000'000};
 }
 // A thread's id is 1 unless a test says otherwise, so one test can play both
@@ -360,25 +362,37 @@ inline TimeTicks operator+(TimeTicks ticks, const TimeDelta delta) {
 // the thread that runs them, whatever the posting thread is doing.
 struct TestIoTaskRunner {
   inline static std::mutex lock;
-  inline static std::vector<std::pair<std::int64_t, OnceClosure>> tasks;
+  struct Task {
+    std::int64_t delay_ms;
+    // In exact nanoseconds: the delay was made on this thread just before.
+    std::int64_t due_ns;
+    OnceClosure run;
+  };
+  inline static std::vector<Task> tasks;
   const TestIoTaskRunner* operator->() const { return this; }
   bool PostDelayedTask(Location, OnceClosure task, const TimeDelta delay) const {
     const std::lock_guard<std::mutex> hold(lock);
-    tasks.emplace_back(delay.InMilliseconds(), std::move(task));
+    tasks.push_back(
+        {delay.InMilliseconds(), test_now_ns.load() + test_thread_nanoseconds, std::move(task)});
     return true;
   }
 };
-// Returns the delay of each task it ran.
-inline std::vector<std::int64_t> RunIoTasks() {
-  std::vector<std::pair<std::int64_t, OnceClosure>> due;
+// Runs every task, or those whose time has come. Returns the delay of each.
+inline std::vector<std::int64_t> RunIoTasks(const bool only_due = false) {
+  std::vector<TestIoTaskRunner::Task> due;
   {
     const std::lock_guard<std::mutex> hold(TestIoTaskRunner::lock);
-    due.swap(TestIoTaskRunner::tasks);
+    auto& tasks = TestIoTaskRunner::tasks;
+    const auto waiting = std::stable_partition(tasks.begin(), tasks.end(), [&](const auto& task) {
+      return only_due && task.due_ns > test_now_ns.load();
+    });
+    due.assign(std::make_move_iterator(waiting), std::make_move_iterator(tasks.end()));
+    tasks.erase(waiting, tasks.end());
   }
   std::vector<std::int64_t> delays;
-  for (auto& [delay, task] : due) {
-    delays.push_back(delay);
-    task();
+  for (auto& task : due) {
+    delays.push_back(task.delay_ms);
+    task.run();
   }
   return delays;
 }

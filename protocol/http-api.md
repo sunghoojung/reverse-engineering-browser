@@ -1896,7 +1896,10 @@ must agree with.
   cannot be read, as a sequence read over it does with 422. With `kind`, `id`,
   `function` and `offset` of one of them, what it chose each time, in order
   (`limit` 1 to 1000), with the stack depth; `next_cursor` goes back as `cursor`
-  until `exhausted`, and `after_step` begins at a step instead. What a place
+  until `exhausted`, and `after_step` begins at a step instead. While the
+  recording is still being written, a sequence and the executions of a site end
+  where its last word settles what ran: a call whose entry has not arrived is
+  left out, not shown as null, and `after_step` reads on from there. What a place
   chooses between is read from what ran so far (a branch that goes on to a call
   is one choice with it only once that call has entered three functions), so it
   can change while the index grows: a `cursor` names the reading of its pages,

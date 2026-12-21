@@ -1,0 +1,26 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>DOM reads and a click handler</title>
+<script src="answer.js"></script>
+<button id="press">press</button>
+<ul id="list"></ul>
+<script>
+const list = document.getElementById("list");
+for (let i = 0; i < 2000; i += 1) {
+  const item = document.createElement("li");
+  item.textContent = String((i * seed) % 997);
+  item.dataset.index = String(i);
+  list.append(item);
+}
+let fixed = seed, clicks = 0;
+const button = document.getElementById("press");
+button.addEventListener("click", (event) => {
+  clicks += 1;
+  for (const item of list.querySelectorAll("li")) {
+    fixed = step(fixed, Number(item.textContent) + Number(item.dataset.index) + clicks);
+  }
+  fixed = step(fixed, event.target.textContent.length);
+});
+for (let i = 0; i < 5; i += 1) button.click();
+answer(fixed, step(fixed, list.clientHeight + innerWidth + Date.now() % 1000));
+</script>

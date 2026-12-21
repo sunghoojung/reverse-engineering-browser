@@ -968,8 +968,9 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
                                     std::uint64_t budget_epoch,
                                     NativeWasmOmission reason,
                                     const NativeWasmIndirectObservation& observation) noexcept;
-  // Coalesced JS dispatch gaps: transport, input, activation IDs exhausted,
-  // then one compiled-before-arming reason per site slot.
+  // JS dispatch gaps, each reported once per thread and configuration:
+  // transport, input, activation IDs exhausted, then one
+  // compiled-before-arming reason per site slot.
   static constexpr std::size_t kNativeJsTransportGap = 0, kNativeJsInputGap = 1,
                                kNativeJsIdsGap = 2, kNativeJsCompiledBeforeArmingGap = 3;
   [[nodiscard]] bool NativeJsDispatchActive(std::uint64_t generation) const noexcept;
@@ -981,12 +982,6 @@ class COMPONENT_EXPORT(REB_NATIVE_PROBE_SINK) NativeProbeSink final {
   std::array<NativeJsDispatchSite, kNativeJsDispatchSiteLimit> native_js_sites_{};
   std::atomic<std::size_t> native_js_site_count_{0};
   std::atomic<std::uint64_t> native_js_generation_{0};
-  // Each site's next dispatch ordinal, zeroed before a configuration is
-  // published.
-  std::array<std::atomic<std::uint32_t>, kNativeJsDispatchSiteLimit> native_js_site_ordinals_{};
-  std::array<std::atomic<std::uint64_t>,
-             kNativeJsCompiledBeforeArmingGap + kNativeJsDispatchSiteLimit>
-      native_js_gap_generations_{};
   // Coalesced invocation gaps: transport, input, settle unavailable and IDs
   // exhausted, then a compiled-before-arming and an unsupported-function
   // reason per site slot, gap kInvocationSlotGap + 2 * slot + reason.

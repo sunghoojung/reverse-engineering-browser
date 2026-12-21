@@ -97,3 +97,15 @@ fi
   "$root/src/analysis/native_vm_recorder.cpp" \
   -o "$build/native-probe-admission"
 "$build/native-probe-admission"
+# The Blink header that names a worker belongs to no other compile here. NDEBUG
+# and the buffer rule are how Chromium builds it.
+mkdir -p "$build/blink/third_party/blink/renderer/core/execution_context"
+printf '#include "js_dispatch_blink_stubs.h"\n' \
+  >"$build/blink/third_party/blink/renderer/core/execution_context/execution_context.h"
+blink_flags=("${flags[@]}" -DNDEBUG)
+if "${CXX:-c++}" -Werror -Wunsafe-buffer-usage -x c++ -fsyntax-only /dev/null 2>/dev/null; then
+  blink_flags+=(-Wunsafe-buffer-usage)
+fi
+"${CXX:-c++}" "${blink_flags[@]}" -I"$fixture" -I"$build/blink" -I"$build/include" \
+  "$fixture/js_dispatch_blink_test.cc" -o "$build/js-dispatch-blink"
+"$build/js-dispatch-blink"

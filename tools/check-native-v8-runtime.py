@@ -514,6 +514,7 @@ def check_every_listed_test_file_runs():
         ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
         ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 3),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
+        ("0034-observe-the-read-that-picks-a-handler.patch", "test-reb-js-dispatch-reads", 6),
         ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
         ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
         ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),

@@ -115,6 +115,14 @@ expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
 and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
+## Twin runs
+
+`twin-runs.py LOW HIGH --control LOW2` compares two stored sessions of one page
+and says whether they differ in ways capture should not cause.
+`check-twin-runs.py` measures, with an owned page and a real Brave, what each
+capture configuration costs a page that times itself. See
+[twin runs](twin_runs/README.md).
+
 ## Integrated browser inputs
 
 `brave_patch_contract.py` validates patch destinations against their independent

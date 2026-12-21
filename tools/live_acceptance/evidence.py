@@ -43,6 +43,11 @@ class ApiError(Exception):
         self.status, self.code, self.message = status, code, message
 
 
+def more_pages(query: dict) -> bool:
+    """A page ends at its limit or after 64 MiB of records, and the second can hold no match at all."""
+    return bool(query.get("limited") or query.get("budget_exhausted"))
+
+
 class Api:
     def __init__(self, endpoint: str, instance: str) -> None:
         self.endpoint = endpoint.rstrip("/")
@@ -114,7 +119,7 @@ class Api:
             page = self.get("/api/artifacts", limit=5000, after=after, **filters)
             found += page["artifacts"]
             query = page.get("query") or {}
-            if not query.get("limited") or not page["artifacts"]:
+            if not more_pages(query):
                 return found
             after = query["next_after"]
 
@@ -136,7 +141,7 @@ class Api:
             page = self.get("/api/events", type=types, limit=EVENTS_PAGE, after=after, **filters)
             found += page["events"]
             query = page["query"]
-            if not query["limited"] or not page["events"]:
+            if not more_pages(query):
                 return found
             after = query["next_after"]
 

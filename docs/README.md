@@ -37,6 +37,9 @@ skills under `.agents/skills/`.
 - [Agent feature coverage](development/agent-feature-coverage.md): every
   Origin Trace feature, the operations behind it and the permission level it
   needs, with what is not exposed and why.
+- [Twin runs](../tools/twin_runs/README.md): comparing two stored sessions of
+  one page to see whether capture changed what it did, and what each capture
+  costs a page that times itself
 - [Document-start Console scripts](development/console-document-start-scripts.md):
   enabling the separately armed experiment, writing a rule that cannot widen,
   and the example snippet for the local synthetic page

@@ -2,12 +2,13 @@
 // profile, and writes the dumps it sends to a folder.
 //
 //   node tools/global-shape/collect.mjs --browser PATH --out DIR
-//        [--page bare|full] [--session low|default] [--isolated] [--insecure]
+//        [--page bare|full] [--session low|default] [--isolated] [--insecure] [--constants]
 //
 // --session runs the browser through scripts/run-live-session.sh with the least
 // or the default capture; without it the browser starts alone. --isolated serves
 // the pages cross-origin isolated. --insecure opens them under a name that is no
-// secure context, which only a browser started alone can be told.
+// secure context, which only a browser started alone can be told. --constants
+// keeps the numbers of the interfaces, which a replay needs.
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -22,6 +23,7 @@ const repository = resolve(folder, '../..');
 const { values: options } = parseArgs({ options: {
   browser: { type: 'string' }, out: { type: 'string' }, page: { type: 'string', default: 'bare' },
   session: { type: 'string' }, isolated: { type: 'boolean' }, insecure: { type: 'boolean' },
+  constants: { type: 'boolean' },
 } });
 const expected = { bare: ['bare'], full: ['full', 'frame', 'blank', 'worker', 'late', 'facts'] }[options.page];
 if (!options.browser || !options.out || !expected || (options.session && !['low', 'default'].includes(options.session)) ||
@@ -64,7 +66,9 @@ const server = createServer((request, response) => {
     });
   } else if (request.method === 'GET' && path in pages) {
     response.setHeader('Content-Type', path.endsWith('.js') ? 'text/javascript' : 'text/html; charset=utf-8');
-    response.end(readFileSync(join(folder, pages[path])));
+    const text = readFileSync(join(folder, pages[path]), 'utf8');
+    response.end(options.constants && path === '/report.js'
+      ? text.replace('(globalThis)', '(globalThis, { constants: true })') : text);
   } else {
     response.statusCode = 404;
     response.end();

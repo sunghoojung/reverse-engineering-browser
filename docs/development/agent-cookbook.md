@@ -1002,6 +1002,50 @@ Nothing turns it on for you: it is off unless you pass it, and an inherited
 is a label, not a proof: read `get_session_summary` for gaps and drops, and
 treat the recording as complete only if it reports none.
 
+## 35. Check that capture did not change what the page did
+
+Needs Full access (or `--allow-effects --allow-session-start`), a shell in the
+repository, and a page the researcher owns or is authorized to test. It loads
+the page several times, so never use it for passive observation. A page that
+times itself can notice capture and take another path. Run it with capture low
+and with capture up, and compare the two from outside. Start the low run four
+times, one session after another, and end each once the page has sent its last
+request:
+
+```text
+start_live_session {"url": "<the authorized page>", "fresh_profile": true, "category_mask": 1280,
+                    "canvas_images": false, "quiet": false, "document_start": false, "request_stacks": false}
+session_action {"body": {"action": "end", "confirm": true}}
+```
+
+Then once with the capture you want to trust, here the defaults:
+
+```text
+start_live_session {"url": "<the authorized page>", "fresh_profile": true}
+session_action {"body": {"action": "end", "confirm": true}}
+```
+
+Keep the `session_dir` of each start and compare them in the shell:
+
+```sh
+python3 tools/twin-runs.py "$LOW1" "$HIGH" --control "$LOW2" --control "$LOW3" --control "$LOW4"
+```
+
+`same` means nothing differs beyond what the low runs show among themselves.
+`differ` means these two runs differ in ways capture should not cause: each
+`unexplained` line names the request's root event, so read it with
+`get_events`, and do not trust the high run as the page's normal behavior until
+you know why. `unproven` names what is missing, such as a control run or
+records the high run lost. If the page posts JSON, name its times with `--clock`
+and its counters with `--count`. Read the notes: a body that differs in every
+run, as an encrypted one does, cannot be judged.
+
+When a page reacts, turn captures off until it stops. The default's Wasm
+sampling (`wasm_dispatch`, `wasm_call_indirect`) is the first to try: on the
+v0.6.0 Brave it alone makes a tight `br_table` loop take over a hundred times as
+long. How the comparison works and what each capture costs is in
+[twin runs](../../tools/twin_runs/README.md).
+
 ## Response shapes at a glance
 
 | Tool | Look at |

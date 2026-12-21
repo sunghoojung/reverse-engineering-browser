@@ -33,6 +33,7 @@ Recipes for the calls are in the [agent cookbook](agent-cookbook.md).
 | Backend health and local store paths | `get_health` | F | Covered; in the dock only at Full access, because it names local paths |
 | Capture state in the sidebar | `get_session_context`, `get_session_summary` | R | Covered |
 | Stop probes, Clear events (Fingerprinting buttons) | `capture_action` `stop`, `clear` | A | Covered |
+| Whether capture changed what a page did | `start_live_session` for each run, then `tools/twin-runs.py` over their `session_dir`s | F | Partial ([recipe 35](agent-cookbook.md#35-check-that-capture-did-not-change-what-the-page-did)): the comparison is a shell tool, because an operation reads the one session its backend serves |
 | Wait for new activity after an action | `wait_for_events` | R | Covered |
 | Start a live capture session with named options | `start_live_session` (MCP) or `reb-api session start` | F | Covered for outside clients; Added for the in-app agent |
 | Open a URL, click, type, press, scroll, list inputs in that session | `session_action` | F | Covered for outside clients; Added for the in-app agent |

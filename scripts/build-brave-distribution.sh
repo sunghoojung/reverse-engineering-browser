@@ -107,6 +107,9 @@ fi
 # Static keeps all Chromium code inside the app instead of referring to the
 # component build's out-of-bundle dylibs. The development channel and disabled
 # updater prevent a stock Brave update from replacing the research probes.
+# A build that is not official compiles Chromium's and V8's debug checks in
+# unless told not to; they made page work up to nine times slower than the
+# official Brave, which a page can time (docs/development/brave-parity.md).
 export REB_BRAVE_DIRECTORY="${brave_directory}"
 export SISO_LIMITS="${SISO_LIMITS:-local=${brave_jobs}}"
 exec "${repository_root}/scripts/brave-toolchain.sh" build Static \
@@ -120,4 +123,5 @@ exec "${repository_root}/scripts/brave-toolchain.sh" build Static \
   --gn use_clang_modules:false \
   --gn enable_sparkle:false \
   --gn enable_updater:false \
+  --gn dcheck_always_on:false \
   --ninja "j:${brave_jobs}"

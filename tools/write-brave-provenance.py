@@ -31,6 +31,7 @@ REQUIRED_ARGS = {
     "is_component_build": False,
     "is_official_build": False,
     "is_debug": False,
+    "dcheck_always_on": False,
     "target_cpu": "arm64",
     "brave_channel": "development",
     "skip_signing": True,

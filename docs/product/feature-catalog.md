@@ -25,7 +25,9 @@ Authorization, capture, and privacy rules are defined in
   its app run, then the start panel's choice for its session, then the saved
   setting, then the default. Data sharing is off by default and is the only
   way captured evidence reaches the in-app agent's model provider; `reb-api
-  mcp` clients keep their own per-connection flags.
+  mcp` clients keep their own per-connection flags. Shields' filter lists follow
+  none of these: only `REB_BRAVE_COMPONENTS` turns them on, for one `make live`
+  session, and the session [records which ones Brave loaded](../development/brave-filter-lists.md).
 
 ## Artifact explorer
 

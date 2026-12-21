@@ -45,7 +45,12 @@ mkdir -p "$build/v8"
 (cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
   --include='include/v8-native-recording.h' --include='src/execution/reb-recorder.*' \
   "${v8_patches[0]}")
-for header in src/base/macros.h src/base/logging.h include/v8config.h; do
+# The table a skipped Wasm step reads and the scope that names it, the same way.
+v8_patches=("$root"/browser/integration/brave/patches/v8/*-skip-refused-wasm-dispatch.patch)
+(cd "$build/v8" && GIT_CEILING_DIRECTORIES="$build" git apply \
+  --include='include/v8-native-wasm-dispatch.h' --include='src/wasm/reb-wasm-dispatch-skip.*' \
+  "${v8_patches[0]}")
+for header in src/base/macros.h src/base/logging.h src/common/globals.h include/v8config.h; do
   mkdir -p "$build/v8/$(dirname "$header")"
   printf '#include "v8_stubs.h"\n' >"$build/v8/$header"
 done
@@ -62,6 +67,8 @@ v8_includes=(-I"$root/tools/native-recorder" -I"$build" -I"$build/v8" -I"$build/
   "$build/v8/src/execution/reb-recorder.cc" -o "$build/reb-recorder.o"
 "${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \
   "$fixture/recording_v8_shim.cc" -o "$build/recording_v8_shim.o"
+"${CXX:-c++}" "${v8_flags[@]}" "${v8_includes[@]}" -c \
+  "$build/v8/src/wasm/reb-wasm-dispatch-skip.cc" -o "$build/reb-wasm-dispatch-skip.o"
 sources="$root/browser/integration/brave/overlay/components/reverse_engineering_browser"
 readonly sources
 # The complete recording chain runs the recorder service as a process: the
@@ -79,7 +86,7 @@ fi
   "$sources/renderer/native_recording_sink.cc" "$sources/browser/native_recording_relay.cc" \
   "$sources/browser/native_local_ipc_client.cc" "$root"/src/recording/*.cpp \
   "$root/src/transport/local_ipc.cpp" \
-  "$build/reb-recorder.o" "$build/recording_v8_shim.o" \
+  "$build/reb-recorder.o" "$build/recording_v8_shim.o" "$build/reb-wasm-dispatch-skip.o" \
   "$sources/renderer/native_probe_transport.cc" "$sources/common/native_probe_queue.cc" \
   "$root/src/capture/event.cpp" \
   "$sources/renderer/native_script_cookie_sink.cc" \

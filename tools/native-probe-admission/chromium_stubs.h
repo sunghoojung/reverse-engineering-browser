@@ -71,6 +71,13 @@ struct TimeDelta {
 constexpr TimeDelta Milliseconds(const std::int64_t value) {
   return {value};
 }
+// Rounded up: a task never runs before its time.
+// The exact value stays readable for a test that keeps nanoseconds.
+inline std::atomic<std::int64_t> test_nanoseconds{0};
+inline TimeDelta Nanoseconds(const std::int64_t value) {
+  test_nanoseconds = value;
+  return {(value + 999'999) / 1'000'000};
+}
 // A thread's id is 1 unless a test says otherwise, so one test can play both
 // the thread that handles the browser's answers and the threads that compile.
 inline thread_local int test_thread_id = 1;

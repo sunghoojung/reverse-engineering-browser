@@ -116,6 +116,11 @@ the lowest and highest, and the ratio to no session at all. Each interpreter run
 - The default's Wasm sampling costs about 1 microsecond for every `br_table`
   step, sampled or not. A page that times a Wasm interpreter sees that at once,
   and the control page took its decoy path in every such run.
+  A browser built with V8 patch `0037` skips the steps it does not keep: 1.3 ns
+  instead of 728 ns each in V8's own test, with the same records (see
+  [the contract](../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept)).
+  Run the `default` row again on the first such build. A row with
+  `--wasm-every-record`, or with a guest adapter, keeps today's cost.
 - Arming a JavaScript `switch` costs about 0.3 microseconds a step, for the armed
   function only. The plain loop stays as fast.
 - `dispatch` runs lost 8 to 20 percent of the JavaScript dispatch records in a

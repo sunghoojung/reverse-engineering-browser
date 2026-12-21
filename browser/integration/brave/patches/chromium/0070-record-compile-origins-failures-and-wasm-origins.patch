@@ -535,7 +535,7 @@ index 6a843e5..9357c4b 100644
 +    if (ExecutionContext* execution_context =
 +            ExecutionContext::From(script_state)) {
 +      NativeParkableStringSource source(classic_script.SourceText());
-+      const std::string url = classic_script.SourceUrl().Utf8();
++      const std::string url = classic_script.SourceUrl().GetString().Utf8();
 +      V8Initializer::RecordOversizedScript(
 +          *execution_context, source, url,
 +          static_cast<std::uint32_t>(
@@ -564,7 +564,7 @@ index 6a843e5..9357c4b 100644
 +    if (ExecutionContext* execution_context =
 +            script_state ? ExecutionContext::From(script_state) : nullptr) {
 +      NativeParkableStringSource source(params.GetSourceText());
-+      const std::string url = params.SourceURL().Utf8();
++      const std::string url = params.SourceURL().GetString().Utf8();
 +      V8Initializer::RecordOversizedScript(
 +          *execution_context, source, url,
 +          static_cast<std::uint32_t>(start_position.line_.ZeroBasedInt()),

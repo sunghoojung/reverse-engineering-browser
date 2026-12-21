@@ -46,6 +46,11 @@ pub const FLIGHT: u16 = 64;
 /// something called out of first: its own decision (a jump, a return) comes
 /// after the callee, as for any frame that waits at its call.
 pub const PARKED: u16 = 128;
+/// The instruction the frame is at has entered a function already. A builtin
+/// or a host function it calls can call back many times, and a tail call puts
+/// its target above the same caller: only the first entry is what the
+/// instruction called. Gone as soon as the frame is at another instruction.
+pub const CALLED: u16 = 256;
 
 /// Whether a frame is one of V8's Wasm frames. The stand-in a tail call to a
 /// host function leaves is not: it only holds the place of the host function
@@ -165,7 +170,9 @@ pub trait Sink {
         Flow::Go
     }
     /// A frame was pushed. `caller` is the frame it was called from, which is
-    /// parked at its call.
+    /// parked at its call; its `CALLED` flag says that the call entered
+    /// something before. After a tail call it is the frame below the one that
+    /// left, which did not make the call.
     fn enter(&mut self, w: &Walker, caller: Option<&Frame>, callee: &Frame) -> Flow {
         Flow::Go
     }
@@ -426,8 +433,12 @@ impl<'a> Walker<'a> {
         Ok(code)
     }
 
-    pub(super) fn set_top(&mut self, f: Frame) {
-        *self.frames.last_mut().expect("a frame is on the stack") = f;
+    pub(super) fn set_top(&mut self, mut f: Frame) {
+        let top = self.frames.last_mut().expect("a frame is on the stack");
+        if top.pc != f.pc {
+            f.flags &= !CALLED;
+        }
+        *top = f;
     }
 
     pub(super) fn bit(&mut self) -> Result<Bit> {

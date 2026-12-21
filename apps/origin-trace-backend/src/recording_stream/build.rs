@@ -13,7 +13,7 @@ use super::{
     registry::Registry,
     source::WordSource,
     stats::{Bloom, EventRow, Stats},
-    walk::{Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
+    walk::{CALLED, Flow, Frame, FrameKind, FuncKey, Leave, Prog, Sink, Snapshot, Walker},
     words::{Pos, kind},
 };
 use std::{
@@ -70,12 +70,15 @@ struct BuildSink<'i> {
     /// Where the stretch being counted started.
     segment: u64,
     deadline: Option<Instant>,
-    /// Where this call began: a call that has done no work does not stop.
-    began: (Pos, u64),
+    /// Words the stream held when this call began.
+    end: u64,
     interval: u64,
     failed: Option<StreamError>,
     committed: Pos,
     committed_step: u64,
+    /// The tail call whose target is about to be entered: it made the call,
+    /// and its frame is gone.
+    tail: Option<(FuncKey, u32)>,
     /// The last frame key, so a run of one function hashes once.
     last: Option<(u32, u32, bool, FuncKey)>,
 }
@@ -154,14 +157,18 @@ impl Sink for BuildSink<'_> {
             return Flow::Go;
         }
         let now = w.pos();
+        // The index holds one checkpoint per word, and a reader may stand at
+        // it: a second one in the same word would take its place. The end of
+        // the words has its own.
+        if now.word <= self.committed.word || now.word >= self.end {
+            return Flow::Go;
+        }
         let due = now.word.saturating_sub(self.committed.word) >= self.interval
             || w.step.saturating_sub(self.committed_step) >= CHECKPOINT_STEPS
             || self.stats.len() > MAX_COUNTERS
             || self.events.len() > MAX_EVENTS;
-        let late =
-            self.deadline.is_some_and(|d| Instant::now() >= d) && (now, w.step) != self.began;
+        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if (due || late)
-            && (now != self.committed || w.step != self.committed_step)
             && let Err(error) = self.flush(w)
         {
             self.failed = Some(error);
@@ -214,12 +221,14 @@ impl Sink for BuildSink<'_> {
             .edges
             .entry((caller_key, callee_key))
             .or_default() += 1;
-        if let (Some(frame), Some(key)) = (caller, caller_key) {
-            *self
-                .stats
-                .calls
-                .entry((key, frame.pc, callee_key))
-                .or_default() += 1;
+        // The instruction that made the call, and only its first entry: what
+        // the callee's own calls enter later is not what it chose.
+        let site = self.tail.take().or_else(|| {
+            let frame = caller.filter(|f| f.flags & CALLED == 0)?;
+            Some((caller_key?, frame.pc))
+        });
+        if let Some((key, at)) = site {
+            *self.stats.calls.entry((key, at, callee_key)).or_default() += 1;
             // A checkpoint can stand between a call and the entry it makes:
             // the caller then belongs to both stretches.
             self.bloom.add(key);
@@ -229,7 +238,8 @@ impl Sink for BuildSink<'_> {
         Flow::Go
     }
 
-    fn leave(&mut self, _w: &Walker, _f: &Frame, _how: Leave) -> Flow {
+    fn leave(&mut self, w: &Walker, f: &Frame, how: Leave) -> Flow {
+        self.tail = (how == Leave::Replaced).then(|| (w.func_key(f), f.pc));
         Flow::Go
     }
 }
@@ -271,11 +281,12 @@ pub fn build_every(
         new_functions: Vec::new(),
         segment: snapshot.pos.word,
         deadline: budget.map(|b| Instant::now() + b),
-        began: (snapshot.pos, snapshot.step),
+        end: src.len(),
         interval: interval.max(1),
         failed: None,
         committed: snapshot.pos,
         committed_step: snapshot.step,
+        tail: None,
         last: None,
     };
     if fresh {

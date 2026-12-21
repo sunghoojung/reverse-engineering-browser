@@ -22,7 +22,7 @@ use super::{
     walk::{Frame, FrameKind, FuncKey, Skipped, Snapshot},
     words::Pos,
 };
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 use std::{
     fs::{DirBuilder, OpenOptions},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt},
@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 10;
+const VERSION: i64 = 11;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -126,6 +126,27 @@ struct Stored {
 }
 
 impl Index {
+    /// The index at `path` as it is now, for one answer: whatever a builder
+    /// adds while the answer is made is not in it, and neither waits for the
+    /// other.
+    pub fn snapshot(path: &Path) -> Result<Index> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(sql)?;
+        conn.execute_batch("PRAGMA busy_timeout=5000; PRAGMA query_only=ON; BEGIN;")
+            .map_err(sql)?;
+        let index = Index {
+            conn,
+            path: path.to_path_buf(),
+            stored: Stored::default(),
+        };
+        // The first read fixes what the transaction sees.
+        index.checkpoint_count()?;
+        Ok(index)
+    }
+
     /// Opens the index of one stream, making it if it is not there and
     /// making it again when it cannot be used.
     pub fn open(path: &Path) -> Result<Index> {
@@ -825,7 +846,7 @@ impl Index {
     /// Functions that called at least `least` different functions from one
     /// place, or took at least `least` different decisions, the ones that did
     /// so most often first.
-    pub fn varied_functions(&self, least: usize, limit: usize) -> Result<Vec<FuncKey>> {
+    pub fn varied_functions(&self, least: usize) -> Result<Vec<FuncKey>> {
         let mut stmt = self
             .conn
             .prepare_cached(
@@ -835,11 +856,11 @@ impl Index {
                    UNION ALL
                    SELECT wasm, id, func, sum(count) AS n
                      FROM site GROUP BY wasm, id, func HAVING count(*) >= ?1)
-                 GROUP BY wasm, id, func ORDER BY most DESC, wasm, id, func LIMIT ?2",
+                 GROUP BY wasm, id, func ORDER BY most DESC, wasm, id, func",
             )
             .map_err(sql)?;
         let rows = stmt
-            .query_map(params![least as i64, limit as i64], |r| {
+            .query_map(params![least as i64], |r| {
                 Ok(FuncKey {
                     wasm: r.get::<_, i64>(0)? != 0,
                     id: r.get::<_, i64>(1)? as u32,

@@ -2,7 +2,7 @@
 //! ([`super::js_folder`] reads such folders): the checker finds each kind of
 //! difference it is meant to find, and passes the folder that has none.
 use super::{
-    js_folder::{CaseReport, check_case, check_folder},
+    js_folder::{CaseReport, check_case, check_folder, light_cases_without_every_input},
     js_ref::{JI::*, encode, func, i, table_json},
     light::light_words,
     reference::{NO_CALLER, World},
@@ -442,6 +442,12 @@ fn a_light_case_is_read_whole_and_a_broken_one_is_not_passed_over() {
     let marked = light("marked", &light_words(&[3]));
     assert!(marked.problems.is_empty(), "{:?}", marked.problems);
     assert_eq!((marked.light, marked.light_held), (1, 0));
+    // V8's own cases may lose no input, but for the one that is known to.
+    let known = light("host-inputs-Light-paths-1", &light_words(&[3]));
+    assert_eq!(
+        light_cases_without_every_input(&[good, marked, known]),
+        ["marked"]
+    );
     let mut words = light_words(&[]);
     words[4] = 6;
     assert!(!light("claims Wasm", &words).problems.is_empty());
@@ -470,6 +476,9 @@ fn the_javascript_streams_v8_dumped_match_their_scripts_and_marks() {
         for problem in &case.problems {
             failures.push(format!("{}: {problem}", case.name));
         }
+    }
+    for name in light_cases_without_every_input(&cases) {
+        failures.push(format!("{name}: a light stream that lost an input"));
     }
     assert!(
         failures.is_empty(),

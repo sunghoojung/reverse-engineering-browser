@@ -70,6 +70,18 @@ pub struct CaseReport {
     pub unseen_files: usize,
 }
 
+/// The one light case whose program passes a value V8 does not keep.
+const LIGHT_CASE_WITH_A_MARK: &str = "host-inputs-Light-paths-1";
+
+/// The light cases that lost an input and may not have.
+pub fn light_cases_without_every_input(cases: &[CaseReport]) -> Vec<&str> {
+    cases
+        .iter()
+        .filter(|case| case.light_held < case.light && case.name != LIGHT_CASE_WITH_A_MARK)
+        .map(|case| case.name.as_str())
+        .collect()
+}
+
 impl CaseReport {
     pub fn summary(&self) -> String {
         if self.light > 0 {
@@ -78,7 +90,7 @@ impl CaseReport {
                 self.name,
                 self.words,
                 self.scripts,
-                if self.light_held > 0 {
+                if self.light_held == self.light {
                     "held"
                 } else {
                     "not all held"

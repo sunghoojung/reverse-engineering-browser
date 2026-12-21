@@ -597,6 +597,7 @@ impl App {
             "/api/recording/functions" => self.recording_functions_route(q).await?,
             "/api/recording/steps" => self.recording_steps_route(q).await?,
             "/api/recording/site" => self.recording_site_route(q).await?,
+            "/api/recording/dispatchers" => self.recording_dispatchers_route(q).await?,
             "/api/recording/locate" => self.recording_locate_route(q).await?,
             "/api/requests/har" => {
                 let credentials = q.credentials()?;

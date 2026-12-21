@@ -4132,6 +4132,193 @@
         }
       }
     },
+    "/api/recording/dispatchers": {
+      "get": {
+        "operationId": "get_recording_dispatchers",
+        "summary": "Rank the places that chose between many handlers, or read what one chose",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, after after_step, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise continue with next_after_step. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "tags": [
+          "recording"
+        ],
+        "parameters": [
+          {
+            "name": "stream",
+            "in": "query",
+            "required": true,
+            "description": "The stream number, as listed by list_recording_streams.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "description": "wasm or js (with offset).",
+            "schema": {
+              "enum": [
+                "wasm",
+                "js"
+              ]
+            }
+          },
+          {
+            "name": "id",
+            "in": "query",
+            "required": false,
+            "description": "Wasm: the module number the stream gives. JavaScript: the function number. With offset.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "function",
+            "in": "query",
+            "required": false,
+            "description": "Wasm function index (with offset; required for wasm, not allowed for js).",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "description": "The offset of a listed dispatcher: asks for its sequence. Absent: the ranking.",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "after_step",
+            "in": "query",
+            "required": false,
+            "description": "Only choices after this step (with offset).",
+            "schema": {
+              "$ref": "#/components/schemas/Uint64String"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "description": "Ranking: candidates wanted, 1 to 20 (default 5). Sequence: choices wanted, 1 to 1000 (default 100).",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          },
+          {
+            "name": "budget_ms",
+            "in": "query",
+            "required": false,
+            "description": "How long a sequence read may walk, 1 to 10000 milliseconds (default 2000), with offset. A page the budget cut short names where it goes on.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*$"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The ranking, or with offset the sequence.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/RecordingDispatchers"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RecordingDispatchSequence"
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "A parameter is missing, repeated, unknown or out of range.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "The stream cannot be decoded: the message names the first place and the reason.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The recording or its index could not be read.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The evidence reader is unavailable.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          }
+        },
+        "x-reb-execution": {
+          "kind": "operation",
+          "effects": [
+            "analysis"
+          ],
+          "state_dependent_effects": [],
+          "uncertainties": [],
+          "prerequisites": [
+            {
+              "id": "local-request",
+              "condition": "Host must name the exact loopback listening port; cross-site Sec-Fetch-Site is rejected; an optional Origin must pass App::trusted."
+            }
+          ],
+          "confirmations": [],
+          "notes": "Reads the recording and the index beside it ({session}/recording-index/, private to the user) and writes only that index, which can be rebuilt from the stream. Stored events, artifacts and the recording are never changed, no network request is made and no browser mutation is requested.",
+          "sources": [
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
+              "symbol": "dispatchers"
+            },
+            {
+              "path": "apps/origin-trace-backend/src/recording_stream/dispatch.rs",
+              "symbol": "dispatch_sequence"
+            }
+          ]
+        },
+        "x-reb-execution-schema": {
+          "$ref": "#/components/schemas/RebExecutionMetadata"
+        }
+      }
+    },
     "/api/recording/locate": {
       "get": {
         "operationId": "locate_recording_event",
@@ -29953,6 +30140,229 @@
                         {
                           "type": "integer",
                           "minimum": 0
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    }
+                  }
+                }
+              },
+              "next_after_step": {
+                "anyOf": [
+                  {
+                    "type": "integer",
+                    "minimum": 0
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "exhausted": {
+                "type": "boolean"
+              },
+              "index_complete": {
+                "type": "boolean"
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingDispatchers": {
+        "type": "object",
+        "description": "Places that chose between three handlers or more, ordered by score: the bits one choice tells times the base-2 logarithm of the executions. effective_handlers is the number of equally likely handlers that would be as hard to foretell. handlers holds the most frequent ones; a sequence can name one it leaves out. A handler is a function (function) or a place in the dispatcher's own function (offset). A call that entered no function the stream records is in the sequence, as null, and not in these counts.",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "dispatchers",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-dispatchers-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dispatchers": {
+            "type": "array",
+            "maxItems": 20,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "function",
+                "offset",
+                "source_position",
+                "form",
+                "executions",
+                "handler_count",
+                "effective_handlers",
+                "score",
+                "handlers",
+                "handlers_truncated"
+              ],
+              "properties": {
+                "function": {
+                  "$ref": "#/components/schemas/RecordingFunction"
+                },
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "source_position": {
+                  "anyOf": [
+                    {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "form": {
+                  "enum": [
+                    "call",
+                    "branch"
+                  ]
+                },
+                "executions": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "handler_count": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "effective_handlers": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "score": {
+                  "type": "number",
+                  "minimum": 0
+                },
+                "handlers": {
+                  "type": "array",
+                  "maxItems": 128,
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": [
+                      "handler",
+                      "count"
+                    ],
+                    "properties": {
+                      "handler": {
+                        "type": "string",
+                        "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
+                      },
+                      "count": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "function": {
+                        "$ref": "#/components/schemas/RecordingFunction"
+                      },
+                      "offset": {
+                        "type": "integer",
+                        "minimum": 0
+                      },
+                      "source_position": {
+                        "type": "integer",
+                        "minimum": 0
+                      }
+                    }
+                  }
+                },
+                "handlers_truncated": {
+                  "type": "boolean"
+                }
+              }
+            }
+          },
+          "index": {
+            "$ref": "#/components/schemas/RecordingIndex"
+          }
+        }
+      },
+      "RecordingDispatchSequence": {
+        "type": "object",
+        "description": "What one dispatcher chose, in order. depth counts the frames on the stack, the dispatcher's own included, so an interpreter that a handler runs again chooses at a greater depth.",
+        "additionalProperties": false,
+        "required": [
+          "schema",
+          "stream",
+          "sequence",
+          "index"
+        ],
+        "properties": {
+          "schema": {
+            "const": "recording-dispatch-sequence-v1"
+          },
+          "stream": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "sequence": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "function",
+              "offset",
+              "form",
+              "choices",
+              "next_after_step",
+              "exhausted",
+              "index_complete"
+            ],
+            "properties": {
+              "function": {
+                "$ref": "#/components/schemas/RecordingFunction"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "form": {
+                "enum": [
+                  "call",
+                  "branch"
+                ]
+              },
+              "choices": {
+                "type": "array",
+                "maxItems": 1000,
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": [
+                    "step",
+                    "depth",
+                    "handler"
+                  ],
+                  "properties": {
+                    "step": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "depth": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "handler": {
+                      "anyOf": [
+                        {
+                          "type": "string",
+                          "pattern": "^(js:[0-9]+|wasm:[0-9]+:[0-9]+|at:([0-9]+|return))$"
                         },
                         {
                           "type": "null"

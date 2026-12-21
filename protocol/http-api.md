@@ -1868,6 +1868,22 @@ must agree with.
   in order after `after_step`, with the decision a branch took. The index
   says which stretches the function ran in; `exhausted` says every one was read,
   otherwise `next_after_step` continues.
+- `GET /api/recording/dispatchers` (`get_recording_dispatchers`): without
+  `offset`, the places that ran often and went on in many different ways, the
+  likeliest interpreter dispatcher first (`limit` 1 to 20, default 5), each with
+  its handlers and their counts. `form` is `call` (one call that entered many
+  functions) or `branch` (a `br_table`, a `switch`, or tests that decide on one
+  value together, joined from the stored bytecode). It is a ranking and not a
+  verdict: a tokenizer's `switch` has the same form. With `kind`, `id`,
+  `function` and `offset` of one of them, what it chose each time, in order
+  after `after_step` (`limit` 1 to 1000), with the stack depth. A handler is
+  `js:<function number>`, `wasm:<module>:<function index>` or `at:<offset>` in
+  the dispatcher's own function, and null when the call entered no function the
+  stream records (one of V8's own or a host function). What it cannot tell: two
+  bytecode numbers that run one handler are one handler, a handler made of
+  several steps is one handler, a Wasm `br_if` ladder is not joined, and
+  handlers that each choose the next from a call of their own have no one
+  dispatcher, so such a program shows as several places with a part each.
 - `GET /api/recording/locate` (`locate_recording_event`): the step, word and
   frames at which the stream holds a copy of the event with `process_id` and
   `sequence`. A Wasm frame whose function has returned to the embedder is not

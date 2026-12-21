@@ -142,7 +142,8 @@ fn dispatch_shape_fixtures_classify_as_expected() {
 
 /// The native JavaScript dispatch probe anchors a switch at its keyword
 /// and an indexed call at the `[` of its callee's computed member, found
-/// from the AST. Optional chains and shapes without one node have none.
+/// from the AST. An aliased call is anchored at the read its temporary holds.
+/// Optional chains have none.
 #[test]
 fn javascript_sites_record_the_native_probe_anchor() {
     let source = "\u{feff}// \u{3a9}\u{1d535}\nfunction run(c,t,s){var p=0;while(p<c.length){switch(c[p++]){case 0:(t) /* [ */ [c[p++]](s);t[c[p++]].call(null,s);t[c[p++]]?.(s);t?.[c[p++]](s);const h=t[c[p++]];h(s);break;}}}";
@@ -171,7 +172,11 @@ fn javascript_sites_record_the_native_probe_anchor() {
         ),
         ("indexed call", find("t[c[p++]]?.("), None),
         ("indexed call", find("t?.["), None),
-        ("aliased call", find("h(s)"), None),
+        (
+            "aliased call",
+            find("h(s)"),
+            Some(find("h=t[c[p++]]") + "h=t".len()),
+        ),
     ];
     for want in expected {
         assert!(anchors.contains(&want), "{want:?} not in {anchors:?}");

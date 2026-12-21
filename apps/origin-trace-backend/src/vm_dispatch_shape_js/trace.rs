@@ -136,6 +136,169 @@ impl<'s, 'a> Facts<'s, 'a> {
         }
         table
     }
+    /// Every keyed read that can supply the handler of a self call: each other
+    /// write of its variable and each value a handler of its table returns,
+    /// as the read's object end and key start. None unless all of them are
+    /// known: the table must be one variable's literal whose entries are all
+    /// functions written in it, no other code may reach or change the table,
+    /// and every value must be a read of that table or a value that ends the
+    /// chain.
+    pub(super) fn self_call_reads(&self, candidate: &Candidate<'a>) -> Option<Vec<(u32, u32)>> {
+        let nodes = self.semantic.nodes();
+        let table = candidate.table?;
+        let AstKind::AssignmentExpression(assignment) = nodes.kind(candidate.node) else {
+            return None;
+        };
+        let call = assignment.right.get_inner_expression().span();
+        let Key::Symbol(symbol) = table else {
+            return None;
+        };
+        if !self.only_indexed(symbol, 0) {
+            return None;
+        }
+        let mut literals = self
+            .objects
+            .iter()
+            .filter(|(_, (key, _, _))| self.meter.charge(1) && *key == table);
+        let (&literal, &(_, at, scope)) = literals.next()?;
+        if literals.next().is_some() || self.stable(table, at, scope).is_err() {
+            return None;
+        }
+        let entries = match nodes.kind(literal) {
+            AstKind::ArrayExpression(array) => array.elements.len(),
+            AstKind::ObjectExpression(object) => object.properties.len(),
+            _ => return None,
+        };
+        let members = self
+            .table_members
+            .get(&table)
+            .map_or(&[][..], Vec::as_slice);
+        if members.len() != entries {
+            return None;
+        }
+        let key = self.key(candidate.selector, self.context(candidate.node))?;
+        let writes = self.definitions.get(&key).into_iter().flatten();
+        let returns = members
+            .iter()
+            .flat_map(|function| self.returns.get(function).into_iter().flatten().copied());
+        let mut reads = Vec::new();
+        for value in writes.map(|definition| definition.value).chain(returns) {
+            if !self.meter.charge(1) {
+                return None;
+            }
+            match value.get_inner_expression() {
+                Expression::ComputedMemberExpression(member) if !member.optional => {
+                    let read = self.key(&member.object, self.context(member.node_id()))?;
+                    if self.resolve_table(read) != table {
+                        return None;
+                    }
+                    reads.push((member.object.span().end, member.expression.span().start));
+                }
+                // The self call itself, whose value a handler returned.
+                Expression::CallExpression(value) if value.span == call => (),
+                Expression::NullLiteral(_)
+                | Expression::BooleanLiteral(_)
+                | Expression::NumericLiteral(_) => (),
+                Expression::Identifier(id)
+                    if id.name == "undefined" && self.symbol(id).is_none() => {}
+                Expression::UnaryExpression(unary) if unary.operator.as_str() == "void" => (),
+                _ => return None,
+            }
+        }
+        reads.sort_unstable();
+        (!reads.is_empty()).then_some(reads)
+    }
+    /// Whether every use of a table variable, or of a variable bound to it, only
+    /// reads an entry or its length. Anything else, such as passing the table
+    /// to a function, could add a handler this source does not show.
+    fn only_indexed(&self, symbol: SymbolId, depth: u8) -> bool {
+        let nodes = self.semantic.nodes();
+        depth < 8
+            && !self.element_writes.contains(&Key::Symbol(symbol))
+            && self
+                .semantic
+                .scoping()
+                .get_resolved_references(symbol)
+                .all(|reference| {
+                    let node = reference.node_id();
+                    let span = nodes.get_node(node).span();
+                    self.meter.charge(1)
+                        && match nodes.parent_kind(node) {
+                            AstKind::ComputedMemberExpression(member) => {
+                                member.object.span() == span
+                            }
+                            AstKind::StaticMemberExpression(member) => {
+                                member.property.name == "length"
+                            }
+                            AstKind::VariableDeclarator(declarator) => match &declarator.id {
+                                BindingPattern::BindingIdentifier(id) => id
+                                    .symbol_id
+                                    .get()
+                                    .is_some_and(|alias| self.only_indexed(alias, depth + 1)),
+                                _ => false,
+                            },
+                            _ => false,
+                        }
+                })
+    }
+    /// Whether the value in an if ladder's first test is the value the whole
+    /// chain selects on. The test must begin its `if`; every later test must
+    /// sit in that `if` or after it in the same statement list, so none runs
+    /// without it; and nothing may write the variable from the first test to
+    /// the last. A write from another function could run in between, so the
+    /// variable may only be written where the chain is.
+    pub(super) fn first_test_stands_for_chain(
+        &self,
+        first: NodeId,
+        symbol: SymbolId,
+        last: Span,
+    ) -> bool {
+        let nodes = self.semantic.nodes();
+        let start = nodes.get_node(first).span().start;
+        let mut child = first;
+        let statement = loop {
+            let parent = nodes.parent_id(child);
+            if !self.meter.charge(1) {
+                return false;
+            }
+            match nodes.kind(parent) {
+                AstKind::ParenthesizedExpression(_) => (),
+                AstKind::LogicalExpression(logical)
+                    if logical.left.span() == nodes.get_node(child).span() => {}
+                AstKind::IfStatement(statement)
+                    if statement.test.span() == nodes.get_node(child).span() =>
+                {
+                    break parent;
+                }
+                _ => return false,
+            }
+            child = parent;
+        };
+        let container = match nodes.parent_kind(statement) {
+            AstKind::BlockStatement(block) => block.span,
+            AstKind::FunctionBody(body) => body.span,
+            AstKind::Program(program) => program.span,
+            _ => nodes.get_node(statement).span(),
+        };
+        let key = Key::Symbol(symbol);
+        let writes = self.writes.get(&key).map_or(&[][..], Vec::as_slice);
+        let definitions = self.definitions.get(&key).map_or(&[][..], Vec::as_slice);
+        let initializers = definitions
+            .iter()
+            .filter(|definition| {
+                self.meter.charge(1);
+                !writes.iter().any(|write| write.span.start == definition.at)
+            })
+            .count();
+        last.end <= container.end
+            && self.symbol_write_counts.get(&symbol).copied().unwrap_or(0)
+                == writes.len() + initializers
+            && writes.iter().all(|write| {
+                self.meter.charge(1)
+                    && write.function == self.context(first).function
+                    && (write.span.end <= start || write.span.start >= last.end)
+            })
+    }
     /// The next-handler index of a self call `h = h(...)`. Untied, it is
     /// a chain of handler addresses. Tied to a table, each other write of
     /// the variable and each value a handler of the table returns is one

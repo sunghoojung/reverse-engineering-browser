@@ -198,17 +198,26 @@ struct Candidate<'a> {
 enum Probe {
     /// The `switch` keyword, the statement's own start.
     Switch,
-    /// A computed-member callee: its object's end and its key's start
+    /// A computed member, the callee of an indexed call or the read that an
+    /// aliased call's temporary holds: its object's end and its key's start
     /// bound the `[` that the probe anchors.
     Member { object_end: u32, key_start: u32 },
     /// An optional chain at the call or its callee member.
     Optional,
-    /// A shape with no single anchor node: aliased call, self call, ladder.
+    /// A self call: every keyed read that feeds its variable, if all are known.
+    SelfCall,
+    /// The variable in the first test of an if ladder, which stands for the
+    /// whole chain.
+    Compare(u32),
+    /// An if ladder whose first test does not stand for the chain.
     Unobservable,
 }
 /// The probe's reason for a site with no anchor.
 pub(crate) const ANCHOR_UNOBSERVABLE: &str = "js-dispatch-shape-unobservable";
 pub(crate) const ANCHOR_UNRESOLVED: &str = "js-dispatch-anchor-unresolved";
+/// The read that picks this site's handler already arms another site, as when
+/// one temporary is called twice. A record names one site only.
+pub(crate) const ANCHOR_SHARED: &str = "js-dispatch-read-shared";
 
 /// The `[` opening a computed member, found from the end of its object.
 /// Between them a member that parsed can hold only whitespace, comments,

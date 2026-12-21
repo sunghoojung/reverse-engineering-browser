@@ -48,7 +48,7 @@
           return site && site.role === 'interpreter-candidate' && site.dispatch_kind !== 'threaded' &&
             vmWorkspaceExact(value, ['function_index', 'byte_offset', 'line', 'column', 'anchor_offset']) &&
             value.function_index === null && value.byte_offset === site.location.byte_offset && value.line === site.location.line &&
-            value.column === site.location.column && value.anchor_offset === site.location.anchor_offset;
+            value.column === site.location.column && value.anchor_offset === row.anchor_offset;
         };
         const inners = new Set();
         for (const row of nested) {

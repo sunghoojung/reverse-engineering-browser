@@ -162,20 +162,21 @@
         const view = new DataView(bytes.buffer);
         const u32 = at => view.getUint32(at, true);
         const [shape, kind, slot, flags] = [bytes[4], bytes[5], bytes[6], bytes[7]];
-        // Version 2 has a u32 site ordinal at 44 and any one-byte slot. Version
-        // 1, from earlier builds, had 8 slots and u16 indexes below 64 and 256.
+        // Version 3 added shapes 3 (indexed read) and 4 (if ladder). Versions 2
+        // and 3 have a u32 site ordinal at 44 and any one-byte slot. Version 1,
+        // from earlier builds, had 8 slots and u16 indexes below 64 and 256.
         const version = view.getUint16(0, true);
         const row = {shape, kind, slot, flags, script: u32(8), anchor: u32(12), length: u32(16), selector: u32(20),
           handler_script: u32(24), handler_start: u32(28), handler_end: u32(32), activation: u32(36), parent: u32(40),
           site_sample: version === 1 ? view.getUint16(44, true) : u32(44),
           sample: version === 1 ? view.getUint16(46, true) : null};
         const handler = (flags & 8) !== 0;
-        if (![1, 2].includes(version) || view.getUint16(2, true) !== 128 || bytes.slice(80).some(byte => byte !== 0) ||
+        if (![1, 2, 3].includes(version) || view.getUint16(2, true) !== 128 || bytes.slice(80).some(byte => byte !== 0) ||
           (version === 1 && (slot > 7 || row.site_sample >= 64 || row.sample >= 256)) ||
-          ![1, 2].includes(shape) || kind < 1 || kind > 9 || (flags & ~0x0f) !== 0 || row.script === 0 ||
+          shape < 1 || shape > (version === 3 ? 4 : 2) || kind < 1 || kind > 9 || (flags & ~0x0f) !== 0 || row.script === 0 ||
           row.length === 0 || row.anchor >= row.length || row.activation === 0 ||
           (kind === 7 && row.selector > 1) || (kind !== 1 && kind !== 7 && row.selector !== 0) ||
-          (handler ? shape !== 2 || row.handler_script === 0 || row.handler_start >= row.handler_end
+          (handler ? ![2, 3].includes(shape) || row.handler_script === 0 || row.handler_start >= row.handler_end
             : row.handler_script !== 0 || row.handler_start !== 0 || row.handler_end !== 0) ||
           (row.parent !== 0 && (row.parent >= row.activation || (flags & 6) !== 0))) return null;
         return row;

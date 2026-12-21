@@ -438,7 +438,7 @@ fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
         .js_sites()
         .iter()
         .filter(|site| site.kind == crate::vm::dispatch_shape::Kind::Threaded)
-        .map(|site| site.anchor.unwrap())
+        .map(|site| site.anchors[0])
         .collect::<Vec<_>>();
     assert_eq!(sites.len(), 2);
     let rows = [(1, sites[0], 1, 0), (2, sites[1], 2, 1)]
@@ -480,4 +480,140 @@ fn native_javascript_nesting_refuses_unknown_parents_threads_and_reentry() {
             .iter()
             .any(|row| row["reason"] == "nested-guest-unproven")
     );
+}
+
+/// A version 3 record of `source` for the shapes that version added.
+fn read_row(
+    source: &str,
+    seq: u64,
+    shape: u8,
+    anchor: usize,
+    selector: u32,
+    handler: Option<(u32, u32)>,
+    (activation, parent): (u32, u32),
+) -> Value {
+    let mut row = js_row(
+        source,
+        seq,
+        anchor,
+        true,
+        Some(selector),
+        handler,
+        activation,
+        parent,
+        0,
+    );
+    let mut payload = hex::decode(row["payload"].as_str().unwrap()).unwrap();
+    payload[0] = 3;
+    payload[4] = shape;
+    row["payload"] = json!(hex::encode(payload));
+    row
+}
+
+/// The three interpreters whose handler is picked before the call: a
+/// temporary called later, a self call whose handlers return the next one, and
+/// an if ladder. Each record becomes a claim at its own static site.
+const PICKED_FIRST: &str = "function run(code,s){var pc=0;var ops=[function(t){t.acc+=1},function(t){t.acc*=2},function(t){t.halt=true}];while(pc<code.length){const h=ops[code[pc++]];h(s);}return s;}\nfunction chain(code,s){let ip=0;const steps=[function(t){t.acc+=1;return steps[code[ip++]];},function(t){t.acc-=1;return steps[code[ip++]];},function(t){return null;}];let h=steps[code[ip++]];while(h){h=h(s);}return s;}\nfunction ladder(code,s){var at=0,op;while(at<code.length){op=code[at++];if(op===20){s.acc+=1}else if(op===21){s.acc-=1}else if(op===22){return s}}}";
+
+#[test]
+fn handlers_picked_by_a_read_and_if_ladders_become_claims_at_their_sites() {
+    let find = |needle: &str| PICKED_FIRST.find(needle).unwrap();
+    let alias = find("ops[code") + 3;
+    let reads = PICKED_FIRST
+        .match_indices("steps[code")
+        .map(|(at, _)| at + 5)
+        .collect::<Vec<_>>();
+    let test = find("op===20");
+    let (add, double) = (
+        table_function(PICKED_FIRST, 0),
+        table_function(PICKED_FIRST, 1),
+    );
+    let (step, stop) = (
+        table_function(PICKED_FIRST, 3),
+        table_function(PICKED_FIRST, 5),
+    );
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", PICKED_FIRST.as_bytes(), 0, 0);
+    let row = |seq, shape, anchor, selector, handler, ids| {
+        read_row(PICKED_FIRST, seq, shape, anchor, selector, handler, ids)
+    };
+    let events = [
+        row(10, 3, alias, 0, Some(add), (1, 0)),
+        // The entry was replaced at run time: selector 0 picked `double`.
+        row(11, 3, alias, 0, Some(double), (1, 0)),
+        // The loop reads the first handler; that handler's own activation reads
+        // the next one, a child of the loop's, which is no nested guest.
+        row(12, 3, reads[2], 0, Some(step), (2, 0)),
+        row(13, 3, reads[0], 2, Some(stop), (3, 2)),
+        row(14, 4, test, 20, None, (4, 0)),
+        row(15, 4, test, 22, None, (4, 0)),
+        // The anchor of another shape is no site.
+        row(16, 4, alias, 0, None, (5, 0)),
+    ];
+    let workspace = analyze(root.path(), std::slice::from_ref(&source), &events);
+    assert_eq!(workspace["native_js_observation_count"], 7);
+    let claims = workspace["observed_claims"].as_array().unwrap();
+    let mut summary = claims
+        .iter()
+        .map(|claim| {
+            (
+                claim["site"]["anchor_offset"].as_u64().unwrap() as usize,
+                claim["site"]["byte_offset"].as_u64().unwrap() as usize,
+                claim["opcode"].as_u64().unwrap(),
+                claim["handler"]["kind"].as_str().unwrap(),
+                claim["handler"]["byte_offset"].as_u64(),
+            )
+        })
+        .collect::<Vec<_>>();
+    summary.sort_unstable();
+    let at = |span: (u32, u32)| Some(u64::from(span.0));
+    let mut expected = [
+        (alias, find("h(s);}return"), 0, "handler-span", at(add)),
+        (alias, find("h(s);}return"), 0, "handler-span", at(double)),
+        (reads[2], find("h=h(s)"), 0, "handler-span", at(step)),
+        (reads[0], find("h=h(s)"), 2, "handler-span", at(stop)),
+        (test, test, 20, "compare-case", None),
+        (test, test, 22, "compare-case", None),
+    ];
+    expected.sort_unstable();
+    assert_eq!(summary, expected);
+    assert!(omission(&workspace, "native-js-observation-unsited").is_some());
+    assert!(workspace["nested_guests"].is_null());
+    assert!(omission(&workspace, "nested-guest-unproven").is_none());
+    // Recovery names no handler for an if ladder.
+    for claim in claims
+        .iter()
+        .filter(|c| c["handler"]["kind"] == "compare-case")
+    {
+        assert_ne!(claim["static_claim"]["state"], "agrees");
+        assert_ne!(claim["static_claim"]["state"], "disagrees");
+    }
+    let shapes = workspace["js_dispatch_arming"]["sites"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|site| site["shape"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        shapes,
+        [
+            "indexed-read",
+            "indexed-read",
+            "indexed-read",
+            "indexed-read",
+            "compare-chain"
+        ]
+    );
+    // The viewer rebuilds each claim from its rows: one cannot be moved to
+    // another read of the same self call.
+    let mut forged = document(root.path());
+    let claims = forged["workspaces"][0]["observed_claims"]
+        .as_array_mut()
+        .unwrap();
+    let moved = claims
+        .iter_mut()
+        .find(|claim| claim["site"]["anchor_offset"] == reads[0])
+        .unwrap();
+    moved["site"]["anchor_offset"] = json!(reads[1]);
+    assert!(!ui_accepts(&forged));
 }

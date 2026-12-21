@@ -28,14 +28,22 @@
 
       // Producers since detector 1.10.0 record where the native JavaScript
       // dispatch probe anchors a site: the switch keyword, or the [ of the
-      // callee's computed member inside the call. Other shapes have none.
+      // callee's computed member inside the call. Since 1.16.0 also the [ of
+      // the read an aliased call's temporary holds, the variable inside an if
+      // ladder's first test, and, as read_anchor_offsets, the [ of every read
+      // that feeds a self call. Other sites have none.
       function vmDispatchAnchorValid(site, javascript) {
-        const anchor = site.location?.anchor_offset;
+        const {anchor_offset: anchor, read_anchor_offsets: reads, byte_offset: start, byte_size: size} = site.location;
+        const offset = value => isSafeIntegerInRange(value, 0, Number.MAX_SAFE_INTEGER);
+        if (reads !== undefined) return javascript && site.instruction === 'self call' && anchor === null &&
+          Array.isArray(reads) && reads.length > 0 &&
+          reads.every((value, index) => offset(value) && (index === 0 || value > reads[index - 1]));
         if (anchor === null) return true;
-        if (!javascript || !isSafeIntegerInRange(anchor, 0, Number.MAX_SAFE_INTEGER)) return false;
-        if (site.instruction === 'switch') return anchor === site.location.byte_offset;
-        return site.instruction === 'indexed call' && anchor > site.location.byte_offset &&
-          anchor < site.location.byte_offset + site.location.byte_size;
+        if (!javascript || !offset(anchor)) return false;
+        const inside = anchor >= start && anchor < start + size;
+        if (site.instruction === 'switch') return anchor === start;
+        if (site.instruction === 'indexed call') return inside && anchor > start;
+        return site.instruction === 'aliased call' ? !inside : site.instruction === 'if ladder' && inside;
       }
       function isVmDispatchClassificationSite(site, artifactId, runtime) {
         if (!vmWorkspaceExact(site, ['artifact_id', 'dispatch_kind', 'selector_source', 'repeats', 'role', 'confidence',
@@ -48,7 +56,8 @@
           ![null, 'string', 'typed-array', 'array', 'arguments', 'unknown'].includes(site.buffer_kind)) return false;
         const location = site.location;
         const javascript = runtime === 'javascript';
-        if (!vmWorkspaceExact(location, ['function_index', 'function_body_offset', 'byte_offset', 'byte_size', 'line', 'column', 'anchor_offset']) ||
+        if (!vmWorkspaceExact(location, ['function_index', 'function_body_offset', 'byte_offset', 'byte_size', 'line', 'column', 'anchor_offset',
+          ...(location?.read_anchor_offsets === undefined ? [] : ['read_anchor_offsets'])]) ||
           !vmDispatchAnchorValid(site, javascript) ||
           !isSafeIntegerInRange(location.byte_offset, 0, Number.MAX_SAFE_INTEGER) ||
           !isSafeIntegerInRange(location.byte_size, 1, Number.MAX_SAFE_INTEGER) ||
@@ -232,6 +241,10 @@
         return !classified || (classified.instruction === row.instruction && classified.location.function_index === row.function_index &&
           (classified.table === null || classified.table.table_index === row.table_index));
       }
+      // The probe's shape for each static instruction it can observe.
+      const vmNativeJsShapes = {switch: 'switch', 'indexed call': 'indexed-call', 'aliased call': 'indexed-read',
+        'self call': 'indexed-read', 'if ladder': 'compare-chain'};
+      const vmNativeJsShapeNames = [...new Set(Object.values(vmNativeJsShapes))];
       const vmNativeJsSelectorKinds = ['integer', 'number', 'string', 'symbol', 'undefined', 'null', 'boolean', 'bigint', 'object'];
       // Producer 2.17.0 and later: native JavaScript dispatch rows of this
       // artifact's script text. Offsets are artifact bytes.
@@ -240,13 +253,13 @@
           'selector_kind', 'selector', 'selector_bits', 'handler', 'activation_id', 'parent_activation_id', 'new_activation',
           'parent_unknown', 'parent_search_truncated', 'site_sample_index', 'sample_index']) ||
           !vmSampleEvent(row.event) || !isCanonicalInteger(row.monotonic_time_ns, 1n, uint64Max) ||
-          !isSafeIntegerInRange(row.thread_id, 1, 0xffffffff) || !['switch', 'indexed-call'].includes(row.shape) ||
+          !isSafeIntegerInRange(row.thread_id, 1, 0xffffffff) || !vmNativeJsShapeNames.includes(row.shape) ||
           !isSafeIntegerInRange(row.site_slot, 0, 255) || !isSafeIntegerInRange(row.script_id, 1, 0xffffffff) ||
           !isSafeIntegerInRange(row.anchor_offset, 0, Number.MAX_SAFE_INTEGER) ||
           !vmNativeJsSelectorKinds.includes(row.selector_kind) || !isSafeIntegerInRange(row.selector_bits, 0, 0xffffffff) ||
           !isSafeIntegerInRange(row.activation_id, 1, 0xffffffff) ||
           !['new_activation', 'parent_unknown', 'parent_search_truncated'].every(key => typeof row[key] === 'boolean') ||
-          // A version 2 record has a u32 site ordinal and no sample index;
+          // Since version 2 a record has a u32 site ordinal and no sample index;
           // a version 1 record keeps its 8 slots and 64 and 256 indexes.
           !isSafeIntegerInRange(row.site_sample_index, 0, 0xffffffff) ||
           (row.sample_index !== null && (!isSafeIntegerInRange(row.sample_index, 0, 255) ||
@@ -257,27 +270,47 @@
           row.parent_unknown || row.parent_search_truncated)) return false;
         if (row.handler === null) return true;
         const handler = row.handler;
-        return row.shape === 'indexed-call' && vmWorkspaceExact(handler, ['script_id', 'start', 'end', 'byte_offset', 'byte_size']) &&
+        return ['indexed-call', 'indexed-read'].includes(row.shape) && vmWorkspaceExact(handler, ['script_id', 'start', 'end', 'byte_offset', 'byte_size']) &&
           isSafeIntegerInRange(handler.script_id, 1, 0xffffffff) && isSafeIntegerInRange(handler.start, 0, 0xffffffff) &&
           isSafeIntegerInRange(handler.end, handler.start + 1, 0xffffffff) &&
           ((handler.byte_offset === null && handler.byte_size === null && handler.script_id !== row.script_id) ||
             (handler.script_id === row.script_id && isSafeIntegerInRange(handler.byte_offset, 0, Number.MAX_SAFE_INTEGER) &&
               isSafeIntegerInRange(handler.byte_size, 1, Number.MAX_SAFE_INTEGER)));
       }
-      // The listed classification site a native JavaScript row names, by
-      // probe anchor and shape; undefined when no listed site has it.
-      function vmNativeJsSite(workspace, anchor, shape) {
-        const instruction = shape === 'switch' ? 'switch' : 'indexed call';
+      // The listed classification site the probe anchors at this byte, or
+      // undefined. An anchor names one site; a self call has several.
+      function vmAnchoredSite(workspace, anchor) {
         const sites = workspace.dispatch_classification?.sites;
-        return sites && vmIndexed(workspace, 'anchored-sites', () => vmFirstByKey(sites,
-          site => `${site.location.anchor_offset}:${site.instruction}`)).get(`${anchor}:${instruction}`);
+        return sites && vmIndexed(workspace, 'anchored-sites', () => {
+          const byAnchor = new Map();
+          for (const site of sites) {
+            for (const at of [site.location.anchor_offset, ...(site.location.read_anchor_offsets ?? [])]) {
+              if (at !== null && !byAnchor.has(at)) byAnchor.set(at, site);
+            }
+          }
+          return byAnchor;
+        }).get(anchor);
+      }
+      // The site a native JavaScript row names, by probe anchor and shape.
+      function vmNativeJsSite(workspace, anchor, shape) {
+        const site = vmAnchoredSite(workspace, anchor);
+        return site && vmNativeJsShapes[site.instruction] === shape ? site : undefined;
+      }
+      const vmNativeJsHandlerKinds = {switch: 'switch-case', 'compare-chain': 'compare-case', 'indexed-call': 'handler-span',
+        'indexed-read': 'handler-span'};
+      // The site a native JavaScript claim names, when its shape gives that
+      // kind of handler.
+      function vmNativeJsClaimSite(workspace, claim) {
+        const site = vmAnchoredSite(workspace, claim.site.anchor_offset);
+        return site && vmNativeJsHandlerKinds[vmNativeJsShapes[site.instruction]] === claim.handler.kind ? site : undefined;
       }
       function vmNativeJsHandler(row) {
-        if (row.shape === 'switch') return {kind: 'switch-case', case_value: row.selector};
+        const kind = vmNativeJsHandlerKinds[row.shape];
+        if (kind !== 'handler-span') return {kind, case_value: row.selector};
         return {kind: 'handler-span', byte_offset: row.handler?.byte_offset ?? null, byte_size: row.handler?.byte_size ?? null};
       }
       function vmNativeJsHandlerKey(handler) {
-        return handler.kind === 'switch-case' ? `case:${handler.case_value}` : `span:${handler.byte_offset}:${handler.byte_size}`;
+        return handler.kind !== 'handler-span' ? `case:${handler.case_value}` : `span:${handler.byte_offset}:${handler.byte_size}`;
       }
       function vmCanonicalJson(value) {
         if (Array.isArray(value)) return `[${value.map(vmCanonicalJson).join(',')}]`;
@@ -291,7 +324,7 @@
           arming.version !== 1 || !(arming.source_sha256 === null || vmWorkspaceDigest(arming.source_sha256)) ||
           !(arming.source_length === null || isSafeIntegerInRange(arming.source_length, 0, 0xffffffff)) ||
           (arming.source_sha256 === null) !== (arming.source_length === null) ||
-          // A site file arms at most 256 sites, its record's one-byte slot. Every refused site is
+          // A site file has at most 256 entries, its record's one-byte slot. Every refused site is
           // listed since producer 2.20.0; earlier ones listed 64 and counted the rest.
           !Array.isArray(arming.sites) || arming.sites.length > 256 || !Array.isArray(arming.refused) ||
           !isSafeIntegerInRange(arming.omitted_refused_count, 0, Number.MAX_SAFE_INTEGER) ||
@@ -301,19 +334,21 @@
           if (!vmWorkspaceExact(site, ['anchor_offset', 'artifact_id', 'artifact_sha256', 'byte_offset', 'shape', 'source_length', 'source_sha256']) ||
             site.artifact_id !== workspace.interpreter_artifact_id || site.artifact_sha256 !== workspace.source_artifact_sha256 ||
             site.source_sha256 !== arming.source_sha256 || site.source_length !== arming.source_length ||
-            !['switch', 'indexed-call'].includes(site.shape) || !isSafeIntegerInRange(site.anchor_offset, 0, site.source_length - 1) ||
+            !vmNativeJsShapeNames.includes(site.shape) || !isSafeIntegerInRange(site.anchor_offset, 0, site.source_length - 1) ||
             !isSafeIntegerInRange(site.byte_offset, 0, Number.MAX_SAFE_INTEGER) || seen.has(site.anchor_offset)) return false;
           seen.add(site.anchor_offset);
           const listed = workspace.dispatch_classification?.sites.find(entry => entry.location.byte_offset === site.byte_offset &&
-            entry.instruction === (site.shape === 'switch' ? 'switch' : 'indexed call') && entry.location.anchor_offset !== null);
+            vmNativeJsShapes[entry.instruction] === site.shape &&
+            (entry.location.anchor_offset !== null || entry.location.read_anchor_offsets !== undefined));
           if (listed && listed.role !== 'interpreter-candidate') return false;
         }
         if (!arming.refused.every(row => vmWorkspaceExact(row, ['byte_offset', 'instruction', 'reason']) &&
           isSafeIntegerInRange(row.byte_offset, 0, Number.MAX_SAFE_INTEGER) &&
           ['switch', 'indexed call', 'aliased call', 'if ladder', 'self call'].includes(row.instruction) &&
-          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8'].includes(row.reason) &&
-          // A full list: 256 sites, or 8 from a producer before 2.18.0.
-          (row.reason !== 'js-dispatch-site-limit' || [8, 256].includes(arming.sites.length)))) return false;
+          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-read-shared', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8'].includes(row.reason) &&
+          // A full list: 256 sites, or 8 from a producer before 2.18.0. A self
+          // call is refused when the entries left are fewer than its reads.
+          (row.reason !== 'js-dispatch-site-limit' || row.instruction === 'self call' || [8, 256].includes(arming.sites.length)))) return false;
         if (arming.sites.length === 0) return arming.file === null;
         // The file is the canonical rendering of its sites, so its size follows
         // from their count: 256 sites stay inside the 128 KiB a site file holds.
@@ -409,7 +444,8 @@
       }
       // A native JavaScript claim compares with this site's own static claim:
       // a case of this switch outside every switch nested in it, or the table
-      // entry for the opcode, which agrees only when it spans the invoked function.
+      // entry for the opcode, which agrees only when it spans the invoked or read
+      // function. Recovery names no handler for an if ladder.
       function vmNativeJsStaticClaim(workspace, claim, site) {
         const opcode = claim.opcode;
         const inside = (offset, entry) => offset >= entry.location.byte_offset && offset < entry.location.byte_offset + entry.location.byte_size;
@@ -420,7 +456,7 @@
               entry.location.byte_offset > site.location.byte_offset && entry.location.byte_offset < site.location.byte_offset + site.location.byte_size));
           row = vmHandlersOfOpcode(workspace, opcode).find(handler => handler.handler_index === undefined &&
             inside(handler.source.byte_offset, site) && !nested.some(entry => inside(handler.source.byte_offset, entry)));
-        } else {
+        } else if (claim.handler.kind === 'handler-span') {
           row = vmHandlersOfOpcode(workspace, opcode).find(handler => handler.handler_index !== undefined);
         }
         if (row) {
@@ -445,7 +481,7 @@
         if (!vmWorkspaceExact(comparison, ['state', 'opcode', 'handler_index', 'byte_offset'])) return false;
         const empty = state => comparison.state === state && comparison.handler_index === null && comparison.byte_offset === null;
         if (claim.stream === 'native-js') {
-          const site = vmNativeJsSite(workspace, claim.site.anchor_offset, claim.handler.kind === 'switch-case' ? 'switch' : 'indexed-call');
+          const site = vmNativeJsClaimSite(workspace, claim);
           if (!site) return false;
           const expected = vmNativeJsStaticClaim(workspace, claim, site);
           if (expected.state === 'withheld-or-absent') return (empty('withheld') && comparison.opcode === claim.opcode) ||
@@ -555,16 +591,15 @@
               !isSafeIntegerInRange(claim.handler.callee_function_index, 0, 16777215) ||
               !isSafeIntegerInRange(claim.selector, 0, 0xffffffff) || claim.opcode !== null) return false;
           } else if (claim.stream === 'native-js') {
-            const site = isPlainObject(claim.site) && isPlainObject(claim.handler) ? vmNativeJsSite(workspace, claim.site.anchor_offset,
-              claim.handler.kind === 'switch-case' ? 'switch' : 'indexed-call') : undefined;
+            const site = isPlainObject(claim.site) && isPlainObject(claim.handler) ? vmNativeJsClaimSite(workspace, claim) : undefined;
             if (workspace.runtime !== 'javascript' || claim.site_attribution !== 'exact' || !site || site.role !== 'interpreter-candidate' ||
               !vmWorkspaceExact(claim.site, ['function_index', 'byte_offset', 'line', 'column', 'anchor_offset']) ||
               claim.site.function_index !== null || claim.site.byte_offset !== site.location.byte_offset ||
               claim.site.line !== site.location.line || claim.site.column !== site.location.column ||
               !isSafeIntegerInRange(claim.selector, 0, 0xffffffff) || claim.opcode !== claim.selector ||
-              !(claim.handler.kind === 'switch-case'
+              !(claim.handler.kind !== 'handler-span'
                 ? vmWorkspaceExact(claim.handler, ['kind', 'case_value']) && claim.handler.case_value === claim.selector
-                : claim.handler.kind === 'handler-span' && vmWorkspaceExact(claim.handler, ['kind', 'byte_offset', 'byte_size']) &&
+                : vmWorkspaceExact(claim.handler, ['kind', 'byte_offset', 'byte_size']) &&
                   ((claim.handler.byte_offset === null && claim.handler.byte_size === null) ||
                     (isSafeIntegerInRange(claim.handler.byte_offset, 0, Number.MAX_SAFE_INTEGER) &&
                       isSafeIntegerInRange(claim.handler.byte_size, 1, Number.MAX_SAFE_INTEGER))))) return false;

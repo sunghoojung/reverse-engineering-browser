@@ -304,7 +304,7 @@ pub(super) fn derive(inputs: Inputs<'_>) -> Derived {
     }
     if javascript_unsited > 0 {
         derived.omissions.push(json!({"reason":"native-js-observation-unsited","detail":format!(
-            "{} no classified switch or indexed-call site of this script at its anchor. The rows stay retained and supply no observed claims.",
+            "{} no classified dispatch site of this script with its shape at its anchor. The rows stay retained and supply no observed claims.",
             plural(javascript_unsited, "retained native JavaScript dispatch record names", "retained native JavaScript dispatch records name")
         )}));
     }

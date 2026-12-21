@@ -322,8 +322,10 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
             // The parent's dispatch running when the child activation began.
             let outer = last_before(parents, child_key.2)?;
             let outer_site = native_js_site(inputs.roles, outer)?;
-            if outer_site.anchor == child_site.anchor {
+            if std::ptr::eq(outer_site, child_site) {
                 // A reentrant activation of one dispatcher, not a nested guest.
+                // In a self call every handler that returns the next one is an
+                // activation of the same site.
                 return Some(None);
             }
             if [outer_site, child_site].iter().any(|site| {
@@ -350,7 +352,7 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 "runtime": "javascript",
                 "outer": {
                     "activation_id": parent,
-                    "site": javascript_site_json(outer_site),
+                    "site": javascript_site_json(outer_site, outer),
                     "dispatch_event": outer["event"],
                     "selector": outer["selector"],
                     "selector_kind": outer["selector_kind"],
@@ -359,7 +361,7 @@ pub(super) fn javascript_nested(inputs: &Inputs<'_>, derived: &mut Derived) {
                 },
                 "inner": {
                     "activation_id": first["activation_id"],
-                    "site": javascript_site_json(child_site),
+                    "site": javascript_site_json(child_site, first),
                     "first_event": first["event"],
                     "sample_count": rows.len(),
                     "events": rows.iter().take(MAX_LISTED_EVENTS).map(|row| row["event"].clone()).collect::<Vec<_>>(),

@@ -432,7 +432,7 @@ impl<'s, 'a> Facts<'s, 'a> {
         }
         let mut comparisons = HashMap::<
             (Option<NodeId>, Option<NodeId>, SymbolId),
-            (NodeId, &Expression<'a>, HashSet<u64>),
+            (NodeId, &Expression<'a>, HashSet<u64>, Span),
         >::new();
         for node in nodes.iter() {
             if !meter.charge(1) {
@@ -461,8 +461,11 @@ impl<'s, 'a> Facts<'s, 'a> {
                         let context = facts.context(node.id());
                         let group = comparisons
                             .entry((context.function, context.loop_id, symbol))
-                            .or_insert_with(|| (node.id(), expression, HashSet::new()));
+                            .or_insert_with(|| {
+                                (node.id(), expression, HashSet::new(), binary.span)
+                            });
                         group.2.insert(value.to_bits());
+                        group.3 = binary.span;
                     }
                 }
                 AstKind::AssignmentExpression(assignment)
@@ -483,15 +486,20 @@ impl<'s, 'a> Facts<'s, 'a> {
                             instruction: "self call",
                             arms: None,
                             strings: false,
-                            probe: Probe::Unobservable,
+                            probe: Probe::SelfCall,
                         });
                     }
                 }
                 _ => (),
             }
         }
-        for (_, (node, selector, constants)) in comparisons {
+        for ((_, _, symbol), (node, selector, constants, last)) in comparisons {
             if constants.len() >= crate::vm::dispatch_shape::MIN_COMPARE_ARMS {
+                let probe = if facts.first_test_stands_for_chain(node, symbol, last) {
+                    Probe::Compare(selector.get_inner_expression().span().start)
+                } else {
+                    Probe::Unobservable
+                };
                 facts.candidates.push(Candidate {
                     node,
                     selector,
@@ -500,7 +508,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                     instruction: "if ladder",
                     arms: Some(constants.len() as u64),
                     strings: false,
-                    probe: Probe::Unobservable,
+                    probe,
                 });
             }
         }
@@ -584,7 +592,14 @@ impl<'s, 'a> Facts<'s, 'a> {
                 instruction: "aliased call",
                 arms: None,
                 strings: false,
-                probe: Probe::Unobservable,
+                probe: if member.optional {
+                    Probe::Optional
+                } else {
+                    Probe::Member {
+                        object_end: member.object.span().end,
+                        key_start: member.expression.span().start,
+                    }
+                },
             });
         }
         let resolved = facts

@@ -358,6 +358,7 @@ pub(crate) fn wasm(bytes: &[u8], meter: &Meter) -> Option<Classified> {
             buffer_kind: None,
             anchor_offset: None,
             anchor_refusal: None,
+            read_anchors: Vec::new(),
             table: None,
         });
     }
@@ -525,6 +526,7 @@ fn classify_candidate(
                 buffer_kind: None,
                 anchor_offset: None,
                 anchor_refusal: None,
+                read_anchors: Vec::new(),
                 table,
             })
         }
@@ -561,6 +563,7 @@ fn classify_candidate(
                 buffer_kind: None,
                 anchor_offset: None,
                 anchor_refusal: None,
+                read_anchors: Vec::new(),
                 table: None,
             })
         }

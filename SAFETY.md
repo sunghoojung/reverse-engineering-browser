@@ -232,6 +232,18 @@ it.
   `REB_CAPTURE_EXTENSION_TRAFFIC=1` record them, extension traffic under its
   extension id, with the same content gates; agent-started sessions never set
   them.
+- Shields' filter lists are off by default: the research browser has none of
+  its own, so a session records what the page sent, including scripts an
+  ordinary Brave would block. `REB_BRAVE_COMPONENTS` turns them on for one
+  `make live` session, which records whether Brave loaded them and which
+  version (`capture_options.shields_lists`). A session the app or an agent
+  starts never has them, and a localhost-only session refuses them. With them
+  the browser changes what is observed: a blocked script does not run and its
+  request is recorded only as failed, without naming Shields, and Brave edits
+  pages and runs scripts of its own in them, which the evidence stores like
+  the page's own code. `loaded` names the lists Brave compiled; it does not
+  say a page was blocked as the official Brave would block it. See
+  [filter lists for one session](docs/development/brave-filter-lists.md).
 - Historical captures can include sensitive URLs, headers, bodies and source.
   Removal of CDP does not sanitize previously saved evidence. Only collect and
   disclose data covered by authorization.

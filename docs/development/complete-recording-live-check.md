@@ -165,6 +165,41 @@ build/reb-recording-verify "$SESSION/recording"               # text, exit 0 onl
 build/reb-recording-verify --json "$SESSION/recording"
 ```
 
+## Replay it
+
+The [replay tool](../product/replay-tool-v1.md) runs the recorded code of one
+thread again, offline, and says whether it was the same run. It has only ever
+replayed test programs, so the first replay of a page is a check of the tool, and
+its likely answer is not `matched`. Use the owned page above and nothing else.
+
+Build the program beside the browser it belongs to. It needs an output folder
+that is no component build, which is the one the distribution is made in
+(`build-brave-distribution.sh`), and the same commit as the browser:
+
+```sh
+cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay
+```
+
+Describe the global of that browser once, then replay the page's main thread:
+
+```sh
+node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
+python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
+  --program "$WT/src/out/Static_arm64/reb-replay" \
+  --global "$HOME/reb-shape/bare.json" --confirm-offline-execution
+```
+
+Write down, from the `replay.json` the last line names:
+
+1. `verdict`, and with `left` or `refused` the `why`, `word` and `place`. That
+   sentence is the finding: it names the first thing a real page needs that the
+   tool lacks. How far it came is `compared_words` of `recording.words`.
+2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
+   not have. Pass them with `--v8-flags`.
+3. `global.problems` and `callbacks_with_more_than_one_function`.
+4. The same page with its script reduced to one line. If that is refused too, the
+   cause is the global or the start of the page and not the program.
+
 ## Clearing a session
 
 `capture clear` (the Fingerprinting screen's Clear, `capture_action` with

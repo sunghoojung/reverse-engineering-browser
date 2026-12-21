@@ -13,6 +13,7 @@ and to name it.
 import argparse
 import collections
 import concurrent.futures
+import gzip
 import hashlib
 import json
 import os
@@ -23,6 +24,8 @@ import subprocess
 import sys
 import tempfile
 
+WALKER = Path(__file__).resolve().parent / "global-shape/walk.js"
+BROWSER_GLOBAL = WALKER.with_name("dumps") / "brave-1.99.57-window.json.gz"
 EMPTY_BITS = 1
 RECORD_BIT, ENTRY_BIT = 1 << 63, 1 << 62
 STREAM_BEGIN, STREAM_END, TASK_BEGIN, BLOB_BEGIN, BLOB_DATA, JS_SCRIPT = 1, 8, 9, 4, 5, 0x17
@@ -266,6 +269,12 @@ def other_order(objects):
     properties[at - 3:at + 3] = properties[at:at + 3] + properties[at - 3:at]
 
 
+def digest_only(objects):
+    """What a page wrote on an interface: a dump has the digest of it alone."""
+    properties, at = property_at(objects, "DOCUMENT_NODE")
+    del properties[at + 2][2:]
+
+
 def check_broken(replays, folders, scratch):
     stack = folders / "host-inputs-Replay-values-stack-machine"
     checked = []
@@ -284,14 +293,46 @@ def check_broken(replays, folders, scratch):
     checked.append(check_altered(replays, stack, "another V8", other_version, "refused",
                                  lambda answer, _: "was made by V8" in answer["why"]))
     page = folders / "host-inputs-Replay-globals"
-    for change in (not_enumerable, other_order):
+    for change, verdict, expect in (
+            (not_enumerable, "left", after), (other_order, "left", after),
+            (digest_only, "refused", lambda answer, _: "the page reads Node" in answer["why"]
+             and "DOCUMENT_NODE, whose value" in answer["why"])):
         shape = json.loads((page / "global.json").read_text())
         change(shape["objects"])
         path = scratch / f"{change.__name__}.json"
         path.write_text(json.dumps(shape))
-        checked.append(check_altered(replays, page, f"a global with {change.__name__}", lambda words: 0, "left",
-                                     after, global_file=path))
+        checked.append(check_altered(replays, page, f"a global with {change.__name__}", lambda words: 0, verdict,
+                                     expect, global_file=path))
     return checked
+
+
+def check_browser_global(replays, program, folders, scratch):
+    """How far the global of a real page is made again, and that programs run on it."""
+    dump = json.loads(gzip.decompress(BROWSER_GLOBAL.read_bytes()))
+    whole, plain = scratch / "browser.json", scratch / "browser-global.json"
+    whole.write_text(json.dumps(dump))
+    # The program describes what the global alone reaches.
+    plain.write_text(json.dumps(dump | {"roots": {"global": 0}}))
+    out = scratch / "rebuilt"
+    done = subprocess.run([str(program), "--describe-global", str(whole), "--walker", str(WALKER), "--out", str(out)],
+                          capture_output=True, text=True, timeout=600)
+    assert done.returncode == 0, (done.returncode, done.stderr[-3000:])
+    print("  " + done.stdout.strip(), flush=True)
+    compared = subprocess.run(["node", str(WALKER.with_name("compare.mjs")), str(plain), str(out / "rebuilt.json")],
+                              capture_output=True, text=True, timeout=600)
+    lines = compared.stdout.splitlines()
+    assert compared.returncode in (0, 1) and lines, compared.stderr[-3000:]
+    print("  " + lines[-1], flush=True)
+    answers = {}
+    for folder in sorted(folders.iterdir()):
+        if (folder / "global.json").is_file() or not folder.name.startswith(("dispatch-", "host-inputs-Replay-values")):
+            continue
+        answer = replays.run(folder, folder.name, global_file=whole)
+        answers[folder.name] = [answer["verdict"], answer.get("why"), answer.get("place")]
+        shutil.rmtree(answer["out"], ignore_errors=True)
+    print(f"  on the browser's global: {dict(collections.Counter(a[0] for a in answers.values()))}", flush=True)
+    return {"report": json.loads((out / "report.json").read_text()), "differences": lines[:-1], "summary": lines[-1],
+            "programs": answers}
 
 
 def main():
@@ -328,6 +369,7 @@ def main():
                 replays, folders / "host-inputs-Replay-values-handler-table",
                 javascript_recipe(folders / "host-inputs-Replay-values-handler-table", "handler(code);",
                                   ["pc", "acc", "steps", "regs", "frame"]), lambda values: values)),
+            ("browser global", lambda: check_browser_global(replays, args.program.resolve(), folders, scratch)),
             # The page logs the bookmark once it has moved past the opcode.
             ("wasm machine", lambda: check_values(
                 replays, folders / "host-inputs-Replay-values-wasm-machine",
@@ -336,7 +378,8 @@ def main():
         ):
             try:
                 extra[label] = check()
-            except (AssertionError, OSError, KeyError, StopIteration, ValueError) as error:
+            except (AssertionError, OSError, KeyError, StopIteration, ValueError,
+                    subprocess.SubprocessError) as error:
                 failures.append(f"{label}: {type(error).__name__} {error}")
                 print(f"FAIL {failures[-1]}", flush=True)
     if args.report:

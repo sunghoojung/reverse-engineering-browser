@@ -907,6 +907,16 @@ looks at its whole global on a global built from a dump of
 [`tools/global-shape`](../../../tools/global-shape/walk.js), whose walker the patch
 holds a copy of. Change both together.
 
+V8 patch `0039` moves the replaying code of those tests into a library,
+`src/reb-replay/`, and adds the program `reb-replay`, which replays a recording
+folder. In V8 it changes three places a browser runs, each behind one pointer that
+only a replay sets: the name of a callback, a stack check and the depth of a stack
+overflow. The targets are `v8:reb_replay` and `v8:reb-replay`, only in a build that
+is no component build. `tools/check-native-replays.py` runs the program in the
+V8 jobs on every JavaScript recording the cctests left, reads both streams again by
+itself, and then breaks recordings on purpose. See
+[the replay tool](../../../docs/product/replay-tool-v1.md).
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`

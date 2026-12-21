@@ -275,7 +275,16 @@ v0.6.0 Brave serves it; its live checks are in the contract's
 A Brave built with the recording patches also owes the complete recording
 live check, the start commands and the verdict `Recording COMPLETE (N of N
 streams are whole)` in
-[complete-recording-live-check.md](complete-recording-live-check.md).
+[complete-recording-live-check.md](complete-recording-live-check.md). One built
+with V8 patch `0039` also owes the replay program, from the distribution's output
+folder, since a component build has no such target:
+
+```sh
+cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay
+```
+
+It is not part of the browser or the app bundle. Keep it with the build it came
+from: it refuses a recording of another V8.
 
 ### 8. Package, pin and publish
 

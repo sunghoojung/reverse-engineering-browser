@@ -3,7 +3,9 @@
 Status: reviewed design, implemented by V8 patch `0010`, Chromium patch
 `0020`, the overlay and the analyzer (probe P3). V8 patch `0023` and Chromium
 patch `0066` later removed the sample budgets and raised the site limit from 8
-to 256; the bounds below are the current ones. The review was written before
+to 256, and V8 patch `0034` added the reads and if ladders described in
+[Handlers picked before the call](#handlers-picked-before-the-call); the bounds
+below are the current ones. The review was written before
 any probe code; [Implementation map](#implementation-map) records what each
 layer now does and which acceptance layers remain.
 
@@ -37,17 +39,17 @@ pinned V8 tree after the Brave and REB V8 patches.
 
 ## Which AST shapes are dispatch sites
 
-The probe instruments exactly two of the five JavaScript static instructions.
-Each maps one V8 AST node, found by its V8 source position, to one static site.
+The probe instruments all five JavaScript static instructions. Each anchor maps
+one V8 AST node, found by its V8 source position, to one static site.
 
 | Static `instruction` | Static `dispatch_kind` | V8 node and position | Probe |
 | --- | --- | --- | --- |
 | `switch` | `switch_on_value` | `SwitchStatement`, position of the `switch` keyword (`parser-base.h:6476`) | yes |
 | `indexed call` (`t[k](...)`) | `handler_table`, or `threaded` in a handler cycle | `Call` of type `KEYED_PROPERTY_CALL` (`ast.cc:1060`); anchor is the callee `Property` position, the `[` token (`parser-base.h:4386`) | yes |
 | `indexed call` (`t[k].call(...)`, `t[k].apply(...)`) | as above | `NAMED_PROPERTY_CALL` named `call` or `apply` whose receiver is a keyed `Property`; anchor is that inner `[` | yes |
-| `aliased call` (`const h = t[k]; h(s)`) | `handler_table` | plain variable call; the selector was read at an earlier load | no, `js-dispatch-shape-unobservable` |
-| `self call` (`h = h(s)`) | `threaded` | plain variable call | no, `js-dispatch-shape-unobservable` |
-| `if ladder` | `compare_chain` | a chain of `CompareOperation` and jumps, no single node | no, `js-dispatch-shape-unobservable` |
+| `aliased call` (`const h = t[k]; h(s)`) | `handler_table` | the keyed `Property` its temporary was bound to; anchor is that `[` | yes, at the read |
+| `self call` (`h = h(s)`) | `threaded` | every keyed `Property` that can supply the next `h`; anchor is each `[` | yes, at every read, or `js-dispatch-shape-unobservable` when one is unknown |
+| `if ladder` | `compare_chain` | the first `CompareOperation`; anchor is the start of its variable | yes, when that test stands for the chain, or `js-dispatch-shape-unobservable` |
 
 Optional-chain keyed calls (`t?.[k]()`, `t[k]?.()`), super, private and
 spread-through-`%reflect_apply` calls are not instrumented. The analyzer
@@ -56,6 +58,54 @@ static interpreter candidate is never silently treated as unobserved. A V8
 `Call` position is not used as an anchor: for a keyed call it is the `(` token
 but for `t[k].call(...)` it is the `call` identifier (`Token::IsCallable`), so
 it is not a stable anchor.
+
+### Handlers picked before the call
+
+Some interpreters choose the handler in one place and call it in another. The
+probe watches the place that chooses, because the index is there and the call
+no longer has it:
+
+```js
+const h = ops[code[pc++]];   // aliased call: the read is armed
+h(state);
+
+while (h) h = h(state);      // self call: every `return ops[code[pc++]]` is armed
+
+if (op === 1) { ... }        // if ladder: the first test is armed
+else if (op === 2) { ... }
+```
+
+A read record means "this index picked this handler". It does not mean the
+handler was called: V8 evaluates `ops[k]` without knowing what the program
+does with the value. The analyzer owns that link and arms a read only where its
+scope graph ties it to a call.
+
+- **Aliased call.** The temporary is bound once, so one read supplies every
+  call of it. A temporary written twice is not a candidate. When a temporary is
+  called twice, the first call keeps the read and the others are refused as
+  `js-dispatch-read-shared`, because a record names one site.
+- **Self call.** The next handler comes from a read in the loop function or from
+  a read in the handler that just ran. All of them are armed or none: a chain
+  observed at some of its reads would look complete and would not be. The
+  analyzer must see every one, so it refuses unless the table is a variable
+  bound once to a literal whose entries are all functions written there, every
+  use of the table only reads an entry or its length, and every value that can
+  reach the variable is a read of that table or ends the chain (`null`,
+  `undefined`, a number or a boolean). A table held in an object field
+  (`this.ops`) is refused, because its other uses cannot all be found.
+- **If ladder.** The first test sees the value every later test compares, if
+  nothing changes it on the way. The analyzer checks that the first test begins
+  its `if`, that every later test is in that `if` or after it in the same block,
+  and that nothing writes the variable from the first test to the last, in this
+  function or another one. Otherwise the ladder stays unobservable. A ladder
+  written as nested `?:` is refused too.
+
+The cost model does not change: one runtime call at each armed read or first
+test, nothing anywhere else, and unarmed functions keep identical bytecode. The
+runtime call receives the value after the read finished, so getters, proxies,
+exceptions and evaluation order are what the page would have seen. The
+`RebJsDispatchReads*` cctests check the records of small guest programs, whose
+right answer is known, and the page-visible behavior against an unarmed run.
 
 ### Site naming
 
@@ -73,11 +123,12 @@ sides can compute exactly from the same text:
   raw bytes; both are recorded.
 - `source_length`: the source length in UTF-16 code units.
 - `anchor_offset`: UTF-16 code-unit offset in that text of the `switch`
-  keyword, or of the `[` that opens the callee's computed member. The analyzer
+  keyword, of the `[` that opens the computed member called or read, or of the
+  variable in an if ladder's first test. The analyzer
   finds the `[` by scanning forward from the end of the member's object span,
   skipping only whitespace, comments, `)` and `?.`; any other character refuses
   the site (`js-dispatch-anchor-unresolved`) rather than guessing.
-- `shape`: `switch` or `indexed-call`.
+- `shape`: `switch`, `indexed-call`, `indexed-read` or `compare-chain`.
 
 A site name is `(source_sha256, source_length, anchor_offset, shape)`. Two
 scripts with equal text are the same site, by design: a reload compiles a new
@@ -316,7 +367,7 @@ optimizing an armed function, reopens this review.
 
 | Layer | Change |
 | --- | --- |
-| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts |
+| V8 | patch `v8/0010`: flag and implications, arming table and SHA-256 binding, generator emission for the two shapes, `Runtime_RebTraceJsDispatch`, cache refusal, cctests; patch `v8/0024` scopes the cache, streaming and position settings to armed scripts; patch `v8/0034` adds the indexed read and compare chain shapes and their cctests |
 | Chromium | patch `chromium/0020`: install the V8 callbacks in `V8Initializer`, admit only live local documents |
 | Overlay | wire header, site-file parsing, renderer ordinals and gaps, Mojo configuration, browser forwarding |
 | Protocol and analyzer | event `js_dispatch_observation`, C++/Rust/JavaScript validators, site-scoped JavaScript observed claims, JavaScript nesting through the parent activation, arming export |

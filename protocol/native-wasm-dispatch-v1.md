@@ -808,7 +808,30 @@ The cctests `RebWasmSkippedDispatchCostIsPrinted`, `RebWasmEntryCostIsPrinted`,
 `RebWasmFarApartInstructionsKeepTheirSkips` and `RebWasmGroupCostIsPrinted` print
 the prices. The first two hold a skipped step and an entry under a ceiling that a
 call exceeds; the last two hold how many calls are made.
-@@NUMBERS@@
+
+One CI runner (x64, Linux), nanoseconds per step in V8's own test programs, not
+in a page. "Before" is this work's cost tests on `main` before patch `0041`
+(run 50858349913); "after" is run 50897278659.
+
+| Step, with the dispatch flags on | Flags off | Before | After |
+| --- | --- | --- | --- |
+| Call from Wasm to Wasm, while a session runs | 2.2 | 450 | 2.6 |
+| Call from JavaScript into Wasm, while a session runs | 11.9 | 569 | 12.0 |
+| `br_table`, two hot ones 4,096 apart in one function | not measured | 586, all 900,000 calling | 0.66, 2 of 900,000 calling |
+| `br_table` skipped by a document isolate | 1.1 | not comparable | 0.72 |
+| The same by a worker isolate | 1.1 | about 630, every step calling | 1.4 |
+| The same by a worklet isolate | 1.1 | about 630, every step calling | 0.88 |
+
+The last three rows' "flags off" is the plain `br_table` of the skip test, and a
+worker's "before" is the full price of a step in the same run, since patches
+before `0041` never skipped a worker.
+
+The skip test of patch `0037` gives, in the same run, for a `br_table`: 1.09 ns
+with the flags off, 633 kept, 625 refused by a call and 1.02 skipped; for a
+`call_indirect`: 6.84, 449, 442 and 8.48. A second job builds for arm64 and
+runs in V8's simulator, so its times say nothing about an arm64 processor; its
+call counts are the same.
+
 
 ### What a page can still time
 
@@ -819,7 +842,7 @@ one renderer in a paced session:
   apart from it, its `call_indirect`) pays the full price for the executions the
   window keeps (64 by default), for the overflow identities (32, shared by the
   stream) and for one more that asks for the skip: about 97 steps for one hot
-  function. In V8 alone that is about @@BURST@@ microseconds a second. In the
+  function. In V8 alone that is about 60 microseconds a second. In the
   v0.6.0 browser, whose renderer also copies the document's address and reads two
   clocks, a full-price step was about 1.2 microseconds, so expect about 0.1 ms a
   second. A page that times single steps sees each of them.

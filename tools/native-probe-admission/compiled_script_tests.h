@@ -234,11 +234,14 @@ void CompiledScriptDeduplicatesSource() {
 // Only text no response body carries is retained.
 void CompiledScriptRetainsOnlyWhatSkippedTheNetwork() {
   ConfigureCompiledScripts(true);
-  const auto retained = [&](std::string_view url, bool is_document, std::uint32_t id) {
+  const auto retained = [&](std::string_view url, bool is_document, std::uint32_t id,
+                            reb::NativeCompiledScriptOrigin origin =
+                                reb::NativeCompiledScriptOrigin::kUnknown) {
     const auto source = ScriptBytes(static_cast<std::uint8_t>(id));
     auto script = CompiledScript(NativeCompiledScriptKind::kScript, id, source);
     script.script_url = url;
     script.is_document = is_document;
+    script.origin = origin;
     sink.RecordCompiledScript(script);
     return RetentionOf(LastCompiledScript()) == Value(Retention::kQueued);
   };
@@ -250,11 +253,16 @@ void CompiledScriptRetainsOnlyWhatSkippedTheNetwork() {
   assert(retained("about:srcdoc", true, 24));
   assert(retained("blob:https://owned.test/worker", false, 25));
   assert(compiled_sources.size() == 6);
-  assert(!retained("https://owned.test/app.js", true, 26));
+  const auto fetched = reb::NativeCompiledScriptOrigin::kFetched;
+  assert(!retained("https://owned.test/app.js", true, 26, fetched));
   assert(RetentionOf(LastCompiledScript()) == Value(Retention::kNetworkFetched));
   // A worker's entry script carries its context's URL and was still fetched.
-  assert(!retained("https://owned.test/page", false, 27));
+  assert(!retained("https://owned.test/page", false, 27, fetched));
   assert(compiled_sources.size() == 6);
+  // Of unknown origin, as a worker script read from installed storage is: kept
+  // whatever its name, since no response body may hold it.
+  assert(retained("https://owned.test/sw.js", false, 28));
+  assert(compiled_sources.size() == 7);
 }
 
 void CompiledScriptNeedsContentCapture() {
@@ -482,9 +490,9 @@ void CompiledScriptOriginDecidesTheNetworkJoin() {
   assert(!retained(Kind::kModule, Origin::kFetched, "https://owned.test/m.js", 116));
   assert(retained(Kind::kScript, Origin::kFetched, "blob:https://owned.test/x", 117));
   assert(retained(Kind::kScript, Origin::kFetched, "data:text/javascript,1", 118));
-  // Without an origin the old rule applies.
+  // Without an origin nothing says a request carried it, so it is kept.
   assert(retained(Kind::kScript, Origin::kUnknown, "https://owned.test/page", 119));
-  assert(!retained(Kind::kScript, Origin::kUnknown, "https://owned.test/app.js", 120));
+  assert(retained(Kind::kScript, Origin::kUnknown, "https://owned.test/app.js", 120));
 }
 
 // Version 3's facts reach the record, and the sink refuses to send a pairing

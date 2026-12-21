@@ -388,6 +388,30 @@ if (( js_dispatch_newer_sites > 0 )) &&
     fail_live_session 1 "Brave at ${brave_binary} cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: it was built before handler reads and if ladders could be armed, and the file ${js_dispatch_cause//$'\n'/ }. Use the Brave Browser Development build released with this Origin Trace, or unset REB_NATIVE_JS_DISPATCH_SITES."
   fi
 fi
+# A Brave built before Chromium patch 0073 arms the main thread only: workers
+# run the same sites and leave no record and no gap. A session without a worker
+# loses nothing, so the launch goes on, and says it here, in its switch line and
+# in the session summary. "unknown" is a browser whose code could not be read.
+js_dispatch_workers=off
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  js_dispatch_workers=unknown
+  if js_dispatch_image="$(locate_brave_browser_image "${brave_binary}")"; then
+    js_dispatch_scan_status=0
+    scan_brave_v8_image "${js_dispatch_image}" \
+      'document, dedicated-worker, shared-worker, service-worker, worklet, audio-worklet' ||
+      js_dispatch_scan_status=$?
+    case "${js_dispatch_scan_status}" in
+      0) js_dispatch_workers=on ;;
+      1) js_dispatch_workers=browser_unsupported ;;
+    esac
+  fi
+  case "${js_dispatch_workers}" in
+    browser_unsupported)
+      echo "This Brave records JavaScript dispatch in documents only: workers and worklets that run an armed site leave no record and no gap. Use the Brave Browser Development build released with this Origin Trace to record them." ;;
+    unknown)
+      echo "Could not tell whether this Brave records JavaScript dispatch in workers and worklets. If it does not, a worker that runs an armed site leaves no record and no gap." ;;
+  esac
+fi
 # Invocation identity arms function entries at bytecode generation and takes
 # the dispatch flag's compile-path settings by implication. Sites the packaged
 # app saved are asked for only if this Brave defines the flag: one built before

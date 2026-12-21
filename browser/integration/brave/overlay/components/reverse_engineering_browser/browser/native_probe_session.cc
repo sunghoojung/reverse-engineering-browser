@@ -221,10 +221,13 @@ bool NativeProbeSession::StartSession(const std::uint64_t session_id,
     }
     js_dispatch_sites_ = ParseNativeJsDispatchSites(json);
     if (js_dispatch_sites_.empty()) {
-      // The launcher looks for this text to learn which shapes a build knows
+      // The launcher looks for the shape list and for the realm list to learn
+      // which shapes a build knows and whether it records workers
       // (scripts/live-session/preflight.sh); change both together.
       LOG(ERROR) << "Refused the JavaScript dispatch site file. Known shapes: "
-                    "switch, indexed-call, indexed-read, compare-chain";
+                    "switch, indexed-call, indexed-read, compare-chain. Known realms: "
+                    "document, dedicated-worker, shared-worker, service-worker, worklet, "
+                    "audio-worklet";
       guest_adapter_json_.clear();
       return false;
     }

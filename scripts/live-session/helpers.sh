@@ -246,6 +246,10 @@ fi
 if (( js_dispatch_left_out > 0 )); then
   ui_arguments+=(--session-js-dispatch-left-out "${js_dispatch_left_out}")
 fi
+# The same for workers, which such a Brave never arms.
+if [[ "${js_dispatch_workers}" == browser_unsupported || "${js_dispatch_workers}" == unknown ]]; then
+  ui_arguments+=(--session-js-dispatch-workers "${js_dispatch_workers/_/-}")
+fi
 # The session header says which functions this capture tracks, or why not.
 if [[ -n "${js_invocation_session_state}" ]]; then
   ui_arguments+=(--js-invocation-session-sites "${native_js_invocation_sites}"

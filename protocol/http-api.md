@@ -955,6 +955,8 @@ plain message:
 | `script_join_limited` | The text join looked up only `checked` of the distinct texts the records claim (it checks up to 100,000 per read); the rest are counted as neither found nor missing. |
 | `script_join_indexing` | The artifact manifest is still being indexed, so a text counted missing may still be found; read again shortly. |
 | `js_dispatch_sites_left_out` | Severity `warning`: the launcher left `count` JavaScript dispatch sites out because this Brave was built before their shapes (`indexed-read`, `compare-chain`) could be armed. They leave no record and no gap, so their silence says nothing about whether that code ran. The launcher passes the count as `--session-js-dispatch-left-out`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unsupported` | Severity `warning`: this Brave was built before Chromium patch `0073`, so JavaScript dispatch sites are armed in documents only. A worker or worklet that runs one leaves no record and no gap. The launcher passes `--session-js-dispatch-workers browser-unsupported`; a stored session opened later does not have it. |
+| `js_dispatch_workers_unknown` | Severity `warning`: the launcher could not read this Brave to tell which of the two it is (`--session-js-dispatch-workers unknown`). |
 | `summary_indexing` | The backend is still indexing a long session, so the counts cover the bytes `events.scan_end` and `artifacts.scan_end` name of `store_end`; read again shortly. |
 
 `response_bodies` counts every request's response body case from the request

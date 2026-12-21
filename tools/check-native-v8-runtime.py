@@ -200,6 +200,7 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostWritesOfTheEmbedderThroughTheApi",
     "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
+    "test-reb-host-inputs/RebHostEmbedderObjectsWithoutEmbedderFieldsAreHostObjects",
     "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
     "test-reb-host-inputs/RebHostRefusedCodeGenerationIsReportedAfterItsQuestion",
     "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",
@@ -244,6 +245,7 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightStreamHoldsTheTextsAReplayNeeds",
     "test-reb-light-recording/RebLightPlacesAreThoseOfAFrameWalk",
     "test-reb-light-recording/RebLightCostOfAPlaceIsPrinted",
+    "test-reb-light-recording/RebLightAWasmModuleTheEmbedderHandsInIsNotHeld",
     "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
     "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
@@ -518,12 +520,13 @@ def check_every_listed_test_file_runs():
     """A cctest that a patch adds and no list names never runs in CI."""
     # A later patch may add tests to a file an earlier one made.
     for patch_names, test_file, least in (
-        (("0031-record-outside-inputs.patch",), "test-reb-host-inputs", 40),
+        (("0031-record-outside-inputs.patch", "0042-name-wrappers-as-host-objects.patch"),
+         "test-reb-host-inputs", 41),
         (("0032-record-interpreter-shapes.patch",), "test-reb-dispatch", 3),
         (("0033-read-values-during-a-replay.patch",), "test-reb-replay-values", 5),
         (("0034-observe-the-read-that-picks-a-handler.patch",), "test-reb-js-dispatch-reads", 6),
-        (("0035-measure-recording-inputs-alone.patch", "0038-record-inputs-alone-by-flag.patch"),
-         "test-reb-light-recording", 14),
+        (("0035-measure-recording-inputs-alone.patch", "0038-record-inputs-alone-by-flag.patch",
+          "0042-name-wrappers-as-host-objects.patch"), "test-reb-light-recording", 14),
         (("0036-replay-a-page-on-a-global-from-a-dump.patch",), "test-reb-replay-globals", 1),
         (("0037-skip-refused-wasm-dispatch.patch",), "wasm/test-reb-wasm-dispatch-skip", 8),
     ):

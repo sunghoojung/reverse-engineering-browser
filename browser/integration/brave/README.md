@@ -922,6 +922,22 @@ cost table; `RebLightFlagKeepsTheCompilersAndDropsTheFastCalls` checks which fla
 it changes. The browser half needs no change: the launcher passes the same
 switches in both modes and only the V8 flag differs.
 
+V8 patch `0042` fixes three kinds of object that made every recording of a real
+page incomplete. `0031` asked V8 whether an object's map was an API wrapper with
+a call that tests the map object itself, so only objects with embedder fields or
+an access check were named as host objects, and no Blink wrapper was. A
+`v8::External` (Chromium's extension bindings keep one on every global) is a
+host object too. A `WebAssembly.Module` or `Instance` is named by the number of
+the module or instance record the stream already holds, or writes then. A light
+recording writes no Wasm records, so one of a page with Wasm stays incomplete.
+The patch needs no Chromium change. On a checkout that has the V8 patches up to
+`0037` or `0038`, apply only its source part and rebuild, from the V8 repository
+(`src/v8` under Chromium):
+
+```sh
+git apply --include='src/*' <repository>/browser/integration/brave/patches/v8/0042-name-wrappers-as-host-objects.patch
+```
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`

@@ -24,10 +24,21 @@ DOM reads and a click handler (the script calls `click()`, so the input is not
 a trusted one), `fetch` with a JSON answer, a dedicated worker, and an iframe of
 another site.
 
-**No real recording has been made with it yet.** With the paired v0.6.0 Brave,
-which has no recorder, all seven pages answered in their ordinary sessions and
-every recording was refused at the start. Its judging is checked with made-up
-answers (`tools/check-first-real-recording.py`, in `make check`).
+**The first real recordings, on 2026-12-21, were not complete.** All seven pages
+gave the same answer recorded as in their ordinary sessions, and no recording was
+judged complete:
+
+- every page: the browser's own objects (DOM wrappers and the like) and the
+  `v8::External` of its extension bindings were recorded as objects whose content
+  is missing (flag bit 6);
+- the Wasm VM: the same for a `WebAssembly.Module` and `Instance`;
+- the iframe page: the decoder also stopped reading one of the frame's streams
+  ([#691](https://github.com/sunghoojung/reverse-engineering-browser/issues/691)).
+
+V8 patch `0042` is the fix for the first two. It needs a new Brave build, and no
+recording has been made with it. The third is open. The command's judging is
+checked with made-up answers (`tools/check-first-real-recording.py`, in
+`make check`).
 
 ```sh
 make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend

@@ -25,7 +25,7 @@ index 0fa89f06..ecab6506 100644
          js_object->map()->is_access_check_needed()) {
        return EntityKind::kHostObject;
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..e5608af8 100644
+index c40acf33..9c71411a 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -25,6 +25,7 @@
@@ -36,7 +36,7 @@ index c40acf33..e5608af8 100644
  #include <string>
  #include <thread>
  #include <vector>
-@@ -2104,6 +2105,149 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
+@@ -2104,6 +2105,163 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
    host.DumpRecording(__func__);
  }
  
@@ -92,14 +92,23 @@ index c40acf33..e5608af8 100644
 +      info.GetReturnValue().Set(global);
 +      break;
 +    }
-+    default: {
++    case 5: {
 +      // A special object that is not the embedder's: its content is the
-+      // module's exports, which the stream does not describe.
++      // module's exports.
 +      v8::Local<v8::Module> module =
 +          CompileModule(isolate, "ns.js", "export var a = 1;");
 +      CHECK(module->InstantiateModule(context, ResolveModule).FromMaybe(false));
 +      CHECK(!module->Evaluate(context).IsEmpty());
 +      info.GetReturnValue().Set(module->GetModuleNamespace());
++      break;
++    }
++    default: {
++      // An object the stream cannot describe: not a plain object, since its
++      // prototype is its own, and not made from a template.
++      v8::Local<v8::Name> key = Str(isolate, "held");
++      v8::Local<v8::Value> value = v8::Int32::New(isolate, 1);
++      info.GetReturnValue().Set(v8::Object::New(
++          isolate, v8::Object::New(isolate), &key, &value, 1));
 +      break;
 +    }
 +  }
@@ -135,12 +144,12 @@ index c40acf33..e5608af8 100644
 +    objects.dataset.Reset(isolate, dataset);
 +  }
 +  CHECK_EQ(std::string("ok"),
-+           host.Run("for (let i = 0; i < 6; i++) globalThis['made' + i] ="
++           host.Run("for (let i = 0; i < 7; i++) globalThis['made' + i] ="
 +                    " hostMake(i); 'ok'"));
 +  const Stream stream = host.Decode();
 +  const std::vector<const HostRecord*> returns =
 +      OfKind(stream, reb::kRecordReturn);
-+  CHECK_EQ(6, returns.size());
++  CHECK_EQ(7, returns.size());
 +  auto returned = [&](size_t index) {
 +    const std::string cell = ParseReturn(stream, *returns[index]).result;
 +    const uint64_t number = std::stoull(cell.substr(cell.find('.') + 1));
@@ -156,10 +165,15 @@ index c40acf33..e5608af8 100644
 +  CHECK_EQ(std::string("\"HTMLElement\""), returned(0).name);
 +  CHECK_EQ(std::string("\"HTMLLIElement\""), returned(1).name);
 +  CHECK_EQ(std::string("\"DOMStringMap\""), returned(2).name);
-+  // The module namespace still makes the recording incomplete.
++  // A module namespace is no host object. The embedder read it from V8 before
++  // it handed it out, so it crossed from the page first, without content.
 +  const EntityRecord names = returned(5);
 +  CHECK(names.kind == reb::EntityKind::kOther);
-+  CHECK_EQ(reb::kEntityUnsupportedContent, names.flags);
++  CHECK_EQ(reb::kEntityNoContent, names.flags);
++  // Content that is not in the stream still makes the recording incomplete.
++  const EntityRecord unknown = returned(6);
++  CHECK(unknown.kind == reb::EntityKind::kOther);
++  CHECK_EQ(reb::kEntityUnsupportedContent, unknown.flags);
 +  size_t undescribed = 0;
 +  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
 +    if ((ParseEntity(stream, *record).flags &
@@ -186,7 +200,7 @@ index c40acf33..e5608af8 100644
  // --- What V8 reads from the machine -------------------------------------------------
  
  namespace {
-@@ -3531,6 +3675,15 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3531,6 +3689,15 @@ class Replayer final : public v8::NativeInputSource {
          }
          case reb::kRecordEnter:
            open.push_back(at);
@@ -202,7 +216,7 @@ index c40acf33..e5608af8 100644
            break;
          case reb::kRecordExit:
            CHECK(!open.empty());
-@@ -3696,6 +3849,17 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3696,6 +3863,17 @@ class Replayer final : public v8::NativeInputSource {
      const HostRecord& record = records()[definition->second.record];
      const EntityRecord entity = ParseEntity(stream_, record);
      v8::Local<v8::Context> context = Context();
@@ -220,7 +234,7 @@ index c40acf33..e5608af8 100644
      if (maker_) {
        v8::Local<v8::Value> made = maker_(entity.kind, Unquoted(entity.name));
        if (!made.IsEmpty()) {
-@@ -3761,15 +3925,6 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3761,15 +3939,6 @@ class Replayer final : public v8::NativeInputSource {
          Bind(number, resolver->GetPromise());
          return resolver->GetPromise();
        }
@@ -236,7 +250,7 @@ index c40acf33..e5608af8 100644
        case reb::EntityKind::kFunction: {
          // Only a function the embedder made can be made again.
          CHECK_EQ(0, record.words.back());
-@@ -4121,6 +4276,7 @@ class Replayer final : public v8::NativeInputSource {
+@@ -4121,6 +4290,7 @@ class Replayer final : public v8::NativeInputSource {
    size_t next_source_ = 0;
    std::vector<std::string> results_;
    std::map<uint64_t, Definition> definitions_;

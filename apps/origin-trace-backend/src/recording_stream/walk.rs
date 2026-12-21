@@ -25,7 +25,7 @@ use super::{
     registry::Registry,
     source::WordSource,
     wasm_map::WasmFn,
-    words::{Pos, kind},
+    words::{Pos, kind, kind_name},
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -612,10 +612,16 @@ impl<'a> Walker<'a> {
                 // that a `host_more` could still continue. The end of the
                 // words does not: more may still be written.
                 if item != Item::End {
+                    if self.reg.begin.is_some_and(|b| b.light) {
+                        return Err(self.step_in_light_stream("a decision or an entry"));
+                    }
                     self.inputs.interrupt(self.cursor.pos().word)?;
                 }
                 return Ok(Prog::Go);
             };
+            if self.reg.begin.is_some_and(|b| b.light) && !in_light_stream(h.kind) {
+                return Err(self.step_in_light_stream(kind_name(h.kind)));
+            }
             if !is_annotation(h.kind) {
                 self.inputs.interrupt(self.cursor.pos().word)?;
                 return Ok(Prog::Go);
@@ -628,6 +634,16 @@ impl<'a> Walker<'a> {
             // checkpoint inside it, and the state here is consistent.
             halt_on!(s.boundary(self));
         }
+    }
+
+    /// A light stream holds no step. One that does is not what it says it is,
+    /// and a reader that went on would show an execution with holes.
+    fn step_in_light_stream(&self, what: &str) -> StreamError {
+        StreamError::at(
+            Reason::BadWord,
+            self.cursor.pos(),
+            format!("{what} stands in a light stream, which says that it holds no step"),
+        )
     }
 
     /// What one annotation record means to the walker itself.
@@ -702,7 +718,11 @@ impl<'a> Walker<'a> {
                     ));
                 }
             }
-            kind::HOST_ENTITY..=kind::HOST_MORE => {
+            kind::HOST_PLACE if !self.reg.begin.is_some_and(|b| b.light) => {
+                self.skipped.records += 1;
+                self.skipped.first.get_or_insert((index, k, None));
+            }
+            kind::HOST_ENTITY..=kind::HOST_PLACE => {
                 self.inputs.apply(&self.rec, &self.reg, &mut self.skipped)?;
             }
             kind::STREAM_END => {
@@ -764,6 +784,15 @@ impl<'a> Walker<'a> {
         }
         Ok(())
     }
+}
+
+/// The kinds a light stream may hold: what every stream has beside its steps,
+/// the texts of scripts and the outside inputs. A kind this reader does not
+/// know is stepped over and reported, as in any stream.
+pub fn in_light_stream(k: u8) -> bool {
+    !matches!(k, kind::TASK_BEGIN | kind::TASK_END)
+        && !(kind::JS_FUNCTION..=kind::JS_UNCOVERED).contains(&k)
+        && !(kind::WASM_MODULE..=kind::WASM_RESUME).contains(&k)
 }
 
 /// Records that stand between instructions and say nothing about control.

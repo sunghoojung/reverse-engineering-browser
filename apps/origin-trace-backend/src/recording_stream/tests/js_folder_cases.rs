@@ -4,6 +4,7 @@
 use super::{
     js_folder::{CaseReport, check_case, check_folder},
     js_ref::{JI::*, encode, func, i, table_json},
+    light::light_words,
     reference::{NO_CALLER, World},
 };
 use crate::recording_stream::source::{CHUNK_HEADER_BYTES, CHUNK_WORDS};
@@ -422,6 +423,32 @@ fn a_folder_with_no_case_is_no_case() {
     fs::create_dir_all(root.path().join("empty/streams")).unwrap();
     let report = only(root.path());
     assert_problem(&report, "the case holds no stream");
+}
+
+/// A light case is judged by what a light stream says of itself, and one that
+/// is not what it says is a problem, not a case with no marks.
+#[test]
+fn a_light_case_is_read_whole_and_a_broken_one_is_not_passed_over() {
+    let root = tempfile::tempdir().unwrap();
+    let light = |name: &str, words: &[u64]| {
+        let case = root.path().join(name);
+        write_chunks(&case, words);
+        fs::write(case.join("marks.txt"), "").unwrap();
+        check_case(&case)
+    };
+    let good = light("good", &light_words(&[]));
+    assert!(good.problems.is_empty(), "{:?}", good.problems);
+    assert_eq!((good.light, good.light_held, good.steps), (1, 1, 0));
+    let marked = light("marked", &light_words(&[3]));
+    assert!(marked.problems.is_empty(), "{:?}", marked.problems);
+    assert_eq!((marked.light, marked.light_held), (1, 0));
+    let mut words = light_words(&[]);
+    words[4] = 6;
+    assert!(!light("claims Wasm", &words).problems.is_empty());
+    let mut words = light_words(&[]);
+    let last = words.len() - 2;
+    words.insert(last, 0b10);
+    assert!(!light("holds a step", &words).problems.is_empty());
 }
 
 #[test]

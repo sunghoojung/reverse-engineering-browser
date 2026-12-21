@@ -290,7 +290,10 @@ void TestRecordRules() {
   std::vector<std::uint64_t> not_begin = {Header(0x02, 0, 1), 5};
   ExpectFails("a stream whose first record is time", StreamState::kEnded, not_begin, 3);
   std::vector<std::uint64_t> wrong_version = {Header(0x01, 2, 4), 1, 2, 3, 3};
-  ExpectFails("a stream_begin of version 2", StreamState::kEnded, wrong_version, 3);
+  ExpectFails("a stream_begin of version 2 with the coverage of version 1", StreamState::kEnded,
+              wrong_version, 3);
+  wrong_version.front() = Header(0x01, 3, 4);
+  ExpectFails("a stream_begin of version 3", StreamState::kEnded, WithEnd(wrong_version), 3);
   std::vector<std::uint64_t> short_begin = {Header(0x01, 1, 2), 1, 2};
   ExpectFails("a stream_begin with two words", StreamState::kEnded, short_begin, 3);
   std::vector<std::uint64_t> three_word_begin = {Header(0x01, 1, 3), 1, 2, 3};
@@ -344,6 +347,79 @@ void TestRecordRules() {
   }
   // The same words, in a stream the producer ended or left, are whole.
   ExpectWhole("producer_gone with the same words", StreamState::kProducerGone, good);
+}
+
+// A light stream: stream_begin of version 2 that covers outside inputs alone.
+std::vector<std::uint64_t> LightBegin(const std::uint64_t coverage = 4) {
+  std::vector<std::uint64_t> words = Begin(coverage);
+  words.front() = Header(0x01, 2, 4);
+  return words;
+}
+
+std::string RunVerifier(const std::string& arguments, int& status);
+
+void TestLightRecordings() {
+  const auto judge = [](const std::vector<Spec>& specs) {
+    const TempDirectory directory("verify-light");
+    WriteRecording(directory.path(), true, {}, specs);
+    return VerifyRecording(directory.path());
+  };
+  // A script, a call of the embedder with its place, and its return.
+  std::vector<std::uint64_t> light = LightBegin();
+  Append(light, {Header(0x17, 7, 5), 1, 9, 0, 0, 0});
+  Append(light, {Header(0x3e, 1, 3), 7 | std::uint64_t{1} << 32, 0, 0});
+  Append(light, {Header(0x32, 1, 3), 0, 0, 0, Header(0x33, 1, 1), 0});
+  const std::vector<std::uint64_t> ended = WithEnd(light);
+  VerifyReport report = judge({{1, StreamState::kEnded, ended}, {2, StreamState::kEnded, ended}});
+  Check(report.inputs_only() && !report.complete(), "a light recording is inputs only");
+  Check(report.light_streams() == 2 && report.whole_streams() == 0,
+        "no light stream is counted as whole");
+  Check(report.streams[0].sound() && !report.streams[0].whole(),
+        "a light stream is sound and not whole");
+  Check(ReportToJson(report).find("\"complete\":false,\"inputs_only\":true}") != std::string::npos,
+        "the JSON report says inputs_only and not complete");
+  Check(FormatReport(report).find("INPUTS ONLY, STEPS NOT RECORDED") != std::string::npos,
+        "the text report says the steps are not recorded");
+  // A full stream beside it does not make the recording complete.
+  report = judge({{1, StreamState::kEnded, ended}, {2, StreamState::kEnded, WithEnd(Begin(7))}});
+  Check(report.inputs_only() && !report.complete() && report.whole_streams() == 1,
+        "one light stream among full ones");
+  report = judge({{1, StreamState::kEnded, WithEnd(Begin(7))}});
+  Check(!report.inputs_only() && report.complete(), "a full recording is not inputs only");
+  report = judge({{1, StreamState::kEnded, ended}, {2, StreamState::kGaveUp, light}});
+  Check(!report.inputs_only() && !report.complete(), "a light stream that gave up");
+  std::vector<std::uint64_t> killed = light;
+  Append(killed, {kEmptyBits});
+  report = judge({{1, StreamState::kProducerGone, killed}});
+  Check(report.inputs_only(), "a killed producer's light stream ends in a prepared 1");
+
+  for (const std::uint64_t coverage : {0U, 1U, 2U, 3U, 5U, 6U, 7U, 12U}) {
+    ExpectFails("a light stream of coverage " + std::to_string(coverage), StreamState::kEnded,
+                WithEnd(LightBegin(coverage)), 3);
+  }
+  for (const auto& [name, step] :
+       std::initializer_list<std::pair<const char*, std::vector<std::uint64_t>>>{
+           {"a decision", {0b10}},
+           {"an entry", {kRecordBit | kJsEntryBit | 9}},
+           {"a task", {Header(0x09, 0, 1), 5}},
+           {"a JavaScript function", {Header(0x10, 1, 1), 5}},
+           {"js_uncovered", {Header(0x16, 1, 0)}},
+           {"a Wasm record", {Header(0x20, 1, 1), 5}}}) {
+    std::vector<std::uint64_t> words = LightBegin();
+    Append(words, step);
+    ExpectFails(std::string("a light stream with ") + name, StreamState::kEnded, WithEnd(words), 4);
+    std::vector<std::uint64_t> full = Begin(7);
+    Append(full, step);
+    ExpectWhole(std::string("a full stream with ") + name, StreamState::kEnded, WithEnd(full));
+  }
+
+  const TempDirectory directory("verify-light-exit");
+  WriteRecording(directory.path(), true, {}, {{1, StreamState::kEnded, ended}});
+  int status = 0;
+  const std::string output = RunVerifier(directory.path(), status);
+  Check(status == 3,
+        "the verifier's exit status for a light recording is 3, not " + std::to_string(status));
+  Check(output.find("result: INPUTS ONLY") != std::string::npos, "and its result says so");
 }
 
 void TestSessionRules() {
@@ -915,6 +991,7 @@ int main(const int, char* argv[]) {
   self_path = realpath(argv[0], resolved) != nullptr ? resolved : argv[0];
   const std::uint64_t started = NowMs();
   TestRecordRules();
+  TestLightRecordings();
   TestSessionRules();
   TestWhatIsNotComplete();
   TestBrowserStatus();

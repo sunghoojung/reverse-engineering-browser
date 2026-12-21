@@ -34,6 +34,11 @@ pub trait WordSource: Send + Sync {
     fn last_word_untrusted(&self) -> bool {
         false
     }
+    /// Whether more words can still come. What the code after the last word
+    /// did is then not settled: the next word can say that it did not run.
+    fn growing(&self) -> bool {
+        false
+    }
 }
 
 /// A source whose producer was killed.
@@ -330,6 +335,7 @@ pub struct StreamFiles {
     table: Mutex<Arc<Table>>,
     open: Mutex<Vec<(u64, Arc<File>)>>,
     producer_gone: std::sync::atomic::AtomicBool,
+    growing: std::sync::atomic::AtomicBool,
 }
 
 impl StreamFiles {
@@ -343,6 +349,7 @@ impl StreamFiles {
             })),
             open: Mutex::new(Vec::new()),
             producer_gone: std::sync::atomic::AtomicBool::new(false),
+            growing: std::sync::atomic::AtomicBool::new(true),
         };
         files.refresh()?;
         Ok(files)
@@ -352,10 +359,19 @@ impl StreamFiles {
         &self.dir
     }
 
-    /// Says the producer was killed, so its last word is judged by the reader.
-    pub fn set_producer_gone(&self, gone: bool) {
+    /// Takes what the manifest says of the stream's end: whether its producer
+    /// was killed, so its last word is judged by the reader, and whether words
+    /// can still come. A stream no manifest speaks of may be one the recorder
+    /// has just begun.
+    pub fn set_state(&self, manifest: Option<&Manifest>, stream: u64) {
+        let state = manifest
+            .and_then(|m| m.stream(stream))
+            .map(|entry| entry.state.as_str());
+        let growing = state.is_none_or(|s| s == "writing") && !manifest.is_some_and(|m| m.closed);
+        let order = std::sync::atomic::Ordering::Relaxed;
         self.producer_gone
-            .store(gone, std::sync::atomic::Ordering::Relaxed);
+            .store(state == Some("producer_gone"), order);
+        self.growing.store(growing, order);
     }
 
     /// Looks at the directory again: new chunks, and the words of the one
@@ -455,6 +471,9 @@ impl WordSource for StreamFiles {
     fn last_word_untrusted(&self) -> bool {
         self.producer_gone
             .load(std::sync::atomic::Ordering::Relaxed)
+    }
+    fn growing(&self) -> bool {
+        self.growing.load(std::sync::atomic::Ordering::Relaxed)
     }
     fn len(&self) -> u64 {
         // A reader asks again only when it reached the end it knew, so the
@@ -567,12 +586,7 @@ impl Recording {
 
     pub fn files(&self, stream: u64) -> Result<StreamFiles> {
         let files = StreamFiles::open(&self.dir.join("streams").join(stream.to_string()))?;
-        let gone = self
-            .manifest
-            .as_ref()
-            .and_then(|manifest| manifest.stream(stream))
-            .is_some_and(|entry| entry.state == "producer_gone");
-        files.set_producer_gone(gone);
+        files.set_state(self.manifest.as_ref(), stream);
         Ok(files)
     }
 }

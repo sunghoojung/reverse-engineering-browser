@@ -373,7 +373,7 @@ fn javascript_streams_answer_the_same_questions() {
     assert!(summary.function.script_id.is_some());
 }
 
-fn summary_text(reader: &StreamReader) -> String {
+pub fn summary_text(reader: &StreamReader) -> String {
     let mut out = String::new();
     for (desc, entered, steps) in reader.functions(None, None, None, 100).unwrap() {
         let key = FuncKey {

@@ -3522,7 +3522,7 @@
       "get": {
         "operationId": "list_recording_streams",
         "summary": "List the recording streams of the session with their verdicts",
-        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every stream of the session's recording with the manifest's state and the verdict of the contract's five conditions of a whole stream, each with its state and the first failing place by word and bit, and `recording`, the verdict of the recording as a whole (complete only when the manifest is readable, closed and lists no incomplete reason, no stream folder is unlisted, there is at least one stream and every stream is whole: the same answer as reb-recording-verify). A light stream (records inputs_only) holds the outside inputs and no step: with every input held it is inputs_complete and never whole, and a recording with one is inputs_complete at best, never complete. A stream whose index is older than its stream, or was built from another stream, is rebuilt and never answers whole from the old index. Coverage says whether JavaScript, Wasm and outside inputs are covered; whole needs the first two. outside_inputs counts the outside input records, crossings left open and values the recording could have kept and did not, and carries no value. inputs is the verdict of the outside inputs, apart from whole (the control flow): all inputs are held when the coverage has bit 2, no cell names a reason, no entity has content of a kind the contract does not describe and no buffer is shared with a second agent; control flow can be whole while inputs are not, and the marks are counted by reason. The recording's inputs is held when every stream holds all its inputs and nothing in the manifest could have lost a record. A session without a recording answers recorded false. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
         "tags": [
           "recording"
         ],
@@ -3620,7 +3620,7 @@
       "get": {
         "operationId": "get_recording_functions",
         "summary": "List the functions a recording stream ran, or summarize one",
-        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Without function, the functions the stream ran in key order (JavaScript first) with how many times each was entered and how many steps it ran, paged by next_cursor, filtered by kind and id. With kind wasm, id (the module) and function, or kind js and id, one function's summary: times entered, steps, every branch site with how many times each outcome was taken (a loop's back edge count is its iterations), and its callers and callees with counts, null for the host or the top of the stack. The counts cover the stream up to index.indexed_words. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. A JavaScript function read here also says where its script's text is stored, as text_location: the blob number and SHA-256 of the whole source and of the name or URL, never the text; a script with flag 8 (V8 had no source) says missing true, and its stream is not whole in its JavaScript. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3723,6 +3723,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -3785,7 +3795,7 @@
       "get": {
         "operationId": "get_recording_steps",
         "summary": "Read the steps a recording stream executed, from any place",
-        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "The execution the stream records, decoded against the stored code: at call detail the calls and returns, at branch detail also each decision with its outcome, at instruction detail every instruction. Each item names its function (module hash and function index, or JavaScript function), the Wasm instance, the module or bytecode offset, the JavaScript source position, and the stack depth. Start anywhere with from_step or from_word and continue with the cursor in next (a step and how many of its items were returned), or read before a place with before_step and before_skip and continue with previous. A place deep in a multi-gigabyte stream opens from the nearest checkpoint after reading at most one stretch. A page the time budget cut short says budget_exhausted and next continues it. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -3909,6 +3919,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -3971,7 +3991,7 @@
       "get": {
         "operationId": "get_recording_site_executions",
         "summary": "Find every execution of one instruction in a recording stream",
-        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Every execution of the instruction at one module offset (Wasm) or bytecode offset (JavaScript) of one function, in order, after after_step, with the stack depth and the decision a branch took. The index says which stretches of the stream the function ran in, so the rest are skipped. exhausted says every such stretch was read; otherwise continue with next_after_step. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4085,6 +4105,16 @@
               }
             }
           },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
           "422": {
             "description": "The stream cannot be decoded: the message names the first place and the reason.",
             "content": {
@@ -4147,7 +4177,7 @@
       "get": {
         "operationId": "get_recording_dispatchers",
         "summary": "Rank the places that chose between many handlers, or read what one chose",
-        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "Without offset, the places of the program that ran often and went on in many different ways, the likeliest interpreter dispatcher first: a call that entered many functions (form call), or a br_table, a switch or tests that decide on one value together (form branch), each with its handlers and how often each was chosen. A ranking, not a verdict: a tokenizer's switch has the same form as an interpreter's, and so has the switch V8 puts at the start of a generator or async function to resume it. The counts are of one moment of the index; complete says whether they are the whole stream's, and index.error names the first place a damaged stream cannot be read. With kind, id, function (Wasm) and offset from one of them, what that place chose each time, in order, with the stack depth: handler is an identifier of the listed handlers (js:<function number>, wasm:<module>:<function index> or at:<offset> in the dispatcher's own function), or null when the call entered no function the stream records. exhausted says every stretch the function ran in was read; otherwise pass next_cursor back as cursor. While the recording is still being written, a call at its very end whose entry has not arrived is left out, not shown as null: read on from the last step with after_step. A call counts once each time it runs, by the first function it enters, and a tail call is a choice of its own instruction. What a place chooses between is read from what ran so far, so it can change while the index grows: a cursor whose pages were read another way is refused with 409, and the sequence is read again from the start. Two bytecode numbers that run one handler are one handler here, and handlers that each choose the next from a place of their own have no one dispatcher. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4279,7 +4309,7 @@
             }
           },
           "409": {
-            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed.",
+            "description": "The place chooses between other handlers now than when the cursor's page was read: more of the recording is indexed. Or: The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -4354,7 +4384,7 @@
       "get": {
         "operationId": "locate_recording_event",
         "summary": "Find where an event happened in a recording stream's execution",
-        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on.",
+        "description": "The step, word and stack (outermost first) at which the stream holds a copy of the event with this process and sequence number. 404 when the stream holds no copy, or the index has not reached it yet. Reads the recording the session folder holds (protocol/native-recording-stream-v1.md). Source, bytecode, module bytes and values are never in the answer: a Wasm function is named by the SHA-256 of its module, which get_artifacts filters on, and by function index and module offset; a JavaScript function by its number, script, literal and source range, and a step by bytecode offset and source position, which join with the source tools. Nothing waits for the index: an answer comes from what is indexed, `index` says how much that is, and one background worker goes on. A light stream (records inputs_only in list_recording_streams) holds no step and is refused with 409.",
         "tags": [
           "recording"
         ],
@@ -4411,6 +4441,16 @@
           },
           "404": {
             "description": "The session has no recording, the stream is not in it, or the function, site or event is not shown by it.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "The stream is a light recording, which holds no step: a replay with full recording on is the way to get them.",
             "content": {
               "application/json": {
                 "schema": {
@@ -8860,7 +8900,7 @@
             "name": "row_limit",
             "in": "query",
             "required": false,
-            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, so one page always fits a 128 KiB MCP result; row_window.next_offset continues. Default 2048.",
+            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, before researcher names and comments join them; row_window.next_offset continues. Default 2048. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page), so long comments make a shorter page and never a summary.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -8960,6 +9000,11 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "row_limit"
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",
@@ -29479,6 +29524,7 @@
           "stream",
           "verdict",
           "whole",
+          "records",
           "state",
           "manifest_closed",
           "words",
@@ -29500,12 +29546,23 @@
           "verdict": {
             "enum": [
               "whole",
+              "inputs_complete",
               "not_whole",
               "pending"
-            ]
+            ],
+            "description": "inputs_complete is the best a light stream can be: every outside input is held, and the steps are not recorded. Such a stream is never whole."
           },
           "whole": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Whether the control flow is whole. Always false for a light stream."
+          },
+          "records": {
+            "enum": [
+              "steps_and_inputs",
+              "inputs_only",
+              null
+            ],
+            "description": "What the stream says it records: inputs_only for a light stream (stream_begin of version 2), which holds no step. null before stream_begin is read."
           },
           "state": {
             "type": "string"
@@ -29911,6 +29968,7 @@
           "unlisted_streams",
           "streams",
           "whole_streams",
+          "inputs_complete_streams",
           "reasons",
           "inputs"
         ],
@@ -29918,9 +29976,11 @@
           "verdict": {
             "enum": [
               "complete",
+              "inputs_complete",
               "not_complete",
               "pending"
-            ]
+            ],
+            "description": "inputs_complete: nothing failed, and at least one stream is light, so the outside inputs are all held and the steps are not recorded. complete is false then: a replay with full recording on is the way to get the steps."
           },
           "complete": {
             "type": "boolean"
@@ -29961,6 +30021,11 @@
           "whole_streams": {
             "type": "integer",
             "minimum": 0
+          },
+          "inputs_complete_streams": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "Light streams that hold every outside input."
           },
           "reasons": {
             "type": "array",
@@ -42159,6 +42224,10 @@
                 "type": "boolean",
                 "description": "The launcher started this session as a complete recording (--reb-complete-recording; a Brave without the recorder refuses the start): request content, request stacks, Wasm dispatch and every Wasm record are on and the page may wait for room, so it runs much slower and a script can notice that. Off by default. It is a label, not a proof: gaps and drops are still reported by get_session_summary, and get_session_completeness judges the recording from the launcher's verification report. A session started for passive observation never turns it on."
               },
+              "light_recording": {
+                "type": "boolean",
+                "description": "The launcher started this session as a light recording: the recorder stores what came in from outside the pages' code (the answers of calls into the browser, times, random numbers, buffers) and not the steps the code took. The step reads (get_recording_steps, get_recording_functions, get_recording_site_executions, get_recording_dispatchers, locate_recording_event) refuse its streams: a replay is the way to get the steps. Request content is on and the page may wait for room. Off by default, never on together with complete_recording. It is a label, not a proof. Not required: a backend from before light recording omits it."
+              },
               "shields_lists": {
                 "type": "object",
                 "additionalProperties": false,
@@ -50859,7 +50928,7 @@
             "required": [
               "complete_recording"
             ],
-            "description": "The complete recording of a session whose configuration says complete_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless it is true.",
+            "description": "The recording of a session whose configuration says complete_recording or light_recording, as far as the verdict judges it. Absent only for a session with no event store. Only complete_recording is present unless one of the two is true.",
             "properties": {
               "complete_recording": {
                 "type": [
@@ -50867,6 +50936,18 @@
                   "null"
                 ],
                 "description": "What the capture configuration says; null when it does not say, and then no recording is judged."
+              },
+              "light_recording": {
+                "type": "boolean",
+                "const": true,
+                "description": "Present only for a light recording: the session stores the outside inputs and not the steps, so its verdict is at best complete_with_named_exclusions."
+              },
+              "inputs_only": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Present only for a light recording: whether the report says nothing is missing from it. null unless state is judged."
               },
               "state": {
                 "type": "string",
@@ -50876,9 +50957,10 @@
                   "report_missing",
                   "report_unreadable",
                   "of_another_session",
-                  "report_stale"
+                  "report_stale",
+                  "of_another_mode"
                 ],
-                "description": "judged: the verification report is the report of this session's recording on disk and decides. Every other state leaves the recording unproven, with a cause of its own: not_judged_yet while the session or its recorder runs, report_missing, report_unreadable (not valid JSON, or not what reb-recording-verify writes), of_another_session, report_stale (older than the manifest, or counting a different number of streams)."
+                "description": "judged: the verification report is the report of this session's recording on disk and decides. Every other state leaves the recording unproven, with a cause of its own: not_judged_yet while the session or its recorder runs, report_missing, report_unreadable (not valid JSON, or not what reb-recording-verify writes), of_another_session, report_stale (older than the manifest, or counting a different number of streams), of_another_mode (a light session whose streams hold steps)."
               },
               "complete": {
                 "type": [
@@ -54377,6 +54459,11 @@
             "type": "boolean",
             "default": false,
             "description": "Complete recording, an experiment: keep request content, request stacks, Wasm dispatch and every Wasm record, and let the page wait for room instead of losing a record. It turns those four on, so naming request_content, request_stacks, wasm_dispatch, wasm_call_indirect or wasm_every_record false, a Wasm count or filter, or a category_mask other than 4095 is refused. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave with the recorder (it defines --reb-recorder-socket): an older Brave refuses the start and says a newer build is needed. The page runs much slower, a script can notice that, and a busy page can write many gigabytes. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
+          },
+          "light_recording": {
+            "type": "boolean",
+            "default": false,
+            "description": "Light recording, an experiment: store what comes in from outside the pages' code (the answers of calls into the browser, times, random numbers, buffers) and not the steps the code takes, so V8 keeps its optimizing compilers and the page runs far closer to its normal speed than in a complete recording. The steps are not in it: a later replay adds them, and until then get_recording_steps and the other step reads refuse its streams. It needs request content, so naming request_content false is refused, and so is naming it together with complete_recording. The page may still wait for room instead of losing a record, and a script can time calls into the browser. It needs the consent (confirm_sensitive_capture for reb-api session start; start_live_session confirms it) and a Brave whose V8 has light recording: an older Brave refuses the start and says a newer build is needed. Off by default and never inherited from the environment. Only for a target you own or are explicitly authorized to test, never for passive observation of public pages (SAFETY.md)."
           },
           "document_start": {
             "type": "boolean",

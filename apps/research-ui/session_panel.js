@@ -566,6 +566,8 @@
   const completeLabel = document.getElementById('session-complete');
   const COMPLETE_TITLE = 'This session is a complete recording: it keeps request content, request stacks and every Wasm record, and lets the page wait for room instead of dropping records. '
     + 'The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk. Only for a page you own or may test.';
+  const LIGHT_TITLE = 'This session is a light recording: it stores what comes in from outside the page’s code and not the steps the code takes, which a replay adds later. '
+    + 'It keeps request content, a script can time calls into the browser, and the page may wait for the recorder. Only for a page you own or may test.';
   async function readCompleteRecording(attempt = 0) {
     if (!completeLabel || typeof fetch !== 'function' || !/^https?:$/.test(globalThis.location?.protocol ?? '')) return;
     let context = null;
@@ -579,11 +581,14 @@
       if (attempt < 4) setTimeout(() => readCompleteRecording(attempt + 1), 2000);
       return;
     }
-    const on = context.capture_options?.complete_recording === true;
+    const light = context.capture_options?.light_recording === true;
+    const on = light || context.capture_options?.complete_recording === true;
     completeLabel.hidden = !on;
     if (!on) return;
-    completeLabel.title = COMPLETE_TITLE;
-    completeLabel.setAttribute('aria-label', `Complete recording. ${COMPLETE_TITLE}`);
+    const [name, title] = light ? ['Light recording', LIGHT_TITLE] : ['Complete recording', COMPLETE_TITLE];
+    completeLabel.textContent = name;
+    completeLabel.title = title;
+    completeLabel.setAttribute('aria-label', `${name}. ${title}`);
   }
   // Read again by the offline check, which has no timers to wait on.
   globalThis.__rebCompleteRecording = readCompleteRecording;

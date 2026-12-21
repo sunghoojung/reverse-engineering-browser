@@ -440,11 +440,11 @@ enum LiveSessionFailureChecks {
       (4095, optionDefaults, ["REB_FRESH_PROFILE": "0", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "0",
         "REB_NATIVE_WASM_DISPATCH": "1", "REB_NATIVE_WASM_CALL_INDIRECT": "1", "REB_NATIVE_WASM_EVERY_RECORD": "0",
         "REB_NATIVE_QUIET_MODE": "1", "REB_CONSOLE_DOCUMENT_START": "1", "REB_CAPTURE_BROWSER_INTERNAL": "0",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0", "REB_COMPLETE_RECORDING": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "0", "REB_NATIVE_DEBUGGER": "0", "REB_COMPLETE_RECORDING": "0", "REB_LIGHT_RECORDING": "0"]),
       (4095, allOn, ["REB_FRESH_PROFILE": "1", "REB_NATIVE_REQUEST_STACKS": "1", "REB_NATIVE_PROMISE_STACKS": "1",
         "REB_NATIVE_WASM_EVERY_RECORD": "1", "REB_NATIVE_WASM_SAMPLES_PER_FUNCTION": "",
         "REB_NATIVE_WASM_SAMPLES_PER_INDIRECT_SITE": "", "REB_CAPTURE_BROWSER_INTERNAL": "1",
-        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "0"]),
+        "REB_CAPTURE_EXTENSION_TRAFFIC": "1", "REB_NATIVE_DEBUGGER": "1", "REB_COMPLETE_RECORDING": "0", "REB_LIGHT_RECORDING": "0"]),
       // Complete recording turns on what it keeps, strictly, and does the same
       // under a narrow mask so the launcher refuses the mask instead of the
       // session quietly recording less. It clears inherited counts.

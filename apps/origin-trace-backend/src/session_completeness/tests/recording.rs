@@ -8,10 +8,11 @@ use super::*;
 use crate::{
     recording_stream::tests::{
         files::{Disk, StreamSpec},
+        light::light_words,
         reader::looped,
     },
     session_completeness::recording::{
-        self, ManifestFacts, ManifestRead, QUALIFIER, RecordingFiles, Report,
+        self, LIGHT_QUALIFIER, ManifestFacts, ManifestRead, QUALIFIER, RecordingFiles, Report,
     },
 };
 use std::{
@@ -620,6 +621,144 @@ fn nothing_computed_from_the_events_is_said_while_the_index_is_behind() {
     );
 }
 
+fn light_stream(number: u64, sound: bool) -> Value {
+    let mut one = stream(number, sound);
+    one["light"] = json!(true);
+    one["whole"] = json!(false);
+    one
+}
+
+/// A light session's report, in the shape the verifier writes.
+fn light_report(streams: Vec<Value>) -> Value {
+    let lights = streams.iter().filter(|s| s["light"] == true).count();
+    let sound = streams
+        .iter()
+        .all(|s| s["conditions"] == json!([true, true, true, true]));
+    let mut report = report_of(streams);
+    report["light_streams"] = json!(lights);
+    report["inputs_only"] = json!(lights > 0 && sound);
+    report
+}
+
+fn started_light(case: &mut Case) {
+    let mut configuration = configuration();
+    configuration["light_recording"] = json!(true);
+    case.files.configuration = Record::Present(configuration);
+}
+
+fn light(report: &Value) -> Case {
+    let mut case = recorded(report);
+    started_light(&mut case);
+    case
+}
+
+#[test]
+fn a_light_recording_is_never_complete_and_names_the_steps_it_lacks() {
+    let case = light(&light_report(vec![
+        light_stream(1, true),
+        light_stream(2, true),
+    ]));
+    let verdict = case.verdict();
+    assert_eq!(
+        verdict["verdict"], "complete_with_named_exclusions",
+        "{verdict:#}"
+    );
+    assert_eq!(
+        codes(&verdict, "exclusion"),
+        ["recording_steps_not_recorded"]
+    );
+    assert_eq!(verdict["qualifier"], LIGHT_QUALIFIER);
+    let recording = &verdict["recording"];
+    assert_eq!(recording["complete_recording"], false);
+    assert_eq!(recording["light_recording"], true);
+    assert_eq!(recording["complete"], false);
+    assert_eq!(recording["inputs_only"], true);
+
+    // One stream that lost something is a loss, and only that one is listed.
+    let verdict = light(&light_report(vec![
+        light_stream(1, true),
+        light_stream(2, false),
+    ]))
+    .verdict();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let found = cause(&verdict, "recording_incomplete");
+    assert_eq!(found["count"], "1");
+    assert_eq!(found["streams_not_whole"].as_array().unwrap().len(), 1);
+    assert_eq!(found["streams_not_whole"][0]["stream"], "2");
+    let message = found["message"].as_str().unwrap();
+    assert!(message.contains("lost outside inputs"), "{message}");
+    assert!(has(&verdict, "recording_steps_not_recorded"));
+
+    // The browser's gap events are a loss of a light recording too.
+    let mut case = light(&light_report(vec![light_stream(1, true)]));
+    gap_totals(&mut case);
+    assert_eq!(case.verdict()["verdict"], "incomplete");
+    assert!(has(&case.verdict(), "recording_incomplete"));
+}
+
+#[test]
+fn a_recording_of_the_other_mode_is_never_taken_for_the_one_asked_for() {
+    // Light streams in a session that was to record every step.
+    let verdict = recorded(&light_report(vec![light_stream(1, true), stream(2, true)])).verdict();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let message = cause(&verdict, "recording_incomplete")["message"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(message.contains("light stream"), "{message}");
+    // Streams of steps in a session that was to record the inputs alone:
+    // one of them is enough, and the verdict then never says there are no steps.
+    for streams in [
+        vec![stream(1, true)],
+        vec![light_stream(1, true), stream(2, true)],
+    ] {
+        let verdict = light(&light_report(streams)).verdict();
+        assert_eq!(verdict["verdict"], "unproven", "{verdict:#}");
+        assert_eq!(verdict["recording"]["state"], "of_another_mode");
+        assert!(has(&verdict, "configuration_contradicts_store"));
+        assert!(!has(&verdict, "recording_steps_not_recorded"));
+    }
+    // A configuration that asks for both.
+    let mut case = light(&light_report(vec![light_stream(1, true)]));
+    let Record::Present(configuration) = &mut case.files.configuration else {
+        panic!("the case has a configuration");
+    };
+    configuration["complete_recording"] = json!(true);
+    assert!(
+        !case.verdict()["verdict"]
+            .as_str()
+            .unwrap()
+            .starts_with("complete")
+    );
+}
+
+#[test]
+fn a_report_whose_light_fields_disagree_is_not_read() {
+    let good = light_report(vec![light_stream(1, true)]);
+    let changes: [fn(&mut Value); 6] = [
+        |r| r["complete"] = json!(true),
+        |r| r["inputs_only"] = json!(false),
+        |r| r["light_streams"] = json!(0),
+        |r| {
+            r.as_object_mut().unwrap().remove("light_streams");
+        },
+        |r| r["streams"][0]["whole"] = json!(true),
+        |r| r["streams"][0]["light"] = json!("yes"),
+    ];
+    assert!(matches!(Report::parse(&good), Report::Present(_)));
+    for (n, change) in changes.iter().enumerate() {
+        let mut report = good.clone();
+        change(&mut report);
+        assert!(
+            matches!(Report::parse(&report), Report::Malformed(_)),
+            "change {n}"
+        );
+    }
+    let mut full = report_of(vec![stream(1, true)]);
+    full["inputs_only"] = json!(true);
+    assert!(matches!(Report::parse(&full), Report::Malformed(_)));
+}
+
 /// Runs the real `reb-recording-verify` the way scripts/live-session/cleanup.sh
 /// does and returns its exit status.
 fn verify(disk: &Disk, browser_status: Option<&Path>) -> i32 {
@@ -750,6 +889,25 @@ fn real_reports_of_the_verifier_decide_the_verdict() {
             .unwrap()
             .to_owned();
         assert!(message.contains(word), "{word} is not in {message}");
+    }
+
+    // A light recording, with nothing missing and with a stream that gave up.
+    for (state, status, expected) in [
+        ("ended", 3, "complete_with_named_exclusions"),
+        ("gave_up", 1, "incomplete"),
+    ] {
+        let disk = Disk::new();
+        let one = StreamSpec::new(1, light_words(&[]), state);
+        disk.write(&[one, StreamSpec::new(2, light_words(&[]), "ended")], true);
+        retarget(&disk);
+        assert_eq!(verify(&disk, None), status);
+        let mut case = on_disk(&disk);
+        // The session that asked for every step lost them.
+        assert_eq!(case.verdict()["verdict"], "incomplete");
+        started_light(&mut case);
+        let verdict = case.verdict();
+        assert_eq!(verdict["verdict"], expected, "{verdict:#}");
+        assert!(has(&verdict, "recording_steps_not_recorded"));
     }
 
     // No report: the verifier never ran or was killed.

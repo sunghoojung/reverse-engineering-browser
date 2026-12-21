@@ -544,7 +544,7 @@ socket, token or secret:
 
 ```json
 {"schema":"reb-capture-configuration-v1","complete_recording":false,
- "artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
+ "light_recording":false,"artifact_receiver":true,"category_mask":4095,"category_mask_complete":true,
  "duration_limited":false,"duration_seconds":null,
  "shields_lists":{"state":"off","default_list_version":null,
   "default_list_sha256":null,"components":0},
@@ -593,7 +593,10 @@ the receiver and not a limit on what is recorded. A configuration whose schema,
 `captures`, `limits`, `category_mask_complete` or `duration_limited` is missing
 or of the wrong type is `configuration_unreadable`. `complete_recording` set
 makes the recording part of the verdict
-([the complete recording](#the-complete-recording)).
+([the complete recording](#the-complete-recording)), and so does
+`light_recording` ([the light recording](#the-light-recording)). A configuration
+from before light recording has no such key and reads as false; one that sets both
+is `configuration_unreadable`.
 `artifact_receiver: false` tells the reader not to expect a receiver record,
 unless the session folder holds a receiver's stop record or manifest, which
 contradicts it (`configuration_contradicts_store`, unproven) and keeps the
@@ -705,6 +708,31 @@ conditions it checked, the gap events and the excluded renderers, and
 `sources.recording_report` says whether the report is present, absent or
 unreadable.
 
+### The light recording
+
+A session started with `light_recording` (`REB_LIGHT_RECORDING=1`) stores what
+came into its pages from outside and no step
+([the light stream](native-recording-stream-v1.md#the-light-stream)). Every row of
+the table above holds for it: a stream that is cut, a renderer with no ring or a
+report of another recording costs the same verdict, because one lost input makes a
+replay impossible. Three things differ.
+
+- The verifier never calls a light recording complete. When every stream is sound
+  and at least one is light its report says `inputs_only: true`, `complete: false`
+  and gives no reason, and the verdict adds `recording_steps_not_recorded`, an
+  exclusion. The best verdict of such a session is therefore
+  `complete_with_named_exclusions`, never `complete`. The cause says that the steps
+  were not recorded; the qualifier says that conditions 1 to 4 were checked.
+- The verdict does not say that every input value is held, and the cause and the
+  qualifier both say that it does not. The verifier does not decode the stream;
+  `list_recording_streams` does, and only its `inputs_complete` says so. A light
+  recording with a value marked as not kept reads here like one without.
+- A light session whose recording holds steps was recorded by a browser that did
+  something else than it was asked. Its state is `of_another_mode` and the cause
+  `configuration_contradicts_store` (unproven), and `recording_steps_not_recorded`
+  is not named, because that recording does hold steps. A complete recording whose
+  streams are light is `recording_incomplete` (loss): its steps are missing.
+
 ## The clear journal
 
 `<events store>.cleared-v1.jsonl`, beside the event store. The clear appends
@@ -785,13 +813,14 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
-| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a complete recording and the folder holds a `recording/` folder or its report. |
+| `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
 | `recording_not_judged_yet` | unproven | A complete recording while the session or its recorder runs. |
 | `recording_report_missing` | unproven | A complete recording of an ended session with no verification report. |
 | `recording_report_unreadable` | unproven | The report is not valid, not what the verifier writes, or contradicts itself. |
 | `recording_of_another_session` | unproven | The report, the manifest and the broker's record do not name one session. |
 | `recording_report_stale` | unproven | The report is older than the manifest or counts another number of streams. |
+| `recording_steps_not_recorded` | exclusion | A light recording: the outside inputs are stored and the steps are not, by choice. |
 | `recording_renderers_excluded` | exclusion | Renderer processes of the browser's own pages, which get no ring. |
 | `no_event_store` | unproven | There is no event store. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |

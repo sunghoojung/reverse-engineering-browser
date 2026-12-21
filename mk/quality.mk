@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -87,6 +87,19 @@ wasm-readable-values-check:
 .PHONY: wasm-flow-check
 wasm-flow-check:
 	python3 -I tools/wasm-flow/check.py
+
+# Many MCP clients on one private backend, the scripted swarm playbook and the
+# vmre kit, all on owned modules. The long load needs a release build and about
+# nine minutes; docs/development/agent-swarm-playbook.md has the steps it plays.
+SWARM_TARGET = $(or $(CARGO_TARGET_DIR),apps/origin-trace-backend/target)
+.PHONY: agent-swarm-check agent-swarm-stress
+agent-swarm-check: origin-trace-backend
+	python3 tools/check-agent-swarm-test.py
+	python3 tools/check-vmre-test.py
+
+agent-swarm-stress:
+	cargo build --release --locked --manifest-path apps/origin-trace-backend/Cargo.toml
+	python3 tools/agent-swarm.py --target $(SWARM_TARGET)/release --filler 1500 stress --clients 8 32 --seconds 240
 
 # Rebuild the checked-in .wasm fixtures after editing a .wat source.
 dispatch-shape-fixtures:

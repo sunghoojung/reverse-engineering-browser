@@ -39,7 +39,7 @@ fn failure(error: StreamError) -> Error {
         Reason::Undefined => (404, Code::InvalidRequest),
         Reason::Io | Reason::Index => (500, Code::ApplicationFailed),
         Reason::Limit => (422, Code::ResourceLimit),
-        Reason::Changed => (409, Code::StateConflict),
+        Reason::Changed | Reason::StepsNotRecorded => (409, Code::StateConflict),
         _ => (422, Code::ProtocolError),
     };
     Error::new(status, error.to_string()).with_code(code)
@@ -55,7 +55,8 @@ impl App {
             .ok_or_else(|| Error::new(404, "This backend has no session folder"))
     }
 
-    /// The reader of the stream a request names.
+    /// The reader of the stream a request about steps names. A light stream is
+    /// refused: every route that comes through here reads steps.
     async fn recording_reader(&self, q: &Query) -> Result<(u64, Arc<StreamReader>)> {
         let stream = q.number("stream", None, 64, false)?;
         let (folder, service) = (self.session_folder()?, self.recordings.clone());
@@ -71,7 +72,9 @@ impl App {
                         format!("The recording has no stream {stream}"),
                     ));
                 }
-                service.reader(&folder, stream).map_err(failure)
+                let reader = service.reader(&folder, stream).map_err(failure)?;
+                reader.expect_steps().map_err(failure)?;
+                Ok(reader)
             })
             .await?;
         Ok((stream, reader))

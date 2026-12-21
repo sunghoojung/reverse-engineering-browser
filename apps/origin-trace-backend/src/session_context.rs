@@ -91,6 +91,7 @@ pub fn capture_options(options: &crate::config::Options, invocation: &Value) -> 
         // Passed only for a session whose Brave defines the switch, beside the
         // request content it needs; a label, not a proof of completeness.
         "complete_recording": live && options.session_complete_recording,
+        "light_recording": live && options.session_light_recording,
         "shields_lists": shields_lists(&options.store),
         "js_invocation": {
             "state": invocation["state"],

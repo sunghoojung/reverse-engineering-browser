@@ -165,6 +165,26 @@ build/reb-recording-verify "$SESSION/recording"               # text, exit 0 onl
 build/reb-recording-verify --json "$SESSION/recording"
 ```
 
+## The light recording
+
+`REB_LIGHT_RECORDING=1 make live`, `--light-recording` or
+`{"light_recording": true}` starts the other mode on the same browser, which must
+also carry V8 patch `0038`; the launcher refuses one whose V8 has no
+`reb_recording_inputs`. Repeat the check above on the same page with these
+differences:
+
+- the title bar shows **Light recording**, and `capture_options.light_recording` is
+  true;
+- the last line reads `INPUTS ONLY, STEPS NOT RECORDED`, the report has
+  `inputs_only: true`, `complete: false`, no `incomplete` reason, and every stream has
+  `light: true`; the verifier's exit status is 3. `COMPLETE` is a finding here;
+- `list_recording_streams` answers `inputs_complete`, or names the first value
+  that was not kept, and `get_recording_steps` answers 409;
+- `get_session_completeness` answers `complete_with_named_exclusions` at best;
+- the page should feel close to normal. Time the same action with and without the
+  recording, note the size of `recording/`, and report both: the numbers in the
+  contract come from V8's own test build, with no page, no DOM and no recorder.
+
 ## Clearing a session
 
 `capture clear` (the Fingerprinting screen's Clear, `capture_action` with

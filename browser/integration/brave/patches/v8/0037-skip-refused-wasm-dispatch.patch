@@ -118,7 +118,7 @@ index 5da8972..cb34928 100644
             bytes.data(), bytes.size(), static_cast<uint32_t>(function_index),
             offset, info->table_index, info->slot, resolution,
 diff --git a/src/wasm/baseline/liftoff-compiler.cc b/src/wasm/baseline/liftoff-compiler.cc
-index 8bce4a3..c3159dc 100644
+index 8bce4a3..1f2f43a 100644
 --- a/src/wasm/baseline/liftoff-compiler.cc
 +++ b/src/wasm/baseline/liftoff-compiler.cc
 @@ -35,6 +35,7 @@
@@ -187,7 +187,7 @@ index 8bce4a3..c3159dc 100644
                         bool is_entry = false) {
 +    Label done;
 +    // A guest adapter reads its state at every br_table, so none is skipped.
-+    const uint32_t site =
++    const uint32_t skip_site =
 +        is_entry || v8_flags.reb_wasm_guest_capture
 +            ? 0
 +            : SkipRebDispatch(RebWasmBrTableSkips(), &done);
@@ -198,13 +198,13 @@ index 8bce4a3..c3159dc 100644
      __ LoadConstant(data, WasmValue(static_cast<uint32_t>(is_entry)));
      __ Store(info.gp(), no_reg, offsetof(RebBrTableTracingInfo, is_entry), data,
               StoreType::kI32Store, pinned);
-+    __ LoadConstant(data, WasmValue(site));
++    __ LoadConstant(data, WasmValue(skip_site));
 +    __ Store(info.gp(), no_reg, offsetof(RebBrTableTracingInfo, site), data,
 +             StoreType::kI32Store, pinned);
      WasmTraceMemoryDescriptor descriptor;
      Register param_reg = descriptor.GetRegisterParameter(0);
      if (info.gp() != param_reg) __ Move(param_reg, info.gp(), kIntPtrKind);
-@@ -4403,12 +4463,15 @@ class LiftoffCompiler {
+@@ -4403,12 +4463,16 @@ class LiftoffCompiler {
      __ CallBuiltin(Builtin::kWasmRebTraceBrTable);
      DefineSafepoint();
      __ DeallocateStackSlot(sizeof(RebBrTableTracingInfo));
@@ -216,21 +216,22 @@ index 8bce4a3..c3159dc 100644
      // Only i32 table indexes fit the record; table64 sites are not observed.
      if (imm.table_imm.table->is_table64()) return;
 +    Label done;
-+    const uint32_t site = SkipRebDispatch(RebWasmCallIndirectSkips(), &done);
++    const uint32_t skip_site =
++        SkipRebDispatch(RebWasmCallIndirectSkips(), &done);
      // Keep the dynamic index on the operand stack. CallIndirectImpl reloads it
      // after the call, so its bounds, null and signature checks are unchanged.
      __ SpillAllRegisters();
-@@ -4428,6 +4491,9 @@ class LiftoffCompiler {
+@@ -4428,6 +4492,9 @@ class LiftoffCompiler {
      __ Store(info.gp(), no_reg,
               offsetof(RebCallIndirectTracingInfo, table_index), data,
               StoreType::kI32Store, pinned);
-+    __ LoadConstant(data, WasmValue(site));
++    __ LoadConstant(data, WasmValue(skip_site));
 +    __ Store(info.gp(), no_reg, offsetof(RebCallIndirectTracingInfo, site),
 +             data, StoreType::kI32Store, pinned);
      WasmTraceMemoryDescriptor descriptor;
      Register param_reg = descriptor.GetRegisterParameter(0);
      if (info.gp() != param_reg) __ Move(param_reg, info.gp(), kIntPtrKind);
-@@ -4436,6 +4502,7 @@ class LiftoffCompiler {
+@@ -4436,6 +4503,7 @@ class LiftoffCompiler {
      __ CallBuiltin(Builtin::kWasmRebTraceCallIndirect);
      DefineSafepoint();
      __ DeallocateStackSlot(sizeof(RebCallIndirectTracingInfo));

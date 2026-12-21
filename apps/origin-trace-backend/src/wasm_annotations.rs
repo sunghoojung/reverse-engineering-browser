@@ -165,7 +165,6 @@ impl Module {
             0
         };
         let text = (!edit.text.is_empty()).then(|| edit.text.clone());
-        let grows = edit.text.len() > current.len();
         match (edit.field, edit.offset, text) {
             (Field::Name, _, text) => entry.name = text,
             (Field::Comment, None, text) => entry.comment = text,
@@ -177,15 +176,16 @@ impl Module {
             }
         }
         let after = if entry.is_empty() { 0 } else { entry.weight() };
-        if grows {
-            if let Some(limit) = instruction_limit(&entry) {
-                return Outcome::Limit(limit);
-            }
-            if self.weight - before + after > MAX_MODULE_BYTES {
-                return Outcome::Limit("module_bytes");
-            }
+        // `parse` refuses a file past either bound, so every edit is measured:
+        // a text of the same or a shorter length can still be longer as JSON.
+        if let Some(limit) = instruction_limit(&entry) {
+            return Outcome::Limit(limit);
         }
-        self.weight = self.weight - before + after;
+        let weight = self.weight - before + after;
+        if weight > MAX_MODULE_BYTES {
+            return Outcome::Limit("module_bytes");
+        }
+        self.weight = weight;
         if entry.is_empty() {
             self.functions.remove(&edit.function);
         } else {

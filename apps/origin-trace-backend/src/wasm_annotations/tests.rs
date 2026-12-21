@@ -8,15 +8,15 @@ use crate::{
 use serde_json::{Value, json};
 use std::sync::{Arc, atomic::AtomicBool};
 
-const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
-const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+pub(super) const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(super) const OTHER: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
-struct Fixture {
-    root: tempfile::TempDir,
-    analyst: Arc<workspace::Store>,
-    store: Store,
+pub(super) struct Fixture {
+    pub(super) root: tempfile::TempDir,
+    pub(super) analyst: Arc<workspace::Store>,
+    pub(super) store: Store,
 }
-fn fixture() -> Fixture {
+pub(super) fn fixture() -> Fixture {
     let root = tempfile::tempdir().unwrap();
     let analyst = Arc::new(workspace::Store::new(
         root.path().join("analyst.json"),
@@ -30,12 +30,12 @@ fn fixture() -> Fixture {
     }
 }
 impl Fixture {
-    fn file(&self, sha: &str) -> std::path::PathBuf {
+    pub(super) fn file(&self, sha: &str) -> std::path::PathBuf {
         self.root
             .path()
             .join(format!("analyst.json{FOLDER_SUFFIX}/{sha}.json"))
     }
-    fn save_library(&self, wasm: Value, other: &str) {
+    pub(super) fn save_library(&self, wasm: Value, other: &str) {
         let generation = self.analyst.load().unwrap()["generation"].clone();
         let document = json!({"document_kind": wasm_names::KIND, "contract_version": 2,
             "scope": "local-analyst-library", "requests": [], "artifacts": [], "vm_programs": [],
@@ -51,7 +51,7 @@ impl Fixture {
                         "language": "markdown", "content": other}]}))
             .unwrap();
     }
-    fn document(&self) -> Value {
+    pub(super) fn document(&self) -> Value {
         let library = self.analyst.load().unwrap();
         let file = library["files"]
             .as_array()
@@ -62,7 +62,7 @@ impl Fixture {
             .clone();
         serde_json::from_str(file["content"].as_str().unwrap()).unwrap()
     }
-    fn set(&self, entries: Value) -> crate::error::Result<Value> {
+    pub(super) fn set(&self, entries: Value) -> crate::error::Result<Value> {
         action(
             &self.store,
             self.root.path(),
@@ -70,7 +70,12 @@ impl Fixture {
             &AtomicBool::new(false),
         )
     }
-    fn name(&self, function: u32, name: &str, expected: Value) -> crate::error::Result<Value> {
+    pub(super) fn name(
+        &self,
+        function: u32,
+        name: &str,
+        expected: Value,
+    ) -> crate::error::Result<Value> {
         set_function_name(
             &self.store,
             &json!({"action": "set_wasm_function_name", "sha256": SHA, "function": function,

@@ -14,7 +14,7 @@ use crate::{
 };
 use sha2::{Digest, Sha256};
 use std::{
-    collections::HashMap,
+    collections::{BTreeSet, HashMap, HashSet},
     path::PathBuf,
     sync::{Arc, Mutex, MutexGuard},
     time::{Duration, Instant},
@@ -123,6 +123,11 @@ impl Names {
 #[derive(Default)]
 struct Cache {
     legacy: Option<(Fingerprint, Arc<Legacy>)>,
+    /// The library could not be read, which says nothing about its content, so
+    /// the next call reads it again.
+    legacy_failed: bool,
+    /// A file that could not be read is kept without a state, for the same
+    /// reason.
     files: HashMap<String, (Fingerprint, Loaded)>,
     names: Option<Arc<Names>>,
 }
@@ -152,6 +157,9 @@ pub struct Store {
     cache: Mutex<Cache>,
     writers: Mutex<HashMap<String, Arc<Writer>>>,
     importing: Mutex<()>,
+    /// Runs once in the next import, after it read the library.
+    #[cfg(test)]
+    pub(super) after_load: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Store {
@@ -164,6 +172,8 @@ impl Store {
             cache: Mutex::default(),
             writers: Mutex::default(),
             importing: Mutex::default(),
+            #[cfg(test)]
+            after_load: Mutex::default(),
         }
     }
     pub fn file_name(sha256: &str) -> String {
@@ -194,11 +204,13 @@ impl Store {
         // Each state is taken before its file is read, so a write racing the
         // read leaves a stale state and the next call reads again.
         let state = fingerprint(&self.analyst.path);
-        if cache.legacy.as_ref().is_none_or(|(old, _)| *old != state) {
-            let legacy = match self.analyst.load() {
-                Ok(library) => wasm_names::legacy_of(&library),
-                Err(_) => Legacy::unavailable(),
-            };
+        if cache.legacy_failed || cache.legacy.as_ref().is_none_or(|(old, _)| *old != state) {
+            let library = self.analyst.load();
+            cache.legacy_failed = library.is_err();
+            let legacy = library.map_or_else(
+                |_| Legacy::unavailable(),
+                |library| wasm_names::legacy_of(&library),
+            );
             cache.legacy = Some((state, Arc::new(legacy)));
             changed = true;
         }
@@ -209,16 +221,18 @@ impl Store {
         for sha in listed {
             let path = self.path(&sha);
             let state = fingerprint(&path);
-            if cache.files.get(&sha).is_some_and(|(old, _)| *old == state) {
+            if state.is_some() && cache.files.get(&sha).is_some_and(|(old, _)| *old == state) {
                 continue;
             }
-            let loaded = match durable::read_private(&path, MAX_FILE_BYTES) {
+            let too_long = state.is_some_and(|(_, _, bytes, _, _)| bytes > MAX_FILE_BYTES as u64);
+            let entry = match durable::read_private(&path, MAX_FILE_BYTES) {
                 // Removed since the listing.
                 Ok(None) => continue,
-                Ok(Some(bytes)) => parse(&bytes, &sha).map(Arc::new),
-                Err(_) => None,
+                Ok(Some(bytes)) => (state, parse(&bytes, &sha).map(Arc::new)),
+                Err(_) if too_long => (state, None),
+                Err(_) => (None, None),
             };
-            cache.files.insert(sha, (state, loaded));
+            cache.files.insert(sha, entry);
             changed = true;
         }
         if changed {
@@ -305,15 +319,7 @@ impl Store {
             Some(loaded) => loaded,
             None => match lease.read(MAX_FILE_BYTES)? {
                 Some(bytes) => parse(&bytes, sha256).map(Arc::new),
-                None => {
-                    if self.listed().len() >= MAX_MODULES {
-                        return Err(Error::bad(format!(
-                            "Annotations cover at most {MAX_MODULES} Wasm modules; nothing was saved"
-                        ))
-                        .with_code(Code::ResourceLimit));
-                    }
-                    Some(Arc::default())
-                }
+                None => Some(Arc::default()),
             },
         };
         let Some(current) = current else {
@@ -323,6 +329,21 @@ impl Store {
         let result = change(&mut next);
         if next.functions == current.functions {
             return Ok((current.revision, result));
+        }
+        if current.functions.is_empty() && self.annotated_besides(sha256) >= MAX_MODULES {
+            return Err(Error::bad(format!(
+                "Annotations cover at most {MAX_MODULES} Wasm modules; nothing was saved"
+            ))
+            .with_code(Code::ResourceLimit));
+        }
+        let cleared: BTreeSet<u32> = current
+            .functions
+            .iter()
+            .filter(|(function, entry)| entry.name.is_some() && next.name(**function).is_none())
+            .map(|(function, _)| *function)
+            .collect();
+        if !cleared.is_empty() {
+            self.forget(sha256, &cleared)?;
         }
         next.revision += 1;
         let bytes = serialize(&next, sha256)?;
@@ -345,15 +366,77 @@ impl Store {
         Ok((revision, result))
     }
 
+    /// Modules other than this one that hold an annotation, or a file nothing
+    /// may overwrite. A module whose last annotation was cleared keeps its
+    /// file and its revision, and does not count.
+    fn annotated_besides(&self, sha256: &str) -> usize {
+        self.names();
+        lock(&self.cache)
+            .files
+            .iter()
+            .filter(|(sha, (_, loaded))| {
+                *sha != sha256
+                    && loaded
+                        .as_ref()
+                        .is_none_or(|module| !module.functions.is_empty())
+            })
+            .count()
+    }
+
+    /// Drops the evidence-names document's own names for functions whose name
+    /// is about to be cleared, so none of them shows once the store's is gone.
+    /// Runs under the module's lease and before the module file is written: a
+    /// crash in between leaves the store's name, never the hidden one.
+    fn forget(&self, sha256: &str, cleared: &BTreeSet<u32>) -> Result<()> {
+        let state = fingerprint(&self.analyst.path);
+        {
+            let cache = lock(&self.cache);
+            let known =
+                |(old, legacy): &(Fingerprint, Arc<Legacy>)| *old == state && legacy.is_empty();
+            if !cache.legacy_failed && cache.legacy.as_ref().is_some_and(known) {
+                return Ok(());
+            }
+        }
+        let started = Instant::now();
+        loop {
+            let library = self.analyst.load()?;
+            let legacy = wasm_names::legacy_of(&library);
+            let held = legacy
+                .modules()
+                .get(sha256)
+                .is_some_and(|functions| cleared.iter().any(|f| functions.contains_key(f)));
+            let keep = |sha: &str, function| sha != sha256 || !cleared.contains(&function);
+            let Some(request) = held
+                .then(|| wasm_names::without_wasm_names(&library, keep))
+                .flatten()
+            else {
+                return Ok(());
+            };
+            match self.analyst.replace(&request) {
+                Ok(_) => return Ok(()),
+                Err(error) if error.status == 409 && started.elapsed() < LEASE_WAIT => {
+                    std::thread::sleep(LEASE_RETRY);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+    }
+
     /// Moves Wasm names out of the evidence-names document, where versions
     /// before this store kept them, so each name has one home. Every write
     /// runs it first. The module files are written before the document is, so
     /// a crash between them leaves names in both places and the next write
-    /// finishes; no write runs before the document is cleaned, so a cleared
-    /// name cannot come back from it.
+    /// finishes.
+    ///
+    /// Two backends may do this at once, so both sides of a name are decided
+    /// under its module's lease: a name moves only while the document is still
+    /// the one it was read from, and a name is cleared only after `forget`
+    /// took it out of the document. An import that read the document before a
+    /// clear therefore finds it changed and reads it again.
     ///
     /// A name an old build saved for a function this store already names
-    /// differently stays in the document, unshown: neither is overwritten.
+    /// differently stays in the document, unshown, until the store's is
+    /// cleared: neither is overwritten.
     fn import(&self) -> Result<()> {
         let importable = |names: &Names, legacy: &Legacy| {
             legacy.each().any(|(sha, function, name)| {
@@ -374,11 +457,21 @@ impl Store {
         let _importing = lock(&self.importing);
         let started = Instant::now();
         while pending(self) {
+            // Taken before the read, so a change during it is a change.
+            let state = fingerprint(&self.analyst.path);
             let library = self.analyst.load()?;
+            #[cfg(test)]
+            if let Some(run) = lock(&self.after_load).take() {
+                run();
+            }
             let legacy = wasm_names::legacy_of(&library);
-            let mut kept: Vec<(String, u32)> = Vec::new();
+            let mut kept: HashSet<(&str, u32)> = HashSet::new();
+            let mut stale = false;
             for (sha, functions) in legacy.modules() {
                 let moved = self.replace(sha, |module| {
+                    if fingerprint(&self.analyst.path) != state {
+                        return None;
+                    }
                     let mut shadowed = Vec::new();
                     for (function, name) in functions {
                         let edit = Edit {
@@ -392,22 +485,34 @@ impl Store {
                             module.apply(&edit),
                             Outcome::Conflict { .. } | Outcome::Limit(_)
                         ) {
-                            shadowed.push((sha.clone(), *function));
+                            shadowed.push((sha.as_str(), *function));
                         }
                     }
-                    shadowed
+                    Some(shadowed)
                 });
                 match moved {
-                    Ok((_, shadowed)) => kept.extend(shadowed),
+                    Ok((_, Some(shadowed))) => kept.extend(shadowed),
+                    Ok((_, None)) => {
+                        stale = true;
+                        break;
+                    }
                     // A malformed module file, or one too many modules, keeps
                     // its names in the document.
                     Err(error) if [400, 409].contains(&error.status) => {
-                        kept.extend(functions.keys().map(|f| (sha.clone(), *f)));
+                        kept.extend(functions.keys().map(|f| (sha.as_str(), *f)));
                     }
                     Err(error) => return Err(error),
                 }
             }
-            let Some(request) = wasm_names::without_wasm_names(&library, &kept) else {
+            if stale {
+                if started.elapsed() >= LEASE_WAIT {
+                    return Err(busy());
+                }
+                std::thread::sleep(LEASE_RETRY);
+                continue;
+            }
+            let keep = |sha: &str, function| kept.contains(&(sha, function));
+            let Some(request) = wasm_names::without_wasm_names(&library, keep) else {
                 break;
             };
             match self.analyst.replace(&request) {
@@ -424,11 +529,19 @@ impl Store {
     }
 }
 
-fn malformed(sha256: &str) -> Error {
+pub(super) fn malformed(sha256: &str) -> Error {
     Error::conflict(format!(
-        "{} is malformed or uses an unsupported version. It stays unchanged; nothing was saved",
+        "{} cannot be read: it is malformed, uses an unsupported version or could not be opened. It stays unchanged; nothing was saved",
         Store::file_name(sha256)
     ))
+}
+
+fn busy() -> Error {
+    Error::new(
+        503,
+        "Another process kept the annotations busy. Nothing was saved; try again",
+    )
+    .with_code(Code::Timeout)
 }
 
 /// Takes a module file's lease, waiting for a writer in another process. A
@@ -439,11 +552,7 @@ fn lease(path: &std::path::Path) -> Result<Lease> {
         match Lease::acquire(path) {
             Err(error) if error.status == 409 => {
                 if started.elapsed() >= LEASE_WAIT {
-                    return Err(Error::new(
-                        503,
-                        "Another process kept this module's annotations locked. Nothing was saved; try again",
-                    )
-                    .with_code(Code::Timeout));
+                    return Err(busy());
                 }
                 std::thread::sleep(LEASE_RETRY);
             }
@@ -493,3 +602,6 @@ fn join(cache: &Cache) -> Names {
         legacy: unavailable,
     }
 }
+
+#[cfg(test)]
+mod tests;

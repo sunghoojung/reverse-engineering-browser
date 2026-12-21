@@ -232,6 +232,9 @@ pub fn modules(names: &Names) -> (Value, String) {
         digest.update(sha);
         digest.update(tag);
     }
+    if let Some(status) = names.unusable_document() {
+        digest.update(status.as_str());
+    }
     let etag = format!(
         "\"wasm-annotations-{}\"",
         hex::encode(&digest.finalize()[..8])

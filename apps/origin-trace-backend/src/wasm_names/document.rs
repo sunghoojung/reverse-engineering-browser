@@ -330,10 +330,13 @@ pub(crate) fn legacy_of(library: &Value) -> Legacy {
 }
 
 /// The library replacement that drops every Wasm name from the names document
-/// except `kept`, or None when there is nothing to drop. Every other name, file
+/// except those `keep` admits, or None when there is nothing to drop. Every other name, file
 /// and folder is resent as it is, and the generation it was read at refuses a
 /// concurrent change.
-pub(crate) fn without_wasm_names(library: &Value, kept: &[(String, u32)]) -> Option<Value> {
+pub(crate) fn without_wasm_names(
+    library: &Value,
+    keep: impl Fn(&str, u32) -> bool,
+) -> Option<Value> {
     let located = locate(library);
     let (own, mut document) = (located.file?, located.document?);
     let object = document.as_object_mut()?;
@@ -342,8 +345,10 @@ pub(crate) fn without_wasm_names(library: &Value, kept: &[(String, u32)]) -> Opt
     for module in &mut modules {
         let sha = module["sha256"].as_str()?.to_owned();
         module["functions"].as_array_mut()?.retain(|entry| {
-            kept.iter()
-                .any(|(kept, function)| *kept == sha && entry["function"] == *function)
+            entry["function"]
+                .as_u64()
+                .and_then(|function| u32::try_from(function).ok())
+                .is_some_and(|function| keep(&sha, function))
         });
     }
     modules.retain(|module| {

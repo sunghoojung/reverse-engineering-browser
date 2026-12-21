@@ -1,4 +1,4 @@
-# shellcheck shell=bash disable=SC2154
+# shellcheck shell=bash disable=SC2034,SC2154
 # Part of the live session launcher: scripts/run-live-session.sh sources it
 # after preflight.sh, in the same shell, and it is not run on its own. Variables
 # cross parts, so make lint checks them on the launcher with every part inlined

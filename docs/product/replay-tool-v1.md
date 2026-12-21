@@ -101,8 +101,9 @@ While running, at the word that needs it:
 - a second global in one thread, such as a frame of the same site;
 - a Wasm module the browser compiled or started itself;
 - a record this version has no player for, by its name;
-- **a global the dump does not have, or has only as a digest**: the refusal names
-  the path, such as `navigator.gpu`, and the page code that read it.
+- **a value or an object of the global that neither the dump nor the recording
+  has**: the refusal names the path, such as `Node.DOCUMENT_NODE`, and the page
+  code that read it.
 
 It never guesses. A default value would send the page another way, and the
 difference would show up somewhere unrelated.
@@ -114,6 +115,50 @@ cannot say is taken from the recording where the recording shows it: a class
 whose objects answered through an interceptor has one, and a plain property that
 was answered by a call is made at first use. The rest is in
 [What a rebuilt global cannot do](#what-a-rebuilt-global-cannot-do).
+
+## What a rebuilt global cannot do
+
+The dump of the paired v0.6.0 Brave (`tools/global-shape/dumps/`) has 11,622
+objects. CI rebuilds it in the bare V8 on every run, walks the result with the same
+walker and compares the two:
+
+| | Objects |
+| --- | --- |
+| reached from the global, and the same in both | 11,573 |
+| of those, V8 already had | 691 |
+| functions made from templates, which bring their prototypes | 9,969 |
+| only in the browser: `document`, `navigator` and 20 more roots, with what hangs from them | 49 |
+
+The keys, their order and attributes, the prototypes, class names, function names
+and lengths are equal, but for six strings in `chrome.app` that the dump holds only
+as digests. The 49 are made when the recording shows the browser handing one out.
+On this global the 20 recordings of guest VMs and dispatchers replay word for word.
+Those programs use little of it. **No page that uses the real interfaces has been
+replayed on it**; that needs a real recording.
+
+Equal to a walker is not equal to a browser. These are the gaps known, and what
+happens at each:
+
+| What | At a replay |
+| --- | --- |
+| A value the dump holds as a digest | refused, with the path: `the page reads Node.DOCUMENT_NODE, whose value ...` |
+| An object that is made by the browser and that the recording never hands out | refused, with the path |
+| `document.all`: `typeof` says `undefined` of it | refused where the page gets it |
+| An object of a class the global has no interface for, or with access checks, such as a cross-origin window | refused, with the class |
+| A function that the browser compiled itself, such as an `onclick` attribute | refused, with its script |
+| A second global, such as a same-site frame | refused |
+| A function whose source is not native, in a dump taken after page code ran | made, and listed under `problems` |
+| A class that answers for names or numbers (an interceptor) | made only when the recording shows one answering. If none ever answered, a lookup finds nothing, and in the browser it would have been a recorded call: the replay leaves the recording there |
+| A plain property that the browser makes at first use | the same: from the recording |
+| Two functions of one name (`get type` is in 60 interfaces) | when the browser hands one out as a value, the stream has only its name. A new function is made, which is none of the interface's own: a page that compares it leaves the recording |
+| A method of the window called on something that is no window | the browser throws. The replay does not, and leaves the recording |
+| Prototypes that cannot be changed (`window`) | a page that tries succeeds, and leaves the recording if it looks |
+| `0`, `1` for frames, and element names on `window` and `document` | no record says when they appeared. The replay leaves the recording if the page looks |
+| `Intl` and `Temporal` | the browser build has them. CI's V8 does not, so there they are functions without an answer |
+
+So the refusal is by name where the page meets a missing value or object. Where only
+behaviour is missing, the replay cannot know, and the comparison finds it at the next
+decision that differs. It is reported as `left`, with the page code that was running.
 
 ## Values
 

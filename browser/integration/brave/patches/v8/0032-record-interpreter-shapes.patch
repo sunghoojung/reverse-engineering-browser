@@ -1,0 +1,926 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index e2a2748..ab2af2e 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -150,6 +150,8 @@ v8_cluster_source_set("cctest_sources") {
+     "test-profile-generator.cc",
+     "test-ptr-compr-cage.cc",
+     "test-random-number-generator.cc",
++    "test-reb-dispatch-data.h",
++    "test-reb-dispatch.cc",
+     "test-reb-js-recording.cc",
+     "test-reb-recording.cc",
+     "test-regexp.cc",
+diff --git a/test/cctest/test-reb-dispatch-data.h b/test/cctest/test-reb-dispatch-data.h
+new file mode 100644
+index 0000000..a959093
+--- /dev/null
++++ b/test/cctest/test-reb-dispatch-data.h
+@@ -0,0 +1,636 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Small interpreters, one per way a program can pick the handler of a bytecode
++// number, and an executor in C++ that says which numbers each one must run.
++// Only the standard library is used, so the programs can be checked without V8.
++//
++// Every number's handler stands behind a comment /*op<n>*/, so a reader that
++// names a handler by source position can be compared with the number.
++
++#ifndef V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
++#define V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
++
++#include <cstdint>
++#include <string>
++#include <vector>
++
++namespace reb_dispatch {
++
++enum Op : int32_t {
++  kHalt,
++  kPush,
++  kAdd,
++  kSub,
++  kMul,
++  kAnd,
++  kDup,
++  kLoad,
++  kStore,
++  kJnz,
++  kNop,
++  // Several simple steps in one handler.
++  kPushMul,
++  kDecJnz,
++  // Runs a nested activation of the interpreter.
++  kCall,
++};
++
++enum class Guest { kNone, kBase, kSuper, kNested };
++
++// One executed number and how many activations of the interpreter stood above
++// the one that ran it.
++struct Executed {
++  int32_t op;
++  int32_t depth;
++};
++
++struct Run {
++  std::vector<Executed> executed;
++  int32_t result = 0;
++};
++
++inline std::vector<int32_t> GuestCode(Guest guest) {
++  std::vector<int32_t> code = {kPush, 40, kStore, 0, kPush, 1, kStore, 1};
++  const auto add = [&code](std::vector<int32_t> more) {
++    code.insert(code.end(), more.begin(), more.end());
++  };
++  const int32_t loop = static_cast<int32_t>(code.size());
++  add({kLoad, 1});
++  if (guest == Guest::kSuper) {
++    add({kPushMul, 3});
++  } else {
++    add({kPush, 3, kMul});
++  }
++  add({kLoad, 0, kAdd, kStore, 1, kNop, kLoad, 1, kPush, 4, kAnd, kJnz, 0});
++  const size_t skip = code.size() - 1;
++  size_t call = 0;
++  if (guest == Guest::kNested) {
++    add({kCall, 0});
++    call = code.size() - 1;
++  } else {
++    add({kLoad, 1, kPush, 7, kSub, kStore, 1});
++  }
++  code[skip] = static_cast<int32_t>(code.size());
++  if (guest == Guest::kSuper) {
++    add({kDecJnz, 0, 1, 0, loop});
++  } else {
++    add({kLoad, 0, kPush, 1, kSub, kDup, kStore, 0, kJnz, loop});
++  }
++  add({kLoad, 1, kHalt});
++  if (guest == Guest::kNested) {
++    code[call] = static_cast<int32_t>(code.size());
++    add({kLoad, 1, kPush, 7, kSub, kStore, 1, kHalt});
++  }
++  return code;
++}
++
++// What the interpreters below must do, written without looking at them.
++class Executor {
++ public:
++  explicit Executor(const std::vector<int32_t>& code) : code_(code) {}
++
++  Run Execute() {
++    Activation(0, 0);
++    run_.result = Pop();
++    return run_;
++  }
++
++ private:
++  int32_t Pop() {
++    const int32_t value = stack_.back();
++    stack_.pop_back();
++    return value;
++  }
++  void Push(int64_t value) {
++    stack_.push_back(static_cast<int32_t>(static_cast<uint32_t>(value)));
++  }
++  void Activation(size_t pc, int32_t depth) {
++    for (;;) {
++      const int32_t op = code_[pc++];
++      run_.executed.push_back({op, depth});
++      switch (op) {
++        case kHalt:
++          return;
++        case kPush:
++          Push(code_[pc++]);
++          break;
++        case kAdd: {
++          const int64_t b = Pop(), a = Pop();
++          Push(a + b);
++          break;
++        }
++        case kSub: {
++          const int64_t b = Pop(), a = Pop();
++          Push(a - b);
++          break;
++        }
++        case kMul: {
++          const int64_t b = Pop(), a = Pop();
++          Push(a * b);
++          break;
++        }
++        case kAnd: {
++          const int64_t b = Pop(), a = Pop();
++          Push(a & b);
++          break;
++        }
++        case kDup:
++          stack_.push_back(stack_.back());
++          break;
++        case kLoad:
++          stack_.push_back(memory_[code_[pc++]]);
++          break;
++        case kStore:
++          memory_[code_[pc++]] = Pop();
++          break;
++        case kJnz: {
++          const size_t target = code_[pc++];
++          if (Pop() != 0)
++            pc = target;
++          break;
++        }
++        case kNop:
++          break;
++        case kPushMul:
++          Push(int64_t{Pop()} * code_[pc++]);
++          break;
++        case kDecJnz: {
++          const int32_t value = memory_[code_[pc]] - code_[pc + 1];
++          memory_[code_[pc + 2]] = value;
++          pc = value != 0 ? static_cast<size_t>(code_[pc + 3]) : pc + 4;
++          break;
++        }
++        case kCall:
++          Activation(static_cast<size_t>(code_[pc++]), depth + 1);
++          break;
++      }
++    }
++  }
++
++  const std::vector<int32_t>& code_;
++  std::vector<int32_t> stack_;
++  int32_t memory_[4] = {};
++  Run run_;
++};
++
++struct Shape {
++  const char* name;
++  Guest guest;
++  const char* source;
++  // The numbers in the code are op * scale + offset: a switch over them has no
++  // jump table.
++  int32_t scale = 1;
++  int32_t offset = 0;
++};
++
++// Ordinary code before and after the interpreter. The first loop runs far more
++// often than the interpreter and takes a decision that depends on its data; the
++// second calls two functions in turn from one place.
++inline constexpr char kPrelude[] = R"JS(
++function State(pc, stack, mem) {
++  this.code = code; this.pc = pc; this.done = false;
++  this.stack = stack; this.mem = mem;
++}
++function crc(n) {
++  var c = 0x1234567;
++  for (var i = 0; i < n; i++) {
++    if (c & 1) { c = (c >>> 1) ^ 0x6db88320; } else { c = c >>> 1; }
++    if (c === 0) { c = n; }
++  }
++  return c;
++}
++function even(x) { return x + 1; }
++function odd(x) { return x - 1; }
++function both(n) {
++  var fs = [even, odd], x = 0;
++  for (var i = 0; i < n; i++) { x = fs[i & 1](x); }
++  return x;
++}
++)JS";
++
++inline constexpr char kEpilogue[] = R"JS(
++var checked = crc(6000) + both(600);
++var state = new State(0, [], [0, 0, 0, 0]);
++run(state);
++checked = checked + crc(6000);
++state.stack.pop();
++)JS";
++
++inline constexpr char kSimple[] = R"JS(
++/*op0*/function halt(s) { s.done = true; }
++/*op1*/function push(s) { s.stack.push(s.code[s.pc++]); }
++/*op2*/function add(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a + b) | 0); }
++/*op3*/function sub(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a - b) | 0); }
++/*op4*/function mul(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a * b) | 0); }
++/*op5*/function and(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push(a & b); }
++/*op6*/function dup(s) { var a = s.stack.pop(); s.stack.push(a); s.stack.push(a); }
++/*op7*/function load(s) { s.stack.push(s.mem[s.code[s.pc++]]); }
++/*op8*/function store(s) { s.mem[s.code[s.pc++]] = s.stack.pop(); }
++/*op9*/function jnz(s) { var t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } }
++/*op10*/function nop(s) { }
++/*end*/
++var table = [halt, push, add, sub, mul, and, dup, load, store, jnz, nop];
++)JS";
++
++inline constexpr char kSwitch[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t;
++    switch (s.code[s.pc++]) {
++      case 0: /*op0*/ return;
++      case 1: /*op1*/ s.stack.push(s.code[s.pc++]); break;
++      case 2: /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); break;
++      case 3: /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); break;
++      case 4: /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); break;
++      case 5: /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); break;
++      case 6: /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); break;
++      case 7: /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); break;
++      case 8: /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); break;
++      case 9: /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } break;
++      case 10: /*op10*/ break;
++      default: /*bad*/ throw new Error('bad');
++    }
++  }
++}
++)JS";
++
++inline constexpr char kSwitchSparse[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t;
++    switch (s.code[s.pc++]) {
++      case 101: /*op0*/ return;
++      case 5038: /*op1*/ s.stack.push(s.code[s.pc++]); break;
++      case 9975: /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); break;
++      case 14912: /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); break;
++      case 19849: /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); break;
++      case 24786: /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); break;
++      case 29723: /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); break;
++      case 34660: /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); break;
++      case 39597: /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); break;
++      case 44534: /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } break;
++      case 49471: /*op10*/ break;
++      default: /*bad*/ throw new Error('bad');
++    }
++  }
++}
++)JS";
++
++inline constexpr char kTableCall[] = R"JS(
++function run(s) { while (!s.done) { table[s.code[s.pc++]](s); } }
++)JS";
++
++inline constexpr char kTableLocal[] = R"JS(
++function run(s) {
++  while (!s.done) {
++    const h = table[s.code[s.pc++]];
++    h(s);
++  }
++}
++)JS";
++
++inline constexpr char kReturnsNext[] = R"JS(
++/*op0*/function halt(s) { return null; }
++/*op1*/function push(s) { s.stack.push(s.code[s.pc++]); return table[s.code[s.pc++]]; }
++/*op2*/function add(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a + b) | 0); return table[s.code[s.pc++]]; }
++/*op3*/function sub(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a - b) | 0); return table[s.code[s.pc++]]; }
++/*op4*/function mul(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a * b) | 0); return table[s.code[s.pc++]]; }
++/*op5*/function and(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push(a & b); return table[s.code[s.pc++]]; }
++/*op6*/function dup(s) { var a = s.stack.pop(); s.stack.push(a); s.stack.push(a); return table[s.code[s.pc++]]; }
++/*op7*/function load(s) { s.stack.push(s.mem[s.code[s.pc++]]); return table[s.code[s.pc++]]; }
++/*op8*/function store(s) { s.mem[s.code[s.pc++]] = s.stack.pop(); return table[s.code[s.pc++]]; }
++/*op9*/function jnz(s) { var t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } return table[s.code[s.pc++]]; }
++/*op10*/function nop(s) { return table[s.code[s.pc++]]; }
++/*end*/
++var table = [halt, push, add, sub, mul, and, dup, load, store, jnz, nop];
++function run(s) {
++  var h = table[s.code[s.pc++]];
++  while (h !== null) { h = h(s); }
++}
++)JS";
++
++inline constexpr char kLadder[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t, op = s.code[s.pc++];
++    if (op === 0) { /*op0*/ return; }
++    else if (op === 1) { /*op1*/ s.stack.push(s.code[s.pc++]); }
++    else if (op === 2) { /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); }
++    else if (op === 3) { /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); }
++    else if (op === 4) { /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); }
++    else if (op === 5) { /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); }
++    else if (op === 6) { /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); }
++    else if (op === 7) { /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); }
++    else if (op === 8) { /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); }
++    else if (op === 9) { /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } }
++    else { /*op10*/ t = 0; }
++  }
++}
++)JS";
++
++// The numbers are looked for by halves.
++inline constexpr char kLadderSearch[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t, op = s.code[s.pc++];
++    if (op < 5) {
++      if (op < 2) {
++        if (op < 1) { /*op0*/ return; } else { /*op1*/ s.stack.push(s.code[s.pc++]); }
++      } else if (op < 3) { /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); }
++      else if (op < 4) { /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); }
++      else { /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); }
++    } else if (op < 8) {
++      if (op < 6) { /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); }
++      else if (op < 7) { /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); }
++      else { /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); }
++    } else if (op < 9) { /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); }
++    else if (op < 10) { /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } }
++    else { /*op10*/ t = 0; }
++  }
++}
++)JS";
++
++// Every test reads the number from the code again.
++inline constexpr char kLadderRefetch[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t;
++    if (s.code[s.pc] === 0) { /*op0*/ return; }
++    else if (s.code[s.pc] === 1) { /*op1*/ s.stack.push(s.code[s.pc + 1]); s.pc += 2; }
++    else if (s.code[s.pc] === 2) { /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); s.pc++; }
++    else if (s.code[s.pc] === 3) { /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); s.pc++; }
++    else if (s.code[s.pc] === 4) { /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); s.pc++; }
++    else if (s.code[s.pc] === 5) { /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); s.pc++; }
++    else if (s.code[s.pc] === 6) { /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); s.pc++; }
++    else if (s.code[s.pc] === 7) { /*op7*/ s.stack.push(s.mem[s.code[s.pc + 1]]); s.pc += 2; }
++    else if (s.code[s.pc] === 8) { /*op8*/ s.mem[s.code[s.pc + 1]] = s.stack.pop(); s.pc += 2; }
++    else if (s.code[s.pc] === 9) { /*op9*/ t = s.code[s.pc + 1]; s.pc += 2; if (s.stack.pop() !== 0) { s.pc = t; } }
++    else { /*op10*/ s.pc++; }
++  }
++}
++)JS";
++
++// The glued handlers call the simple ones, which are handlers themselves.
++inline constexpr char kSuperTable[] = R"JS(
++/*op11*/function pushMul(s) { push(s); mul(s); }
++/*op12*/function decJnz(s) { load(s); push(s); sub(s); dup(s); store(s); jnz(s); }
++/*end*/
++table.push(pushMul, decJnz);
++function run(s) { while (!s.done) { const h = table[s.code[s.pc++]]; h(s); } }
++)JS";
++
++inline constexpr char kSuperSwitch[] = R"JS(
++function run(s) {
++  for (;;) {
++    var a, b, t;
++    switch (s.code[s.pc++]) {
++      case 0: /*op0*/ return;
++      case 1: /*op1*/ s.stack.push(s.code[s.pc++]); break;
++      case 2: /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); break;
++      case 3: /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); break;
++      case 4: /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); break;
++      case 5: /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); break;
++      case 6: /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); break;
++      case 7: /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); break;
++      case 8: /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); break;
++      case 9: /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } break;
++      case 10: /*op10*/ break;
++      case 11: /*op11*/
++        s.stack.push(s.code[s.pc++]);
++        b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0);
++        break;
++      case 12: /*op12*/
++        a = s.mem[s.code[s.pc++]]; a = (a - s.code[s.pc++]) | 0;
++        s.mem[s.code[s.pc++]] = a;
++        t = s.code[s.pc++];
++        if (a !== 0) { s.pc = t; }
++        break;
++      default: /*bad*/ throw new Error('bad');
++    }
++  }
++}
++)JS";
++
++// Four numbers share the text of one function: add, sub, mul and and.
++inline constexpr char kFactory[] = R"JS(
++/*op2*/function binary(f) {
++  return function(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push(f(a, b) | 0); };
++}
++/*end*/
++table[2] = binary(function(a, b) { return a + b; });
++table[3] = binary(function(a, b) { return a - b; });
++table[4] = binary(function(a, b) { return a * b; });
++table[5] = binary(function(a, b) { return a & b; });
++function run(s) { while (!s.done) { const h = table[s.code[s.pc++]]; h(s); } }
++)JS";
++
++// Two handlers stand in the loop and the others are called.
++inline constexpr char kInlined[] = R"JS(
++function run(s) {
++  while (!s.done) {
++    var op = s.code[s.pc++];
++    if (op === 7) { /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); }
++    else if (op === 8) { /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); }
++    else { /*call*/ table[op](s); }
++  }
++}
++)JS";
++
++// One handler is a function of V8's own, which has no entry in the stream.
++inline constexpr char kBuiltin[] = R"JS(
++table[10] = Object.isFrozen;
++function run(s) { while (!s.done) { const h = table[s.code[s.pc++]]; h(s); } }
++)JS";
++
++inline constexpr char kNestedRuns[] = R"JS(
++table.push(null, null);
++table.push(
++/*op13*/function call(s) { run(new State(s.code[s.pc++], s.stack, s.mem)); });
++/*end*/
++function run(s) { while (!s.done) { const h = table[s.code[s.pc++]]; h(s); } }
++)JS";
++
++// The loop calls a function that takes one step.
++inline constexpr char kStep[] = R"JS(
++function step(s) {
++  var a, b, t;
++  switch (s.code[s.pc++]) {
++    case 0: /*op0*/ s.done = true; return;
++    case 1: /*op1*/ s.stack.push(s.code[s.pc++]); return;
++    case 2: /*op2*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a + b) | 0); return;
++    case 3: /*op3*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a - b) | 0); return;
++    case 4: /*op4*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push((a * b) | 0); return;
++    case 5: /*op5*/ b = s.stack.pop(); a = s.stack.pop(); s.stack.push(a & b); return;
++    case 6: /*op6*/ a = s.stack.pop(); s.stack.push(a); s.stack.push(a); return;
++    case 7: /*op7*/ s.stack.push(s.mem[s.code[s.pc++]]); return;
++    case 8: /*op8*/ s.mem[s.code[s.pc++]] = s.stack.pop(); return;
++    case 9: /*op9*/ t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } return;
++    case 10: /*op10*/ return;
++  }
++}
++function run(s) { while (!s.done) { step(s); } }
++)JS";
++
++// No loop at all: each handler calls the next from a place of its own.
++inline constexpr char kChained[] = R"JS(
++/*op0*/function halt(s) { }
++/*op1*/function push(s) { s.stack.push(s.code[s.pc++]); table[s.code[s.pc++]](s); }
++/*op2*/function add(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a + b) | 0); table[s.code[s.pc++]](s); }
++/*op3*/function sub(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a - b) | 0); table[s.code[s.pc++]](s); }
++/*op4*/function mul(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push((a * b) | 0); table[s.code[s.pc++]](s); }
++/*op5*/function and(s) { var b = s.stack.pop(), a = s.stack.pop(); s.stack.push(a & b); table[s.code[s.pc++]](s); }
++/*op6*/function dup(s) { var a = s.stack.pop(); s.stack.push(a); s.stack.push(a); table[s.code[s.pc++]](s); }
++/*op7*/function load(s) { s.stack.push(s.mem[s.code[s.pc++]]); table[s.code[s.pc++]](s); }
++/*op8*/function store(s) { s.mem[s.code[s.pc++]] = s.stack.pop(); table[s.code[s.pc++]](s); }
++/*op9*/function jnz(s) { var t = s.code[s.pc++]; if (s.stack.pop() !== 0) { s.pc = t; } table[s.code[s.pc++]](s); }
++/*op10*/function nop(s) { table[s.code[s.pc++]](s); }
++/*end*/
++var table = [halt, push, add, sub, mul, and, dup, load, store, jnz, nop];
++function run(s) { table[s.code[s.pc++]](s); }
++)JS";
++
++// Ordinary code with no interpreter in it.
++inline constexpr char kNoInterpreter[] = R"JS(
++class Square { constructor(a) { this.a = a; } area() { return this.a * this.a; } }
++class Rect { constructor(a, b) { this.a = a; this.b = b; } area() { return this.a * this.b; } }
++class Line { constructor(a) { this.a = a; } area() { return 0; } }
++function run(s) {
++  var shapes = [];
++  for (var i = 0; i < 300; i++) {
++    shapes.push(i % 3 === 0 ? new Square(i) : i % 3 === 1 ? new Rect(i, 2) : new Line(i));
++  }
++  var total = 0;
++  for (var k = 0; k < shapes.length; k++) { total = (total + shapes[k].area()) | 0; }
++  shapes.sort(function(x, y) { return x.area() - y.area() || x.a - y.a; });
++  var text = shapes.map(function(x) { return x.a.toString(16); }).join('');
++  for (var j = 0; j < text.length; j++) { total = (total * 31 + text.charCodeAt(j)) | 0; }
++  s.stack.push(total);
++}
++)JS";
++
++// The bytes of two Wasm modules with the same interpreter: one picks the
++// handler with a br_table in its loop, the other with a call_indirect. Table
++// entry n is number n in both.
++inline constexpr char kWasmBrTable[] =
++    "0,97,115,109,1,0,0,0,1,5,1,96,0,1,127,3,2,1,0,5,3,1,0,1,7,11,2,1,109,"
++    "2,0,3,114,117,110,0,0,10,171,4,1,168,4,1,4,127,3,64,2,64,2,64,2,64,2,"
++    "64,2,64,2,64,2,64,2,64,2,64,2,64,2,64,32,0,65,2,116,40,2,0,32,0,65,1,"
++    "106,33,0,14,10,0,1,2,3,4,5,6,7,8,9,10,11,32,1,65,1,107,33,1,32,1,65,2,"
++    "116,40,2,128,32,15,11,32,0,65,2,116,40,2,0,32,0,65,1,106,33,0,33,2,32,"
++    "1,65,2,116,32,2,54,2,128,32,32,1,65,1,106,33,1,12,9,11,32,1,65,1,107,"
++    "33,1,32,1,65,2,116,40,2,128,32,33,3,32,1,65,1,107,33,1,32,1,65,2,116,"
++    "40,2,128,32,33,2,32,1,65,2,116,32,2,32,3,106,54,2,128,32,32,1,65,1,"
++    "106,33,1,12,8,11,32,1,65,1,107,33,1,32,1,65,2,116,40,2,128,32,33,3,32,"
++    "1,65,1,107,33,1,32,1,65,2,116,40,2,128,32,33,2,32,1,65,2,116,32,2,32,"
++    "3,107,54,2,128,32,32,1,65,1,106,33,1,12,7,11,32,1,65,1,107,33,1,32,1,"
++    "65,2,116,40,2,128,32,33,3,32,1,65,1,107,33,1,32,1,65,2,116,40,2,128,"
++    "32,33,2,32,1,65,2,116,32,2,32,3,108,54,2,128,32,32,1,65,1,106,33,1,12,"
++    "6,11,32,1,65,1,107,33,1,32,1,65,2,116,40,2,128,32,33,3,32,1,65,1,107,"
++    "33,1,32,1,65,2,116,40,2,128,32,33,2,32,1,65,2,116,32,2,32,3,113,54,2,"
++    "128,32,32,1,65,1,106,33,1,12,5,11,32,1,65,1,107,33,1,32,1,65,2,116,40,"
++    "2,128,32,33,2,32,1,65,2,116,32,2,54,2,128,32,32,1,65,1,106,33,1,32,1,"
++    "65,2,116,32,2,54,2,128,32,32,1,65,1,106,33,1,12,4,11,32,0,65,2,116,40,"
++    "2,0,32,0,65,1,106,33,0,33,2,32,1,65,2,116,32,2,65,2,116,40,2,128,64,"
++    "54,2,128,32,32,1,65,1,106,33,1,12,3,11,32,0,65,2,116,40,2,0,32,0,65,1,"
++    "106,33,0,33,2,32,1,65,1,107,33,1,32,1,65,2,116,40,2,128,32,33,3,32,2,"
++    "65,2,116,32,3,54,2,128,64,12,2,11,32,0,65,2,116,40,2,0,32,0,65,1,106,"
++    "33,0,33,2,32,1,65,1,107,33,1,32,1,65,2,116,40,2,128,32,4,64,32,2,33,0,"
++    "11,12,1,11,1,12,0,11,0,11";
++
++inline constexpr char kWasmCallIndirect[] =
++    "0,97,115,109,1,0,0,0,1,8,2,96,0,0,96,0,1,127,3,13,12,0,0,0,0,0,0,0,0,"
++    "0,0,0,1,4,4,1,112,0,11,5,3,1,0,1,6,16,3,127,1,65,0,11,127,1,65,0,11,"
++    "127,1,65,0,11,7,11,2,1,109,2,0,3,114,117,110,0,11,9,17,1,0,65,0,11,11,"
++    "0,1,2,3,4,5,6,7,8,9,10,10,167,4,12,8,1,2,127,65,1,36,2,11,39,1,2,127,"
++    "35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,2,116,32,0,54,2,"
++    "128,32,35,1,65,1,106,36,1,11,61,1,2,127,35,1,65,1,107,36,1,35,1,65,2,"
++    "116,40,2,128,32,33,1,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,33,"
++    "0,35,1,65,2,116,32,0,32,1,106,54,2,128,32,35,1,65,1,106,36,1,11,61,1,"
++    "2,127,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,33,1,35,1,65,1,107,"
++    "36,1,35,1,65,2,116,40,2,128,32,33,0,35,1,65,2,116,32,0,32,1,107,54,2,"
++    "128,32,35,1,65,1,106,36,1,11,61,1,2,127,35,1,65,1,107,36,1,35,1,65,2,"
++    "116,40,2,128,32,33,1,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,33,"
++    "0,35,1,65,2,116,32,0,32,1,108,54,2,128,32,35,1,65,1,106,36,1,11,61,1,"
++    "2,127,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,33,1,35,1,65,1,107,"
++    "36,1,35,1,65,2,116,40,2,128,32,33,0,35,1,65,2,116,32,0,32,1,113,54,2,"
++    "128,32,35,1,65,1,106,36,1,11,58,1,2,127,35,1,65,1,107,36,1,35,1,65,2,"
++    "116,40,2,128,32,33,0,35,1,65,2,116,32,0,54,2,128,32,35,1,65,1,106,36,"
++    "1,35,1,65,2,116,32,0,54,2,128,32,35,1,65,1,106,36,1,11,46,1,2,127,35,"
++    "0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,2,116,32,0,65,2,116,"
++    "40,2,128,64,54,2,128,32,35,1,65,1,106,36,1,11,50,1,2,127,35,0,65,2,"
++    "116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,1,107,36,1,35,1,65,2,116,"
++    "40,2,128,32,33,1,32,0,65,2,116,32,1,54,2,128,64,11,44,1,2,127,35,0,65,"
++    "2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,1,107,36,1,35,1,65,2,116,"
++    "40,2,128,32,4,64,32,0,36,0,11,11,5,1,2,127,1,11,44,0,3,64,35,0,65,2,"
++    "116,40,2,0,35,0,65,1,106,36,0,17,0,0,35,2,69,13,0,11,35,1,65,1,107,36,"
++    "1,35,1,65,2,116,40,2,128,32,11";
++
++inline constexpr char kWasmRun[] = R"JS(
++function run(s) {
++  var instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)));
++  new Int32Array(instance.exports.m.buffer).set(s.code);
++  s.stack.push(instance.exports.run());
++}
++)JS";
++
++inline const std::vector<Shape>& Shapes() {
++  static const std::string* const simple = new std::string(kSimple);
++  const auto with = [](const char* more) {
++    return (new std::string(*simple + more))->c_str();
++  };
++  const auto wasm = [](const char* bytes) {
++    return (new std::string("var bytes = [" + std::string(bytes) + "];" +
++                            kWasmRun))
++        ->c_str();
++  };
++  static const std::vector<Shape>* const shapes = new std::vector<Shape>{
++      {"switch", Guest::kBase, kSwitch},
++      {"switch-sparse", Guest::kBase, kSwitchSparse, 4937, 101},
++      {"table-call", Guest::kBase, with(kTableCall)},
++      {"table-local", Guest::kBase, with(kTableLocal)},
++      {"returns-next", Guest::kBase, kReturnsNext},
++      {"ladder", Guest::kBase, kLadder},
++      {"ladder-search", Guest::kBase, kLadderSearch},
++      {"ladder-refetch", Guest::kBase, kLadderRefetch},
++      {"super-table", Guest::kSuper, with(kSuperTable)},
++      {"super-switch", Guest::kSuper, kSuperSwitch},
++      {"factory", Guest::kBase, with(kFactory)},
++      {"inlined", Guest::kBase, with(kInlined)},
++      {"builtin", Guest::kBase, with(kBuiltin)},
++      {"nested", Guest::kNested, with(kNestedRuns)},
++      {"step", Guest::kBase, kStep},
++      {"chained", Guest::kBase, kChained},
++      {"wasm-br-table", Guest::kBase, wasm(kWasmBrTable)},
++      {"wasm-call-indirect", Guest::kBase, wasm(kWasmCallIndirect)},
++      {"no-interpreter", Guest::kNone, kNoInterpreter},
++  };
++  return *shapes;
++}
++
++// The whole script of one shape. Its completion value is what the guest program
++// left on its stack.
++inline std::string Program(const Shape& shape) {
++  std::vector<int32_t> code = GuestCode(shape.guest);
++  if (shape.scale != 1) {
++    // Only the numbers are written in the other form, not their operands.
++    for (size_t at = 0; at < code.size();) {
++      const int32_t op = code[at];
++      code[at] = op * shape.scale + shape.offset;
++      const bool operand = op == kPush || op == kLoad || op == kStore ||
++                           op == kJnz;
++      at += operand ? 2 : 1;
++    }
++  }
++  std::string text = "var code = [";
++  for (size_t at = 0; at < code.size(); ++at) {
++    text += (at == 0 ? "" : ",") + std::to_string(code[at]);
++  }
++  return text + "];" + kPrelude + shape.source + kEpilogue;
++}
++
++}  // namespace reb_dispatch
++
++#endif  // V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
+diff --git a/test/cctest/test-reb-dispatch.cc b/test/cctest/test-reb-dispatch.cc
+new file mode 100644
+index 0000000..ae7b370
+--- /dev/null
++++ b/test/cctest/test-reb-dispatch.cc
+@@ -0,0 +1,265 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Records the interpreters of test-reb-dispatch-data.h and leaves each stream
++// beside the list of numbers the interpreter ran, so that a reader of the
++// stream can be asked for that list and compared with it. The list comes from
++// an executor in C++, never from the recorded program, and the program is not
++// changed to make one. That the program really ran the list is checked by the
++// value it ends with.
++
++#include <algorithm>
++#include <atomic>
++#include <cctype>
++#include <cstdint>
++#include <cstdio>
++#include <cstdlib>
++#include <cstring>
++#include <memory>
++#include <string>
++#include <vector>
++
++#include "include/v8-native-recording.h"
++#include "include/v8.h"
++#include "src/execution/reb-recorder.h"
++#include "src/flags/flags.h"
++#include "test/cctest/cctest.h"
++#include "test/cctest/test-reb-dispatch-data.h"
++#include "test/common/flag-utils.h"
++
++#if V8_OS_POSIX
++#include <sys/stat.h>
++#endif
++
++namespace {
++
++using Recorder = i::RebRecorder;
++
++// Keeps every word, in chunks that never move.
++class DispatchSink final : public v8::NativeRecordingSink {
++ public:
++  static constexpr size_t kChunkWords = size_t{1} << 16;
++
++  std::atomic<uint64_t>* finished_words() override { return &finished_; }
++
++  v8::NativeRecordingWords MoreWords(uint64_t word) override {
++    const size_t chunk = static_cast<size_t>(word / kChunkWords);
++    while (chunks_.size() <= chunk) {
++      chunks_.push_back(std::make_unique<std::atomic<uint64_t>[]>(kChunkWords));
++    }
++    std::atomic<uint64_t>* begin =
++        chunks_[chunk].get() + static_cast<size_t>(word % kChunkWords);
++    return {begin, chunks_[chunk].get() + kChunkWords};
++  }
++
++  std::vector<uint64_t> Finished() const {
++    const uint64_t count = finished_.load(std::memory_order_acquire);
++    std::vector<uint64_t> words;
++    words.reserve(static_cast<size_t>(count));
++    for (uint64_t at = 0; at < count; ++at) {
++      words.push_back(chunks_[static_cast<size_t>(at / kChunkWords)]
++                             [static_cast<size_t>(at % kChunkWords)]
++                                 .load(std::memory_order_relaxed));
++    }
++    return words;
++  }
++
++ private:
++  std::atomic<uint64_t> finished_{0};
++  std::vector<std::unique_ptr<std::atomic<uint64_t>[]>> chunks_;
++};
++
++// The flags a recording browser runs with: Ignition and Liftoff only.
++class RecordingFlags final {
++ public:
++  RecordingFlags()
++      : recording_(&i::v8_flags.reb_recording, true),
++#ifdef V8_ENABLE_TURBOFAN
++        turbofan_(&i::v8_flags.turbofan, false),
++#endif
++#ifdef V8_ENABLE_MAGLEV
++        maglev_(&i::v8_flags.maglev, false),
++#endif
++#ifdef V8_ENABLE_SPARKPLUG
++        sparkplug_(&i::v8_flags.sparkplug, false),
++        always_sparkplug_(&i::v8_flags.always_sparkplug, false),
++#endif
++#if V8_ENABLE_WEBASSEMBLY
++        liftoff_only_(&i::v8_flags.liftoff_only, true),
++        wasm_tier_up_(&i::v8_flags.wasm_tier_up, false),
++        wasm_dynamic_tiering_(&i::v8_flags.wasm_dynamic_tiering, false),
++        wasm_native_module_cache_(&i::v8_flags.wasm_native_module_cache, false),
++        turbo_inline_js_wasm_calls_(&i::v8_flags.turbo_inline_js_wasm_calls,
++                                    false),
++        wasm_in_js_inlining_body_(&i::v8_flags.wasm_in_js_inlining_body, false),
++        wasm_in_js_inlining_wrapper_(&i::v8_flags.wasm_in_js_inlining_wrapper,
++                                     false),
++        wasm_inlining_(&i::v8_flags.wasm_inlining, false),
++        wasm_deopt_(&i::v8_flags.wasm_deopt, false),
++        wasm_growable_stacks_(&i::v8_flags.wasm_growable_stacks, false),
++#endif
++        flush_bytecode_(&i::v8_flags.flush_bytecode, false),
++        lazy_source_positions_(&i::v8_flags.enable_lazy_source_positions,
++                               false) {
++  }
++
++ private:
++  i::FlagScope<bool> recording_;
++#ifdef V8_ENABLE_TURBOFAN
++  i::FlagScope<bool> turbofan_;
++#endif
++#ifdef V8_ENABLE_MAGLEV
++  i::FlagScope<bool> maglev_;
++#endif
++#ifdef V8_ENABLE_SPARKPLUG
++  i::FlagScope<bool> sparkplug_;
++  i::FlagScope<bool> always_sparkplug_;
++#endif
++#if V8_ENABLE_WEBASSEMBLY
++  i::FlagScope<bool> liftoff_only_;
++  i::FlagScope<bool> wasm_tier_up_;
++  i::FlagScope<bool> wasm_dynamic_tiering_;
++  i::FlagScope<bool> wasm_native_module_cache_;
++  i::FlagScope<bool> turbo_inline_js_wasm_calls_;
++  i::FlagScope<bool> wasm_in_js_inlining_body_;
++  i::FlagScope<bool> wasm_in_js_inlining_wrapper_;
++  i::FlagScope<bool> wasm_inlining_;
++  i::FlagScope<bool> wasm_deopt_;
++  i::FlagScope<bool> wasm_growable_stacks_;
++#endif
++  i::FlagScope<bool> flush_bytecode_;
++  i::FlagScope<bool> lazy_source_positions_;
++};
++
++struct Recorded {
++  std::vector<uint64_t> words;
++  int script_id = 0;
++};
++
++// Runs |source| in an isolate of its own and returns its stream. The value the
++// script ends with must be |expected|, when there is one.
++Recorded Record(const char* name, const std::string& source,
++                const int32_t* expected) {
++  RecordingFlags flags;
++  DispatchSink sink;
++  Recorded recorded;
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  CHECK(v8::SetNativeRecordingSink(isolate, &sink));
++  {
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handles(isolate);
++    v8::Local<v8::Context> context = v8::Context::New(isolate);
++    v8::Context::Scope context_scope(context);
++    v8::TryCatch try_catch(isolate);
++    v8::Local<v8::Script> script;
++    v8::Local<v8::Value> value;
++    if (!v8::Script::Compile(context, v8_str(isolate, source.c_str()))
++             .ToLocal(&script) ||
++        !script->Run(context).ToLocal(&value)) {
++      v8::String::Utf8Value text(isolate, try_catch.Exception());
++      std::fprintf(stderr, "%s failed: %s\n", name,
++                   *text != nullptr ? *text : "an exception");
++      std::fflush(stderr);
++      CHECK(false);
++    }
++    recorded.script_id = script->GetUnboundScript()->ScriptId();
++    if (expected != nullptr) {
++      CHECK_EQ(*expected, value->Int32Value(context).FromJust());
++    }
++  }
++  CHECK(v8::SetNativeRecordingSink(isolate, nullptr));
++  recorded.words = sink.Finished();
++  isolate->Dispose();
++  return recorded;
++}
++
++#if V8_OS_POSIX
++
++void MakeDirectories(const std::string& path) {
++  for (size_t at = 1; at <= path.size(); ++at) {
++    if (at == path.size() || path[at] == '/') {
++      mkdir(path.substr(0, at).c_str(), 0700);
++    }
++  }
++}
++
++void WriteWholeFile(const std::string& path, const std::string& bytes) {
++  FILE* file = std::fopen(path.c_str(), "wb");
++  CHECK_NOT_NULL(file);
++  CHECK_EQ(bytes.size(), std::fwrite(bytes.data(), 1, bytes.size(), file));
++  CHECK_EQ(0, std::fclose(file));
++}
++
++// The folder layout of DumpStream in test-reb-js-recording.cc, and one file
++// more: dispatch.txt holds "<number> <depth>" per executed number, in order.
++// It is empty for a program with no interpreter.
++void Dump(const std::string& name, const std::string& source,
++          const Recorded& recorded,
++          const std::vector<reb_dispatch::Executed>& executed) {
++  const char* directory = std::getenv("REB_JS_STREAM_DIR");
++  if (directory == nullptr || *directory == '\0')
++    return;
++  const std::string base = std::string(directory) + "/dispatch-" + name;
++  MakeDirectories(base + "/streams/1");
++  MakeDirectories(base + "/scripts");
++  std::vector<uint64_t> words = recorded.words;
++  // The embedder ends a stream, and the test is the embedder here.
++  const uint64_t end_index = words.size();
++  words.push_back(Recorder::Header(v8::NativeRecordKind::kStreamEnd, 1, 1));
++  words.push_back(end_index);
++  uint64_t header[8] = {};
++  std::memcpy(header, "REBCHNK1", 8);
++  header[1] = 1;  // version 1, codec 0
++  header[2] = 1;  // stream number
++  header[5] = words.size();
++  std::string bytes(reinterpret_cast<const char*>(header), sizeof(header));
++  bytes.append(reinterpret_cast<const char*>(words.data()),
++               words.size() * sizeof(uint64_t));
++  WriteWholeFile(base + "/streams/1/0.rebr", bytes);
++  WriteWholeFile(base + "/marks.txt", "");
++  WriteWholeFile(
++      base + "/scripts/" + std::to_string(recorded.script_id) + ".js", source);
++  std::string truth;
++  for (const reb_dispatch::Executed& one : executed) {
++    truth += std::to_string(one.op) + " " + std::to_string(one.depth) + "\n";
++  }
++  WriteWholeFile(base + "/dispatch.txt", truth);
++}
++
++#else
++
++void Dump(const std::string&, const std::string&, const Recorded&,
++          const std::vector<reb_dispatch::Executed>&) {}
++
++#endif  // V8_OS_POSIX
++
++}  // namespace
++
++UNINITIALIZED_TEST(RebDispatchShapesAreRecorded) {
++  for (const reb_dispatch::Shape& shape : reb_dispatch::Shapes()) {
++    const std::string name = shape.name;
++#if !V8_ENABLE_WEBASSEMBLY
++    if (name.rfind("wasm-", 0) == 0)
++      continue;
++#endif
++    const bool interprets = shape.guest != reb_dispatch::Guest::kNone;
++    reb_dispatch::Run truth;
++    if (interprets) {
++      const std::vector<int32_t> code = reb_dispatch::GuestCode(shape.guest);
++      truth = reb_dispatch::Executor(code).Execute();
++      // Long enough that a sequence cannot be right by luck.
++      CHECK_LT(size_t{500}, truth.executed.size());
++    }
++    const std::string source = reb_dispatch::Program(shape);
++    const Recorded recorded = Record(shape.name, source,
++                                     interprets ? &truth.result : nullptr);
++    CHECK_LT(size_t{0}, recorded.words.size());
++    Dump(name, source, recorded, truth.executed);
++    std::printf("REB_DISPATCH %s numbers=%zu words=%zu\n", shape.name,
++                truth.executed.size(), recorded.words.size());
++  }
++}

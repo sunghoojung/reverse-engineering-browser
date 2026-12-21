@@ -655,10 +655,10 @@ index 0000000..a959093
 +#endif  // V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
 diff --git a/test/cctest/test-reb-dispatch.cc b/test/cctest/test-reb-dispatch.cc
 new file mode 100644
-index 0000000..ae7b370
+index 0000000..9f2be4a
 --- /dev/null
 +++ b/test/cctest/test-reb-dispatch.cc
-@@ -0,0 +1,265 @@
+@@ -0,0 +1,269 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -834,6 +834,7 @@ index 0000000..ae7b370
 +  }
 +  CHECK(v8::SetNativeRecordingSink(isolate, nullptr));
 +  recorded.words = sink.Finished();
++  std::fprintf(stderr, "REB_DISPATCH %s ran\n", name);
 +  isolate->Dispose();
 +  return recorded;
 +}
@@ -916,8 +917,11 @@ index 0000000..ae7b370
 +      CHECK_LT(size_t{500}, truth.executed.size());
 +    }
 +    const std::string source = reb_dispatch::Program(shape);
++    std::fprintf(stderr, "REB_DISPATCH %s begins\n", shape.name);
 +    const Recorded recorded = Record(shape.name, source,
 +                                     interprets ? &truth.result : nullptr);
++    std::fprintf(stderr, "REB_DISPATCH %s recorded %zu words\n", shape.name,
++                 recorded.words.size());
 +    CHECK_LT(size_t{0}, recorded.words.size());
 +    Dump(name, source, recorded, truth.executed);
 +    std::printf("REB_DISPATCH %s numbers=%zu words=%zu\n", shape.name,

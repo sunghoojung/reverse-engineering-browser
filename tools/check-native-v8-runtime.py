@@ -218,6 +218,14 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
     "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
+    "test-reb-light-recording/RebLightInputsOfAHotLoopAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfOtherPathsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfHandwrittenProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfRandomProgramsAtEachTier",
+    "test-reb-light-recording/RebLightInputsOfWasmImportsAtEachTier",
+    "test-reb-light-recording/RebLightStackOverflowDepthDependsOnTheTier",
+    "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
+    "test-reb-light-recording/RebLightRecordingCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -472,14 +480,16 @@ def check_run_tests():
 
 def check_every_host_input_test_runs():
     """A cctest of the outside input records that is in no list never runs in CI."""
-    patch = (ROOT / "browser/integration/brave/patches/v8/0031-record-outside-inputs.patch").read_text()
-    start = patch.index("diff --git a/test/cctest/test-reb-host-inputs.cc")
-    end = patch.find("\ndiff --git ", start + 1)
-    section = patch[start:end if end >= 0 else len(patch)]
-    written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
-    assert len(written) > 40, written
-    listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith("test-reb-host-inputs/")}
-    assert written == listed, (sorted(written - listed), sorted(listed - written))
+    for name, stem, least in (("0031-record-outside-inputs.patch", "test-reb-host-inputs", 41),
+                              ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8)):
+        patch = (ROOT / "browser/integration/brave/patches/v8" / name).read_text()
+        start = patch.index(f"diff --git a/test/cctest/{stem}.cc")
+        end = patch.find("\ndiff --git ", start + 1)
+        section = patch[start:end if end >= 0 else len(patch)]
+        written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
+        assert len(written) >= least, written
+        listed = {test.split("/", 1)[1] for test in TEST_NAMES if test.startswith(stem + "/")}
+        assert written == listed, (sorted(written - listed), sorted(listed - written))
 
 
 def check_gn_arguments():

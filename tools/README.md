@@ -115,6 +115,14 @@ expected stack frames with the frames V8 records (with Node.js), and runs each
 check against a stand-in backend with the real API's JSON shapes, on matching
 and on differing evidence. Its test cases live in `live_acceptance_tests/`.
 
+## Shape of a page's global
+
+`tools/global-shape/collect.mjs` opens an owned loopback page in a browser with a new
+profile and writes what `walk.js` finds there: the names, kinds and order of
+everything on the page's global, with digests in place of values. `compare.mjs` names
+each difference between two dumps. The result and its use are in
+[reading values from a replay](../docs/product/value-replay-v1.md#the-pages-global).
+
 ## Integrated browser inputs
 
 `brave_patch_contract.py` validates patch destinations against their independent

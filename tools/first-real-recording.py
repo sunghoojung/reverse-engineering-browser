@@ -31,7 +31,6 @@ import re
 import secrets
 import shutil
 import signal
-import socket
 import socketserver
 import subprocess
 import sys

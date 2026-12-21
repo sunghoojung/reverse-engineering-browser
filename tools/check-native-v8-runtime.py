@@ -171,6 +171,8 @@ TEST_NAMES = [
     "test-reb-js-recording/RebJsSourceUrlNameFollowsFromTheStream",
     "test-reb-js-recording/RebJsOutsideInputsDoNotDisturbTheControlFlow",
     "test-reb-dispatch/RebDispatchShapesAreRecorded",
+    "test-reb-dispatch/RebDispatchWasmBrTableIsRecorded",
+    "test-reb-dispatch/RebDispatchWasmCallIndirectIsRecorded",
     "test-reb-host-inputs/RebHostInputsAreOffByDefault",
     "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
     "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",

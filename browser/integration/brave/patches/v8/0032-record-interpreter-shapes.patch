@@ -655,10 +655,10 @@ index 0000000..a959093
 +#endif  // V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
 diff --git a/test/cctest/test-reb-dispatch.cc b/test/cctest/test-reb-dispatch.cc
 new file mode 100644
-index 0000000..9f2be4a
+index 0000000..8977084
 --- /dev/null
 +++ b/test/cctest/test-reb-dispatch.cc
-@@ -0,0 +1,269 @@
+@@ -0,0 +1,293 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -834,7 +834,6 @@ index 0000000..9f2be4a
 +  }
 +  CHECK(v8::SetNativeRecordingSink(isolate, nullptr));
 +  recorded.words = sink.Finished();
-+  std::fprintf(stderr, "REB_DISPATCH %s ran\n", name);
 +  isolate->Dispose();
 +  return recorded;
 +}
@@ -899,32 +898,57 @@ index 0000000..9f2be4a
 +
 +#endif  // V8_OS_POSIX
 +
++void RecordShape(const reb_dispatch::Shape& shape) {
++  const std::string name = shape.name;
++  const bool interprets = shape.guest != reb_dispatch::Guest::kNone;
++  reb_dispatch::Run truth;
++  if (interprets) {
++    const std::vector<int32_t> code = reb_dispatch::GuestCode(shape.guest);
++    truth = reb_dispatch::Executor(code).Execute();
++    // Long enough that a sequence cannot be right by luck.
++    CHECK_LT(size_t{500}, truth.executed.size());
++  }
++  // On stderr, so that a crash still says which program it was in.
++  std::fprintf(stderr, "REB_DISPATCH %s begins\n", shape.name);
++  const std::string source = reb_dispatch::Program(shape);
++  const Recorded recorded =
++      Record(shape.name, source, interprets ? &truth.result : nullptr);
++  CHECK_LT(size_t{0}, recorded.words.size());
++  Dump(name, source, recorded, truth.executed);
++  std::printf("REB_DISPATCH %s numbers=%zu words=%zu\n", shape.name,
++              truth.executed.size(), recorded.words.size());
++}
++
++bool IsWasm(const reb_dispatch::Shape& shape) {
++  return std::string(shape.name).rfind("wasm-", 0) == 0;
++}
++
++void RecordNamed(const char* name) {
++  bool found = false;
++  for (const reb_dispatch::Shape& shape : reb_dispatch::Shapes()) {
++    if (std::string(shape.name) == name) {
++      RecordShape(shape);
++      found = true;
++    }
++  }
++  CHECK(found);
++}
++
 +}  // namespace
 +
 +UNINITIALIZED_TEST(RebDispatchShapesAreRecorded) {
 +  for (const reb_dispatch::Shape& shape : reb_dispatch::Shapes()) {
-+    const std::string name = shape.name;
-+#if !V8_ENABLE_WEBASSEMBLY
-+    if (name.rfind("wasm-", 0) == 0)
-+      continue;
-+#endif
-+    const bool interprets = shape.guest != reb_dispatch::Guest::kNone;
-+    reb_dispatch::Run truth;
-+    if (interprets) {
-+      const std::vector<int32_t> code = reb_dispatch::GuestCode(shape.guest);
-+      truth = reb_dispatch::Executor(code).Execute();
-+      // Long enough that a sequence cannot be right by luck.
-+      CHECK_LT(size_t{500}, truth.executed.size());
-+    }
-+    const std::string source = reb_dispatch::Program(shape);
-+    std::fprintf(stderr, "REB_DISPATCH %s begins\n", shape.name);
-+    const Recorded recorded = Record(shape.name, source,
-+                                     interprets ? &truth.result : nullptr);
-+    std::fprintf(stderr, "REB_DISPATCH %s recorded %zu words\n", shape.name,
-+                 recorded.words.size());
-+    CHECK_LT(size_t{0}, recorded.words.size());
-+    Dump(name, source, recorded, truth.executed);
-+    std::printf("REB_DISPATCH %s numbers=%zu words=%zu\n", shape.name,
-+                truth.executed.size(), recorded.words.size());
++    if (!IsWasm(shape))
++      RecordShape(shape);
 +  }
 +}
++
++#if V8_ENABLE_WEBASSEMBLY
++UNINITIALIZED_TEST(RebDispatchWasmBrTableIsRecorded) {
++  RecordNamed("wasm-br-table");
++}
++
++UNINITIALIZED_TEST(RebDispatchWasmCallIndirectIsRecorded) {
++  RecordNamed("wasm-call-indirect");
++}
++#endif  // V8_ENABLE_WEBASSEMBLY

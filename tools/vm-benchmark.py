@@ -11,7 +11,6 @@ import argparse
 import json
 from pathlib import Path
 import sys
-import tempfile
 
 from vm_benchmark import capture, corpus, score
 from vm_benchmark.serve import Server

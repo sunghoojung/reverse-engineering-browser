@@ -9,6 +9,7 @@ use crate::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 /// Sites one site file can arm, as in `protocol/native-js-dispatch-v1.md`:
 /// every one-byte record slot.
@@ -320,6 +321,79 @@ pub(super) struct Observations {
     /// Malformed records, and records of this text whose positions do not
     /// fall on its UTF-16 boundaries.
     pub invalid: u64,
+    /// Every context the accepted records ran in, first seen first.
+    pub contexts: Vec<Context>,
+}
+
+/// One document's, worker's or worklet's accepted records of this text.
+pub(super) struct Context {
+    pub realm: &'static str,
+    pub id: String,
+    pub owner: Option<u64>,
+    pub accepted: u64,
+    pub retained: usize,
+}
+
+impl Observations {
+    pub(super) fn contexts_json(&self) -> Value {
+        self.contexts
+            .iter()
+            .map(|context| {
+                json!({"realm": context.realm, "context_id": context.id,
+                    "owner_context_id": context.owner.map(|owner| owner.to_string()),
+                    "accepted_count": context.accepted, "retained_count": context.retained})
+            })
+            .collect()
+    }
+
+    /// The omission for accepted records that have no row, naming contexts
+    /// while they fit.
+    pub(super) fn limit_omission(&self) -> Option<Value> {
+        if self.count == self.rows.len() as u64 {
+            return None;
+        }
+        let mut detail = format!(
+            "Kept {} of {} native JavaScript dispatch records, shared evenly between contexts",
+            self.rows.len(),
+            self.count
+        );
+        // The shorted contexts come first: they are what is missing.
+        let mut shown = self.contexts.iter().collect::<Vec<_>>();
+        shown.sort_by_key(|context| context.accepted == context.retained as u64);
+        for (index, context) in shown.iter().enumerate() {
+            let next = format!(
+                "{} {} {}: {} of {}",
+                if index == 0 { ":" } else { "," },
+                context.realm,
+                context.id,
+                context.retained,
+                context.accepted
+            );
+            // 240 is the omission's length limit; the rest is the tail below.
+            if detail.len() + next.len() > 200 {
+                detail.push_str(&format!(" and {} more", shown.len() - index));
+                break;
+            }
+            detail.push_str(&next);
+        }
+        Some(json!({"reason":"native-js-observation-limit","detail":detail}))
+    }
+}
+
+/// How many rows each context keeps: every context gets an equal share of
+/// `limit`, and what a small one leaves goes to the larger ones, so a busy
+/// document cannot take a worker's rows and no kept row is given up.
+fn shares(accepted: &[u64], limit: usize) -> Vec<usize> {
+    let mut order = (0..accepted.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&index| accepted[index]);
+    let mut shares = vec![0; accepted.len()];
+    let mut left = limit;
+    for (done, index) in order.into_iter().enumerate() {
+        let share = left / (accepted.len() - done);
+        shares[index] = usize::try_from(accepted[index]).map_or(share, |count| count.min(share));
+        left -= shares[index];
+    }
+    shares
 }
 
 /// Records of this artifact's text in its session: a document's only in the
@@ -380,6 +454,8 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
         positions.extend([start, end]);
     }
     let offsets = utf8_offsets(&text, key.bom, &positions);
+    let mut accepted = Vec::with_capacity(decoded.len());
+    let mut known = HashMap::new();
     for (index, (event, payload)) in decoded.into_iter().enumerate() {
         let (Some(anchor), start, end) = (
             offsets[index * 3],
@@ -404,9 +480,27 @@ pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Obser
             }
         };
         output.count += 1;
-        if output.rows.len() >= super::MAX_SAMPLES {
+        let id = event["frame_id"].as_str().unwrap_or("");
+        let context = *known.entry((payload.realm, id)).or_insert_with(|| {
+            output.contexts.push(Context {
+                realm: payload.realm,
+                id: id.to_owned(),
+                owner: payload.owner,
+                accepted: 0,
+                retained: 0,
+            });
+            output.contexts.len() - 1
+        });
+        output.contexts[context].accepted += 1;
+        accepted.push((event, payload, anchor, handler, context));
+    }
+    let counts = output.contexts.iter().map(|context| context.accepted);
+    let shares = shares(&counts.collect::<Vec<_>>(), super::MAX_SAMPLES);
+    for (event, payload, anchor, handler, context) in accepted {
+        if output.contexts[context].retained == shares[context] {
             continue;
         }
+        output.contexts[context].retained += 1;
         output.rows.push(json!({
             "event": super::event_reference(event),
             "monotonic_time_ns": event["monotonic_time_ns"],
@@ -829,6 +923,95 @@ pub(super) mod tests {
             &[event(4, &record(astral, 1, 0))],
         );
         assert_eq!((output.count, output.invalid), (0, 1));
+    }
+
+    #[test]
+    fn a_busy_document_cannot_take_a_workers_rows() {
+        let source = "switch (x) {}";
+        let limit = crate::vm_opcode::MAX_SAMPLES;
+        let artifact = json!({"kind":"javascript","session_id":"1","frame_id":"1"});
+        let mut events = (1..=limit as u64 + 10)
+            .map(|sequence| event(sequence, &record(source, 0, 7)))
+            .collect::<Vec<_>>();
+        let output = collect(&artifact, source.as_bytes(), &events[..limit]);
+        assert!(output.rows.len() == limit && output.limit_omission().is_none());
+        let mut bytes = record(source, 0, 7);
+        (bytes[0], bytes[88], bytes[80]) = (4, 2, 1);
+        for (offset, context) in ["77", "78", "77"].iter().enumerate() {
+            let mut worker = event(limit as u64 + 11 + offset as u64, &bytes);
+            worker["frame_id"] = json!(context);
+            events.push(worker);
+        }
+        let output = collect(&artifact, source.as_bytes(), &events);
+        assert_eq!(
+            (output.count, output.rows.len()),
+            (limit as u64 + 13, limit)
+        );
+        let contexts = output
+            .contexts
+            .iter()
+            .map(|context| {
+                (
+                    context.realm,
+                    &*context.id,
+                    context.accepted,
+                    context.retained,
+                )
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            contexts,
+            [
+                ("document", "1", limit as u64 + 10, limit - 3),
+                ("dedicated-worker", "77", 2, 2),
+                ("dedicated-worker", "78", 1, 1),
+            ]
+        );
+        for context in &output.contexts {
+            let rows = output.rows.iter().filter(|row| {
+                row["realm"] == context.realm && row["context_id"] == context.id.as_str()
+            });
+            assert_eq!(rows.count(), context.retained, "{}", context.id);
+        }
+        let omission = output.limit_omission().unwrap();
+        assert_eq!(
+            omission["detail"],
+            "Kept 4096 of 4109 native JavaScript dispatch records, shared evenly between \
+             contexts: document 1: 4093 of 4106, dedicated-worker 77: 2 of 2, \
+             dedicated-worker 78: 1 of 1"
+        );
+    }
+
+    #[test]
+    fn row_shares_fill_the_limit_and_differ_only_where_a_context_is_small() {
+        for (accepted, limit, expected) in [
+            (&[][..], 4, &[][..]),
+            (&[2, 1], 4, &[2, 1]),
+            (&[9, 1, 9], 9, &[4, 1, 4]),
+            (&[9, 9, 9], 10, &[3, 3, 4]),
+            (&[1, 100, 3], 8, &[1, 4, 3]),
+            (&[1, 1, 1], 2, &[0, 1, 1]),
+        ] {
+            assert_eq!(shares(accepted, limit), expected, "{accepted:?} {limit}");
+        }
+        // More contexts than names fit still make a bounded sentence.
+        let many = Observations {
+            count: 5000,
+            contexts: (0..5000u64)
+                .map(|index| Context {
+                    realm: "dedicated-worker",
+                    id: (u64::MAX - index).to_string(),
+                    owner: Some(1),
+                    accepted: 1,
+                    retained: usize::from(index > 903),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let detail = many.limit_omission().unwrap()["detail"].clone();
+        let detail = detail.as_str().unwrap();
+        assert!(detail.len() <= 240 && detail.ends_with(" more"), "{detail}");
+        assert!(detail.contains(": 0 of 1"), "{detail}");
     }
 
     #[test]

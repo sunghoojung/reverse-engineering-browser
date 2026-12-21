@@ -18993,6 +18993,13 @@
                 "type": "integer",
                 "minimum": 0
               },
+              "native_js_contexts": {
+                "description": "Producer 2.23.0 and later: every document, worker and worklet the accepted records ran in, in the order first seen, with how many of its records were accepted and how many have a row.",
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeJsContext"
+                }
+              },
               "js_dispatch_arming": {
                 "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/jsDispatchArming"
               }
@@ -22203,6 +22210,51 @@
                 }
               }
             ]
+          },
+          "nativeJsContext": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "realm",
+              "context_id",
+              "owner_context_id",
+              "accepted_count",
+              "retained_count"
+            ],
+            "properties": {
+              "realm": {
+                "enum": [
+                  "document",
+                  "dedicated-worker",
+                  "shared-worker",
+                  "service-worker",
+                  "worklet",
+                  "audio-worklet"
+                ]
+              },
+              "context_id": {
+                "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+              },
+              "owner_context_id": {
+                "anyOf": [
+                  {
+                    "$ref": "#/components/schemas/VmOpcodeWorkspace/$defs/nativeNonzeroUint64"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "accepted_count": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "retained_count": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4096
+              }
+            }
           },
           "nativeJsObservation": {
             "description": "Producer 2.17.0 and later: one native JavaScript dispatch record of this artifact's script text, in the artifact's session and, for a document, its frame. Offsets are artifact bytes; start and end are the UTF-16 positions V8 reported.",
@@ -51922,7 +51974,9 @@
                     "script_text_missing",
                     "script_join_limited",
                     "script_join_indexing",
-                    "js_dispatch_sites_left_out"
+                    "js_dispatch_sites_left_out",
+                    "js_dispatch_workers_unsupported",
+                    "js_dispatch_workers_unknown"
                   ]
                 },
                 "severity": {

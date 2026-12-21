@@ -257,6 +257,18 @@
           (row.owner_context_id === null ? row.realm !== 'dedicated-worker'
             : ['dedicated-worker', 'worklet', 'audio-worklet'].includes(row.realm) && isCanonicalInteger(row.owner_context_id, 1n, uint64Max));
       }
+      // Every context the accepted records ran in. The rows cannot say this
+      // alone: they are at most 4096, shared evenly between the contexts.
+      function vmNativeJsContextsValid(contexts, rows, count) {
+        if (!Array.isArray(contexts) || !contexts.every(entry => vmWorkspaceExact(entry,
+          ['realm', 'context_id', 'owner_context_id', 'accepted_count', 'retained_count']) && vmNativeJsRealmValid(entry) &&
+          isSafeIntegerInRange(entry.accepted_count, 1, count) && isSafeIntegerInRange(entry.retained_count, 0, entry.accepted_count))) return false;
+        const key = entry => `${entry.realm}:${entry.context_id}`;
+        const retained = new Map(contexts.map(entry => [key(entry), entry.retained_count]));
+        for (const row of rows) retained.set(key(row), (retained.get(key(row)) ?? 0) - 1);
+        return retained.size === contexts.length && [...retained.values()].every(left => left === 0) &&
+          contexts.reduce((sum, entry) => sum + entry.accepted_count, 0) === count;
+      }
       function isNativeJsObservation(row) {
         if (!vmWorkspaceExact(row, ['event', 'monotonic_time_ns', 'thread_id', ...(row?.realm === undefined ? [] : ['realm', 'context_id', 'owner_context_id']),
           'shape', 'site_slot', 'script_id', 'anchor_offset',

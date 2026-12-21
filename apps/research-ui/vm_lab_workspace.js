@@ -234,24 +234,19 @@
         const listed = events.map(event => `process ${event.process_id} seq ${event.sequence_number}`).join(', ');
         return `Events ${listed}${total > events.length ? `, and ${total - events.length} more retained rows` : ''}`;
       }
-      // Where the retained native JavaScript rows ran, or null when only
-      // documents did: a claim counts the rows of every realm together.
+      // Where the native JavaScript records ran, or null when only documents
+      // did: a claim counts the retained rows of every realm together.
       function vmNativeJsRealmText(workspace) {
-        const rows = workspace.native_js_observations ?? [];
-        const contexts = new Map();
-        for (const row of rows) {
-          const realm = row.realm ?? 'document';
-          const key = realm === 'document' ? realm : `${realm}:${row.context_id}`;
-          if (!contexts.has(key)) contexts.set(key, {realm, id: row.context_id, owner: row.owner_context_id, count: 0});
-          contexts.get(key).count += 1;
-        }
-        const workers = [...contexts.values()].filter(entry => entry.realm !== 'document');
+        const contexts = workspace.native_js_contexts ?? [];
+        const workers = contexts.filter(entry => entry.realm !== 'document');
         if (!workers.length) return null;
-        const documents = contexts.get('document')?.count ?? 0;
-        const named = workers.slice(0, 8).map(entry => `${entry.count} in ${entry.realm.replaceAll('-', ' ')} ${entry.id}${
-          entry.owner ? ` created by ${entry.owner}` : ''}`);
-        return `Of ${vmCountText(rows.length, 'retained dispatch row')}, ${documents} ran in documents, ${named.join(', ')}${
-          workers.length > 8 ? ` and more in ${workers.length - 8} other workers` : ''}. Claims count them together.`;
+        const count = entry => `${entry.accepted_count}${entry.retained_count === entry.accepted_count ? '' : ` (${entry.retained_count} kept)`}`;
+        const documents = contexts.filter(entry => entry.realm === 'document');
+        const named = workers.slice(0, 8).map(entry => `${count(entry)} in ${entry.realm.replaceAll('-', ' ')} ${entry.context_id}${
+          entry.owner_context_id ? ` created by ${entry.owner_context_id}` : ''}`);
+        return `Of ${vmCountText(workspace.native_js_observation_count, 'dispatch record')}, ${
+          documents.length ? documents.map(count).join(' and ') : 0} ran in documents, ${named.join(', ')}${
+          workers.length > 8 ? ` and more in ${workers.length - 8} other workers` : ''}. Claims count the kept ones together.`;
       }
       function vmGuestBufferText(side) {
         return `memory ${side.memory_index} at ${side.memory_base}, ${side.memory_length} bytes, snapshot ${side.bytecode_artifact_id}`;

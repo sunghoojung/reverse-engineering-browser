@@ -20,11 +20,17 @@
         const text = ['string', 'arguments'].includes(site.buffer_kind);
         const lookup = site.selector?.through_lookup === true &&
           !['handler_table', 'threaded'].includes(site.dispatch_kind);
+        // A ladder that may be ordinary code over a buffer is left out.
+        if (site.selector?.ladder_left_out !== undefined) return 'other';
         if (interprets && site.repeats === 'loop' && ['cursor_index', 'cursor_pointer', 'frame_slot'].includes(site.selector_source) &&
           !text && !lookup) return 'interpreter-candidate';
         if (selects && site.repeats === 'once' && site.selector_source === 'call_argument') return 'multiplexer';
         return 'other';
       }
+
+      // Why an if ladder over a buffer is not a candidate (detector 1.17.0).
+      const vmLadderLeftOut = ['js-dispatch-ladder-walks-in-order', 'js-dispatch-ladder-scans-ahead',
+        'js-dispatch-ladder-position-unknown'];
 
       // Producers since detector 1.10.0 record where the native JavaScript
       // dispatch probe anchors a site: the switch keyword, or the [ of the
@@ -66,7 +72,10 @@
             !isSafeIntegerInRange(location.column, 1, Number.MAX_SAFE_INTEGER)
             : !(location.function_index === null || isSafeIntegerInRange(location.function_index, 0, 4294967295)) ||
               location.line !== null || location.column !== null)) return false;
-        if (!vmWorkspaceExact(site.selector, ['expression', 'byte_offset', 'through_lookup', 'through_helper']) ||
+        if (!vmWorkspaceExact(site.selector, ['expression', 'byte_offset', 'through_lookup', 'through_helper',
+          ...(site.selector?.ladder_left_out === undefined ? [] : ['ladder_left_out'])]) ||
+          !(site.selector.ladder_left_out === undefined ||
+            (site.instruction === 'if ladder' && vmLadderLeftOut.includes(site.selector.ladder_left_out))) ||
           typeof site.selector.through_lookup !== 'boolean' || typeof site.selector.through_helper !== 'boolean' ||
           typeof site.selector.expression !== 'string' || site.selector.expression.length === 0 ||
           !isBoundedText(site.selector.expression, 160) ||
@@ -345,7 +354,7 @@
         if (!arming.refused.every(row => vmWorkspaceExact(row, ['byte_offset', 'instruction', 'reason']) &&
           isSafeIntegerInRange(row.byte_offset, 0, Number.MAX_SAFE_INTEGER) &&
           ['switch', 'indexed call', 'aliased call', 'if ladder', 'self call'].includes(row.instruction) &&
-          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-read-shared', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8'].includes(row.reason) &&
+          ['js-dispatch-shape-unobservable', 'js-dispatch-anchor-unresolved', 'js-dispatch-read-shared', 'js-dispatch-site-limit', 'js-dispatch-source-not-utf8', ...vmLadderLeftOut].includes(row.reason) &&
           // A full list: 256 sites, or 8 from a producer before 2.18.0. A self
           // call is refused when the entries left are fewer than its reads.
           (row.reason !== 'js-dispatch-site-limit' || row.instruction === 'self call' || [8, 256].includes(arming.sites.length)))) return false;

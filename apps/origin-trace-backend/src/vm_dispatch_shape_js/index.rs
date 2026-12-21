@@ -43,6 +43,8 @@ impl<'s, 'a> Facts<'s, 'a> {
             opaque_extends: false,
             this_computed_write: false,
             candidates: Vec::new(),
+            reads: HashMap::new(),
+            helper_calls: Vec::new(),
         };
         // Scope IDs and node IDs are preorder. Inherited facts take one lookup,
         // including at thousands of nested functions, never an ancestor walk.
@@ -184,10 +186,24 @@ impl<'s, 'a> Facts<'s, 'a> {
                     if let Some(key) = facts.target(&a.left, context) {
                         let arithmetic = a.operator.as_str() != "="
                             || matches!(a.right.get_inner_expression(), Expression::BinaryExpression(binary) if matches!(binary.operator.as_str(), "+" | "-") && facts.key(&binary.left, context) == Some(key));
+                        let fixed = |value: &Expression| {
+                            matches!(value.get_inner_expression(), Expression::NumericLiteral(_))
+                        };
+                        let step = match a.operator.as_str() {
+                            "+=" | "-=" => fixed(&a.right),
+                            "=" => {
+                                matches!(a.right.get_inner_expression(), Expression::BinaryExpression(binary)
+                                if matches!(binary.operator.as_str(), "+" | "-")
+                                    && facts.key(&binary.left, context) == Some(key)
+                                    && fixed(&binary.right))
+                            }
+                            _ => false,
+                        };
                         facts.writes.entry(key).or_default().push(Write {
                             span: a.span,
                             function: context.function,
                             arithmetic,
+                            step,
                         });
                         if a.operator.as_str() == "=" {
                             facts.add_definition(
@@ -206,6 +222,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                             span: update.span,
                             function: context.function,
                             arithmetic: true,
+                            step: true,
                         });
                     }
                 }
@@ -220,6 +237,13 @@ impl<'s, 'a> Facts<'s, 'a> {
                     }
                 }
                 AstKind::CallExpression(call) => {
+                    if let Expression::StaticMemberExpression(member) =
+                        call.callee.get_inner_expression()
+                        && super::trace::ACCESSORS.contains(&member.property.name.as_str())
+                        && let Some(key) = facts.key(&member.object, context)
+                    {
+                        facts.reads.entry(key).or_default().push(id);
+                    }
                     if !call.optional
                         && matches!(call.callee.get_inner_expression(), Expression::Identifier(id) if id.name == "eval")
                     {
@@ -264,6 +288,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                             instruction: "indexed call",
                             arms: None,
                             strings: false,
+                            tests: Vec::new(),
                             probe: if optional || member.optional {
                                 Probe::Optional
                             } else {
@@ -277,6 +302,13 @@ impl<'s, 'a> Facts<'s, 'a> {
                         && let Some(symbol) = facts.symbol(callee)
                     {
                         aliased.push((id, symbol));
+                    }
+                }
+                AstKind::ComputedMemberExpression(member) => {
+                    let parent = nodes.parent_kind(id);
+                    let target = matches!(parent, AstKind::AssignmentExpression(a) if a.left.span() == member.span);
+                    if !target && let Some(key) = facts.key(&member.object, context) {
+                        facts.reads.entry(key).or_default().push(id);
                     }
                 }
                 AstKind::ReturnStatement(statement) => {
@@ -404,6 +436,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                             .cases
                             .iter()
                             .any(|case| matches!(case.test, Some(Expression::StringLiteral(_)))),
+                        tests: Vec::new(),
                         probe: Probe::Switch,
                     });
                 }
@@ -557,7 +590,7 @@ impl<'s, 'a> Facts<'s, 'a> {
         }
         let mut comparisons = HashMap::<
             (Option<NodeId>, Option<NodeId>, SymbolId),
-            (NodeId, &Expression<'a>, HashSet<u64>, Span),
+            (Vec<NodeId>, &Expression<'a>, HashSet<u64>, Span),
         >::new();
         for node in nodes.iter() {
             if !meter.charge(1) {
@@ -587,8 +620,9 @@ impl<'s, 'a> Facts<'s, 'a> {
                         let group = comparisons
                             .entry((context.function, context.loop_id, symbol))
                             .or_insert_with(|| {
-                                (node.id(), expression, HashSet::new(), binary.span)
+                                (Vec::new(), expression, HashSet::new(), binary.span)
                             });
+                        group.0.push(node.id());
                         group.2.insert(value.to_bits());
                         group.3 = binary.span;
                     }
@@ -611,6 +645,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                             instruction: "self call",
                             arms: None,
                             strings: false,
+                            tests: Vec::new(),
                             probe: Probe::SelfCall,
                         });
                     }
@@ -618,8 +653,9 @@ impl<'s, 'a> Facts<'s, 'a> {
                 _ => (),
             }
         }
-        for ((_, _, symbol), (node, selector, constants, last)) in comparisons {
+        for ((_, _, symbol), (tests, selector, constants, last)) in comparisons {
             if constants.len() >= crate::vm::dispatch_shape::MIN_COMPARE_ARMS {
+                let node = tests[0];
                 let probe = if facts.first_test_stands_for_chain(node, symbol, last) {
                     Probe::Compare(selector.get_inner_expression().span().start)
                 } else {
@@ -633,6 +669,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                     instruction: "if ladder",
                     arms: Some(constants.len() as u64),
                     strings: false,
+                    tests,
                     probe,
                 });
             }
@@ -676,6 +713,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                 instruction: "aliased call",
                 arms: None,
                 strings: false,
+                tests: Vec::new(),
                 // The call has read its temporary before its arguments run, so
                 // a read inside them picks a later call's handler.
                 probe: if member.optional {
@@ -843,6 +881,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                 facts.loop_tables.entry(loop_id).or_default().insert(table);
             }
         }
+        facts.helper_calls = calls;
         facts
     }
 }

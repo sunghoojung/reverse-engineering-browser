@@ -230,6 +230,10 @@ pub(crate) struct Site {
     /// Why a JavaScript site has no probe anchor. Not part of the document.
     #[serde(default)]
     pub anchor_refusal: Option<std::borrow::Cow<'static, str>>,
+    /// JavaScript if ladders only: why a ladder over a buffer is not an
+    /// interpreter candidate.
+    #[serde(default)]
+    pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
     #[serde(skip)]
     pub table: Option<SiteTable>,
 }
@@ -281,6 +285,9 @@ impl Site {
     }
 
     pub fn role(&self) -> Role {
+        if self.ladder_left_out.is_some() {
+            return Role::Other;
+        }
         role(
             self.kind,
             self.source,
@@ -361,6 +368,9 @@ pub(crate) fn document(artifact_id: &Value, mut sites: Vec<Site>, omissions: Vec
                 "buffer_kind": site.buffer_kind,
                 "table": site.table.as_ref().map(SiteTable::json),
             });
+            if let Some(reason) = &site.ladder_left_out {
+                row["selector"]["ladder_left_out"] = json!(reason);
+            }
             // Only a self call the probe can observe has this list.
             if !site.read_anchors.is_empty() {
                 row["location"]["read_anchor_offsets"] = json!(site.read_anchors);
@@ -414,6 +424,7 @@ pub(crate) struct JsSite {
     pub role: Role,
     pub kind: Kind,
     pub instruction: std::borrow::Cow<'static, str>,
+    pub ladder_left_out: Option<std::borrow::Cow<'static, str>>,
 }
 
 impl JsSite {
@@ -454,6 +465,7 @@ impl Roles {
                     role: site.role(),
                     kind: site.kind,
                     instruction: site.instruction.clone(),
+                    ladder_left_out: site.ladder_left_out.clone(),
                 })
                 .collect();
             js_sites.sort_by_key(|site| (site.byte_offset, site.anchors.first().copied()));

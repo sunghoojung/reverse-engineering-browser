@@ -249,7 +249,7 @@
             "multiplexer",
             "other"
           ],
-          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
+          "description": "Derived from the record. interpreter-candidate: repeats=loop with cursor_index, cursor_pointer or frame_slot on switch_on_value, handler_table, compare_chain or threaded, unless buffer_kind is string or arguments, and unless the selector is a second-level lookup (through_lookup) on a switch or ladder; a handler table, threaded or not, reads its handler through one lookup by design. An if ladder with selector.ladder_left_out is never a candidate. A threaded record repeats when each step fetches its next-handler index at an advancing cursor. multiplexer: repeats=once with call_argument on switch_on_value, handler_table or compare_chain; its arms or constants are routing labels and no guest opcode is claimed. other: everything else."
         },
         "confidence": {
           "const": "structural"
@@ -373,6 +373,14 @@
             "through_helper": {
               "type": "boolean",
               "description": "The selector is the value a statically bound helper call returns, followed into the helper: a JavaScript function, unreassigned binding or this method, or a Wasm function whose result is a fetch at a global or frame-slot position it advances. It does not change the role."
+            },
+            "ladder_left_out": {
+              "enum": [
+                "js-dispatch-ladder-walks-in-order",
+                "js-dispatch-ladder-scans-ahead",
+                "js-dispatch-ladder-position-unknown"
+              ],
+              "description": "JavaScript if ladders only: why a ladder that the other fields would make a candidate is not one. Present only then, and the role is other. VM detector producers before 1.17.0 never write it."
             }
           }
         },

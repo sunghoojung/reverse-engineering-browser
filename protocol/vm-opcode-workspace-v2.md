@@ -544,6 +544,12 @@ dispatch, a call-stack relation; rows whose parent was unknown or whose search
 was truncated never link. Activations that name a parent but fail a rule are
 counted as `nested-guest-unproven`.
 
+A parent with an `indexed-read` row before the child's first row never links
+either (producer 2.22.0). A `switch` or `indexed-call` row is written where the
+handler starts; a read row is written where the handler is picked, and the
+program can pick another or call something else before it calls this one. Which
+handler was running is then unknown, so none is named.
+
 ### Native JavaScript arming export
 
 A JavaScript workspace with at least one interpreter-candidate site carries

@@ -617,3 +617,81 @@ fn handlers_picked_by_a_read_and_if_ladders_become_claims_at_their_sites() {
     moved["site"]["anchor_offset"] = json!(reads[1]);
     assert!(!ui_accepts(&forged));
 }
+
+/// Two reads pick two handlers before either runs, and the first one is an
+/// interpreter of its own. `prepare` is one that no read picked.
+const PICKED_TWICE: &str = "function outer(code,s){var pc=0;var ops=[inner],more=[function(t){t.acc+=1},function(t){t.acc*=2}];while(pc<code.length){const h=ops[code[pc++]];const g=more[code[pc++]];h(s);g(s);}return s;}\nfunction inner(s){var at=0;while(at<s.code.length){switch(s.code[at++]){case 0:s.acc+=1;break;case 1:s.acc-=1;break;}}}\nfunction once(code,s){var ip=0;var set=[function(t){t.acc+=1},function(t){t.acc-=1}];while(ip<code.length){const f=set[code[ip++]];inner(s);f(s);}return s;}";
+
+#[test]
+fn a_handler_that_was_only_picked_is_never_named_as_the_one_that_drove_a_guest() {
+    let find = |needle: &str| PICKED_TWICE.find(needle).unwrap();
+    let (first, second) = (find("ops[code") + 3, find("more[code") + 4);
+    let (inner, only) = (find("switch("), find("set[code") + 3);
+    let handler = table_function(PICKED_TWICE, 1);
+    let events = [
+        // `h` and `g` are picked, then `h` runs the inner interpreter.
+        read_row(PICKED_TWICE, 10, 3, first, 0, None, (1, 0)),
+        read_row(PICKED_TWICE, 11, 3, second, 1, Some(handler), (1, 0)),
+        js_row(PICKED_TWICE, 12, inner, false, Some(1), None, 2, 1, 1),
+        // `f` is picked, then `inner` runs, and only then is `f` called.
+        read_row(PICKED_TWICE, 20, 3, only, 1, Some(handler), (3, 0)),
+        js_row(PICKED_TWICE, 21, inner, false, Some(0), None, 4, 3, 1),
+    ];
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", PICKED_TWICE.as_bytes(), 0, 0);
+    let workspace = analyze(root.path(), &[source], &events);
+    assert_eq!(workspace["native_js_observation_count"], 5);
+    assert!(workspace["nested_guests"].is_null());
+    let detail = omission(&workspace, "nested-guest-unproven").unwrap();
+    assert!(detail.starts_with("2 native JavaScript activations name"));
+    assert!(detail.contains("picks its handlers before it calls them"));
+
+    // The viewer refuses a document that names one anyway.
+    let rows = workspace["native_js_observations"].as_array().unwrap();
+    let at = |anchor: usize| {
+        let site = |rows: &Value, anchor: u64| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|site| site["location"]["anchor_offset"] == anchor)
+                .unwrap()["location"]
+                .clone()
+        };
+        let location = site(
+            &workspace["dispatch_classification"]["sites"],
+            anchor as u64,
+        );
+        json!({"function_index":null,"byte_offset":location["byte_offset"],"line":location["line"],
+            "column":location["column"],"anchor_offset":anchor})
+    };
+    let mut forged = document(root.path());
+    forged["workspaces"][0]["nested_guests"] = json!([{
+        "confidence":"observed","runtime":"javascript",
+        "outer":{"activation_id":3,"site":at(only),"dispatch_event":rows[3]["event"],"selector":1,
+            "selector_kind":"integer","handler":{"kind":"handler-span","byte_offset":rows[3]["handler"]["byte_offset"],"byte_size":rows[3]["handler"]["byte_size"]},"basis":"contiguous-sequence"},
+        "inner":{"activation_id":4,"site":at(inner),"first_event":rows[4]["event"],"sample_count":1,
+            "events":[rows[4]["event"]],"observed_opcodes":[{"opcode":0,"sample_count":1}],"omitted_opcode_count":0},
+    }]);
+    assert!(!ui_accepts(&forged));
+}
+
+/// The call reads its temporary before its arguments run, so the read in them
+/// picks a later call's handler: the site has no anchor, and the viewer keeps
+/// the document.
+#[test]
+fn a_read_inside_its_own_call_leaves_a_document_the_viewer_accepts() {
+    let text = format!(
+        "{PICKED_FIRST}\nfunction late(c,t,s){{var p=0,h;while(p<c.length){{h(s,h=t[c[p++]]);}}}}"
+    );
+    let root = tempfile::tempdir().unwrap();
+    let source = artifact(root.path(), 1, "javascript", text.as_bytes(), 0, 0);
+    let workspace = analyze(root.path(), &[source], &[]);
+    let arming = &workspace["js_dispatch_arming"];
+    assert_eq!(arming["sites"].as_array().unwrap().len(), 5);
+    assert_eq!(arming["refused"][0]["instruction"], "aliased call");
+    assert_eq!(
+        arming["refused"][0]["reason"],
+        "js-dispatch-shape-unobservable"
+    );
+    assert!(ui_accepts(&document(root.path())));
+}

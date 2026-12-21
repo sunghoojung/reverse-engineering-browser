@@ -50,6 +50,14 @@
             value.function_index === null && value.byte_offset === site.location.byte_offset && value.line === site.location.line &&
             value.column === site.location.column && value.anchor_offset === row.anchor_offset;
         };
+        // A read picks a handler before its call, so a parent with one before
+        // the child began cannot name the handler that drove it.
+        const firstReads = new Map();
+        for (const row of rows) {
+          if (row.shape !== 'indexed-read') continue;
+          const key = `${scope(row)}:${row.activation_id}`, sequence = BigInt(row.event.sequence_number);
+          if (!firstReads.has(key) || sequence < firstReads.get(key)) firstReads.set(key, sequence);
+        }
         const inners = new Set();
         for (const row of nested) {
           if (!vmWorkspaceExact(row, ['confidence', 'runtime', 'outer', 'inner']) || row.confidence !== 'observed' || row.runtime !== 'javascript') return false;
@@ -72,6 +80,7 @@
           // The parent dispatched before the child began, and the driver is
           // its last dispatch before then.
           if (children[0] !== first || driverSequence >= firstSequence ||
+            firstReads.get(`${scope(first)}:${outer.activation_id}`) < firstSequence ||
             vmSequencesBelow(parent, firstSequence) === 0 ||
             vmSequencesBelow(parent, firstSequence) !== vmSequencesBelow(parent, driverSequence + 1n) ||
             inner.sample_count !== children.length || !Array.isArray(inner.events) || inner.events.length !== Math.min(children.length, 8) ||

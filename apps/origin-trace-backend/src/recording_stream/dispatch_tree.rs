@@ -7,11 +7,12 @@
 //! choice can end at, so that a reader sees one choice whatever its shape is.
 //!
 //! Two tests belong to one tree when control comes to the second only from
-//! tests of the tree, nothing between them can change what the value is (no
-//! store, no call), and both look at the same value. What a value is comes from
+//! tests of the tree, nothing between them can be a handler's work (no store, no
+//! call, no register written that is read after the second test), and both look
+//! at the same value. What a value is comes from
 //! numbering what the bytecodes compute, from the stored code alone: nothing
 //! here reads a value of the recorded run.
-use super::js_code::{BytecodeTable, JClass, JsCode, Use};
+use super::js_code::{BytecodeTable, JClass, JsCode, Registers, Use};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// The operand value of register 0. V8 writes the short forms `Star0` to
@@ -232,11 +233,11 @@ impl Reader<'_> {
                     env.registers.insert(*to, id);
                 }
                 _ => {
-                    let Some(n) = name[4..].parse::<i64>().ok() else {
+                    let Some(register) = short_star(name) else {
                         return self.anything(env, &uses);
                     };
                     let id = self.accumulator(env);
-                    env.registers.insert(REGISTER_ZERO - n, id);
+                    env.registers.insert(register, id);
                 }
             },
             Does::Arithmetic | Does::Load => {
@@ -296,6 +297,97 @@ impl Reader<'_> {
         self.values.about(id, &mut out, &mut 256);
         out
     }
+}
+
+/// Bytecodes looked at in all to find who reads the registers of one function.
+/// Past it a register counts as read, which leaves tests unjoined.
+const LIVE_BUDGET: usize = 1 << 22;
+
+/// Which registers a later bytecode reads.
+struct Live<'a> {
+    code: &'a JsCode,
+    table: &'a BytecodeTable,
+    known: HashMap<(u32, i64), bool>,
+    /// Per ordinal, the last question that went through it.
+    seen: Vec<u32>,
+    asked: u32,
+    budget: usize,
+}
+
+impl Live<'_> {
+    /// Every register the bytecode writes.
+    fn written(&self, ordinal: u32) -> Vec<i64> {
+        if let Some(register) = short_star(self.name(ordinal)) {
+            return vec![register];
+        }
+        self.code
+            .registers(ordinal, self.table)
+            .iter()
+            .filter(|r| r.written)
+            .flat_map(|r| (0..r.count as i64).map(|i| r.first - i))
+            .collect()
+    }
+
+    fn name(&self, ordinal: u32) -> &str {
+        self.table.name(self.code.insns[ordinal as usize].opcode)
+    }
+
+    /// Whether what `register` holds after the bytecode at `ordinal` may be
+    /// read before it is written again.
+    fn after(&mut self, ordinal: u32, register: i64) -> bool {
+        if let Some(known) = self.known.get(&(ordinal, register)) {
+            return *known;
+        }
+        let live = self.look(ordinal, register);
+        self.known.insert((ordinal, register), live);
+        live
+    }
+
+    fn look(&mut self, ordinal: u32, register: i64) -> bool {
+        self.asked += 1;
+        let mut open = Vec::new();
+        self.code.next(ordinal, &mut open);
+        self.thrown(ordinal, &mut open);
+        while let Some(at) = open.pop() {
+            let Some(seen) = self.seen.get_mut(at as usize) else {
+                continue;
+            };
+            if std::mem::replace(seen, self.asked) == self.asked {
+                continue;
+            }
+            if self.budget == 0 {
+                return true;
+            }
+            self.budget -= 1;
+            let names = |r: &Registers| (0..r.count as i64).contains(&(r.first - register));
+            let registers = self.code.registers(at, self.table);
+            if registers.iter().any(|r| r.read && names(r)) {
+                return true;
+            }
+            // A bytecode that throws has not written what it was to write.
+            self.thrown(at, &mut open);
+            if registers.iter().any(|r| r.written && names(r))
+                || short_star(self.name(at)) == Some(register)
+            {
+                continue;
+            }
+            self.code.next(at, &mut open);
+        }
+        false
+    }
+
+    fn thrown(&self, ordinal: u32, open: &mut Vec<u32>) {
+        let offset = self.code.insns[ordinal as usize].offset;
+        if let Some(handler) = self.code.handler_at(offset) {
+            open.extend(self.code.ordinal(handler.handler));
+        }
+    }
+}
+
+/// The register a `Star0` to `Star15` writes.
+fn short_star(name: &str) -> Option<i64> {
+    let n: i64 = name.strip_prefix("Star")?.parse().ok()?;
+    Some(REGISTER_ZERO - n)
 }
 
 /// A way control comes to an ordinal.
@@ -381,6 +473,14 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
         table,
         values: Values::default(),
     };
+    let mut live = Live {
+        code,
+        table,
+        known: HashMap::new(),
+        seen: vec![0; n],
+        asked: 0,
+        budget: LIVE_BUDGET,
+    };
     let mut nodes: BTreeMap<u32, Node> = BTreeMap::new();
     let mut trees: Vec<Tree> = Vec::new();
     let mut inside: BTreeSet<(u32, Outcome)> = BTreeSet::new();
@@ -390,7 +490,7 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
         }
         let at = at as u32;
         let coming = into.get(&at).map_or(&[][..], Vec::as_slice);
-        if let Some(node) = joined(&mut reader, &nodes, at, coming) {
+        if let Some(node) = joined(&mut reader, &mut live, &nodes, at, coming) {
             inside.extend(coming.iter().filter_map(|e| e.from));
             nodes.insert(at, node);
             continue;
@@ -433,6 +533,7 @@ pub fn trees(code: &JsCode, table: &BytecodeTable) -> Vec<Tree> {
 /// `None` when it begins one.
 fn joined(
     reader: &mut Reader,
+    live: &mut Live,
     nodes: &BTreeMap<u32, Node>,
     at: u32,
     coming: &[Edge],
@@ -458,6 +559,11 @@ fn joined(
                 continue;
             }
             if !reader.step(&mut env, ordinal) {
+                return None;
+            }
+            // `case 2: a = a + b; break;` is a handler, though nothing it does
+            // leaves the frame.
+            if live.written(ordinal).iter().any(|r| live.after(at, *r)) {
                 return None;
             }
             ordinal += 1;

@@ -2,7 +2,10 @@
 //! and graphs, the readable view, module diffs, value flow, call sites and
 //! offline runs.
 
-use super::{App, CancelOnDrop, Query, response::etag_json};
+use super::{
+    App, CancelOnDrop, Query,
+    response::{etag_json, tagged_json},
+};
 use crate::{
     error::{Error, Result},
     request_har, validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
@@ -186,7 +189,7 @@ impl App {
                 ),
             })
             .await?;
-        Ok(axum::Json(document).into_response())
+        Ok(tagged_json(&document, headers, ""))
     }
     /// The readable lift is built as text, like the graph documents, and
     /// recomputed per window so nothing retains a whole function's lines.

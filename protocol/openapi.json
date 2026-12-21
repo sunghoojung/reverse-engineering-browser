@@ -6530,7 +6530,7 @@
       "get": {
         "operationId": "get_wasm_annotations",
         "summary": "Read the researcher names and comments of a Wasm module",
-        "description": "One module's researcher names and comments in function order, in pages: name it with artifact_id (each row then carries the body's byte range and the module's own name) or sha256. filter picks annotated functions (default), named, unnamed (defined functions without a researcher name, which needs artifact_id) or commented. total counts what the filter admits and next_after continues. With neither ID, lists every module that has annotations, and answers If-None-Match with 304 while nothing changed. Researcher text is interpretation, not evidence. See protocol/wasm-annotations-v1.md.",
+        "description": "One module's researcher names and comments in function order, in pages: name it with artifact_id (each row then carries the body's byte range and the module's own name) or sha256. filter picks annotated functions (default), named, unnamed (defined functions without a researcher name, which needs artifact_id) or commented. total counts what the filter admits and next_after continues. With neither ID, lists every module that has annotations. Every answer has an ETag and answers If-None-Match with 304 while unchanged. Researcher text is interpretation, not evidence. See protocol/wasm-annotations-v1.md.",
         "tags": [
           "artifacts"
         ],
@@ -6635,7 +6635,7 @@
             }
           },
           "304": {
-            "description": "The module list has not changed since the ETag in If-None-Match."
+            "description": "The answer has not changed since the ETag in If-None-Match."
           },
           "400": {
             "description": "Unknown or conflicting parameter, or an invalid value.",

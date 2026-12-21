@@ -248,17 +248,17 @@ index a253986..b98f904 100644
  
   private:
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index e2a2748..76164a7 100644
+index e2a2748..41c4b11 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -146,6 +146,7 @@ v8_cluster_source_set("cctest_sources") {
-     "test-lockers.cc",
-     "test-mementos.cc",
-     "test-reb-host-inputs.cc",
+@@ -159,6 +159,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-strings.cc",
+     "test-swiss-name-dictionary-infra.cc",
+     "test-swiss-name-dictionary.cc",
 +    "test-reb-js-dispatch-reads.cc",
-     "test-orderedhashtable.cc",
-     "test-profile-generator.cc",
-     "test-ptr-compr-cage.cc",
+     "test-trace-event.cc",
+     "test-transitions.cc",
+     "test-transitions.h",
 diff --git a/test/cctest/test-reb-js-dispatch-reads.cc b/test/cctest/test-reb-js-dispatch-reads.cc
 new file mode 100644
 index 0000000..33a8ec3

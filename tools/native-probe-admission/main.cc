@@ -1265,9 +1265,12 @@ std::vector<std::uint8_t> JavaScriptSwitchProgram() {
 }
 
 std::vector<std::uint8_t> WasmBrTableModule() {
-  std::vector<std::uint8_t> body{0x00};
-  body.insert(body.end(), 16, 0x01);
-  body.insert(body.end(), {0x41, 0x00, 0x0E, 0x00, 0x00, 0x0B});
+  // No locals, sixteen nops, then i32.const 0, br_table and end. Spelled out:
+  // GCC 15 with ThreadSanitizer reports a false out-of-bounds write when a
+  // one-byte vector grows by sixteen.
+  constexpr std::array<std::uint8_t, 23> body{0x00, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+                                              0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01, 0x01,
+                                              0x01, 0x41, 0x00, 0x0E, 0x00, 0x00, 0x0B};
   std::vector<std::uint8_t> module{0x00, 0x61, 0x73, 0x6D, 0x01, 0x00, 0x00, 0x00, 0x01, 0x04,
                                    0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0A};
   module.push_back(static_cast<std::uint8_t>(body.size() + 2));

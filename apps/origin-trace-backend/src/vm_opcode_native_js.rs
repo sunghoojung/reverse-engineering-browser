@@ -324,8 +324,8 @@ pub(super) struct Observations {
 
 /// Records of this artifact's text in its session: a document's only in the
 /// artifact's frame, a worker's or worklet's wherever the text was captured.
-/// A worker's text is stored once a session, under the context that compiled
-/// it first, so its frame cannot be asked for. Records of other text belong to
+/// The artifact of a worker's text can carry the page's frame, the worker's
+/// context or no frame, so its frame cannot be asked for. Records of other text belong to
 /// other artifacts and are not counted here.
 pub(super) fn collect(artifact: &Value, bytes: &[u8], events: &[Value]) -> Observations {
     let mut output = Observations::default();

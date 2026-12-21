@@ -31,7 +31,8 @@ an armed script is not performance-neutral.
 
 With Chromium patch `0073` the same site file arms every isolate of a renderer.
 An older browser, v0.6.0 included, installs the V8 callbacks for the main
-thread only: its workers record nothing and nothing says so.
+thread only: its workers record nothing and nothing says so. Only a worklet that
+runs on the main thread, such as a paint worklet, is refused there as input.
 
 | Realm | Recorded | `frame_id` of the record | Owner (offset 80) |
 | --- | --- | --- | --- |
@@ -231,9 +232,9 @@ The opcode workspace (producer 2.17.0) retains a record as a
 `native_js_observations` row only for a JavaScript artifact of the same
 session, and for a document's record the same frame, whose decoded text has the
 record's key. A worker's record joins every artifact of the session with that
-text: a worker's own artifact has frame 0, and a text already stored is a
-`duplicate` with no second artifact, so a second worker, or a page that ran the
-same text first, leaves only the first one's. The row's `realm` and
+text: that artifact can carry the page's frame (its response), the worker's
+context (a script a request stack named) or frame 0 (a compiled source), and a
+text already stored leaves no second compiled source. The row's `realm` and
 `context_id` say where it ran. It then joins the row to the
 classified site whose `location.anchor_offset` (VM detector producer 1.10.0)
 maps to the record's UTF-16 anchor and has the same shape. A record that no

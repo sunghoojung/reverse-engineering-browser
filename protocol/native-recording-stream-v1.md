@@ -1271,8 +1271,27 @@ cannot see them happen in optimized code:
 recorded, by about the same time for each call whatever the call does; the first
 call from a place, and the compilation of a script (its text is written then),
 take longer once; and a stack overflow takes time that grows with its depth.
-Ordinary code between those is not slowed. `test/cctest/test-reb-light-recording.cc`
-prints what each costs.
+Ordinary code between those is not slowed.
+
+`test/cctest/test-reb-light-recording.cc` prints the cost of each run in CI. With
+every compiler on, on the x64 runner (V8's test build with its internal checks on,
+no page, no DOM and no recorder process, so real times differ):
+
+| Workload | Without recording | Light | Complete | Light stream | Complete stream |
+| --- | --- | --- | --- | --- | --- |
+| calls between the page's functions | 1.35 ms | 1.32 ms (0.98x) | 84 ms (62x) | 360 B | 2.4 MB |
+| arithmetic in loops | 7.9 ms | 7.9 ms (1.00x) | 29 ms (3.7x) | 376 B | 180 KB |
+| builtins with callbacks | 8.3 ms | 7.4 ms (0.89x) | 293 ms (35x) | 488 B | 4.8 MB |
+| a small interpreter in JavaScript | 3.0 ms | 3.2 ms (1.07x) | 15 ms (5.2x) | 1.6 KB | 94 KB |
+| 50,000 calls of an empty browser function | 2.7 ms | 38 ms (14x) | 42 ms (15x) | 2.8 MB | 3.2 MB |
+| 50,000 reads of the clock | 7.7 ms | 8.8 ms (1.15x) | 11 ms (1.5x) | 400 KB | 825 KB |
+
+So a call of the embedder costs about 0.7 µs more, whatever it does, and a read of
+the clock about 20 ns. The last-but-one row is the worst case: the function called
+does nothing. The place of a call is 5 to 10 ns of it in compiled JavaScript and
+about 45 ns in the interpreter, because V8 remembers the place by return address;
+in Wasm the stack is walked each time, about 0.45 µs. The test fails when one of
+the first four rows is more than 1.5 times slower than without recording on x64.
 
 **The page may wait.** A thread of a light recording waits for room as a thread
 of a complete one does, for the same bounded time ([Shared ring](#shared-ring)).

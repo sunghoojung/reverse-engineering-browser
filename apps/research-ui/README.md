@@ -1535,7 +1535,9 @@ refuses the start and the failed panel says a newer build is needed. While the
 session runs the title bar shows **Complete recording**, read from
 `/api/session/context` (`capture_options.complete_recording`, asked again up
 to four times at 2 second intervals if the read fails, and nothing shown
-before or when the session does not have it).
+before or when the session does not have it). A light recording has no row here:
+only `make live` and `reb-api` start one, an inherited `REB_LIGHT_RECORDING` never
+reaches an app session, and its title bar shows **Light recording**.
 
 By default every app session also enables quiet mode and native Wasm
 `br_table` and `call_indirect` dispatch capture; Wasm dispatch forces

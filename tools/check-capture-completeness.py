@@ -32,7 +32,8 @@ SESSION, PROCESS = 7, 9
 CLEAN_STOP = 1
 VALIDATOR = Path(__file__).with_name("validate-evidence-store.py")
 CONFIGURATION = {
-    "schema": "reb-capture-configuration-v1", "complete_recording": False, "artifact_receiver": True,
+    "schema": "reb-capture-configuration-v1", "complete_recording": False, "light_recording": False,
+    "artifact_receiver": True,
     "category_mask": 4095, "category_mask_complete": True, "duration_limited": False,
     "duration_seconds": None,
     # The launcher writes every key below, and the verdict reads a configuration that lacks one
@@ -1490,13 +1491,13 @@ def a_configuration_that_is_not_whole_is_unreadable(tools, folder):
 RECORDING_QUALIFIER = "recording checked by conditions 1 to 4 of its contract, not by the decoder"
 
 
-def real_recording(tools, session):
+def real_recording(tools, session, *, light=False):
     """A recording the real recorder made of real producers (tests/recording_throughput.cpp keeps it
     in the session folder, closed), or why there is none: that tool declines a disk with less than
     1 GiB to spare."""
     run = subprocess.run([tools.recording_throughput, "--producers", "2", "--seconds", "1",
                           "--words-per-producer", "20000", "--recording-directory",
-                          str(session.root / "recording")],
+                          str(session.root / "recording")] + (["--light"] if light else []),
                          capture_output=True, text=True, timeout=180, check=False)
     assert run.returncode == 0, run.stdout + run.stderr
     if not (session.root / "recording" / "manifest.json").exists():
@@ -1507,13 +1508,13 @@ def real_recording(tools, session):
 def verify_recording(tools, session, *, browser_status=None):
     """What scripts/live-session/cleanup.sh does when the session ends: the real verifier writes its
     JSON report beside recording/, from the files and the browser's own status file. Returns its
-    exit status: 0 only for a complete recording."""
+    exit status: 0 only for a complete recording, 3 for a sound light one."""
     command = [tools.recording_verify, "--json-out", str(session.root / "recording-verification.json")]
     if browser_status is not None:
         command += ["--browser-status", str(browser_status)]
     run = subprocess.run(command + [str(session.root / "recording")], capture_output=True, text=True,
                          timeout=60, check=False)
-    assert run.returncode in (0, 1), run.stdout + run.stderr
+    assert run.returncode in (0, 1, 3), run.stdout + run.stderr
     return run.returncode
 
 
@@ -1606,6 +1607,57 @@ def a_complete_recording_is_judged_by_the_verifiers_report(tools, folder):
     # And the same folder under a configuration that says there was no complete recording.
     session.configure(complete_recording=False)
     faulty(session, "configuration_contradicts_store")
+
+
+def a_light_recording_is_never_complete(tools, folder):
+    """A light recording holds the outside inputs and no step. The real recorder stores one, the real
+    verifier says so, and the verdict names the missing steps instead of reading as complete."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    session.configure(light_recording=True)
+    faulty(session, "recording_report_missing")
+    skipped = real_recording(tools, session, light=True)
+    if skipped:
+        return skipped
+    assert verify_recording(tools, session) == 3
+    verdict = read(session)
+    assert verdict["verdict"] == "complete_with_named_exclusions", verdict
+    assert causes(verdict) == ["recording_steps_not_recorded"], verdict["causes"]
+    assert cause_of(verdict, "recording_steps_not_recorded")["certainty"] == "exclusion", verdict
+    recording = verdict["recording"]
+    assert (recording["light_recording"], recording["state"], recording["complete"],
+            recording["inputs_only"], recording["whole_streams"]) == (True, "judged", False, True, "0"), recording
+    assert "whether every input value was held is not in this verdict" in verdict["qualifier"], verdict
+
+    # A lost input makes a replay impossible, so it is a loss as in a complete recording.
+    assert verify_recording(tools, session, browser_status=browser_status(session, announces_failed=1)) == 1
+    found = cause_of(faulty(session, "recording_incomplete"), "recording_incomplete")
+    assert found["certainty"] == "loss", found
+    assert verify_recording(tools, session) == 3
+    # The same streams in a session that asked for every step: the steps are missing.
+    session.configure(complete_recording=True)
+    found = cause_of(faulty(session, "recording_incomplete"), "recording_incomplete")
+    assert found["certainty"] == "loss", found
+    # One session has one mode, and a session that asked for none has no recording.
+    session.configure(complete_recording=True, light_recording=True)
+    faulty(session, "configuration_unreadable")
+    session.configure()
+    faulty(session, "configuration_contradicts_store")
+
+
+def a_light_session_that_recorded_steps_contradicts_itself(tools, folder):
+    """A browser that recorded steps in a session that asked for a light recording did something else
+    than it was told, which no verdict of that session may pass over."""
+    session = Session(tools, folder)
+    session.complete_session(stream(1, 24))
+    session.configure(light_recording=True)
+    skipped = real_recording(tools, session)
+    if skipped:
+        return skipped
+    assert verify_recording(tools, session) == 0
+    verdict = faulty(session, "configuration_contradicts_store")
+    assert verdict["recording"]["state"] == "of_another_mode", verdict["recording"]
+    assert "recording_steps_not_recorded" not in causes(verdict), verdict["causes"]
 
 
 def recording_gap_events_are_one_loss_with_the_verifiers_reasons(tools, folder):
@@ -1708,6 +1760,8 @@ def main() -> int:
                  a_stream_that_starts_above_one_is_not_whole,
                  a_configuration_that_is_not_whole_is_unreadable,
                  a_complete_recording_is_judged_by_the_verifiers_report,
+                 a_light_recording_is_never_complete,
+                 a_light_session_that_recorded_steps_contradicts_itself,
                  recording_gap_events_are_one_loss_with_the_verifiers_reasons]
     for scenario in scenarios:
         with tempfile.TemporaryDirectory(prefix="reb-completeness-") as folder:

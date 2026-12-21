@@ -25,6 +25,10 @@ pub const CONDITION_NAMES: [&str; 5] = [
     "decoder consumes everything",
 ];
 
+/// Condition 3 of a light stream, which has to say the opposite about steps.
+pub const LIGHT_CONDITION_THREE: &str =
+    "starts with stream_begin of a light stream, covers the outside inputs and claims no step";
+
 #[derive(Clone, Debug, Serialize, PartialEq, Eq)]
 pub struct Condition {
     pub number: u8,
@@ -108,10 +112,16 @@ pub struct Failure {
 #[derive(Clone, Debug, Serialize)]
 pub struct Verdict {
     pub stream: u64,
-    /// `whole`, `not_whole`, or `pending` while nothing failed and something
-    /// is not decided yet.
+    /// `whole`, `inputs_complete`, `not_whole`, or `pending` while nothing
+    /// failed and something is not decided yet. `inputs_complete` is the best
+    /// a light stream can be: every outside input is held, and the steps are
+    /// not recorded.
     pub verdict: &'static str,
+    /// Whether the control flow is whole, which it never is in a light stream.
     pub whole: bool,
+    /// What the stream records: `steps_and_inputs`, or `inputs_only` for a
+    /// light stream. None before the walk has read `stream_begin`.
+    pub records: Option<&'static str>,
     /// The manifest's state for the stream, or `unlisted`.
     pub state: String,
     pub manifest_closed: bool,
@@ -478,10 +488,14 @@ fn digest_matches(
     Ok(ok)
 }
 
+/// The coverage a light stream has: bit 2 alone.
+const LIGHT_COVERAGE: u64 = 4;
+
 /// Conditions 3 to 5 from what the walk found.
 pub fn check_walk(
     report: &BuildReport,
     coverage: Option<CoverageBits>,
+    light: bool,
     state: &str,
     stream_len: u64,
     fresh: bool,
@@ -536,7 +550,15 @@ pub fn check_walk(
                     Some((word, 0)),
                 )
             }
-            Some(c) if !c.javascript || !c.wasm => Condition::fail(
+            Some(c) if light && c.bits != LIGHT_COVERAGE => Condition::fail(
+                3,
+                format!(
+                    "coverage {:#x} of a light stream is not {LIGHT_COVERAGE:#x}: such a stream covers the outside inputs and nothing else",
+                    c.bits
+                ),
+                Some((0, 0)),
+            ),
+            Some(c) if !light && (!c.javascript || !c.wasm) => Condition::fail(
                 3,
                 format!(
                     "coverage {:#x} lacks {}: the browser could run that unrecorded",
@@ -616,7 +638,17 @@ pub fn check_walk(
             Condition::pending(5, "the walk has not reached the end yet")
         });
     }
-    [three.unwrap(), four.unwrap(), five.unwrap()]
+    let mut three = three.unwrap();
+    if light {
+        three.name = LIGHT_CONDITION_THREE;
+    }
+    [three, four.unwrap(), five.unwrap()]
+}
+
+/// What the stream says of itself in its first record.
+pub struct Opening {
+    pub coverage: CoverageBits,
+    pub light: bool,
 }
 
 /// Puts the five conditions together.
@@ -626,9 +658,11 @@ pub fn assemble(
     manifest_closed: bool,
     words: u64,
     conditions: Vec<Condition>,
-    coverage: Option<CoverageBits>,
+    opening: Option<Opening>,
     report: Option<&BuildReport>,
 ) -> Verdict {
+    let light = opening.as_ref().is_some_and(|o| o.light);
+    let coverage = opening.map(|o| o.coverage);
     let failed = conditions
         .iter()
         .filter(|c| c.state == "fail")
@@ -636,13 +670,14 @@ pub fn assemble(
             // The first place in the stream; a failure with no place goes first.
             (c.word.unwrap_or(0), c.bits.unwrap_or(0), c.number)
         });
-    let first_failure = failed.map(|c| Failure {
+    let mut first_failure = failed.map(|c| Failure {
         condition: c.number,
         word: c.word,
         bits: c.bits,
         message: c.message.clone().unwrap_or_default(),
     });
-    let whole = conditions.iter().all(|c| c.state == "pass");
+    let passed = conditions.iter().all(|c| c.state == "pass");
+    let whole = passed && !light;
     let walk_ok = conditions.iter().all(|c| c.number < 5 || c.state == "pass");
     let walk_failed = conditions
         .iter()
@@ -653,16 +688,35 @@ pub fn assemble(
         walk_ok,
         walk_failed,
     );
+    // The inputs are all a light stream holds, so one that is not held is a
+    // failure of the stream and not a finding beside it.
+    if light && first_failure.is_none() && inputs.state == "not_held" {
+        first_failure = Some(Failure {
+            condition: 3,
+            word: inputs.first_mark.map(|(word, _)| word),
+            bits: None,
+            message: inputs.reasons.join("; "),
+        });
+    }
     Verdict {
         stream,
         verdict: if whole {
             "whole"
+        } else if passed && light && inputs.held {
+            "inputs_complete"
         } else if first_failure.is_some() {
             "not_whole"
         } else {
             "pending"
         },
         whole,
+        records: coverage.map(|_| {
+            if light {
+                "inputs_only"
+            } else {
+                "steps_and_inputs"
+            }
+        }),
         state,
         manifest_closed,
         words,

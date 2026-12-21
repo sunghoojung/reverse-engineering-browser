@@ -25,12 +25,17 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # test-reb-dispatch.cc, one per way an interpreter picks its next handler and
 # one program that is no interpreter.
 readonly minimum_javascript=135
+# Light recordings (outside inputs and no step) from test-reb-light-recording.cc,
+# beside those: one for each program it runs in TurboFan and two of single tests.
+readonly minimum_light=40
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"
-echo "Recordings from V8: ${javascript} JavaScript, ${wasm} Wasm."
-if ((javascript < minimum_javascript || wasm < minimum_wasm)); then
-  echo "Too few recordings: at least ${minimum_javascript} JavaScript and ${minimum_wasm} Wasm are expected." >&2
+light="$(find "${folder}/javascript" -mindepth 1 -maxdepth 1 -name '*-Light-*' -type d | wc -l | tr -d ' ')"
+javascript=$((javascript - light))
+echo "Recordings from V8: ${javascript} JavaScript, ${light} light, ${wasm} Wasm."
+if ((javascript < minimum_javascript || light < minimum_light || wasm < minimum_wasm)); then
+  echo "Too few recordings: at least ${minimum_javascript} JavaScript, ${minimum_light} light and ${minimum_wasm} Wasm are expected." >&2
   exit 1
 fi
 

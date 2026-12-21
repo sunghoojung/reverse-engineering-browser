@@ -733,6 +733,14 @@ fn configuration_problems(configuration: &Value) -> Vec<String> {
             problems.push(format!("{name} is not true or false"));
         }
     }
+    // Configurations written before light recording lack the key: they say no.
+    let light = &configuration["light_recording"];
+    if !(light.is_null() || light.is_boolean()) {
+        problems.push("light_recording is not true or false".to_owned());
+    }
+    if light == true && configuration["complete_recording"] == true {
+        problems.push("complete_recording and light_recording are both true".to_owned());
+    }
     if !configuration["category_mask"].is_u64() {
         problems.push("category_mask is not a whole number".to_owned());
     } else if let Some(complete) = configuration["category_mask_complete"].as_bool()

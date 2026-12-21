@@ -78,6 +78,7 @@ capture_configuration_temporary="${capture_configuration_path}.tmp.$$"
   printf '{\n'
   printf '  "schema": "reb-capture-configuration-v1",\n'
   printf '  "complete_recording": %s,\n' "$(configuration_flag "${configuration_complete_recording}")"
+  printf '  "light_recording": %s,\n' "$(configuration_flag "${light_recording:-0}")"
   printf '  "artifact_receiver": true,\n'
   printf '  "category_mask": %s,\n' "${category_mask}"
   printf '  "category_mask_complete": %s,\n' "${configuration_mask_complete}"

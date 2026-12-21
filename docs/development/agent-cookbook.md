@@ -1013,6 +1013,13 @@ Nothing turns it on for you: it is off unless you pass it, and an inherited
 is a label, not a proof: read `get_session_summary` for gaps and drops, and
 treat the recording as complete only if it reports none.
 
+`light_recording: true` is the other experiment, under the same rules for targets.
+It records only what came into the page from outside and leaves the compilers on,
+so the page runs much closer to its own speed. It holds no steps: a session gets
+one mode or the other, the step reads answer 409, and the steps can only come from a
+later replay, for which no tool ships yet. Use it to keep a run that may be
+replayed later, not to read what ran now.
+
 ## 35. Check that capture did not change what the page did
 
 Needs Full access (or `--allow-effects --allow-session-start`), a shell in the

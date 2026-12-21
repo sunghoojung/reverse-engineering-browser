@@ -66,6 +66,22 @@ int CommonRecordWords(const std::uint8_t kind) noexcept {
 // What a complete stream must cover (stream_begin's fourth word): bit 0
 // JavaScript and bit 1 Wasm. Bit 2, outside inputs, is not required yet.
 constexpr std::uint64_t kRequiredCoverage = 3;
+// What a light stream covers: the outside inputs and nothing else.
+constexpr std::uint64_t kLightCoverage = 4;
+
+constexpr std::uint64_t kStepsVersion = 1;
+constexpr std::uint64_t kLightVersion = 2;
+
+// V8 prepares every word as this one, and it holds no decision.
+constexpr std::uint64_t kEmptyBranchWord = 1;
+
+// The records that describe steps, which a light stream cannot hold: tasks,
+// js_function to js_uncovered, and wasm_module to wasm_resume. js_script (0x17)
+// is not one: a light stream holds the texts a replay runs.
+bool IsStepKind(const std::uint8_t kind) noexcept {
+  return kind == kKindTaskBegin || kind == kKindTaskEnd || (kind >= 0x10 && kind <= 0x16) ||
+         (kind >= 0x20 && kind <= 0x2b);
+}
 
 // Walks a stream's words in order, across chunk boundaries, and records which
 // of conditions 3 and 4 they break.
@@ -103,7 +119,12 @@ class RecordScanner final {
       }
       if (kind_ == kKindStreamBegin && header_index_ == 0 && position_ == 3) {
         coverage_seen_ = true;
-        if ((word & kRequiredCoverage) != kRequiredCoverage) {
+        if (verdict_.light) {
+          if (word != kLightCoverage) {
+            Fail(3, "stream_begin of a light stream covers " + CoverageName(word) +
+                        ", and such a stream covers outside inputs (bit 2) alone");
+          }
+        } else if ((word & kRequiredCoverage) != kRequiredCoverage) {
           Fail(3, "stream_begin covers " + CoverageName(word) +
                       " only, and a whole stream covers JavaScript (bit 0) and Wasm (bit 1)");
         }
@@ -127,14 +148,24 @@ class RecordScanner final {
       if (index == 0) {
         Fail(3, "the first record is not stream_begin");
       }
+      if (verdict_.light && word != kEmptyBranchWord) {
+        FailStep("a decision or an entry", index);
+      }
       return;
     }
     const auto kind = static_cast<std::uint8_t>((word >> 56) & 0x3f);
     const auto count = static_cast<std::uint8_t>((word >> 48) & 0xff);
     const std::uint64_t payload = word & ((std::uint64_t{1} << 48) - 1);
     ++verdict_.records;
-    if (index == 0 && (kind != kKindStreamBegin || payload != 1)) {
-      Fail(3, "the first record is not stream_begin of version 1");
+    if (index == 0) {
+      if (kind != kKindStreamBegin || (payload != kStepsVersion && payload != kLightVersion)) {
+        Fail(3, "the first record is not stream_begin of version 1 or 2");
+      } else {
+        verdict_.light = payload == kLightVersion;
+      }
+    }
+    if (verdict_.light && IsStepKind(kind)) {
+      FailStep("a record of kind " + std::to_string(kind), index);
     }
     const int expected = CommonRecordWords(kind);
     if (expected >= 0 && count != expected) {
@@ -191,6 +222,11 @@ class RecordScanner final {
       }
     }
     return name.empty() ? "nothing" : name;
+  }
+
+  void FailStep(const std::string& what, const std::uint64_t index) {
+    Fail(4, what + " stands at index " + std::to_string(index) +
+                " of a light stream, which says that it holds no step");
   }
 
   void Fail(const int condition, const std::string& message) {
@@ -538,11 +574,26 @@ std::uint64_t VerifyReport::whole_streams() const noexcept {
                     [](const StreamVerdict& verdict) { return verdict.whole(); }));
 }
 
-bool VerifyReport::complete() const noexcept {
+bool VerifyReport::nothing_missing() const noexcept {
   // A recording that holds no stream holds nothing: all of no streams being
   // whole is not a whole recording.
   return manifest_readable && closed && incomplete.empty() && unlisted_streams.empty() &&
-         browser_reasons.empty() && !streams.empty() && whole_streams() == streams.size();
+         browser_reasons.empty() && !streams.empty();
+}
+
+bool VerifyReport::complete() const noexcept {
+  return nothing_missing() && whole_streams() == streams.size();
+}
+
+std::uint64_t VerifyReport::light_streams() const noexcept {
+  return static_cast<std::uint64_t>(std::count_if(
+      streams.begin(), streams.end(), [](const StreamVerdict& verdict) { return verdict.light; }));
+}
+
+bool VerifyReport::inputs_only() const noexcept {
+  return nothing_missing() && light_streams() > 0 &&
+         std::all_of(streams.begin(), streams.end(),
+                     [](const StreamVerdict& verdict) { return verdict.sound(); });
 }
 
 namespace {
@@ -646,6 +697,10 @@ std::string FormatReport(const VerifyReport& report) {
       out += "whole, conditions 1 to 4 hold\n";
       continue;
     }
+    if (verdict.sound()) {
+      out += "light, conditions 1 to 4 hold, steps not recorded\n";
+      continue;
+    }
     out += "NOT whole\n";
     for (const std::string& failure : verdict.failures) {
       out += "    " + failure + "\n";
@@ -653,6 +708,10 @@ std::string FormatReport(const VerifyReport& report) {
   }
   out += "  " + std::to_string(report.whole_streams()) + " of " +
          std::to_string(report.streams.size()) + " streams are whole\n";
+  if (report.light_streams() > 0) {
+    out += "  " + std::to_string(report.light_streams()) +
+           " are light: they record the outside inputs, and the steps need a replay\n";
+  }
   out +=
       "  condition 5, that the decoder consumes every word and finds every function, module\n"
       "  and blob, is not checked here\n";
@@ -661,6 +720,9 @@ std::string FormatReport(const VerifyReport& report) {
   out += std::string("  result: ") +
          (report.complete()
               ? "COMPLETE (conditions 1 to 4 hold; condition 5, the decoder, was not run)"
+          : report.inputs_only()
+              ? "INPUTS ONLY, STEPS NOT RECORDED (conditions 1 to 4 hold; condition 5, the "
+                "decoder, which also says whether every input was held, was not run)"
               : "NOT COMPLETE") +
          "\n";
   return out;
@@ -696,6 +758,7 @@ std::string ReportToJson(const VerifyReport& report) {
              ",\"thread_kind\":" + std::to_string(verdict.thread_kind) + ",\"state\":\"" +
              StreamStateName(verdict.state) + "\",\"words\":" + std::to_string(verdict.words) +
              ",\"records\":" + std::to_string(verdict.records) +
+             ",\"light\":" + (verdict.light ? "true" : "false") +
              ",\"whole\":" + (verdict.whole() ? "true" : "false") + ",\"conditions\":[" +
              (verdict.condition[1] ? "true" : "false") + "," +
              (verdict.condition[2] ? "true" : "false") + "," +
@@ -706,10 +769,12 @@ std::string ReportToJson(const VerifyReport& report) {
       }
       out += "]}";
     }
-    out += "],\"whole_streams\":" + std::to_string(report.whole_streams());
+    out += "],\"whole_streams\":" + std::to_string(report.whole_streams()) +
+           ",\"light_streams\":" + std::to_string(report.light_streams());
   }
   out += ",\"condition_5_checked\":false,\"complete\":" +
-         std::string(report.complete() ? "true" : "false") + "}\n";
+         std::string(report.complete() ? "true" : "false") +
+         ",\"inputs_only\":" + (report.inputs_only() ? "true" : "false") + "}\n";
   return out;
 }
 

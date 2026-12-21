@@ -58,6 +58,7 @@ printf '%s\n' "${{REB_NATIVE_REQUEST_STACKS-unset}} ${{REB_NATIVE_REQUEST_STACKS
 printf '%s\n' "${{REB_RESEARCH_PROFILE_ROOT-unset}} ${{REB_FRESH_PROFILE-unset}} ${{REB_CAPTURE_DURATION_SECONDS-unset}} ${{REB_NATIVE_QUIET_MODE-unset}} ${{REB_CAPTURE_CANVAS_IMAGES-unset}} ${{REB_CAPTURE_BROWSER_INTERNAL-unset}} ${{REB_CAPTURE_EXTENSION_TRAFFIC-unset}} ${{REB_NATIVE_DEBUGGER-unset}}" > "$dir/session"
 printf '%s\n' "${{REB_BRAVE_COMPONENTS-unset}}" > "$dir/lists"
 printf '%s\n' "${{REB_COMPLETE_RECORDING-unset}} ${{REB_NATIVE_WASM_EVERY_RECORD-unset}} ${{REB_NATIVE_WASM_CALL_INDIRECT-unset}}" > "$dir/complete"
+printf '%s\n' "${{REB_LIGHT_RECORDING-unset}} ${{REB_NATIVE_WASM_DISPATCH-unset}}" > "$dir/light"
 labels=()
 if [[ -n "${{REB_NATIVE_JS_INVOCATION_SITES-}}" ]]; then
   cp "$REB_NATIVE_JS_INVOCATION_SITES" "$dir/sites"
@@ -74,6 +75,7 @@ fi
 [[ "$REB_CONSOLE_DOCUMENT_START" == 1 ]] && labels+=(--session-document-start)
 [[ "${{REB_NATIVE_REQUEST_STACKS-0}}" == 1 ]] && labels+=(--session-request-stacks)
 [[ "${{REB_COMPLETE_RECORDING-0}}" == 1 ]] && labels+=(--session-complete-recording)
+[[ "${{REB_LIGHT_RECORDING-0}}" == 1 ]] && labels+=(--session-light-recording)
 ln -s "test-host-$$" "$dir/profile/SingletonLock"
 # The stand-in broker holds its event store guard for its life, as the real
 # broker does; the backend reads that lock as the broker running.
@@ -168,6 +170,7 @@ wait "$backend"
             .env("REB_NATIVE_DEBUGGER", "1")
             // Likewise complete recording, which slows the page and keeps content.
             .env("REB_COMPLETE_RECORDING", "1")
+            .env("REB_LIGHT_RECORDING", "1")
             // Filter lists change what a page loads, and no option names them.
             .env("REB_BRAVE_COMPONENTS", self.root.path().join("lists"))
             .env("REB_CAPTURE_BROWSER_INTERNAL", "1")

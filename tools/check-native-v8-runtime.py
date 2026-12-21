@@ -225,6 +225,7 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightInputsOfWasmImportsAtEachTier",
     "test-reb-light-recording/RebLightStackOverflowDepthDependsOnTheTier",
     "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
+    "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
     "test-reb-light-recording/RebLightRecordingCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
@@ -481,7 +482,7 @@ def check_run_tests():
 def check_every_host_input_test_runs():
     """A cctest of the outside input records that is in no list never runs in CI."""
     for name, stem, least in (("0031-record-outside-inputs.patch", "test-reb-host-inputs", 41),
-                              ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8)):
+                              ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 9)):
         patch = (ROOT / "browser/integration/brave/patches/v8" / name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{stem}.cc")
         end = patch.find("\ndiff --git ", start + 1)

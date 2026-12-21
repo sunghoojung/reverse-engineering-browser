@@ -129,7 +129,7 @@ helper_stopped() {
   fi
   # The browser goes first, so no page thread is left waiting for a recorder
   # that is being ended.
-  if [[ "${complete_recording}" == 1 ]]; then
+  if [[ "${recording_mode}" != off ]]; then
     stop_processes 5 "${brave_pid}"
     brave_pid=""
     finish_recording
@@ -171,7 +171,7 @@ if [[ "${embedded_session}" == 1 ]]; then
     sleep 1
   done
 else
-  if [[ "${complete_recording}" == 1 ]]; then
+  if [[ "${recording_mode}" != off ]]; then
     # Brave is waited for below. While it runs, a recorder that dies is started
     # again, which a plain wait could not do.
     while kill -0 "${brave_pid}" 2>/dev/null; do

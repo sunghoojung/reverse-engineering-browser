@@ -488,6 +488,13 @@ answer = () => ({ok: true});
     assert(label.title.includes(phrase), `the label says: ${phrase}`);
   }
   assert(label.getAttribute('aria-label').startsWith('Complete recording.'));
+  // A light recording is named for what it is, never as a complete one.
+  answerWith({ok: true, json: async () => ({capture_options: {complete_recording: false, light_recording: true}})});
+  await read();
+  assert.equal(label.hidden, false);
+  assert.equal(label.textContent, 'Light recording');
+  assert.match(label.title, /not the steps the code takes/);
+  assert(label.getAttribute('aria-label').startsWith('Light recording.'));
   context.location.protocol = protocol;
 }
 

@@ -57,6 +57,8 @@ else
 fi
 if [[ "${complete_recording_state}" == on ]]; then
   echo "Recording files: every page thread's execution is stored in ${recording_directory} and checked when the session ends; the verdict follows in the end summary"
+elif [[ "${light_recording_state}" == on ]]; then
+  echo "Recording files: what comes in from outside each page thread's code is stored in ${recording_directory} and checked when the session ends; the verdict follows in the end summary"
 fi
 if [[ "${capture_browser_internal}" == 1 ]]; then
   echo "Browser-internal capture: enabled; chrome:, devtools: and WebUI renderer evidence is recorded"
@@ -83,6 +85,8 @@ esac
 # Said only when it is on: a session without the experiment prints what it always did.
 if [[ "${complete_recording_state}" == on ]]; then
   echo "Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target you own or are authorized to test"
+elif [[ "${light_recording_state}" == on ]]; then
+  echo "Light recording: on for this session; it stores the page's outside inputs and not its steps, which a replay adds later. A script can still time calls into the browser, and the page may wait for the recorder. Only for a target you own or are authorized to test"
 fi
 if [[ "${request_stacks_state}" == browser_unsupported ]]; then
   echo "Request call stacks: unavailable; this Brave does not define --reb-request-stacks"
@@ -90,7 +94,7 @@ fi
 if [[ "${promise_stacks_state}" == browser_unsupported ]]; then
   echo "Promise registration stacks: unavailable; this Brave does not define --reb-promise-stacks"
 fi
-echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0)$( (( js_dispatch_left_out > 0 )) && echo " js_dispatch_left_out=${js_dispatch_left_out}" || true)$([[ "${js_dispatch_workers}" != off ]] && echo " js_dispatch_workers=${js_dispatch_workers}" || true) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0) native_debugger=${native_debugger}$([[ "${complete_recording_state}" == on ]] && echo ' complete_recording=1')"
+echo "Native switches: quiet=${native_quiet_mode} wasm_br_table=${native_wasm_dispatch} wasm_call_indirect=${native_wasm_call_indirect} wasm_guest=$([[ -n "${native_guest_adapter}" ]] && echo 1 || echo 0) js_dispatch=$([[ -n "${native_js_dispatch_sites}" ]] && echo 1 || echo 0)$( (( js_dispatch_left_out > 0 )) && echo " js_dispatch_left_out=${js_dispatch_left_out}" || true)$([[ "${js_dispatch_workers}" != off ]] && echo " js_dispatch_workers=${js_dispatch_workers}" || true) js_invocation=$([[ "${js_invocation_session_state}" == armed ]] && echo 1 || echo 0) js_invocation_live=${js_invocation_live} request_stacks=$([[ "${request_stacks_state}" == on ]] && echo 1 || echo 0) promise_stacks=$([[ "${promise_stacks_state}" == on ]] && echo 1 || echo 0) native_debugger=${native_debugger}$([[ "${complete_recording_state}" == on ]] && echo ' complete_recording=1' || true)$([[ "${light_recording_state}" == on ]] && echo ' light_recording=1' || true)"
 echo "Wasm sample budgets: every_record=${native_wasm_every_record} per_function=${native_wasm_samples_per_function:-unset} per_indirect_site=${native_wasm_samples_per_indirect_site:-unset} function_allow=${native_wasm_function_allow:-unset} function_deny=${native_wasm_function_deny:-unset} module_allowlist=$([[ -n "${native_wasm_module_allowlist:-}" ]] && echo 1 || echo 0) reset_file=${wasm_budget_reset_file:-unset}"
 if [[ "${native_js_invocation_live}" == 1 && "${js_invocation_live}" == 0 &&
       "${js_invocation_session_state}" != browser_unsupported ]]; then

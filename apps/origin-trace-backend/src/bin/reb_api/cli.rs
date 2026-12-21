@@ -225,6 +225,20 @@ pub(super) enum SessionCommand {
         /// has the recorder. Default: off.
         #[arg(long, requires = "confirm_sensitive_capture")]
         complete_recording: bool,
+        /// Light recording, an experiment: store what comes in from outside
+        /// the pages' code and not the steps it takes, so the page runs far
+        /// closer to its normal speed. A replay adds the steps later; until
+        /// then the reads of steps refuse it. Keeps request content and takes
+        /// no Wasm samples. Only for a target you own or are authorized to
+        /// test, never for passive observation. Needs
+        /// --confirm-sensitive-capture and a Brave whose V8 has it.
+        /// Default: off.
+        #[arg(
+            long,
+            requires = "confirm_sensitive_capture",
+            conflicts_with = "complete_recording"
+        )]
+        light_recording: bool,
         /// Record browser-internal pages (chrome:, devtools: and WebUI), which
         /// are otherwise excluded and counted.
         #[arg(long)]

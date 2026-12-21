@@ -399,9 +399,9 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             .with("streams_omitted", json!(text(omitted))),
         );
     }
-    // A complete recording's own gap events are one cause with its report's
-    // reasons (recording::assess), not a second loss under another name.
-    let in_recording = recording::complete_recording(inputs.files) == Some(true);
+    // A recording's own gap events are one cause with its report's reasons
+    // (recording::assess), not a second loss under another name.
+    let in_recording = recording::mode(inputs.files).is_some();
     for gap in &totals.named_gaps {
         if in_recording && recording::is_recording_gap(gap) {
             continue;

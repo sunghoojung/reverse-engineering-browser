@@ -142,6 +142,22 @@ pub(super) struct ExchangeRequest<'a> {
     /// comparisons are validated in memory within their own byte limits.
     pub(super) spool: Option<&'a mut std::fs::File>,
 }
+/// The one HTTP client of this process, so the calls of an MCP connection share
+/// a kept-alive connection to the backend. A client for each call left a closed
+/// socket behind each time, and a team of agents used up every local port of the
+/// machine. Each request sets its own timeout.
+pub(super) fn loopback_client() -> reqwest::Result<&'static reqwest::Client> {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    if let Some(client) = CLIENT.get() {
+        return Ok(client);
+    }
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    Ok(CLIENT.get_or_init(|| client))
+}
+
 pub(super) async fn exchange(
     request: ExchangeRequest<'_>,
 ) -> Result<CompletedExchange, Box<dyn std::error::Error>> {
@@ -201,19 +217,17 @@ pub(super) async fn exchange(
         .get("application/octet-stream")
         .is_some();
     let export_package = definition["operationId"] == "export_evidence_package";
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .redirect(reqwest::redirect::Policy::none())
+    let mut request = loopback_client()?
+        .request(method.parse()?, url)
         .timeout(Duration::from_secs_f64(timeout))
-        .build()?;
-    let mut request = client.request(method.parse()?, url).header(
-        "accept",
-        if binary {
-            "application/octet-stream"
-        } else {
-            "application/json"
-        },
-    );
+        .header(
+            "accept",
+            if binary {
+                "application/octet-stream"
+            } else {
+                "application/json"
+            },
+        );
     for (name, value) in headers {
         request = request.header(name, value);
     }

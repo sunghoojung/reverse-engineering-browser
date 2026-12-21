@@ -111,7 +111,7 @@ start_recorder() {
   recorder_start_error="Recorder socket did not become ready. See: ${recorder_log}"
   return 1
 }
-if [[ "${complete_recording}" == 1 ]] && ! start_recorder; then
+if [[ "${recording_mode}" != off ]] && ! start_recorder; then
   fail_live_session 1 "${recorder_start_error}"
 fi
 
@@ -209,6 +209,8 @@ if [[ "${complete_recording_state}" == on ]]; then
   # The backend removes the recording folder when the capture is cleared, and
   # refuses while the recorder still holds it.
   ui_arguments+=(--session-complete-recording --recording-directory "${recording_directory}")
+elif [[ "${light_recording_state}" == on ]]; then
+  ui_arguments+=(--session-light-recording --recording-directory "${recording_directory}")
 fi
 # The Wasm sampling policy, as the VM view shows it beside its reset control.
 if [[ "${native_wasm_dispatch}" == 1 ]]; then

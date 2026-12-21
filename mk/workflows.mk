@@ -29,9 +29,9 @@ artifact-producer: $(ARTIFACT_PRODUCER_BINARY)
 
 artifact-receiver: $(ARTIFACT_RECEIVER_BINARY)
 
-# The recorder of a complete recording and the program that checks its files
-# (services/recorder/README.md). A session starts them only with
-# REB_COMPLETE_RECORDING=1.
+# The recorder of a complete or light recording and the program that checks its
+# files (services/recorder/README.md). A session starts them only with
+# REB_COMPLETE_RECORDING=1 or REB_LIGHT_RECORDING=1.
 recorder: $(RECORDER_BINARY)
 
 recording-verify: $(RECORDING_VERIFY_BINARY)

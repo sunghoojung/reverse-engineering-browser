@@ -478,7 +478,8 @@ every branch, call, script, module and event. Its V8 writer exists, and
 JavaScript control flow records into it (V8 patch `0029`). Kinds `0x30` to
 `0x3d` of that stream hold the *outside inputs*: every value and call that
 crosses between the page's code and the browser or the machine, so a recording
-can be replayed from the stream alone (V8 patch `0031`). The
+can be replayed from the stream alone (V8 patch `0031`). A light recording
+holds those alone, in a stream of version 2 (V8 patch `0038`). The
 [recorder service](../services/recorder/README.md) and the verifier that carry
 and check its files exist; no renderer installs a sink yet.
 

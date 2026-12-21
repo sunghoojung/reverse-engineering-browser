@@ -24,12 +24,18 @@ struct StreamVerdict final {
   std::uint64_t records = 0;
   // Index 1 to 4 say whether that condition holds; index 0 is unused.
   bool condition[5] = {false, true, true, true, true};
+  // The stream says it is a light one (stream_begin of version 2): it holds the
+  // outside inputs and no step.
+  bool light = false;
   // At most a few per stream, each starting with the condition it breaks.
   std::vector<std::string> failures;
 
-  [[nodiscard]] bool whole() const noexcept {
+  // Conditions 1 to 4 hold for what the stream says it holds.
+  [[nodiscard]] bool sound() const noexcept {
     return condition[1] && condition[2] && condition[3] && condition[4];
   }
+  // The same, and what it holds is the control flow: never a light stream.
+  [[nodiscard]] bool whole() const noexcept { return sound() && !light; }
 };
 
 struct VerifyReport final {
@@ -51,6 +57,15 @@ struct VerifyReport final {
   [[nodiscard]] std::uint64_t whole_streams() const noexcept;
   // Every stream whole and nothing missing from the recording as a whole.
   [[nodiscard]] bool complete() const noexcept;
+  [[nodiscard]] std::uint64_t light_streams() const noexcept;
+  // Nothing missing and every stream sound, with at least one light stream: the
+  // outside inputs are recorded and the steps are not. Whether a value was
+  // marked as not held is for the decoder to say, which does not run here.
+  [[nodiscard]] bool inputs_only() const noexcept;
+
+ private:
+  // What `complete` and `inputs_only` share.
+  [[nodiscard]] bool nothing_missing() const noexcept;
 };
 
 // `browser_status_path` is the file the browser writes (BrowserStatus), or empty.

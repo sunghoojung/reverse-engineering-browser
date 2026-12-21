@@ -163,7 +163,7 @@ console.log('PASS native Wasm launch is explicit opt-in, category-gated, and com
 {
   const labels = section('# Labels for the session context; they enable nothing in the backend.', '# The session header says');
   const run = variables => {
-    const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off;
+    const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off; light_recording_state=off;
       native_wasm_dispatch=0; native_wasm_call_indirect=0; native_wasm_samples_per_function=; native_wasm_samples_per_indirect_site=;
       native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; js_dispatch_left_out=0; js_dispatch_workers=off; ${variables}; ${labels}
 printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
@@ -177,6 +177,9 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     'a complete recording is labeled, and its folder named for capture clear, only once the launcher verified the browser');
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; complete_recording=1'), ['--session-request-content'],
     'the setting alone names no recording folder');
+  assert.deepEqual(run('capture_request_content=1; light_recording_state=on'),
+    ['--session-request-content', '--session-light-recording', '--recording-directory', '/session/recording'],
+    'a light recording is labeled as one, never as a complete one');
   // The Wasm sampling labels name the streams and the allowances and filters
   // the launcher passes Brave, counted rather than listed.
   const quiet = 'capture_request_content=0';
@@ -241,12 +244,19 @@ printf '%s\\n' "${'${brave_arguments[@]-}'}"`], {encoding:'utf8'});
   // The recorder's socket goes with the switch and nowhere else: a Brave that has no recorder is given neither.
   assert.deepEqual(run('capture_request_content=1; complete_recording_state=on'),
     ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
+  // A light recording asks for the same rings with the same switch: the V8 flag says what is written to them.
+  assert.deepEqual(run('capture_request_content=1; complete_recording_state=off; light_recording_state=on'),
+    ['--reb-capture-request-content', '--reb-complete-recording', '--reb-recorder-socket=/recorder.sock']);
   const summary = section('if [[ "${complete_recording_state}" == on ]]; then\n  echo "Complete recording: on', 'if [[ "${request_stacks_state}" == browser_unsupported ]]');
-  const say = (state, embedded) => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
-embedded_session=${embedded}; complete_recording_state=${state}; ${summary}`], {encoding:'utf8'});
+  const say = (state, embedded, light = 'off') => spawnSync(shell, ['-c', `set -eu; ${section('switch_hint() {', 'echo "Origin Trace live session')}
+embedded_session=${embedded}; complete_recording_state=${state}; light_recording_state=${light}; ${summary}`], {encoding:'utf8'});
   const on = say('on', 0);
   assert.equal(on.status, 0, on.stderr);
   assert.match(on.stdout, /Complete recording: on for this session; the page runs much slower, a script can notice that, and a busy page can fill the disk\. Only for a target you own or are authorized to test/);
+  const light = say('off', 0, 'on');
+  assert.equal(light.status, 0, light.stderr);
+  assert.match(light.stdout, /^Light recording: on for this session; it stores the page's outside inputs and not its steps/);
+  assert.doesNotMatch(light.stdout, /Complete recording/);
   // A session without the experiment prints what it printed before it existed: not a line about it, and
   // not a key for it on the switches line.
   for (const embedded of [0, 1]) {
@@ -255,14 +265,15 @@ embedded_session=${embedded}; complete_recording_state=${state}; ${summary}`], {
     assert.equal(off.stdout, '', 'the summary says nothing of a complete recording that is off');
   }
   const switchesLine = section('echo "Native switches:', 'echo "Wasm sample budgets:');
-  const switchesWith = (state, workers = 'off') => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; js_dispatch_workers=${workers}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
+  const switchesWith = (state, {light = 'off', workers = 'off'} = {}) => spawnSync(shell, ['-c', `set -e; complete_recording_state=${state}; light_recording_state=${light}; js_dispatch_workers=${workers}; native_debugger=0; ${switchesLine}`], {encoding:'utf8'});
   const switchesOff = switchesWith('off');
   assert.equal(switchesOff.status, 0, switchesOff.stderr);
   assert.match(switchesOff.stdout, /native_debugger=0\n$/);
   assert.doesNotMatch(switchesOff.stdout, /complete_recording/, 'the switches line gains no key while the experiment is off');
   assert.match(switchesWith('on').stdout, / native_debugger=0 complete_recording=1\n$/);
   assert.doesNotMatch(switchesOff.stdout, /js_dispatch_workers/, 'a session without dispatch sites names no worker state');
-  assert.match(switchesWith('off', 'browser_unsupported').stdout, / js_dispatch=0 js_dispatch_workers=browser_unsupported js_invocation=/);
+  assert.match(switchesWith('off', {workers: 'browser_unsupported'}).stdout, / js_dispatch=0 js_dispatch_workers=browser_unsupported js_invocation=/);
+  assert.match(switchesWith('off', {light: 'on'}).stdout, / native_debugger=0 light_recording=1\n$/);
   console.log('PASS complete recording reaches Brave only as the launcher\'s verified state, and the summary says what it costs when it is on and nothing when it is off');
 }
 
@@ -926,6 +937,41 @@ ${recorder('analyzer').split('\n').slice(1).join('\n')}`, {mode:0o755});
   const askedNot = await launchWith(releaseWithout.executable, switches.packaged);
   assert.deepEqual(completeScans(askedNot), []);
   assert.doesNotMatch(askedNot.stderr, /complete recording/i);
+
+  // A light recording needs the same recorder and a V8 flag of its own. A V8 that knows only the full stream is
+  // refused by that flag's name, and the session takes no Wasm samples.
+  const lightSwitches = {...completeSwitches, REB_COMPLETE_RECORDING:'0', REB_LIGHT_RECORDING:'1', REB_NATIVE_REQUEST_STACKS:'0'};
+  const lightFlags = ['--reb-ignore-debugger-statements', '--reb-recording-inputs', '--code-cache-source-hash-sha256'];
+  const lightNames = [...completeNames, 'reb_recording_inputs'];
+  settings['--reb-recording-inputs'] = ['REB_LIGHT_RECORDING=1', 'REB_LIGHT_RECORDING=0'];
+  settings['--code-cache-source-hash-sha256'] = settings['--reb-recording-inputs'];
+  const lightWith = await braveApp({framework: [...lightNames, completeName]});
+  const lightResult = await launchWith(lightWith.executable, lightSwitches);
+  accepted(lightResult, lightFlags, lightWith.framework);
+  assert.deepEqual(completeScans(lightResult), [completeScan(lightWith.framework)]);
+  refused(await launchWith(releaseWith.executable, lightSwitches),
+    undefinedCause(releaseWith.executable, releaseWith.framework, ['--reb-recording-inputs']));
+  const lightNoRecorder = await braveApp({framework: lightNames});
+  refused(await launchWith(lightNoRecorder.executable, lightSwitches), completeCause(lightNoRecorder.executable)
+    .replace('record completely', 'record its inputs').replace('without complete recording (REB_COMPLETE_RECORDING=0)',
+      'without light recording (REB_LIGHT_RECORDING=0)'));
+  settings['--code-cache-source-hash-sha256'] = settings['--reb-recording'];
+  const noSamples = `${prefix}REB_LIGHT_RECORDING takes no Wasm samples, which would slow the page it is to leave near its own ` +
+    'speed: leave the REB_NATIVE_WASM switches unset. A replay of the recording has every step.';
+  const lightContent = `${prefix}REB_LIGHT_RECORDING keeps request content, so it cannot start with ` +
+    'REB_CAPTURE_REQUEST_CONTENT=0 or a category mask without Network and Artifact (1280).';
+  for (const [options, cause] of [
+    [{REB_COMPLETE_RECORDING:'1'}, `${prefix}REB_COMPLETE_RECORDING and REB_LIGHT_RECORDING name two different recordings of one session. Set one of them.`],
+    [{REB_CAPTURE_REQUEST_CONTENT:'0'}, lightContent],
+    [{REB_CAPTURE_CATEGORY_MASK:'512'}, lightContent],
+    ...['1280', '1281'].map(mask => [{REB_CAPTURE_CATEGORY_MASK:mask},
+      `${prefix}REB_LIGHT_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset.`]),
+    [{REB_NATIVE_WASM_DISPATCH:'1'}, noSamples],
+    [{REB_NATIVE_WASM_CALL_INDIRECT:'1'}, noSamples],
+    [{REB_LIGHT_RECORDING:'yes'}, `${prefix}REB_LIGHT_RECORDING must be 0 or 1.`],
+  ]) {
+    misconfigured(await launchWith(lightWith.executable, {...lightSwitches, ...options}), cause);
+  }
   // What complete recording implies is on whatever the mask or the inherited switches say, so a
   // setting that would narrow it is refused rather than started as a lesser recording.
   const allowlist = join(dirname(releaseWith.executable), 'module-allowlist');

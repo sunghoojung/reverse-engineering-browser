@@ -66,11 +66,23 @@ pub struct Options {
     /// The launcher started this session as a complete recording, which keeps
     /// request content and so cannot be named without it. Passed only after
     /// the launcher found the browser defines the switch.
-    #[arg(long, requires = "session_request_content")]
+    #[arg(
+        long,
+        requires = "session_request_content",
+        group = "session_recording"
+    )]
     pub session_complete_recording: bool,
-    /// This session's complete recording folder. `capture clear` removes it, and
+    /// The launcher started this session as a light recording: the outside
+    /// inputs and no step. Never beside the one above (they are one group).
+    #[arg(
+        long,
+        requires = "session_request_content",
+        group = "session_recording"
+    )]
+    pub session_light_recording: bool,
+    /// This session's recording folder, of either kind. `capture clear` removes it, and
     /// refuses while its recorder runs; see `recording_clear`.
-    #[arg(long, requires = "session_complete_recording")]
+    #[arg(long, requires = "session_recording")]
     pub recording_directory: Option<PathBuf>,
     /// The Wasm sampling the launcher passed to Brave: each stream that
     /// records, the per-function and per-site allowances it named, and how

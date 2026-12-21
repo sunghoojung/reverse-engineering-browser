@@ -194,9 +194,9 @@ it.
   `WebAssembly.validate` or `new WebAssembly.Module` is retained even when no
   module resulted. A module is the code V8 ran; the bytes of a refused call are
   data the page chose to hand to a decoder. V8's error text for such a call is
-  kept beside it. In a complete recording a thread of the page may wait up to 3
-  seconds for the browser to take a text, and the session says so if it gives
-  up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
+  kept beside it. In a complete or light recording a thread of the page may
+  wait up to 3 seconds for the browser to take a text, and the session says so
+  if it gives up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
 - Standalone probes remain inactive without an enabled session. Enabled artifact
   capture retains raw source URLs locally; metadata is not necessarily secret-free.
 - With Network capture on, every native request records its body's length,
@@ -326,6 +326,23 @@ it.
   [Native recording stream](protocol/native-recording-stream-v1.md). The rules
   for turning it on are under
   [Observation and experiments](#observation-and-experiments).
+- A light recording (`REB_LIGHT_RECORDING=1`, off by default, only beside
+  request content, never together with a complete recording) is sensitive
+  capture under the same rules as a complete recording: the same consent, only
+  owned or authorized targets, never passive observation, and the same file,
+  clear, export and disk rules. It holds the text of the scripts a replay needs,
+  copies of the captured events and every value that crosses between the page's
+  code and the browser or the machine, in both directions, Wasm module bytes
+  included, but not the steps. A page thread may wait for the recorder, and for
+  the browser to take a script's text, for the same bounded times. A script can
+  notice slower calls into the browser, and that no `WeakRef` target is released
+  and no finalization callback runs while the recording runs. It is turned on
+  for one session by `REB_LIGHT_RECORDING=1` for `make live`, or
+  `light_recording` for an agent's `start_live_session` or
+  `reb-api session start`, and is never inherited there.
+  The start panel does not offer it. The title bar says **Light recording**, and
+  `get_session_context` reports it. A browser without the recorder or the V8
+  flag refuses the start.
 - Enable sensitive capture only when the authorization for that session
   specifically covers the data being collected. Keep the capture bounded, audit
   the action, and document new capture paths, their limits and explicit export-copy checks.

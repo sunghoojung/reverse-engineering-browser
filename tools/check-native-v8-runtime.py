@@ -224,6 +224,16 @@ TEST_NAMES = [
     "test-reb-replay-values/RebReplayFindsAnAlteredInputThatChangesNoDecision",
     "test-reb-replay-values/RebReplayReadsAWasmMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayCostOfReadingADispatch",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipCountsInsteadOfCalling",
+    "test-reb-wasm-dispatch-skip/RebWasmNoSkipCallsEveryTime",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneInstruction",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipKeepsTheSameRecords",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipReturnCallIndirect",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipPreservesLiveValues",
+    "test-reb-wasm-dispatch-skip/RebWasmGuestCaptureIsNeverSkipped",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipRefusesWrongUse",
+    "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneIsolate",
+    "test-reb-wasm-dispatch-skip/RebWasmSkippedDispatchCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -481,6 +491,7 @@ def check_every_listed_test_file_runs():
     for patch_name, test_file, least in (
         ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
+        ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")
@@ -488,7 +499,7 @@ def check_every_listed_test_file_runs():
         section = patch[start:end if end >= 0 else len(patch)]
         written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
         assert len(written) > least, written
-        listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(test_file + "/")}
+        listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(Path(test_file).name + "/")}
         assert written == listed, (sorted(written - listed), sorted(listed - written))
 
 

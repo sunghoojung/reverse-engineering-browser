@@ -925,6 +925,50 @@ index 249c6c5..cee1f8b 100644
  // The debugger restarts |frame|, which the unwinder removes without a handler.
  // Records its unwind with the restart flag. Does nothing for other frames.
  void RebRecordRestart(Isolate* isolate, StackFrame* frame);
+diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
+index 40e9b04..99ad73d 100644
+--- a/src/wasm/wasm-reb-recording.cc
++++ b/src/wasm/wasm-reb-recording.cc
+@@ -135,7 +135,11 @@ void Sha256Block(uint32_t state[8], const uint8_t* block) {
+ 
+ }  // namespace
+ 
+-bool Recording(Isolate* isolate) { return isolate->reb_recorder().active(); }
++// A light recording (--reb-recording-inputs) has a recorder too, and holds no
++// step of Wasm: its modules cross as inputs.
++bool Recording(Isolate* isolate) {
++  return v8_flags.reb_recording && isolate->reb_recorder().active();
++}
+ 
+ uint64_t FunctionReference(uint64_t instance_number, uint64_t function_index) {
+   CHECK_GE(instance_number, 1u);
+@@ -170,7 +174,7 @@ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]) {
+ void RegisterInstance(Isolate* isolate, Tagged<WasmTrustedInstanceData> data,
+                       const std::vector<uint64_t>& imports) {
+   RebRecorder& recorder = isolate->reb_recorder();
+-  if (!recorder.active()) return;
++  if (!Recording(isolate)) return;
+   CHECK_EQ(data->reb_instance_number(), 0u);
+   NativeModule* native_module = data->native_module();
+   bool is_new = false;
+@@ -357,7 +361,7 @@ void RecordResume(Isolate* isolate, const void* stack) {
+ void RecordCallee(Address implicit_arg, uint32_t target) {
+   Isolate* isolate = Isolate::Current();
+   RebRecorder& recorder = isolate->reb_recorder();
+-  if (!recorder.active()) return;
++  if (!Recording(isolate)) return;
+   DisallowGarbageCollection no_gc;
+   Tagged<TrustedObject> arg =
+       UncheckedCast<TrustedObject>(Tagged<Object>(implicit_arg));
+@@ -395,7 +399,7 @@ void NextWordOfCurrentIsolate() {
+ }
+ 
+ UnwindState::UnwindState(Isolate* isolate)
+-    : isolate_(isolate), active_(isolate->reb_recorder().active()) {}
++    : isolate_(isolate), active_(Recording(isolate)) {}
+ 
+ void UnwindState::FlushRun() {
+   if (run_ == 0) return;
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
 index b3b7690..46ad2e7 100644
 --- a/test/cctest/test-reb-light-recording.cc

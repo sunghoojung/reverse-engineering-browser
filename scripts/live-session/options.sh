@@ -106,6 +106,12 @@ readonly native_debugger="${REB_NATIVE_DEBUGGER:-0}"
 # storing more would leave less free than the artifact receiver's reserve
 # (artifact_disk_reserve_mib above), so one reserve covers both.
 readonly complete_recording="${REB_COMPLETE_RECORDING:-0}"
+# Light recording (protocol/native-recording-stream-v1.md, "The light stream"):
+# the same recorder and the same waiting, but V8 stores only what comes in from
+# outside the page's code and none of its steps, so it keeps its optimizing
+# compilers. A replay adds the steps later. Off unless a session names it, never
+# together with a complete recording, and for the same targets only.
+readonly light_recording="${REB_LIGHT_RECORDING:-0}"
 capture_canvas_images="${REB_CAPTURE_CANVAS_IMAGES:-}"
 # Raw request paths, queries and bounded request bodies (native-network-v2.md).
 # Body length, type and digest are recorded whenever Network capture is on.
@@ -163,9 +169,14 @@ mask_default() {
 implied_default() {
   if [[ "${complete_recording}" == 1 ]]; then echo 1; else mask_default "$1"; fi
 }
+# Wasm dispatch samples slow the code they watch many times over, so a light
+# recording, which exists to leave the page near its own speed, has none.
+wasm_default() {
+  if [[ "${light_recording}" == 1 && "${complete_recording}" != 1 ]]; then echo 0; else implied_default 1536; fi
+}
 # Wasm dispatch needs VM (512) and Artifact (1024).
-native_wasm_dispatch="${native_wasm_dispatch:-$(implied_default 1536)}"
-native_wasm_call_indirect="${native_wasm_call_indirect:-$(implied_default 1536)}"
+native_wasm_dispatch="${native_wasm_dispatch:-$(wasm_default)}"
+native_wasm_call_indirect="${native_wasm_call_indirect:-$(wasm_default)}"
 native_wasm_every_record="${native_wasm_every_record:-$([[ "${complete_recording}" == 1 ]] && echo 1 || echo 0)}"
 # Request stacks need Network (256) and Artifact (1024). The default is dropped,
 # with a launch log line, by a Brave that predates the flag; an explicit 1
@@ -434,7 +445,28 @@ fi
 if [[ "${complete_recording}" != 0 && "${complete_recording}" != 1 ]]; then
   fail_live_session 2 "REB_COMPLETE_RECORDING must be 0 or 1."
 fi
+if [[ "${light_recording}" != 0 && "${light_recording}" != 1 ]]; then
+  fail_live_session 2 "REB_LIGHT_RECORDING must be 0 or 1."
+fi
+# What the session's recorder stores: off, complete (every step) or light (the
+# outside inputs alone). Everything that only needs to know whether there is a
+# recorder reads this.
+recording_mode=off
+if [[ "${light_recording}" == 1 ]]; then
+  recording_mode=light
+  if [[ "${complete_recording}" == 1 ]]; then
+    fail_live_session 2 "REB_COMPLETE_RECORDING and REB_LIGHT_RECORDING name two different recordings of one session. Set one of them."
+  fi
+  if [[ "${capture_request_content}" != 1 ]]; then
+    fail_live_session 2 "REB_LIGHT_RECORDING keeps request content, so it cannot start with REB_CAPTURE_REQUEST_CONTENT=0 or a category mask without Network and Artifact (1280)."
+  fi
+  if [[ "${native_wasm_dispatch}${native_wasm_call_indirect}${native_wasm_every_record}" != 000 ||
+        -n "${native_wasm_samples_per_function}${native_wasm_samples_per_indirect_site}${native_wasm_function_allow}${native_wasm_function_deny}${native_wasm_module_allowlist}" ]]; then
+    fail_live_session 2 "REB_LIGHT_RECORDING takes no Wasm samples, which would slow the page it is to leave near its own speed: leave the REB_NATIVE_WASM switches unset. A replay of the recording has every step."
+  fi
+fi
 if [[ "${complete_recording}" == 1 ]]; then
+  recording_mode=complete
   for complete_implied in REB_CAPTURE_REQUEST_CONTENT:"${capture_request_content}" \
       REB_NATIVE_REQUEST_STACKS:"${native_request_stacks}" \
       REB_NATIVE_WASM_DISPATCH:"${native_wasm_dispatch}" \
@@ -451,3 +483,4 @@ if [[ "${complete_recording}" == 1 ]]; then
     fail_live_session 2 "REB_COMPLETE_RECORDING records every category, so REB_CAPTURE_CATEGORY_MASK must be 4095 or unset."
   fi
 fi
+readonly recording_mode

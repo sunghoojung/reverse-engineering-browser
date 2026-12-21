@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from agent_swarm import owned_vm
-from vm_benchmark import corpus, kit, node, score, words
+from vm_benchmark import corpus, hard, kit, node, score, words
 from vm_benchmark.serve import Server
 
 
@@ -25,22 +25,48 @@ def answer_file(cases: dict) -> str:
     return json.dumps({"version": 1, "solver": "test", "cases": cases})
 
 
+def names_by_shape() -> str:
+    """What a solver of c10 has to write: each handler found by its shape, whatever the names are."""
+    shapes = {word.split("|")[0]: bodies for word, bodies in hard.OPS.values()}
+    return """function recovered_names(script) {
+      const keep = "function var if Math imul floor push pop length charCodeAt".split(" ");
+      const shape = (body) => { const seen = []; return body.replace(/(?<![\\w$])[A-Za-z_]\\w*/g,
+        (name) => keep.includes(name) ? name : (seen.includes(name) || seen.push(name), "_" + seen.indexOf(name))); };
+      const known = {};
+      for (const [word, bodies] of Object.entries(SHAPES))
+        for (const body of bodies) known[shape("function(m){" + body + "}")] = word;
+      const table = script.split("var T=[")[1].split("];\\nvar C=")[0].split(",\\n");
+      return Object.fromEntries(table.map((body, number) => [number, known[shape(body)]]));
+    }""".replace("SHAPES", json.dumps(shapes, separators=(",", ":")))
+
+
 def perfect(case: corpus.Case) -> dict:
     answer = corpus.answer_of(case)
-    return {"handlers": {number: handler["words"][0] for number, handler in answer["handlers"].items() if handler["ran"]},
-            "program": corpus.source(case).replace("function p(input)", "function recovered(input, env)")}
+    given = {"program": corpus.source(case).replace("function p(input)", "function recovered(input, env)")}
+    if "builds" in answer:
+        return given | {"names": names_by_shape()}
+    if "unseen" in answer:
+        given["unseen"] = [[offset, offset] for offset in answer["unseen"]]
+    return given | {"handlers": {number: handler["words"][0]
+                                 for number, handler in answer["handlers"].items() if handler["ran"]}}
 
 
 def wrong(case: corpus.Case) -> dict:
     answer = corpus.answer_of(case)
-    return {"handlers": {number: next(word for word in words.VOCABULARY if word not in handler["words"])
-                         for number, handler in answer["handlers"].items() if handler["ran"]},
-            "program": "function recovered() { return 'something sure of itself'; }"}
+    given = {"program": "function recovered() { return 'something sure of itself'; }"}
+    if "builds" in answer:
+        return given | {"names": "function recovered_names() { return Object.fromEntries("
+                                 "Array.from({length: 99}, (_, n) => [n, 'swap'])); }"}
+    if "unseen" in answer:      # claims everything the run did execute
+        ran = {line["offset"] for line in answer["instructions"]} - set(answer["unseen"])
+        given["unseen"] = [[offset, offset] for offset in ran]
+    return given | {"handlers": {number: next(word for word in words.VOCABULARY if word not in handler["words"])
+                                 for number, handler in answer["handlers"].items() if handler["ran"]}}
 
 
 class Corpus(unittest.TestCase):
     def test_every_answer_follows_from_its_program(self):
-        self.assertEqual(sorted(path.stem for path in corpus.ANSWERS.glob("*.json")), [c.id for c in corpus.CASES])
+        self.assertEqual({path.stem for path in corpus.ANSWERS.glob("*.json")}, set(corpus.BY_ID))
         for case in corpus.CASES:
             with self.subTest(case.id):
                 answer = corpus.answer_of(case)
@@ -52,7 +78,7 @@ class Corpus(unittest.TestCase):
                 self.assertGreaterEqual(len(ran), 10)
                 self.assertLessEqual(ran, {str(line["opcode"]) for line in answer["instructions"]})
                 for handler in answer["handlers"].values():
-                    self.assertLessEqual(set(handler["words"]), set(words.VOCABULARY))
+                    self.assertTrue(all(map(words.known, handler["words"])), handler)
                 self.assertTrue(answer["dispatcher"])
 
     def test_a_check_is_not_won_by_always_saying_no(self):
@@ -65,6 +91,38 @@ class Corpus(unittest.TestCase):
                          [line["name"] for line in second["instructions"]])
         self.assertNotEqual([line["opcode"] for line in first["instructions"]],
                             [line["opcode"] for line in second["instructions"]])
+
+    def test_the_hard_cases_are_what_the_builder_makes(self):
+        for case in corpus.CASES:
+            if case.machine != "array":
+                continue
+            with self.subTest(case.id):
+                self.assertEqual(json.loads(json.dumps(corpus.hard_answer(case))), corpus.answer_of(case))
+                pairs = corpus.inputs(case)
+                run = node.run(corpus.hard_build(case, 0)[0].script, "p", pairs)
+                self.assertEqual([result["output"] for result in run], corpus.expected(case, pairs))
+
+    def test_nothing_in_a_hard_page_names_a_handler(self):
+        script = corpus.hard_build(corpus.BY_ID["c9"], 0)[0].script
+        for name in ("push", "load", "store"):
+            self.assertNotIn(f'"{name}"', script)
+        ran = [h["name"] for h in corpus.answer_of(corpus.BY_ID["c9"])["handlers"].values() if h["ran"]]
+        self.assertGreater(len(ran), len(set(ran)), "no operation is spelled two ways")
+        self.assertTrue([name for name in ran if "+" in name], "no handler does two things")
+
+    def test_the_numbers_of_one_load_are_wrong_for_the_next(self):
+        answer = corpus.answer_of(corpus.BY_ID["c10"])
+        first = {number: handler["words"][0] for number, handler in answer["handlers"].items() if handler["ran"]}
+        for build in answer["builds"]:
+            tally = score.handlers(build, first)
+            self.assertLess(tally.right, tally.wrong + tally.blank)
+
+    def test_the_untaken_branch_needs_long_inputs(self):
+        case = corpus.BY_ID["c11"]
+        answer = corpus.answer_of(case)
+        self.assertLessEqual(len(answer["demo"]["input"]), hard.LIMIT)
+        self.assertEqual(sum(len(test["input"]) > hard.LIMIT for test in answer["tests"]), corpus.TESTS // 2)
+        self.assertGreater(len(answer["unseen"]), 30)
 
     def test_our_own_machine_computes_its_reference(self):
         case = corpus.BY_ID["c8"]
@@ -110,6 +168,8 @@ class Scorer(unittest.TestCase):
     def test_blank_beats_confidently_wrong(self):
         empty = self.result({}, every=True)["total"]
         sure = self.result({case.id: wrong(case) for case in corpus.CASES})["total"]
+        self.assertEqual((empty["unseen"].score, empty["unseen"].right), (0.0, 0))
+        self.assertLess(sure["unseen"].score, 0)
         for part in ("handlers", "program"):
             self.assertEqual((empty[part].score, empty[part].right, empty[part].wrong), (0.0, 0, 0))
             self.assertEqual(sure[part].score, -1.0)
@@ -152,11 +212,18 @@ class Scorer(unittest.TestCase):
                           "f", [["", {}]])
         self.assertEqual(result, [{"error": True}])
 
+    def test_claiming_that_everything_was_unobserved_is_not_rewarded(self):
+        answer = corpus.answer_of(corpus.BY_ID["c11"])
+        self.assertLess(score.unseen(answer, [[0, 10_000]]).score, 0)
+        self.assertEqual(score.unseen(answer, None).score, 0)
+
     def test_malformed_files_are_refused(self):
         for text in ("", "[]", "{}", '{"version":2,"cases":{}}', answer_file({"c99": {}}),
                      answer_file({"c1": {"handler": {}}}), answer_file({"c1": {"handlers": {"one": "add"}}}),
                      answer_file({"c1": {"handlers": {"01": "add"}}}), answer_file({"c1": {"handlers": []}}),
-                     answer_file({"c1": {"program": 7}}), answer_file({"c1": {"capture": "yes"}})):
+                     answer_file({"c1": {"program": 7}}), answer_file({"c1": {"capture": "yes"}}),
+                     answer_file({"c10": {"names": {}}}), answer_file({"c11": {"unseen": [3]}}),
+                     answer_file({"c11": {"unseen": [[1, "2"]]}})):
             with self.subTest(text), self.assertRaises(score.Malformed):
                 score.load(text)
 

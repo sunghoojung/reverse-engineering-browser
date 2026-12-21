@@ -14,13 +14,13 @@ import sys
 def open_session(session: Path, backend: Path) -> int:
     if not (session / "events.jsonl").is_file():
         raise RuntimeError(f"{session} holds no events.jsonl")
-    endpoint = session.parent / "endpoint"
+    endpoint = session.parent / f"{session.name}.endpoint"
     endpoint.unlink(missing_ok=True)
     command = [str(backend), "--port", "0", "--endpoint-file", str(endpoint),
                "--store", str(session / "events.jsonl"), "--trace-store", str(session / "origin-trace.jsonl"),
                "--signal-store", str(session / "request-signals.jsonl"), "--artifacts", str(session / "artifacts"),
-               "--api-collection", str(session.parent / "api-collection.json"),
-               "--local-analyst", str(session.parent / "analyst.json")]
+               "--api-collection", str(session.parent / f"{session.name}.api-collection.json"),
+               "--local-analyst", str(session.parent / f"{session.name}.analyst.json")]
     if (session / "recording").is_dir():
         command += ["--session-complete-recording", "--recording-directory", str(session / "recording")]
     print(f"endpoint file: {endpoint} (press Ctrl+C to stop)", flush=True)

@@ -1,8 +1,8 @@
 # VM benchmark
 
 How well does an agent with our tools take apart a virtual machine in a page?
-Eight small programs of ours run in machines, most of them made by other
-people's tools. A solver gets a stored session and hands back one file. The
+Eleven small programs of ours run in machines, most of the first eight made by
+other people's tools. A solver gets a stored session and hands back one file. The
 score is the same for every solver.
 
 ```sh
@@ -40,6 +40,9 @@ sandbox, so check its commands afterwards.
 | c6 | Lua 5.4 in Wasm | loop with a branch | As c5 |
 | c7 | Lua 5.4 in Wasm | cipher | The same program as c2 on another machine |
 | c8 | our own (`agent_swarm/owned_vm.py`) | loop | Control: handlers in a table among 160 unrelated functions |
+| c9 | our own array machine (`hard.py`) | checksum with a branch | No handler names anywhere, random identifiers, two or three spellings of one operation, handlers that do two |
+| c10 | the same, loaded twice | small mix | Handler numbers, operand key and identifiers change with every load; the answer is a function that names the handlers of three builds never served |
+| c11 | the same | ten rounds a character, four more for inputs over 16 | About 190 instructions, and the captured run never takes the long branch |
 
 The program of each case is in `programs/`; the answers are in `answers/`, made
 by `build` from those programs and the tools' own opcode tables and chunks.
@@ -54,6 +57,7 @@ That build has no complete recording and none of the newer JavaScript probes.
 | c1 to c4 | The scripts, the request and its body, request stacks, the decoded program bytes (`atob`); c4 also the property read. No record of which handler ran |
 | c5 to c7 | The scripts, the module, the request and its body, every `br_table` and `call_indirect` choice |
 | c8 | The same without `br_table` choices: it dispatches by `call_indirect` |
+| c9 to c11 | The script and the request and its body; c10 has two sessions. No record of which handler ran |
 
 ## The score
 
@@ -64,7 +68,9 @@ Each prints:
 1. **Handlers**: right, wrong and blank out of those the program ran. The score
    is (right - wrong) / all, so blank is 0 and confidently wrong is -1.
 2. **Program**: the same, over 24 inputs the solver never saw.
-3. **Capture**: whether the solver's trust call matches the recorder's verdict.
+3. **Unseen** (c11): the instructions the captured run did not execute that the
+   solver names, less those it names that did run.
+4. **Capture**: whether the solver's trust call matches the recorder's verdict.
    `not measurable yet` where the browser cannot record.
 
 ## Baseline
@@ -78,10 +84,17 @@ each, v0.6.0 Brave, a kit folder, no command seen to leave it.
 | c5 | 16/16, after the key was fixed to leave out the `JMP` it could not see | 24/24 | 3 to 4 minutes |
 | c2 | 17/17, after `host_call` was accepted for a call that only reaches the browser | 24/24 | 3 minutes |
 
-**These cases are too easy to show whether a tool change helps.** The c2 solver
+**c1 to c8 are too easy to show whether a tool change helps.** The c2 solver
 read the handler names from the obfuscated machine's own decrypted string table,
 and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
 estimates, not measured. It is one run of each, so it says nothing about spread.
+
+c9 to c11 were added after that pilot and no solver has run them, so nothing
+says yet that they are hard. Their machines are small and readable JavaScript.
+What should cost a solver time is not the names but the work: telling spellings
+apart and splitting double handlers (c9), writing code that reads a machine
+rather than a list of numbers (c10), and disassembling a long program while
+keeping track of what was never seen (c11).
 
 ## What it cannot judge
 
@@ -91,7 +104,7 @@ estimates, not measured. It is one run of each, so it says nothing about spread.
 - **Recognition against analysis.** Lua's opcode order and js-virtualizer's
   source are public. A model that knows them scores without working them out.
   c2 and c3 shuffle the numbers, Lua does not.
-- **Whether a handler ran.** js-virtualizer and our machine are traced. For Lua it
+- **Whether a handler ran.** js-virtualizer and our machines are traced. For Lua it
   is every instruction in the compiled program, less those a successful run
   skips.
 - **How the program was recovered.** The 4,000 character limit and the sandbox

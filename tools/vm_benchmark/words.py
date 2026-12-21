@@ -49,6 +49,11 @@ FORPREP:loop_prepare TFORPREP:loop_prepare TFORCALL:loop_step|call TFORLOOP:loop
 CLOSURE:new_object VARARG:other VARARGPREP:other""")
 
 
+def known(word: str) -> bool:
+    """One word, or `a+b` for a handler that does two operations."""
+    return all(part in VOCABULARY for part in word.split("+"))
+
+
 def owned(name: str) -> tuple[str, ...]:
     """The words for a handler of our own machine (tools/agent_swarm/owned_vm.py)."""
     base = name.removesuffix("_const")

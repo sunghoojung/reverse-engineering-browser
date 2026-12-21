@@ -42,6 +42,7 @@ mod vm_analysis;
 mod vm_lexical;
 mod vm_workspace;
 mod wasm_analysis;
+mod wasm_annotations;
 mod wasm_inspection;
 mod wasm_names;
 mod wasm_runs;

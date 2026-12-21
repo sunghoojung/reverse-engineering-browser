@@ -21,6 +21,8 @@ enum StoredEvidenceBackendChecks {
     for route in StoredEvidenceBackend.getRoutes { precondition(StoredEvidenceBackend.serves(request(route)), route) }
     precondition(StoredEvidenceBackend.serves(request("/api/events?request_id=1&limit=5")))
     precondition(StoredEvidenceBackend.serves(request("/api/native-debugger/actions", method: "POST")))
+    // Wasm names are renamed through their own store, not the native Analyst library.
+    precondition(StoredEvidenceBackend.serves(request("/api/wasm/annotations/actions", method: "POST")))
     // The workspace pages the whole catalog, and a bare list is a page of it too; the scheme handler
     // once answered the bare list with its newest records and no cursor to the rest.
     for path in ["/api/artifacts?after=0&limit=1", "/api/artifacts?artifact_id=1&limit=1", "/api/artifacts?limit=500", "/api/artifacts"] {

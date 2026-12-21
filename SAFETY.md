@@ -632,12 +632,17 @@ it.
   the same way, and is the same one consent for what the sessions it starts
   capture; `--allow-sensitive-capture` from an older configuration is accepted
   and ignored.
-- Researcher names for Wasm functions (Analyst evidence names) are joined
-  into the Wasm reads as `analyst_name` at every level, like identifiers, so
-  they go to the provider with the structural results. They are the
-  researcher's own text, at most 80 characters; do not put a captured secret
-  in a name. Request, source and VM handler names are not joined into any
-  read. See [Wasm function names](protocol/wasm-function-names-v1.md).
+- Researcher names and comments for Wasm functions are joined into the Wasm
+  reads as `analyst_name` and `analyst_comment` at every level, like
+  identifiers, so they go to the provider with the structural results. They
+  are text a researcher or an agent wrote; never put a captured value in one.
+  As a best-effort second line, a write is refused when its text looks like a
+  JSON web token, a bearer or basic credential, a cookie or authorization
+  header with a value, or a long run of encoded data. It does not catch a
+  short or word-like secret, a bare key or identifier without such a label, a
+  value split up, or one retold in words. Request, source and VM
+  handler names are not joined into any read. See
+  [Wasm annotations](protocol/wasm-annotations-v1.md).
 - The agent can instead use the researcher's own subscription. A ChatGPT
   subscription signs in through OpenAI token sharing in the researcher's
   browser; its tokens and client registration stay in the macOS Keychain and

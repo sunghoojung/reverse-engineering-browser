@@ -887,6 +887,11 @@ recorder by hand; no flag, launcher option or reader knows such a recording. The
 job log holds the answers on the lines that begin with `REB_LIGHT_`: which input
 escapes at which tier, the replays and the cost.
 
+V8 patch `0036` adds only tests, `test-reb-replay-globals`: they replay a page that
+looks at its whole global on a global built from a dump of
+[`tools/global-shape`](../../../tools/global-shape/walk.js), whose walker the patch
+holds a copy of. Change both together.
+
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the
 Wasm records of that contract (modules, instances, entries, callees, traps,
 landings, unwinds, stops, memory growth and JSPI switches). `--reb-recording`

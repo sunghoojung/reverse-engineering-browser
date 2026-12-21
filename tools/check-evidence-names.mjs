@@ -49,6 +49,8 @@ function libraryOf(emptyLibrary, files = []) {
 function storeServer(initial) {
   const server = {library: initial, calls: [], mode: 'ready', hold: null};
   server.fetcher = async (url, options = {}) => {
+    // A backend from before the Wasm annotation store.
+    if (url.startsWith('/api/wasm/')) return Response.json({error: 'Not found'}, {status: 404});
     server.calls.push({url, method: options.method ?? 'GET'});
     if (server.hold) await server.hold;
     if (options.method !== 'POST') return Response.json(server.library);

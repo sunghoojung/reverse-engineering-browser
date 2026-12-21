@@ -7,7 +7,8 @@ use super::{
 };
 use crate::{
     error::{Error, Result, check_cancelled},
-    wasm, wasm_names,
+    wasm,
+    wasm_annotations::Names,
 };
 use serde_json::Value;
 use std::{fmt::Write as _, path::Path, sync::atomic::AtomicBool};
@@ -88,7 +89,7 @@ pub(crate) fn function_graph_to<O: Out>(
     root: &Path,
     id: &str,
     function: u32,
-    analyst: Option<&wasm_names::Names>,
+    analyst: Option<&Names>,
     cancelled: &AtomicBool,
     open: impl FnOnce() -> O,
 ) -> Result<O> {
@@ -132,9 +133,20 @@ pub(crate) fn function_graph_to<O: Out>(
                     if let Some(name) = names.function(sha, function) {
                         members.push(("analyst_name", serde_json::json!(name)));
                     }
+                    if let Some(comments) = names.function_comments(sha, function) {
+                        members.push(("analyst_comments", comments));
+                    }
+                    let mut refers_to = vec![function];
+                    if names.module(sha).is_some() {
+                        refers_to.extend(referred(&body));
+                    }
                     members.push((
                         "analyst_names",
-                        names.module_member(sha, u64::from(imported) + types.len() as u64),
+                        names.module_member(
+                            sha,
+                            u64::from(imported) + types.len() as u64,
+                            &refers_to,
+                        ),
                     ));
                 }
                 let graph = Function {
@@ -161,6 +173,26 @@ pub(crate) fn function_graph_to<O: Out>(
         404,
         format!("WASM function {function} is not defined by this module"),
     ))
+}
+
+/// The functions a body names, whose researcher names its rows need. A body
+/// that stops decoding ends the list; the graph reports the error itself.
+fn referred(body: &wasmparser::FunctionBody<'_>) -> Vec<u32> {
+    use wasmparser::Operator::{Call, RefFunc, ReturnCall};
+    let mut found = Vec::new();
+    if let Ok(mut reader) = body.get_operators_reader() {
+        while let Ok(operator) = reader.read() {
+            if let Call { function_index }
+            | ReturnCall { function_index }
+            | RefFunc { function_index } = operator
+            {
+                found.push(function_index);
+            }
+        }
+    }
+    found.sort_unstable();
+    found.dedup();
+    found
 }
 
 /// One function body and what its document says around the graph.

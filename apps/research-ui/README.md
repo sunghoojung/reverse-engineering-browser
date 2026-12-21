@@ -747,9 +747,13 @@ then follows the Inspect listing (on headers and after call rows), the Graph
 title and function list, Flow cards and Details, Initiator frames and
 cross-reference rows, beside `func N` and any import, export or name-section
 name. Agents read the same names as `analyst_name` in every Wasm tool result.
-See [Wasm function names v1](../../protocol/wasm-function-names-v1.md).
+These names have their own store, which several agents can write at once; a
+name one saves appears here within the 2 s poll. **Readable** also shows an
+agent's comment on the function and on its instructions, as text. See
+[Wasm function names v1](../../protocol/wasm-function-names-v1.md) and
+[Wasm annotations v1](../../protocol/wasm-annotations-v1.md).
 
-Names survive relaunch in one non-executable `Evidence names.reb-names.json`
+The other names survive relaunch in one non-executable `Evidence names.reb-names.json`
 scratchpad in the Analyst library, written through the existing local Analyst
 routes. Each save rereads the library first; a name changed elsewhere since you
 opened the editor is shown to you instead of being overwritten. When the command

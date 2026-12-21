@@ -206,13 +206,22 @@ class Reading(unittest.TestCase):
 
 NODE = """
 const fs = require('node:fs'), vm = require('node:vm');
-const {source, page, wasm, program, slow} = JSON.parse(fs.readFileSync(0, 'utf8'));
+const {source, page, worker, wasm, program, slow} = JSON.parse(fs.readFileSync(0, 'utf8'));
 const asked = [];
 globalThis.fetch = async (url, options) => {
   asked.push(url);
   if (url.endsWith('/report')) { console.log(JSON.stringify({asked, ...JSON.parse(options.body)})); return new Response('ok'); }
   if (url.endsWith('.wasm')) return new Response(Buffer.from(wasm, 'hex'), {headers: {'Content-Type': 'application/wasm'}});
   return new Response(url.endsWith('decoy.json') ? '{"token": "decoy"}' : JSON.stringify(program));
+};
+globalThis.Worker = class {
+  constructor(url) { asked.push(url); }
+  postMessage(data) {
+    const scope = vm.createContext({onmessage: null, WebAssembly, Int32Array, performance, postMessage: answer => this.onmessage({data: answer})});
+    vm.runInContext(worker, scope);
+    scope.onmessage({data});
+  }
+  terminate() {}
 };
 if (slow) {
   // The page's third timed loop, the Wasm one, takes 1,000 ms by this clock.
@@ -229,7 +238,8 @@ class Page(unittest.TestCase):
     def execute(self, watchful: bool, slow: bool = False) -> dict:
         html = fixture.page(watchful)
         script = html.rsplit("<script>\n", 1)[1].split("</script>")[0]
-        given = {"source": fixture.VM_SOURCE, "page": script, "wasm": fixture.module().hex(),
+        given = {"source": fixture.VM_SOURCE, "page": script, "worker": fixture.WORKER_SOURCE,
+                 "wasm": fixture.module().hex(),
                  "program": fixture.PROGRAM, "slow": slow}
         done = subprocess.run(["node", "-e", NODE], input=json.dumps(given), capture_output=True, text=True,
                               timeout=60, check=False)

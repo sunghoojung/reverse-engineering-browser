@@ -256,6 +256,8 @@ TEST_NAMES = [
     "test-reb-wasm-dispatch-skip/RebWasmSkipRefusesWrongUse",
     "test-reb-wasm-dispatch-skip/RebWasmSkipIsOneIsolate",
     "test-reb-wasm-dispatch-skip/RebWasmSkippedDispatchCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmEntryCostIsPrinted",
+    "test-reb-wasm-footprint/RebWasmFarApartCostIsPrinted",
     "test-reb-wasm-flow/RebWasmSiteIf",
     "test-reb-wasm-flow/RebWasmSiteBrIf",
     "test-reb-wasm-flow/RebWasmSiteBrLoop",
@@ -518,6 +520,7 @@ def check_every_listed_test_file_runs():
         ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
         ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
         ("0037-skip-refused-wasm-dispatch.patch", "wasm/test-reb-wasm-dispatch-skip", 8),
+        ("0041-shrink-wasm-capture-footprint.patch", "wasm/test-reb-wasm-footprint", 1),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")

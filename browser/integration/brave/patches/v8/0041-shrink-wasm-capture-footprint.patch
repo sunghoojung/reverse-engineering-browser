@@ -1,0 +1,223 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index d1d569ff..c92beed7 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -293,6 +293,7 @@ v8_cluster_source_set("cctest_sources") {
+       "wasm/test-fuzzer-steps.cc",
+       "wasm/test-gc.cc",
+       "wasm/test-grow-memory.cc",
++      "wasm/test-reb-wasm-footprint.cc",
+       "wasm/test-jump-table-assembler.cc",
+       "wasm/test-liftoff-for-fuzzing.cc",
+       "wasm/test-liftoff-inspection.cc",
+diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
+new file mode 100644
+index 00000000..fb01b31e
+--- /dev/null
++++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
+@@ -0,0 +1,205 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// What Wasm dispatch capture still costs a page that keeps nothing of it: a
++// function entry, two hot instructions far apart in the code, and a worker.
++
++#include <algorithm>
++#include <chrono>
++#include <cstdint>
++#include <cstdio>
++#include <string>
++#include <vector>
++
++#include "include/v8-context.h"
++#include "include/v8-function.h"
++#include "include/v8-isolate.h"
++#include "include/v8-native-wasm-dispatch.h"
++#include "src/execution/isolate.h"
++#include "src/flags/flags.h"
++#include "src/wasm/reb-wasm-dispatch-skip.h"
++#include "test/cctest/cctest.h"
++#include "test/cctest/wasm/wasm-runner.h"
++#include "test/common/flag-utils.h"
++#include "test/common/wasm/test-signatures.h"
++#include "test/common/wasm/wasm-macro-gen.h"
++
++namespace v8::internal::wasm {
++namespace {
++
++#ifdef USE_SIMULATOR
++constexpr int32_t kSteps = 2000;
++#else
++constexpr int32_t kSteps = 50000;
++#endif
++
++template <class Run>
++double LeastNsPerStep(Run run) {
++  using Clock = std::chrono::steady_clock;
++  double least = 1e30;
++  for (int turn = 0; turn < 9; ++turn) {
++    const Clock::time_point start = Clock::now();
++    run();
++    least = std::min(
++        least,
++        std::chrono::duration<double, std::nano>(Clock::now() - start).count() /
++            kSteps);
++  }
++  return least;
++}
++
++struct DispatchFlags {
++  explicit DispatchFlags(bool on)
++      : br_table(&v8_flags.reb_wasm_br_table_dispatch, on),
++        call_indirect(&v8_flags.reb_wasm_call_indirect_dispatch, on) {}
++  FlagScope<bool> br_table;
++  FlagScope<bool> call_indirect;
++};
++
++uint64_t dispatch_calls = 0;
++bool skip_dispatch = false;
++void ObserveBrTable(v8::Local<v8::Context>, const uint8_t*, size_t, uint32_t,
++                    uint32_t, uint32_t, uint32_t, v8::WasmDirectCaller,
++                    uint32_t) {
++  ++dispatch_calls;
++  if (skip_dispatch) v8::SkipWasmDispatchSite();
++}
++void ObserveCallIndirect(v8::Local<v8::Context>, const uint8_t*, size_t,
++                         uint32_t, uint32_t, uint32_t, uint32_t,
++                         v8::WasmCallIndirectResolution, uint32_t) {
++  ++dispatch_calls;
++  if (skip_dispatch) v8::SkipWasmDispatchSite();
++}
++
++uint64_t entries = 0;
++uint64_t outermost_entries = 0;
++uint64_t exits = 0;
++void NoteEnter(bool outermost, bool, uint32_t) {
++  ++entries;
++  if (outermost) ++outermost_entries;
++}
++void NoteExit(bool) { ++exits; }
++void InstallExecution(v8::Isolate* isolate, bool on) {
++  isolate->SetWasmExecutionCallbacks(on ? &NoteEnter : nullptr,
++                                     on ? &NoteExit : nullptr, nullptr, nullptr,
++                                     nullptr);
++}
++
++void OpenWindows(uint64_t high) {
++  v8::GetWasmBrTableDispatchSkips()->window.store(high << 32);
++  v8::GetWasmCallIndirectDispatchSkips()->window.store(high << 32);
++}
++void CloseWindows() {
++  v8::GetWasmBrTableDispatchSkips()->window.store(0);
++  v8::GetWasmCallIndirectDispatchSkips()->window.store(0);
++}
++
++// acc = f(acc) once for each of n; f adds 3.
++void BuildCallLoop(WasmRunner<int32_t, int32_t>& r) {
++  TestSignatures sigs;
++  WasmFunctionCompiler& add = r.NewFunction(sigs.i_i());
++  add.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(3))});
++  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
++  r.Build({WASM_LOOP(
++               WASM_LOCAL_SET(acc, WASM_CALL_FUNCTION(add.function_index(),
++                                                      WASM_LOCAL_GET(acc))),
++               WASM_BR_IF(0, WASM_LOCAL_TEE(0, WASM_I32_SUB(WASM_LOCAL_GET(0),
++                                                            WASM_I32V_1(1))))),
++           WASM_LOCAL_GET(acc)});
++}
++
++// (module (func (export "f") (param i32) (result i32)
++//   local.get 0 i32.const 3 i32.add))
++constexpr const char kHostLoop[] =
++    "const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
++    "[0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,"
++    "10,9,1,7,0,32,0,65,3,106,11]))).exports.f;"
++    "(function run(n) { let a = 0; for (let i = 0; i < n; i++) a = f(a);"
++    "return a; })";
++
++}  // namespace
++
++// A call inside a Wasm loop, and a loop of calls from JavaScript.
++TEST(RebWasmEntryCostIsPrinted) {
++  double nested[3];
++  for (int mode = 0; mode < 3; ++mode) {
++    DispatchFlags flags(mode != 0);
++    WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++    BuildCallLoop(r);
++    v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(r.isolate());
++    InstallExecution(isolate, mode == 2);
++    entries = outermost_entries = exits = 0;
++    nested[mode] =
++        LeastNsPerStep([&] { CHECK_EQ(3 * kSteps, r.Call(kSteps)); });
++    std::printf("REB_WASM_ENTRY loop=nested mode=%d calls=%llu outermost=%llu "
++                "exits=%llu\n",
++                mode, static_cast<unsigned long long>(entries),
++                static_cast<unsigned long long>(outermost_entries),
++                static_cast<unsigned long long>(exits));
++    InstallExecution(isolate, false);
++  }
++  double host[3];
++  for (int mode = 0; mode < 3; ++mode) {
++    DispatchFlags flags(mode != 0);
++    FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, true);
++    LocalContext env;
++    v8::Isolate* isolate = env.isolate();
++    v8::HandleScope handles(isolate);
++    v8::Local<v8::Function> run = CompileRun(kHostLoop).As<v8::Function>();
++    InstallExecution(isolate, mode == 2);
++    v8::Local<v8::Value> steps = v8::Integer::New(isolate, kSteps);
++    host[mode] = LeastNsPerStep([&] {
++      CHECK_EQ(3 * kSteps, run->Call(env.local(), env->Global(), 1, &steps)
++                               .ToLocalChecked()
++                               ->Int32Value(env.local())
++                               .FromJust());
++    });
++    InstallExecution(isolate, false);
++  }
++  std::printf(
++      "REB_WASM_ENTRY_COST nested_off_ns=%.2f nested_idle_ns=%.2f "
++      "nested_session_ns=%.2f host_off_ns=%.2f host_idle_ns=%.2f "
++      "host_session_ns=%.2f\n",
++      nested[0], nested[1], nested[2], host[0], host[1], host[2]);
++  std::fflush(stdout);
++}
++
++// Two instructions 4,096 apart in one function, run in turn. A page gets them
++// by putting that many others between them.
++TEST(RebWasmFarApartCostIsPrinted) {
++  DispatchFlags flags(true);
++  WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
++  std::vector<uint8_t> body{kExprLoop, kVoidCode};
++  auto step = [&] {
++    const uint8_t bytes[] = {WASM_BLOCK(WASM_LOCAL_GET(0), kExprBrTable, 0, 0)};
++    body.insert(body.end(), std::begin(bytes), std::end(bytes));
++  };
++  step();
++  const uint8_t never[] = {WASM_I32V_1(0), kExprIf, kVoidCode};
++  body.insert(body.end(), std::begin(never), std::end(never));
++  for (int filler = 0; filler < 4095; ++filler) step();
++  body.push_back(kExprEnd);
++  step();
++  const uint8_t rest[] = {
++      WASM_BR_IF(0, WASM_LOCAL_TEE(0, WASM_I32_SUB(WASM_LOCAL_GET(0),
++                                                   WASM_I32V_1(1)))),
++      kExprEnd, WASM_I32V_1(7)};
++  body.insert(body.end(), std::begin(rest), std::end(rest));
++  r.Build(base::VectorOf(body));
++  v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(r.isolate());
++  isolate->SetWasmBrTableDispatchCallback(&ObserveBrTable);
++  OpenWindows(1u << 20);
++  skip_dispatch = true;
++  dispatch_calls = 0;
++  const double cost =
++      LeastNsPerStep([&] { CHECK_EQ(7, r.Call(kSteps)); }) / 2;
++  std::printf("REB_WASM_FAR_APART step_ns=%.2f calls=%llu of=%d\n", cost,
++              static_cast<unsigned long long>(dispatch_calls), 9 * 2 * kSteps);
++  std::fflush(stdout);
++  CloseWindows();
++  isolate->SetWasmBrTableDispatchCallback(nullptr);
++}
++
++}  // namespace v8::internal::wasm

@@ -150,7 +150,7 @@ the ordinary page:
 
 ### On the next Brave build
 
-V8 patches `0037` and `0041` and Chromium patch `0073` remove the work capture
+V8 patches `0037` and `0041` and Chromium patch `0074` remove the work capture
 does for steps it does not keep
 ([the contract](../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept)
 has the numbers of V8's own tests). The v0.6.0 browser has none of them, so the

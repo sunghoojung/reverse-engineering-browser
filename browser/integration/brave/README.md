@@ -714,7 +714,7 @@ in generated code instead of calling the runtime at every function entry and
 return. The sink decides (`SkipNativeWasmSite`, `SkipNativeWasmScope`), and
 `native_probe_transport.cc` gives it V8's windows, counters and host-call numbers
 and the IO-thread timers. Chromium patch
-`0073-follow-wasm-host-calls-by-v8s-number` removes the entry and return
+`0074-follow-wasm-host-calls-by-v8s-number` removes the entry and return
 callbacks of `0023` and starts the five-second wait at the first sample. See
 [the cost of an execution that is not kept](../../../protocol/native-wasm-dispatch-v1.md#cost-of-an-execution-that-is-not-kept).
 

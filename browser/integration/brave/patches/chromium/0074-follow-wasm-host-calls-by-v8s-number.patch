@@ -1,8 +1,8 @@
 diff --git a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-index 1796940..bf21c0e 100644
+index 402117d..c263860 100644
 --- a/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
 +++ b/third_party/blink/renderer/bindings/core/v8/v8_initializer.cc
-@@ -442,6 +442,9 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
+@@ -443,6 +443,9 @@ void CaptureCompiledScript(const v8::CompiledScript& script) {
    sink.RecordCompiledScript(compiled);
  }
  
@@ -12,7 +12,7 @@ index 1796940..bf21c0e 100644
  bool NativeWasmCallIndirectDispatchEnabled() {
    // V8 calls this before frame walking or creating handles.
    return reb::NativeProbeSink::Get().IsNativeWasmIndirectEnabled();
-@@ -515,6 +518,7 @@ void CaptureWasmCallIndirectDispatch(
+@@ -516,6 +519,7 @@ void CaptureWasmCallIndirectDispatch(
    observation.module_bytes =
        UNSAFE_BUFFERS(base::span(module_bytes, module_size));
    sink.RecordNativeWasmIndirect(observation);
@@ -20,7 +20,7 @@ index 1796940..bf21c0e 100644
  }
  
  bool NativeWasmBrTableDispatchEnabled() {
-@@ -582,6 +586,7 @@ void CaptureWasmBrTableDispatch(v8::Local<v8::Context> context,
+@@ -583,6 +587,7 @@ void CaptureWasmBrTableDispatch(v8::Local<v8::Context> context,
        document_token.GetLowForSerialization(),
        static_cast<std::uint8_t>(caller), caller_function_index,
        /*caller_observed=*/true);
@@ -28,7 +28,7 @@ index 1796940..bf21c0e 100644
  }
  
  // Epoch invalidation reaches isolates not entered during configuration.
-@@ -1166,10 +1171,6 @@ std::uint8_t PollNativeWasmExecution() {
+@@ -1174,10 +1179,6 @@ std::uint8_t PollNativeWasmExecution() {
        reb::NativeProbeSink::Get().PollWasmExecutionHeartbeat());
  }
  
@@ -39,7 +39,7 @@ index 1796940..bf21c0e 100644
  // Main isolate only. A worker isolate is not process-lifetime, so a delayed
  // task must not keep its pointer. RequestInterrupt is not
  // TerminateExecution. One posted task is enough: a later call reschedules
-@@ -1212,27 +1213,13 @@ void FireWasmDeadline() noexcept {
+@@ -1220,27 +1221,13 @@ void FireWasmDeadline() noexcept {
    RequestMainIsolateStackCheck();
  }
  
@@ -74,7 +74,7 @@ index 1796940..bf21c0e 100644
    }
  }
  
-@@ -2453,10 +2440,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
+@@ -2461,10 +2448,8 @@ void V8Initializer::InitializeV8Common(v8::Isolate* isolate) {
        NativeWasmGuestDispatcherFunction);
    reb::NativeProbeSink::Get().SetNativeWasmGuestRuntime(CurrentNativeWasmGuest,
                                                          ResetNativeWasmGuest);
@@ -84,6 +84,6 @@ index 1796940..bf21c0e 100644
 -      NativeWasmExecutionEnabled);
 +  isolate->SetWasmExecutionCallbacks(PollNativeWasmExecution,
 +                                     CaptureWasmExecutionTrap);
-   if (IsMainThread()) {
-     // Document-only: worker isolates never arm JavaScript dispatch sites, so
-     // their bytecode and optimization stay unchanged.
+   // Every isolate, a worker's included, arms the same sites from its own
+   // copy, and does nothing until a configuration names some.
+   v8::JsDispatchCallbacks js_dispatch;

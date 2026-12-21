@@ -76,7 +76,7 @@ instruction lengths and jumps, not what a handler computes: the recording holds 
 | --- | --- | --- | --- |
 | 1 | 25 s | 67 s | 20 s |
 | 4 | 22 s | 29 s | 22 s |
-| 8 | 22 s | 26 to 28 s | 20 to 31 s |
+| 8 | 22 s | 26 to 46 s (four runs) | 20 to 37 s |
 
 The reviewer sets the floor: it runs each function many times and there is one
 reviewer, so beyond four workers little is gained. In the next build 50 of 54 notes

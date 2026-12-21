@@ -1,0 +1,29 @@
+name: Brave currency
+# How far browser/config/ is behind Brave's stable release, and which patches
+# would need work. The answer goes to the job summary and nowhere else.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 7 * * 1"
+  pull_request:
+    paths:
+      - 'browser/config/**'
+      - 'tools/check-brave-currency.py'
+      - '.github/workflows/brave-currency.yml'
+permissions:
+  contents: read
+concurrency:
+  group: brave-currency-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  currency:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Compare the pin with stable Brave
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 tools/check-brave-currency.py --summary "$GITHUB_STEP_SUMMARY"

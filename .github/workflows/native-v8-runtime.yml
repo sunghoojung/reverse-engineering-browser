@@ -8,6 +8,8 @@ on:
       - 'browser/config/v8.rev'
       - 'browser/integration/brave/patches/v8/**'
       - 'tools/check-native-v8-runtime.py'
+      - 'tools/check-native-replays.py'
+      - 'tools/global-shape/walk.js'
       - 'tools/check-native-api-classification.py'
       - 'tools/native_api_classification_tables.py'
       - 'tools/check-native-host-label.*'
@@ -24,6 +26,8 @@ on:
       - 'browser/config/v8.rev'
       - 'browser/integration/brave/patches/v8/**'
       - 'tools/check-native-v8-runtime.py'
+      - 'tools/check-native-replays.py'
+      - 'tools/global-shape/walk.js'
       - 'tools/check-native-api-classification.py'
       - 'tools/native_api_classification_tables.py'
       - 'tools/check-native-host-label.*'
@@ -144,6 +148,7 @@ jobs:
           path: |
             build/native-v8-runtime.json
             build/native-llvm23.json
+            build/native-replays.json
           if-no-files-found: warn
           retention-days: 7
 

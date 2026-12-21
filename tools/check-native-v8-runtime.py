@@ -228,7 +228,6 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder",
     "test-reb-host-inputs/RebHostReplayOfHandwrittenScenarios",
     "test-reb-host-inputs/RebHostReplayOfRandomPrograms",
-    "test-reb-host-inputs/RebHostReplayOfAnAlteredStreamDiffers",
     "test-reb-light-recording/RebLightInputsOfAHotLoopAtEachTier",
     "test-reb-light-recording/RebLightInputsOfOtherPathsAtEachTier",
     "test-reb-light-recording/RebLightInputsOfHandwrittenProgramsAtEachTier",
@@ -239,11 +238,8 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
     "test-reb-light-recording/RebLightRecordingCostIsPrinted",
     "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
-    "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
-    "test-reb-replay-values/RebReplayStopsWhereAnAlteredInputLeavesTheRecording",
-    "test-reb-replay-values/RebReplayFindsAnAlteredInputThatChangesNoDecision",
     "test-reb-replay-values/RebReplayReadsAWasmMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayCostOfReadingADispatch",
     "test-reb-wasm-dispatch-skip/RebWasmSkipCountsInsteadOfCalling",
@@ -364,7 +360,7 @@ def gn_arguments(v8_target_cpu, clang_base):
 # This profile builds without ICU, so the branches under V8_INTL_SUPPORT would
 # never compile. These objects have one, and are compiled again with ICU on
 # (the headers come with the V8 checkout; no ICU library is linked).
-INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o",)
+INTL_OBJECTS = ("obj/v8_base_without_compiler/reb-host-inputs.o", "obj/reb_replay/session.o")
 
 
 def intl_gn_arguments(gn_args):
@@ -508,6 +504,9 @@ def check_run_tests():
     assert outcomes == {"good": "passed", "bad-1": "failed", "bad-2": "failed"}
 
 
+REPLAY_PATCH = ROOT / "browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+
+
 def check_every_listed_test_file_runs():
     """A cctest that a patch adds and no list names never runs in CI."""
     for patch_name, test_file, least in (
@@ -525,6 +524,8 @@ def check_every_listed_test_file_runs():
         section = patch[start:end if end >= 0 else len(patch)]
         written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
         assert len(written) > least, written
+        # A later patch can take a test away: the replay program's own check has it.
+        written -= set(re.findall(r"^-(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", REPLAY_PATCH.read_text(), flags=re.M))
         listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(Path(test_file).name + "/")}
         assert written == listed, (sorted(written - listed), sorted(listed - written))
 
@@ -1022,7 +1023,7 @@ def main():
              "--script-executable=" + receipt["gn_script_executable"], "--args=" + gn_args], v8)
         # -k 0 keeps compiling past a failed object, so one run reports every
         # patch that no longer builds instead of only the first.
-        run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest"], v8)
+        run(["ninja", "-C", "out/native-runtime", "-k", "0", "-j", str(args.jobs), "d8", "cctest", "reb-replay"], v8)
         binary = v8 / "out/native-runtime/cctest"
         listed = run([str(binary), "--list"], v8, True)
         tests = [cctest_name(name) for name in TEST_NAMES]
@@ -1034,7 +1035,24 @@ def main():
             receipt["tests"][test] = outcome
             save_receipt()
 
-        run_tests(tests, lambda test: run([str(binary), test], v8), record)
+        # What a replay outside the test needs of each test's page (its global) is
+        # described by the walker that describes a browser's.
+        env["REB_GLOBAL_WALKER"] = str(ROOT / "tools/global-shape/walk.js")
+        failed = None
+        try:
+            run_tests(tests, lambda test: run([str(binary), test], v8), record)
+        except RuntimeError as error:
+            failed = error
+        # The program a researcher runs, on the recordings the tests above left.
+        if env.get("REB_JS_STREAM_DIR"):
+            run(["python3", str(ROOT / "tools/check-native-replays.py"),
+                 "--program", str(v8 / "out/native-runtime/reb-replay"),
+                 "--recordings", str(Path(env["REB_JS_STREAM_DIR"]).parent),
+                 "--jobs", str(args.jobs), "--report", str(args.receipt.absolute().parent / "native-replays.json")],
+                ROOT)
+            receipt["replays"] = "passed"
+        if failed is not None:
+            raise failed
         if PUBLIC_TEST not in listed.split():
             raise RuntimeError("Expected public native test missing: " + PUBLIC_TEST)
         env["REB_PUBLIC_QUICKJS_WASM"] = str(public_inputs / "quickjs.wasm")

@@ -884,15 +884,15 @@ impl App {
                 }
                 None => None,
             };
-            // The index a reader built from the recording holds what the
-            // recording held, so it goes at once after it: no later step that
-            // fails can leave it behind. A clear that refused above removed
-            // nothing, and the index stays with the recording it describes.
+            // The index a reader built from the recording and the replays of it
+            // hold what the recording held, so they go at once after it: no later step that
+            // fails can leave them behind. A clear that refused above removed
+            // nothing, and both stay with the recording they describe.
             if let Some(folder) = self.options.store.parent().map(std::path::PathBuf::from) {
                 let recordings = self.recordings.clone();
                 self.blocking(move || {
-                    recordings.clear_index(&folder).map_err(|error| {
-                        Error::new(500, format!("Clear removed the recording but not the index built from it: {error}. Clear again to finish."))
+                    recordings.clear_derived(&folder).map_err(|error| {
+                        Error::new(500, format!("Clear removed the recording but not what was made from it (its index and its replays): {error}. Clear again to finish."))
                     })
                 })
                 .await?;

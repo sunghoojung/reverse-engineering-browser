@@ -1,0 +1,243 @@
+#!/usr/bin/env python3
+"""Replays one thread of a session's complete recording, offline, with reb-replay.
+
+  tools/replay-recording.py --session <session folder> --program <reb-replay> \\
+      --confirm-offline-execution [--stream N] [--global DUMP.json[.gz]] \\
+      [--values RECIPE.json] [--v8-flags FLAGS] [--seconds N]
+
+It runs the page's recorded code again, so it asks for that confirmation each
+time, and SAFETY.md says when it may be used. The program runs without a network
+and can write into its own folder alone; where this cannot be set up nothing runs.
+
+Every run gets a new folder, <session>/recording-replays/<number>/, beside the
+recording and never in it. Its run.json says that a replay made the folder.
+Nothing reads it back into the captured evidence, evidence packages leave it out,
+and `capture clear` removes it with the recording.
+
+The exit code is the program's: 0 matched, 3 left the recording, 4 refused,
+2 could not start, and 1 when the program failed or ran out of time.
+"""
+import argparse
+import contextlib
+import fcntl
+import gzip
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import stat
+import subprocess
+import sys
+import time
+
+FOLDER = "recording-replays"
+LOCK = "recorder.lock"
+VERDICTS = {0: "matched", 3: "left", 4: "refused"}
+CANNOT_START = 2
+FAILED = 1
+MIB = 1 << 20
+# A replay's stream is as long as the recording. The rest is the artifact
+# receiver's reserve, so that a replay never takes the disk a session needs.
+RESERVE = 4096 * MIB
+# The largest dump of a browser's global is under 6 MiB.
+MOST_INPUT = 64 * MIB
+
+
+class Refused(Exception):
+    """A reason why nothing was run."""
+
+
+def private_folder(path, what):
+    try:
+        found = os.lstat(path)
+    except FileNotFoundError:
+        raise Refused(f"{path} does not exist, so there is no {what}") from None
+    if not stat.S_ISDIR(found.st_mode) or found.st_uid != os.geteuid() or found.st_mode & 0o077:
+        raise Refused(f"{path} is not a private folder of this user")
+
+
+@contextlib.contextmanager
+def held(recording):
+    """Keeps a clear from removing the recording while it is read.
+
+    A recorder that still runs holds the same lock for itself."""
+    try:
+        descriptor = os.open(recording / LOCK, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    except FileNotFoundError:
+        raise Refused(f"{recording} has no {LOCK}, so no recorder made it") from None
+    except OSError as error:
+        raise Refused(f"{recording / LOCK}: {error.strerror}") from None
+    try:
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Refused("the recording is still being written or is being cleared; end the session first") from None
+        yield
+    finally:
+        os.close(descriptor)
+
+
+def quoted(path):
+    text = str(path)
+    if any(ord(letter) < 32 for letter in text):
+        raise Refused(f"{text!r} cannot be named in a sandbox profile")
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def isolated(command, out):
+    """The command, cut off from the network and from every other folder's files."""
+    if sys.platform == "darwin" and Path("/usr/bin/sandbox-exec").exists():
+        profile = (f"(version 1)(allow default)(deny network*)(deny process-fork)(deny process-exec)"
+                   f"(allow process-exec (literal {quoted(command[0])}))"
+                   f"(deny file-write*)(allow file-write* (subpath {quoted(out)}))(deny mach-lookup)")
+        return ["/usr/bin/sandbox-exec", "-p", profile, *command], "sandbox-exec: no network, writes only its own folder"
+    if sys.platform.startswith("linux") and shutil.which("unshare"):
+        prefix = ["unshare", "--user", "--map-root-user", "--net"]
+        if subprocess.run([*prefix, "true"], capture_output=True, check=False).returncode == 0:
+            return [*prefix, *command], "unshare: no network"
+    raise Refused("this machine has no way to run the program without a network (sandbox-exec or unshare)")
+
+
+def digest(path):
+    with open(path, "rb") as file:
+        return hashlib.sha256(file.read()).hexdigest()
+
+
+def input_bytes(path):
+    """A small input file, unpacked."""
+    with (gzip.open if path.suffix == ".gz" else open)(path, "rb") as file:
+        data = file.read(MOST_INPUT + 1)
+    if len(data) > MOST_INPUT:
+        raise Refused(f"{path} is larger than {MOST_INPUT // MIB} MiB")
+    return data
+
+
+def new_folder(replays):
+    replays.mkdir(mode=0o700, exist_ok=True)
+    private_folder(replays, "place for a replay")
+    number = max((int(entry.name) for entry in replays.iterdir() if entry.name.isdecimal()), default=0) + 1
+    while True:
+        try:
+            (replays / str(number)).mkdir(mode=0o700)
+            return replays / str(number)
+        except FileExistsError:
+            number += 1
+
+
+def write_new(path, data):
+    with open(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600), "wb") as file:
+        file.write(data)
+
+
+def recorded_bytes(recording):
+    return sum(path.stat().st_size for path in (recording / "streams").glob("*/*.rebr"))
+
+
+def replay(options):
+    session = options.session.resolve()
+    program = options.program.resolve()
+    if not program.is_file() or not os.access(program, os.X_OK):
+        raise Refused(f"{program} is no program")
+    recording = session / "recording"
+    private_folder(recording, "complete recording in this session")
+    inputs = {}
+    for name in ("global", "values"):
+        path = getattr(options, name)
+        if path is not None:
+            inputs[name] = input_bytes(path)
+    with held(recording):
+        needed = recorded_bytes(recording) + RESERVE
+        if shutil.disk_usage(session).free < needed:
+            raise Refused(f"a replay needs {needed // MIB} MiB of free disk, its reserve included")
+        # Asked for once before a folder is made, so that a refusal leaves none.
+        isolated([str(program)], session)
+        folder = new_folder(session / FOLDER)
+        command = [str(program), "--recording", str(recording), "--out", str(folder)]
+        if options.stream is not None:
+            command += ["--stream", str(options.stream)]
+        for name, data in inputs.items():
+            path = folder / f"input-{name}.json"
+            write_new(path, data)
+            command += [f"--{name}", str(path)]
+        if options.v8_flags:
+            command += ["--v8-flags", options.v8_flags]
+        run, isolation = isolated(command, folder)
+        began = time.time()
+        problem = None
+        with open(folder / "program.log", "xb") as log:
+            try:
+                # The page's own code is what runs, so it gets nothing of this
+                # process: no variable, no input, no open file.
+                code = subprocess.run(run, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                      env={"PATH": "/usr/bin:/bin"}, cwd=folder, timeout=options.seconds,
+                                      check=False).returncode
+            except subprocess.TimeoutExpired:
+                code, problem = None, f"stopped after {options.seconds} seconds"
+        verdict = VERDICTS.get(code)
+        report = folder / "replay.json"
+        if verdict is not None:
+            try:
+                told = json.loads(report.read_text())["verdict"]
+            except (OSError, ValueError, KeyError, TypeError):
+                told = None
+            if told != verdict:
+                verdict, problem = None, "the program's report and its exit code are not the same answer"
+        elif problem is None:
+            problem = f"the program ended with {code}: " + \
+                (folder / "program.log").read_text(errors="replace")[-2000:].strip()
+        manifest = recording / "manifest.json"
+        write_new(folder / "run.json", (json.dumps({
+            "schema": "reb-recording-replay-run-v1",
+            "derived": True,
+            "produced_by": "a replay of this session's recording; nothing here was captured from a page",
+            "verdict": verdict or "failed",
+            "problem": problem,
+            "exit_code": code,
+            "stream": options.stream,
+            "began": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(began)),
+            "seconds": round(time.time() - began, 1),
+            "isolation": isolation,
+            "program": {"sha256": digest(program)},
+            "recording_manifest_sha256": digest(manifest) if manifest.is_file() else None,
+            "inputs": {name: {"sha256": hashlib.sha256(data).hexdigest()} for name, data in inputs.items()},
+            "v8_flags": options.v8_flags,
+        }, indent=1) + "\n").encode())
+    if verdict is None:
+        print(f"The replay failed: {problem}\n{folder}")
+        return CANNOT_START if code == CANNOT_START else FAILED
+    print(f"{(folder / 'program.log').read_text(errors='replace').strip()}\n{folder}")
+    return code
+
+
+def positive(text):
+    number = int(text)
+    if number <= 0:
+        raise argparse.ArgumentTypeError("must be above 0")
+    return number
+
+
+def main(arguments=None):
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--session", type=Path, required=True)
+    parser.add_argument("--program", type=Path, required=True)
+    parser.add_argument("--confirm-offline-execution", action="store_true")
+    parser.add_argument("--stream", type=positive)
+    parser.add_argument("--global", type=Path)
+    parser.add_argument("--values", type=Path)
+    parser.add_argument("--v8-flags")
+    parser.add_argument("--seconds", type=positive, default=3600)
+    options = parser.parse_args(arguments)
+    os.umask(0o077)
+    try:
+        if not options.confirm_offline_execution:
+            raise Refused("a replay runs the page's recorded code again on this machine. Pass "
+                          "--confirm-offline-execution when the session's authorization covers that")
+        return replay(options)
+    except (Refused, OSError, EOFError) as why:
+        print(f"Nothing was replayed: {why}", file=sys.stderr)
+        return CANNOT_START
+
+
+if __name__ == "__main__":
+    sys.exit(main())

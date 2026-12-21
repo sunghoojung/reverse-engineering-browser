@@ -233,6 +233,9 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
     whole_listing(&server).await;
     let index = server.root.path().join("recording-index");
     assert!(index.join("1.sqlite").is_file());
+    let replay = server.root.path().join("recording-replays/1");
+    fs::create_dir_all(&replay).unwrap();
+    fs::write(replay.join("values.jsonl"), b"{}\n").unwrap();
     let refused = clear(&server).await;
     assert_eq!(refused.status(), 409);
     assert!(
@@ -246,6 +249,7 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
         index.join("1.sqlite").is_file(),
         "a refused clear removes nothing, the index included"
     );
+    assert!(replay.join("values.jsonl").is_file());
     assert_eq!(
         fs::read(server.root.path().join("events.jsonl")).unwrap(),
         b"retained bytes\n"
@@ -256,6 +260,7 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
     assert_eq!(clear(&server).await.status(), 200);
     assert!(!server.root.path().join("recording").exists());
     assert!(!index.exists());
+    assert!(!server.root.path().join("recording-replays").exists());
 }
 
 /// A clear whose last step cannot be done says so and can be repeated: the
@@ -311,6 +316,9 @@ async fn an_evidence_package_never_holds_the_recording() {
     let server = Server::start_with_helper_canaries(true).await;
     let selection = prepare_export_fixture(&server);
     write_recording(&server);
+    let replay = server.root.path().join("recording-replays/1");
+    std::fs::create_dir_all(&replay).unwrap();
+    std::fs::write(replay.join("replay.json"), b"reb-replay-v1").unwrap();
     let response = server.action(EXPORT_PACKAGE_ROUTE, selection).await;
     let bytes = assert_contract_response(response, "post", EXPORT_PACKAGE_ROUTE, 200).await;
     let package: Value = serde_json::from_slice(&bytes).unwrap();
@@ -323,5 +331,5 @@ async fn an_evidence_package_never_holds_the_recording() {
         "the package equals the one exported without a recording"
     );
     let text = String::from_utf8_lossy(&bytes);
-    assert!(!text.contains("REBCHNK1") && !text.contains("recording/"));
+    assert!(!text.contains("REBCHNK1") && !text.contains("recording/") && !text.contains("replay"));
 }

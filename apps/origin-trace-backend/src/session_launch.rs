@@ -244,6 +244,7 @@ pub async fn launch(options: &StartOptions) -> Result<Started, String> {
         // Complete recording slows the page and keeps content, so it is on
         // only when the start names it, never from an inherited switch.
         .env("REB_COMPLETE_RECORDING", switch(options.complete_recording))
+        .env("REB_LIGHT_RECORDING", switch(options.light_recording))
         // Settled-value digests are sensitive capture and need named sites.
         .env(
             "REB_NATIVE_JS_INVOCATION_DIGESTS",

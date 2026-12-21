@@ -55,6 +55,7 @@ pub(super) fn with_option_names(cause: &str) -> String {
         ("REB_CONSOLE_DOCUMENT_START", "document_start"),
         ("REB_NATIVE_DEBUGGER", "native_debugger"),
         ("REB_COMPLETE_RECORDING", "complete_recording"),
+        ("REB_LIGHT_RECORDING", "light_recording"),
         ("REB_CAPTURE_BROWSER_INTERNAL", "browser_internal"),
         ("REB_CAPTURE_EXTENSION_TRAFFIC", "extension_traffic"),
         ("REB_FRESH_PROFILE", "fresh_profile"),

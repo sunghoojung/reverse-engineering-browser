@@ -7,8 +7,10 @@
 // how much it carried.
 //
 //   recording-throughput [--seconds N] [--producers P] [--words-per-producer W]
-//                        [--main-ring-words R] [--no-full-sync] [--recording-directory D]
+//                        [--main-ring-words R] [--no-full-sync] [--light]
+//                        [--recording-directory D]
 //
+// --light writes the streams of a light recording (outside inputs, no steps).
 // --recording-directory keeps the closed recording in D (which must not hold one), so that
 // tools/check-capture-completeness.py can give a recording the real recorder made to the real
 // verifier and to the backend; without it the recording goes with the scratch directory.
@@ -40,6 +42,8 @@ struct Config {
   std::uint64_t words_per_producer = 25'000'000;
   std::uint64_t main_ring_words = std::uint64_t{1} << 22;
   bool full_sync = true;
+  // Streams of a light recording: outside inputs and no steps.
+  bool light = false;
   std::string recording_directory;
 };
 
@@ -56,6 +60,23 @@ std::uint64_t FreeBytesOf(const std::string& path) {
     return 0;
   }
   return static_cast<std::uint64_t>(info.f_bavail) * info.f_frsize;
+}
+
+// What a page thread writes in a light recording: the place in
+// the page a call came from, once for each place, and what the browser answered.
+void ApplyLightItem(ModelRecorder<RingProducer>& model, Rng& rng, const std::uint64_t item) {
+  if (item == 0) {
+    // stream_begin of version 2, which covers outside inputs alone.
+    const std::uint64_t begin[] = {static_cast<std::uint64_t>(getpid()), 1, 1, 4};
+    model.AppendRecord(0x01, 2, begin, 4);
+    return;
+  }
+  if ((item & 63U) == 1) {
+    const std::uint64_t place[] = {7 | std::uint64_t{1} << 32, item << 32, 0};
+    model.AppendRecord(0x3e, item, place, 3);
+  }
+  const std::uint64_t time[] = {rng.Next() | 1};
+  model.AppendRecord(0x02, 0, time, 1);
 }
 
 // What a page thread under recording writes: mostly decisions, some entries,
@@ -77,7 +98,11 @@ Outcome Produce(const ReceivedRing& granted,
   Rng rng(granted.ring.stream_number);
   std::uint64_t item = 0;
   while (model.position() < config.words_per_producer) {
-    ApplyItem(model, rng, item++);
+    if (config.light) {
+      ApplyLightItem(model, rng, item++);
+    } else {
+      ApplyItem(model, rng, item++);
+    }
     if ((item & 1023U) == 0 && RingClockNs() >= deadline_ns) {
       break;
     }
@@ -108,6 +133,8 @@ bool ParseArguments(const int argc, char* argv[], Config& config) {
       config.main_ring_words = std::strtoull(argv[++index], nullptr, 10);
     } else if (argument == "--recording-directory" && has_value) {
       config.recording_directory = argv[++index];
+    } else if (argument == "--light") {
+      config.light = true;
     } else if (argument == "--no-full-sync") {
       config.full_sync = false;
     } else {
@@ -126,7 +153,7 @@ int main(const int argc, char* argv[]) {
   if (!ParseArguments(argc, argv, config)) {
     std::cerr << "usage: " << argv[0]
               << " [--seconds N] [--producers 1..16] [--words-per-producer W]"
-                 " [--main-ring-words R] [--no-full-sync] [--recording-directory D]\n";
+                 " [--main-ring-words R] [--no-full-sync] [--light] [--recording-directory D]\n";
     return 2;
   }
   const TempDirectory directory("throughput");
@@ -177,7 +204,9 @@ int main(const int argc, char* argv[]) {
   Check(exit_status == 0, "the recorder ends closed, status " + std::to_string(exit_status));
 
   const VerifyReport report = VerifyRecording(recording);
-  Check(report.complete() && report.streams.size() == config.producers,
+  Check((config.light ? report.inputs_only() && report.light_streams() == config.producers
+                      : report.complete()) &&
+            report.streams.size() == config.producers,
         "the verifier finds every stream whole\n" + FormatReport(report));
   std::uint64_t words = 0;
   std::uint64_t waited_ns = 0;

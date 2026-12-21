@@ -18,6 +18,10 @@ pub const EVENT_WORDS: usize = 40;
 pub const NO_CALLER: u32 = u32::MAX;
 /// The Wasm function prologue, as a module offset.
 pub const PROLOGUE: u32 = u32::MAX;
+/// The version of a stream that says what the thread executed.
+pub const VERSION_STEPS: u64 = 1;
+/// The version of a light stream: the outside inputs and none of the steps.
+pub const VERSION_INPUTS: u64 = 2;
 /// "None" in a `js_switch` payload.
 pub const SWITCH_NONE: u64 = (1 << 48) - 1;
 
@@ -69,6 +73,9 @@ pub mod kind {
     /// The next words of the outside input record before it, which has more
     /// than 255 words.
     pub const HOST_MORE: u8 = 0x3d;
+    /// Where the page's code made the calls of the embedder that follow. Only
+    /// a light stream has it.
+    pub const HOST_PLACE: u8 = 0x3e;
     /// The first and last kind of the outside inputs.
     pub const HOST_FIRST: u8 = 0x30;
     pub const HOST_LAST: u8 = HOST_MORE;
@@ -131,6 +138,7 @@ pub fn kind_name(kind: u8) -> &'static str {
         HOST_WRITE => "host_write",
         HOST_GET => "host_get",
         HOST_MORE => "host_more",
+        HOST_PLACE => "host_place",
         _ => "unknown",
     }
 }

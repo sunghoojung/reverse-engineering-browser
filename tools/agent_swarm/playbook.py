@@ -38,6 +38,9 @@ KEYS = ("status", "name", "does", "machine", "handlers", "evidence", "observed",
 BATCH = 3
 SPARE = 0xC000         # where the reviewer puts its own test program and stack in the offline memory
 POLL = 0.05
+# A claim this old, in seconds, is given back. A script describes a batch in far less; a model needs minutes,
+# and the playbook says so.
+CLAIM_STALE = 2.0
 
 DISPATCHES = "reads the word at pc, steps over it and calls that table entry"
 SPOTS = r"session \d+ artifact \d+ bytes \d+-\d+"
@@ -132,7 +135,8 @@ class Board:
         self.events: Counter = Counter()
         self.rejected: list[dict] = []
         self.made: dict[str, int | None] = {}      # fault -> the function it was planted on
-        self.quiet: list[str] = []                 # workers the lead has not heard from
+        self.died: list[str] = []                  # for the score only: the lead is not told
+        self.released: set[str] = set()            # workers whose old claims the lead gave back
         self.partial: list[str] = []      # what the session could not say
         self.problems: list[str] = []     # what stops a role
 
@@ -263,47 +267,65 @@ class Lead(Role):
                        "function": str(module.dispatcher), "offset": str(first["offset"])}
         module.observed, module.helpers = self.counts(module)
 
-    def take_back(self, module: Module, worker: str) -> None:
-        """Clears the claims of a worker that is gone. Only the claim itself is replaced, nothing newer.
+    def release_stale(self, module: Module, older: float) -> tuple[int, set[str]]:
+        """Gives back every claim older than `older` seconds, going by the store's clock alone: nothing says
+        which workers are alive. Returns how many younger claims are left, and whose were given back.
 
-        A claim on a rejected function carries the reason, which goes back with it."""
-        entries = []
-        for function, row in self.notes(module, "commented").items():
+        Only the claim itself is replaced, nothing newer, so a worker that was only slow has its late note
+        refused. A claim on a rejected function carries the reason, which goes back with it."""
+        rows, now = {}, {}
+        while True:
+            page = self.call("get_wasm_annotations", sha256=module.sha256, filter="commented", limit=1000, **now)
+            rows.update({row["function"]: row for row in page["rows"]})
+            if page["next_after"] is None:
+                break
+            now = {"after": page["next_after"]}
+        entries, owners, young = [], {}, 0
+        for function, row in rows.items():
             note = parse(row["analyst_comment"])
-            if note.get("status") == "claimed" and note.get("by") == worker:
-                left = compose({"status": "rejected", "review": note["review"]}) if "review" in note else ""
-                entries.append(entry(function, row["analyst_comment"], left))
+            if note.get("status") != "claimed":
+                continue
+            if page["read_at_ms"] - row.get("comment_updated_at_ms", 0) < older * 1000:
+                young += 1
+                continue
+            left = compose({"status": "rejected", "review": note["review"]}) if "review" in note else ""
+            entries.append(entry(function, row["analyst_comment"], left))
+            owners[function] = note.get("by", "")
         lost = self.write(module, entries) if entries else set()
         self.board.count("claims taken back", len(entries) - len(lost))
+        given = {owner for function, owner in owners.items() if function not in lost}
+        with self.board.lock:
+            self.board.released |= given
+        return young, given
 
     def carry(self, old: Module, new: Module) -> dict:
         """Moves names and notes to the next build, after looking at what would move."""
         before = self.notes(old, "commented")
         if any(parse(row["analyst_comment"]).get("status") == "claimed" for row in before.values()):
             self.board.problems.append("the old build still has claims, so its result is not finished")
-        texts = {row["analyst_comment"] for row in before.values()}
         body = {"action": "carry_wasm_annotations", "artifact_id": old.artifact, "compare_artifact_id": new.artifact}
         plan = self.call("wasm_annotation_action", body={**body, "dry_run": True})
         done = self.call("wasm_annotation_action", body={**body, "dry_run": False})
         if plan["copied"] != done["copied"]:
             self.board.count("carries that differed from their dry run")
         entries = [entry(function, row["analyst_comment"], text, name="", expected_name=row.get("analyst_name"))
-                   for function, row in self.notes(new, "commented").items() if row["analyst_comment"] in texts
-                   and (text := self.carried(old, new, function, parse(row["analyst_comment"]))) is not None]
+                   for function, row in self.notes(new, "commented").items()
+                   if row.get("comment_carried_from") == old.sha256
+                   for text in [self.carried(old, new, function, parse(row["analyst_comment"]))]]
         for function in self.write(new, entries) if entries else ():
             self.board.problems.append(f"the carried note of f{function} changed while the lead rewrote it")
         new.helpers = {function: 0 for function, row in self.notes(new, "commented").items()
                        if re.match(r"vm_(push|pop)_", parse(row["analyst_comment"]).get("name", ""))}
         return {"copied": done["copied"], "skipped": done["skipped"]}
 
-    def carried(self, old: Module, new: Module, function: int, note: dict[str, str]) -> str | None:
-        """What a carried note becomes, or None for a note that was not carried, such as a claim made here.
+    def carried(self, old: Module, new: Module, function: int, note: dict[str, str]) -> str:
+        """What a carried note becomes. The store marks which notes a carry copied, so no other comes here.
 
         Nothing was tested in this build, so the name goes back into the note and out of readable code. A
         rejection stays one, with its reason: moving it is no reason to believe it."""
         source = note.get("evidence", "")
-        if not source.startswith(f"session {old.session} artifact {old.artifact} "):
-            return None
+        if note.get("status") == "claimed":
+            return ""       # nobody is working on this build yet
         if "machine" in note:
             # Its table and its handlers' indexes are the old build's, so a worker reads it again.
             new.dispatcher = function
@@ -385,7 +407,6 @@ class Worker(Role):
 
     def _return_late(self, module: Module, function: int, claim: str) -> None:
         """Says nothing until the lead gave the claim away and somebody else took it, then answers wrongly."""
-        self.board.quiet.append(self.name)
         while not self.board.problems:
             note = parse(self.notes(module).get(function, {}).get("analyst_comment"))
             if note.get("by", self.name) != self.name:
@@ -437,31 +458,18 @@ class Worker(Role):
         return False
 
     def _table(self, module: Module) -> list[int]:
-        """The functions of the table, which holds handlers no run chose.
-
-        No operation lists a segment's functions, so this decodes the element section's bytes."""
-        found = self.call("search_wasm_inspection", artifact_id=module.artifact, q="element segment", match_limit=10)
-        functions = set(module.observed)
-        for row in found["matches"]:
-            data = bytes.fromhex(self.call("get_artifact_text", artifact_id=module.artifact, encoding="hex",
-                                           offset=row["byte_offset"], length=32768)["text"])
-            at = 0
-
-            def number() -> int:
-                nonlocal at
-                value = shift = 0
-                while True:
-                    byte, at = data[at], at + 1
-                    value, shift = value | (byte & 0x7F) << shift, shift + 7
-                    if byte < 0x80:
-                        return value
-            if number() != 0 or data[at] != 0x41:
-                self.board.partial.append("a table segment of another form was left out")
-                continue
-            at += 1
-            number()
-            at += 1
-            functions |= {number() for _ in range(number())}
+        """The functions of the module's tables, which hold handlers no run chose."""
+        functions, offset = set(module.observed), 0
+        while offset is not None:
+            page = self.call("inspect_wasm", artifact_id=module.artifact, sections="element", row_offset=offset)
+            for row in page["rows"]:
+                if row["kind"] != "element_item" or row["table"] is None:
+                    continue
+                if row["holds"] == "function":
+                    functions.add(row["target_function_index"])
+                elif row["holds"] == "not_resolved":
+                    self.board.partial.append("a table item that is an expression was left out")
+            offset = page["row_window"]["next_offset"]
         return sorted(functions & set(module.ranges))
 
     def _describe(self, module: Module, function: int, claim: str, last: dict) -> None:
@@ -783,14 +791,14 @@ def follow(words: list[int], order: list[int | None], effects: dict[int, str], b
 
 def _team(backend: Backend, board: Board, lead: Lead, module: Module, workers: int, think: float, seed: int) -> None:
     """Workers and a reviewer on one module until nothing is left to claim."""
-    finished, died = threading.Event(), []
+    finished = threading.Event()
 
     def guarded(role, act) -> None:
         try:
             with role:
                 act(role)
         except Died:
-            died.append(role.name)
+            board.died.append(role.name)
         except (McpError, Refused, KeyError, ValueError, IndexError, TypeError) as error:
             with board.lock:
                 board.problems.append(f"{role.name}: {type(error).__name__}: {error}")
@@ -804,13 +812,17 @@ def _team(backend: Backend, board: Board, lead: Lead, module: Module, workers: i
         return start(Worker(backend, board, number, think), lambda role: role.work(module))
     reviewer = start(Reviewer(backend, board, seed), lambda role: role.review(module, finished))
     team = [hire(number) for number in range(1, workers + 1)]
-    while any(thread.is_alive() for thread in team) or died or board.quiet:
-        # At once and not at the end: every other worker may be waiting for what the silent one had claimed.
-        while died or board.quiet:
-            board.count("workers that died" if died else "workers that went quiet")
-            lead.take_back(module, died.pop() if died else board.quiet.pop())
+    stale, replaced = max(CLAIM_STALE, 2 * BATCH * think), set()
+    while True:
+        working = any(thread.is_alive() for thread in team)
+        # At once and not at the end: every other worker may be waiting for what a silent one had claimed.
+        young, given = lead.release_stale(module, stale)
+        if given - replaced or given and not working:
+            replaced |= given
             team.append(hire(len(team) + 1))
-        time.sleep(POLL)
+        elif not working and not young:
+            break
+        time.sleep(4 * POLL)
     finished.set()
     reviewer.join()
 
@@ -839,14 +851,19 @@ def score(lead: Lead, module: Module, vm: owned_vm.Vm, changed: bool) -> dict:
 def judged(board: Board) -> tuple[dict[str, dict[str, int]], list[str], list[dict]]:
     """For each kind of fault how many were planted and caught, the ones missed, and right notes rejected."""
     left, kinds, missed = list(board.rejected), {}, []
-    store = {"pasted credential": "pasted credential refused by the store", "worker dies with a claim": "claims taken back",
+    store = {"pasted credential": "pasted credential refused by the store",
              "worker returns after its claim was given away": "late note refused by the store"}
     for name, function in board.made.items():
         fault = FAULTS[name]
         found = next((row for row in left if row["function"] == function and row["check"] == fault.check), None)
         if found:
             left.remove(found)
-        caught = found is not None if fault.check else board.events[store[name]] > 0
+        if fault.check:
+            caught = found is not None
+        elif name == "worker dies with a claim":
+            caught = bool(board.died) and set(board.died) <= board.released
+        else:
+            caught = board.events[store[name]] > 0
         row = kinds.setdefault(fault.kind, {"planted": 0, "caught": 0})
         row["planted"] += 1
         row["caught"] += caught

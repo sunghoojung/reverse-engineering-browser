@@ -287,10 +287,19 @@ async fn annotations_carry_to_another_build_over_trusted_matches_only() {
     // The comment is on the same instruction, at its offset in this build.
     let moved = instructions(b_bytes, 1)[2];
     assert_ne!(moved, mix[2]);
-    assert_eq!(
-        rows[0]["instructions"],
-        json!([{"offset":moved,"analyst_comment":"the mixing step"}])
-    );
+    let step = &rows[0]["instructions"][0];
+    assert_eq!(step["offset"], moved);
+    assert_eq!(step["analyst_comment"], "the mixing step");
+    // Each copied entry says which module it came from and is dated, and the
+    // answer says what time it is now.
+    let now = after["read_at_ms"].as_u64().unwrap();
+    for (mark, prefix) in [(&rows[0], "name_"), (&rows[0], "comment_"), (step, "")] {
+        assert_eq!(mark[format!("{prefix}carried_from")], a.as_str(), "{mark}");
+        assert!(mark[format!("{prefix}updated_at_ms")].as_u64().unwrap() <= now);
+    }
+    // What B wrote itself is not marked.
+    assert!(rows[1].get("name_carried_from").is_none());
+    assert!(rows[1]["name_updated_at_ms"].is_u64());
     assert_eq!(rows[1]["analyst_name"], "already_here");
     assert_eq!(rows[2]["analyst_name"], "finish");
     // Again: nothing is copied twice, and what is the same is not a clash.

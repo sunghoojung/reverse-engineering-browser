@@ -21,7 +21,7 @@ mod text;
 
 use crate::{
     error::{Code, Error, Result},
-    wasm_names::valid_name,
+    wasm_names::{is_hash, valid_name},
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -64,6 +64,26 @@ pub struct Function {
     pub comment: Option<String>,
     /// Comments by module byte offset, as `inspect_wasm` numbers instructions.
     pub instructions: BTreeMap<u64, String>,
+    /// When each entry above was last written. An entry saved before the store
+    /// kept this has none.
+    pub marks: BTreeMap<Slot, Mark>,
+}
+/// Which entry of a function: its name, or a comment with the instruction's
+/// offset, None for the function's own.
+pub type Slot = (Field, Option<u64>);
+/// The last write of one entry.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Mark {
+    pub at_ms: u64,
+    /// The module a carry copied the text from. The next write of the entry
+    /// drops it.
+    pub carried_from: Option<String>,
+}
+impl Mark {
+    /// At least the bytes its members add to the serialized file.
+    fn weight(&self) -> usize {
+        40 + self.carried_from.as_ref().map_or(0, |_| 96)
+    }
 }
 impl Function {
     fn is_empty(&self) -> bool {
@@ -89,6 +109,7 @@ impl Function {
                 .values()
                 .map(|text| 40 + json_bytes(text))
                 .sum::<usize>()
+            + self.marks.values().map(Mark::weight).sum::<usize>()
     }
 }
 
@@ -106,7 +127,7 @@ impl Module {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Field {
     Name,
     Comment,
@@ -130,6 +151,18 @@ pub struct Edit {
     /// What the writer last read there, empty for nothing. Without it the
     /// write is unconditional.
     pub expected: Option<String>,
+    pub origin: Origin,
+}
+/// Who the text comes from, which decides the entry's mark.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Origin {
+    #[default]
+    Write,
+    /// Copied from this module.
+    Carried(String),
+    /// Moved from the evidence-names document. It was not written now, and
+    /// nobody knows when it was.
+    Moved,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -174,6 +207,22 @@ impl Module {
             (Field::Comment, Some(at), None) => {
                 entry.instructions.remove(&at);
             }
+        }
+        let slot = (edit.field, edit.offset);
+        let carried_from = match &edit.origin {
+            Origin::Carried(sha) => Some(sha.clone()),
+            Origin::Write | Origin::Moved => None,
+        };
+        if edit.text.is_empty() || edit.origin == Origin::Moved {
+            entry.marks.remove(&slot);
+        } else {
+            entry.marks.insert(
+                slot,
+                Mark {
+                    at_ms: crate::validation::now_ms(),
+                    carried_from,
+                },
+            );
         }
         let after = if entry.is_empty() { 0 } else { entry.weight() };
         // `parse` refuses a file past either bound, so every edit is measured:
@@ -230,6 +279,14 @@ struct StoredFunction {
     name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    name_carried_from: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    comment_carried_from: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     instructions: Vec<StoredInstruction>,
 }
@@ -238,6 +295,42 @@ struct StoredFunction {
 struct StoredInstruction {
     offset: u64,
     comment: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    carried_from: Option<String>,
+}
+/// The version written. Version 1 is the same without the four mark members of
+/// a function and the two of an instruction, and still loads.
+const STORED_VERSION: u32 = 2;
+
+/// Puts a stored mark in place. False for one this version does not write: on
+/// no text, in a version 1 file, or with a bad time or digest.
+fn restore(
+    function: &mut Function,
+    version: u32,
+    slot: Slot,
+    at_ms: Option<u64>,
+    carried_from: Option<String>,
+) -> bool {
+    let Some(at_ms) = at_ms else {
+        return carried_from.is_none();
+    };
+    if version == 1
+        || at_ms > MAX_OFFSET
+        || function.slot(slot.1, slot.0).is_empty()
+        || carried_from.as_deref().is_some_and(|sha| !is_hash(sha))
+    {
+        return false;
+    }
+    function.marks.insert(
+        slot,
+        Mark {
+            at_ms,
+            carried_from,
+        },
+    );
+    true
 }
 
 /// The module a file holds, or None when any part of it is not exactly what
@@ -245,7 +338,7 @@ struct StoredInstruction {
 fn parse(bytes: &[u8], sha256: &str) -> Option<Module> {
     let stored: StoredModule = serde_json::from_slice(bytes).ok()?;
     if stored.document_kind != KIND
-        || stored.contract_version != 1
+        || !(1..=STORED_VERSION).contains(&stored.contract_version)
         || stored.module_sha256 != sha256
         || stored.revision > MAX_OFFSET
     {
@@ -260,7 +353,24 @@ fn parse(bytes: &[u8], sha256: &str) -> Option<Module> {
             name: entry.name,
             comment: entry.comment,
             instructions: BTreeMap::new(),
+            marks: BTreeMap::new(),
         };
+        let version = stored.contract_version;
+        if !restore(
+            &mut function,
+            version,
+            (Field::Name, None),
+            entry.name_at_ms,
+            entry.name_carried_from,
+        ) || !restore(
+            &mut function,
+            version,
+            (Field::Comment, None),
+            entry.comment_at_ms,
+            entry.comment_carried_from,
+        ) {
+            return None;
+        }
         for instruction in entry.instructions {
             if instruction.offset > MAX_OFFSET
                 || !valid_comment(&instruction.comment)
@@ -268,6 +378,13 @@ fn parse(bytes: &[u8], sha256: &str) -> Option<Module> {
                     .instructions
                     .insert(instruction.offset, instruction.comment)
                     .is_some()
+                || !restore(
+                    &mut function,
+                    version,
+                    (Field::Comment, Some(instruction.offset)),
+                    instruction.at_ms,
+                    instruction.carried_from,
+                )
             {
                 return None;
             }
@@ -296,25 +413,40 @@ fn parse(bytes: &[u8], sha256: &str) -> Option<Module> {
 fn serialize(module: &Module, sha256: &str) -> Result<Vec<u8>> {
     let stored = StoredModule {
         document_kind: KIND.into(),
-        contract_version: 1,
+        contract_version: STORED_VERSION,
         module_sha256: sha256.into(),
         revision: module.revision,
         updated_at_ms: crate::validation::now_ms(),
         functions: module
             .functions
             .iter()
-            .map(|(function, entry)| StoredFunction {
-                function: *function,
-                name: entry.name.clone(),
-                comment: entry.comment.clone(),
-                instructions: entry
-                    .instructions
-                    .iter()
-                    .map(|(offset, comment)| StoredInstruction {
-                        offset: *offset,
-                        comment: comment.clone(),
-                    })
-                    .collect(),
+            .map(|(function, entry)| {
+                let mark = |field, offset| entry.marks.get(&(field, offset));
+                let at = |mark: Option<&Mark>| mark.map(|mark| mark.at_ms);
+                let from = |mark: Option<&Mark>| mark.and_then(|mark| mark.carried_from.clone());
+                let (name, comment) = (mark(Field::Name, None), mark(Field::Comment, None));
+                StoredFunction {
+                    function: *function,
+                    name: entry.name.clone(),
+                    comment: entry.comment.clone(),
+                    name_at_ms: at(name),
+                    name_carried_from: from(name),
+                    comment_at_ms: at(comment),
+                    comment_carried_from: from(comment),
+                    instructions: entry
+                        .instructions
+                        .iter()
+                        .map(|(offset, text)| {
+                            let mark = mark(Field::Comment, Some(*offset));
+                            StoredInstruction {
+                                offset: *offset,
+                                comment: text.clone(),
+                                at_ms: at(mark),
+                                carried_from: from(mark),
+                            }
+                        })
+                        .collect(),
+                }
             })
             .collect(),
     };

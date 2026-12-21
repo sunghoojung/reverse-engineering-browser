@@ -1,6 +1,6 @@
 //! `get_wasm_annotations`: one module's names and comments in pages, with a
 //! filter an orchestrator can split work by, and the list of annotated modules.
-use super::{Function, Names};
+use super::{Field, Function, Names};
 use crate::{
     error::{Error, Result},
     wasm_graph::Functions,
@@ -138,8 +138,14 @@ pub fn list(names: &Names, source: &Source<'_>, query: &Query) -> Result<Value> 
     let mut last = None;
     let mut more = false;
     for (index, entry) in candidates.into_iter().filter(|(index, _)| after(*index)) {
-        let row = row(index, entry, functions, &module_names, query.comments);
-        let size = pretty_row_bytes(&row);
+        let mut row = row(index, entry, functions, &module_names, query.comments);
+        let mut size = pretty_row_bytes(&row);
+        // Only the marks of hundreds of long instruction comments can make one
+        // row too large. The text stays and the row says what it left out.
+        if size > PAGE_BYTES {
+            drop_instruction_marks(&mut row);
+            size = pretty_row_bytes(&row);
+        }
         if rows.len() == query.limit || (size > room && !rows.is_empty()) {
             more = true;
             break;
@@ -187,21 +193,51 @@ fn row(
     }
     if let Some(name) = &entry.name {
         row.insert("analyst_name".into(), json!(name));
+        mark(&mut row, "name_", entry, (Field::Name, None));
     }
     if comments {
         if let Some(comment) = &entry.comment {
             row.insert("analyst_comment".into(), json!(comment));
+            mark(&mut row, "comment_", entry, (Field::Comment, None));
         }
         if !entry.instructions.is_empty() {
             let rows: Vec<Value> = entry
                 .instructions
                 .iter()
-                .map(|(offset, comment)| json!({"offset": offset, "analyst_comment": comment}))
+                .map(|(offset, comment)| {
+                    let mut one = Map::new();
+                    one.insert("offset".into(), json!(offset));
+                    one.insert("analyst_comment".into(), json!(comment));
+                    mark(&mut one, "", entry, (Field::Comment, Some(*offset)));
+                    Value::Object(one)
+                })
                 .collect();
             row.insert("instructions".into(), Value::Array(rows));
         }
     }
     Value::Object(row)
+}
+
+/// When the entry was last written, and the module a carry copied it from.
+/// Both are absent for an entry saved before the store kept them.
+fn mark(row: &mut Map<String, Value>, prefix: &str, entry: &Function, slot: super::Slot) {
+    let Some(mark) = entry.marks.get(&slot) else {
+        return;
+    };
+    row.insert(format!("{prefix}updated_at_ms"), json!(mark.at_ms));
+    if let Some(sha) = &mark.carried_from {
+        row.insert(format!("{prefix}carried_from"), json!(sha));
+    }
+}
+
+fn drop_instruction_marks(row: &mut Value) {
+    for one in row["instructions"].as_array_mut().into_iter().flatten() {
+        if let Some(one) = one.as_object_mut() {
+            one.remove("updated_at_ms");
+            one.remove("carried_from");
+        }
+    }
+    row["instruction_marks_omitted"] = json!(true);
 }
 
 /// Bytes a row adds to the indented document.

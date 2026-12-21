@@ -2,7 +2,7 @@
 //! over the functions `wasm_diff` matched. A match is a hypothesis, so the
 //! copy is an explicit action: it says which matches it trusts, never replaces
 //! an entry B already has, and reports everything it left behind.
-use super::{Edit, Field, Function, Outcome, Store, store::malformed};
+use super::{Edit, Field, Function, Origin, Outcome, Store, store::malformed};
 use crate::{
     error::{Error, Result},
     wasm_diff, wasm_graph,
@@ -172,6 +172,7 @@ pub fn carry(
                 field,
                 text: text.to_owned(),
                 expected: Some(String::new()),
+                origin: Origin::Carried(a_sha.clone()),
             });
             origin.push(*function);
         };

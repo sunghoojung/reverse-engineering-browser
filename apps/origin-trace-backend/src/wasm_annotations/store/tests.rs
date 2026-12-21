@@ -17,6 +17,7 @@ fn edit(function: u32, field: Field, text: &str, expected: Option<&str>) -> Edit
         field,
         text: text.into(),
         expected: expected.map(str::to_owned),
+        origin: Default::default(),
     }
 }
 

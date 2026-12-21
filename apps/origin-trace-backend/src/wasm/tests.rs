@@ -284,3 +284,137 @@ fn malformed_modules_fail_instead_of_paging() {
         (Some("decoded"), 0)
     );
 }
+
+/// The element rows as `[kind, table, offset or slot, function or holds]`.
+fn element_rows(text: &str) -> Vec<Value> {
+    let bytes = wat::parse_str(text).unwrap();
+    let wanted = requested_sections("element").unwrap();
+    let inspection = index(&bytes, Some(&wanted), &AtomicBool::new(false)).unwrap();
+    all(&inspection, &bytes)
+        .into_iter()
+        .filter(|row| row["kind"] != "section")
+        .collect()
+}
+
+#[test]
+fn element_segments_list_their_functions_with_table_and_slot() {
+    let rows = element_rows(
+        r#"(module
+          (import "env" "base" (global $base i32))
+          (global $two i32 (i32.const 2))
+          (global $changes (mut i32) (i32.const 1))
+          (table 8 funcref)
+          (table $second 4 funcref)
+          (func $a) (func $b)
+          (elem (i32.const 1) func $a $b)
+          (elem (table $second) (global.get $two) func $b)
+          (elem (global.get $base) func $a)
+          (elem (global.get $changes) func $a)
+          (elem func $b)
+          (elem declare func $a)
+          (elem (i32.const 3) funcref (ref.func $b) (ref.null func) (global.get 3))
+          (global $f funcref (ref.null func))
+          (elem (i32.const 7) func $a $b)
+          (elem (i32.const 0) func $a))"#,
+    );
+    let segments: Vec<Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == "element")
+        .map(|row| {
+            json!([
+                row["mode"],
+                row["placement"],
+                row["table"],
+                row["offset"],
+                row["items"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        segments,
+        vec![
+            json!(["active", "placed", 0, 1, 2]),
+            json!(["active", "placed", 1, 2, 1]),
+            json!(["active", "relative", 0, null, 1]),
+            json!(["active", "unresolved", 0, null, 1]),
+            json!(["passive", "passive", null, null, 1]),
+            json!(["declared", "declared", null, null, 1]),
+            json!(["active", "placed", 0, 3, 3]),
+            json!(["active", "out-of-range", 0, 7, 2]),
+            json!(["active", "unreached", 0, 0, 1]),
+        ]
+    );
+    let relative = rows
+        .iter()
+        .find(|row| row["placement"] == "relative")
+        .unwrap();
+    assert_eq!(relative["offset_global"], 0);
+    let items: Vec<Value> = rows
+        .iter()
+        .filter(|row| row["kind"] == "element_item")
+        .map(|row| {
+            json!([
+                row["segment"],
+                row["item"],
+                row["slot"],
+                row["holds"],
+                row["target_function_index"]
+            ])
+        })
+        .collect();
+    assert_eq!(
+        items,
+        vec![
+            json!([0, 0, 1, "function", 0]),
+            json!([0, 1, 2, "function", 1]),
+            json!([1, 0, 2, "function", 1]),
+            json!([2, 0, null, "function", 0]),
+            json!([3, 0, null, "function", 0]),
+            json!([4, 0, null, "function", 1]),
+            json!([5, 0, null, "function", 0]),
+            json!([6, 0, 3, "function", 1]),
+            json!([6, 1, 4, "null", null]),
+            json!([6, 2, 5, "not_resolved", null]),
+            json!([7, 0, null, "function", 0]),
+            json!([7, 1, null, "function", 1]),
+            json!([8, 0, null, "function", 0]),
+        ]
+    );
+    let offsets: Vec<u64> = rows
+        .iter()
+        .map(|row| row["byte_offset"].as_u64().unwrap())
+        .collect();
+    assert!(offsets.windows(2).all(|pair| pair[0] <= pair[1]));
+}
+
+#[test]
+fn a_huge_element_segment_pages_and_a_broken_one_fails() {
+    // 50,000 items: a page from the middle reads the right slots.
+    let mut bytes = b"\0asm\x01\0\0\0".to_vec();
+    section(&mut bytes, 1, &[1, 0x60, 0, 0]);
+    section(&mut bytes, 3, &[1, 0]);
+    let mut table = vec![1, 0x70, 0];
+    leb(&mut table, 50_000);
+    section(&mut bytes, 4, &table);
+    let mut segment = vec![1, 0, 0x41, 0, 0x0b];
+    leb(&mut segment, 50_000);
+    segment.extend(std::iter::repeat_n(0, 50_000));
+    let mut whole = bytes.clone();
+    section(&mut whole, 9, &segment);
+    section(&mut whole, 10, &[1, 2, 0, 0x0b]);
+    let wanted = requested_sections("element").unwrap();
+    let cancelled = AtomicBool::new(false);
+    let inspection = index(&whole, Some(&wanted), &cancelled).unwrap();
+    // The other sections keep their rows; the segment's follow the element one's.
+    let page = inspection.rows(&whole, 30_000, 3, &cancelled).unwrap();
+    let first = page[0]["item"].as_u64().unwrap();
+    assert_eq!(page[0]["slot"], first);
+    assert_eq!(page[2]["item"], first + 2);
+    assert_eq!(page[2]["slot"], first + 2);
+    // A count past the bytes that are there.
+    let mut short = vec![1, 0, 0x41, 0, 0x0b];
+    leb(&mut short, u32::MAX.into());
+    short.push(0);
+    section(&mut bytes, 9, &short);
+    assert!(index(&bytes, Some(&wanted), &cancelled).is_err());
+}

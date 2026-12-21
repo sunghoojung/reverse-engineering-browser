@@ -63,7 +63,10 @@ dispatcher's function and offset, the ordered list with counts, and this page.
 
 The first worker takes the dispatcher and writes the machine down there: the
 addresses of its counter, stack pointer and stop flag, the scratch words its
-helpers use, and the functions of its table. The others wait for that note, because no handler can be read without it.
+helpers use, and the functions of its table. `inspect_wasm` with
+`sections=element` lists those, the ones that never ran included: each
+`element_item` row has `table`, `slot` and `target_function_index`
+([element segments](../../protocol/wasm-inspection-v2.md#element-segments)). The others wait for that note, because no handler can be read without it.
 
 **Claim** up to three functions in one `wasm_annotation_action`
 `set_wasm_annotations`, each entry with `expected_comment` set to the text you
@@ -126,11 +129,17 @@ There is no line for prose. If you cannot tell what a function does, write
 | 400, a limit | 80 characters for a name, 4,096 bytes for a comment, 1,000 entries for a write. Split it |
 | A structural summary in place of the document | It was over 128 KiB. Ask again with a smaller `row_limit` or `limit` |
 
-If a worker stops or goes quiet, the lead gives its work back **at once**: every
-note that is that worker's claim goes back to what it was, empty or `rejected`
-with its reason, with `expected_comment` set to the claim. The others may all be
-waiting for it. If the worker returns, the store refuses its note. The store does
-not say when a claim was written, so the lead has to know which workers are alive.
+A claim of a worker that stopped blocks the others: they may all be waiting for
+it. The lead does not have to know who is alive. Each row of
+`get_wasm_annotations` says when its comment was written
+(`comment_updated_at_ms`), and the answer says what time it is
+(`read_at_ms`). Give back every claim that is older than a batch of three can
+take, **ten minutes** unless your functions are unusually large: set it back to
+what it was, empty or `rejected` with its reason, with `expected_comment` set to
+the claim. Look again while you wait, and start a new worker when nobody is left.
+If the old worker was only slow and returns, the store refuses its note and it
+claims again. A claim without a time was written before the store kept them, so
+ask its author.
 
 ## 3. Reviewer: test before trust
 
@@ -200,17 +209,18 @@ the full order.
    half of the functions match, it is another program: start at step 1.
 2. `wasm_annotation_action` `carry_wasm_annotations` with `dry_run: true`, then
    without. It never replaces a note the new build has.
-3. Rewrite each note that was **carried**: its text is one of the old build's and
-   its `evidence` names the old artifact. Leave every other note alone, above all
-   a claim somebody already made in this build.
+3. Rewrite each note that was carried: its row in the new build has
+   `comment_carried_from` with the old module's digest, until something writes it
+   again. Leave every other note alone, above all a claim somebody already made
+   in this build. Clear a claim that was carried: nobody holds it here.
    - `accepted`, `offline` and `proposed` become `proposed`, with the new bytes in
      `evidence` and the old citation on a `carried:` line.
    - `rejected` and `open` stay what they are, with the reason.
    - Clear the name field of all of them. Until then the new build shows names
      nobody tested there. The reviewer sets them again.
 
-   **Trust a status only when `evidence` names an artifact with this module's
-   digest.**
+   **Trust a status only when the note has no `comment_carried_from` and its
+   `evidence` names an artifact with this module's digest.**
 4. Write the dispatcher's note again: its table has new function numbers.
 5. Reviewers run the carried notes on the new build. Workers take what was left
    out (`skipped`), which is where the build changed.

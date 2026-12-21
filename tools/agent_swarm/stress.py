@@ -7,6 +7,7 @@ too. The run counts what each call took and what was refused, and then checks:
 
 - a write was either stored or refused with a reason, and none is missing;
 - no reader saw half of a write, or an older state after a newer one;
+- a read that started after a write was confirmed saw that write;
 - a carry to the next build copied only what somebody wrote;
 - a client that died in the middle of a call left nothing held.
 """
@@ -371,6 +372,31 @@ def _slow_read(backend: Backend, ledger: Ledger) -> None:
         ledger.fail(f"a read after the run failed: {error}")
 
 
+def read_after_write(backend: Backend, vm: owned_vm.Vm, ledger: Ledger, writes: int = 40, reads: int = 10) -> None:
+    """One client counts on one function and two others read only that, after each count is confirmed.
+
+    The mix above makes too few reads right after somebody else's write to notice a rare stale one. Here
+    every read follows one, so their number is fixed: `writes * reads`."""
+    function = vm.functions + 1000      # no other client writes it; an index past the module is kept and listed
+    try:
+        with backend.client(*WORKER) as writer, backend.client(*WORKER) as first, backend.client(*WORKER) as second:
+            for count in range(1, writes + 1):
+                name = f"hot_{count}"
+                ledger.written.add(name)
+                writer.call("wasm_annotation_action", body={
+                    "action": "set_wasm_annotations", "sha256": vm.sha256,
+                    "entries": [{"function": function, "name": name, "comment": comment_for(name)}]})
+                for number in range(reads):
+                    page = (first, second)[number % 2].call(
+                        "get_wasm_annotations", sha256=vm.sha256, after=function - 1, limit=1)
+                    seen = page["rows"][0].get("analyst_name") if page["rows"] else None
+                    if seen != name:
+                        ledger.fail(f"a read after {name} was confirmed saw {seen!r}")
+                        return
+    except (McpError, Refused, KeyError) as error:
+        ledger.fail(f"reading after a write failed: {type(error).__name__}: {error}")
+
+
 def percentile(values: list[float], part: float) -> float:
     ordered = sorted(values)
     return ordered[min(len(ordered) - 1, int(part * len(ordered)))]
@@ -383,6 +409,7 @@ def run(backend: Backend, vm: owned_vm.Vm, clients: int, *, turns: int | None = 
     modules = [owned_vm.MODULE_A, owned_vm.MODULE_B, *extra]
     with backend.client(*WORKER) as client:
         backend.wait_for_index(client)
+    read_after_write(backend, vm, ledger)
     memory = [backend.resident_kib()]
     ends = time.monotonic() + seconds if seconds else None
     agents = [Agent(backend, vm, ledger, number, clients, seed, modules,

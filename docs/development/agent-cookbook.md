@@ -1032,8 +1032,13 @@ get_recording_dispatchers {"stream": "1", "kind": "js", "id": "<function.id>", "
 
 The first `get_recording_dispatchers` ranks the places that chose between many
 handlers. Read the first few, not only the first: a parser or a tokenizer ranks
-too. The second gives what one place chose, in order; pass `next_after_step`
-back as `after_step` until `exhausted`. Each `handler` is an identifier from the
+too, and so does the switch V8 puts at the start of a generator or async
+function to resume it. Trust the counts as the whole program's only when
+`complete` is true; `index.error` names the place where a damaged recording
+stops. The second gives what one place chose, in order; pass `next_cursor`
+back as `cursor` until `exhausted`. A 409 means more of the recording is
+indexed and the place now chooses between other handlers: read it again from
+the start. Each `handler` is an identifier from the
 ranking: a function (join by module hash or source range) or `at:<offset>`, a
 place in the dispatcher's own function. A step joins with
 `get_recording_steps`.
@@ -1061,7 +1066,7 @@ no one dispatcher; the ranking then lists several places with a part each.
 | `session_action` `list_inputs` | `elements` with `role`, `name`, `visible`, `x`, `y` |
 | `get_native_console` | `binding_id`, `targets` (`frame`, `origin`, `top_relation`, `out_of_process`), `selection` |
 | `native_console_action` `evaluate` | `status`, `type`, `text`, `truncated` |
-| `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_after_step`, `sequence.exhausted` |
+| `get_recording_dispatchers` | `dispatchers` (`form`, `executions`, `handler_count`, `score`, `handlers`), or `sequence.choices`, `sequence.next_cursor`, `sequence.exhausted`; `complete`, `index.error` |
 | `get_native_console_document_start` | `document_start.scripts`, `pending_renderer_processes`, `output.records` |
 | `get_live_wasm` | `availability`, `reason`, `attachments`, `budget`, `observations` |
 | `live_wasm_action` | `status`, `entered`, `memory`, `results` |

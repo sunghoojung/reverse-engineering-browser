@@ -1749,8 +1749,10 @@ keeps the values behind the content permission, and a step list never shows one.
 A request never waits for an index. The reader indexes each stream in the
 background (`recording-index/<stream>.sqlite` beside `recording/`, user-only)
 and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
-`checkpoints`, `complete`) so a caller sees how much of the stream the counts
-cover. A stream still being written is read up to the last word it holds.
+`checkpoints`, `complete`, `error`) so a caller sees how much of the stream the
+counts cover. `error` is the first place a damaged stream cannot be read, with
+the reason: the counts end there, though `complete` says the index will not
+grow. A stream still being written is read up to the last word it holds.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -1874,9 +1876,24 @@ must agree with.
   its handlers and their counts. `form` is `call` (one call that entered many
   functions) or `branch` (a `br_table`, a `switch`, or tests that decide on one
   value together, joined from the stored bytecode). It is a ranking and not a
-  verdict: a tokenizer's `switch` has the same form. With `kind`, `id`,
+  verdict: a tokenizer's `switch` has the same form, and so has the switch V8
+  puts at the start of a generator or async function to resume it. All counts
+  are of one moment of the index. `budget_ms` ends the look over the candidate
+  functions, the busiest first (`budget_exhausted`, `examined_functions` of
+  `candidate_functions`); `complete` says all were looked at and the counts are
+  the whole stream's, and `index.error` names the first place a damaged stream
+  cannot be read, as a sequence read over it does with 422. With `kind`, `id`,
   `function` and `offset` of one of them, what it chose each time, in order
-  after `after_step` (`limit` 1 to 1000), with the stack depth. A handler is
+  (`limit` 1 to 1000), with the stack depth; `next_cursor` goes back as `cursor`
+  until `exhausted`, and `after_step` begins at a step instead. What a place
+  chooses between is read from what ran so far (a branch that goes on to a call
+  is one choice with it only once that call has entered three functions), so it
+  can change while the index grows: a `cursor` names the reading of its pages,
+  and one that no longer holds is refused with 409 rather than joined with pages
+  that name handlers another way. A call counts once each time it runs, by the
+  first function it enters, not by what a built-in calls back later; the target
+  of a Wasm tail call belongs to the `return_call` and not to the call below. A
+  handler is
   `js:<function number>`, `wasm:<module>:<function index>` or `at:<offset>` in
   the dispatcher's own function, and null when the call entered no function the
   stream records (one of V8's own or a host function). What it cannot tell: two
@@ -1894,7 +1911,8 @@ must agree with.
 
 Errors: 400 for a parameter that is missing, repeated, unknown or out of range;
 404 for a session without a recording, a stream not in it, or a function, site
-or event it does not show; 422 for a stream the reader cannot decode (the
+or event it does not show; 409 for a dispatcher `cursor` whose reading the
+grown index no longer holds; 422 for a stream the reader cannot decode (the
 message names the reason, word and bit); 500 when the recording or the index
 cannot be read (500 also answers a request that needs a checkpoint the index
 has not written yet, see above). A definition table is bounded at 256 MiB of

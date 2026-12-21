@@ -8,9 +8,13 @@ research UI. Authorization, capture, and privacy rules are defined in
 of a module of any size, its Find, and its original-byte coordinates.
 
 [Wasm function names v1](wasm-function-names-v1.md) defines researcher names
-for Wasm functions, keyed by module SHA-256 and full function index, their
-version 2 evidence-names storage and their join into every agent-facing Wasm
-read.
+for Wasm functions, keyed by module SHA-256 and full function index, and their
+join into every agent-facing Wasm read.
+
+[Wasm annotations v1](wasm-annotations-v1.md) defines the store of those names
+and of comments on functions and instructions: one file per module, one entry
+per write for many writers, bulk writes, paged reads, and carrying annotations
+to another build of a module.
 
 [WASM run v1](wasm-run-v1.md) defines confirmed offline execution of one
 function of a captured module in a stubbed interpreter, its limits and named

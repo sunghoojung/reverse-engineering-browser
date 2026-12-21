@@ -14,19 +14,27 @@ captured WebAssembly.
   function list (whose filter matches names), Flow cards and Details, Traffic
   **Initiator** frames and cross-reference rows. `func N`, import, export and
   name-section names stay visible; a name never replaces them.
-- **Agents** see the same names, with no UI, as `analyst_name` in
-  `inspect_wasm`, `get_wasm_functions`, `get_wasm_function_graph`, `get_xrefs`,
-  `get_flow_graph` and `get_request_stack`, and set or clear one with
-  `analyst_action` `set_wasm_function_name` at Ask for actions.
+- **Agents** see the same names, with no UI, as `analyst_name` in every Wasm
+  read, and set or clear one with `analyst_action` `set_wasm_function_name` at
+  Ask for actions. Several agents can name different functions of one module at
+  the same time without conflicts, thousands of them, or save up to 1,000 names
+  and comments in one `wasm_annotation_action`.
+- **Comments** on a function or one instruction are written by agents the same
+  way. The **Readable** view shows a function's comment below its title and an
+  instruction's after the line that folds it. Editing comments in the UI is not
+  in this version.
+- **Another build**: `carry_wasm_annotations` copies names and comments over the
+  functions a [module diff](wasm-module-diff-v1.md) matched, never over an
+  existing one, and reports what it left behind. The UI does not offer it yet.
 
 A name is keyed by the module's SHA-256 and the function index (imports
 included), so it follows identical bytes across sessions; other bytes at the
-same URL are a different module. Names are interpretation, not evidence: they
-live in the local Analyst names file, never change captured data, and reach a
-connected agent's model provider at every permission level. The
-[versioned contract](../../protocol/wasm-function-names-v1.md) owns the key,
-the stored form, the read joins, bounds and the helpers other Wasm views reuse.
+same URL are a different module. Names and comments are interpretation, not
+evidence: they live in local files beside the Analyst library, never change
+captured data, and reach a connected agent's model provider at every permission
+level, so they must never hold a captured value. The versioned contracts own
+[the key, the read joins and the helpers](../../protocol/wasm-function-names-v1.md)
+and [the store, comments and carrying](../../protocol/wasm-annotations-v1.md).
 
-Not in this version: names in the command palette, local variable or global
-names, and carrying names between different builds of a module (a module diff
-writes them under the other module's own key).
+Not in this version: names in the command palette, and local variable or global
+names.

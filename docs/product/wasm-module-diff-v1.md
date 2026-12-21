@@ -29,5 +29,9 @@ instruction text. Fingerprints, bounds and statuses are defined by the
 `get_wasm_module_diff` (recipe 30 in the
 [agent cookbook](../development/agent-cookbook.md)).
 
-Remaining work: carrying analyst names and notes from A to B across matched
-rows, and using the fingerprints as library signatures.
+An agent copies researcher names and comments from A to B across matched rows
+with `carry_wasm_annotations`, which never replaces what B already has
+([Wasm annotations v1](../../protocol/wasm-annotations-v1.md)).
+
+Remaining work: a control for that copy in this view, and using the fingerprints
+as library signatures.

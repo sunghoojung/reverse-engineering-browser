@@ -435,6 +435,17 @@ page reliably: a partial report says its pages can repeat or skip rows. Page wit
 `row_window.next_offset`.
 See [WASM module diff v1](wasm-module-diff-v1.md).
 
+## WASM annotations
+
+`get_wasm_annotations` projects `GET /api/wasm/annotations`: one module's
+researcher names and comments in pages, by `artifact_id` or `sha256`, or the
+list of annotated modules. `wasm_annotation_action` projects
+`POST /api/wasm/annotations/actions`, at level A: `set_wasm_annotations` saves up
+to 1,000 entries with a result for each, and `carry_wasm_annotations` copies
+them to another build of the module. Bodies are at most 32 MiB. Researcher text
+is returned at every permission level (`x-reb-mcp.researcher_text`).
+See [Wasm annotations v1](wasm-annotations-v1.md).
+
 ## WASM value flow
 
 `get_wasm_value_flow` projects `GET /api/wasm/value-flow`: the complete static

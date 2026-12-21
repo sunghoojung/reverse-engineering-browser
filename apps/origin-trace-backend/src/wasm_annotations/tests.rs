@@ -338,6 +338,12 @@ fn names_an_older_version_saved_show_at_once_and_move_with_the_first_write() {
     assert_eq!(names.function(SHA, 1), Some("uno"));
     assert_eq!(names.function(SHA, 2), Some("two"));
     assert_eq!(names.function(OTHER, 5), Some("five"));
+    // Moving a name is no write of it, so only the one written now has a time.
+    assert!(
+        names.module(OTHER).unwrap().functions[&5].marks.is_empty(),
+        "a moved name has no known age"
+    );
+    assert_eq!(names.module(SHA).unwrap().functions[&1].marks.len(), 1);
     // A cleared name does not come back from the old document.
     f.name(2, "", json!("two")).unwrap();
     assert_eq!(Store::new(f.analyst.clone()).names().function(SHA, 2), None);

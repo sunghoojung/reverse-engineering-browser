@@ -215,10 +215,10 @@ index fe007921..714249b7 100644
      return isolate_->TerminateExecution();
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
 new file mode 100644
-index 00000000..bb0d0db1
+index 00000000..a5b00813
 --- /dev/null
 +++ b/src/reb-replay/engine.cc
-@@ -0,0 +1,192 @@
+@@ -0,0 +1,195 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -339,7 +339,10 @@ index 00000000..bb0d0db1
 +    LookupIterator it(isolate, receiver, lookup, receiver,
 +                      LookupIterator::OWN_SKIP_INTERCEPTOR);
 +    if (it.state() == LookupIterator::ACCESSOR &&
-+        IsAccessorInfo(*it.GetAccessors()) && IsJSObject(*receiver)) {
++        IsAccessorInfo(*it.GetAccessors()) && IsJSObject(*receiver) &&
++        // V8 makes the prototype of a function at its first read.
++        *it.GetAccessors() !=
++            *isolate->factory()->function_prototype_accessor()) {
 +      // Answered by a callback, V8's own or the embedder's, which a read would
 +      // call. A page sees a plain property.
 +      property.native = true;
@@ -482,10 +485,10 @@ index 00000000..fcec9dcd
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..22af7b04
+index 00000000..13adb492
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,822 @@
+@@ -0,0 +1,837 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -784,6 +787,9 @@ index 00000000..22af7b04
 +
 +const Behaviour::Class* GlobalBuilder::BehaviourOf(
 +    const std::string& name) const {
++  // An object of a template without a class is called this in the stream, and so
++  // is every plain object of V8. Make() alone tells them apart.
++  if (name == "Object") return nullptr;
 +  auto found = behaviour_.classes.find(name);
 +  return found == behaviour_.classes.end() ? nullptr : &found->second;
 +}
@@ -837,7 +843,9 @@ index 00000000..22af7b04
 +// Gives a template what the recording shows of a class.
 +void GlobalBuilder::Behave(v8::Local<v8::ObjectTemplate> made,
 +                           const std::string& name, int fields) {
-+  const Behaviour::Class* known = BehaviourOf(name);
++  auto found = behaviour_.classes.find(name);
++  const Behaviour::Class* known =
++      found == behaviour_.classes.end() ? nullptr : &found->second;
 +  if (known != nullptr && known->embedder_fields >= 0) {
 +    fields = known->embedder_fields;
 +  }
@@ -1183,6 +1191,16 @@ index 00000000..22af7b04
 +      return v8::Local<v8::Value>();
 +    }
 +    return real_[found->second[0]].Get(isolate_);
++  }
++  // An object of a template without a class.
++  auto behaves = behaviour_.classes.find("Object");
++  if (name == "Object" && behaves != behaviour_.classes.end() &&
++      !behaves->second.interceptors.empty() &&
++      (entity.kind == reb::EntityKind::kHostObject ||
++       entity.kind == reb::EntityKind::kOther)) {
++    v8::Local<v8::ObjectTemplate> made = v8::ObjectTemplate::New(isolate_);
++    Behave(made, name, 0);
++    return made->NewInstance(Context()).ToLocalChecked();
 +  }
 +  if (entity.kind != reb::EntityKind::kHostObject || name.empty()) {
 +    return v8::Local<v8::Value>();
@@ -2620,10 +2638,10 @@ index 00000000..aaf5c45c
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..80f13498
+index 00000000..5019b66e
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,1935 @@
+@@ -0,0 +1,1942 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3868,6 +3886,13 @@ index 00000000..80f13498
 +  v8::Local<v8::Context> context = Context();
 +  v8::TryCatch try_catch(isolate_);
 +  size_t at = 0;
++  if (kind == 18 && Is(words[0], Tag::kObject) &&
++      bound_.count(reb::ObjectNumber(words[0])) == 0) {
++    // V8 gave it to the embedder with a promise nobody handled, for one. Which
++    // object of the page it is, nothing in the recording says.
++    Refuse("the embedder detached a buffer that the page never handed over",
++           index);
++  }
 +  v8::Local<v8::Value> target_value = Value(words, &at);
 +  if (!target_value->IsObject()) {
 +    Refuse("the embedder changed something that is no object", index);
@@ -4863,10 +4888,10 @@ index 00000000..594abc9d
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..b3be16ec
+index 00000000..6a7a9bd1
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,598 @@
+@@ -0,0 +1,647 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4917,6 +4942,21 @@ index 00000000..b3be16ec
 +         reb::CellTag(cell) == static_cast<uint8_t>(reb::Tag::kString2);
 +}
 +
++// What the embedder does to the page by itself. Page code that runs between two
++// calls writes none of these.
++bool IsAnActOfTheEmbedder(uint64_t word) {
++  if (IsBranch(word) || IsEntry(word)) return false;
++  switch (word >> 56 & 0x3f) {
++    case reb::kRecordBuffer:
++    case reb::kRecordSettle:
++    case reb::kRecordWrite:
++    case reb::kRecordGet:
++      return true;
++    default:
++      return false;
++  }
++}
++
 +// The records that only say how frames went away, or define what those name.
 +bool TellsAnUnwind(uint8_t kind) {
 +  switch (static_cast<Kind>(kind)) {
@@ -4926,6 +4966,7 @@ index 00000000..b3be16ec
 +    case Kind::kJsFunction:
 +    case Kind::kJsScript:
 +    case Kind::kJsUnwind:
++    case Kind::kTaskEnd:
 +    case Kind::kWasmUnwind:
 +    case Kind::kWasmStop:
 +      return true;
@@ -4968,6 +5009,35 @@ index 00000000..b3be16ec
 +void Session::FindWalls() {
 +  bool has_realm = false;
 +  const std::vector<uint64_t>& words = expected_.words;
++  // The embedder takes the global of a context it made. A second one is a second
++  // realm even when no script has run there yet.
++  std::set<uint64_t> globals;
++  for (const HostRecord& record : stream_.records) {
++    if (record.kind != reb::kRecordGet || (record.payload & 0xff) != 5 ||
++        Cells(stream_, record)[0] != "\"Context::Global\"") {
++      continue;
++    }
++    if (globals.insert(record.words.back()).second && globals.size() == 2) {
++      // The words that define what the record names come right before it.
++      size_t first = record.at;
++      for (const WordRecord& before : RecordsOf(words)) {
++        if (before.at >= record.at) break;
++        const bool defines =
++            before.kind == reb::kRecordEntity ||
++            before.kind == reb::kRecordSlots ||
++            static_cast<Kind>(before.kind) == Kind::kBlobBegin ||
++            static_cast<Kind>(before.kind) == Kind::kBlobData ||
++            static_cast<Kind>(before.kind) == Kind::kBlobEnd;
++        if (!defines) {
++          first = record.at;
++        } else if (first == record.at) {
++          first = before.at;
++        }
++      }
++      walls_.emplace(first, "the browser made a second realm in this thread, "
++                            "and this version makes one");
++    }
++  }
 +  for (const WordRecord& record : RecordsOf(words)) {
 +    const uint64_t payload = words[record.at] & Recorder::kMaxPayload;
 +    auto wall = [&](const std::string& why) { walls_.emplace(record.at, why); };
@@ -5137,11 +5207,15 @@ index 00000000..b3be16ec
 +    const uint64_t word = window.words[compared_ - window.first].load(
 +        std::memory_order_relaxed);
 +    if (!Agrees(compared_, word)) {
++      const bool more = compared_ < expected_.words.size();
++      const bool acts = more && IsAnActOfTheEmbedder(expected_.words[compared_]);
 +      Outcome outcome =
-+          At(Verdict::kLeft,
-+             compared_ < expected_.words.size()
-+                 ? "the replay wrote another word than the recording has"
-+                 : "the replay goes on after the recording's end",
++          At(acts ? Verdict::kRefused : Verdict::kLeft,
++             acts   ? "the browser acted in the middle of page code, in a hook "
++                      "or an interrupt that the recording does not say how to "
++                      "repeat"
++             : more ? "the replay wrote another word than the recording has"
++                    : "the replay goes on after the recording's end",
 +             compared_);
 +      outcome.replayed = word;
 +      if (compared_ < expected_.words.size()) {
@@ -8684,7 +8758,7 @@ index c40acf33..743c5871 100644
 -  CHECK(!(recorded.stream.records == replayed.stream.records));
 -}
 diff --git a/test/cctest/test-reb-js-recording.cc b/test/cctest/test-reb-js-recording.cc
-index c57a46d2..a9adca5f 100644
+index c57a46d2..1dd9c05b 100644
 --- a/test/cctest/test-reb-js-recording.cc
 +++ b/test/cctest/test-reb-js-recording.cc
 @@ -2797,7 +2797,9 @@ class RebWasmFlags final {
@@ -8734,6 +8808,26 @@ index c57a46d2..a9adca5f 100644
  #if V8_ENABLE_WEBASSEMBLY
    RebWasmFlags wasm_flags_;
  #endif
+@@ -5003,7 +5018,8 @@ uint64_t CoverageOfAnIsolate(const RunOptions& options) {
+   const StreamData stream = ParseStream(capture.words);
+   CHECK(stream.problem.empty());
+   // The bit in the stream is the one the recorder computes from the flags.
+-  CHECK_EQ(claimed, stream.coverage);
++  CHECK_EQ(claimed, stream.coverage & (Recorder::kCoversJavaScript |
++                                       Recorder::kCoversWasm));
+   return stream.coverage;
+ }
+ 
+@@ -6654,7 +6670,8 @@ UNINITIALIZED_TEST(RebJsUncoveredClearsOnlyTheJavaScriptBit) {
+   CHECK_WITH_MSG(stream.problem.empty(), stream.problem.c_str());
+   // The stream began with both claims, and the claim is what the recorder
+   // computed from the flags of the isolate.
+-  CHECK_EQ(claimed, stream.coverage);
++  CHECK_EQ(claimed, stream.coverage & (Recorder::kCoversJavaScript |
++                                       Recorder::kCoversWasm));
+   CHECK_EQ(kBoth, stream.coverage & kBoth);
+   CHECK(std::find(stream.uncovered.begin(), stream.uncovered.end(), 3u) !=
+         stream.uncovered.end());
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
 index b3b76904..afe75fa1 100644
 --- a/test/cctest/test-reb-light-recording.cc

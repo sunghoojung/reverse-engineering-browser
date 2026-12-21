@@ -36,7 +36,21 @@ VERDICTS = {0: "matched", 3: "left", 4: "refused"}
 # Recordings the program must refuse, with the reason it must give. Everything
 # else must match. A recording that starts to match, or fails another way, fails
 # this check, so the list says exactly what a replay cannot do today.
-REFUSED = {}
+REFUSED = {
+    # An object with access checks is of no class the global has.
+    "host-inputs-AccessChecksAreAskedAndAnswered": "a host object of class (none)",
+    "host-inputs-CallbackThatRunsInsidePageCodeWritesAsTheEmbedder": "acted in the middle of page code",
+    # Its valve is a kilobyte, so the bytes are not in the stream.
+    "host-inputs-CrossingCostDependsOnTheBytesGiven": "did not keep the bytes of a buffer",
+    # V8 tells the embedder of an unhandled rejection, and no record says which
+    # object of the page that hands over.
+    "host-inputs-DetachingABufferIsARecord": "detached a buffer that the page never handed over",
+    "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",
+    "script-two-realms": "a second realm",
+}
+
+# What a test program ran V8 with beside --reb-recording.
+FLAGS = {"host-inputs-LongStringsTheValve": "--reb-recording-max-value-bytes=1000"}
 
 
 def words_of(folder):
@@ -90,8 +104,8 @@ def write_recording(folder, words):
 
 
 class Replays:
-    def __init__(self, program, scratch):
-        self.program, self.scratch, self.count = program, scratch, 0
+    def __init__(self, program, scratch, failures=None):
+        self.program, self.scratch, self.failures, self.count = program, scratch, failures, 0
 
     def run(self, recording, name, *extra, global_file=None):
         self.count += 1
@@ -104,6 +118,8 @@ class Replays:
         # are counted, and an error's stack has no asynchronous frames.
         if not name.startswith(("host-inputs-", "dispatch-")):
             command += ["--block-coverage", "yes", "--v8-flags", "--no-async-stack-traces"]
+        elif name in FLAGS:
+            command += ["--v8-flags", FLAGS[name]]
         try:
             done = subprocess.run(command, capture_output=True, text=True, timeout=300, errors="replace")
         except subprocess.TimeoutExpired:
@@ -134,6 +150,9 @@ def check_recording(replays, folder):
             wrong = "matched, and the list says it is refused"
     elif answer["verdict"] != "refused" or name not in REFUSED or REFUSED[name] not in answer["why"]:
         wrong = f"{answer['verdict']} at word {answer.get('word')}: {answer['why']} ({answer.get('place')})"
+    if wrong and replays.failures:
+        shutil.copytree(folder, replays.failures / name / "recorded", dirs_exist_ok=True)
+        shutil.copytree(answer["out"], replays.failures / name / "replayed", dirs_exist_ok=True)
     shutil.rmtree(answer["out"], ignore_errors=True)
     return name, answer, wrong
 
@@ -157,7 +176,7 @@ def check_altered(replays, folder, name, change, verdict, expect, **options):
         # The place is the first word that differs, found here again from the files.
         differs = first_difference(altered, words_of(answer["out"] / "recording"))
         assert differs == answer["word"], (told, differs)
-    assert answer["place"], told
+    assert answer["place"] or answer["word"] == 0, told
     return told
 
 
@@ -347,7 +366,7 @@ def main():
     failures, told, tally = [], {}, collections.Counter()
     with tempfile.TemporaryDirectory() as directory:
         scratch = Path(directory).resolve()
-        replays = Replays(args.program.resolve(), scratch)
+        replays = Replays(args.program.resolve(), scratch, args.report and args.report.resolve().parent / "failed-replays")
         with concurrent.futures.ThreadPoolExecutor(args.jobs) as pool:
             for name, answer, wrong in pool.map(lambda path: check_recording(replays, path), names):
                 tally[answer["verdict"]] += 1

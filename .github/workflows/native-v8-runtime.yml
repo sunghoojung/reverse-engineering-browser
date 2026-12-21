@@ -149,6 +149,7 @@ jobs:
             build/native-v8-runtime.json
             build/native-llvm23.json
             build/native-replays.json
+            build/failed-replays
           if-no-files-found: warn
           retention-days: 7
 

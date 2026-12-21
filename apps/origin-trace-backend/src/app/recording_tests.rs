@@ -491,7 +491,7 @@ async fn the_dispatcher_and_the_order_of_its_handlers_are_answers_without_conten
         "stream=1&kind=js",
         "stream=1&after_step=1",
         "stream=1&budget_ms=5",
-        "stream=1&limit=21",
+        "stream=1&limit=nope",
         "stream=1&offset=1",
         "stream=1&kind=js&id=0&function=0&offset=1",
         "",

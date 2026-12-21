@@ -297,6 +297,18 @@ async fn annotations_carry_to_another_build_over_trusted_matches_only() {
         assert_eq!(mark[format!("{prefix}carried_from")], a.as_str(), "{mark}");
         assert!(mark[format!("{prefix}updated_at_ms")].as_u64().unwrap() <= now);
     }
+    // The clock is not part of the tag, so an unchanged store stays unchanged.
+    let tagged = server.get(&format!("{READ}?artifact_id=2")).await;
+    let tag = tagged.headers()["etag"].clone();
+    tokio::time::sleep(std::time::Duration::from_millis(3)).await;
+    let again = server
+        .client
+        .get(format!("{}{READ}?artifact_id=2", server.url))
+        .header("If-None-Match", tag)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(again.status(), 304);
     // What B wrote itself is not marked.
     assert!(rows[1].get("name_carried_from").is_none());
     assert!(rows[1]["name_updated_at_ms"].is_u64());

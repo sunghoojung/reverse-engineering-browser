@@ -4,6 +4,8 @@ mod cases;
 mod damage;
 mod decode;
 mod definitions;
+mod dispatch;
+pub(crate) mod dispatch_small;
 mod dump;
 pub(crate) mod files;
 mod fuzz;

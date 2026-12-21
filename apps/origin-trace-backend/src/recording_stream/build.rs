@@ -108,6 +108,10 @@ impl BuildSink<'_> {
             let offset = site_offset(w, key, ordinal)?;
             *stats.sites.entry((key, offset, outcome)).or_default() += count;
         }
+        for ((key, ordinal, callee), count) in self.stats.calls.drain() {
+            let offset = site_offset(w, key, ordinal)?;
+            *stats.calls.entry((key, offset, callee)).or_default() += count;
+        }
         let batch = Batch {
             checkpoint: Checkpoint {
                 snapshot: snapshot.clone(),
@@ -210,6 +214,16 @@ impl Sink for BuildSink<'_> {
             .edges
             .entry((caller_key, callee_key))
             .or_default() += 1;
+        if let (Some(frame), Some(key)) = (caller, caller_key) {
+            *self
+                .stats
+                .calls
+                .entry((key, frame.pc, callee_key))
+                .or_default() += 1;
+            // A checkpoint can stand between a call and the entry it makes:
+            // the caller then belongs to both stretches.
+            self.bloom.add(key);
+        }
         self.stats.funcs.entry(callee_key).or_default().entered += 1;
         self.bloom.add(callee_key);
         Flow::Go

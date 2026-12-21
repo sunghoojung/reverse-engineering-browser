@@ -36,7 +36,7 @@ pub const CHECKPOINT_WORDS: u64 = 65_536;
 /// decision a whole loop body, so a cadence in words alone would leave a jump
 /// into a dense stretch to walk hundreds of millions of steps.
 pub const CHECKPOINT_STEPS: u64 = 1 << 22;
-const VERSION: i64 = 9;
+const VERSION: i64 = 10;
 
 fn sql(error: rusqlite::Error) -> StreamError {
     StreamError::new(Reason::Index, error.to_string())
@@ -70,6 +70,10 @@ CREATE TABLE site(wasm INTEGER, id INTEGER, func INTEGER, off INTEGER,
 CREATE TABLE edge(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
   d_wasm INTEGER, d_id INTEGER, d_func INTEGER, count INTEGER NOT NULL,
   PRIMARY KEY(c_wasm, c_id, c_func, d_wasm, d_id, d_func)) WITHOUT ROWID;
+CREATE TABLE call_site(c_wasm INTEGER, c_id INTEGER, c_func INTEGER,
+  off INTEGER, d_wasm INTEGER, d_id INTEGER, d_func INTEGER,
+  count INTEGER NOT NULL,
+  PRIMARY KEY(c_wasm, c_id, c_func, off, d_wasm, d_id, d_func)) WITHOUT ROWID;
 CREATE INDEX edge_callee ON edge(d_wasm, d_id, d_func);
 CREATE TABLE segment(word INTEGER PRIMARY KEY, bloom BLOB NOT NULL);
 CREATE TABLE event(process_id INTEGER, sequence INTEGER, word INTEGER NOT NULL,
@@ -207,6 +211,7 @@ impl Index {
                 "DELETE FROM meta; DELETE FROM checkpoint; DELETE FROM blob;
                  DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn; DELETE FROM jsscript;
                  DELETE FROM fn_stat; DELETE FROM site; DELETE FROM edge;
+                 DELETE FROM call_site;
                  DELETE FROM segment; DELETE FROM event;",
             )
             .map_err(sql)?;
@@ -643,6 +648,27 @@ impl Index {
                 .map_err(sql)?;
             }
         }
+        {
+            let mut stmt = tx
+                .prepare_cached(
+                    "INSERT INTO call_site VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                     ON CONFLICT DO UPDATE SET count = count + excluded.count",
+                )
+                .map_err(sql)?;
+            for ((caller, offset, callee), count) in &batch.stats.calls {
+                stmt.execute(params![
+                    caller.wasm as i64,
+                    caller.id as i64,
+                    caller.func as i64,
+                    *offset as i64,
+                    callee.wasm as i64,
+                    callee.id as i64,
+                    callee.func as i64,
+                    *count as i64
+                ])
+                .map_err(sql)?;
+            }
+        }
         if !batch.bloom.is_empty() {
             tx.execute(
                 "INSERT OR REPLACE INTO segment VALUES (?1, ?2)",
@@ -789,6 +815,63 @@ impl Index {
                         r.get::<_, i64>(0)? as u32,
                         r.get::<_, i64>(1)? as u32,
                         r.get::<_, i64>(2)? as u64,
+                    ))
+                },
+            )
+            .map_err(sql)?;
+        rows.map(|r| r.map_err(sql)).collect()
+    }
+
+    /// Functions that called at least `least` different functions from one
+    /// place, or took at least `least` different decisions, the ones that did
+    /// so most often first.
+    pub fn varied_functions(&self, least: usize, limit: usize) -> Result<Vec<FuncKey>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT wasm, id, func, max(n) AS most FROM (
+                   SELECT c_wasm AS wasm, c_id AS id, c_func AS func, sum(count) AS n
+                     FROM call_site GROUP BY c_wasm, c_id, c_func, off HAVING count(*) >= ?1
+                   UNION ALL
+                   SELECT wasm, id, func, sum(count) AS n
+                     FROM site GROUP BY wasm, id, func HAVING count(*) >= ?1)
+                 GROUP BY wasm, id, func ORDER BY most DESC, wasm, id, func LIMIT ?2",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(params![least as i64, limit as i64], |r| {
+                Ok(FuncKey {
+                    wasm: r.get::<_, i64>(0)? != 0,
+                    id: r.get::<_, i64>(1)? as u32,
+                    func: r.get::<_, i64>(2)? as u32,
+                })
+            })
+            .map_err(sql)?;
+        rows.map(|r| r.map_err(sql)).collect()
+    }
+
+    /// What each call site of a function entered: site offset, callee, times.
+    pub fn call_sites(&self, key: FuncKey) -> Result<Vec<(u32, FuncKey, u64)>> {
+        let mut stmt = self
+            .conn
+            .prepare_cached(
+                "SELECT off, d_wasm, d_id, d_func, count FROM call_site
+                 WHERE c_wasm = ?1 AND c_id = ?2 AND c_func = ?3
+                 ORDER BY off, d_wasm, d_id, d_func",
+            )
+            .map_err(sql)?;
+        let rows = stmt
+            .query_map(
+                params![key.wasm as i64, key.id as i64, key.func as i64],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)? as u32,
+                        FuncKey {
+                            wasm: r.get::<_, i64>(1)? != 0,
+                            id: r.get::<_, i64>(2)? as u32,
+                            func: r.get::<_, i64>(3)? as u32,
+                        },
+                        r.get::<_, i64>(4)? as u64,
                     ))
                 },
             )

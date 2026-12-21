@@ -57,10 +57,27 @@ enum Operand {
     Other,
 }
 
+/// One operand of a bytecode as a value analysis reads it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Use {
+    /// A register the bytecode reads, by its operand value.
+    Reg(i64),
+    /// A register it writes.
+    RegOut(i64),
+    /// An immediate, a constant-pool index or a context slot.
+    Value(i64),
+    /// Which feedback slot it keeps its counters in: says nothing about what
+    /// it computes.
+    Slot,
+    /// More than one register, or a kind this reader has no name for.
+    Other,
+}
+
 #[derive(Clone, Debug)]
 struct OpInfo {
     name: String,
     operands: Vec<Operand>,
+    types: Vec<String>,
     sizes: [Vec<u8>; 3],
     class: JClass,
     /// The constant form of a jump takes its distance from the pool.
@@ -172,6 +189,7 @@ impl BytecodeTable {
             ops[op.id as usize] = Some(OpInfo {
                 name: op.name,
                 operands,
+                types: op.operands,
                 sizes: [a, b, c],
                 class,
                 through_pool,
@@ -236,6 +254,7 @@ pub struct JsCode {
     pub parameters: u32,
     pub registers: u32,
     pub bytecode_len: u32,
+    bytes: Vec<u8>,
 }
 
 fn le32(bytes: &[u8], at: usize) -> Result<u32> {
@@ -453,6 +472,7 @@ impl JsCode {
             parameters,
             registers,
             bytecode_len: code_bytes as u32,
+            bytes: code.to_vec(),
         })
     }
 
@@ -464,6 +484,48 @@ impl JsCode {
             .get(offset as usize)
             .copied()
             .filter(|o| *o != u32::MAX)
+    }
+
+    /// The operands of the bytecode at `ordinal`. `table` is the one the code
+    /// was parsed with.
+    pub fn uses(&self, ordinal: u32, table: &BytecodeTable) -> Vec<Use> {
+        let insn = &self.insns[ordinal as usize];
+        let Some(info) = table.ops[insn.opcode as usize].as_ref() else {
+            return Vec::new();
+        };
+        let scale = if insn.op_offset == insn.offset {
+            0
+        } else if table.name(self.bytes[insn.offset as usize]) == "Wide" {
+            1
+        } else {
+            2
+        };
+        let mut at = insn.op_offset as usize + 1;
+        info.types
+            .iter()
+            .zip(&info.sizes[scale])
+            .map(|(name, size)| {
+                let size = *size as usize;
+                let mut raw = [0u8; 8];
+                raw[..size].copy_from_slice(&self.bytes[at..at + size]);
+                at += size;
+                let word = u64::from_le_bytes(raw);
+                let shift = 64 - 8 * size as u32;
+                let signed = if size == 0 {
+                    0
+                } else {
+                    ((word << shift) as i64) >> shift
+                };
+                match name.as_str() {
+                    "Reg" => Use::Reg(signed),
+                    "RegOut" => Use::RegOut(signed),
+                    "FeedbackSlot" => Use::Slot,
+                    "Imm" => Use::Value(signed),
+                    other if other.starts_with("Reg") => Use::Other,
+                    _ => Use::Value(word as i64),
+                }
+            })
+            .collect()
     }
 
     /// The target of table entry `index` of the switch at `ordinal`.

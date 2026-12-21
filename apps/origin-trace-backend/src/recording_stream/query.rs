@@ -497,6 +497,28 @@ impl SiteSink {
     }
 }
 
+/// A sink that looks for the executions of something in one function, and that
+/// `StreamReader::scan` drives over the stretches the function ran in.
+pub(super) trait Scan: Sink {
+    fn stop_at(&mut self, place: Option<Pos>);
+    /// It holds as many hits as were asked for, and there is one more.
+    fn full(&self) -> bool;
+    /// The step of the last hit it holds.
+    fn last_step(&self) -> Option<u64>;
+}
+
+impl Scan for SiteSink {
+    fn stop_at(&mut self, place: Option<Pos>) {
+        self.stop_at = place;
+    }
+    fn full(&self) -> bool {
+        self.full
+    }
+    fn last_step(&self) -> Option<u64> {
+        self.hits.last().map(|h| h.step)
+    }
+}
+
 impl Sink for SiteSink {
     fn boundary(&mut self, w: &Walker) -> Flow {
         match self.stop_at {
@@ -735,10 +757,7 @@ impl StreamReader {
                 format!("offset {offset} is no instruction of that function"),
             )
         })?;
-        let began = Instant::now();
         let progress = self.progress()?;
-        let first = self.start_for(Place::Step(after_step.unwrap_or(0)))?;
-        let words = self.with_index(|i| i.checkpoint_words(first.word(), MAX_STRETCHES + 1))?;
         let mut sink = SiteSink {
             key,
             ordinal,
@@ -748,32 +767,62 @@ impl StreamReader {
             hits: Vec::new(),
             full: false,
         };
-        let mut last_step = after_step;
+        let next = self.scan(&mut sink, key, after_step, budget)?;
+        Ok(SitePage {
+            function: describe(&reg, key),
+            offset,
+            hits: sink.hits,
+            next_after_step: next,
+            exhausted: next.is_none(),
+            index_complete: progress.complete,
+        })
+    }
+
+    /// Walks the stretches of the stream that `key` ran in, after
+    /// `after_step`, until the sink is full, the budget is spent or the stream
+    /// ends. Returns the step to go on after, or `None` when every such stretch
+    /// was read.
+    pub(super) fn scan<S: Scan>(
+        &self,
+        sink: &mut S,
+        key: FuncKey,
+        after_step: Option<u64>,
+        budget: Duration,
+    ) -> Result<Option<u64>> {
+        let began = Instant::now();
+        let first = self.start_for(Place::Step(after_step.unwrap_or(0)))?;
+        let words = self.with_index(|i| i.checkpoint_words(first.word(), MAX_STRETCHES + 1))?;
+        // The checkpoint every stretch before which was read or skipped.
+        let mut passed = None;
         let mut exhausted = true;
         for pair in words.windows(2) {
             let (a, b) = (pair[0], pair[1]);
-            let bloom = self.with_index(|i| i.bloom_at(a))?;
-            if !bloom.is_some_and(|b| b.may_contain(key)) {
-                continue;
-            }
-            if began.elapsed() > budget && !sink.hits.is_empty() {
+            // A stretch of definitions runs nothing, and a read that stopped
+            // after one would name the step it began at for ever.
+            if let Some(place) = passed
+                && began.elapsed() > budget
+                && (sink.last_step().is_some()
+                    || self.step_before(place)? > after_step.unwrap_or(0))
+            {
                 exhausted = false;
                 break;
+            }
+            let bloom = self.with_index(|i| i.bloom_at(a))?;
+            if !bloom.is_some_and(|b| b.may_contain(key)) {
+                passed = Some(b);
+                continue;
             }
             let start = self
                 .with_index(|i| i.checkpoint_before_word(a))?
                 .ok_or_else(|| StreamError::new(Reason::Index, "a stretch has no checkpoint"))?;
-            sink.stop_at = Some(Pos::new(b, 0));
+            sink.stop_at(Some(Pos::new(b, 0)));
             let mut walker = self.walker_at(&start)?;
-            walker.run(&mut sink)?;
-            if sink.full {
+            walker.run(sink)?;
+            if sink.full() {
                 exhausted = false;
                 break;
             }
-            last_step = Some(
-                self.with_index(|i| i.checkpoint_before_word(b))?
-                    .map_or(0, |c| c.step()),
-            );
+            passed = Some(b);
         }
         if exhausted {
             // The tail after the last checkpoint is not in any filter.
@@ -785,29 +834,35 @@ impl StreamReader {
                 let start = self
                     .with_index(|i| i.checkpoint_before_word(word))?
                     .ok_or_else(|| StreamError::new(Reason::Index, "no checkpoint"))?;
-                sink.stop_at = None;
+                sink.stop_at(None);
                 let mut walker = self.walker_at(&start)?;
-                walker.run(&mut sink)?;
-                if sink.full {
+                walker.run(sink)?;
+                if sink.full() {
                     exhausted = false;
                 }
             } else {
                 exhausted = false;
             }
         }
-        let next = if exhausted {
-            None
-        } else {
-            sink.hits.last().map(|h| h.step).or(last_step)
-        };
-        Ok(SitePage {
-            function: describe(&reg, key),
-            offset,
-            hits: sink.hits,
-            next_after_step: next,
-            exhausted,
-            index_complete: progress.complete,
-        })
+        if exhausted {
+            return Ok(None);
+        }
+        if let Some(step) = sink.last_step() {
+            return Ok(Some(step));
+        }
+        // Nothing was found in what there was time for: go on where the read
+        // got to.
+        let place = passed.unwrap_or_else(|| first.word());
+        Ok(Some(self.step_before(place)?.max(after_step.unwrap_or(0))))
+    }
+
+    /// The step to go on after so that nothing from the checkpoint at `word`
+    /// on is missed: an instruction that runs first after it has the
+    /// checkpoint's own step.
+    fn step_before(&self, word: u64) -> Result<u64> {
+        Ok(self
+            .with_index(|i| i.checkpoint_before_word(word))?
+            .map_or(0, |c| c.step().saturating_sub(1)))
     }
 
     /// Where an event copy stands in the flow.

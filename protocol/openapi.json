@@ -50136,7 +50136,8 @@
                     "summary_indexing",
                     "script_text_missing",
                     "script_join_limited",
-                    "script_join_indexing"
+                    "script_join_indexing",
+                    "js_dispatch_sites_left_out"
                   ]
                 },
                 "severity": {

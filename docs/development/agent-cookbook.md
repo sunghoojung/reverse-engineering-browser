@@ -60,6 +60,9 @@ checks:
 - `queue_drops` or `sequence_gaps`: records were lost. Counts are within the
   scanned range only. Browsers through v0.6.0 also skip one sequence number for
   each request body they read, and nothing is lost there.
+- `js_dispatch_sites_left_out`: the running Brave is older than some of the
+  armed JavaScript dispatch shapes, so `count` sites record nothing. That is
+  not evidence that the code did not run.
 - `browser_internal_excluded`: `chrome:`, `devtools:` and WebUI pages were
   counted, not recorded. Not a loss; see `exclusions`.
 - `final_headers_missing`: requests that ended with provisional headers only.

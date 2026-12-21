@@ -172,6 +172,23 @@ fn summary_counts_frames_gaps_and_names_what_went_wrong() {
 }
 
 #[test]
+fn sites_left_out_for_an_older_browser_are_reported() {
+    let mut summary = json!({"checks": [{"code": "no_events"}]});
+    add_js_dispatch_left_out(&mut summary, None);
+    assert_eq!(summary["checks"].as_array().unwrap().len(), 1);
+    add_js_dispatch_left_out(&mut summary, Some(2));
+    let check = &summary["checks"][1];
+    assert_eq!(check["code"], "js_dispatch_sites_left_out");
+    assert_eq!(check["severity"], "warning");
+    assert_eq!(check["count"], "2");
+    assert!(check["message"].as_str().unwrap().contains("compare-chain"));
+    // The published contract lists the code, so a strict client accepts it.
+    let contract: Value =
+        serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
+    assert!(contract.to_string().contains("\"js_dispatch_sites_left_out\""));
+}
+
+#[test]
 fn an_empty_idle_store_explains_itself() {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().join("events.jsonl");

@@ -165,7 +165,7 @@ console.log('PASS native Wasm launch is explicit opt-in, category-gated, and com
   const run = variables => {
     const result = spawnSync(shell, ['-c', `set -eu; ui_arguments=(); capture_canvas_images=0; console_document_start=0; request_stacks_state=off; complete_recording_state=off;
       native_wasm_dispatch=0; native_wasm_call_indirect=0; native_wasm_samples_per_function=; native_wasm_samples_per_indirect_site=;
-      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; ${variables}; ${labels}
+      native_wasm_function_allow=; native_wasm_function_deny=; native_wasm_module_allowlist=; native_wasm_every_record=0; recording_directory=/session/recording; js_dispatch_left_out=0; ${variables}; ${labels}
 printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     assert.equal(result.status, 0, result.stderr);
     return result.stdout.trimEnd().split('\n').filter(Boolean);
@@ -190,6 +190,8 @@ printf '%s\\n' "${'${ui_arguments[@]-}'}"`], {encoding:'utf8'});
     ['--session-wasm-dispatch', '--session-wasm-call-indirect', '--session-wasm-every-record']);
   assert.deepEqual(run(`${quiet}; native_wasm_samples_per_function=64; native_wasm_function_allow=1`), [],
     'a session without a Wasm stream names no sampling policy');
+  assert.deepEqual(run(`${quiet}; js_dispatch_left_out=2`), ['--session-js-dispatch-left-out', '2'],
+    'sites left out for an older browser reach the session summary');
   // No content budget, media switch or store size is read or passed on.
   for (const removed of [/REB_REQUEST_CONTENT_BUDGET_MIB/, /REB_RESPONSE_BODY_BUDGET_MIB/, /REB_CAPTURE_RESPONSE_MEDIA/,
     /--reb-request-content-budget-bytes/, /--reb-response-body-budget-bytes/, /--reb-capture-response-media/,
@@ -1079,6 +1081,10 @@ category_mask_setting="\${1:-4095}"; ${maskCode}printf '%s' "\${category_mask}"`
   assert.deepEqual(olderBrave.receipts, ['broker'], olderBrave.stderr);
   assert.match(olderBrave.stdout, /This Brave cannot observe handler reads or if ladders, so 2 of the JavaScript dispatch sites are left out\./);
   assert.equal(await copy(), '{"calls only":1}');
+  await writeFile(shaped, '{"sites":[{"shape":"switch"}],"version":1}');
+  const onlyOlder = await launchWith(release.executable, shapedSwitches);
+  assert.deepEqual(onlyOlder.receipts, ['broker'], onlyOlder.stderr);
+  assert.doesNotMatch(onlyOlder.stdout, /left out/, 'nothing is left out of a file with only the older shapes');
   await writeFile(shaped, '{"sites":[{"shape":"indexed-read"}],"version":1}');
   const nothingLeft = await launchWith(release.executable, shapedSwitches);
   assert.equal(nothingLeft.status, 1, nothingLeft.stderr);

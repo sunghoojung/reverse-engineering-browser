@@ -364,20 +364,25 @@ require_brave_v8_flags() {
 }
 # A Brave built before the read and if ladder shapes refuses a whole site file
 # that names one. The analyzer writes them beside the shapes such a Brave can
-# observe, so they are left out for it, and the count is printed, instead of
-# losing every site. The text looked for is in the browser code that knows them.
+# observe, so they are left out for it, and the count is printed and told to
+# the session summary, instead of losing every site. The text looked for is in
+# the browser code that knows them.
 js_dispatch_left_out=0
-if [[ -n "${native_js_dispatch_sites:-}" ]] &&
-   js_dispatch_left_out="$(LC_ALL=C grep -a -o -E '"shape":"(indexed-read|compare-chain)"' \
-     "${native_js_dispatch_sites}" | wc -l | tr -d ' ')" &&
+js_dispatch_newer_sites=0
+if [[ -n "${native_js_dispatch_sites:-}" ]]; then
+  js_dispatch_newer_sites="$(LC_ALL=C grep -a -o -E '"shape":"(indexed-read|compare-chain)"' \
+    "${native_js_dispatch_sites}" | wc -l | tr -d ' ' || true)"
+fi
+if (( js_dispatch_newer_sites > 0 )) &&
    js_dispatch_image="$(locate_brave_browser_image "${brave_binary}")"; then
   js_dispatch_scan_status=0
   scan_brave_v8_image "${js_dispatch_image}" \
     'switch, indexed-call, indexed-read, compare-chain' || js_dispatch_scan_status=$?
   if (( js_dispatch_scan_status != 1 )); then
-    js_dispatch_left_out=0
+    :
   elif js_dispatch_cause="$("${vm_analyzer}" --prepare js-dispatch-call-sites \
        --input "${native_js_dispatch_sites}" --output "${native_js_dispatch_sites}" 2>&1)"; then
+    js_dispatch_left_out="${js_dispatch_newer_sites}"
     echo "This Brave cannot observe handler reads or if ladders, so ${js_dispatch_left_out} of the JavaScript dispatch sites are left out. Use the Brave Browser Development build released with this Origin Trace to arm them."
   else
     fail_live_session 1 "Brave at ${brave_binary} cannot observe any site in REB_NATIVE_JS_DISPATCH_SITES: it was built before handler reads and if ladders could be armed, and the file ${js_dispatch_cause//$'\n'/ }. Use the Brave Browser Development build released with this Origin Trace, or unset REB_NATIVE_JS_DISPATCH_SITES."

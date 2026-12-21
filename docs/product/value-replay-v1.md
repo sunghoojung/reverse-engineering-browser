@@ -1,8 +1,9 @@
 # Reading a guest VM's values from a replay, v1
 
-Status: the mechanism is proved in V8's own tests on small programs. There is no
-product replayer. This page says what was shown, what was not, where a replayer
-could live, and the order to build it in.
+Status: the mechanism is proved in V8's own tests on small programs, and
+[the replay tool](replay-tool-v1.md) is the program built on it. No recording of a
+real page has been replayed. This page says what was shown, what was not, where a
+replayer could live, and the order to build it in.
 
 ## The idea
 
@@ -91,9 +92,9 @@ stack and more than one memory were not tested.
 
 ## What was not shown
 
-- **No browser was involved.** The embedder was one function. The replayer in the
-  tests knows ordinary objects, arrays, buffers, promises, functions and one write
-  kind. It stops the process at an entity, write or read it does not know.
+- **No browser was involved.** The embedder was one function. What the replayer
+  cannot play today is a list in
+  [the replay tool](replay-tool-v1.md#what-it-refuses); it stops there and says so.
 - **A page's globals are not in the stream.** The recording holds each call of
   `document.cookie`, but not that `document` exists, which properties `window`
   has, or their prototypes, until one crosses. `typeof`, `in` and
@@ -178,9 +179,11 @@ names that became own properties of `document`, because `window[0]` and
 `Object.keys(document)` may cross nothing. Whether the present records already say
 part of that is for step 1 to find in a real recording.
 
-Not shown: the 11,622 objects of the real dump were not rebuilt, only a small global of
-722 of which 699 came with V8 and the global's template. macOS arm64 is the only
-platform dumped, and capture with `complete_recording` needs the next Brave.
+That test's global is small: 722 objects, most of which come with V8. How far the
+11,622 objects of the real dump can be rebuilt without Blink is in
+[what a rebuilt global cannot do](replay-tool-v1.md#what-a-rebuilt-global-cannot-do).
+macOS arm64 is the only platform dumped, and capture with `complete_recording` needs
+the next Brave.
 
 To run it again: `node tools/global-shape/collect.mjs --browser PATH --out DIR`, then
 `node tools/global-shape/compare.mjs A.json B.json`. `make check` runs the walker and
@@ -216,12 +219,11 @@ Times and sizes marked *estimate* have not been measured.
 | Ship | One signed program beside `reb-api`, *estimate* tens of MB; it needs the permission to generate code if the hardened runtime is on | No new file, but only with a new browser release |
 | Risk | The globals differ from the page's and the replay leaves the recording early, visibly | A Blink path that is not cut off touches the network or the user's profile |
 
-Both execute captured page code. [SAFETY](../../SAFETY.md) today allows exactly one
-offline path that does, the Wasm runner, which has no code generator. A replayer
-runs captured code in a real engine, so it needs a policy change first, an explicit
-confirmed request, and a process with no network and no access to files.
+Both execute captured page code. [SAFETY](../../SAFETY.md) allows it for the
+standalone program, with an explicit confirmed request and a process that has no
+network and writes only its own folder. It does not allow the browser mode.
 
-**Recommendation: the standalone program.** It can be tested in CI, it cannot reach
+**The standalone program was built.** It can be tested in CI, it cannot reach
 a site, and it does not wait for browser releases. The browser mode is the fallback
 if supplying the globals turns out not to work.
 
@@ -234,13 +236,15 @@ if supplying the globals turns out not to work.
    global, with a table of rules for what a page cannot see. The recording has to say
    which dump applies, and what frames and element names the browser added later.
    See [the page's global](#the-pages-global).
-3. **Decide the policy** for running captured code in an engine.
-4. **Move the replayer** out of the test file into a program built by CI, with ICU
-   and Temporal on, that refuses what it cannot replay and reports *followed to
-   the end*, *left at word W, step N* or *cannot play record R*. No values yet.
-5. **Add reading**: a dispatch place and names or locals, over a range of steps,
-   each answer carrying whether the whole stream matched.
+3. **Decide the policy** for running captured code in an engine. Done.
+4. **Move the replayer** out of the test file into a program. Done:
+   [the replay tool](replay-tool-v1.md). CI builds it without ICU and Temporal; the
+   browser build has both.
+5. **Add reading**: a dispatch place and names or locals, each answer carrying
+   whether the whole stream matched. Done, for every dispatch and not yet for a
+   range of steps.
 6. **Then** the reader's API and UI, and a faster observer if real recordings
    need one.
 
-Step 1 needs the maintainer's browser build.
+Step 1 needs the maintainer's browser build, and is now one run of the tool: it
+stops at the first record it cannot play and names it.

@@ -2656,10 +2656,10 @@ index 00000000..aaf5c45c
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..5019b66e
+index 00000000..4edf8e4f
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,1942 @@
+@@ -0,0 +1,1945 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3614,7 +3614,10 @@ index 00000000..5019b66e
 +}
 +
 +void Replayer::Call(const v8::FunctionCallbackInfo<v8::Value>& info) {
-+  Current()->AnswerCall(info);
++  // The walker asks a global that is only described whether it is secure. There
++  // is no recording then, and it has no answer.
++  if (g_replayer == nullptr) return;
++  g_replayer->AnswerCall(info);
 +}
 +void Replayer::Getter(v8::Local<v8::Name>,
 +                      const v8::PropertyCallbackInfo<v8::Value>& info) {

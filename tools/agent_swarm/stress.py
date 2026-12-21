@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 import random
+import socket
 import threading
 import time
 
@@ -306,8 +307,29 @@ def every_row(client: Client, artifact: str) -> dict[int, dict]:
             return rows
 
 
+def abandon_reads(backend: Backend, times: int = 60) -> None:
+    """Sends reads that take a permit and hangs up before the answer.
+
+    A killed client does this too, but only once each and late. These go to the backend directly, so all of
+    them arrive, and far more than there are permits."""
+    host, port = backend.url[len("http://"):].split(":")
+    paths = [f"/api/wasm/diff?artifact_id={owned_vm.MODULE_A}&compare_artifact_id={owned_vm.MODULE_B}",
+             f"/api/wasm/graph?artifact_id={owned_vm.MODULE_A}&function=1"]
+    for number in range(times):
+        with socket.create_connection((host, int(port))) as connection:
+            connection.sendall(f"GET {paths[number % 2]} HTTP/1.1\r\nHost: {host}:{port}\r\n\r\n".encode())
+            time.sleep(0.0005 * (number % 5))
+
+
 def check_end(backend: Backend, vm: owned_vm.Vm, ledger: Ledger) -> None:
-    """What must hold once every client is gone."""
+    """What must hold once every client is gone. A read that fails here is a finding, not a crash."""
+    try:
+        _check_end(backend, vm, ledger)
+    except (McpError, Refused, OSError) as error:
+        ledger.fail(f"the backend did not answer after the run: {error}")
+
+
+def _check_end(backend: Backend, vm: owned_vm.Vm, ledger: Ledger) -> None:
     with backend.client(*WORKER) as client:
         stored = every_row(client, owned_vm.MODULE_A)
         for function, name in ledger.acknowledged.items():
@@ -326,7 +348,9 @@ def check_end(backend: Backend, vm: owned_vm.Vm, ledger: Ledger) -> None:
                     ledger.fail(f"artifact {artifact} function {function} is stored torn")
                 if name not in ledger.written and not str(name).startswith("dying_"):
                     ledger.fail(f"artifact {artifact} function {function} holds {name!r}, which nobody wrote")
-        # Every reader permit is back: more slow reads than there are permits all finish.
+        # Every reader permit is back: more slow reads than there are permits all finish, also after
+        # many more reads than that were given up in the middle.
+        abandon_reads(backend)
         readers = [threading.Thread(target=_slow_read, args=(backend, ledger), daemon=True) for _ in range(6)]
         for reader in readers:
             reader.start()
@@ -341,7 +365,7 @@ def check_end(backend: Backend, vm: owned_vm.Vm, ledger: Ledger) -> None:
 
 def _slow_read(backend: Backend, ledger: Ledger) -> None:
     try:
-        with backend.client(*WORKER) as client:
+        with backend.client(*WORKER, timeout=20) as client:
             client.call("get_wasm_module_diff", artifact_id=owned_vm.MODULE_A, compare_artifact_id=owned_vm.MODULE_B)
     except (McpError, Refused) as error:
         ledger.fail(f"a read after the run failed: {error}")

@@ -14,6 +14,49 @@ notice that, and a busy page can fill the disk: the recorder stops before less
 than the artifact receiver's reserve (4 GiB by default) stays free, and the
 recording says so.
 
+## Start with one command
+
+`tools/first-real-recording.py` asks the two questions that matter first: does a
+real page record completely, and does the recording replay as the same run? It
+serves its own pages on 127.0.0.1 and opens nothing else: plain JavaScript with
+clock and random reads, a small JavaScript VM, a small Wasm VM with `br_table`,
+DOM reads and a click handler (the script calls `click()`, so the input is not
+a trusted one), `fetch` with a JSON answer, a dedicated worker, and an iframe of
+another site.
+
+**No real recording has been made with it yet.** With the paired v0.6.0 Brave,
+which has no recorder, all seven pages answered in their ordinary sessions and
+every recording was refused at the start. Its judging is checked with made-up
+answers (`tools/check-first-real-recording.py`, in `make check`).
+
+```sh
+make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY"
+```
+
+Each case runs in two sessions with a fresh throwaway profile: an ordinary one,
+for the page's own answer and time, and a complete recording. A case passes only
+when the page gave the same fixed result in both, the verifier's report
+(`get_session_completeness`) and the decoder (`list_recording_streams`) both say
+complete with every outside input held, the page's threads each have a stream,
+and every replay asked for matched. Exit code 0 means every selected case passed,
+1 that one failed, 2 that one could not run. The table is also written to
+`report.json` in a new folder under `~/reb-first-recording` (`--sessions-root`),
+and only the sessions of failed cases are kept there.
+
+| Option | What it does |
+| --- | --- |
+| `--case NAME` | Run one case (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`), repeatable |
+| `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
+| `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
+| `--light` | A light recording instead. Every case is "not run" until `reb-api` has the option |
+
+The time column is the page's own clock from its script's start to its answer. The
+pages are small, so read the ratio as a rough size of the slowdown, not a
+benchmark. The rest of this page is the longer check by hand, for what the command
+does not look at: a second tab, a reload, clearing, and what to send when
+something fails.
+
 ## Before you start
 
 - A Brave Browser Development built from this checkout with the recording

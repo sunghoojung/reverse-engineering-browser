@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>an iframe of another site</title>
+<script src="answer.js"></script>
+<script>
+// localhost and 127.0.0.1 are different sites, so the frame gets a renderer of
+// its own and the recording a stream of its own.
+const frame = document.createElement("iframe");
+addEventListener("message", (event) => {
+  if (event.source === frame.contentWindow) answer(event.data.fixed, event.data.mixed);
+});
+frame.src = "http://localhost:" + location.port + "/first-recording/frame.html?seed=" + seed;
+document.documentElement.append(frame);
+</script>

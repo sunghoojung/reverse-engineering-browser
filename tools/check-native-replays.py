@@ -44,7 +44,9 @@ REFUSED = {
     "host-inputs-CrossingCostDependsOnTheBytesGiven": "did not keep the bytes of a buffer",
     # V8 tells the embedder of an unhandled rejection, and no record says which
     # object of the page that hands over.
-    "host-inputs-DetachingABufferIsARecord": "detached a buffer that the page never handed over",
+    "host-inputs-DetachingABufferIsARecord": "acted in the middle of page code",
+    # Its valve is a kilobyte too, for the strings the page is given.
+    "host-inputs-LongStringsTheValve": "did not keep a value the page is about to get",
     "host-inputs-NearHeapLimitAnswerIsRecorded": "a question of kind 17",
     "script-two-realms": "a second realm",
 }

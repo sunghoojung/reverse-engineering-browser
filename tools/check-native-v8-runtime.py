@@ -241,6 +241,7 @@ TEST_NAMES = [
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAWasmMachineAtEveryDispatch",
+    "test-reb-replay-values/RebReplayJoinsBranchWordsOnlyAcrossBrowserRecords",
     "test-reb-replay-values/RebReplayCostOfReadingADispatch",
     "test-reb-wasm-dispatch-skip/RebWasmSkipCountsInsteadOfCalling",
     "test-reb-wasm-dispatch-skip/RebWasmNoSkipCallsEveryTime",
@@ -524,8 +525,16 @@ def check_every_listed_test_file_runs():
         section = patch[start:end if end >= 0 else len(patch)]
         written = set(re.findall(r"^\+(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", section, flags=re.M))
         assert len(written) > least, written
-        # A later patch can take a test away: the replay program's own check has it.
-        written -= set(re.findall(r"^-(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", REPLAY_PATCH.read_text(), flags=re.M))
+        # The replay patch takes tests of these files away, which the replay
+        # program's own check has, and adds some.
+        later = REPLAY_PATCH.read_text()
+        start = later.find(f"diff --git a/test/cctest/{test_file}.cc")
+        if start >= 0:
+            end = later.find("\ndiff --git ", start + 1)
+            later = later[start:end if end >= 0 else len(later)]
+            for sign, change in (("-", written.discard), ("+", written.add)):
+                for name in re.findall(rf"^\{sign}(?:UNINITIALIZED_TEST|TEST)\((\w+)\)", later, flags=re.M):
+                    change(name)
         listed = {name.split("/", 1)[1] for name in TEST_NAMES if name.startswith(Path(test_file).name + "/")}
         assert written == listed, (sorted(written - listed), sorted(listed - written))
 

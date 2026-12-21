@@ -485,10 +485,10 @@ index 00000000..fcec9dcd
 +#endif  // V8_REB_REPLAY_ENGINE_H_
 diff --git a/src/reb-replay/global-shape.cc b/src/reb-replay/global-shape.cc
 new file mode 100644
-index 00000000..13adb492
+index 00000000..775b2822
 --- /dev/null
 +++ b/src/reb-replay/global-shape.cc
-@@ -0,0 +1,837 @@
+@@ -0,0 +1,847 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -816,9 +816,20 @@ index 00000000..13adb492
 +  queue_.push_back(number);
 +}
 +
-+// Walks from what is known to what V8 or a template already made.
++// Walks from what is known to what V8 or a template already made. Names come
++// before prototypes: until an object is completed its prototype may be another
++// than the description says, and one that a name leads to is then known already.
 +void GlobalBuilder::MatchAll() {
-+  while (!queue_.empty()) {
++  while (!queue_.empty() || !below_.empty()) {
++    if (queue_.empty()) {
++      // An object no property names is known by what inherits from it.
++      const int number = below_.back();
++      below_.pop_back();
++      v8::HandleScope scope(isolate_);
++      Match(shape_.objects[number].prototype,
++            real_[number].Get(isolate_)->GetPrototype());
++      continue;
++    }
 +    const int number = queue_.back();
 +    queue_.pop_back();
 +    v8::HandleScope scope(isolate_);
@@ -835,8 +846,7 @@ index 00000000..13adb492
 +      Match(property->second->object, own.value);
 +      if (own.accessor) Match(property->second->setter, own.setter);
 +    }
-+    // An object no property names is known by what inherits from it.
-+    Match(object.prototype, real->GetPrototype());
++    below_.push_back(number);
 +  }
 +}
 +
@@ -1328,10 +1338,10 @@ index 00000000..13adb492
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/global-shape.h b/src/reb-replay/global-shape.h
 new file mode 100644
-index 00000000..1f926db4
+index 00000000..cebc0d71
 --- /dev/null
 +++ b/src/reb-replay/global-shape.h
-@@ -0,0 +1,175 @@
+@@ -0,0 +1,176 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1488,6 +1498,7 @@ index 00000000..1f926db4
 +  std::map<std::string, std::vector<int>> functions_named_;
 +  std::set<int> instances_;
 +  std::vector<int> queue_;
++  std::vector<int> below_;  // walked by name, their prototypes not yet
 +  std::vector<std::string> paths_;
 +  std::vector<std::string> problems_;
 +  bool describing_ = false;
@@ -1811,10 +1822,10 @@ index 00000000..8286ca80
 +#endif  // V8_REB_REPLAY_JSON_H_
 diff --git a/src/reb-replay/main.cc b/src/reb-replay/main.cc
 new file mode 100644
-index 00000000..3253d75f
+index 00000000..21369d3c
 --- /dev/null
 +++ b/src/reb-replay/main.cc
-@@ -0,0 +1,466 @@
+@@ -0,0 +1,473 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1875,6 +1886,10 @@ index 00000000..3253d75f
 +// recording says.
 +constexpr int kThreadStackBytes = 256 * 1024 * 1024;
 +constexpr char kStackFlag[] = "--stack-size=65536";
++#if USE_SIMULATOR
++// The page's frames are on the simulator's own stack then.
++constexpr char kSimulatorStackFlag[] = "--sim-stack-size=65536";
++#endif
 +
 +// The replay records itself as the session did. The flag turns off every other
 +// compiler and call path that would leave a step out of the stream.
@@ -2260,6 +2275,9 @@ index 00000000..3253d75f
 +    v8::V8::SetFlagsFromString(kRecordingFlag);
 +  }
 +  v8::V8::SetFlagsFromString(kStackFlag);
++#if USE_SIMULATOR
++  v8::V8::SetFlagsFromString(kSimulatorStackFlag);
++#endif
 +  if (!arguments.v8_flags.empty()) {
 +    v8::V8::SetFlagsFromString(arguments.v8_flags.c_str());
 +  }
@@ -4888,10 +4906,10 @@ index 00000000..594abc9d
 +#endif  // V8_REB_REPLAY_REPLAYER_H_
 diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
 new file mode 100644
-index 00000000..6a7a9bd1
+index 00000000..c5343c49
 --- /dev/null
 +++ b/src/reb-replay/session.cc
-@@ -0,0 +1,647 @@
+@@ -0,0 +1,672 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4955,6 +4973,30 @@ index 00000000..6a7a9bd1
 +    default:
 +      return false;
 +  }
++}
++
++// Whether the record around |at| only defines what an act of the embedder right
++// after it names, or is that act.
++bool LeadsToAnActOfTheEmbedder(const std::vector<uint64_t>& words, size_t at) {
++  if (IsAnActOfTheEmbedder(words[at])) return true;
++  size_t end = 0;  // of the definitions that |at| is among
++  for (const WordRecord& record : RecordsOf(words)) {
++    const size_t next = record.at + 1 + record.count;
++    if (next <= at) continue;
++    if (end == 0 ? record.at > at : record.at != end) return false;
++    switch (record.kind) {
++      case reb::kRecordEntity:
++      case reb::kRecordSlots:
++      case static_cast<uint8_t>(Kind::kBlobBegin):
++      case static_cast<uint8_t>(Kind::kBlobData):
++      case static_cast<uint8_t>(Kind::kBlobEnd):
++        end = next;
++        break;
++      default:
++        return end != 0 && IsAnActOfTheEmbedder(words[record.at]);
++    }
++  }
++  return false;
 +}
 +
 +// The records that only say how frames went away, or define what those name.
@@ -5208,7 +5250,8 @@ index 00000000..6a7a9bd1
 +        std::memory_order_relaxed);
 +    if (!Agrees(compared_, word)) {
 +      const bool more = compared_ < expected_.words.size();
-+      const bool acts = more && IsAnActOfTheEmbedder(expected_.words[compared_]);
++      const bool acts =
++          more && LeadsToAnActOfTheEmbedder(expected_.words, compared_);
 +      Outcome outcome =
 +          At(acts ? Verdict::kRefused : Verdict::kLeft,
 +             acts   ? "the browser acted in the middle of page code, in a hook "
@@ -6624,10 +6667,10 @@ index 00000000..4dde28df
 +#endif  // V8_REB_REPLAY_STATE_READER_H_
 diff --git a/src/reb-replay/stream.cc b/src/reb-replay/stream.cc
 new file mode 100644
-index 00000000..871eb6d0
+index 00000000..d1e5f6dc
 --- /dev/null
 +++ b/src/reb-replay/stream.cc
-@@ -0,0 +1,401 @@
+@@ -0,0 +1,413 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -6979,6 +7022,10 @@ index 00000000..871eb6d0
 +  // The branch word V8 would have in progress, and where its first decision is.
 +  uint64_t open = Recorder::kEmptyBits;
 +  size_t open_origin = 0;
++  // A word ends before it is full where the next decision takes more bits than
++  // are left. Words are only joined where a note split them, up to the next
++  // record.
++  bool split = false;
 +  auto put = [&](uint64_t word, size_t origin) {
 +    expected.words.push_back(word);
 +    expected.origin.push_back(origin);
@@ -6993,6 +7040,12 @@ index 00000000..871eb6d0
 +    const uint64_t word = recorded[at];
 +    if ((word & Recorder::kRecordBit) == 0) {
 +      CHECK_NE(0, word);
++      if (!split) {
++        close();
++        open = word;
++        open_origin = at++;
++        continue;
++      }
 +      for (int bit = BitsOf(word) - 1; bit >= 0; --bit) {
 +        if (BitsOf(open) == Recorder::kBitsPerWord) close();
 +        if (open == Recorder::kEmptyBits) open_origin = at;
@@ -7017,11 +7070,13 @@ index 00000000..871eb6d0
 +          kind == Kind(v8::NativeRecordKind::kEvent) ||
 +          kind == Kind(v8::NativeRecordKind::kCheckpoint)) {
 +        ++expected.notes;
++        split = open != Recorder::kEmptyBits;
 +        at = end;
 +        continue;
 +      }
 +    }
 +    close();
++    split = false;
 +    for (; at < end; ++at) put(recorded[at], at);
 +  }
 +  close();
@@ -10466,7 +10521,7 @@ index 0e13f991..17b77373 100644
 +              session.builder()->made(), session.compared());
  }
 diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
-index 4b8ef840..587f29d0 100644
+index 4b8ef840..cb87c8b5 100644
 --- a/test/cctest/test-reb-replay-values.cc
 +++ b/test/cctest/test-reb-replay-values.cc
 @@ -12,19 +12,16 @@
@@ -11304,7 +11359,47 @@ index 4b8ef840..587f29d0 100644
                replayed.result.c_str(), replayed.states.back().c_str());
  }
  
-@@ -936,9 +413,8 @@ UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
+@@ -931,14 +408,48 @@ UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
+ 
+ // What a dispatch costs in a replay. Printed; only the outcome is asserted. The
+ // recording is not left for the reader job: it is long and says nothing new.
++// The browser's own records split a branch word, and a replay has none of them.
++// A word that ended before it was full, because the next decision of a br_table
++// took more bits than were left, stays as it is.
++UNINITIALIZED_TEST(RebReplayJoinsBranchWordsOnlyAcrossBrowserRecords) {
++  using Kind = v8::NativeRecordKind;
++  auto header = [](Kind kind, size_t count) {
++    return i::RebRecorder::Header(kind, 1, count);
++  };
++  const uint64_t full = uint64_t{1} << i::RebRecorder::kBitsPerWord;
++  const uint64_t short_word = (full >> 1) | 5;
++  const uint64_t open = (full >> 2) | 3;
++  const std::vector<uint64_t> recorded = {
++      short_word, full | 9,                  // no record between: as they are
++      header(Kind::kTaskEnd, 0),             //
++      open,       header(Kind::kTime, 1), 7, 0b1101, 0b10,  // split by the time
++      header(Kind::kTaskEnd, 0),             //
++      short_word, 0b11,                      // as they are again
++      header(Kind::kStreamEnd, 1), 11};
++  const replay::Expected expected = replay::WithoutNotes(recorded);
++  const std::vector<uint64_t> words = {
++      short_word,
++      full | 9,
++      header(Kind::kTaskEnd, 0),
++      (open << 2) | 0b10,  // the first two of the three decisions after it
++      0b110,               // the third, and the one of the next word
++      header(Kind::kTaskEnd, 0),
++      short_word,
++      0b11};
++  CHECK(words == expected.words);
++  const std::vector<size_t> origin = {0, 1, 2, 3, 6, 8, 9, 10};
++  CHECK(origin == expected.origin);
++  CHECK_EQ(1, expected.notes);
++  CHECK(expected.whole);
++}
++
+ UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
+   const Guest guest = StackGuest();
    const std::string source =
        Filled(Filled(kStackGuest, "%LOG%", ""), "%LIMIT%", "1500");
    const Recording recording = Record(guest, source, false);
@@ -11315,7 +11410,7 @@ index 4b8ef840..587f29d0 100644
    struct Case {
      const char* name;
      Reading reading;
-@@ -949,8 +425,7 @@ UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
+@@ -949,8 +460,7 @@ UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
        {"pause and registers", Reading::kRegisters},
    };
    for (const Case& test : cases) {

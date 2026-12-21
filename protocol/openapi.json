@@ -8860,7 +8860,7 @@
             "name": "row_limit",
             "in": "query",
             "required": false,
-            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, so one page always fits a 128 KiB MCP result; row_window.next_offset continues. Default 2048.",
+            "description": "Rows in the window, 1 to 2048. The window also stops at 98,304 bytes of serialized rows, before researcher names and comments join them; row_window.next_offset continues. Default 2048. A page parameter: reb-api mcp halves it until the result fits the inline limit (x-reb-mcp-page), so long comments make a shorter page and never a summary.",
             "schema": {
               "type": "integer",
               "minimum": 1,
@@ -8960,6 +8960,11 @@
               }
             }
           }
+        },
+        "x-reb-mcp-page": {
+          "parameters": [
+            "row_limit"
+          ]
         },
         "x-reb-execution": {
           "kind": "operation",

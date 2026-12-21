@@ -256,3 +256,51 @@ fn eight_agents_name_five_thousand_functions_without_losing_a_write() {
     assert!(!ok);
     assert!(stale.to_string().contains("decode_header"), "{stale}");
 }
+
+/// Long comments make a page of `inspect_wasm` shorter, never a summary, and
+/// the pages together still hold every row and every comment.
+#[test]
+fn long_comments_leave_inspect_wasm_paged_and_whole() {
+    const COMMENTS: u32 = 60;
+    let server = Server::start();
+    let sha = store_module(&server);
+    let mut mcp = at_level(&server, "auto");
+    // Quotes take two bytes in JSON, so this is the longest a comment gets.
+    let long = |function: u32| format!("{function} {}", "\"note\" ".repeat(580));
+    let entries: Vec<Value> = (1..=COMMENTS)
+        .map(|function| json!({"function": function, "comment": long(function)}))
+        .collect();
+    let (ok, answer) = call(
+        &mut mcp,
+        "wasm_annotation_action",
+        json!({"body": {"action": "set_wasm_annotations", "sha256": sha, "entries": entries}}),
+    );
+    assert!(ok, "{answer}");
+    let mut offset = 0;
+    let mut rows = 0;
+    let mut comments = Vec::new();
+    loop {
+        let page = read(
+            &mut mcp,
+            "inspect_wasm",
+            json!({"artifact_id": "1", "sections": "function", "row_offset": offset}),
+        );
+        assert_eq!(page["row_window"]["offset"], offset);
+        for row in page["rows"].as_array().unwrap() {
+            rows += 1;
+            if let Some(comment) = row.get("analyst_comment") {
+                comments.push(comment.as_str().unwrap().to_owned());
+            }
+        }
+        let Some(next) = page["row_window"]["next_offset"].as_u64() else {
+            assert_eq!(page["row_window"]["total_rows"], rows);
+            break;
+        };
+        assert!(next > offset);
+        offset = next;
+    }
+    let expected: Vec<String> = (1..=COMMENTS)
+        .map(|function| long(function).trim().to_owned())
+        .collect();
+    assert_eq!(comments, expected);
+}

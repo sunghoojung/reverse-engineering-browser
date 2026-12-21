@@ -215,10 +215,10 @@ index fe007921..714249b7 100644
      return isolate_->TerminateExecution();
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
 new file mode 100644
-index 00000000..701a7093
+index 00000000..14662867
 --- /dev/null
 +++ b/src/reb-replay/engine.cc
-@@ -0,0 +1,229 @@
+@@ -0,0 +1,236 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -378,9 +378,9 @@ index 00000000..701a7093
 +  return properties;
 +}
 +
-+v8::Local<v8::Value> BuiltinFoundOn(v8::Isolate* v8_isolate,
-+                                    v8::Local<v8::Object> object,
-+                                    const std::string& name) {
++v8::Local<v8::Value> FunctionFoundOn(v8::Isolate* v8_isolate,
++                                     v8::Local<v8::Object> object,
++                                     const std::string& name, uint64_t origin) {
 +  Isolate* isolate = Internal(v8_isolate);
 +  v8::EscapableHandleScope scope(v8_isolate);
 +  DirectHandle<Name> key;
@@ -403,8 +403,15 @@ index 00000000..701a7093
 +    DirectHandle<Object> value = it.GetDataValue();
 +    if (!IsJSFunction(*value)) break;
 +    DirectHandle<JSFunction> function = Cast<JSFunction>(value);
-+    if (IsScript(function->shared()->script()) ||
-+        function->shared()->Name()->ToCString().get() != name) {
++    Tagged<SharedFunctionInfo> shared = function->shared();
++    uint64_t found = 0;
++    if (IsScript(shared->script())) {
++      found = static_cast<uint32_t>(Cast<Script>(shared->script())->id()) |
++              static_cast<uint64_t>(shared->StartPosition()) << 32;
++    }
++    // A function of the page is told by where it is, V8's own by its name.
++    if (found != origin ||
++        (origin == 0 && shared->Name()->ToCString().get() != name)) {
 +      break;
 +    }
 +    return scope.Escape(v8::Utils::ToLocal(Cast<Object>(value)));
@@ -450,10 +457,10 @@ index 00000000..701a7093
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/engine.h b/src/reb-replay/engine.h
 new file mode 100644
-index 00000000..7f74813e
+index 00000000..b45504ed
 --- /dev/null
 +++ b/src/reb-replay/engine.h
-@@ -0,0 +1,71 @@
+@@ -0,0 +1,73 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -507,13 +514,15 @@ index 00000000..7f74813e
 +std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* isolate,
 +                                         v8::Local<v8::Object> object);
 +
-+// V8's own function |name| where the embedder finds it when it turns |object|
-+// into text or a number: on the object or its nearest prototype with a property
-+// of that name. Empty when that is another function or a getter. It runs no code
-+// and leaves no record.
-+v8::Local<v8::Value> BuiltinFoundOn(v8::Isolate* isolate,
-+                                    v8::Local<v8::Object> object,
-+                                    const std::string& name);
++// The function |name| where the embedder finds it when it turns |object| into
++// text or a number: on the object or its nearest prototype with a property of
++// that name. |origin| is what the recording says of the function, its script and
++// where it starts there, both 0 for one of V8's own. Empty when the function
++// found is another, or the property is a getter. It runs no code and leaves no
++// record.
++v8::Local<v8::Value> FunctionFoundOn(v8::Isolate* isolate,
++                                     v8::Local<v8::Object> object,
++                                     const std::string& name, uint64_t origin);
 +
 +// The stack of the page as it is now, one frame a line.
 +std::string StackText(v8::Isolate* isolate);
@@ -2733,10 +2742,10 @@ index 00000000..aaf5c45c
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..2ee2b671
+index 00000000..96a709d8
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,1966 @@
+@@ -0,0 +1,1971 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3907,26 +3916,29 @@ index 00000000..2ee2b671
 +      Evaluate(index);
 +      return;
 +    }
-+    if (script == 0) {
-+      const HostRecord& entity =
-+          records()[definitions_[reb::ObjectNumber(callee_cell)].record];
-+      const std::string name = ParseEntity(stream_, entity).name;
-+      // The embedder asked for the text of an object, say. What the function
-+      // answers is in the recording too, so another one would be seen.
-+      size_t next = 0;
-+      SkipCell(record.words, &next);
++    // The embedder asked for the text of an object, say, and found the function
++    // on it. What the function does is in the recording too, so another one
++    // would be seen.
++    const HostRecord& entity =
++        records()[definitions_[reb::ObjectNumber(callee_cell)].record];
++    const std::string name = ParseEntity(stream_, entity).name;
++    size_t next = 0;
++    SkipCell(record.words, &next);
++    v8::Local<v8::Value> found;
++    if (Is(record.words[next], Tag::kObject) &&
++        bound_.count(reb::ObjectNumber(record.words[next])) != 0) {
 +      v8::Local<v8::Value> object = Value(record.words, &next);
-+      v8::Local<v8::Value> found;
 +      if (object->IsObject()) {
-+        found = BuiltinFoundOn(isolate_, object.As<v8::Object>(),
-+                               Unquoted(name));
++        found = FunctionFoundOn(isolate_, object.As<v8::Object>(),
++                                Unquoted(name), entity.words.back());
 +      }
-+      if (found.IsEmpty()) {
-+        Refuse("the embedder called a built-in function the page never handed "
-+               "over: " + name,
-+               index);
-+      }
++    }
++    if (!found.IsEmpty()) {
 +      Bind(reb::ObjectNumber(callee_cell), found);
++    } else if (script == 0) {
++      Refuse("the embedder called a built-in function the page never handed "
++             "over: " + name,
++             index);
 +    }
 +  }
 +  v8::Local<v8::Value> callee = Value(record.words, &at);
@@ -4547,7 +4559,7 @@ index 00000000..2ee2b671
 +
 +// The record of a question is written once it is answered. What the embedder did
 +// to answer it comes before.
-+size_t Replayer::NextQuestion(uint32_t kind) {
++size_t Replayer::NextQuestion(uint32_t kind, v8::Local<v8::Value> subject) {
 +  host_->CheckFollows();
 +  const std::vector<size_t>& all = questions_[kind];
 +  auto found = std::lower_bound(all.begin(), all.end(), RecordAt(NextWord()));
@@ -4557,15 +4569,18 @@ index 00000000..2ee2b671
 +  }
 +  const size_t index = *found;
 +  pos_ = RecordAt(NextWord());
++  // What the embedder did before it answered may already use what it was asked
++  // about: the text of the object Function() was given, say.
++  if (!subject.IsEmpty()) BindCell(records()[index].words[0], subject);
 +  Play(index);
 +  pos_ = index + 1;
 +  return index;
 +}
 +
 +v8::ModifyCodeGenerationFromStringsResult Replayer::AskCodeGeneration(
-+    v8::Local<v8::Context>, v8::Local<v8::Value>, bool) {
++    v8::Local<v8::Context>, v8::Local<v8::Value> source, bool) {
 +  Replayer* self = Current();
-+  const Words& words = self->records()[self->NextQuestion(1)].words;
++  const Words& words = self->records()[self->NextQuestion(1, source)].words;
 +  size_t at = 0;
 +  SkipCell(words, &at);
 +  v8::ModifyCodeGenerationFromStringsResult result;
@@ -4617,8 +4632,7 @@ index 00000000..2ee2b671
 +                                                  v8::Local<v8::Value> error,
 +                                                  v8::Local<v8::Array>) {
 +  Replayer* self = Current();
-+  const Words& words = self->records()[self->NextQuestion(9)].words;
-+  self->BindCell(words[0], error);
++  const Words& words = self->records()[self->NextQuestion(9, error)].words;
 +  size_t at = 1;
 +  return self->Value(words, &at);
 +}
@@ -4705,10 +4719,10 @@ index 00000000..2ee2b671
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/replayer.h b/src/reb-replay/replayer.h
 new file mode 100644
-index 00000000..594abc9d
+index 00000000..7f997a2f
 --- /dev/null
 +++ b/src/reb-replay/replayer.h
-@@ -0,0 +1,296 @@
+@@ -0,0 +1,297 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -4946,7 +4960,8 @@ index 00000000..594abc9d
 +  bool IsModule(uint32_t script) const;
 +
 +  // --- What V8 asks ---
-+  size_t NextQuestion(uint32_t kind);
++  size_t NextQuestion(uint32_t kind,
++                      v8::Local<v8::Value> subject = v8::Local<v8::Value>());
 +  static v8::ModifyCodeGenerationFromStringsResult AskCodeGeneration(
 +      v8::Local<v8::Context> context, v8::Local<v8::Value> source, bool);
 +  static bool AskWasmCodeGeneration(v8::Local<v8::Context> context,

@@ -185,7 +185,11 @@ fn sites_left_out_for_an_older_browser_are_reported() {
     // The published contract lists the code, so a strict client accepts it.
     let contract: Value =
         serde_json::from_str(include_str!("../../../../protocol/openapi.json")).unwrap();
-    assert!(contract.to_string().contains("\"js_dispatch_sites_left_out\""));
+    assert!(
+        contract
+            .to_string()
+            .contains("\"js_dispatch_sites_left_out\"")
+    );
 }
 
 #[test]

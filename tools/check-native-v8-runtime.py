@@ -231,6 +231,8 @@ TEST_NAMES = [
     "test-reb-light-recording/RebLightReplayNeedsMoreThanEqualInputs",
     "test-reb-light-recording/RebLightSameTextTwiceIsOneScriptOnlyWithoutFlowWords",
     "test-reb-light-recording/RebLightRecordingCostIsPrinted",
+    "test-reb-replay-globals/RebReplayFollowsAPageOnAGlobalBuiltFromADump",
+    "test-reb-replay-globals/RebReplayOnAGlobalFromAnAlteredDumpLeavesTheRecording",
     "test-reb-replay-values/RebReplayReadsAStackMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayReadsAHandlerTableMachineAtEveryDispatch",
     "test-reb-replay-values/RebReplayStopsWhereAnAlteredInputLeavesTheRecording",
@@ -496,6 +498,7 @@ def check_every_listed_test_file_runs():
         ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 3),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
         ("0035-measure-recording-inputs-alone.patch", "test-reb-light-recording", 8),
+        ("0036-replay-a-page-on-a-global-from-a-dump.patch", "test-reb-replay-globals", 1),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()
         start = patch.index(f"diff --git a/test/cctest/{test_file}.cc")

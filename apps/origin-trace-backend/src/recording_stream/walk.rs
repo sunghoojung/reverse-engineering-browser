@@ -266,6 +266,14 @@ pub struct Walker<'a> {
     /// after it ran on the code's word alone: straight code after the last
     /// stored decision, which a killed producer may never have executed.
     pub fed_step: u64,
+    /// The last work was done with no word left to say that it happened. The
+    /// next word can say that it did not: a call among the steps that entered
+    /// a function, a trap. So this is no place to go on from when the stream
+    /// grows.
+    pub guessed: bool,
+    /// Stop where the words end instead of guessing on: what an answer over a
+    /// stream that still grows may say.
+    pub settled_only: bool,
     /// Index of a record the stream ends inside.
     pub cut: Option<u64>,
     pub(super) rec: Box<Record>,
@@ -311,6 +319,8 @@ impl<'a> Walker<'a> {
             skipped: Skipped::default(),
             inputs: Inputs::default(),
             fed_step: 0,
+            guessed: false,
+            settled_only: false,
             cut: None,
             rec: Box::new(Record::empty()),
             cur_wasm: None,
@@ -455,7 +465,10 @@ impl<'a> Walker<'a> {
         loop {
             halt_on!(s.boundary(self));
             let before = self.cursor.pos();
-            let result = self.advance(s);
+            let result = match self.skip_annotations(s) {
+                Ok(Prog::Go) => self.advance_and_judge(s),
+                other => other,
+            };
             if self.cursor.pos() != before {
                 self.fed_step = self.step;
             }
@@ -480,11 +493,33 @@ impl<'a> Walker<'a> {
         }
     }
 
-    fn advance<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
-        match self.skip_annotations(s)? {
-            Prog::Go => {}
-            other => return Ok(other),
+    /// As `advance`, and says whether the walk now rests on a guess. An
+    /// annotation settles nothing: a definition stands between a call and the
+    /// entry of the function it defines. A decision, an entry or an exception
+    /// that fits does.
+    fn advance_and_judge<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
+        let at_end = self.cursor.peek()? == Item::End;
+        if at_end && !self.guessed {
+            // The last place the words settle: the sink may keep it.
+            halt_on!(s.boundary(self));
         }
+        if at_end && self.settled_only {
+            return Ok(Prog::End);
+        }
+        let before = self.cursor.pos();
+        let result = self.advance(s);
+        if self.cursor.pos() != before {
+            self.guessed = self.guessed && result.is_err();
+        } else if at_end {
+            // Even a walk that says it is at the end may have moved a frame
+            // past the call it stood at.
+            self.guessed = true;
+        }
+        result
+    }
+
+    /// One unit of work where no annotation stands.
+    fn advance<S: Sink>(&mut self, s: &mut S) -> Result<Prog> {
         let item = self.cursor.peek()?;
         if let Some(end) = self.ended
             && item != Item::End

@@ -273,7 +273,7 @@ fn tests_with_a_store_or_a_call_between_them_are_choices_of_their_own() {
 }
 
 /// A Wasm loop that runs `body` three times, with 3, 2 and 1 in local 0.
-fn three_times(body: Asm) -> Asm {
+pub fn three_times(body: Asm) -> Asm {
     let mut x = Asm::new().const_(3).lset(0).loop_();
     x.ops.extend(body.ops);
     x.lget(0).const_(1).sub().lset(0).lget(0).br_if(0).end()

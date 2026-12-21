@@ -843,7 +843,9 @@ impl StreamReader {
             };
             if let Some(word) = tail {
                 sink.stop_at(None);
-                walker(&checkpoint(word)?)?.run(sink)?;
+                let mut walker = walker(&checkpoint(word)?)?;
+                walker.settled_only = indexed.growing;
+                walker.run(sink)?;
                 if sink.full() {
                     exhausted = false;
                 }

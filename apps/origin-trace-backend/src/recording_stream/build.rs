@@ -72,6 +72,9 @@ struct BuildSink<'i> {
     deadline: Option<Instant>,
     interval: u64,
     failed: Option<StreamError>,
+    /// More words may come, so a place after guessed steps is none to go on
+    /// from.
+    growing: bool,
     committed: Pos,
     committed_step: u64,
     /// The tail call whose target is about to be entered: it made the call,
@@ -155,16 +158,24 @@ impl Sink for BuildSink<'_> {
             return Flow::Go;
         }
         let now = w.pos();
+        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
+        // Straight code after the last word is walked without knowing whether
+        // it ran. The place before it is the last one the stream confirms, and
+        // the walk is at its end a few steps later.
+        if self.growing && w.guessed {
+            return if late { Flow::Stop } else { Flow::Go };
+        }
         // The index holds one checkpoint per word: a second one in the same
         // word would take the place of the first.
         if now.word <= self.committed.word {
             return Flow::Go;
         }
-        let due = now.word.saturating_sub(self.committed.word) >= self.interval
+        let end = self.growing && w.cursor.at_known_end();
+        let due = end
+            || now.word.saturating_sub(self.committed.word) >= self.interval
             || w.step.saturating_sub(self.committed_step) >= CHECKPOINT_STEPS
             || self.stats.len() > MAX_COUNTERS
             || self.events.len() > MAX_EVENTS;
-        let late = self.deadline.is_some_and(|d| Instant::now() >= d);
         if (due || late)
             && let Err(error) = self.flush(w)
         {
@@ -269,6 +280,9 @@ pub fn build_every(
         Some(c) => (c.snapshot, false),
         None => (Snapshot::start(), true),
     };
+    // Asked before the first word is read: a stream that has ended by now has
+    // all its words, and one that ends during the walk is built on later.
+    let growing = src.growing();
     let mut walker = Walker::resume(src, codes, registry, &snapshot)?;
     let mut sink = BuildSink {
         index,
@@ -280,6 +294,7 @@ pub fn build_every(
         deadline: budget.map(|b| Instant::now() + b),
         interval: interval.max(1),
         failed: None,
+        growing,
         committed: snapshot.pos,
         committed_step: snapshot.step,
         tail: None,
@@ -318,8 +333,10 @@ pub fn build_every(
             report.reached_end = true;
             // The words up to here are indexed: the walk goes on from this
             // place when the stream grows. Inside a blob there is nothing to
-            // resume from, so the last checkpoint stands.
-            if !walker.reg.blob_open() {
+            // resume from, so the last checkpoint stands. It stands too, and
+            // before them, when the last steps are a guess that words to come
+            // can take back.
+            if !walker.reg.blob_open() && !(growing && walker.guessed) {
                 sink.flush(&walker)?;
                 report.indexed = sink.committed;
                 report.step = sink.committed_step;
@@ -329,6 +346,9 @@ pub fn build_every(
         Err(error) if matches!(error.reason, Reason::Io | Reason::Index | Reason::Container) => {
             return Err(error);
         }
+        // Words came while the walk was past the end of those it knew, and they
+        // disagree with what it guessed: the next call reads them first.
+        Err(_) if growing && walker.guessed => {}
         Err(error) => {
             // The walker stopped in the middle of a unit of work, so it is no
             // place to resume from: the counts stand up to the last

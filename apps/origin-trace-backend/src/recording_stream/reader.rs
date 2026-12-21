@@ -60,6 +60,9 @@ pub struct Indexed {
     pub index: Index,
     pub reg: Arc<Registry>,
     pub progress: Progress,
+    /// Words could still come at that moment, so the code after the last one
+    /// may not have run.
+    pub growing: bool,
 }
 
 impl Indexed {
@@ -349,12 +352,7 @@ impl StreamReader {
             StreamError::new(Reason::Container, "the session has no recording folder now")
         })?;
         let facts = Facts::of(&recording);
-        let gone = facts
-            .manifest
-            .as_ref()
-            .and_then(|m| m.stream(self.number))
-            .is_some_and(|entry| entry.state == "producer_gone");
-        self.files.set_producer_gone(gone);
+        self.files.set_state(facts.manifest.as_ref(), self.number);
         *self.facts.lock().unwrap() = facts;
         Ok(())
     }
@@ -422,8 +420,10 @@ impl StreamReader {
 
     /// The index as it is now, without waiting for the builder.
     pub fn indexed(&self) -> Result<Indexed> {
+        let growing = self.files.growing();
         let index = Index::snapshot(&self.index_file)?;
         Ok(Indexed {
+            growing,
             reg: self.registry_in(&index)?,
             progress: self.progress_in(&index)?,
             index,

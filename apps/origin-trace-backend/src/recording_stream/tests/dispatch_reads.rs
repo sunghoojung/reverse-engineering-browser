@@ -146,6 +146,9 @@ impl WordSource for Growing {
     fn read(&self, first: u64, out: &mut [u64]) -> Result<usize> {
         self.words.read(first, out)
     }
+    fn growing(&self) -> bool {
+        true
+    }
 }
 
 #[test]
@@ -173,7 +176,7 @@ fn a_slice_of_the_builder_ends_though_the_stream_grows() {
 }
 
 /// Many functions, each with a switch of its own that ran.
-fn many(n: u32) -> World {
+pub fn many(n: u32) -> World {
     let mut w = World::new();
     let mut code = vec![i(Smi(-1)), i(Star(2)), i(Label(0))];
     code.extend(switch());
@@ -255,8 +258,8 @@ fn a_ranking_over_a_damaged_stream_names_the_first_place_it_cannot_read() {
 
 /// A loop with two handlers in its body that calls one of many functions
 /// otherwise: which of the two a branch goes on to shows only once the call has
-/// entered enough of them.
-fn inlined() -> (Vec<u64>, FuncKey) {
+/// entered enough of them. It runs `times` times.
+pub fn inlined(times: u32) -> (Vec<u64>, FuncKey) {
     let mut fns: Vec<_> = (0..12).map(|_| func(vec![i(Return)])).collect();
     let body = vec![
         i(Ldar(0)),
@@ -285,7 +288,9 @@ fn inlined() -> (Vec<u64>, FuncKey) {
     fns.push(func(code));
     let mut w = World::new();
     let id = *w.define_js(fns).last().unwrap();
-    w.js_call(id, 2, NO_CALLER, 11).unwrap();
+    for _ in 0..times {
+        w.js_call(id, 2, NO_CALLER, 11).unwrap();
+    }
     let key = FuncKey {
         wasm: false,
         id,
@@ -296,7 +301,7 @@ fn inlined() -> (Vec<u64>, FuncKey) {
 
 #[test]
 fn a_page_is_refused_when_the_index_has_changed_what_a_place_chooses_between() {
-    let (words, key) = inlined();
+    let (words, key) = inlined(1);
     let (_disk, reader) = built(words.clone());
     let best = &reader.dispatchers(1, LONG).unwrap().dispatchers[0];
     assert_eq!((best.form, best.executions), ("branch", 11));
@@ -320,10 +325,8 @@ fn a_page_is_refused_when_the_index_has_changed_what_a_place_chooses_between() {
             continue;
         };
         disk.write(&[StreamSpec::new(1, words.clone(), "ended")], true);
-        if reader.build(None).unwrap().error.is_some() {
-            // Issue 662: some cuts leave an index that cannot go on.
-            continue;
-        }
+        let built = reader.build(None).unwrap();
+        assert!(built.error.is_none(), "cut at {cut}: {:?}", built.error);
         let from = From::Page(PageCursor::parse(cursor).unwrap());
         match reader.dispatch_sequence(key, best.offset, from, 100, LONG) {
             Ok(rest) => {

@@ -568,8 +568,9 @@ impl StreamReader {
             full: false,
         };
         let next = self.scan(&indexed, &mut sink, key, after_step, budget)?;
-        if next.is_none() && !sink.full {
+        if next.is_none() && !sink.full && !indexed.growing {
             // A call that is the last thing the stream shows of its frame.
+            // While words can still come, the next one may name its handler.
             sink.settle(None);
         }
         let next = if sink.full { sink.last_step() } else { next };

@@ -11,6 +11,7 @@ mod dump;
 pub(crate) mod files;
 mod fuzz;
 mod golden;
+mod growing;
 mod handler_order;
 mod inputs;
 mod inputs_more;

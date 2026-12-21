@@ -150,6 +150,12 @@ impl<'a> Cursor<'a> {
         self.next
     }
 
+    /// Every word this cursor knows of is consumed. The stream may hold more:
+    /// the next look asks.
+    pub fn at_known_end(&self) -> bool {
+        self.remaining == 0 && self.next >= self.limit
+    }
+
     /// Decisions left in the branch word being consumed.
     pub fn remaining_in_word(&self) -> u32 {
         self.remaining

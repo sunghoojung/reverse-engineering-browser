@@ -37,4 +37,5 @@ level, so they must never hold a captured value. The versioned contracts own
 and [the store, comments and carrying](../../protocol/wasm-annotations-v1.md).
 
 Not in this version: names in the command palette, and local variable or global
-names.
+names. Comment editing and a carry control in the UI are
+[issue #653](https://github.com/sunghoojung/reverse-engineering-browser/issues/653).

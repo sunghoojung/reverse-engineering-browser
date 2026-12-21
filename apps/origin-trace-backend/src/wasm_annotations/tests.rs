@@ -277,8 +277,10 @@ fn bounds_refuse_one_entry_and_keep_the_others() {
     // The stored weight really bounds the file.
     let module = names.module(SHA).unwrap();
     assert!(std::fs::metadata(f.file(SHA)).unwrap().len() as usize <= module.weight + 4096);
-    let mut full = Module::default();
-    full.weight = MAX_MODULE_BYTES - 10;
+    let mut full = Module {
+        weight: MAX_MODULE_BYTES - 10,
+        ..Module::default()
+    };
     let edit = Edit {
         function: 9,
         offset: None,

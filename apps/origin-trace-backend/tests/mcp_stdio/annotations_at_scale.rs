@@ -112,7 +112,7 @@ fn eight_agents_name_five_thousand_functions_without_losing_a_write() {
                     // The comments, as one report of this agent's findings.
                     let entries: Vec<Value> = (writer..FUNCTIONS)
                         .step_by(WRITERS as usize)
-                        .filter(|function| function % COMMENTED == 0)
+                        .filter(|function| function.is_multiple_of(COMMENTED))
                         .flat_map(|function| {
                             [
                                 json!({"function": function, "comment": comment(function),
@@ -173,7 +173,7 @@ fn eight_agents_name_five_thousand_functions_without_losing_a_write() {
             assert_eq!(function, seen);
             seen += 1;
             assert_eq!(row["analyst_name"], name(function));
-            if function % COMMENTED == 0 {
+            if function.is_multiple_of(COMMENTED) {
                 assert_eq!(row["analyst_comment"], comment(function));
                 assert_eq!(
                     row["instructions"],

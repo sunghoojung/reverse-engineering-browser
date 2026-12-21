@@ -408,6 +408,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-graphql-sdl.mjs
 	node tools/check-passive-security.mjs
 	node tools/check-marker-fuzz.mjs
+	node tools/check-global-shape.mjs
 	node tools/check-cookie-import.mjs
 	node tools/check-owned-vm-integration.mjs
 	node tools/check-owned-vm-debugger-ui.mjs

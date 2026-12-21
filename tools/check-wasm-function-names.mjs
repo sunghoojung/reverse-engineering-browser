@@ -1,4 +1,4 @@
-// Wasm function names (protocol/wasm-function-names-v1.md). Runs the shipped
+// Wasm function names (protocol/wasm-annotations-v1.md). Runs the shipped
 // evidence_names.js and wasm_function_names.js, and the Inspect, Graph and
 // Flow hooks, in a LinkeDOM document; only HTTP is substituted. This is not
 // rendered QA: tools/origin-trace-rendered-ui test39 covers the packaged app.
@@ -25,9 +25,46 @@ function library() {
   return value;
 }
 function server(initial) {
-  const state = {library: initial, posts: [], gets: []};
+  // names: module SHA-256 -> Map(function index -> name), as the annotation
+  // store answers them; `page` caps a page so more than one is read.
+  const state = {library: initial, posts: [], gets: [], names: new Map(), revision: 0, reads: [], page: 2, comments: 0};
+  const listed = () => `"wasm-${state.revision}-${state.comments}"`;
+  state.write = (sha, index, name) => {
+    const names = state.names.get(sha) ?? new Map();
+    if (name) names.set(index, name); else names.delete(index);
+    state.names.set(sha, new Map([...names].sort(([a], [b]) => a - b))); state.revision++;
+  };
+  const annotations = (url, options) => {
+    if (options.method === 'POST') {
+      const {action, sha256, entries: [entry], ...rest} = JSON.parse(options.body);
+      assert.equal(action, 'set_wasm_annotations'); assert.deepEqual(rest, {});
+      state.posts.push({sha256, ...entry});
+      const saved = state.names.get(sha256)?.get(entry.function) ?? '';
+      const result = {schema: 'wasm-annotation-result-v1', sha256, file: `${sha256}.json`, revision: state.revision, saved: 0, unchanged: 0, conflicts: 0, refused: 0, not_saved: [], not_saved_omitted: 0};
+      if (state.refuse) return Response.json({error: state.refuse, code: 'invalid_request'}, {status: 400});
+      if (saved === entry.name) result.unchanged = 1;
+      else if (saved !== (entry.expected_name ?? '')) {
+        result.conflicts = 1;
+        result.not_saved = [{function: entry.function, field: 'name', status: 'conflict', analyst_name: saved || null}];
+      } else {result.saved = 1; state.write(sha256, entry.function, entry.name);}
+      return state.lost ? new Response('{"cut":') : Response.json(result);
+    }
+    const query = new URL(url, 'http://local').searchParams, sha = query.get('sha256');
+    if (!sha) {
+      const condition = options.headers?.['If-None-Match'] ?? null;
+      state.reads.push(condition);
+      if (condition === listed()) return new Response(null, {status: 304, headers: {etag: listed()}});
+      return Response.json({schema: 'wasm-annotation-modules-v1', total: state.names.size, notice: '',
+        modules: [...state.names].map(([sha256, names]) => ({sha256, tag: `${[...names]}-${state.comments}`, status: 'ready', revision: 1, counts: {named: names.size, commented: 0, instruction_comments: 0}}))}, {headers: {etag: listed()}});
+    }
+    state.reads.push(`${sha[0]}:${query.get('after') ?? ''}`);
+    const left = [...state.names.get(sha) ?? []].filter(([index]) => !query.has('after') || index > Number(query.get('after')));
+    const rows = left.slice(0, state.page).map(([index, name]) => ({function: index, analyst_name: name}));
+    return Response.json({schema: 'wasm-annotations-v1', sha256: sha, rows, next_after: left.length > rows.length ? rows.at(-1).function : null});
+  };
   const tag = () => `"local-analyst-${state.library.generation}"`;
   state.fetcher = async (url, options = {}) => {
+    if (url.startsWith('/api/wasm/annotations')) return annotations(url, options);
     if (options.method !== 'POST') {
       const condition = options.headers?.['If-None-Match'] ?? null;
       state.gets.push(condition);
@@ -55,15 +92,17 @@ async function checkDocument() {
   const v1 = api.empty();
   assert.equal(v1.contract_version, 1);
   assert(api.validate(v1), 'Version 1 still validates');
-  const named = api.serialize(api.apply(v1, identity, 'encode_payload'));
-  assert.equal(named.contract_version, 2);
-  assert.deepEqual(Object.keys(named), ['document_kind', 'contract_version', 'scope', 'requests', 'artifacts', 'vm_programs', 'wasm_modules']);
-  assert.deepEqual(JSON.parse(JSON.stringify(named.wasm_modules)), [{sha256: SHA, functions: [{function: 5, name: 'encode_payload'}]}]);
+  // Version 2 is what an earlier build saved: it still reads, other names keep
+  // it, and this document takes no new Wasm name.
+  const named = {...v1, contract_version: 2, wasm_modules: [{sha256: SHA, functions: [{function: 5, name: 'encode_payload'}]}]};
   assert(api.validate(named));
+  assert.throws(() => api.apply(v1, identity, 'x'), /exact identity/);
   assert.equal(api.index(named).get(api.keyOf(identity)), 'encode_payload');
-  const cleared = api.serialize(api.apply(named, identity, ''));
-  assert.equal(cleared.contract_version, 1, 'Clearing the last Wasm name writes version 1 again');
-  assert(!('wasm_modules' in cleared));
+  const request = {type: 'captured-request', origin: 'live', session: '1', process: '2', sequence: '3', request: '4'};
+  const both = api.serialize(api.apply(named, request, 'mint'));
+  assert(api.validate(both));
+  assert.deepEqual(both.wasm_modules, named.wasm_modules, 'Saving another name keeps the Wasm names an earlier build saved');
+  assert.equal(api.serialize(api.apply(v1, request, 'mint')).contract_version, 1);
   for (const bad of [
     {...v1, wasm_modules: []},
     {...named, wasm_modules: [{sha256: SHA, functions: []}]},
@@ -144,9 +183,8 @@ async function checkSurfaces() {
   for (let i = 0; i < 20 && store.posts.length === 0; i++) await settle();
   for (let i = 0; i < 10; i++) await settle();
   assert.equal(store.posts.length, 1, 'One save');
-  const saved = JSON.parse(store.posts[0].files.find(file => file.name === 'Evidence names.reb-names.json').content);
-  assert.equal(saved.contract_version, 2);
-  assert.deepEqual(saved.wasm_modules, [{sha256: SHA, functions: [{function: 5, name: hostile}]}]);
+  assert.deepEqual(store.posts[0], {sha256: SHA, function: 5, name: hostile, expected_name: null}, 'One entry, with the name it was read with');
+  assert.equal(store.library.generation, 1, 'The Analyst library is not written');
   assert.equal(wasm.nameOf(SHA, 5), hostile);
   assert.equal(wasm.nameOf(OTHER, 5), null, 'Other bytes are another module');
   assert(renders > 0);
@@ -327,8 +365,8 @@ async function checkFlow() {
   console.log('PASS Wasm names in Flow: Details Rename, focus back on the redrawn control after a save, mark cleared on session change (LinkeDOM; not rendered QA)');
 }
 
-// Names an agent saves reach an open UI on the 2 s tick: an unchanged
-// library costs one conditional read answered 304; a newer one is adopted.
+// Names an agent saves reach an open UI on the 2 s tick: unchanged stores cost
+// one conditional read each, answered 304.
 async function checkPoll() {
   const {document, window} = parseHTML('<!doctype html><html><body></body></html>');
   const {api, validateLibrary, emptyLibrary: empty} = await namesModels(root, {document, window, location: {protocol: 'http:'}, addEventListener: () => {}});
@@ -341,20 +379,66 @@ async function checkPoll() {
   assert.equal(await controller.poll(), false, 'Nothing changed');
   assert.deepEqual(store.gets, ['"local-analyst-1"'], 'One conditional read per tick');
   assert.equal(renders, 0);
-  // The agent's set_wasm_function_name lands as a new generation.
-  const doc = {document_kind: 'reb-evidence-names', contract_version: 2, scope: 'local-analyst-library', requests: [], artifacts: [], vm_programs: [],
-    wasm_modules: [{sha256: SHA, functions: [{function: 3, name: 'agent_named'}]}]};
-  const content = JSON.stringify(doc);
-  store.library = {...store.library, generation: 2, updated_at_ms: 1001, files: [{id: 1, folder_id: 1, name: 'Evidence names.reb-names.json', kind: 'scratchpad',
-    language: 'json', content, content_bytes: Buffer.byteLength(content), created_at_ms: 1001, updated_at_ms: 1001}]};
-  assert.equal(await controller.poll(), true, 'A newer generation is adopted');
-  assert.equal(controller.nameOf(api.wasmFunctionIdentity(SHA, 3)), 'agent_named');
-  assert(renders > 0, 'The views re-render');
-  store.gets.length = 0;
+  assert.deepEqual(store.reads.splice(0), [null, '"wasm-0-0"'], 'And one for the annotation store');
+  // Agents name functions of two modules, more than one page of the first.
+  for (const [sha, index, name] of [[SHA, 3, 'agent_named'], [SHA, 4, 'b'], [SHA, 9, 'c'], [OTHER, 1, 'd']]) store.write(sha, index, name);
+  const nameOf = (sha, index) => controller.nameOf(api.wasmFunctionIdentity(sha, index));
+  assert.equal(await controller.poll(), true, 'New names are adopted on the next tick');
+  assert.deepEqual([nameOf(SHA, 3), nameOf(SHA, 9), nameOf(OTHER, 1), nameOf(OTHER, 2)], ['agent_named', 'c', 'd', null]);
+  assert.equal(renders, 1, 'The views re-render once');
+  assert.deepEqual(store.reads.splice(0), ['"wasm-0-0"', 'a:', 'a:4', 'b:'], 'Each changed module is read in pages');
+  assert(controller.has('wasm-function'));
+  // Only the module that changed is read again; a comment re-renders nothing.
+  store.write(OTHER, 2, 'e');
+  assert.equal(await controller.poll(), true);
+  assert.deepEqual(store.reads.splice(0), ['"wasm-4-0"', 'b:']);
+  store.comments++; renders = 0;
   assert.equal(await controller.poll(), false);
-  assert.deepEqual(store.gets, ['"local-analyst-2"'], 'The poll follows the new ETag');
-  console.log('PASS Wasm names poll: one conditional read per tick, 304 adopts nothing, an agent-set name appears on the next tick');
+  assert.equal(renders, 0);
+  store.gets.length = 0; store.reads.length = 0;
+  assert.equal(await controller.poll(), false);
+  assert.deepEqual([store.gets, store.reads.splice(0)], [['"local-analyst-1"'], ['"wasm-5-1"']]);
+
+  // A rename that lost to an agent shows the agent's name and keeps both
+  // choices; the retry replaces exactly what was shown.
+  const direct = api.createStore({fetcher: store.fetcher, validateLibrary});
+  assert(await direct.load());
+  const three = api.wasmFunctionIdentity(SHA, 3);
+  store.write(SHA, 3, 'agent_again');
+  const lost = await direct.rename(three, 'mine', 'agent_named');
+  assert(lost.conflict && lost.current === 'agent_again' && !lost.ok, lost.message);
+  assert.equal(direct.nameOf(three), 'agent_again');
+  assert((await direct.rename(three, 'mine', lost.current)).ok);
+  assert.equal(direct.nameOf(three), 'mine'); assert.equal(direct.nameOf(api.wasmFunctionIdentity(SHA, 4)), 'b');
+  assert((await direct.rename(three, 'mine', 'mine')).unchanged);
+  // The store's own refusal is shown; an answer that was lost is not a claim.
+  store.refuse = 'This text looks like a captured credential or value.';
+  assert.match((await direct.rename(three, 'eyJ', 'mine')).message, /^Not saved\. This text looks like/);
+  store.refuse = null; store.lost = true;
+  assert.match((await direct.rename(three, 'after', 'mine')).message, /could not be confirmed/);
+  store.lost = false;
+  assert((await direct.rename(three, 'after', 'mine')).unchanged, 'Checking again finds it saved');
+  // A name saved while a read is under way is not undone by that read.
+  store.write(SHA, 4, 'moved');
+  const reading = direct.poll();
+  assert((await direct.rename(three, 'last', 'after')).ok);
+  await reading;
+  assert.equal(direct.nameOf(three), 'last');
+  await direct.poll();
+  assert.deepEqual([direct.nameOf(three), direct.nameOf(api.wasmFunctionIdentity(SHA, 4))], ['last', 'moved']);
+
+  // A backend without the store: names its Analyst document holds still show.
+  const old = {...copyOf(api.empty()), contract_version: 2, wasm_modules: [{sha256: SHA, functions: [{function: 3, name: 'from_before'}]}]};
+  const content = JSON.stringify(old), before = server(library());
+  before.library.files = [{id: 1, folder_id: 1, name: 'Evidence names.reb-names.json', kind: 'scratchpad',
+    language: 'json', content, content_bytes: Buffer.byteLength(content), created_at_ms: 1000, updated_at_ms: 1000}];
+  const fallback = api.createStore({validateLibrary, fetcher: async (url, options) => url.startsWith('/api/wasm/')
+    ? Response.json({error: 'Not found'}, {status: 404}) : before.fetcher(url, options)});
+  assert(await fallback.load(), fallback.model.message);
+  assert.equal(fallback.nameOf(three), 'from_before');
+  console.log('PASS Wasm names store: 304 while unchanged, changed modules read in pages, an agent-set name on the next tick, per-entry conflict, refusal and lost receipt, a save during a read, and a backend without the store');
 }
+const copyOf = value => JSON.parse(JSON.stringify(value));
 
 // The Graph keeps keyboard focus through its own reveal and popover: the
 // three ways focus left it in WebKit before F2.

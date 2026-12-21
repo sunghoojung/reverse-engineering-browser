@@ -13,7 +13,7 @@ fn omit_content_keeps_identification_structure_and_drops_matched_bytes() {
         "constants": {"matches": [{"id": "sha256_k", "match": "complete", "matched": 64, "total": 64,
             "byte_offset": 400, "byte_end": 656, "hex": "982f8a42"}]}
     });
-    let result = super::omit_content_fields(&report, None, 160, &[], true);
+    let result = super::omit_content_fields(&report, None, 160, &[], None, true);
     assert_eq!(result["toolchain"], report["toolchain"]);
     assert_eq!(result["functions"], report["functions"]);
     assert_eq!(result["constants"]["matches"][0]["matched"], 64);
@@ -39,7 +39,7 @@ fn omit_content_drops_wasm_run_values_and_bytes_but_keeps_the_outcome() {
         "expectation": {"results_match": true, "all_match": true},
         "provenance": {"module_sha256": "cd".repeat(32), "inputs_digest": "ef".repeat(32)}
     });
-    let result = super::omit_content_fields(&record, None, 160, &[], true);
+    let result = super::omit_content_fields(&record, None, 160, &[], None, true);
     assert_eq!(result["outcome"]["status"], "returned");
     assert_eq!(result["results"][0]["type"], "i32");
     assert_eq!(result["results"][0]["value"]["omitted"], "string");
@@ -63,7 +63,7 @@ fn omit_content_keeps_value_flow_structure_and_drops_instruction_text() {
         "edges": [{"from": 1, "to": 0, "kind": "address", "operand": 0, "result": 0}],
         "joins": [{"node": 2, "join": "loop", "incoming": [{"via": "br", "via_offset": 179}]}]
     });
-    let result = super::omit_content_fields(&document, None, 160, &[], true);
+    let result = super::omit_content_fields(&document, None, 160, &[], None, true);
     let node = &result["nodes"][0];
     assert_eq!(
         (
@@ -91,7 +91,7 @@ fn omit_content_keeps_rows_and_identifiers_and_drops_captured_content() {
         "long_note": "x".repeat(400),
         "kept_value": 7
     });
-    let result = super::omit_content_fields(&document, None, 160, &[], true);
+    let result = super::omit_content_fields(&document, None, 160, &[], None, true);
     assert_eq!(result["events"].as_array().unwrap().len(), 2);
     assert_eq!(result["events"][0]["sequence_number"], "41");
     assert_eq!(result["events"][0]["url"], "https://owned.example/a");
@@ -112,7 +112,7 @@ fn omit_content_keeps_rows_and_identifiers_and_drops_captured_content() {
         "text": "  l1 = SECRET_LOAD(p0)\n  i32.const { value: 7 }\n",
         "callees": [[0, "env.log", "import"]]
     });
-    let omitted = super::omit_content_fields(&lift, None, 160, &[], true);
+    let omitted = super::omit_content_fields(&lift, None, 160, &[], None, true);
     assert_eq!(omitted["lines"], lift["lines"]);
     assert_eq!(omitted["callees"], lift["callees"]);
     assert_eq!(omitted["fallback_count"], 1);
@@ -131,7 +131,7 @@ fn omit_content_keeps_rows_and_identifiers_and_drops_captured_content() {
         "name".to_owned(),
         "text".to_owned(),
     ];
-    let gated = super::omit_content_fields(&paused, None, 160, &keys, false);
+    let gated = super::omit_content_fields(&paused, None, 160, &keys, None, false);
     assert_eq!(
         gated["pause"]["frames"][0]["function_name"]["omitted"],
         "string"
@@ -141,4 +141,26 @@ fn omit_content_keeps_rows_and_identifiers_and_drops_captured_content() {
     assert_eq!(gated["properties"]["items"][0]["text"]["omitted"], "string");
     assert_eq!(gated["properties"]["items"][0]["object_id"], "2");
     assert!(!gated.to_string().contains("sessionSecret"));
+}
+
+/// A researcher's comment is kept whole where the contract declares it, and
+/// nowhere else: a captured document cannot borrow the member.
+#[test]
+fn omit_content_keeps_researcher_comments_only_where_declared() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../../../../../protocol/openapi.json")).unwrap();
+    let comment = "first line\n".repeat(200);
+    let page = json!({"rows": [{"function": 1, "analyst_comment": comment,
+        "text": "captured text longer than nothing"}]});
+    let omit = |operation: &str| {
+        let kept = super::researcher_text_key(&spec, operation);
+        super::omit_content_fields(&page, None, 160, &[], kept, true)
+    };
+    let kept = omit("get_wasm_annotations");
+    assert_eq!(kept["rows"][0]["analyst_comment"], json!(comment));
+    assert_eq!(kept["rows"][0]["text"]["omitted"], "string");
+    assert_eq!(
+        omit("get_events")["rows"][0]["analyst_comment"]["omitted"],
+        "string"
+    );
 }

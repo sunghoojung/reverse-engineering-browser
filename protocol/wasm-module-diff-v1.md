@@ -24,9 +24,11 @@ in its module, and the module's SHA-256.
 A function is identified by its module's SHA-256 and its function index, which
 counts imported functions first, as everywhere else in Origin Trace. The
 document names `a.sha256` and `b.sha256` once, and each row side carries its
-`function` index. An analyst name, a note or a label attached to
+`function` index. A researcher name, a comment or a label attached to
 `(a.sha256, function)` can be carried to `(b.sha256, function)` through a
 matched row without relying on artifact IDs, which differ between stores.
+[`carry_wasm_annotations`](wasm-annotations-v1.md#carry_wasm_annotations) does
+that for names and comments.
 
 ## Fingerprints
 

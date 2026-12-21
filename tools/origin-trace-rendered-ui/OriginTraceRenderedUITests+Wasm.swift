@@ -226,6 +226,14 @@ extension OriginTraceRenderedUITests {
         (document.querySelector("\(header) .wasm-function-name")?.textContent === \(String(reflecting: researcherName))) &&
           document.querySelector('#source-name-host form') === null
         """, timeout: 15, "\(size.name): the header did not show the saved name")
+      // An agent's comments on the function and on its branch, long enough to
+      // scroll and with markup that must stay text.
+      let commented = try await ui.json("""
+        fetch('/api/wasm/annotations/actions', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+          action: 'set_wasm_annotations', sha256: document.querySelector("\(header)").dataset.wasmSha, entries: [{function: 1,
+            comment: 'Sums a table <img src=x>.\\n' + 'One more line about it.\\n'.repeat(8) + 'The last line.'}]})}).then(response => response.json())
+        """)
+      XCTAssertEqual(commented["conflicts"] as? Int, 0, "\(size.name): the comment was not saved: \(commented)")
       try await clickSourceTool(ui, "#source-wasm")
       try await ui.waitUntil("document.querySelector('#source-wasm').getAttribute('aria-pressed') === 'false'", "\(size.name): Inspect did not close")
       try await ui.waitUntil("!document.querySelector('#source-readable').hidden", "Readable is offered for a captured WASM artifact")
@@ -257,6 +265,16 @@ extension OriginTraceRenderedUITests {
       XCTAssertFalse((view["offsets"] as? [String] ?? []).isEmpty, "\(size.name): lines show their byte offsets")
       XCTAssertEqual(view["pressed"] as? String, "true", "\(size.name): the Readable control shows it is on")
       XCTAssertGreaterThanOrEqual(view["height"] as? Double ?? 0, 160, "\(size.name): the readable view gets most of the height: \(view)")
+      let note = try await ui.json("""
+        (() => { const note = document.querySelector('#source-readable-host .wasm-readable-note'), box = note.getBoundingClientRect(),
+          header = note.parentElement.getBoundingClientRect();
+          return {text: note.textContent, elements: note.childElementCount, inside: box.top >= header.top && box.bottom <= header.bottom + 1 && box.right <= header.right + 1,
+            height: box.height, scrolls: note.scrollHeight > note.clientHeight}; })()
+        """)
+      XCTAssertTrue((note["text"] as? String ?? "").hasPrefix("Sums a table <img src=x>."), "\(size.name): the comment shows as text: \(note)")
+      XCTAssertEqual(note["elements"] as? Int, 0, "\(size.name): the comment's markup stays text: \(note)")
+      XCTAssertEqual(note["inside"] as? Bool, true, "\(size.name): the comment stays in the header: \(note)")
+      XCTAssertEqual(note["scrolls"] as? Bool, true, "\(size.name): a long comment scrolls in place: \(note)")
       try await assertLayout(ui, "#screen-sources", "\(size.name) readable view")
       try await assertInert(ui, "\(size.name) readable view")
       try await ui.screenshot("wasm-readable-\(size.name)")
@@ -540,6 +558,18 @@ extension OriginTraceRenderedUITests {
       try await assertLayout(ui, "#screen-sources", "\(size.name) Wasm names in Inspect")
       try await assertInert(ui, "\(size.name) Wasm names in Inspect")
       try await ui.screenshot("wasm-names-inspect-\(size.name)")
+      // A name an agent saves for the import appears in the open window on the
+      // next poll, without a reload.
+      let agentName = "agent_log_\(size.name.filter(\.isLetter))"
+      let written = try await ui.json("""
+        fetch('/api/wasm/annotations/actions', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({
+          action: 'set_wasm_annotations', sha256: document.querySelector("\(header)").dataset.wasmSha,
+          entries: [{function: 0, name: '\(agentName)'}]})}).then(response => response.json())
+        """)
+      XCTAssertEqual(written["saved"] as? Int, 1, "\(size.name): the agent's name was not saved: \(written)")
+      try await ui.waitUntil("""
+        document.querySelector(".source-line[data-wasm-function='0']:not([data-wasm-target]) .wasm-function-name")?.textContent === '\(agentName)'
+        """, timeout: 10, "\(size.name): the agent's name did not reach the open listing")
       // The Graph opens the largest body (func 2); the list shows both names.
       try await ui.click("#source-graph")
       try await ui.waitUntil("(document.querySelector('#source-graph-host .block-graph-stats')?.textContent ?? '').includes('block')", timeout: 30, "\(size.name): the graph did not lay out")

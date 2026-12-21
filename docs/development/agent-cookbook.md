@@ -647,7 +647,7 @@ they are returned at Read only too and are the same as at Full access, except
 that Read only, Ask and Auto withhold any string longer than 160 characters,
 such as a long script URL. The payload hex is what those levels omit.
 
-## 26. Name a Wasm function so every read shows it
+## 26. Name and comment Wasm functions so every read shows it
 
 Setting a name needs Ask for actions; reading names works at every level.
 
@@ -662,9 +662,38 @@ Good: the result's `changed` is true and `key` is
 captured identity: function header rows, `target_analyst_name` on calls to it
 (next to `target_function_index`), graph `analyst_name`, xref rows, Flow nodes
 and Initiator frames. Every artifact with the same bytes shares the name. A 409
-means someone renamed it first: read again and pass the current name as
-`expected_name`. An empty `name` clears it. `analyst_names.status` other than
-`ready` or `none` means the names file needs the researcher's attention.
+means someone renamed that function first: read again and pass the current name
+as `expected_name`. An empty `name` clears it. `analyst_names.status`
+`malformed` means the module's annotation file needs the researcher's attention.
+
+To name a whole module with several agents, let one list what is left, give each
+agent its own functions, and have each report many findings in one call:
+
+```text
+get_wasm_annotations {"artifact_id": "9", "filter": "unnamed", "limit": 500}
+wasm_annotation_action {"body": {"action": "set_wasm_annotations", "sha256": "<module sha256>", "entries": [
+  {"function": 1337, "name": "encode_payload", "expected_name": null, "comment": "Packs the header, then calls func 1340 per block.", "expected_comment": null},
+  {"function": 1337, "offset": 4171, "comment": "the round constant"}]}}
+get_wasm_annotations {"artifact_id": "9", "filter": "commented"}
+```
+
+Good: `saved` equals the entries sent. Writes to different functions never
+conflict. Each entry of `not_saved` was changed by someone else meanwhile and
+carries the text saved now; every other entry was saved, so resend only those
+you still want to replace. A name or comment goes to every connected agent's
+model provider. **Never paste a captured value into one**: cite the artifact ID
+and byte range or the request ID instead. Text that looks like a token, cookie
+or long encoded data is refused with 400 and nothing is saved.
+
+After a new build of the module, compare it (recipe 30), then copy what still
+applies. Look at the dry run first:
+
+```text
+wasm_annotation_action {"body": {"action": "carry_wasm_annotations", "artifact_id": "9", "compare_artifact_id": "14", "dry_run": true}}
+```
+
+`copied` and `skipped` count entries by kind and reason; `skipped_functions`
+lists what to look at by hand. Nothing the new build already has is replaced.
 
 ## 27. Run one Wasm function offline against test vectors
 
@@ -1028,6 +1057,8 @@ long. How the comparison works and what each capture costs is in
 | `get_artifacts` | `artifacts`, `query` |
 | `wait_for_events` | `wait.timed_out`, `events`, `query.next_after`; `debugger_observation` on types 40 to 45 |
 | `inspect_wasm` | `coverage`, then the requested section rows; `analyst_names` for researcher names |
+| `get_wasm_annotations` | `counts`, `total`, `rows` (`function`, `analyst_name`, `analyst_comment`, `instructions`), `next_after`; without an ID, `modules` |
+| `wasm_annotation_action` | `saved`, `conflicts`, `refused`, `not_saved`; for a carry, `copied`, `skipped`, `skipped_functions` |
 | `get_wasm_identification` | `summary`, `toolchain.conclusions`, `functions.suggestions`, `constants.matches`, `omissions` |
 | `get_wasm_module_diff` | `status`, `summary.statuses`, `rows` (`status`, `method`, `score`, `a.function`, `b.function`), `row_window` |
 | `start_live_session` | `session_id`, `url_opened`, `capture_observed`, `options` |

@@ -65,7 +65,11 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
   const analyst = document.createElement('span'); analyst.className = 'researcher-name wasm-readable-analyst'; analyst.hidden = true;
   let watchingNames = false;
   const stats = document.createElement('span'); stats.className = 'wasm-readable-stats';
-  header.append(previous, label, next, title, analyst, stats);
+  // The researcher's comment on the function, whole and as text, below the
+  // controls; comments on instructions follow the line that folds them.
+  const comment = document.createElement('p'); comment.className = 'wasm-readable-note'; comment.hidden = true;
+  comment.tabIndex = 0; comment.setAttribute('role', 'note'); comment.setAttribute('aria-label', 'Researcher comment');
+  header.append(previous, label, next, title, analyst, stats, comment);
   const status = document.createElement('p'); status.className = 'wasm-readable-status'; status.setAttribute('role', 'status');
   const list = document.createElement('div'); list.className = 'wasm-readable-lines'; list.tabIndex = 0;
   list.setAttribute('role', 'listbox'); list.setAttribute('aria-label', 'Readable lines');
@@ -87,10 +91,14 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
 
   function renderLines() {
     list.replaceChildren();
+    comment.hidden = true;
     if (!current) return;
     const {doc, lines} = current;
     title.textContent = `${doc.name} (func ${doc.function_index})`;
     paintAnalyst();
+    comment.textContent = doc.analyst_comments?.analyst_comment ?? '';
+    comment.hidden = !comment.textContent;
+    const remarks = doc.analyst_comments?.instructions ?? [];
     stats.textContent = wasmReadableSummary(doc);
     for (const line of lines) {
       const row = document.createElement('div');
@@ -106,6 +114,13 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
         const chip = document.createElement('span'); chip.className = 'wasm-readable-raw'; chip.textContent = 'raw';
         chip.title = 'The lift did not fold this instruction; it is the disassembly text.';
         row.append(chip);
+      }
+      const said = remarks.filter(entry => line.ranges.some(([start, end]) => entry.offset >= start && entry.offset < end));
+      if (said.length) {
+        const remark = document.createElement('span'); remark.className = 'wasm-readable-comment';
+        remark.title = said.map(entry => entry.analyst_comment).join('\n');
+        remark.textContent = `; ${said.map(entry => entry.analyst_comment.replace(/\s+/g, ' ')).join(' ; ')}`;
+        row.append(remark);
       }
       row.title = line.ranges.map(range => `${range[0].toString(16)}-${range[1].toString(16)}`).join(', ');
       row.addEventListener('click', () => { select(line.number - doc.window.line_offset); reveal(); });
@@ -174,7 +189,7 @@ function createWasmReadablePanel({host, editor, button, closeOn = [], revealOffs
       if (result.lines.length) select(wanted === null ? 0 : Math.min(result.lines.length - 1, Math.max(0, wanted - start)));
     } catch (error) {
       if (!owned() || error.name === 'AbortError') return;
-      current = null; list.replaceChildren(); title.textContent = `func ${index}`; stats.textContent = ''; paintAnalyst();
+      current = null; list.replaceChildren(); title.textContent = `func ${index}`; stats.textContent = ''; comment.hidden = true; paintAnalyst();
       pager.hidden = true;
       setStatus(error instanceof TypeError ? 'The evidence service is unreachable. Check that the session is still running.' : error.message, 'error');
     }

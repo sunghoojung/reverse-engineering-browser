@@ -392,8 +392,6 @@ fn gap_totals(case: &mut Case) {
         // The name is the browser's only in the artifact category.
         gap("network", "recording_rings_unavailable", 4),
     ];
-    // Each gap marker weighs one dropped record in the totals.
-    case.totals.queue_drops = 10;
 }
 
 #[test]

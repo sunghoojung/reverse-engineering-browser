@@ -357,6 +357,35 @@ def drop_count(tools, folder):
     assert cause["count"] == "2" and cause["streams"][0]["process_id"] == PROCESS, cause
 
 
+def named_gap_is_no_drop(tools, folder):
+    """A sampling window that filled, and a full queue, in one stream: two numbers everywhere."""
+    session = Session(tools, folder)
+    vm, reason = 10, b"native_wasm_dispatch_budget_incomplete"
+    named = record(24, vm, GAP, payload=reason)
+    session.complete_session(stream(1, 23) + named + named + stream_end(25, 1, 24))
+    stopped = session.stop_record("events.jsonl.broker-stop-v1.json")
+    counters = stopped["counters"]
+    assert stopped["schema"] == "reb-broker-stop-v2" and counters["named_gaps"] == 2, stopped
+    assert counters["queue_drops"] == 0, counters
+    verdict = read(session)
+    assert causes(verdict, "loss") == ["named_gap"], verdict["causes"]
+    assert verdict["causes"][0]["count"] == "2", verdict["causes"]
+    with session.backend() as backend:
+        window = backend.get("/api/events?limit=100")
+        checks = [check["code"] for check in backend.get("/api/session/summary")["checks"]]
+    assert window["queue_drops"] == "0" and window["named_gaps"][0]["count"] == "2", window
+    assert "named_gap" in checks and "queue_drops" not in checks, checks
+
+    second = Path(folder) / "second"
+    second.mkdir()
+    dropped = Session(tools, second)
+    dropped.complete_session(stream(1, 23) + named + record(24, vm, GAP, payload=b"3") + stream_end(25, 1, 24))
+    counters = dropped.stop_record("events.jsonl.broker-stop-v1.json")["counters"]
+    assert (counters["named_gaps"], counters["queue_drops"]) == (1, 3), counters
+    found = {cause["code"]: cause["count"] for cause in read(dropped)["causes"] if cause["certainty"] == "loss"}
+    assert found["named_gap"] == "1" and found["broker_queue_drops"] == found["queue_drops"] == "3", found
+
+
 def start_and_end_loss(tools, folder):
     """The formula that counted holes inside the stored range cannot see these."""
     session = Session(tools, folder)
@@ -1686,7 +1715,7 @@ def main() -> int:
     tools = parser.parse_args()
     skipped = {}
     scenarios = [clean_stop, burned_numbers, overclaimed_ledger, exclusions_only, capture_limits,
-                 missing_end_record, drop_count, start_and_end_loss, broker_killed, receiver_killed,
+                 missing_end_record, drop_count, named_gap_is_no_drop, start_and_end_loss, broker_killed, receiver_killed,
                  torn_last_line, missing_records, old_session, no_event_store, cleared_session,
                  full_disk, stop_record_that_lacks_a_group, broker_and_store_count_the_same_end_records,
                  two_spans_each_checked, drain_after_a_burst, end_record_after_the_signal,

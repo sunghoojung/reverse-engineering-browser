@@ -936,7 +936,7 @@ plain message:
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
 | `network_headers_unattributed` | Severity `warning`: `blocks` network header blocks and `lists` cookie lists arrived for requests the capture no longer tracked, so no row shows them. |
 | `final_headers_missing` | `count` requests of a content session ended with provisional headers and no cookie lists, one check per `reason`: `download`, `service_worker`, `from_cache` or `failed` (`info`, no request reached the network or it failed first), `not_reported` (`warning`, no observer or an untracked block) and `record_dropped` (`warning`, a full queue dropped records while it ran, so the block may have been lost). See [missing final blocks](native-network-v3.md#missing-final-blocks). |
-| `queue_drops` | Records lost to a full queue, beyond named gap markers. |
+| `queue_drops` | Records lost to a full queue. Named gap markers are not among them. |
 | `sequence_gaps` | Sequence numbers missing inside the stored events. Browsers through v0.6.0 also skip one for each request body they read, and nothing is lost there. |
 | `named_gap` | A producer named why it stopped, with `category`, `reason` and `count`. A reason containing `budget` or `limit` means a sampling budget filled. A Wasm reason ending in `filtered` is a sample-policy exclusion: that execution was not sampled and did not take a slot. A reason ending in `_module_backlog`, from the next paired Brave build, means a renderer's 256 MiB artifact credit had less room left than those Wasm records' module copies needed, so they were not sent (a smaller module could still be); its `count` is not records but sample windows (one per stream per window; a budget reset or a new configuration also opens one) or, for `native_guest_module_backlog`, guest adapter configurations, and those records took no slot. `native_wasm_module_backlog`, from builds through v0.6.0, counts the refused records themselves. |
 | `broker_refusal` | Severity `error`: the broker refused `count` records of `category` at validation, for `reason`, the first check they failed ([broker refusal v1](broker-refusal-v1.md#reasons)). Each is lost except for the `broker_refusal` record in its place. A capture bug. |
@@ -1456,8 +1456,11 @@ holes; duplicates do not create gaps. Unknown prefixes and tails are not counted
 The native broker retains bounded missing intervals independently of its event
 ring; `sequence_tracking_evictions` reports lost tracking coverage when that
 budget is exhausted, rather than freezing speculative losses.
-A canonical positive unsigned decimal gap-marker payload contributes its value
-to queue drops, otherwise the marker weighs one. Drop totals may overlap gaps.
+A gap marker whose payload names a producer's reason is a declared omission: it
+is counted in `named_gaps` alone and is no queue drop. (API version 1.0.0 also
+counted each as one queue drop.) Any other marker is a queue drop: a canonical
+positive unsigned decimal payload contributes its value, anything else weighs
+one. Drop totals may overlap gaps.
 The respective `_saturated` flags distinguish clamping at u64 maximum.
 
 `broker_refusals` lists every `(category, reason)` pair of the

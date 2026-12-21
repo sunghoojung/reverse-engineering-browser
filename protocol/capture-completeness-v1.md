@@ -220,7 +220,7 @@ full APFS volume). A broker that is killed leaves the running record, which a
 reader takes as an unclean end.
 
 ```json
-{"schema":"reb-broker-stop-v1","state":"stopped","clean":true,
+{"schema":"reb-broker-stop-v2","state":"stopped","clean":true,
  "reason":"stop_signal","detail":"","mode":"socket","session_id":"7",
  "browser_connected":true,
  "connection":{"authenticated":true,"records_received":14},
@@ -230,10 +230,19 @@ reader takes as an unclean end.
  "durability":{"synced":true,"full_sync":true},
  "counters":{"accepted":14,"invalid":0,"refusals_recorded":0,"category_rejected":0,
   "expired":0,"sequence_gaps":0,"sequence_gaps_saturated":false,"queue_drops":0,
-  "queue_drops_saturated":false,"sequence_tracking_evictions":0,"evicted":0,"stream_ends":1},
+  "queue_drops_saturated":false,"named_gaps":0,"sequence_tracking_evictions":0,"evicted":0,
+  "stream_ends":1},
  "origin_trace_index":{"indexed_events":0,"emitted_edges":0,"evicted_events":0},
  "request_signal_index":null}
 ```
+
+`counters.queue_drops` is what full queues refused, summed over the gap records
+that carry a count. `counters.named_gaps` counts the gap records that name a
+producer's reason, such as a sampling window that filled: an omission the
+producer declares, which is no drop. `reb-broker-stop-v1`, which brokers wrote
+before the two were apart, has no `named_gaps` and counts each of them as one
+`queue_drops`; a reader of such a record takes out the named gaps the store
+holds. The file keeps its name, and a reader accepts both schemas.
 
 `drain.kind` is `session_end`, `capture_stop` or `deadline` (what ended the
 session, below), `drain.browser_open` is true when the browser was still
@@ -746,7 +755,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `records_expired` | loss | Records arrived after the session deadline and were not stored. |
 | `refusals_unrecorded` | loss | The broker refused more records than it stored refusals for. |
 | `broker_refusals` | loss | Records the broker refused at validation; a `broker_refusal` stands in for each. |
-| `queue_drops`, `broker_queue_drops` | loss | A queue was full: markers in the store, the end records' counts, or the broker's own queue. |
+| `queue_drops`, `broker_queue_drops` | loss | A queue was full: markers in the store, the end records' counts, or the broker's count of the markers it accepted. |
 | `named_gap` | loss | A capture limit named a gap (one cause per category and reason). |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |

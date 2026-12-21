@@ -359,15 +359,13 @@ fn stored_losses(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
             "A drop or gap counter reached its limit, so the totals are a floor and the real loss is not known.",
         ));
     }
-    let named: u64 = totals.named_gaps.iter().map(|gap| gap.count).sum();
-    let marker_drops = totals.queue_drops.saturating_sub(named);
     let reported_drops: u64 = inputs
         .ends
         .reported
         .iter()
         .flat_map(ReportedStream::effective)
         .fold(0, |sum, span| sum.saturating_add(span.end.drops));
-    let drops = marker_drops.max(reported_drops);
+    let drops = totals.queue_drops.max(reported_drops);
     if drops > 0 {
         let (processes, omitted) = listed(
             inputs

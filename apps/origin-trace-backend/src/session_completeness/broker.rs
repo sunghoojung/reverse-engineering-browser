@@ -1,6 +1,8 @@
 //! What the event broker's stop record, the launcher's configuration and the
 //! store's own size say about how the capture ended.
-use super::stop_schema::{self, BROKER_STOPPED};
+use super::stop_schema::{
+    self, BROKER_NAMED_GAPS, BROKER_SCHEMA, BROKER_SCHEMA_V1, BROKER_STOPPED,
+};
 use super::{Cause, Certainty, Inputs, files::Record, plural, text};
 use serde_json::{Value, json};
 
@@ -97,11 +99,12 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
         }
         Record::Present(record) => record,
     };
-    if record["schema"] != "reb-broker-stop-v1" {
+    let counts_named_gaps = record["schema"] == BROKER_SCHEMA;
+    if !counts_named_gaps && record["schema"] != BROKER_SCHEMA_V1 {
         causes.push(Cause::new(
             "broker_stop_unreadable",
             Certainty::Unproven,
-            "The event broker's stop record is not a reb-broker-stop-v1 record.",
+            "The event broker's stop record is not a reb-broker-stop-v1 or reb-broker-stop-v2 record.",
         ));
         return view;
     }
@@ -129,7 +132,10 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
     }
     // A record that lacks a group or a field, or holds one of the wrong type,
     // is not read for its numbers: a missing count is never zero.
-    let shape = stop_schema::problems(record, BROKER_STOPPED);
+    let mut shape = stop_schema::problems(record, BROKER_STOPPED);
+    if counts_named_gaps && record["counters"].is_object() {
+        shape.extend(stop_schema::problems(record, BROKER_NAMED_GAPS));
+    }
     if !shape.is_empty() {
         view.stop = json!({"state": record["state"], "valid": false});
         causes.push(
@@ -280,7 +286,13 @@ pub(super) fn assess(inputs: &Inputs<'_>, causes: &mut Vec<Cause>) -> BrokerView
             "A browser connected and authenticated but the broker read no record from it. Its streams have neither an event nor an end record in the store, so nothing in the store shows what it recorded.",
         ));
     }
-    counters(record, causes);
+    // An older broker counted every named gap as a drop too.
+    let named_in_drops = if counts_named_gaps {
+        0
+    } else {
+        inputs.totals.named_gaps.iter().map(|gap| gap.count).sum()
+    };
+    counters(record, named_in_drops, causes);
     connection_accounting(record, causes);
     session(record, inputs, causes);
     size(record, inputs, causes);
@@ -388,7 +400,8 @@ fn session(record: &Value, inputs: &Inputs<'_>, causes: &mut Vec<Cause>) {
     }
 }
 
-fn counters(record: &Value, causes: &mut Vec<Cause>) {
+/// `named_in_drops`: how many named gaps the record's `queue_drops` holds.
+fn counters(record: &Value, named_in_drops: u64, causes: &mut Vec<Cause>) {
     let expired = counter(record, "counters", "expired");
     if expired > 0 {
         causes.push(
@@ -451,15 +464,15 @@ fn counters(record: &Value, causes: &mut Vec<Cause>) {
             .count(invalid - recorded),
         );
     }
-    let drops = counter(record, "counters", "queue_drops");
+    let drops = counter(record, "counters", "queue_drops").saturating_sub(named_in_drops);
     if drops > 0 {
         causes.push(
             Cause::new(
                 "broker_queue_drops",
                 Certainty::Loss,
                 format!(
-                    "The broker's own queue refused {} events while it was full.",
-                    text(drops)
+                    "The gap markers the broker accepted say a full queue refused {}.",
+                    plural(drops, "event", "events")
                 ),
             )
             .count(drops),

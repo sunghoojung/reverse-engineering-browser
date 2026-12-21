@@ -1985,9 +1985,7 @@ of still-missing IDs after late arrivals, and queue drops may overlap them.
 A gap whose payload is a producer reason identifier, such as
 `native_wasm_dispatch_budget_incomplete`, is a capture limit in its own category,
 not a queue drop. Both readers list up to 64 such category and reason pairs as
-`named_gaps` with their counts. `queue_drops` keeps its documented weight of one
-per marker, so the UI subtracts the listed markers and reports only numeric gap
-counts as queue drops. A limit marks only the surface for its category: `vm` and
+`named_gaps` with their counts, and neither counts them in `queue_drops`. A limit marks only the surface for its category: `vm` and
 `wasm` limits appear in VM Lab, `network` limits in Traffic, and fingerprint
 categories in Fingerprinting. The configured sampling budgets
 (`native_wasm_dispatch_*budget_incomplete`, `native_wasm_indirect_*budget_incomplete`,

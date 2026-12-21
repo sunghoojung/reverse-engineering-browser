@@ -181,8 +181,8 @@ class Reading(unittest.TestCase):
     def test_a_closed_sampling_window_is_no_loss_and_a_real_drop_is(self):
         gap = {"code": "named_gap", "certainty": "loss", "category": "vm", "count": "1"}
         drops = {"code": "broker_queue_drops", "certainty": "loss", "count": "1"}
-        self.assertEqual(losses([gap, drops]), [])
-        self.assertEqual([loss["count"] for loss in losses([gap, {**drops, "count": "2"}])], ["2"])
+        self.assertEqual(losses([gap]), [])
+        self.assertEqual([loss["count"] for loss in losses([gap, drops])], ["1"])
         self.assertEqual(len(losses([{**gap, "category": "network"}])), 1)
         self.assertEqual(losses([{**drops, "certainty": "exclusion"}]), [])
 

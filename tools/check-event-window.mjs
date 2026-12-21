@@ -328,7 +328,7 @@ const budgetGap = (sequence, reason, category = 'vm') => ({
   ...request(sequence, 'gap'), category, process_id: 11, payload_size: reason.length, payload: Buffer.from(reason).toString('hex')
 });
 const liveBudgets = [budgetGap(1, 'native_wasm_dispatch_budget_incomplete'), budgetGap(2, 'native_wasm_indirect_budget_incomplete')];
-const liveResponse = {count: 2, events: liveBudgets, network_events: [], sequence_gaps: '0', queue_drops: '2',
+const liveResponse = {count: 2, events: liveBudgets, network_events: [], sequence_gaps: '0', queue_drops: '0',
   sequence_gaps_saturated: false, queue_drops_saturated: false, event_window: {...coverage, scope: 'store', scan_start: '0', network_events_limited: false},
   named_gaps: [{category: 'vm', reason: 'native_wasm_dispatch_budget_incomplete', count: '1'},
     {category: 'vm', reason: 'native_wasm_indirect_budget_incomplete', count: '1'}]};
@@ -494,8 +494,8 @@ console.log('PASS module backlog markers: v0.6.0 records stay a reported loss, p
 }
 console.log('PASS Flow timeline gap meanings name each module backlog unit and the window that refused an overflow record');
 
-// Numeric gap payloads remain queue drops beside named markers in the same total.
-api.acceptEventWindow({...liveResponse, queue_drops: '7', named_gaps: [...liveResponse.named_gaps,
+// Named markers are listed beside queue_drops, which holds no part of them.
+api.acceptEventWindow({...liveResponse, queue_drops: '3', named_gaps: [...liveResponse.named_gaps,
   {category: 'vm', reason: 'native_wasm_dispatch_transport_unavailable', count: '2'}]});
 assert.equal(api.shownQueueDrops(), 3n);
 {
@@ -511,14 +511,14 @@ assert.equal(api.shownQueueDrops(), 3n);
 }
 api.renderNetworkNotice();
 assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['3 queue drops']]);
-// Saturated totals stay lower bounds after the named weight is removed.
+// Saturated totals stay lower bounds.
 api.acceptEventWindow({...liveResponse, queue_drops: '18446744073709551615', queue_drops_saturated: true});
 api.renderNetworkNotice();
-assert.deepEqual(notice().chips, [`≥${n(18446744073709551613n)} queue drops`]);
+assert.deepEqual(notice().chips, [`≥${n(18446744073709551615n)} queue drops`]);
 console.log('PASS numeric queue drops, named losses and saturation stay separate and visible');
 
 // A response without named_gaps still separates the named markers it can see.
-api.acceptEventWindow({count: 2, events: liveBudgets, sequence_gaps: '0', queue_drops: '2'});
+api.acceptEventWindow({count: 2, events: liveBudgets, sequence_gaps: '0', queue_drops: '0'});
 assert.equal(state.namedGaps, null);
 assert.equal(api.countReportedQueueDrops(liveBudgets), 0n);
 assert.equal(api.shownNamedGaps().length, 2);
@@ -536,7 +536,7 @@ console.log('PASS legacy summaries separate visible named markers; counts and ma
 // A limit belongs to the surface that shows its category.
 Object.assign(state, {events: [], namedGaps: [{category: 'network', reason: 'native_network_example_unavailable', count: 1n},
   {category: 'canvas', reason: 'native_canvas_example_unavailable', count: 1n},
-  {category: 'vm', reason: 'native_js_dispatch_budget_incomplete', count: 1n}], queueDrops: 3n, queueDropsSaturated: false});
+  {category: 'vm', reason: 'native_js_dispatch_budget_incomplete', count: 1n}], queueDrops: 0n, queueDropsSaturated: false});
 api.renderNetworkNotice();
 assert.deepEqual([notice().lead, notice().chips], ['Incomplete capture', ['1 lost (network)']]);
 {
@@ -558,20 +558,18 @@ for (const named_gaps of [
   [{category: 'VM', reason: 'native_reason', count: '1'}],
   [{category: 'vm', reason: 'native_reason', count: '1', note: 'x'}],
   [{category: 'vm', reason: 'native_reason', count: '1'}, {category: 'vm', reason: 'native_reason', count: '1'}],
-  [{category: 'vm', reason: 'native_reason', count: '3'}],
-  Array.from({length: 65}, (_, index) => ({category: 'vm', reason: `native_reason_${index}`, count: '1'})),
   {category: 'vm', reason: 'native_reason', count: '1'}
 ]) assert.equal(api.isBrokerResponse({...liveResponse, named_gaps}), false, JSON.stringify(named_gaps).slice(0, 80));
-assert.equal(api.isBrokerResponse({...liveResponse, queue_drops: '2', queue_drops_saturated: true,
-  named_gaps: [{category: 'vm', reason: 'native_reason', count: '3'}]}), true, 'a saturated total is a lower bound');
+assert.equal(api.isBrokerResponse({...liveResponse, queue_drops: '0',
+  named_gaps: [{category: 'vm', reason: 'native_reason', count: '3'}]}), true, 'a named gap is no part of the drops');
 // Every pair is listed, however many producers name a reason.
 const manyPairs = Array.from({length: 300}, (_, index) => ({category: 'vm', reason: `native_reason_${index}`, count: '1'}));
-assert.equal(api.isBrokerResponse({...liveResponse, queue_drops: '300', named_gaps: manyPairs}), true);
-api.acceptEventWindow({...liveResponse, queue_drops: '300', named_gaps: manyPairs});
+assert.equal(api.isBrokerResponse({...liveResponse, queue_drops: '0', named_gaps: manyPairs}), true);
+api.acceptEventWindow({...liveResponse, queue_drops: '0', named_gaps: manyPairs});
 assert.equal(api.shownNamedGaps().length, 300);
 assert.equal(api.namedGapsFromEvents(manyPairs.map((pair, index) => ({...liveBudgets[0], sequence_number: String(index + 1),
   payload: Buffer.from(pair.reason).toString('hex'), payload_size: pair.reason.length}))).length, 300);
-console.log('PASS named gap summaries are strict, unique, complete and covered by queue_drops');
+console.log('PASS named gap summaries are strict, unique, complete and apart from queue_drops');
 
 // protocol/broker-refusal-v1.md: the broker's record in place of one it
 // refused. Reason 5 (reserved) keeps the refused record's place; reason 1

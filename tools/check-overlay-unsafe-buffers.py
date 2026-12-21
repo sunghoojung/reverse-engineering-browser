@@ -7,8 +7,8 @@
 
 Chromium compiles everything under brave/ with raw pointer arithmetic and
 unsafe libc calls as errors unless they are inside UNSAFE_BUFFERS. A header
-that needs nothing from Chromium but that macro can be held to the same rule
-here. Headers that include other Chromium headers, and every .cc file, are NOT
+that needs nothing from Chromium but that macro and raw_ptr can be held to the
+same rule here. Headers that include other Chromium headers, and every .cc file, are NOT
 covered: only a Brave build compiles those.
 """
 
@@ -42,6 +42,8 @@ MACRO = """#pragma once
   _Pragma("clang unsafe_buffer_usage begin") __VA_ARGS__ \\
   _Pragma("clang unsafe_buffer_usage end")
 """
+# A declaration is all these checks need of raw_ptr<T>.
+RAW_PTR = "#pragma once\ntemplate <class T>\nusing raw_ptr = T*;\n"
 
 
 def compile_text(cxx: str, includes: Path, source: str) -> subprocess.CompletedProcess:
@@ -68,6 +70,8 @@ def main() -> None:
         (includes / "brave").symlink_to(OVERLAY, target_is_directory=True)
         (includes / "base").mkdir()
         (includes / "base/compiler_specific.h").write_text(MACRO)
+        (includes / "base/memory").mkdir()
+        (includes / "base/memory/raw_ptr.h").write_text(RAW_PTR)
 
         checked, uncovered, failures = 0, 0, []
         for header in sorted(OVERLAY.glob("components/**/*.h")):

@@ -136,7 +136,7 @@ fn a_wasm_object_names_a_record_the_stream_holds() {
 /// stream lacks.
 #[test]
 fn a_wasm_object_with_no_record_leaves_the_inputs_not_held() {
-    let (v, _) = read(entity_stream(10, NO_CONTENT | UNDESCRIBED, &[]));
+    let (v, _) = read(entity_stream(10, UNDESCRIBED, &[]));
     assert_eq!(v.inputs.entities_not_described, 1);
     assert!(!v.inputs.held, "{:?}", v.inputs);
 }

@@ -497,10 +497,10 @@ index c40acf33..c48f8bce 100644
    std::vector<size_t> exit_of_;
    std::map<uint64_t, v8::Global<v8::Value>> bound_;
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
-index 46ad2e78..87e4d83e 100644
+index 46ad2e78..15214cdf 100644
 --- a/test/cctest/test-reb-light-recording.cc
 +++ b/test/cctest/test-reb-light-recording.cc
-@@ -1688,3 +1688,27 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+@@ -1688,3 +1688,26 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
      std::fflush(stdout);
    }
  }
@@ -522,8 +522,7 @@ index 46ad2e78..87e4d83e 100644
 +      stream,
 +      *FindEntity(stream, std::stoull(cell.substr(cell.find('.') + 1))));
 +  CHECK(module.kind == reb::EntityKind::kOther);
-+  CHECK_EQ(reb::kEntityNoContent | reb::kEntityUnsupportedContent,
-+           module.flags);
++  CHECK_EQ(reb::kEntityUnsupportedContent, module.flags);
 +  CHECK(module.extra.empty());
 +  CHECK_EQ(0, ModuleRecords(words, 1));
 +}

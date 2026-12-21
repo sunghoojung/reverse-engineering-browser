@@ -10,7 +10,7 @@ W=$(mktemp -d)                                                  # outside the re
 python3 tools/vm-benchmark.py fetch --deps "$W/deps"            # pinned downloads
 python3 tools/vm-benchmark.py build --deps "$W/deps" --out "$W/pages"
 python3 tools/vm-benchmark.py capture all --pages "$W/pages" --out "$W/out"
-# solvers get $W/out/solver/<case>/ and vm_benchmark/SOLVER.md
+python3 tools/vm-benchmark.py kit c2 --captures "$W/out" --to "$W/kit-c2"   # one folder a solver
 python3 tools/vm-benchmark.py score answer.json --captures "$W/out/records"
 make vm-benchmark-check                                         # no browser, network or download
 ```
@@ -21,6 +21,12 @@ build that has the recorder. It starts each session with a new profile, a
 scratch `HOME`, `--localhost-only` and no viewer window, ends it, and removes
 everything but the stored evidence, the page and a record of what was captured.
 Capture again after changing the browser; the answers do not change.
+
+`kit` makes a folder that holds the named captures, `reb-api`, the backend,
+`vmre` and a brief that names only that folder, so a solver never needs the
+repository. Give each solver its own, with one case: c2 and c7 run the same
+program. Keeping out of the repository is still a rule for the solver and not a
+sandbox, so check its commands afterwards.
 
 ## Cases
 
@@ -51,7 +57,9 @@ That build has no complete recording and none of the newer JavaScript probes.
 
 ## The score
 
-Each case and the total print:
+`score` prints the cases the answer file holds and their total, and says how
+many of the cases that is; `--all` counts every case, unanswered ones as blank.
+Each prints:
 
 1. **Handlers**: right, wrong and blank out of those the program ran. The score
    is (right - wrong) / all, so blank is 0 and confidently wrong is -1.
@@ -59,11 +67,27 @@ Each case and the total print:
 3. **Capture**: whether the solver's trust call matches the recorder's verdict.
    `not measurable yet` where the browser cannot record.
 
+## Baseline
+
+One pilot on 2026-12-21: three Sonnet 5.6 (medium effort) solvers, one case
+each, v0.6.0 Brave, a kit folder, no command seen to leave it.
+
+| Case | Handlers right of those run | Program | Time the solver estimated |
+| --- | --- | --- | --- |
+| c8 | 13/13 | 24/24 | 5 to 10 minutes |
+| c5 | 16/16, after the key was fixed to leave out the `JMP` it could not see | 24/24 | 3 to 4 minutes |
+| c2 | 17/17, after `host_call` was accepted for a call that only reaches the browser | 24/24 | 3 minutes |
+
+**These cases are too easy to show whether a tool change helps.** The c2 solver
+read the handler names from the obfuscated machine's own decrypted string table,
+and the c5 solver knew Lua's opcode numbers. The times are the solvers' own
+estimates, not measured. It is one run of each, so it says nothing about spread.
+
 ## What it cannot judge
 
 - **The dispatcher's place and the instruction listing.** Both are in the
   answers, for a person, and are not scored. In the obfuscated machines the
-  dispatcher is not located.
+  dispatcher is not located. For Lua it is luaV_execute's `br_table`.
 - **Recognition against analysis.** Lua's opcode order and js-virtualizer's
   source are public. A model that knows them scores without working them out.
   c2 and c3 shuffle the numbers, Lua does not.

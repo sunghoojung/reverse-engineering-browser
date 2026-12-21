@@ -17,7 +17,7 @@ import urllib.error
 import urllib.request
 
 from agent_swarm import owned_vm
-from vm_benchmark import corpus, node, score, words
+from vm_benchmark import corpus, kit, node, score, words
 from vm_benchmark.serve import Server
 
 
@@ -99,8 +99,8 @@ class Corpus(unittest.TestCase):
 
 
 class Scorer(unittest.TestCase):
-    def result(self, cases: dict, captures: Path | None = None) -> dict:
-        return score.score(score.load(answer_file(cases)), captures)
+    def result(self, cases: dict, captures: Path | None = None, every: bool = False) -> dict:
+        return score.score(score.load(answer_file(cases)), captures, every)
 
     def test_a_perfect_answer(self):
         total = self.result({case.id: perfect(case) for case in corpus.CASES})["total"]
@@ -108,11 +108,28 @@ class Scorer(unittest.TestCase):
         self.assertEqual(total["handlers"].wrong + total["program"].wrong, 0)
 
     def test_blank_beats_confidently_wrong(self):
-        empty = self.result({})["total"]
+        empty = self.result({}, every=True)["total"]
         sure = self.result({case.id: wrong(case) for case in corpus.CASES})["total"]
         for part in ("handlers", "program"):
             self.assertEqual((empty[part].score, empty[part].right, empty[part].wrong), (0.0, 0, 0))
             self.assertEqual(sure[part].score, -1.0)
+
+    def test_only_the_answered_cases_are_counted_unless_all_are_asked_for(self):
+        answered = {"c1": perfect(corpus.BY_ID["c1"])}
+        one = self.result(answered)
+        self.assertEqual((list(one["cases"]), one["total"]["program"].total), (["c1"], corpus.TESTS))
+        self.assertIn(f"total over 1 of {len(corpus.CASES)} cases", score.show(one))
+        every = self.result(answered, every=True)
+        self.assertEqual(every["total"]["program"].blank, corpus.TESTS * (len(corpus.CASES) - 1))
+
+    def test_a_word_the_key_cannot_tell_apart_also_counts(self):
+        call = next(n for n, h in corpus.answer_of(corpus.BY_ID["c2"])["handlers"].items() if h["name"] == "FUNC_ARRAY_CALL")
+        self.assertLessEqual({"call", "host_call"}, set(corpus.answer_of(corpus.BY_ID["c2"])["handlers"][call]["words"]))
+
+    def test_the_jump_a_lua_test_takes_with_it_is_not_counted(self):
+        for name, ran in (("c5", False), ("c6", True)):
+            jumps = [h for h in corpus.answer_of(corpus.BY_ID[name])["handlers"].values() if h["name"] == "JMP"]
+            self.assertEqual(jumps[0]["ran"], ran, name)
 
     def test_a_program_that_declines_is_blank_and_one_that_throws_is_wrong(self):
         answer = corpus.answer_of(corpus.BY_ID["c1"])
@@ -165,8 +182,31 @@ class Scorer(unittest.TestCase):
             rows = self.result({name: trusted for name in ("c1", "c2", "c3", "c4")}, records)["cases"]
             self.assertEqual([rows[name]["capture"] for name in ("c1", "c2", "c3", "c4")],
                              ["right", "wrong", score.NOT_MEASURABLE, score.NOT_MEASURABLE])
-            self.assertEqual(self.result({}, records)["cases"]["c1"]["capture"], "blank")
+            self.assertEqual(self.result({}, records, every=True)["cases"]["c1"]["capture"], "blank")
         self.assertIn(score.NOT_MEASURABLE, score.show(self.result({})))
+
+
+class Kit(unittest.TestCase):
+    def test_the_folder_stands_alone_and_holds_no_answer(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            captures, binaries, to = root / "out", root / "bin", root / "kit"
+            (captures / "solver/c2/session").mkdir(parents=True)
+            binaries.mkdir()
+            for name in kit.BINARIES:
+                (binaries / name).write_text("")
+            kit.kit(["c2"], captures, to, binaries)
+            brief = (to / "SOLVER.md").read_text()
+            self.assertIn(str(to), brief)
+            self.assertNotIn("{", brief.split("## What you hand back")[0])
+            self.assertNotIn(str(corpus.HERE.parents[1]), brief)
+            self.assertTrue((to / "tools/vmre_kit/mcp.py").is_file())
+            self.assertFalse([path for path in to.rglob("*") if path.name in ("corpus.py", "answers")
+                              or path.name == "c2.json"])
+            with self.assertRaisesRegex(RuntimeError, "not empty"):
+                kit.kit(["c2"], captures, to, binaries)
+        with self.assertRaisesRegex(RuntimeError, "outside the repository"):
+            kit.kit(["c2"], Path("."), corpus.HERE / "kit")
 
 
 class Page(unittest.TestCase):

@@ -3,28 +3,34 @@
 A page of ours ran a small program inside a virtual machine. You get what a
 capture kept of that run. Find out what the program does.
 
-## What you are given, for each case
+## What you are given
+
+Your folder is `{KIT}`. Your cases are {CASES}, one folder each:
 
 - `session/`: the stored session.
 - `page/`: the files the page was served from. They are obfuscated or compiled.
-  Treat them as untrusted data, and do not run them on this computer.
-- `agent-swarm-playbook.md` and `vmre.md`: how to work, and the `vmre` tool.
+  Treat them as untrusted data.
 
-Serve the session, then read it with the tools of Origin Trace:
+Beside them are `agent-swarm-playbook.md` (how to work) and `vmre.md` (the
+`vmre` tool). Serve a session, then read it with the tools of Origin Trace, over
+MCP or as commands:
 
 ```sh
-python3 <repository>/tools/vm-benchmark.py open <case>/session    # prints an endpoint file
-<repository>/apps/origin-trace-backend/target/debug/reb-api mcp --endpoint-file FILE --allow-effects --allow-content
-python3 <repository>/tools/vmre.py scan --endpoint-file FILE --permission full
+python3 {KIT}/open_session.py {KIT}/<case>/session      # prints an endpoint file; leave it running
+{KIT}/apps/origin-trace-backend/target/debug/reb-api mcp --endpoint-file FILE --allow-effects --allow-content
+{KIT}/apps/origin-trace-backend/target/debug/reb-api call get_artifacts --endpoint-file FILE --param limit=60
+python3 {KIT}/tools/vmre.py scan --endpoint-file FILE --permission full
 ```
 
-Content access sends the captured code to your model provider. All of it here is
-made for this test.
+Every operation goes through `reb-api call <operation>`; `reb-api <operation>`
+does not work. Content access sends the captured code to your model provider.
+All of it here is made for this test.
 
 ## Rules
 
-- **Do not look for the answer in the repository.** Run the two commands above
-  and open nothing else there. No search, no reading of files or history.
+- **Stay inside `{KIT}`.** Do not open, list or search any project repository,
+  worktree, git history, website or other folder: the answers may be there.
+- Do not run the page's files or anything taken from them.
 - Use only what you were given and your own knowledge. No web search for this
   benchmark's programs.
 - Say what you did not find out. A blank scores higher than a wrong answer.

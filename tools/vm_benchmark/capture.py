@@ -111,31 +111,7 @@ def capture(case: corpus.Case, pages: Path, out: Path, brave: Path, complete: bo
             (given / "session").mkdir(exist_ok=True)
             shutil.copy(stored / name, given / "session" / name)
     shutil.copytree(folder, given / "page")
-    for document in ("tools/vm_benchmark/SOLVER.md", "docs/development/agent-swarm-playbook.md",
-                     "tools/vmre_kit/README.md"):
-        name = "vmre.md" if document.endswith("vmre_kit/README.md") else Path(document).name
-        shutil.copy(ROOT / document, given / name)
     (out / "records").mkdir(exist_ok=True)
     (out / "records" / f"{case.id}.json").write_text(json.dumps(record, indent=1) + "\n")
     shutil.rmtree(work)
     return record
-
-
-def open_session(session: Path) -> int:
-    """A backend over one stored session, until interrupted. The read tools connect to its endpoint."""
-    if not (session / "events.jsonl").is_file():
-        raise RuntimeError(f"{session} holds no events.jsonl")
-    endpoint = session.parent / "endpoint"
-    endpoint.unlink(missing_ok=True)
-    command = [str(TARGET / "origin-trace-backend"), "--port", "0", "--endpoint-file", str(endpoint),
-               "--store", str(session / "events.jsonl"), "--trace-store", str(session / "origin-trace.jsonl"),
-               "--signal-store", str(session / "request-signals.jsonl"), "--artifacts", str(session / "artifacts"),
-               "--api-collection", str(session.parent / "api-collection.json"),
-               "--local-analyst", str(session.parent / "analyst.json")]
-    if (session / "recording").is_dir():
-        command += ["--session-complete-recording", "--recording-directory", str(session / "recording")]
-    print(f"endpoint file: {endpoint} (press Ctrl+C to stop)", flush=True)
-    try:
-        return subprocess.run(command, check=False).returncode
-    except KeyboardInterrupt:
-        return 0

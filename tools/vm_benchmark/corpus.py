@@ -178,19 +178,27 @@ def lua_listing(chunk: str, names: list[str]) -> list[dict]:
     return out
 
 
+# lvm.c carries out the JMP after one of these itself (docondjump), so it is never dispatched.
+TESTS_AND_JUMPS = ("EQ", "LT", "LE", "EQK", "EQI", "LTI", "LEI", "GTI", "GEI", "TEST", "TESTSET")
+
+
 def lua_ran(listing: list[dict]) -> list[int]:
-    """Opcodes of the program, without those a successful run skips: metamethod
-    fallbacks and the dead return Lua puts after a written one."""
+    """Opcodes the interpreter dispatches in a successful run of this program:
+    not the metamethod fallbacks, the jump a test takes with it, or the dead
+    return Lua puts after a written one."""
     numbers = set()
     for index, line in enumerate(listing):
-        dead = line["name"].startswith("RETURN") and index and listing[index - 1]["name"].startswith("RETURN")
-        if not dead and not line["name"].startswith("MMBIN") and line["name"] != "EXTRAARG":
+        before = listing[index - 1]["name"] if index else ""
+        taken = line["name"] == "JMP" and before in TESTS_AND_JUMPS
+        dead = line["name"].startswith("RETURN") and before.startswith("RETURN")
+        if not taken and not dead and not line["name"].startswith("MMBIN") and line["name"] != "EXTRAARG":
             numbers.add(line["opcode"])
     return sorted(numbers)
 
 
-def interpreter_place(wasm: bytes) -> dict:
-    """Where the widest `br_table` is, which in this module is luaV_execute's."""
+def interpreter_place(wasm: bytes, opcodes: int) -> dict:
+    """Where luaV_execute chooses a handler: the one `br_table` with an arm for every opcode but
+    the first, which is its default. The selector is the opcode less one."""
     def uleb(at: int) -> tuple[int, int]:
         value = shift = 0
         while True:
@@ -198,7 +206,7 @@ def interpreter_place(wasm: bytes) -> dict:
             value, shift, at = value | (byte & 0x7F) << shift, shift + 7, at + 1
             if not byte & 0x80:
                 return value, at
-    at, imports, best = 8, 0, {"arms": 0}
+    at, imports, found = 8, 0, []
     while at < len(wasm):
         section, (size, at) = wasm[at], uleb(at + 1)
         end = at + size
@@ -227,17 +235,19 @@ def interpreter_place(wasm: bytes) -> dict:
                     if wasm[offset] != 0x0E:
                         continue
                     arms, place = uleb(offset + 1)
-                    if best["arms"] < arms <= 512:
+                    if arms == opcodes - 1:
                         labels = []
                         for _ in range(arms):
                             label, place = uleb(place)
                             labels.append(label)
                         if max(labels) < 512:
-                            best = {"file": "glue.wasm", "function": function + imports, "byte_offset": offset,
-                                    "arms": arms}
+                            found.append({"file": "glue.wasm", "function": function + imports, "byte_offset": offset,
+                                          "arms": arms, "selector": "opcode - 1"})
                 cursor += length
         at = end
-    return best
+    if len(found) != 1:
+        raise RuntimeError(f"{len(found)} br_tables have {opcodes - 1} arms; the interpreter is not identified")
+    return found[0]
 
 
 def build(deps: Path, out: Path) -> dict[str, dict]:
@@ -280,7 +290,7 @@ def build(deps: Path, out: Path) -> dict[str, dict]:
             handlers = {str(number): (name, words.LUA[name]) for number, name in enumerate(lua_names)
                         if name != "EXTRAARG" and not name.startswith("MMBIN")}
             ran = lua_ran(listing)
-            place = interpreter_place((out / case.id / "glue.wasm").read_bytes())
+            place = interpreter_place((out / case.id / "glue.wasm").read_bytes(), len(lua_names))
         else:
             handlers = {str(number): (name, words.owned(name)) for name, number in machine.opcodes.items()}
             listing, place = control_listing, {"file": "vm.wasm", "function": machine.run,

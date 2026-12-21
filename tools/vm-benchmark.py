@@ -12,8 +12,10 @@ import json
 from pathlib import Path
 import sys
 
-from vm_benchmark import capture, corpus, score
+from vm_benchmark import capture, corpus, kit, score
+from vm_benchmark.open_session import open_session
 from vm_benchmark.serve import Server
+from vmre_kit.mcp import TARGET
 
 BRAVE = Path.home() / "reb-v0.6.0/Brave Browser Development.app"
 
@@ -36,11 +38,16 @@ def main() -> int:
     make.add_argument("--out", type=Path, required=True)
     make.add_argument("--brave", type=Path, default=BRAVE, help="the browser build to capture with")
     make.add_argument("--complete-recording", action="store_true", help="for a build that has the recorder")
+    pack = verbs.add_parser("kit", help="make a folder a solver can work in without the repository")
+    pack.add_argument("cases", nargs="+", choices=list(corpus.BY_ID))
+    pack.add_argument("--captures", type=Path, required=True, help="the --out of `capture`")
+    pack.add_argument("--to", type=Path, required=True)
     look = verbs.add_parser("open", help="serve one stored session to the read tools")
     look.add_argument("session", type=Path)
     grade = verbs.add_parser("score", help="score a solver answer file")
     grade.add_argument("answer", type=Path)
     grade.add_argument("--captures", type=Path, help="the records folder of `capture`")
+    grade.add_argument("--all", action="store_true", help="print and total every case, unanswered ones as blank")
     arguments = parser.parse_args()
 
     if arguments.verb == "fetch":
@@ -68,15 +75,18 @@ def main() -> int:
             record = capture.capture(case, arguments.pages, arguments.out.resolve(), arguments.brave,
                                      arguments.complete_recording)
             print(json.dumps(record))
+    elif arguments.verb == "kit":
+        kit.kit(arguments.cases, arguments.captures.resolve(), arguments.to.resolve())
+        print(f"give a solver {arguments.to.resolve()}/SOLVER.md")
     elif arguments.verb == "open":
-        return capture.open_session(arguments.session.resolve())
+        return open_session(arguments.session.resolve(), TARGET / "origin-trace-backend")
     else:
         try:
             document = score.load(arguments.answer.read_text())
         except (OSError, UnicodeError, score.Malformed) as error:
             print(f"not scored: {error}", file=sys.stderr)
             return 2
-        print(score.show(score.score(document, arguments.captures)))
+        print(score.show(score.score(document, arguments.captures, arguments.all)))
     return 0
 
 

@@ -123,10 +123,12 @@ def record_of(captures: Path | None, name: str) -> dict | None:
     return json.loads(path.read_text()) if path and path.is_file() else None
 
 
-def score(document: dict, captures: Path | None = None) -> dict:
-    """Every case of the corpus, so an unanswered one counts as blank."""
+def score(document: dict, captures: Path | None = None, every: bool = False) -> dict:
+    """The cases the file answers, or with `every` all of them, an unanswered one as blank."""
     rows, totals = {}, {"handlers": Tally(), "program": Tally(), "capture": Tally()}
     for case in corpus.CASES:
+        if not every and case.id not in document["cases"]:
+            continue
         answer, given = corpus.answer_of(case), document["cases"].get(case.id, {})
         row = {"handlers": handlers(answer, given.get("handlers") or {}),
                "program": program(answer, given.get("program")),
@@ -143,6 +145,6 @@ def show(result: dict) -> str:
     lines = [f"{name}\n  handlers: {row['handlers']}\n  program:  {row['program']}\n  capture:  {row['capture']}"
              for name, row in result["cases"].items()]
     total = result["total"]
-    lines.append(f"total\n  handlers: {total['handlers']}\n  program:  {total['program']}\n  capture:  "
+    lines.append(f"total over {len(result['cases'])} of {len(corpus.CASES)} cases\n  handlers: {total['handlers']}\n  program:  {total['program']}\n  capture:  "
                  + (str(total["capture"]) if total["capture"].total else NOT_MEASURABLE))
     return "\n".join(lines)

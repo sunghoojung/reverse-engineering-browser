@@ -172,5 +172,5 @@ The lead reads `get_wasm_annotations` once more and reports four numbers:
 accepted, offline, open and rejected. Only `accepted` was both tested and seen
 to run. None of them is evidence: they are interpretation that cites evidence.
 
-One reviewer keeps up with about four workers that need a second for each
-function. Workers that think for longer need fewer.
+One reviewer is enough while few notes wait as `proposed`: testing a function takes
+the backend well under a second. Add a second reviewer when they pile up.

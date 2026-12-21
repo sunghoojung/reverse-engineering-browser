@@ -27,6 +27,11 @@ The run fails when any of these does not hold:
 - a carry copied only text somebody wrote;
 - afterwards all reads finish, no lock is held and no temporary file is left.
 
+Measured on an Apple M4 with a release build, four minutes each, 1,552 functions written: 8
+clients made 171,613 calls (714 a second), 32 made 340,363 (1,414 a second). No
+error, no broken promise, and the backend held at most 64 MiB. For 32 clients the
+99th percentile of a write was 78 ms.
+
 A refusal that should happen (a conflict, a pasted credential) is counted
 apart from an error. Any error fails the run.
 
@@ -38,6 +43,20 @@ its own connection at that role's permission. The workers read the readable code
 with a small parser and make each mistake in `FAULTS` once. The run fails unless
 all handlers get the right name in both builds, the review rejects every wrong
 claim and no right one, and the notes reproduce every recorded step.
+
+Measured on the same machine. In each run the review rejected all
+five wrong claims and no right one, all 42 handlers got the right name in both
+builds, and the notes explained all 3,769 recorded steps.
+
+| Workers | First build, no reading time | First build, 1 s a function | Next build, 1 s a function |
+| --- | --- | --- | --- |
+| 1 | 6.3 s | 55.3 s | 7.0 s |
+| 4 | 6.5 s | 17.6 s | 6.8 s |
+| 8 | 7.4 s | 11.8 s | 5.8 s |
+
+Without reading time more workers do not help: the reviewer's offline runs are
+the work, and there is one reviewer. The next build is short because 44 of its
+notes were carried and only 4 functions had to be read.
 
 It shows that the steps and the operations hold together. It does **not** show
 how well a model reads code. `--reading-seconds` stands for that time.

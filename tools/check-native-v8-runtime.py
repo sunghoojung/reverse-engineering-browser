@@ -200,6 +200,8 @@ TEST_NAMES = [
     "test-reb-host-inputs/RebHostWritesOfTheEmbedderThroughTheApi",
     "test-reb-host-inputs/RebHostReadsThatBringBackAnObjectMakeItAnEntity",
     "test-reb-host-inputs/RebHostTemplateObjectsAndTheirAccessors",
+    "test-reb-host-inputs/RebHostTheTextOfAnObjectIsAskedOfItsOwnFunctions",
+    "test-reb-host-inputs/RebHostAnUndetectableObjectCrossesByItsClass",
     "test-reb-host-inputs/RebHostCodeGenerationFromStringsIsAskedAndAnswered",
     "test-reb-host-inputs/RebHostRefusedCodeGenerationIsReportedAfterItsQuestion",
     "test-reb-host-inputs/RebHostDynamicImportAndStackTraceFormattingAreAsked",

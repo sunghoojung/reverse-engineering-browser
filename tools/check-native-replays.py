@@ -39,6 +39,7 @@ VERDICTS = {0: "matched", 3: "left", 4: "refused"}
 REFUSED = {
     # An object with access checks is of no class the global has.
     "host-inputs-AccessChecksAreAskedAndAnswered": "a host object of class (none)",
+    "host-inputs-AnUndetectableObjectCrossesByItsClass": "the page gets document.all",
     "host-inputs-CallbackThatRunsInsidePageCodeWritesAsTheEmbedder": "acted in the middle of page code",
     # Its valve is a kilobyte, so the bytes are not in the stream.
     "host-inputs-CrossingCostDependsOnTheBytesGiven": "did not keep the bytes of a buffer",

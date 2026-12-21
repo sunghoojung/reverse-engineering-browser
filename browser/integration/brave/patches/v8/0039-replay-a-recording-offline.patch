@@ -215,10 +215,10 @@ index fe007921..714249b7 100644
      return isolate_->TerminateExecution();
 diff --git a/src/reb-replay/engine.cc b/src/reb-replay/engine.cc
 new file mode 100644
-index 00000000..a5b00813
+index 00000000..701a7093
 --- /dev/null
 +++ b/src/reb-replay/engine.cc
-@@ -0,0 +1,195 @@
+@@ -0,0 +1,229 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -378,6 +378,40 @@ index 00000000..a5b00813
 +  return properties;
 +}
 +
++v8::Local<v8::Value> BuiltinFoundOn(v8::Isolate* v8_isolate,
++                                    v8::Local<v8::Object> object,
++                                    const std::string& name) {
++  Isolate* isolate = Internal(v8_isolate);
++  v8::EscapableHandleScope scope(v8_isolate);
++  DirectHandle<Name> key;
++  if (name == "[Symbol.toPrimitive]") {
++    key = isolate->factory()->to_primitive_symbol();
++  } else {
++    key = isolate->factory()->InternalizeUtf8String(name.c_str());
++  }
++  PropertyKey lookup(isolate, key);
++  for (PrototypeIterator at(isolate, v8::Utils::OpenDirectHandle(*object),
++                            kStartAtReceiver);
++       !at.IsAtEnd(); at.Advance()) {
++    DirectHandle<JSReceiver> holder =
++        PrototypeIterator::GetCurrent<JSReceiver>(at);
++    if (IsJSProxy(*holder)) break;
++    LookupIterator it(isolate, holder, lookup, holder,
++                      LookupIterator::OWN_SKIP_INTERCEPTOR);
++    if (!it.IsFound()) continue;
++    if (it.state() != LookupIterator::DATA) break;
++    DirectHandle<Object> value = it.GetDataValue();
++    if (!IsJSFunction(*value)) break;
++    DirectHandle<JSFunction> function = Cast<JSFunction>(value);
++    if (IsScript(function->shared()->script()) ||
++        function->shared()->Name()->ToCString().get() != name) {
++      break;
++    }
++    return scope.Escape(v8::Utils::ToLocal(Cast<Object>(value)));
++  }
++  return v8::Local<v8::Value>();
++}
++
 +std::string StackText(v8::Isolate* v8_isolate) {
 +  Isolate* isolate = Internal(v8_isolate);
 +  HandleScope scope(isolate);
@@ -416,10 +450,10 @@ index 00000000..a5b00813
 +}  // namespace v8::internal::reb_replay
 diff --git a/src/reb-replay/engine.h b/src/reb-replay/engine.h
 new file mode 100644
-index 00000000..fcec9dcd
+index 00000000..7f74813e
 --- /dev/null
 +++ b/src/reb-replay/engine.h
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,71 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -472,6 +506,14 @@ index 00000000..fcec9dcd
 +};
 +std::vector<OwnProperty> OwnPropertiesOf(v8::Isolate* isolate,
 +                                         v8::Local<v8::Object> object);
++
++// V8's own function |name| where the embedder finds it when it turns |object|
++// into text or a number: on the object or its nearest prototype with a property
++// of that name. Empty when that is another function or a getter. It runs no code
++// and leaves no record.
++v8::Local<v8::Value> BuiltinFoundOn(v8::Isolate* isolate,
++                                    v8::Local<v8::Object> object,
++                                    const std::string& name);
 +
 +// The stack of the page as it is now, one frame a line.
 +std::string StackText(v8::Isolate* isolate);
@@ -2691,10 +2733,10 @@ index 00000000..aaf5c45c
 +#endif  // V8_REB_REPLAY_RECORDING_H_
 diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
 new file mode 100644
-index 00000000..4edf8e4f
+index 00000000..2ee2b671
 --- /dev/null
 +++ b/src/reb-replay/replayer.cc
-@@ -0,0 +1,1945 @@
+@@ -0,0 +1,1966 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -3090,6 +3132,13 @@ index 00000000..4edf8e4f
 +    Bind(number, value);
 +    return value;
 +  };
++  if (entity.kind == EntityKind::kHostObject && name == "HTMLAllCollection") {
++    // One made from its interface would be no such thing, and the page would
++    // only take another way later on.
++    Refuse("the page gets document.all, whose typeof is undefined and which "
++           "nothing here can stand for",
++           definition.record);
++  }
 +  v8::Local<v8::Value> made = host_->Make(entity);
 +  if (!made.IsEmpty()) return bind(made);
 +  if ((entity.flags & reb::kEntityUnsupportedContent) != 0) {
@@ -3861,9 +3910,23 @@ index 00000000..4edf8e4f
 +    if (script == 0) {
 +      const HostRecord& entity =
 +          records()[definitions_[reb::ObjectNumber(callee_cell)].record];
-+      Refuse("the embedder called a built-in function the page never handed "
-+             "over: " + ParseEntity(stream_, entity).name,
-+             index);
++      const std::string name = ParseEntity(stream_, entity).name;
++      // The embedder asked for the text of an object, say. What the function
++      // answers is in the recording too, so another one would be seen.
++      size_t next = 0;
++      SkipCell(record.words, &next);
++      v8::Local<v8::Value> object = Value(record.words, &next);
++      v8::Local<v8::Value> found;
++      if (object->IsObject()) {
++        found = BuiltinFoundOn(isolate_, object.As<v8::Object>(),
++                               Unquoted(name));
++      }
++      if (found.IsEmpty()) {
++        Refuse("the embedder called a built-in function the page never handed "
++               "over: " + name,
++               index);
++      }
++      Bind(reb::ObjectNumber(callee_cell), found);
 +    }
 +  }
 +  v8::Local<v8::Value> callee = Value(record.words, &at);
@@ -7330,7 +7393,7 @@ index 4a0a1aeb..28bd340d 100644
    i::FlagScope<bool> lazy_source_positions_;
  };
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..d3df3954 100644
+index c40acf33..3852dd08 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -53,6 +53,9 @@
@@ -7842,7 +7905,124 @@ index c40acf33..d3df3954 100644
    v8::Global<v8::Promise::Resolver> resolver_;
  };
  
-@@ -1915,6 +1812,8 @@ std::vector<CompileReport>* g_compile_reports = nullptr;
+@@ -1837,6 +1734,116 @@ UNINITIALIZED_TEST(RebHostTemplateObjectsAndTheirAccessors) {
+   host.DumpRecording(__func__);
+ }
+ 
++namespace {
++
++// The text and the number of what it is given, as the embedder gets them for an
++// argument of an interface that takes a string or a number.
++void HostTextOfObject(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Context> context = isolate->GetCurrentContext();
++  v8::Local<v8::String> text;
++  v8::Local<v8::Number> number;
++  if (!info[0]->ToString(context).ToLocal(&text) ||
++      !info[0]->ToNumber(context).ToLocal(&number)) {
++    return;
++  }
++  info.GetReturnValue().Set(v8::String::Concat(
++      isolate, text,
++      Str(isolate, std::isnan(number->Value()) ? " nan" : " number")));
++}
++
++void InstallTextOfObject(v8::Isolate* isolate,
++                         v8::Local<v8::ObjectTemplate> global) {
++  global->Set(isolate, "hostTextOfObject",
++              v8::FunctionTemplate::New(isolate, HostTextOfObject));
++}
++
++}  // namespace
++
++// The embedder turns an object into text by calling functions of V8 that the
++// page never handed over: it finds them on the object, and so does a replay.
++UNINITIALIZED_TEST(RebHostTheTextOfAnObjectIsAskedOfItsOwnFunctions) {
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallTextOfObject);
++  CHECK_EQ(std::string("1,2 nan|[object Object] nan|7 number|own number|"
++                       "/a/g nan|threw"),
++           host.Run("var own = {toString: function () { return 'own'; },"
++                    " valueOf: function () { return 3; }};\n"
++                    "var seven = Object.create(new Number(7).__proto__);\n"
++                    "var out = [[1, 2], {}, [7], own, /a/g]"
++                    ".map(hostTextOfObject);\n"
++                    "var when = hostTextOfObject(new Date(0));\n"
++                    "if (when.indexOf('19') < 0) out.push(when);\n"
++                    "try { hostTextOfObject(seven); }"
++                    " catch (e) { out.push('threw'); }\n"
++                    "out.join('|')"));
++  // Array.prototype.toString and Object.prototype.toString at the least.
++  const Stream stream = host.Decode();
++  size_t builtins = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    if (entity.kind == reb::EntityKind::kFunction && entity.script == 0 &&
++        (entity.name == "\"toString\"" ||
++         entity.name == "\"[Symbol.toPrimitive]\"")) {
++      ++builtins;
++    }
++  }
++  CHECK_GE(builtins, 3);
++  host.DumpRecording(__func__);
++}
++
++namespace {
++
++v8::Global<v8::FunctionTemplate>* g_all_collection = nullptr;
++
++void AllCollectionCall(const Info&) {}
++void HostAll(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  info.GetReturnValue().Set(g_all_collection->Get(isolate)
++                                ->InstanceTemplate()
++                                ->NewInstance(isolate->GetCurrentContext())
++                                .ToLocalChecked());
++}
++
++void InstallAllCollection(v8::Isolate* isolate,
++                          v8::Local<v8::ObjectTemplate> global) {
++  v8::Local<v8::FunctionTemplate> made = v8::FunctionTemplate::New(isolate);
++  made->SetClassName(Str(isolate, "HTMLAllCollection"));
++  made->InstanceTemplate()->SetInternalFieldCount(1);
++  made->InstanceTemplate()->MarkAsUndetectable();
++  made->InstanceTemplate()->SetCallAsFunctionHandler(AllCollectionCall);
++  g_all_collection->Reset(isolate, made);
++  global->Set(isolate, "HTMLAllCollection", made);
++  global->Set(isolate, "hostAll", v8::FunctionTemplate::New(isolate, HostAll));
++}
++
++}  // namespace
++
++// The object of document.all says undefined of itself. It crosses as a host
++// object of its class, and that is where a replay stops
++// (tools/check-native-replays.py): no description of a global tells it.
++UNINITIALIZED_TEST(RebHostAnUndetectableObjectCrossesByItsClass) {
++  v8::Global<v8::FunctionTemplate> all_collection;
++  g_all_collection = &all_collection;
++  RebHost host(true, nullptr, 1 << 14);
++  CurrentHost current(&host);
++  host.Open(CommonFunctions(), InstallAllCollection);
++  CHECK_EQ(std::string("undefined,true"),
++           host.Run("var all = hostAll(); [typeof all, all == null].join()"));
++  const Stream stream = host.Decode();
++  const ReturnRecord returned =
++      ParseReturn(stream, *OfKind(stream, reb::kRecordReturn)[0]);
++  const uint64_t number =
++      std::stoull(returned.result.substr(returned.result.find('.') + 1));
++  const EntityRecord object = ParseEntity(stream, *FindEntity(stream, number));
++  CHECK(object.kind == reb::EntityKind::kHostObject);
++  CHECK_EQ(std::string("\"HTMLAllCollection\""), object.name);
++  all_collection.Reset();
++  g_all_collection = nullptr;
++  host.DumpRecording(__func__);
++}
++
+ // --- What V8 asks the embedder -----------------------------------------------------
+ 
+ namespace {
+@@ -1915,6 +1922,8 @@ std::vector<CompileReport>* g_compile_reports = nullptr;
  bool CompileReportsEnabled() { return true; }
  
  void ObserveCompile(const v8::CompiledScript& script) {
@@ -7851,7 +8031,7 @@ index c40acf33..d3df3954 100644
    const Stream so_far = DecodeStream(g_host->Words());
    size_t questions = 0;
    for (const HostRecord* record : OfKind(so_far, reb::kRecordCallback)) {
-@@ -3362,836 +3261,50 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
+@@ -3362,836 +3371,50 @@ UNINITIALIZED_TEST(RebHostCallbackThatRunsInsidePageCodeWritesAsTheEmbedder) {
  
  // --- Replay ----------------------------------------------------------------------------
  //
@@ -8718,7 +8898,7 @@ index c40acf33..d3df3954 100644
    global->Set(isolate, "Counter", counter);
  }
  
-@@ -4204,6 +3317,7 @@ struct Scenario {
+@@ -4204,6 +3427,7 @@ struct Scenario {
  
  struct Outcome {
    std::vector<std::string> results;
@@ -8726,7 +8906,7 @@ index c40acf33..d3df3954 100644
    Stream stream;
  };
  
-@@ -4221,6 +3335,7 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4221,6 +3445,7 @@ Outcome RunReal(const Scenario& scenario) {
    for (const std::string& source_text : scenario.sources) {
      outcome.results.push_back(host.Run(source_text));
    }
@@ -8734,7 +8914,7 @@ index c40acf33..d3df3954 100644
    outcome.stream = host.Decode();
    // What the replay answers from is a real recording of an isolate with
    // embedder functions: the reader job reads it too. The replay's own stream
-@@ -4229,28 +3344,6 @@ Outcome RunReal(const Scenario& scenario) {
+@@ -4229,28 +3454,6 @@ Outcome RunReal(const Scenario& scenario) {
    return outcome;
  }
  
@@ -8763,7 +8943,7 @@ index c40acf33..d3df3954 100644
  std::string Show(const HostRecord& record) {
    std::string text = "kind " + Hex(record.kind, 2) + " payload " +
                       Hex(record.payload, 12) + " words";
-@@ -4275,50 +3368,33 @@ void ShowStream(const Stream& stream, const char* why) {
+@@ -4275,50 +3478,33 @@ void ShowStream(const Stream& stream, const char* why) {
    std::fflush(stderr);
  }
  
@@ -8832,7 +9012,7 @@ index c40acf33..d3df3954 100644
  }
  
  // A small deterministic generator, so a program is a function of its seed.
-@@ -4504,26 +3580,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
+@@ -4504,26 +3690,3 @@ UNINITIALIZED_TEST(RebHostReplayOfRandomPrograms) {
      CheckReplays(RandomScenario(seed));
    }
  }

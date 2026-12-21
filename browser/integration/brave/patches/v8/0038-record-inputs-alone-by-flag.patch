@@ -173,10 +173,10 @@ index 125aacc..ef83e95 100644
    i::Isolate* i_isolate = reinterpret_cast<i::Isolate*>(isolate);
 diff --git a/src/execution/reb-call-places.cc b/src/execution/reb-call-places.cc
 new file mode 100644
-index 0000000..99ca234
+index 0000000..6673693
 --- /dev/null
 +++ b/src/execution/reb-call-places.cc
-@@ -0,0 +1,257 @@
+@@ -0,0 +1,258 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -307,8 +307,9 @@ index 0000000..99ca234
 +      base::Memory<Address>(fp + StandardFrameConstants::kFunctionOffset)));
 +  Tagged<SharedFunctionInfo> shared = function->shared();
 +  if (!IsOfScript(shared)) return Walk(false, new_script);
-+  Tagged<AbstractCode> code =
-+      Cast<AbstractCode>(Cast<BytecodeArray>(Tagged<Object>(base::Memory<Address>(
++  // The interpreter put it there, as InterpretedFrame::GetBytecodeArray says.
++  Tagged<AbstractCode> code = Cast<AbstractCode>(
++      TrustedCast<BytecodeArray>(Tagged<Object>(base::Memory<Address>(
 +          fp + InterpreterFrameConstants::kBytecodeArrayFromFp))));
 +  const int raw = Smi::ToInt(Tagged<Object>(base::Memory<Address>(
 +      fp + InterpreterFrameConstants::kBytecodeOffsetFromFp)));

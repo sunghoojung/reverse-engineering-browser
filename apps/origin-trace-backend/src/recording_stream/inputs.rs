@@ -745,6 +745,15 @@ impl Inputs {
             ENTITY_OTHER if flags & NO_CONTENT == 0 && flags & UNDESCRIBED == 0 => {
                 r.expect("a double", |c| c == Cell::Double)?;
             }
+            // A Wasm module or instance has no content: the two cells say
+            // which (1 a module, 2 an instance) and the number of the record
+            // of the stream that holds it.
+            ENTITY_OTHER
+                if flags & NO_CONTENT != 0 && flags & UNDESCRIBED == 0 && r.at < rec.count =>
+            {
+                r.int()?;
+                r.int()?;
+            }
             // A regular expression: its source, its flags and `lastIndex`.
             ENTITY_REGEXP if flags & NO_CONTENT == 0 => {
                 r.string()?;

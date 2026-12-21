@@ -99,6 +99,25 @@ fn refuse(words: Vec<u64>, what: &str) {
     assert_eq!(reason, Reason::BadWord, "{what}");
 }
 
+/// A `WebAssembly.Module` and an `Instance` have no content: two cells name the
+/// record of the stream that holds them. One without them was made by the page,
+/// or comes from a recorder that did not name them.
+#[test]
+fn a_wasm_object_names_the_record_that_holds_it() {
+    for which in [1, 2] {
+        let extra = [int(which), int(1)];
+        read_whole(entity_stream(10, NO_CONTENT, &extra), "a named Wasm object");
+    }
+    refuse(
+        entity_stream(10, NO_CONTENT, &[int(1)]),
+        "a Wasm object with no number",
+    );
+    refuse(
+        entity_stream(10, NO_CONTENT, &[int(1), int(1), int(1)]),
+        "a Wasm object with a third cell",
+    );
+}
+
 /// A `Date`, a regular expression and a boxed primitive made by the page have
 /// no content in the stream (bit 3) and no words after the name; those the
 /// stream holds the content of have it.

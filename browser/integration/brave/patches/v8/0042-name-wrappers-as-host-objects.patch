@@ -1,8 +1,68 @@
 diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
-index 0fa89f06..ecab6506 100644
+index 0fa89f06..74896d84 100644
 --- a/src/execution/reb-host-inputs.cc
 +++ b/src/execution/reb-host-inputs.cc
-@@ -418,9 +418,20 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
+@@ -39,7 +39,9 @@
+ #include "src/objects/shared-function-info-inl.h"
+ #include "src/objects/string-inl.h"
+ #if V8_ENABLE_WEBASSEMBLY
++#include "src/wasm/wasm-engine.h"
+ #include "src/wasm/wasm-objects-inl.h"
++#include "src/wasm/wasm-reb-recording.h"
+ #endif  // V8_ENABLE_WEBASSEMBLY
+ 
+ #ifdef V8_INTL_SUPPORT
+@@ -293,9 +295,49 @@ void RebHostInputs::FlushGroup() {
+     GlobalHandles::Destroy(item.slot);
+   }
+   WritePending();
++#if V8_ENABLE_WEBASSEMBLY
++  // After the group: a record of another kind ends it.
++  for (const auto& module : new_modules_) {
++    wasm::reb::AppendModule(isolate_, module.second.get(), module.first);
++  }
++  new_modules_.clear();
++#endif
+   items_ = 0;
+ }
+ 
++// A Module or an Instance holds nothing the stream lacks when the stream holds
++// its module or instance record: the page's own calls make it again. The two
++// cells say which of the two it is and its number. A light recording has no
++// such records.
++bool RebHostInputs::DescribeWasm(Handle<JSReceiver> object, Words* extra) {
++#if V8_ENABLE_WEBASSEMBLY
++  if (!wasm::reb::Recording(isolate_)) return false;
++  uint32_t what = 0;
++  uint32_t number = 0;
++  if (IsWasmModuleObject(*object)) {
++    std::shared_ptr<wasm::NativeModule> module =
++        Cast<WasmModuleObject>(*object)->native_module().as_shared_ptr();
++    bool is_new = false;
++    what = 1;
++    number = wasm::GetWasmEngine()->RebModuleNumber(isolate_, module.get(),
++                                                    &is_new);
++    // A module that was never instantiated has no record yet.
++    if (is_new) new_modules_.emplace_back(number, std::move(module));
++  } else if (IsWasmInstanceObject(*object)) {
++    what = 2;
++    number = Cast<WasmInstanceObject>(*object)
++                 ->trusted_data(isolate_)
++                 ->reb_instance_number();
++  }
++  if (number == 0) return false;
++  extra->push_back(Int(what));
++  extra->push_back(Int(number));
++  return true;
++#else
++  return false;
++#endif
++}
++
+ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
+                                 EntityKind kind, bool content) {
+   worklist_.push_back(
+@@ -418,9 +460,23 @@ EntityKind RebHostInputs::Classify(Handle<HeapObject> object) {
    if (!IsJSReceiver(*object)) return EntityKind::kOther;
    if (IsJSObject(*object)) {
      Tagged<JSObject> js_object = Cast<JSObject>(*object);
@@ -21,11 +81,122 @@ index 0fa89f06..ecab6506 100644
 +        InstanceTypeChecker::IsJSSpecialApiObject(type) ||
 +        InstanceTypeChecker::IsJSGlobalProxy(type) ||
 +        InstanceTypeChecker::IsJSGlobalObject(type) ||
++        // A v8::External is a C++ pointer of the embedder's. The page can read
++        // nothing of it. Extension bindings keep one on every global.
++        InstanceTypeChecker::IsJSExternalObject(type) ||
          js_object->GetEmbedderFieldCount() > 0 ||
          js_object->map()->is_access_check_needed()) {
        return EntityKind::kHostObject;
+@@ -800,6 +856,8 @@ void RebHostInputs::DefineEntity(const Item& item) {
+         case EntityKind::kOther:
+           if (IsJSDate(*receiver)) {
+             AddDouble(Cast<JSDate>(*receiver)->value(), &extra);
++          } else if (DescribeWasm(receiver, &extra)) {
++            flags |= reb_input::kEntityNoContent;
+           } else {
+             flags |= reb_input::kEntityUnsupportedContent;
+             size = receiver->map()->instance_type();
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 4872fc56..9286f771 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -31,6 +31,9 @@
+ 
+ namespace v8::internal {
+ 
++namespace wasm {
++class NativeModule;
++}  // namespace wasm
+ class EphemeronHashTable;
+ class FixedArray;
+ class Isolate;
+@@ -394,6 +397,12 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   std::vector<PendingRecord> pending_;
+   uint64_t pending_words_ = 0;
+   std::deque<Item> worklist_;
++  // Appends to |extra| which Wasm module or instance |object| is, if the
++  // stream has or will have its record.
++  bool DescribeWasm(Handle<JSReceiver> object, Words* extra);
++  // Modules first seen in the group being written, whose records follow it.
++  std::vector<std::pair<uint32_t, std::shared_ptr<wasm::NativeModule>>>
++      new_modules_;
+   uint64_t items_ = 0;
+   uint64_t input_numbers_ = 0;
+   uint64_t lost_crossings_ = 0;
+diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
+index 99ad73de..e95249c1 100644
+--- a/src/wasm/wasm-reb-recording.cc
++++ b/src/wasm/wasm-reb-recording.cc
+@@ -171,6 +171,26 @@ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]) {
+   }
+ }
+ 
++void AppendModule(Isolate* isolate, NativeModule* native_module,
++                  uint32_t module_number) {
++  RebRecorder& recorder = isolate->reb_recorder();
++  const base::Vector<const uint8_t> bytes = native_module->wire_bytes();
++  uint8_t digest[32];
++  Sha256(bytes.begin(), bytes.size(), digest);
++  uint64_t words[6] = {};
++  for (int i = 0; i < 4; i++) {
++    for (int byte = 0; byte < 8; byte++) {
++      words[i] |= uint64_t{digest[8 * i + byte]} << (8 * byte);
++    }
++  }
++  words[4] = bytes.size();
++  // The bytes go first so that the record can name their blob.
++  words[5] = recorder.AppendBlob(v8::NativeBlobKind::kWasmModuleBytes,
++                                 bytes.begin(), bytes.size());
++  recorder.AppendRecord(NativeRecordKind::kWasmModule, module_number, words,
++                        std::size(words));
++}
++
+ void RegisterInstance(Isolate* isolate, Tagged<WasmTrustedInstanceData> data,
+                       const std::vector<uint64_t>& imports) {
+   RebRecorder& recorder = isolate->reb_recorder();
+@@ -180,23 +200,7 @@ void RegisterInstance(Isolate* isolate, Tagged<WasmTrustedInstanceData> data,
+   bool is_new = false;
+   const uint32_t module_number =
+       GetWasmEngine()->RebModuleNumber(isolate, native_module, &is_new);
+-  if (is_new) {
+-    const base::Vector<const uint8_t> bytes = native_module->wire_bytes();
+-    uint8_t digest[32];
+-    Sha256(bytes.begin(), bytes.size(), digest);
+-    uint64_t words[6] = {};
+-    for (int i = 0; i < 4; i++) {
+-      for (int byte = 0; byte < 8; byte++) {
+-        words[i] |= uint64_t{digest[8 * i + byte]} << (8 * byte);
+-      }
+-    }
+-    words[4] = bytes.size();
+-    // The bytes go first so that the record can name their blob.
+-    words[5] = recorder.AppendBlob(v8::NativeBlobKind::kWasmModuleBytes,
+-                                   bytes.begin(), bytes.size());
+-    recorder.AppendRecord(NativeRecordKind::kWasmModule, module_number, words,
+-                          std::size(words));
+-  }
++  if (is_new) AppendModule(isolate, native_module, module_number);
+   const uint64_t instance_number =
+       GetWasmEngine()->RebNextInstanceNumber(isolate);
+   CHECK_LE(instance_number, kMaxInstanceNumber);
+diff --git a/src/wasm/wasm-reb-recording.h b/src/wasm/wasm-reb-recording.h
+index 5d9774a9..e332bd30 100644
+--- a/src/wasm/wasm-reb-recording.h
++++ b/src/wasm/wasm-reb-recording.h
+@@ -58,6 +58,11 @@ uint64_t FunctionReference(uint64_t instance_number, uint64_t function_index);
+ // SHA-256 of |size| bytes.
+ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]);
+ 
++// Appends wasm_module and wasm_module_bytes for a module that was just
++// numbered |number|.
++void AppendModule(Isolate* isolate, NativeModule* native_module,
++                  uint32_t number);
++
+ // Numbers the instance (and its module, once per isolate) and appends
+ // wasm_module, wasm_module_bytes and wasm_instance. |imports| holds one word
+ // per imported function. Before any function of the instance can run.
 diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
-index c40acf33..9c71411a 100644
+index c40acf33..c48f8bce 100644
 --- a/test/cctest/test-reb-host-inputs.cc
 +++ b/test/cctest/test-reb-host-inputs.cc
 @@ -25,6 +25,7 @@
@@ -36,7 +207,15 @@ index c40acf33..9c71411a 100644
  #include <string>
  #include <thread>
  #include <vector>
-@@ -2104,6 +2105,163 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
+@@ -33,6 +34,7 @@
+ #include "include/v8-container.h"
+ #include "include/v8-context.h"
+ #include "include/v8-exception.h"
++#include "include/v8-external.h"
+ #include "include/v8-function.h"
+ #include "include/v8-isolate.h"
+ #include "include/v8-local-handle.h"
+@@ -2104,6 +2106,217 @@ UNINITIALIZED_TEST(RebHostModuleResolutionAndImportMetaAreAsked) {
    host.DumpRecording(__func__);
  }
  
@@ -53,6 +232,27 @@ index c40acf33..9c71411a 100644
 +  v8::Global<v8::FunctionTemplate> dataset;        // with a named handler
 +};
 +EmbedderObjects* g_objects = nullptr;
++
++constexpr uint8_t kEmptyModule[] = {0, 'a', 's', 'm', 1, 0, 0, 0};
++
++// The wasm_module records with |number|, among the words of a stream.
++size_t ModuleRecords(const std::vector<uint64_t>& words, uint64_t number) {
++  size_t found = 0;
++  for (size_t at = 0; at < words.size(); ++at) {
++    const uint64_t header = words[at];
++    if ((header & Recorder::kRecordBit) == 0 ||
++        (header & Recorder::kJsEntryBit) != 0) {
++      continue;
++    }
++    if (((header >> Recorder::kRecordKindShift) & 0x3f) ==
++            static_cast<uint8_t>(v8::NativeRecordKind::kWasmModule) &&
++        (header & Recorder::kMaxPayload) == number) {
++      ++found;
++    }
++    at += (header >> Recorder::kRecordCountShift) & 0xff;
++  }
++  return found;
++}
 +
 +v8::Intercepted NothingNamed(v8::Local<v8::Name>,
 +                             const v8::PropertyCallbackInfo<v8::Value>&) {
@@ -102,6 +302,17 @@ index c40acf33..9c71411a 100644
 +      info.GetReturnValue().Set(module->GetModuleNamespace());
 +      break;
 +    }
++    case 6:
++      // What extension bindings keep on every global.
++      info.GetReturnValue().Set(v8::External::New(
++          isolate, g_objects, v8::kExternalPointerTypeTagDefault));
++      break;
++    case 7:
++      // A module that nothing has instantiated.
++      info.GetReturnValue().Set(
++          v8::WasmModuleObject::Compile(isolate, {kEmptyModule, 8})
++              .ToLocalChecked());
++      break;
 +    default: {
 +      // An object the stream cannot describe: not a plain object, since its
 +      // prototype is its own, and not made from a template.
@@ -144,12 +355,14 @@ index c40acf33..9c71411a 100644
 +    objects.dataset.Reset(isolate, dataset);
 +  }
 +  CHECK_EQ(std::string("ok"),
-+           host.Run("for (let i = 0; i < 7; i++) globalThis['made' + i] ="
-+                    " hostMake(i); 'ok'"));
++           host.Run("for (let i = 0; i < 9; i++) globalThis['made' + i] ="
++                    " hostMake(i);"
++                    " WebAssembly.instantiate(made7).then(i => made9 = i);"
++                    " 'ok'"));
 +  const Stream stream = host.Decode();
 +  const std::vector<const HostRecord*> returns =
 +      OfKind(stream, reb::kRecordReturn);
-+  CHECK_EQ(7, returns.size());
++  CHECK_LE(9, returns.size());
 +  auto returned = [&](size_t index) {
 +    const std::string cell = ParseReturn(stream, *returns[index]).result;
 +    const uint64_t number = std::stoull(cell.substr(cell.find('.') + 1));
@@ -171,7 +384,27 @@ index c40acf33..9c71411a 100644
 +  CHECK(names.kind == reb::EntityKind::kOther);
 +  CHECK_EQ(reb::kEntityNoContent, names.flags);
 +  // Content that is not in the stream still makes the recording incomplete.
-+  const EntityRecord unknown = returned(6);
++  // A v8::External is the embedder's.
++  CHECK(returned(6).kind == reb::EntityKind::kHostObject);
++  CHECK_EQ(reb::kEntityNoContent, returned(6).flags);
++  // A Wasm module names its record, which follows it though nothing was ever
++  // instantiated from it then.
++  const EntityRecord compiled = returned(7);
++  CHECK(compiled.kind == reb::EntityKind::kOther);
++  CHECK_EQ(reb::kEntityNoContent, compiled.flags);
++  CHECK(compiled.extra == std::vector<std::string>({"1", "1"}));
++  CHECK_EQ(1, ModuleRecords(host.Words(), 1));
++  // The instance the page's own instantiate resolves with names its record.
++  size_t instances = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    if (entity.name != "\"Instance\"" || entity.extra.empty()) continue;
++    CHECK_EQ(reb::kEntityNoContent, entity.flags);
++    CHECK(entity.extra == std::vector<std::string>({"2", "1"}));
++    ++instances;
++  }
++  CHECK_EQ(1, instances);
++  const EntityRecord unknown = returned(8);
 +  CHECK(unknown.kind == reb::EntityKind::kOther);
 +  CHECK_EQ(reb::kEntityUnsupportedContent, unknown.flags);
 +  size_t undescribed = 0;
@@ -200,7 +433,7 @@ index c40acf33..9c71411a 100644
  // --- What V8 reads from the machine -------------------------------------------------
  
  namespace {
-@@ -3531,6 +3689,15 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3531,6 +3744,15 @@ class Replayer final : public v8::NativeInputSource {
          }
          case reb::kRecordEnter:
            open.push_back(at);
@@ -216,7 +449,7 @@ index c40acf33..9c71411a 100644
            break;
          case reb::kRecordExit:
            CHECK(!open.empty());
-@@ -3696,6 +3863,17 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3696,6 +3918,17 @@ class Replayer final : public v8::NativeInputSource {
      const HostRecord& record = records()[definition->second.record];
      const EntityRecord entity = ParseEntity(stream_, record);
      v8::Local<v8::Context> context = Context();
@@ -234,7 +467,7 @@ index c40acf33..9c71411a 100644
      if (maker_) {
        v8::Local<v8::Value> made = maker_(entity.kind, Unquoted(entity.name));
        if (!made.IsEmpty()) {
-@@ -3761,15 +3939,6 @@ class Replayer final : public v8::NativeInputSource {
+@@ -3761,15 +3994,6 @@ class Replayer final : public v8::NativeInputSource {
          Bind(number, resolver->GetPromise());
          return resolver->GetPromise();
        }
@@ -250,7 +483,7 @@ index c40acf33..9c71411a 100644
        case reb::EntityKind::kFunction: {
          // Only a function the embedder made can be made again.
          CHECK_EQ(0, record.words.back());
-@@ -4121,6 +4290,7 @@ class Replayer final : public v8::NativeInputSource {
+@@ -4121,6 +4345,7 @@ class Replayer final : public v8::NativeInputSource {
    size_t next_source_ = 0;
    std::vector<std::string> results_;
    std::map<uint64_t, Definition> definitions_;

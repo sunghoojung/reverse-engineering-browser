@@ -552,12 +552,14 @@ The `try_table` instruction has no `delegate`; its landing names the
 each module object when V8 makes it, with the module's script ID, and the same
 bytes again for every module object made from them. `wasm_module` is written
 once for each native module of V8 in a stream, at the first instance made from
-it, and holds the SHA-256 and length of the same wire bytes. Several module
+it or the first entity that names it, and holds the SHA-256 and length of the
+same wire bytes. Several module
 objects (each with its own script ID and report) can share one native module,
 and two native modules of the same bytes have the same digest, so the stream
 and the store are joined by digest and length, not by script ID, which the
 stream does not carry. A module that was compiled and never instantiated has
-the store's record and no `wasm_module`: no code of it ran. A module that failed
+the store's record and no `wasm_module`, unless an entity names it: no code of
+it ran. A module that failed
 to compile or was refused has only the store's record.
 
 ## What the Wasm records do not carry
@@ -665,7 +667,7 @@ later in the group, for a cycle.
 
 | Kind | Entity |
 | --- | --- |
-| 1 | host object: made from an embedder template with or without embedder fields (V8's instance type says which; a DOM wrapper has none), a realm's global object, an object with embedder fields, or one with an access check (reading it would run the embedder's check, so the recording does not read it) |
+| 1 | host object: made from an embedder template with or without embedder fields (V8's instance type says which; a DOM wrapper has none), a realm's global object, a `v8::External` (a pointer of the embedder's, of which the page can read nothing), an object with embedder fields, or one with an access check (reading it would run the embedder's check, so the recording does not read it) |
 | 2 | function: any callable, including functions made by the embedder |
 | 3 | ordinary object whose prototype is `Object.prototype` or null |
 | 4 | array with the realm's `Array.prototype` |
@@ -674,7 +676,7 @@ later in the group, for a cycle.
 | 7 | typed array or `DataView` |
 | 8 | promise |
 | 9 | proxy |
-| 10 | any other JavaScript object: a date (whose time value is kept), a weak collection, a module namespace, a generator, a Wasm object and the like |
+| 10 | any other JavaScript object: a date (whose time value is kept), a `WebAssembly.Module` or `Instance` (named by the record the stream holds for it), a weak collection, a module namespace, a generator, another Wasm object and the like |
 | 11 | symbol |
 | 12 | callback: an embedder function that page code can call, which has no JavaScript form |
 | 13 | `Map` |
@@ -711,6 +713,9 @@ cell, its byte offset and its type as `int` cells (1 `Int8Array`, 2
 `BigInt64Array`, 11 `BigUint64Array`, 12 `DataView`, 13 `Float16Array`); for a
 callback, one `int` cell, the kind of call it serves (the table of `host_call`);
 for a `Date` (kind 10, flag bit 6 clear), the time value as a `double` cell; for
+a Wasm module or instance (kind 10, flag bit 3), two `int` cells, 1 and the
+module number of its `wasm_module` record or 2 and the instance number of its
+`wasm_instance` record; for
 a regular expression (kind 15), three cells: its source as `source` gives it,
 its flags as `flags` gives them (a string cell) and `lastIndex`; for a boxed
 primitive (kind 16), one cell, the primitive it holds; none for anything else.
@@ -722,7 +727,8 @@ of a boxed primitive are content: they stand when bit 3 is clear, and when bit 3
 is set (the entity first crossed from the page, which made it and replays it)
 the record ends after the name cell and has none of them. A reader demands the
 cells when bit 3 is clear and refuses a record that has them when it is set. An
-object of kind 10 that is not a `Date` carries nothing after the name, and has
+object of kind 10 that is neither a `Date` nor a Wasm module or instance carries
+nothing after the name, and has
 bit 6 set when its content would have been recorded: a reader reads a `double`
 cell for a kind 10 entity only when bits 3 and 6 are both clear.
 
@@ -1104,7 +1110,8 @@ can still be told without a record of its own is limited to the following.
    recording every access of every agent.
 2. **Content of an object of a kind this contract does not describe**, which
    crosses towards the page: a `WeakMap`, `WeakSet`, `WeakRef`, a module
-   namespace, a Wasm object other than a memory or a module, a generator and
+   namespace, a Wasm object other than a memory, a module or an instance, a
+   generator and
    the like (flag bit 6, with V8's instance type), an accessor property
    (reason 4) and a proxy (reason 5). A `Map`, a `Set`, a regular expression
    and a boxed primitive are described. A later version can describe more kinds.

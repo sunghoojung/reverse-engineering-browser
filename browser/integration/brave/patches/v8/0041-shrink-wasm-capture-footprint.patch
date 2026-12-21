@@ -12,10 +12,10 @@ index d1d569ff9e8e12f4dd479873ef3ffd3e5a9d5e8d..c92beed7e995782624fb14e52842ae68
        "wasm/test-liftoff-inspection.cc",
 diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..461b1c48878b9afdb6d02c6e6dc97d690eaf004e
+index 0000000000000000000000000000000000000000..2a106954232f1ae961caaba89dfcfd68891206cc
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
-@@ -0,0 +1,201 @@
+@@ -0,0 +1,206 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -123,11 +123,13 @@ index 0000000000000000000000000000000000000000..461b1c48878b9afdb6d02c6e6dc97d69
 +}
 +
 +// (module (func (export "f") (param i32) (result i32)
++//   block local.get 0 i32.eqz br_if 0 end
 +//   local.get 0 i32.const 3 i32.add))
++// The branch does nothing but keep V8 from inlining the body.
 +constexpr const char kHostLoop[] =
 +    "const f = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array("
 +    "[0,97,115,109,1,0,0,0, 1,6,1,96,1,127,1,127, 3,2,1,0, 7,5,1,1,102,0,0,"
-+    "10,9,1,7,0,32,0,65,3,106,11]))).exports.f;"
++    "10,17,1,15,0,2,64,32,0,69,13,0,11,32,0,65,3,106,11]))).exports.f;"
 +    "(function run(n) { let a = 0; for (let i = 0; i < n; i++) a = f(a);"
 +    "return a; })";
 +
@@ -158,11 +160,13 @@ index 0000000000000000000000000000000000000000..461b1c48878b9afdb6d02c6e6dc97d69
 +    FlagScope<bool> liftoff_only(&v8_flags.liftoff_only, true);
 +    // A body that TurboFan inlines into the JavaScript loop is no call.
 +    FlagScope<bool> inlined(&v8_flags.wasm_in_js_inlining_body, false);
++    FlagScope<bool> old_inlined(&v8_flags.turbo_inline_js_wasm_calls, false);
 +    LocalContext env;
 +    v8::Isolate* isolate = env.isolate();
 +    v8::HandleScope handles(isolate);
 +    v8::Local<v8::Function> run = CompileRun(kHostLoop).As<v8::Function>();
 +    InstallExecution(isolate, mode == 2);
++    entries = outermost_entries = 0;
 +    v8::Local<v8::Value> steps = v8::Integer::New(isolate, kSteps);
 +    host[mode] = LeastNsPerStep([&] {
 +      CHECK_EQ(3 * kSteps, run->Call(env.local(), env->Global(), 1, &steps)
@@ -171,6 +175,7 @@ index 0000000000000000000000000000000000000000..461b1c48878b9afdb6d02c6e6dc97d69
 +                               .FromJust());
 +    });
 +    InstallExecution(isolate, false);
++    if (mode == 2) CHECK_EQ(uint64_t{9} * kSteps, outermost_entries);
 +  }
 +  std::printf(
 +      "REB_WASM_ENTRY_COST nested_off_ns=%.2f nested_idle_ns=%.2f "

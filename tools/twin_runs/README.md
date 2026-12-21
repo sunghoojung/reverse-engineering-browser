@@ -121,6 +121,10 @@ the lowest and highest, and the ratio to no session at all. Each interpreter run
 - `dispatch` runs lost 8 to 20 percent of the JavaScript dispatch records in a
   full queue. The session says so, and no request or script record was among
   them.
+- The judge was checked against what the server received. In a second set of 40
+  new sessions, run after its rules were settled, no verdict was wrong. With
+  fewer than four controls and no `--clock`, it answered `unproven` more often,
+  never the wrong verdict.
 
 ## Checks without a browser
 

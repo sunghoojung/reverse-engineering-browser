@@ -910,15 +910,16 @@ holds a copy of. Change both together.
 V8 patch `0038` makes that measurement a mode: `--js-flags=--reb-recording-inputs`,
 off by default, records the outside inputs alone. `--reb-recording` beside it wins,
 and its stream is unchanged. The light flag keeps every compiler, turns off fast
-API calls, code caches and lazy source hashes, and ends V8's NoProfiling
+API calls alone, and ends V8's NoProfiling
 protector when an isolate starts recording, because optimized code would
 otherwise call the browser without passing the recorder. The stream opens with
 version 2, so a reader of version 1 refuses it. It also holds each script's text and
 the place in the page that made each host call, by which a replay can tell that it
 took another path. See
 [the light stream](../../../protocol/native-recording-stream-v1.md#the-light-stream).
-The `RebLightFlag*` cctests run the corpus of `0035` through the flag and print the
-cost table. The browser half needs no change: the launcher passes the same
+The `RebLight*` cctests run the corpus of `0035` through the flag and print the
+cost table; `RebLightFlagKeepsTheCompilersAndDropsTheFastCalls` checks which flags
+it changes. The browser half needs no change: the launcher passes the same
 switches in both modes and only the V8 flag differs.
 
 V8 patch `0030` makes Liftoff append every Wasm control-flow decision and the

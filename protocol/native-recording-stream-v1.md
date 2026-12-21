@@ -1168,6 +1168,9 @@ The words of the short string `"a=1"` are `0x13` in bits 63..56 and `61 3d 31` i
 
 ## The light stream
 
+No browser has run this mode yet. Everything below was checked in V8's own tests
+and with made-up streams.
+
 A light stream is what V8 writes with `--js-flags=--reb-recording-inputs`, which
 a session gets from `light_recording`. It holds what came into the page's code
 from outside and none of the steps the code took. With the same inputs the same
@@ -1268,10 +1271,13 @@ cannot see them happen in optimized code:
   one.
 
 **What a page can still time.** A call of the embedder takes longer while it is
-recorded, by about the same time for each call whatever the call does; the first
-call from a place, and the compilation of a script (its text is written then),
+recorded, and more so with the size of the values that cross and of the buffers the
+embedder holds; the first call from a place, and the compilation of a script (its text is written then),
 take longer once; and a stack overflow takes time that grows with its depth.
-Ordinary code between those is not slowed.
+Ordinary code between those is not slowed. A page can also see that weakly held
+objects are never released: as in a complete recording, V8 keeps the target of
+every `WeakRef` alive, so `deref` always answers it, and no callback of a
+`FinalizationRegistry` ever runs.
 
 `test/cctest/test-reb-light-recording.cc` prints the cost of each run in CI. With
 every compiler on, on the x64 runner (V8's test build with its internal checks on,
@@ -1286,9 +1292,11 @@ no page, no DOM and no recorder process, so real times differ):
 | 50,000 calls of an empty browser function | 2.7 ms | 38 ms (14x) | 42 ms (15x) | 2.8 MB | 3.2 MB |
 | 50,000 reads of the clock | 7.7 ms | 8.8 ms (1.15x) | 11 ms (1.5x) | 400 KB | 825 KB |
 
-So a call of the embedder costs about 0.7 µs more, whatever it does, and a read of
-the clock about 20 ns. The last-but-one row is the worst case: the function called
-does nothing. The place of a call is 5 to 10 ns of it in compiled JavaScript and
+So a call of the embedder costs about 0.7 µs more for a call with small values, and a
+read of the clock about 20 ns. It costs more with large values, whose content is
+stored, or while the embedder holds a large buffer, because each call compares every
+byte of the ranges it was given; no test measures either. The last-but-one row has
+the worst ratio for a call with small values: the function called does nothing. The place of a call is 5 to 10 ns of it in compiled JavaScript and
 about 45 ns in the interpreter, because V8 remembers the place by return address;
 in Wasm the stack is walked each time, about 0.45 µs. The test fails when one of
 the first four rows is more than 1.5 times slower than without recording on x64.

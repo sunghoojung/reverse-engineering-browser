@@ -712,16 +712,17 @@ replay impossible. Three things differ.
   and at least one is light its report says `inputs_only: true`, `complete: false`
   and gives no reason, and the verdict adds `recording_steps_not_recorded`, an
   exclusion. The best verdict of such a session is therefore
-  `complete_with_named_exclusions`, never `complete`, and the qualifier says that
-  the inputs were checked by conditions 1 to 4 and the steps were not recorded.
-- The verdict does not say that every input value is held. The verifier does not
-  decode the stream; `list_recording_streams` does, and only its
-  `inputs_complete` says so.
+  `complete_with_named_exclusions`, never `complete`. The cause says that the steps
+  were not recorded; the qualifier says that conditions 1 to 4 were checked.
+- The verdict does not say that every input value is held, and the cause and the
+  qualifier both say that it does not. The verifier does not decode the stream;
+  `list_recording_streams` does, and only its `inputs_complete` says so. A light
+  recording with a value marked as not kept reads here like one without.
 - A light session whose recording holds steps was recorded by a browser that did
   something else than it was asked. Its state is `of_another_mode` and the cause
   `configuration_contradicts_store` (unproven), and `recording_steps_not_recorded`
-  is not named, because that recording does hold steps. A complete recording whose streams
-  are light is `recording_incomplete` (loss): its steps are missing.
+  is not named, because that recording does hold steps. A complete recording whose
+  streams are light is `recording_incomplete` (loss): its steps are missing.
 
 ## The clear journal
 

@@ -97,13 +97,94 @@ stack and more than one memory were not tested.
 - **A page's globals are not in the stream.** The recording holds each call of
   `document.cookie`, but not that `document` exists, which properties `window`
   has, or their prototypes, until one crosses. `typeof`, `in` and
-  `Object.keys(window)` cross nothing for ordinary properties. The tests gave the
-  replay the same global by hand. This is the main open problem.
+  `Object.keys(window)` cross nothing for ordinary properties. The tests above gave
+  the replay the same global by hand. [The page's global](#the-pages-global) has the
+  answer found since.
 - **Size.** The longest replay was 17,255 dispatches.
 - **Another processor or build.** Both runs used the same V8 binary. A replay must
   use the V8 revision, patches and flags of the recording, and ICU and Temporal,
   which the CI's V8 is built without. Whether a macOS arm64 recording replays on
   Linux x64 is untested.
+
+## The page's global
+
+Step 2 below asked whether one description of the global for each browser build is
+enough. It is, with a few rules beside it, as far as these two tests reach.
+
+**Every fresh page has the same global.** `tools/global-shape/walk.js` runs before
+any other script and describes the global and everything reached from it: keys in
+order, attributes, kinds, prototypes, class names, and each function's name, length
+and whether it is native. It holds digests of values, not values. In the paired
+v0.6.0 Brave on macOS arm64, on pages served on loopback, all 15 dumps of a fresh
+window were the same 1,849,653 bytes: a bare page and one
+with forms, frames and scripts; a top page, a same-origin frame and an
+`about:blank` frame; seven new profiles; Brave alone, a session with the least
+capture and one with the default. The four dedicated worker dumps were equal too.
+
+| Exposure | Objects | Dump | gzip |
+| --- | --- | --- | --- |
+| Window, secure context | 11,622 | 1.85 MB | 292 KB |
+| Window, not a secure context | 9,868 | 1.58 MB | 249 KB |
+| Window, cross-origin isolated | 11,631 | 1.85 MB | 293 KB |
+| Dedicated worker, secure context | 3,816 | 0.64 MB | 105 KB |
+
+**All the differences found, and their causes:**
+
+| Difference | Cause | What a replay needs |
+| --- | --- | --- |
+| 1,754 objects are missing, `cookieStore`, `caches` and `GPU` among them | not a secure context | one dump for each exposure |
+| `SharedArrayBuffer` and `measureUserAgentSpecificMemory` are added | cross-origin isolated | the same |
+| another global altogether | worker | the same |
+| `0`, `1` on the window | the page has frames | not in a fresh page. The browser made them, see below |
+| `alsoNamed`, `namedImage`, `picture`, `namedFrame` on `document` | elements with a name | the same |
+| page variables and functions | page code | nothing: the replay runs that code |
+| a frame's `Temporal` is the object of the window that read it first | V8 makes `Temporal` at its first use, in the context that asks | nothing, if the replay's V8 does it too |
+
+No difference came from Brave's randomisation: it changes values, not shape. The walk
+does not look at what only a call returns, such as the prototype of
+`new Headers().entries()`.
+
+**A replay on a global made from a dump follows the recording.** V8 patch `0036` (tests
+only) has a small embedder with five interfaces, constants, accessors, methods, an
+object that answers for element names, and interface objects made at first use. A page
+walks all of it with `typeof`, `in`, `Object.keys`, `Reflect.ownKeys`, descriptors and
+`toString`, and puts every character through a branch. The replay's global was made
+from the walker's dump and none of the embedder's code. It wrote the same 7,407 words
+on x64 and in the arm64 simulator. With one attribute of the dump changed, or two
+properties swapped, it left the recording.
+
+**What the dump cannot say.** The test supplies the first two as rules. They are facts
+about the browser's classes, the same on every page, so they belong in a table beside
+the dump, made from Blink's sources:
+
+| Feature | Why the dump misses it | What it needs | Tested |
+| --- | --- | --- | --- |
+| Interface objects (`window.Node`) | Blink makes each at its first use, which is a recorded call. It looks like a plain property | the rule that they are lazy | yes |
+| Element names on the window | an interceptor on `WindowProperties`. Each lookup that finds nothing else is a recorded call | which classes have interceptors, and which kinds | the getter only. Blink's also has setter, deleter, definer and descriptor |
+| Constants (`Node.ELEMENT_NODE`) | the dump has a digest | the walker's `constants` option, which keeps the values of read-only, permanent properties | yes |
+| Objects with embedder fields | not visible to a page | the stream has the flag | yes, by rule |
+| Two functions sharing one native address | the stream numbers callbacks by address, and a linker may merge equal ones | take the grouping from the recording, or compare streams with callbacks renumbered | no |
+| `document.all` | `typeof` says `undefined` and it can be called | a template marked undetectable and callable | no |
+| Cross-origin windows and `location` | access checks. The walk cannot read them | the access check handlers, answered from the stream | no |
+| Prototypes that cannot be changed (`window`) | only trying shows it | the list of such classes | no |
+| Frames and names added by the browser as the page loads | no crossing says when a frame's `0` or a name on `document` appeared | see below | no |
+
+**Is one dump for each build and exposure enough?** For the fresh global, yes. The live
+recording needs to carry which dump applies: the browser build, the kind of global,
+whether it is secure and cross-origin isolated, and which optional browser features
+were on (command-line features, field trials and origin trials can add interfaces, and
+were not varied here). It must also say which frames the window had and when, and the
+names that became own properties of `document`, because `window[0]` and
+`Object.keys(document)` may cross nothing. Whether the present records already say
+part of that is for step 1 to find in a real recording.
+
+Not shown: the 11,622 objects of the real dump were not rebuilt, only a small global of
+722 of which 699 came with V8 and the global's template. macOS arm64 is the only
+platform dumped, and capture with `complete_recording` needs the next Brave.
+
+To run it again: `node tools/global-shape/collect.mjs --browser PATH --out DIR`, then
+`node tools/global-shape/compare.mjs A.json B.json`. `make check` runs the walker and
+the comparison without a browser, and checks that patch `0036` has the same walker.
 
 ## What stays impossible
 
@@ -128,7 +209,7 @@ Times and sizes marked *estimate* have not been measured.
 | | Standalone program | Mode of the browser |
 | --- | --- | --- |
 | What it is | The patched V8 with the replayer, no Blink | Brave with a switch that answers Blink's bindings from a recording |
-| The page's globals | Must be supplied, see step 2 | Real, made by Blink |
+| The page's globals | Made from [one dump for each build and exposure](#the-pages-global), plus a table of rules | Real, made by Blink |
 | New code | The replayer, a stream reader, a control protocol | The same, plus stopping Blink from running scripts, timers, events and network by itself |
 | Build for macOS arm64 | V8 only. The Linux CI job takes 3 to 6 minutes warm and one to two hours cold. A hosted macOS runner is an *estimate* of the same order and may be short of memory | Hours, on the maintainer's machine: hosted runners lack the disk |
 | Test in CI | Every pull request, as the V8 tests are now | Not in CI |
@@ -149,11 +230,10 @@ if supplying the globals turns out not to work.
 1. **Measure the gap.** Take one complete recording of an owned page with the next
    Brave build and list, without running it, every entity, write, read and callback
    the replayer cannot play. This decides how large the rest is.
-2. **Test the globals.** The names, prototypes and accessors of a page's global
-   come from Blink's templates, which should be the same for every page of one
-   browser build and exposure (secure context, worker or page). Test whether one
-   dump for each build, shipped with the replayer, is enough. If it is not, a
-   recording has to carry them, which changes what is recorded live.
+2. **Test the globals.** Done: one dump for each build and exposure gives the fresh
+   global, with a table of rules for what a page cannot see. The recording has to say
+   which dump applies, and what frames and element names the browser added later.
+   See [the page's global](#the-pages-global).
 3. **Decide the policy** for running captured code in an engine.
 4. **Move the replayer** out of the test file into a program built by CI, with ICU
    and Temporal on, that refuses what it cannot replay and reports *followed to
@@ -163,4 +243,4 @@ if supplying the globals turns out not to work.
 6. **Then** the reader's API and UI, and a faster observer if real recordings
    need one.
 
-Step 1 needs the maintainer's browser build. Step 2 can start without it.
+Step 1 needs the maintainer's browser build.

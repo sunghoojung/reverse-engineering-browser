@@ -43,10 +43,12 @@ async fn unchanged_analyst_library_answers_its_etag_without_a_read() {
         "An unchanged library is not read"
     );
     assert_eq!(unchanged.headers()["etag"].to_str().unwrap(), tag);
-    let set = json!({"action":"set_wasm_function_name","sha256":"a".repeat(64),"function":1,"name":"agent_named"});
+    let write = json!({"action":"replace_local_analyst_workspace","expected_generation":1,
+        "folders":[{"id":1,"name":"Analyst Workspace","parent_id":null}],
+        "files":[{"id":4,"folder_id":1,"name":"notes.md","kind":"scratchpad","language":"markdown","content":"kept"}]});
     assert_eq!(
         server
-            .action("/api/local-analyst/actions", set)
+            .action("/api/local-analyst/actions", write)
             .await
             .status()
             .as_u16(),

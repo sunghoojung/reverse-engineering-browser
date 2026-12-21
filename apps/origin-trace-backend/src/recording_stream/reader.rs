@@ -293,12 +293,7 @@ impl StreamReader {
             StreamError::new(Reason::Container, "the session has no recording folder now")
         })?;
         let facts = Facts::of(&recording);
-        let gone = facts
-            .manifest
-            .as_ref()
-            .and_then(|m| m.stream(self.number))
-            .is_some_and(|entry| entry.state == "producer_gone");
-        self.files.set_producer_gone(gone);
+        self.files.set_state(facts.manifest.as_ref(), self.number);
         *self.facts.lock().unwrap() = facts;
         Ok(())
     }

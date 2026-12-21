@@ -1,7 +1,7 @@
-//! Tests of researcher names: both document versions, the refusals the UI
-//! shares, integer and byte bounds, joins, and the narrow workspace write.
+//! Tests of researcher names: both versions of the evidence-names document,
+//! the refusals the UI shares, integer and byte bounds, and the joins.
 use super::*;
-use crate::workspace::Kind;
+use document::validate;
 
 const SHA: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
@@ -16,31 +16,61 @@ fn library(content: &str) -> Value {
 #[test]
 fn version_two_names_follow_sha_and_index() {
     let value = doc(json!([{"sha256":SHA,"functions":[{"function":5,"name":"encode_payload"}]}]));
-    let names = names_of(&library(&value.to_string()));
-    assert_eq!(names.status, Status::Ready);
-    assert_eq!(names.function(SHA, 5), Some("encode_payload"));
-    assert_eq!(names.function(SHA, 4), None);
+    let legacy = legacy_of(&library(&value.to_string()));
+    assert_eq!(legacy.status, Status::Ready);
+    assert_eq!(
+        legacy.each().collect::<Vec<_>>(),
+        [(SHA, 5, "encode_payload")]
+    );
     assert_eq!(key(SHA, 5), format!("wasm-function:{SHA}:5"));
-    let member = names.module_member(SHA, 5);
+    let names = test_names(value["wasm_modules"].clone());
+    let member = names.module_member(SHA, 5, &[]);
     assert_eq!(
         member["functions"],
         json!([]),
         "Index 5 is outside a 5-function module"
     );
     assert_eq!(
-        names.module_member(SHA, 6)["functions"],
+        names.module_member(SHA, 6, &[])["functions"],
         json!([[5, "encode_payload"]])
     );
+}
+
+/// A module with more names than one page: the first ones in order with a
+/// cursor to the rest, or the ones a function's own rows need.
+#[test]
+fn names_past_one_page_are_paged_or_picked_never_silently_cut() {
+    let functions: Vec<Value> = (0..5_000)
+        .map(|index| json!({"function": index, "name": format!("f{index}")}))
+        .collect();
+    let names = test_names(json!([{"sha256": SHA, "functions": functions}]));
+    let member = names.module_member(SHA, 5_000, &[]);
+    assert_eq!(member["functions"].as_array().unwrap().len(), PAGE_NAMES);
+    assert_eq!(member["total"], 5_000);
+    assert_eq!(member["next_after"], PAGE_NAMES - 1);
+    let member = names.module_member(SHA, 5_000, &[4_321, 7]);
+    assert_eq!(member["functions"], json!([[7, "f7"], [4_321, "f4321"]]));
+    assert_eq!(member["total"], 5_000);
+    assert_eq!(member["next_after"], Value::Null);
+    // The widest names the rules allow still leave a read its room.
+    let functions: Vec<Value> = (0..500)
+        .map(|index| json!({"function": index, "name": "\"".repeat(MAX_CHARACTERS)}))
+        .collect();
+    let names = test_names(json!([{"sha256": SHA, "functions": functions}]));
+    let member = names.module_member(SHA, 500, &[]);
+    let pretty = serde_json::to_string_pretty(&member).unwrap();
+    assert!(pretty.len() < PAGE_BYTES + 1024, "{}", pretty.len());
+    assert!(member["next_after"].is_number());
 }
 
 #[test]
 fn version_one_still_reads_and_refusals_match_the_ui() {
     let v1 = json!({"document_kind":KIND,"contract_version":1,"scope":"local-analyst-library","requests":[],"artifacts":[],"vm_programs":[]});
-    assert_eq!(names_of(&library(&v1.to_string())).status, Status::Ready);
+    assert_eq!(legacy_of(&library(&v1.to_string())).status, Status::Ready);
     let mut with_modules = v1.clone();
     with_modules["wasm_modules"] = json!([]);
     assert_eq!(
-        names_of(&library(&with_modules.to_string())).status,
+        legacy_of(&library(&with_modules.to_string())).status,
         Status::Malformed,
         "Version 1 is closed: wasm_modules needs version 2"
     );
@@ -60,7 +90,7 @@ fn version_one_still_reads_and_refusals_match_the_ui() {
         doc(json!([{"sha256":SHA,"functions":[{"function":1,"name":"x".repeat(81)}]}])),
     ] {
         assert_eq!(
-            names_of(&library(&bad.to_string())).status,
+            legacy_of(&library(&bad.to_string())).status,
             Status::Malformed,
             "{bad}"
         );
@@ -69,16 +99,16 @@ fn version_one_still_reads_and_refusals_match_the_ui() {
         .to_string()
         .replace("\"requests\"", "\"requests\":[],\"r\\u0065quests\"");
     assert_eq!(
-        names_of(&library(&duplicate)).status,
+        legacy_of(&library(&duplicate)).status,
         Status::Malformed,
         "Escaped duplicates are refused"
     );
-    let names = names_of(&json!({"generation":1,"files":[]}));
+    let names = legacy_of(&json!({"generation":1,"files":[]}));
     assert_eq!(names.status, Status::None);
     let two = json!({"generation":1,"files":[
         {"id":1,"folder_id":1,"name":"a.reb-names.json","kind":"scratchpad","language":"json","content":"{}"},
         {"id":2,"folder_id":1,"name":"b.reb-names.json","kind":"scratchpad","language":"json","content":"{}"}]});
-    assert_eq!(names_of(&two).status, Status::Ambiguous);
+    assert_eq!(legacy_of(&two).status, Status::Ambiguous);
 }
 
 // Shared with tools/check-wasm-function-names.mjs: a fraction or exponent
@@ -87,7 +117,7 @@ fn version_one_still_reads_and_refusals_match_the_ui() {
 fn numbers_are_integers_written_as_integers() {
     let text = doc(json!([{"sha256":SHA,"functions":[{"function":5,"name":"encode_payload"}]}]))
         .to_string();
-    assert_eq!(names_of(&library(&text)).status, Status::Ready);
+    assert_eq!(legacy_of(&library(&text)).status, Status::Ready);
     for (from, to) in [
         ("\"function\":5", "\"function\":5.0"),
         ("\"contract_version\":2", "\"contract_version\":2.0"),
@@ -95,14 +125,14 @@ fn numbers_are_integers_written_as_integers() {
     ] {
         assert!(text.contains(from), "{from}");
         assert_eq!(
-            names_of(&library(&text.replace(from, to))).status,
+            legacy_of(&library(&text.replace(from, to))).status,
             Status::Malformed,
             "{to}"
         );
     }
     let digits = text.replace("encode_payload", "1.5e3 is text");
     assert_eq!(
-        names_of(&library(&digits)).status,
+        legacy_of(&library(&digits)).status,
         Status::Ready,
         "Digits inside strings are text"
     );
@@ -126,7 +156,7 @@ fn the_count_and_byte_bounds_are_exact() {
 #[test]
 fn joins_add_beside_and_never_replace() {
     let value = doc(json!([{"sha256":SHA,"functions":[{"function":1,"name":"encode_payload"}]}]));
-    let names = names_of(&library(&value.to_string()));
+    let names = test_names(value["wasm_modules"].clone());
     let mut inspection = json!({"sha256":SHA,"imported_functions":1,"defined_functions":1,"rows":[
         {"kind":"function","function_index":1,"text":"func 1 (type 0)"},
         {"kind":"instruction","function_index":1,"text":"call"},
@@ -158,99 +188,4 @@ fn joins_add_beside_and_never_replace() {
             .is_none()
     );
     assert_eq!(stack["analyst_names"]["joined"], 1);
-}
-
-#[test]
-fn the_narrow_write_preserves_other_files_and_refuses_conflicts() {
-    let root = tempfile::tempdir().unwrap();
-    let store = Store::new(root.path().join("analyst.json"), Kind::Analyst);
-    let notes = json!({"action":"replace_local_analyst_workspace","expected_generation":0,
-        "folders":[{"id":1,"name":"Analyst Workspace","parent_id":null}],
-        "files":[{"id":7,"folder_id":1,"name":"notes.md","kind":"scratchpad","language":"markdown","content":"keep me"}]});
-    store.replace(&notes).unwrap();
-    let set = |name: &str, expected: Option<Value>| {
-        let mut request =
-            json!({"action":"set_wasm_function_name","sha256":SHA,"function":3,"name":name});
-        if let Some(expected) = expected {
-            request["expected_name"] = expected;
-        }
-        set_function_name(&store, &request)
-    };
-    let result = set("  encode_payload ", Some(Value::Null)).unwrap();
-    assert_eq!(result["name"], "encode_payload");
-    assert_eq!(result["changed"], true);
-    let library = store.load().unwrap();
-    assert_eq!(library["files"].as_array().unwrap().len(), 2);
-    assert!(
-        library["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["content"] == "keep me")
-    );
-    let names = names_of(&library);
-    assert_eq!(names.function(SHA, 3), Some("encode_payload"));
-    assert_eq!(set("encode_payload", None).unwrap()["changed"], false);
-    let error = set("other", Some(Value::Null)).unwrap_err();
-    assert_eq!(error.status, 409);
-    assert!(set("bad\u{0007}", None).is_err());
-    // A UI save landing between the read and the replace is not lost.
-    let before = store.load().unwrap();
-    let racing = set_function_name_with(
-        &store,
-        &json!({"action":"set_wasm_function_name","sha256":SHA,"function":4,"name":"agent"}),
-        || {
-            let library = store.load().unwrap();
-            let mut files: Vec<Value> = library["files"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(projection)
-                .collect();
-            files.push(json!({"id":99,"folder_id":1,"name":"ui.md","kind":"scratchpad","language":"markdown","content":"saved by the UI"}));
-            store
-                .replace(&json!({"action":"replace_local_analyst_workspace",
-                    "expected_generation":library["generation"],"folders":library["folders"],"files":files}))
-                .unwrap();
-        },
-    );
-    assert_eq!(
-        racing.unwrap_err().status,
-        409,
-        "The stale generation is refused"
-    );
-    let after = store.load().unwrap();
-    assert_eq!(
-        after["generation"],
-        before["generation"].as_u64().unwrap() + 1,
-        "Only the UI save landed"
-    );
-    assert!(
-        after["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|f| f["content"] == "saved by the UI")
-    );
-    assert_eq!(
-        names_of(&after).function(SHA, 4),
-        None,
-        "The agent write did not overwrite it"
-    );
-    let cleared = set("", Some(json!("encode_payload"))).unwrap();
-    assert_eq!(cleared["name"], Value::Null);
-    assert_eq!(cleared["previous_name"], "encode_payload");
-    let library = store.load().unwrap();
-    let file = library["files"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .find(|f| f["name"] == FILE_NAME)
-        .unwrap();
-    let saved: Value = serde_json::from_str(file["content"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        saved["contract_version"], 1,
-        "No Wasm names left: version 1 again"
-    );
-    assert!(saved.get("wasm_modules").is_none());
 }

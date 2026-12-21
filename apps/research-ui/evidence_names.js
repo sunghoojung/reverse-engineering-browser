@@ -2,9 +2,10 @@
  * never evidence: it is kept in one non-executable JSON scratchpad in the local
  * Analyst library and never replaces, hides or edits a captured value. Lookups
  * use exact identities only; a label, URL or file name never selects an item.
- * Wasm functions are keyed by module SHA-256 and function index, so a name
- * follows identical module bytes across sessions.
- * Contract: docs/product/evidence-names-v1.md, protocol/wasm-function-names-v1.md. */
+ * Wasm function names are keyed by module SHA-256 and function index, so a
+ * name follows identical module bytes across sessions. They live in their own
+ * store (/api/wasm/annotations), which agents write at the same time.
+ * Contract: docs/product/evidence-names-v1.md, protocol/wasm-annotations-v1.md. */
 (function () {
   'use strict';
   const KIND = 'reb-evidence-names', SUFFIX = '.reb-names.json', FILE_NAME = 'Evidence names.reb-names.json';
@@ -106,8 +107,8 @@
     return validIdentity(identity) ? identity : null;
   }
 
-  // Version 2 adds Wasm function names. Version 1 stays readable and is still
-  // written while no Wasm name exists, so earlier builds keep reading it.
+  // Version 2 held Wasm function names, before they had their own store. The
+  // backend moves them there; until then this document keeps what it holds.
   function validate(doc) {
     const fields = doc?.contract_version === 2 ? DOCUMENT_V2 : doc?.contract_version === 1 ? DOCUMENT_V1 : null;
     if (!fields || !exact(doc, fields) || doc.document_kind !== KIND || doc.scope !== 'local-analyst-library' ||
@@ -166,7 +167,7 @@
   // Set, replace or clear exactly one identity. Other names keep their order.
   function apply(doc, identity, name) {
     const next = structuredClone(doc), key = keyOf(identity);
-    if (!key) throw new TypeError('An exact evidence identity is required.');
+    if (!key || identity.type === 'wasm-function') throw new TypeError('An exact identity of this document is required.');
     const update = (list, identityOf, entry) => {
       const at = list.findIndex(value => keyOf(identityOf(value)) === key);
       if (at >= 0 && name) list[at].name = name;
@@ -175,13 +176,7 @@
     };
     if (identity.type === 'captured-request') update(next.requests, requestOf, pick(identity, FIELDS['captured-request']));
     else if (identity.type === 'captured-artifact') update(next.artifacts, artifactOf, pick(identity, FIELDS['captured-artifact']));
-    else if (identity.type === 'wasm-function') {
-      const modules = next.wasm_modules ?? [];
-      let module = modules.find(value => value.sha256 === identity.sha256);
-      if (!module && name) {module = {sha256: identity.sha256, functions: []}; modules.push(module);}
-      if (module) update(module.functions, entry => wasmOf(module, entry), {function: identity.function});
-      next.wasm_modules = modules.filter(value => value.functions.length);
-    } else {
+    else {
       const programKey = JSON.stringify(PROGRAM.map(field => identity[field]));
       let program = next.vm_programs.find(value => JSON.stringify(PROGRAM.map(field => value[field])) === programKey);
       if (!program && name) {program = {...pick(identity, PROGRAM), handlers: []}; next.vm_programs.push(program);}
@@ -231,9 +226,103 @@
   const projection = file => Object.fromEntries(['id', 'folder_id', 'name', 'kind', 'language', 'content'].map(key => [key, file[key]]));
   const folderProjection = folders => folders.map(folder => ({id: folder.id, name: folder.name, parent_id: folder.parent_id})).sort((a, b) => a.id - b.id);
 
+  // Wasm names from the annotation store: one list of modules, answered 304
+  // while nothing changed, then the names of each module whose tag moved. A
+  // rename writes one entry, so it conflicts only with a change to that entry.
+  function createWasmNames({fetcher, guarded, renamed}) {
+    const LIST = '/api/wasm/annotations', PAGE = 1000, MAX_BYTES = 1024 * 1024;
+    let modules = null, etag = null, writes = 0;
+    const body = async (response, signal) => {
+      const bytes = await evidencePackageReadBytes(response, MAX_BYTES, signal);
+      let value = null;
+      try {value = strictParse(new TextDecoder('utf-8', {fatal: true}).decode(bytes), MAX_BYTES);} catch {/* reported below */}
+      if (!response.ok) throw Object.assign(new Error(typeof value?.error === 'string' ? value.error : `Local storage returned HTTP ${response.status}.`), {refused: response.status < 500});
+      return value;
+    };
+    const malformed = () => new Error('The Wasm names response is malformed.');
+    async function readModule(sha256, signal) {
+      const names = new Map();
+      for (let after = null; ;) {
+        const query = `${LIST}?sha256=${sha256}&filter=named&comments=0&limit=${PAGE}${after === null ? '' : `&after=${after}`}`;
+        const page = await body(await fetcher(query, {cache: 'no-store', signal}), signal);
+        if (page?.schema !== 'wasm-annotations-v1' || page.sha256 !== sha256 || !Array.isArray(page.rows)) throw malformed();
+        for (const row of page.rows) {
+          if (!functionIndex(row?.function) || !validName(row.analyst_name)) throw malformed();
+          names.set(row.function, row.analyst_name);
+        }
+        if (page.next_after === null) return names;
+        if (!functionIndex(page.next_after) || after !== null && page.next_after <= after) throw malformed();
+        after = page.next_after;
+      }
+    }
+    const same = (left, right) => left?.size === right.size && [...right].every(([key, name]) => left.get(key) === name);
+    async function read(signal) {
+      const before = writes;
+      const response = await fetcher(LIST, {cache: 'no-store', signal, ...(etag ? {headers: {'If-None-Match': etag}} : {})});
+      if (response.status === 304) return false;
+      const tag = response.headers?.get?.('etag') ?? null, list = await body(response, signal);
+      if (list?.schema !== 'wasm-annotation-modules-v1' || !Array.isArray(list.modules)) throw malformed();
+      const next = new Map();
+      let differs = false;
+      for (const {sha256, tag: version, status} of list.modules) {
+        if (!hash(sha256) || typeof version !== 'string' || next.has(sha256)) throw malformed();
+        const kept = modules?.get(sha256);
+        const names = status !== 'ready' ? new Map() : kept?.version === version ? kept.names : await readModule(sha256, signal);
+        if (!same(kept?.names ?? new Map(), names)) differs = true;
+        next.set(sha256, {version, names});
+      }
+      for (const [sha256, kept] of modules ?? []) if (kept.names.size && !next.has(sha256)) differs = true;
+      // A name saved here while this was read may be missing from it.
+      if (writes !== before) return false;
+      // The tag was read before the names, so a write in between is read again.
+      const first = modules === null;
+      modules = next; etag = tag;
+      if (differs || first) renamed();
+      return differs;
+    }
+    async function rename(identity, name, base) {
+      const entry = {function: identity.function, name, expected_name: base || null};
+      const request = {action: 'set_wasm_annotations', sha256: identity.sha256, entries: [entry]};
+      let receipt;
+      try {
+        receipt = await guarded(async signal => body(await fetcher(`${LIST}/actions`, {method: 'POST', cache: 'no-store', signal,
+          headers: {'Content-Type': 'application/json'}, body: JSON.stringify(request)}), signal));
+        if (receipt?.schema !== 'wasm-annotation-result-v1' || receipt.sha256 !== identity.sha256 ||
+            receipt.saved + receipt.unchanged + receipt.conflicts + receipt.refused !== 1) throw malformed();
+      } catch (error) {
+        return {ok: false, message: error.refused ? `Not saved. ${error.message}`
+          : `The save could not be confirmed. ${error.message} Press Enter to check; a name already saved is not written twice.`};
+      }
+      const left = receipt.not_saved?.[0];
+      if (receipt.refused) return {ok: false, message: `Not saved. ${left?.reason ?? 'The store refused this name.'}`};
+      if (receipt.conflicts) {
+        const current = left?.analyst_name ?? '';
+        put(identity, current);
+        return {ok: false, conflict: true, current, message: conflictMessage(current)};
+      }
+      put(identity, name);
+      return {ok: true, name, ...(receipt.unchanged ? {unchanged: true} : {})};
+    }
+    // Shows what the store just answered at once. The module's version is
+    // dropped, so the next read fetches it whole.
+    function put({sha256, function: at}, name) {
+      modules ??= new Map();
+      const names = new Map(modules.get(sha256)?.names), before = names.get(at) ?? '';
+      if (name) names.set(at, name); else names.delete(at);
+      modules.set(sha256, {version: null, names}); etag = null; writes++;
+      if (before !== name) renamed();
+    }
+    return {read, rename, ready: () => modules !== null, nameOf: identity => modules?.get(identity.sha256)?.names.get(identity.function) ?? null,
+      any: () => [...modules?.values() ?? []].some(module => module.names.size)};
+  }
+  const conflictMessage = current => current
+    ? `The saved name changed to “${current}” elsewhere. Press Enter again to replace it, or Escape to keep it.`
+    : 'The saved name was cleared elsewhere. Press Enter again to save yours, or Escape to keep it cleared.';
+
   function createStore({fetcher = fetch, validateLibrary, timeout = 10000, changed = () => {}, renamed = () => {}}) {
     const model = {library: null, file: null, document: null, status: 'idle', message: '', busy: false};
-    let names = new Map(), signature = 'null', active = null;
+    let names = new Map(), signature = 'null';
+    const active = new Set();
     function adopt(library) {
       const found = locate(library);
       Object.assign(model, {library, file: found.file, document: found.document, status: found.status, message: found.message ?? ''});
@@ -242,7 +331,7 @@
       if (next !== signature) {signature = next; renamed();}
     }
     async function guarded(task) {
-      const controller = new AbortController(); active = controller;
+      const controller = new AbortController(); active.add(controller);
       let timer, abort;
       const deadline = new Promise((_, reject) => {
         abort = () => reject(new Error('The operation was cancelled.'));
@@ -250,8 +339,9 @@
         timer = setTimeout(() => {reject(new Error('The local library did not answer in time.')); controller.abort();}, timeout);
       });
       try {return await Promise.race([task(controller.signal), deadline]);}
-      finally {clearTimeout(timer); controller.signal.removeEventListener('abort', abort); if (active === controller) active = null;}
+      finally {clearTimeout(timer); controller.signal.removeEventListener('abort', abort); active.delete(controller);}
     }
+    const wasm = createWasmNames({fetcher, guarded, renamed});
     async function documentOf(response, signal) {
       const bytes = await evidencePackageReadBytes(response, 1024 * 1024, signal);
       if (!response.ok) throw new Error(response.status === 409 ? 'Another window changed the local library first.' : `Local storage returned HTTP ${response.status}.`);
@@ -267,7 +357,10 @@
     async function load() {
       if (model.busy) return false;
       model.busy = true; if (!model.library) model.status = 'loading'; changed();
-      try {adopt(await guarded(read)); return true;}
+      // A backend without the annotation store still lists the names its
+      // Analyst document holds.
+      const annotations = guarded(wasm.read).catch(() => false);
+      try {adopt(await guarded(read)); await annotations; return true;}
       catch (error) {
         // Keep the last understandable names when a later read fails.
         if (!model.library) model.status = 'unavailable';
@@ -282,6 +375,7 @@
       if (!key) return {ok: false, message: 'This item has no exact retained identity to name.'};
       const normalized = normalizeName(input);
       if (normalized.error) return {ok: false, message: normalized.error};
+      if (identity.type === 'wasm-function') return wasm.rename(identity, normalized.name, base);
       if (model.busy) return {ok: false, message: 'Another names operation is still running. Try again in a moment.'};
       model.busy = true; changed();
       let posted = false;
@@ -290,9 +384,7 @@
         if (model.status !== 'ready') return {ok: false, message: model.message};
         const current = names.get(key) ?? '';
         if (current === normalized.name) return {ok: true, name: current, unchanged: true};
-        if (current !== base) return {ok: false, conflict: true, current, message: current
-          ? `The saved name changed to “${current}” elsewhere. Press Enter again to replace it, or Escape to keep it.`
-          : 'The saved name was cleared elsewhere. Press Enter again to save yours, or Escape to keep it cleared.'};
+        if (current !== base) return {ok: false, conflict: true, current, message: conflictMessage(current)};
         const candidate = serialize(apply(model.document, identity, normalized.name));
         if (!validate(candidate)) return {ok: false, message: boundsMessage(candidate)};
         const content = JSON.stringify(candidate), old = model.file;
@@ -324,10 +416,22 @@
           : `The save could not be confirmed. ${error.message} Press Enter to check: the library is reread first and nothing is written twice.`};
       } finally {model.busy = false; changed();}
     }
-    // Names saved elsewhere (an agent's set_wasm_function_name, another
-    // window) appear without a reload: one conditional read per tick, adopted
-    // only when its generation is newer. A poll never blocks or retries a save.
+    // Names saved elsewhere (an agent, another window) appear without a
+    // reload: one conditional read per store and tick. A poll never blocks or
+    // retries a save.
+    let following = null;
+    async function follow() {
+      if (following) return false;
+      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
+      following = controller;
+      try {return await wasm.read(controller.signal);} catch {return false;}
+      finally {clearTimeout(timer); following = null;}
+    }
     async function poll() {
+      const [library, annotations] = await Promise.all([pollLibrary(), follow()]);
+      return library || annotations;
+    }
+    async function pollLibrary() {
       if (polling || model.busy || !etag || !model.library) return false;
       polling = true;
       const controller = new AbortController(), timer = setTimeout(() => controller.abort(), timeout);
@@ -346,9 +450,13 @@
       if (model.busy || !validateLibrary(library) || model.library && library.generation <= model.library.generation) return false;
       adopt(library); changed(); return true;
     }
-    const nameOf = identity => {const key = keyOf(identity); return key ? names.get(key) ?? null : null;};
-    const has = type => [...names.keys()].some(key => key.startsWith(`["${type}"`));
-    const cancel = () => active?.abort();
+    const nameOf = identity => {
+      const key = keyOf(identity);
+      if (key && identity.type === 'wasm-function' && wasm.ready()) return wasm.nameOf(identity);
+      return key ? names.get(key) ?? null : null;
+    };
+    const has = type => type === 'wasm-function' && wasm.ready() ? wasm.any() : [...names.keys()].some(key => key.startsWith(`["${type}"`));
+    const cancel = () => {for (const controller of active) controller.abort(); following?.abort();};
     return {model, load, rename, observe, poll, nameOf, has, cancel, entries: () => [...names]};
   }
 
@@ -424,7 +532,7 @@
       input.value = current.base;
       const say = (message, kind = 'error') => {status.textContent = message; status.dataset.kind = kind;};
       if (!supported) say('Open the local app or browser development UI to save names.');
-      else if (['malformed', 'ambiguous'].includes(store.model.status)) say(store.model.message);
+      else if (target.identity.type !== 'wasm-function' && ['malformed', 'ambiguous'].includes(store.model.status)) say(store.model.message);
       input.addEventListener('keydown', event => {
         if (event.key === 'Escape') {event.preventDefault(); event.stopPropagation(); if (editor === current) close(true);}
         else if (event.key === 'Enter') event.stopPropagation();
@@ -434,7 +542,7 @@
         if (current.saving || editor !== current) return;
         if (!supported) {say('Open the local app or browser development UI to save names.'); return;}
         if (target.isCurrent && !target.isCurrent()) {say('This exact item is no longer retained or is now ambiguous. Nothing was saved.'); return;}
-        current.saving = true; input.readOnly = true; say('Saving to the local Analyst library…', 'pending');
+        current.saving = true; input.readOnly = true; say('Saving…', 'pending');
         const result = await store.rename(target.identity, input.value, current.base);
         current.saving = false; input.readOnly = false;
         if (editor !== current) return;

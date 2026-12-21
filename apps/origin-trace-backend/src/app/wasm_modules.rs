@@ -2,15 +2,18 @@
 //! and graphs, the readable view, module diffs, value flow, call sites and
 //! offline runs.
 
-use super::{App, CancelOnDrop, Query};
+use super::{
+    App, CancelOnDrop, Query,
+    response::{etag_json, tagged_json},
+};
 use crate::{
     error::{Error, Result},
-    request_har, validation, wasm, wasm_diff, wasm_graph, wasm_identification, wasm_pseudocode,
-    wasm_value_flow,
+    request_har, validation, wasm, wasm_annotations, wasm_diff, wasm_graph, wasm_identification,
+    wasm_pseudocode, wasm_value_flow,
 };
 use axum::{
     body::Body,
-    http::HeaderValue,
+    http::{HeaderMap, HeaderValue},
     response::{IntoResponse, Response},
 };
 use serde_json::{Value, json};
@@ -97,13 +100,96 @@ impl App {
             .insert("content-type", HeaderValue::from_static("application/json"));
         Ok(response)
     }
-    /// Reads the researcher Wasm names on a blocking thread: one `stat` while
-    /// the library is unchanged, a bounded reread when it changed.
+    /// Reads the researcher Wasm annotations on a blocking thread: a folder
+    /// listing and one `stat` per annotated module while nothing changed.
     pub(super) fn names_reader(
         &self,
-    ) -> impl Fn() -> Arc<crate::wasm_names::Names> + Send + 'static {
-        let (cache, store) = (self.wasm_names.clone(), self.workspace.clone());
-        move || cache.get(&store)
+    ) -> impl Fn() -> Arc<crate::wasm_annotations::Names> + Send + 'static {
+        let store = self.annotations.clone();
+        move || store.names()
+    }
+    /// Runs an annotation write. Writers of one module wait for each other, so
+    /// the wait holds no reader permit: a queue of them never stops a read.
+    pub(super) async fn annotate(
+        &self,
+        work: impl FnOnce(&crate::wasm_annotations::Store, &AtomicBool) -> Result<Value>
+        + Send
+        + 'static,
+    ) -> Result<Value> {
+        let store = self.annotations.clone();
+        let cancelled = Arc::new(AtomicBool::new(false));
+        let _cancel = CancelOnDrop(cancelled.clone());
+        tokio::task::spawn_blocking(move || work(&store, &cancelled))
+            .await
+            .map_err(|e| Error::new(500, e.to_string()))?
+    }
+    /// The annotated modules, or one module's names and comments in pages. The
+    /// list answers its last ETag from the same state the names cache keeps.
+    pub(super) async fn wasm_annotations_route(
+        &self,
+        raw_query: &str,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        let q = Query::new(raw_query);
+        q.only(
+            &[
+                "artifact_id",
+                "sha256",
+                "filter",
+                "after",
+                "limit",
+                "comments",
+            ],
+            &[],
+        )?;
+        let names = self.names_reader();
+        let (artifact, sha) = (q.one("artifact_id")?, q.one("sha256")?);
+        if artifact.is_some() && sha.is_some() {
+            return Err(Error::bad("artifact_id and sha256 are exclusive"));
+        }
+        if artifact.is_none() && sha.is_none() {
+            q.only(&[], &[])?;
+            let (document, etag) = self
+                .blocking(move || Ok(wasm_annotations::modules(&names())))
+                .await?;
+            return etag_json(document, headers, Some(etag));
+        }
+        let after = q
+            .one("after")?
+            .map(|text| {
+                text.parse::<u32>()
+                    .map_err(|_| Error::bad("after is a function index"))
+            })
+            .transpose()?;
+        let limit = q.number(
+            "limit",
+            Some(&wasm_annotations::PAGE_DEFAULT.to_string()),
+            32,
+            true,
+        )? as usize;
+        let comments = match q.one("comments")? {
+            None | Some("1") => true,
+            Some("0") => false,
+            Some(_) => return Err(Error::bad("comments is 0 or 1")),
+        };
+        let page = wasm_annotations::Query::new(q.one("filter")?, after, limit, comments)?;
+        let (artifact, sha) = (artifact.map(str::to_owned), sha.map(str::to_owned));
+        let root = self.options.artifacts.clone();
+        let document = self
+            .cancellable(move |cancelled| match (artifact, sha) {
+                (Some(id), _) => {
+                    let functions = wasm_graph::functions(&root, &id, cancelled)?;
+                    let source = wasm_annotations::Source::Module(&functions, &id);
+                    wasm_annotations::list(&names(), &source, &page)
+                }
+                (None, sha) => wasm_annotations::list(
+                    &names(),
+                    &wasm_annotations::Source::Digest(&sha.unwrap_or_default()),
+                    &page,
+                ),
+            })
+            .await?;
+        Ok(tagged_json(&document, headers, ""))
     }
     /// The readable lift is built as text, like the graph documents, and
     /// recomputed per window so nothing retains a whole function's lines.

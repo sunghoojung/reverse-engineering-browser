@@ -3,6 +3,7 @@
 //! with one child module per topic beside this file. The shared harness is in
 //! support.rs.
 mod agent_sessions;
+mod annotations_at_scale;
 mod debugger_observations;
 mod live_endpoint;
 mod native_debugger;

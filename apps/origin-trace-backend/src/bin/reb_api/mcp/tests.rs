@@ -2,7 +2,9 @@
 //! the tests share live here; each child module holds the tests of one topic.
 use super::super::{operations, read_only_eligible, specification};
 use super::call::call_tool;
-use super::content::{drop_keys, hidden_parameters, omit_content_fields, policy_keys};
+use super::content::{
+    drop_keys, hidden_parameters, omit_content_fields, policy_keys, researcher_text_key,
+};
 use super::guide::instructions;
 use super::listing::tools;
 use super::paging::{oversized, pin_pages, shrunk_pages};

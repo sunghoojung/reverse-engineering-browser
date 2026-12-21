@@ -57,6 +57,20 @@ fn rendered(lift: &Lift, line: &Line) -> String {
     text
 }
 
+/// The functions the window's lines call, in index order.
+pub(super) fn callees(lift: &Lift, line_offset: usize, count: usize) -> Vec<u32> {
+    let window = line_offset..line_offset + count;
+    let mut callees: Vec<u32> = lift
+        .calls
+        .iter()
+        .filter(|(line, _)| window.contains(&(*line as usize)))
+        .map(|(_, function)| *function)
+        .collect();
+    callees.sort_unstable();
+    callees.dedup();
+    callees
+}
+
 /// Fills the window's lines, text, callees and frames into `document`, and
 /// says whether frames around the window were left out.
 pub(super) fn window_document(
@@ -84,16 +98,7 @@ pub(super) fn window_document(
         ]));
     }
     let stop = line_offset + count;
-    let window = line_offset..stop;
-    let mut callees: Vec<u32> = lift
-        .calls
-        .iter()
-        .filter(|(line, _)| window.contains(&(*line as usize)))
-        .map(|(_, function)| *function)
-        .collect();
-    callees.sort_unstable();
-    callees.dedup();
-    let callees: Vec<Value> = callees
+    let callees: Vec<Value> = callees(lift, line_offset, count)
         .into_iter()
         .map(|index| {
             let (name, source) = display_name(names, index);

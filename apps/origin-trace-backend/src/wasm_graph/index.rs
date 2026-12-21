@@ -1,8 +1,9 @@
 //! The function index: each defined function's body range, type, export
 //! and name-section names, read without decoding any instruction.
-use super::{MAX_NAME_BYTES, artifact, bad};
+use super::{Artifact, MAX_NAME_BYTES, artifact, bad};
 use crate::{
     error::{Error, Result, check_cancelled},
+    wasm_annotations::Names,
     wasm_names,
 };
 use std::{fmt::Write as _, path::Path, sync::atomic::AtomicBool};
@@ -16,82 +17,63 @@ struct Row {
     ty: u32,
 }
 
+/// A module's functions as the index document lists them.
+pub(crate) struct Functions {
+    artifact: Artifact,
+    pub(crate) imported: u32,
+    types: Vec<u32>,
+    rows: Vec<Row>,
+    names: Vec<(u32, String)>,
+    exports: Vec<(u32, String)>,
+    omissions: Vec<String>,
+}
+impl Functions {
+    pub(crate) fn sha256(&self) -> Option<&str> {
+        self.artifact.sha256.as_str()
+    }
+    pub(crate) fn defined(&self) -> usize {
+        self.rows.len()
+    }
+    /// The whole index space, imports included.
+    pub(crate) fn total(&self) -> u64 {
+        u64::from(self.imported) + self.types.len() as u64
+    }
+    /// The byte range of a defined function's body.
+    pub(crate) fn range(&self, function: u32) -> Option<(usize, usize)> {
+        let row = self
+            .rows
+            .get(function.checked_sub(self.imported)? as usize)?;
+        Some((row.start, row.end))
+    }
+    /// The module's own names: the name section's, else an export's.
+    pub(crate) fn module_names(&self) -> std::collections::HashMap<u32, &str> {
+        self.exports
+            .iter()
+            .chain(&self.names)
+            .map(|(index, name)| (*index, name.as_str()))
+            .collect()
+    }
+}
+
 /// The function list with the researcher names of this module's functions as
 /// an `analyst_names` member beside the name-section `names`.
 pub(crate) fn function_index_named(
     root: &Path,
     id: &str,
-    analyst: Option<&wasm_names::Names>,
+    analyst: Option<&Names>,
     cancelled: &AtomicBool,
 ) -> Result<String> {
-    let artifact = artifact(root, id)?;
-    let mut imported = 0u32;
-    let mut types = Vec::new();
-    let mut rows: Vec<Row> = Vec::new();
-    let mut names: Vec<(u32, String)> = Vec::new();
-    let mut exports: Vec<(u32, String)> = Vec::new();
-    let mut omissions: Vec<String> = Vec::new();
-    let mut ended = false;
-    for payload in Parser::new(0).parse_all(&artifact.bytes) {
-        check_cancelled(cancelled, "WASM function index")?;
-        let payload = payload.map_err(bad)?;
-        match payload {
-            Payload::Version { num: 1, .. } | Payload::Version { .. } => {}
-            Payload::ImportSection(reader) => {
-                for import in reader.into_iter() {
-                    if matches!(import.map_err(bad)?.ty, wasmparser::TypeRef::Func(_)) {
-                        imported += 1;
-                    }
-                }
-            }
-            Payload::FunctionSection(reader) => {
-                for ty in reader {
-                    types.push(ty.map_err(bad)?);
-                }
-            }
-            Payload::ExportSection(reader) => {
-                for export in reader {
-                    let export = export.map_err(bad)?;
-                    if export.kind == ExternalKind::Func {
-                        exports.push((export.index, bounded_name(export.name)));
-                    }
-                }
-            }
-            Payload::CodeSectionEntry(body) => {
-                let range = body.range();
-                let ty = types
-                    .get(rows.len())
-                    .copied()
-                    .ok_or_else(|| Error::protocol("WASM function declaration is unavailable"))?;
-                rows.push(Row {
-                    start: range.start,
-                    end: range.end,
-                    ty,
-                });
-            }
-            Payload::CustomSection(reader) => {
-                if let KnownCustom::Name(section) = reader.as_known() {
-                    for subsection in section {
-                        // A name section is advisory; a malformed one never
-                        // fails an index built from the code section.
-                        if let Ok(Name::Function(map)) = subsection {
-                            for naming in map.into_iter().flatten() {
-                                names.push((naming.index, bounded_name(naming.name)));
-                            }
-                        }
-                    }
-                }
-            }
-            Payload::End(_) => ended = true,
-            _ => {}
-        }
-    }
-    if !ended {
-        omissions.push("Module traversal stopped before its end.".into());
-    }
-    if rows.is_empty() {
-        omissions.push("This module declares no function bodies.".into());
-    }
+    let functions = functions(root, id, cancelled)?;
+    let total = functions.total();
+    let Functions {
+        artifact,
+        imported,
+        types,
+        rows,
+        names,
+        exports,
+        omissions,
+    } = functions;
     let mut out = String::with_capacity(rows.len() * 24 + 1024);
     out.push_str("{\"schema\":\"wasm-function-index-v1\",\"artifact_id\":");
     out.push_str(&serde_json::to_string(&artifact.artifact_id).expect("JSON value"));
@@ -161,12 +143,90 @@ pub(crate) fn function_index_named(
     Ok(match (analyst, artifact.sha256.as_str()) {
         (Some(names), Some(sha)) => wasm_names::append_members(
             out,
-            &[(
-                "analyst_names",
-                names.module_member(sha, u64::from(imported) + types.len() as u64),
-            )],
+            &[("analyst_names", names.module_member(sha, total, &[]))],
         ),
         _ => out,
+    })
+}
+
+/// Lists the functions of one module without decoding an instruction.
+pub(crate) fn functions(root: &Path, id: &str, cancelled: &AtomicBool) -> Result<Functions> {
+    let artifact = artifact(root, id)?;
+    let mut imported = 0u32;
+    let mut types = Vec::new();
+    let mut rows: Vec<Row> = Vec::new();
+    let mut names: Vec<(u32, String)> = Vec::new();
+    let mut exports: Vec<(u32, String)> = Vec::new();
+    let mut omissions: Vec<String> = Vec::new();
+    let mut ended = false;
+    for payload in Parser::new(0).parse_all(&artifact.bytes) {
+        check_cancelled(cancelled, "WASM function index")?;
+        let payload = payload.map_err(bad)?;
+        match payload {
+            Payload::Version { num: 1, .. } | Payload::Version { .. } => {}
+            Payload::ImportSection(reader) => {
+                for import in reader.into_iter() {
+                    if matches!(import.map_err(bad)?.ty, wasmparser::TypeRef::Func(_)) {
+                        imported += 1;
+                    }
+                }
+            }
+            Payload::FunctionSection(reader) => {
+                for ty in reader {
+                    types.push(ty.map_err(bad)?);
+                }
+            }
+            Payload::ExportSection(reader) => {
+                for export in reader {
+                    let export = export.map_err(bad)?;
+                    if export.kind == ExternalKind::Func {
+                        exports.push((export.index, bounded_name(export.name)));
+                    }
+                }
+            }
+            Payload::CodeSectionEntry(body) => {
+                let range = body.range();
+                let ty = types
+                    .get(rows.len())
+                    .copied()
+                    .ok_or_else(|| Error::protocol("WASM function declaration is unavailable"))?;
+                rows.push(Row {
+                    start: range.start,
+                    end: range.end,
+                    ty,
+                });
+            }
+            Payload::CustomSection(reader) => {
+                if let KnownCustom::Name(section) = reader.as_known() {
+                    for subsection in section {
+                        // A name section is advisory; a malformed one never
+                        // fails an index built from the code section.
+                        if let Ok(Name::Function(map)) = subsection {
+                            for naming in map.into_iter().flatten() {
+                                names.push((naming.index, bounded_name(naming.name)));
+                            }
+                        }
+                    }
+                }
+            }
+            Payload::End(_) => ended = true,
+            _ => {}
+        }
+    }
+    if !ended {
+        omissions.push("Module traversal stopped before its end.".into());
+    }
+    if rows.is_empty() {
+        omissions.push("This module declares no function bodies.".into());
+    }
+    Ok(Functions {
+        artifact,
+        imported,
+        types,
+        rows,
+        names,
+        exports,
+        omissions,
     })
 }
 

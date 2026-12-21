@@ -5,6 +5,12 @@ regenerated. The tracked overlay and patches are the deliverable; an edited
 `browser/worktree` is not. Commands below are a procedure for an authorized
 maintenance task, not permission to start a large download or upgrade.
 
+`python3 tools/check-brave-currency.py --target <tag>` replays every patch on the
+upstream files of a Brave release without a checkout and names the files that
+need work, so run it first. It proves neither a compile nor behavior.
+[Parity with the official Brave](../../../../docs/development/brave-parity.md)
+gives the cadence and the check to run after a build.
+
 ## Choose and record a compatible baseline
 
 1. Start a dedicated project branch. Record current project SHA, three pins,

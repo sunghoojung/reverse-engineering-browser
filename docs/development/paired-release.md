@@ -457,3 +457,15 @@ resources, survives ZIP extraction and moving the app, and changes with any
 rebuild, so `prepare-release-brave.sh` compares it with the extracted app. The
 release workflow runs the live-session startup XCUITest with an unsigned fake
 browser and the native V8 switches off, because the fake contains no V8.
+
+## Building from current main
+
+The build-day runbook above describes the v0.6.0 build. A build from `main`
+after 2026-12-21 differs in three ways:
+
+- The patch stacks hold 28 Brave, 60 Chromium and 38 V8 patches.
+- `build-brave-distribution.sh` passes `dcheck_always_on:false`, so the
+  distributed browser has no Chromium debug checks. Code that is only used in a
+  check must still compile without it.
+- That argument changes the compiler command lines, so the first such build
+  finds nothing in the compiler cache. Plan for the time of a cold build.

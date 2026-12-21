@@ -34,6 +34,7 @@ class Site:
 
 def _recorded(session: Session, modules: dict[str, dict]) -> list[Site]:
     listing = session.read("the recording", "list_recording_streams")
+    session.recorded = bool((listing or {}).get("recorded"))
     found = []
     for stream in (listing or {}).get("streams", []):
         number = str(stream["stream"])

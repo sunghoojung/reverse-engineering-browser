@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from urllib.parse import urlsplit
 
 from .mcp import Client, Refused, omitted
 
@@ -16,10 +17,10 @@ class NotAuthorized(Exception):
 class Session:
     """Reads through one connection. `missing` says what an answer lacks, and why."""
 
-    def __init__(self, client: Client):
-        self.client = client
+    def __init__(self, client: Client, authorized: set[str] = frozenset()):
+        self.client, self.authorized = client, authorized
         self.missing: list[str] = []
-        self.digests: dict[str, str] = {}
+        self.recorded = False       # the session has a recording, whole or not
 
     def miss(self, what: str, why: str) -> None:
         line = f"{what}: {why}"
@@ -35,14 +36,48 @@ class Session:
                       else error.message)
             return None
 
-    def check_scope(self, authorized: set[str]) -> None:
+    def allowed(self, host: str) -> bool:
+        """This machine, or a host the caller named, with or without its port."""
+        return bool(LOOPBACK.match(host)) or host.rsplit(":", 1)[0] in self.authorized or host in self.authorized
+
+    def check_origin(self, origin: object) -> None:
+        """Refuses to act in a page of a machine nobody named, whatever the session recorded about it."""
+        parts = urlsplit(origin if isinstance(origin, str) else "")
+        if parts.scheme not in ("http", "https") or "@" in parts.netloc or not self.allowed(parts.netloc):
+            raise NotAuthorized(f"the open page is at {origin or 'no address'}. Running code in it needs the owner's "
+                                "authorization; name its host with --authorized")
+
+    def check_scope(self) -> None:
         """Refuses a session that holds requests to machines nobody named."""
         domains = self.client.call("get_requests", limit=1)["facets"]["domains"]
         others = sorted(name for name in (row["domain"] for row in domains)
-                        if name != "unknown" and not LOOPBACK.match(name) and name.split(":")[0] not in authorized)
+                        if name != "unknown" and not self.allowed(name))
         if others:
             raise NotAuthorized("this session holds requests to " + ", ".join(others[:8])
                                 + ". Reading it needs the owner's authorization; name each host with --authorized")
+
+    def requests(self, query: str, most: int) -> tuple[list[dict], int]:
+        """The first `most` requests a Traffic query matches, and how many it matches in all."""
+        rows, matching, limit, more = [], 0, 200, {}
+        while len(rows) < most:
+            try:
+                page = self.client.call("get_requests", q=query, offset=str(len(rows)),
+                                        limit=min(limit, most - len(rows)), **more)
+            except Refused as error:
+                if error.kind == "oversized" and limit > 1:
+                    limit //= 2
+                    continue
+                self.miss(f"requests of {query}", error.message)
+                break
+            rows += page["requests"]
+            matching, more = page["matching"], {"through": str(page["through"])}
+            if not page["index"]["complete"]:
+                self.miss(f"some requests of {query}", "the request index is still being built; run this again")
+            if not page["requests"] or len(rows) >= matching:
+                break
+        if len(rows) < matching:
+            self.miss(f"{matching - len(rows)} of {matching} requests of {query}", "raise --requests")
+        return rows, max(matching, len(rows))
 
     def pages(self, what: str, tool: str, key: str, /, **filters) -> list[dict]:
         """Every record a filter admits, oldest first. A page too large to pass is asked for again smaller."""

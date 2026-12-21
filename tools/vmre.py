@@ -19,9 +19,6 @@ import argparse
 from pathlib import Path
 import sys
 
-if sys.version_info < (3, 10):  # noqa: UP036  (the system Python of macOS is 3.9)
-    sys.exit("UNAVAILABLE: vmre needs Python 3.10 or newer")
-
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from vmre_kit.mcp import LEVELS, ROOT, TARGET, Client, McpError  # noqa: E402
@@ -44,6 +41,8 @@ def main() -> int:
     parser.add_argument("--characters", type=int, default=4000, help="how much of the folded steps to print")
     parser.add_argument("--steps", type=int, default=20_000, help="how many steps to read")
     parser.add_argument("--programs", type=int, default=12, help="how many programs to print")
+    parser.add_argument("--requests", type=int, default=2000, help="how many requests of each method scan reads")
+    parser.add_argument("--rows", type=int, default=8, help="how many paths, bodies and interpreters scan prints")
     parser.add_argument("--seconds", type=float, default=7, help="how long inputs watches")
     parser.add_argument("--confirm-page-code", action="store_true", help="inputs: running code in this page is authorized")
     parser.add_argument("--carry", action="store_true", help="builds: copy the names instead of a dry run")
@@ -55,18 +54,23 @@ def main() -> int:
         print(f"UNAVAILABLE: no opcode table at {args.opcodes}", file=sys.stderr)
         return 2
     endpoint = ["--endpoint-file", args.endpoint_file] if args.endpoint_file else ["--base-url", args.base_url]
-    options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.seconds,
-                      args.confirm_page_code, args.carry)
+    options = Options(args.recipes.resolve(), args.opcodes, args.characters, args.steps, args.programs, args.requests,
+                      args.rows, args.seconds, args.confirm_page_code, args.carry)
     try:
         with Client(args.reb_api, endpoint, ["--permission", args.permission]) as client:
-            session = Session(client)
+            session = Session(client, set(args.authorized))
             try:
-                run(session, args.verb, options, set(args.authorized))
+                run(session, args.verb, options)
                 failed = None
             except (Failed, NotAuthorized, ValueError) as error:
                 failed = error
     except McpError as error:
         print(f"ERROR: {error}", file=sys.stderr)
+        return 2
+    except (KeyError, TypeError, AttributeError, IndexError) as error:
+        # The shape is wrong, so nothing printed so far is the whole answer.
+        print(f"ERROR: an answer of the backend has another shape than its contract: {type(error).__name__}: {error}",
+              file=sys.stderr)
         return 2
     for line in session.missing:
         print(f"NOT READ: {line}")

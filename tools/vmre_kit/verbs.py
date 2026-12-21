@@ -24,6 +24,8 @@ class Options:
     characters: int = 4000
     steps: int = 20_000
     programs: int = 12
+    requests: int = 2000
+    rows: int = 8
     seconds: float = 7
     confirm_page_code: bool = False
     carry: bool = False
@@ -51,12 +53,25 @@ def _stack(session: Session, row: dict) -> tuple[str | None, list[dict]]:
     return " <- ".join(parts) or None, wasm
 
 
-def _senders(session: Session) -> list[dict]:
-    rows = []
+def _senders(session: Session, most: int) -> tuple[list[dict], int]:
+    """Requests that send data, at most `most` of each method, and how many there are."""
+    rows, total = [], 0
     for method in ("POST", "PUT"):
-        page = session.read(f"{method} requests", "get_requests", q=f"method:{method}", limit=200)
-        rows += (page or {}).get("requests", [])
-    return rows
+        found, matching = session.requests(f"method:{method}", most)
+        rows, total = rows + found, total + matching
+    return rows, total
+
+
+def _shown(items: list, options: Options, what: str) -> list:
+    """The first `--rows` of a list. The rest is announced, never dropped in silence."""
+    if len(items) > options.rows:
+        print(f"  {what}: {options.rows} of {len(items)} shown; raise --rows for the rest")
+    return items[:options.rows]
+
+
+def _none(session: Session) -> str:
+    return ("the recording shows no interpreter so far; see what was not read" if session.recorded and session.missing
+            else "the recording shows no interpreter" if session.recorded else "the session holds no recording and no samples")
 
 
 def recipe_path(options: Options, sha256: str) -> Path:
@@ -66,22 +81,23 @@ def recipe_path(options: Options, sha256: str) -> Path:
 def scan(session: Session, options: Options) -> None:
     """What the page sends, from where, and which code interprets."""
     grouped: dict[tuple, list[dict]] = {}
-    for row in _senders(session):
+    rows, total = _senders(session, options.requests)
+    for row in rows:
         grouped.setdefault((row["method"], row["path"] if isinstance(row["path"], str) else None), []).append(row)
-    print(f"{sum(map(len, grouped.values()))} requests that send data")
-    for (method, path), rows in list(grouped.items())[:8]:
+    print(f"{total} requests that send data" + (f"; the first {len(rows)} are grouped here" if len(rows) < total else ""))
+    for (method, path), rows in _shown(list(grouped.items()), options, "paths"):
         stack, wasm = _stack(session, rows[-1])
         print(f"  {method} {path or '(path not recorded)'}  x{len(rows)}\n    from: {stack or 'not recorded'}")
         if wasm:
             print(f"    innermost Wasm frame: function {wasm[0]['function_index']} at byte {wasm[0]['module_offset']}")
-    for body in session.artifacts("request_body")[-3:]:
+    for body in _shown(session.artifacts("request_body")[::-1], options, "request bodies, newest first"):
         text = session.content("request bodies", body["artifact_id"], "utf-8", body["byte_size"], 240)
         if text is None:
             break
-        print("  body:", text)
+        print("  body:", text + (f" ... ({body['byte_size']} bytes)" if body["byte_size"] > 240 else ""))
     found = machine.sites(session)
-    print("interpreters, likeliest first" if found else "no interpreter: the session holds no recording and no samples")
-    for site in found[:5]:
+    print("interpreters, likeliest first" if found else f"no interpreter: {_none(session)}")
+    for site in _shown(found, options, "interpreters"):
         names = session.names(site.artifact) if site.artifact else {}
         note = f" ({names[site.function]})" if site.function in names else ""
         print(f"  {site.label}{note} of artifact {site.artifact or '(module not stored)'}: "
@@ -105,7 +121,7 @@ def recipe(session: Session, options: Options) -> None:
     if not slots or not locals_only:
         raise Failed(f"{site.label} keeps its counter at {how.frame}+{how.slot}, but where the program starts "
                      "was not found; write the recipe by hand")
-    senders = _senders(session)
+    senders = _senders(session, options.requests)[0]
     calls = [frame["module_offset"] for frame in (_stack(session, senders[-1])[1][:1] if senders else [])]
 
     def chain(tail: int) -> dict:
@@ -131,7 +147,7 @@ def program(session: Session, options: Options) -> None:
     table = bytecode.opcode_table(options.opcodes) if options.opcodes else None
     found = machine.sites(session)
     if not found:
-        session.miss("the handler order", "the session holds no recording and no samples")
+        session.miss("the handler order", _none(session))
     else:
         site = found[0]
         runs, whole = machine.steps(session, site, options.steps)
@@ -185,7 +201,10 @@ def inputs(session: Session, options: Options) -> None:
     properties. No cookie, token or form value is read."""
     needed = {"get_native_console", "native_console_action"}
     if not needed <= session.client.tools:
-        raise Failed("this permission level cannot use the page's Console; it needs --permission ask or higher")
+        raise Failed("this permission level cannot use the page's Console; it needs --permission full")
+    # Asked first: at a level that withholds the result the page would be reloaded for nothing.
+    if not session.client.call("get_session_context")["mcp_admission"]["content_reads"]:
+        raise Failed("this permission level withholds what the Console returns; it needs --permission full")
     if not options.confirm_page_code:
         raise Failed("this reloads the page and runs code in it; pass --confirm-page-code when that is authorized")
     call = session.client.call
@@ -197,6 +216,7 @@ def inputs(session: Session, options: Options) -> None:
     if len(before) != 1:
         raise Failed("open exactly one page in the session first")
     old, origin = next((key, target["origin"]) for key, target in before.items())
+    session.check_origin(origin)
 
     def act(**body) -> dict:
         return call("native_console_action", body=body)
@@ -212,6 +232,9 @@ def inputs(session: Session, options: Options) -> None:
     deadline = time.monotonic() + 15
     while True:
         listing, now = tops()
+        for key, target in now.items():
+            if key not in before:
+                session.check_origin(target["origin"])      # it may have gone somewhere else
         fresh = next((key for key, target in now.items() if key not in before and target["origin"] == origin), None)
         if fresh:
             break
@@ -249,6 +272,9 @@ def builds(session: Session, options: Options) -> None:
         counts = noted[artifact["artifact_id"]]
         print(f"artifact {artifact['artifact_id']}: {artifact['byte_size']} bytes, "
               f"{counts.get('named', '?')} named, {counts.get('commented', '?')} commented")
+    if not modules:
+        print("no Wasm module was captured")
+        return
     if len(modules) < 2:
         print("one module only, so there is no other build to compare with")
         return
@@ -279,9 +305,9 @@ def builds(session: Session, options: Options) -> None:
 VERBS = {"scan": scan, "recipe": recipe, "program": program, "inputs": inputs, "builds": builds}
 
 
-def run(session: Session, verb: str, options: Options, authorized: set[str]) -> None:
+def run(session: Session, verb: str, options: Options) -> None:
     try:
-        session.check_scope(authorized)
+        session.check_scope()
         VERBS[verb](session, options)
     except Refused as error:
         raise Failed(str(error)) from error

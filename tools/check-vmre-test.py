@@ -9,6 +9,7 @@ browser writes them. No browser runs.
 from __future__ import annotations
 
 import contextlib
+import importlib.util
 import io
 import json
 from pathlib import Path
@@ -16,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 from agent_swarm import owned_vm
 from agent_swarm.backend import Backend
@@ -93,9 +95,83 @@ class Pure(unittest.TestCase):
                                            {"domain": "owned.example:443"}]}}
         session = Session(Overlay({"get_requests": requests}))
         with self.assertRaisesRegex(NotAuthorized, "owned.example:443"):
-            verbs.run(session, "scan", verbs.Options(Path("unused")), set())
+            verbs.run(session, "scan", verbs.Options(Path("unused")))
         self.assertEqual([tool for tool, _ in session.client.calls], ["get_requests"])
-        session.check_scope({"owned.example"})
+        Session(session.client, {"owned.example"}).check_scope()
+
+    def test_scan_says_what_it_did_not_show(self) -> None:
+        def requests(q="", offset="0", limit="50", **_):
+            offset, limit = int(offset), int(limit)
+            total = 5000 if q == "method:POST" else 0
+            return {"facets": {"domains": []}, "matching": total, "through": 9, "index": {"complete": True}, "requests": [
+                {"id": f"R{row}", "method": "POST", "path": f"/{row % 20}"}
+                for row in range(offset, min(total, offset + limit))]}
+        session = Session(Overlay({
+            "get_requests": requests, "get_request_stack": lambda **_: {"frames": []},
+            "get_artifacts": lambda **_: {"artifacts": [], "query": {"limited": False, "budget_exhausted": False}},
+            "get_events": lambda **_: {"events": [], "query": {"limited": False, "budget_exhausted": False}},
+            "list_recording_streams": lambda **_: {"recorded": True, "streams": [{"stream": 1}]},
+            "get_recording_dispatchers": lambda **_: {"complete": False, "index": {"error": None}, "dispatchers": []}}))
+        text = captured(lambda: verbs.scan(session, verbs.Options(Path("unused"), requests=300)))
+        self.assertIn("5000 requests that send data; the first 300 are grouped here", text)
+        self.assertIn("paths: 8 of 20 shown", text)
+        self.assertIn("no interpreter: the recording shows no interpreter so far", text)
+        self.assertIn("4700 of 5000 requests of method:POST: raise --requests", session.missing)
+        self.assertIn("part of stream 1: the index is still being built", session.missing)
+        whole = Session(session.client)
+        text = captured(lambda: verbs.scan(whole, verbs.Options(Path("unused"), requests=9000, rows=99)))
+        self.assertIn("5000 requests that send data\n", text)
+        self.assertNotIn("shown", text)
+
+    def test_builds_without_a_module_says_so(self) -> None:
+        session = Session(Overlay({"get_artifacts": lambda **_: {
+            "artifacts": [], "query": {"limited": False, "budget_exhausted": False}}}))
+        self.assertEqual(captured(lambda: verbs.builds(session, verbs.Options(Path("unused")))),
+                         "no Wasm module was captured\n")
+
+    def test_a_malformed_answer_is_an_error_and_no_traceback(self) -> None:
+        spec = importlib.util.spec_from_file_location("vmre_tool", TOOL)
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        for answer in ({}, []):
+            client = mock.MagicMock()
+            client.__enter__.return_value = Overlay({"get_requests": lambda answer=answer, **_: answer})
+            errors = io.StringIO()
+            with mock.patch.object(tool, "Client", return_value=client), contextlib.redirect_stderr(errors), \
+                    mock.patch.object(sys, "argv", ["vmre.py", "scan", "--base-url", "x", "--reb-api", str(TOOL)]):
+                self.assertEqual(tool.main(), 2)
+            self.assertIn("another shape than its contract", errors.getvalue())
+
+    def test_inputs_never_acts_in_a_page_nobody_named(self) -> None:
+        for before, after, named, sources in (
+                ("https://not-named.example", None, set(), 0), ("null", None, {"null"}, 0),
+                ("https://127.0.0.1@not-named.example", None, {"127.0.0.1"}, 0),
+                ("https://named.example:8443", "https://not-named.example", {"named.example"}, 1)):
+            session = self.console(before, after or before, named)
+            options = verbs.Options(Path("unused"), seconds=0, confirm_page_code=True)
+            with self.assertRaisesRegex(NotAuthorized, "--authorized"):
+                verbs.inputs(session, options)
+            ran = [body["body"]["source"] for tool, body in session.client.calls
+                   if body.get("body", {}).get("action") == "evaluate"]
+            self.assertEqual(len(ran), sources, before)
+
+    def console(self, before: str, after: str, named: set, content: bool = True) -> Session:
+        reloaded = []
+
+        def act(body):
+            reloaded.extend([1] if "reload" in body.get("source", "") else [])
+            return {"session_id": "s"}
+        return Session(Overlay({
+            "get_session_context": lambda **_: {"mcp_admission": {"content_reads": content}},
+            "get_native_console": lambda **_: {"binding_id": "b", "targets": [
+                {"id": "new" if reloaded else "old", "frame": "top", "origin": after if reloaded else before}]},
+            "native_console_action": act}), named)
+
+    def test_inputs_wants_a_level_that_shows_the_result(self) -> None:
+        session = self.console("http://127.0.0.1:1", "http://127.0.0.1:1", set(), content=False)
+        with self.assertRaisesRegex(verbs.Failed, "--permission full"):
+            verbs.inputs(session, verbs.Options(Path("unused"), confirm_page_code=True))
+        self.assertEqual([tool for tool, _ in session.client.calls], ["get_session_context"])
 
     def test_inputs_asks_first_and_reads_the_new_document(self) -> None:
         reloaded = []
@@ -117,10 +193,11 @@ class Pure(unittest.TestCase):
         blind = Session(Overlay({}))
         with self.assertRaisesRegex(verbs.Failed, "permission"):
             verbs.inputs(blind, options)
-        session = Session(Overlay({"get_native_console": listing, "native_console_action": act}))
+        session = Session(Overlay({"get_native_console": listing, "native_console_action": act, "get_session_context":
+                                   lambda **_: {"mcp_admission": {"content_reads": True}}}))
         with self.assertRaisesRegex(verbs.Failed, "--confirm-page-code"):
             verbs.inputs(session, options)
-        self.assertEqual(session.client.calls, [])
+        self.assertEqual([tool for tool, _ in session.client.calls], ["get_session_context"])
         options.confirm_page_code = True
         text = captured(lambda: verbs.inputs(session, options))
         self.assertEqual(reloaded, ["old"])
@@ -154,7 +231,7 @@ class OnASession(unittest.TestCase):
         done = self.tool("scan")
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertRegex(done.stdout, rf"function {self.builds[0].run} at byte \d+ of artifact 1: "
-                                      rf"{self.facts['dispatches']} steps, 38 handlers, from recording\n")
+                                      rf"{self.facts['dispatches']} steps, {len(self.builds[0].handlers) - len(owned_vm.never_run())} handlers, from recording\n")
 
     def test_program_reads_what_the_level_allows(self) -> None:
         full = self.tool("program", "--permission", "full")

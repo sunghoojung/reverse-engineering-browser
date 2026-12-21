@@ -357,7 +357,7 @@ A walk that hits the 64-frame bound is flagged as truncated.
 | Armed functions | every one whose script lives | entries of collected scripts are dropped; no loss |
 | Activation IDs per isolate | 2^30 - 1 | one coalesced `gap` (`native_js_dispatch_ids_exhausted`) per thread and configuration |
 | Script bindings cached per epoch | 64 | the oldest is evicted and rehashed on demand; no loss |
-| Renderer ring | 8,192 records | existing visible drop counter and a missing site ordinal |
+| Renderer ring | 8,192 records | existing visible drop counter, and a missing site ordinal if the thread records that site again |
 
 Every refusal of an admitted sample before the ring (emitter rejected,
 invalid record) is one coalesced gap per thread, configuration and reason. A

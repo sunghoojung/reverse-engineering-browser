@@ -31,10 +31,21 @@ an armed script is not performance-neutral.
 
 With Chromium patch `0073` the same site file arms every isolate of a renderer.
 An older browser, v0.6.0 included, installs the V8 callbacks for the main
-thread only: its workers record nothing and nothing says so. Only a worklet that
-runs on the main thread, such as a paint worklet, is refused there as input.
+thread only: its workers leave no record and no gap. The launcher looks in the
+browser for the realms it knows, prints `js_dispatch_workers=on`,
+`browser_unsupported` or `unknown` in its switch line, and has the session
+summary report `js_dispatch_workers_unsupported` or `js_dispatch_workers_unknown`.
+Only a worklet that runs on the main thread, such as a paint worklet, is refused
+by an older browser as input.
 
-| Realm | Recorded | `frame_id` of the record | Owner (offset 80) |
+**No worker kind has been observed yet.** No browser has been built with patch
+`0073`, so the table says what the code is written to do, not what was seen. V8
+cctests cover isolates on their own threads, and host tests cover the renderer
+sink and the Blink header; the patch itself has never been compiled. The first
+real run that settles each row is in the
+[paired release checks](../docs/development/paired-release.md).
+
+| Realm | Written to record | `frame_id` of the record | Owner (offset 80) |
 | --- | --- | --- | --- |
 | Document | yes | its frame | 0 |
 | Dedicated worker, nested ones, blob, data and module ones | yes | the worker's own context | the document or worker that created it |
@@ -53,7 +64,13 @@ and is a script of its own, with its own text and sites.
   in it. Scope both by session, process, thread and `frame_id`. The system can
   give an ended worker's thread ID to a later one.
 - Site ordinals and the gaps below are counted by each thread for itself, so a
-  missing ordinal says which thread lost the record.
+  missing ordinal says which thread lost the record, but only when that thread
+  recorded the same site again afterwards. What a thread lost after its last
+  record of a site, such as a worker that ends while the ring is full, leaves no
+  missing ordinal: it is only in the ring's drop counter, which counts for the
+  whole renderer process and names no thread. So the missing ordinals can add up
+  to less than the counter, and a worker whose records end is not thereby known
+  to have stopped dispatching.
 - A site the worker compiled before the configuration arrived is reported at
   that isolate's next compile. A worker that compiles nothing more never
   reports it. A document has the same limit.
@@ -154,7 +171,7 @@ counts take about 1.1 KiB, allocated at a thread's first armed dispatch or gap.
 | Record invalid, or its context has no identity above | one `gap`, `native_js_dispatch_input_unavailable` |
 | Armed after its function was compiled | one `gap`, `native_js_dispatch_site_<n>_compiled_before_arming` (`n` is the slot, 0 to 255), per slot |
 | V8 used every activation ID of the isolate | one `gap`, `native_js_dispatch_ids_exhausted` |
-| Renderer ring full | the ring's existing drop counter, and a missing site ordinal |
+| Renderer ring full | the ring's existing drop counter, and a missing site ordinal if the thread records that site again (see [Workers](#workers)) |
 
 Gaps are `vm` category events whose payload is the reason text. Renderers from
 earlier builds also wrote `native_js_dispatch_budget_incomplete` (256 per

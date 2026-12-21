@@ -867,6 +867,11 @@ compiles it against the patched public V8 header with
 `-Wunsafe-buffer-usage` as an error (`tools/check-native-host-label.py`), since
 no Chromium build runs in CI.
 
+V8 patch `0033` adds only tests, `test-reb-replay-values`: they replay the
+recording of a small guest VM in JavaScript or Wasm and read its state at every
+dispatch through V8's debug interface, while the replay writes the same stream
+again. See [reading values from a replay](../../../docs/product/value-replay-v1.md).
+
 V8 patch `0035` adds only cctests (`test-reb-light-recording`). They ask whether
 the outside inputs can be recorded without the control-flow words while
 Sparkplug, Maglev and TurboFan run, so that a later replay adds the rest. Each

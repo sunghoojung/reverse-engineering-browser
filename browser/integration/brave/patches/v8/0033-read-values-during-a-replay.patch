@@ -1,0 +1,977 @@
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index e2a2748..2728ed1 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -152,6 +152,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-random-number-generator.cc",
+     "test-reb-js-recording.cc",
+     "test-reb-recording.cc",
++    "test-reb-replay-values.cc",
+     "test-regexp.cc",
+     "test-sampler-api.cc",
+     "test-shared-strings.cc",
+diff --git a/test/cctest/test-reb-replay-values.cc b/test/cctest/test-reb-replay-values.cc
+new file mode 100644
+index 0000000..cdc0d5c
+--- /dev/null
++++ b/test/cctest/test-reb-replay-values.cc
+@@ -0,0 +1,959 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// Reading values during a replay.
++//
++// A recording (protocol/native-recording-stream-v1.md) holds every decision and
++// every outside input of a run and none of its values. These tests record a
++// small virtual machine that runs in page code, run it again from the recording
++// alone, and read the state of the guest at every dispatch of the second run.
++// The second run must write the recording again, word for word, or what was
++// read is not the state of the first.
++//
++// The reader is V8's own debug interface: a breakpoint at the dispatch, set
++// when the script is compiled. A breakpoint sits in a copy of the bytecode, so
++// neither the source nor the stream changes. A page could time the pauses in a
++// live run; in a replay every clock answer comes from the recording. Values are
++// read from the frame and the heap with V8's internal accessors and not with
++// the V8 API: an API read of an object is a crossing, which the stream records,
++// and it could run a getter of the page.
++
++#include "test/cctest/cctest.h"
++
++// The replayer is in the test file of the outside inputs, inside an unnamed
++// namespace. This file takes it from there with the tests of that file left
++// unregistered, so that there is one replayer and not two.
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
++#include "test/cctest/test-reb-host-inputs.cc"
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name)                                        \
++  static void Test##Name();                                             \
++  CcTest register_test_##Name(Test##Name, __FILE__, #Name, true, false, \
++                              nullptr, nullptr);                        \
++  static void Test##Name()
++
++#include <functional>
++#include <optional>
++#include <random>
++
++#include "src/debug/debug-frames.h"
++#include "src/debug/debug-interface.h"
++#include "src/debug/debug-scope-info.h"
++#include "src/debug/debug-scopes.h"
++#include "src/debug/debug.h"
++#include "src/execution/frames-inl.h"
++#include "src/objects/contexts-inl.h"
++#include "src/objects/js-array-buffer-inl.h"
++#include "src/objects/js-array-inl.h"
++#include "src/objects/keys.h"
++#include "src/objects/lookup-inl.h"
++#include "src/objects/objects-inl.h"
++
++#if V8_ENABLE_WEBASSEMBLY
++#include "src/wasm/wasm-debug.h"
++#include "src/wasm/wasm-objects-inl.h"
++#include "src/wasm/wasm-value.h"
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++namespace {
++
++// --- The words of a stream -------------------------------------------------------
++
++struct WordRecord {
++  size_t at = 0;  // the index of the header
++  uint8_t kind = 0;
++  size_t count = 0;
++};
++
++std::vector<WordRecord> RecordsOf(const std::vector<uint64_t>& words) {
++  std::vector<WordRecord> records;
++  size_t at = 0;
++  while (at < words.size()) {
++    const uint64_t word = words[at];
++    if ((word & Recorder::kRecordBit) == 0 ||
++        (word & Recorder::kJsEntryBit) != 0) {
++      ++at;
++      continue;
++    }
++    WordRecord record;
++    record.at = at;
++    record.kind = (word >> Recorder::kRecordKindShift) & 0x3f;
++    record.count = (word >> Recorder::kRecordCountShift) & 0xff;
++    records.push_back(record);
++    at += 1 + record.count;
++  }
++  return records;
++}
++
++// The words that hold the recorder's own clock. They say when the recording was
++// made and nothing about the page, and are the only words that may differ.
++std::vector<bool> OwnClock(const std::vector<uint64_t>& words) {
++  std::vector<bool> own(words.size(), false);
++  for (const WordRecord& record : RecordsOf(words)) {
++    size_t at = 0;
++    switch (static_cast<v8::NativeRecordKind>(record.kind)) {
++      case v8::NativeRecordKind::kStreamBegin:
++      case v8::NativeRecordKind::kTime:
++      case v8::NativeRecordKind::kTaskBegin:
++        at = record.at + 1;
++        break;
++      case v8::NativeRecordKind::kCheckpoint:
++        at = record.at + 2;
++        break;
++      default:
++        continue;
++    }
++    if (at < own.size()) own[at] = true;
++  }
++  return own;
++}
++
++// The source texts of the scripts in the order they first ran. The replay takes
++// them from the recording too.
++std::vector<std::string> SourcesOf(const std::vector<uint64_t>& words,
++                                   const Stream& stream) {
++  std::vector<std::string> sources;
++  for (const WordRecord& record : RecordsOf(words)) {
++    if (record.kind !=
++        static_cast<uint8_t>(v8::NativeRecordKind::kJsScript)) {
++      continue;
++    }
++    CHECK_EQ(5, record.count);
++    CHECK_EQ(0, words[record.at + 4]);  // no eval, module or missing source
++    const uint64_t blob = words[record.at + 1];
++    CHECK_GE(blob, 1);
++    CHECK_LE(blob, stream.blobs.size());
++    sources.push_back(stream.blobs[blob - 1]);
++  }
++  return sources;
++}
++
++// Follows a replay while it runs: whether what it has written so far is the
++// start of the recording.
++class Follower final {
++ public:
++  explicit Follower(const std::vector<uint64_t>& recorded)
++      : recorded_(recorded), own_clock_(OwnClock(recorded)) {}
++
++  // |words| are the finished words of the replay, then the one in progress.
++  bool Follows(const std::vector<uint64_t>& words) {
++    const size_t finished = words.size() - 1;
++    for (; at_ < finished; ++at_) {
++      if (at_ >= recorded_.size()) return false;
++      if (recorded_[at_] != words[at_] && !own_clock_[at_]) return false;
++    }
++    if (finished >= recorded_.size()) return false;
++    return IsStartOf(words[finished], recorded_[finished]);
++  }
++
++  // The index of the word where the replay left the recording.
++  size_t at() const { return at_; }
++
++ private:
++  static int Bits(uint64_t branch_word) {
++    CHECK_NE(0, branch_word);
++    return 63 - std::countl_zero(branch_word);
++  }
++  // Whether the decisions in |partial| are the oldest ones of |whole|.
++  static bool IsStartOf(uint64_t partial, uint64_t whole) {
++    if (partial == Recorder::kEmptyBits) return true;
++    if ((whole & Recorder::kRecordBit) != 0) return false;
++    const int more = Bits(whole) - Bits(partial);
++    return more >= 0 && (whole >> more) == partial;
++  }
++
++  const std::vector<uint64_t>& recorded_;
++  const std::vector<bool> own_clock_;
++  size_t at_ = 0;
++};
++
++// The first word that differs, or the length when none does.
++size_t FirstDifference(const std::vector<uint64_t>& recorded,
++                       const std::vector<uint64_t>& replayed) {
++  const std::vector<bool> own_clock = OwnClock(recorded);
++  const size_t common = std::min(recorded.size(), replayed.size());
++  for (size_t at = 0; at < common; ++at) {
++    if (recorded[at] != replayed[at] && !own_clock[at]) return at;
++  }
++  return common;
++}
++
++void CheckSameWords(const std::string& name,
++                    const std::vector<uint64_t>& recorded,
++                    const std::vector<uint64_t>& replayed) {
++  const size_t at = FirstDifference(recorded, replayed);
++  if (at == recorded.size() && at == replayed.size()) return;
++  std::fprintf(stderr,
++               "replay of %s leaves the recording at word %zu (recorded %zu "
++               "words, replayed %zu)\n",
++               name.c_str(), at, recorded.size(), replayed.size());
++  for (size_t k = at > 4 ? at - 4 : 0; k < at + 6; ++k) {
++    std::fprintf(stderr, "  [%zu] recorded %s replayed %s\n", k,
++                 k < recorded.size() ? Hex(recorded[k], 16).c_str() : "-",
++                 k < replayed.size() ? Hex(replayed[k], 16).c_str() : "-");
++  }
++  std::fflush(stderr);
++  CHECK(false);
++}
++
++// --- Values as text ----------------------------------------------------------------
++
++// The text JSON.stringify gives for the values the guests hold. It reads own
++// data properties alone and runs no code of the page.
++std::string Json(i::Isolate* isolate, i::DirectHandle<i::Object> value) {
++  if (i::IsNumber(*value)) {
++    return isolate->factory()->NumberToString(value)->ToCString().get();
++  }
++  if (i::IsString(*value)) {
++    return std::string("\"") + i::Cast<i::String>(*value)->ToCString().get() +
++           "\"";
++  }
++  if (i::IsUndefined(*value)) return "undefined";
++  if (i::IsNull(*value)) return "null";
++  if (i::IsTrue(*value)) return "true";
++  if (i::IsFalse(*value)) return "false";
++  std::string text;
++  if (i::IsJSTypedArray(*value)) {
++    i::Tagged<i::JSTypedArray> array = i::Cast<i::JSTypedArray>(*value);
++    CHECK_EQ(i::kExternalInt32Array, array->type());
++    const int32_t* items = static_cast<const int32_t*>(array->DataPtr());
++    const size_t length = array->GetLength();
++    for (size_t at = 0; at < length; ++at) {
++      text += (at == 0 ? "" : ",") + std::to_string(items[at]);
++    }
++    return "[" + text + "]";
++  }
++  if (i::IsJSArray(*value)) {
++    i::DirectHandle<i::JSArray> array = i::Cast<i::JSArray>(value);
++    const size_t length =
++        static_cast<size_t>(i::Object::NumberValue(array->length()));
++    for (size_t at = 0; at < length; ++at) {
++      i::LookupIterator it(isolate, array, at,
++                           i::LookupIterator::OWN_SKIP_INTERCEPTOR);
++      text += at == 0 ? "" : ",";
++      text += it.state() == i::LookupIterator::DATA
++                  ? Json(isolate, it.GetDataValue())
++                  : "null";
++    }
++    return "[" + text + "]";
++  }
++  if (i::IsJSObject(*value) && !i::IsJSFunction(*value)) {
++    i::DirectHandle<i::JSObject> object = i::Cast<i::JSObject>(value);
++    i::DirectHandle<i::FixedArray> keys =
++        i::KeyAccumulator::GetKeys(isolate, object,
++                                   i::KeyCollectionMode::kOwnOnly,
++                                   i::ENUMERABLE_STRINGS,
++                                   i::GetKeysConversion::kConvertToString)
++            .ToHandleChecked();
++    const uint32_t count = keys->ulength().value();
++    for (uint32_t at = 0; at < count; ++at) {
++      i::DirectHandle<i::Name> key(i::Cast<i::Name>(keys->get(at)), isolate);
++      i::LookupIterator it(isolate, object, key,
++                           i::LookupIterator::OWN_SKIP_INTERCEPTOR);
++      text += at == 0 ? "" : ",";
++      text += Json(isolate, key) + ":";
++      text += it.state() == i::LookupIterator::DATA
++                  ? Json(isolate, it.GetDataValue())
++                  : "null";
++    }
++    return "{" + text + "}";
++  }
++  return "?";
++}
++
++// --- The reader ----------------------------------------------------------------------
++
++enum class Reading {
++  kNothing,    // the pause alone, for its cost
++  kScopes,     // through the debugger's scope objects, by name
++  kRegisters,  // from the registers and context slots the names stand for
++};
++
++// Where a variable is while a frame stands at the dispatch.
++struct Place {
++  i::VariableLocation location = i::VariableLocation::UNALLOCATED;
++  int index = 0;
++  int contexts = 0;  // how many contexts out, for a captured variable
++};
++
++// Pauses at one place of the guest's interpreter and keeps the guest's state.
++class StateReader final : public v8::debug::DebugDelegate {
++ public:
++  // |marker| is the text the dispatch starts with. A product takes the place
++  // from the recording instead: the source position of the dispatch bytecode.
++  StateReader(v8::Isolate* isolate, std::string marker,
++              std::vector<std::string> names, Reading reading)
++      : isolate_(isolate),
++        marker_(std::move(marker)),
++        names_(std::move(names)),
++        reading_(reading) {
++    v8::debug::SetDebugDelegate(isolate_, this);
++  }
++  ~StateReader() override { v8::debug::SetDebugDelegate(isolate_, nullptr); }
++
++  // Asked at each pause, before the state is read; false ends the replay.
++  void set_goes_on(std::function<bool()> goes_on) {
++    goes_on_ = std::move(goes_on);
++  }
++#if V8_ENABLE_WEBASSEMBLY
++  // Pause at this offset of a Wasm module in place of the marker.
++  void set_wasm_offset(int offset) { wasm_offset_ = offset; }
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++  void ScriptCompiled(v8::Local<v8::debug::Script> script,
++                      bool has_compile_error) override {
++    if (has_compile_error || armed_) return;
++    int offset = 0;
++#if V8_ENABLE_WEBASSEMBLY
++    if (script->IsWasm() != (wasm_offset_ != 0)) return;
++    offset = wasm_offset_;
++#endif  // V8_ENABLE_WEBASSEMBLY
++    if (offset == 0) {
++      v8::Local<v8::String> source;
++      if (!script->Source()->JavaScriptCode().ToLocal(&source)) return;
++      const std::string text = *v8::String::Utf8Value(isolate_, source);
++      const size_t found = text.find(marker_);
++      if (found == std::string::npos) return;
++      offset = static_cast<int>(found);
++    }
++    v8::debug::Location location = script->GetSourceLocation(offset);
++    v8::debug::BreakpointId id = 0;
++    CHECK(script->SetBreakpoint(v8::String::Empty(isolate_), &location, &id));
++    CHECK_EQ(offset, script->GetSourceOffset(location).FromJust());
++    armed_ = true;
++  }
++
++  void BreakProgramRequested(v8::Local<v8::Context>,
++                             const std::vector<v8::debug::BreakpointId>&,
++                             v8::debug::BreakReasons) override {
++    if (stopped_) return;
++    if (goes_on_ && !goes_on_()) {
++      stopped_ = true;
++      isolate_->TerminateExecution();
++      return;
++    }
++    ++pauses_;
++    if (reading_ == Reading::kNothing) return;
++    i::Isolate* isolate = reinterpret_cast<i::Isolate*>(isolate_);
++    i::HandleScope scope(isolate);
++    i::DebuggableStackFrameIterator frames(isolate);
++    CHECK(!frames.done());
++#if V8_ENABLE_WEBASSEMBLY
++    if (frames.frame()->is_wasm()) {
++      states_.push_back(ReadWasm(isolate, frames.frame()));
++      return;
++    }
++#endif  // V8_ENABLE_WEBASSEMBLY
++    CHECK(frames.frame()->is_interpreted());
++    states_.push_back(reading_ == Reading::kScopes
++                          ? ReadScopes(isolate, frames.frame())
++                          : ReadRegisters(isolate, frames.frame()));
++  }
++
++  size_t pauses() const { return pauses_; }
++  bool stopped() const { return stopped_; }
++  const std::vector<std::string>& states() const { return states_; }
++  const std::vector<Place>& places() const { return places_; }
++
++ private:
++  static std::string Joined(const std::vector<std::string>& values) {
++    std::string text;
++    for (const std::string& value : values) {
++      if (!text.empty()) text += ",";
++      text += value;
++    }
++    return "[" + text + "]";
++  }
++
++  // The way the inspector reads: an object for each scope around the pause.
++  std::string ReadScopes(i::Isolate* isolate, i::CommonFrame* frame) {
++    std::vector<std::string> values(names_.size(), "missing");
++    i::FrameInspector inspector(frame, 0, isolate);
++    for (i::ScopeIterator scopes(isolate, &inspector); !scopes.Done();
++         scopes.Next()) {
++      if (scopes.Type() == i::ScopeIterator::ScopeTypeScript) break;
++      i::DirectHandle<i::JSObject> variables =
++          scopes.ScopeObject(i::ScopeIterator::Mode::ALL);
++      for (size_t n = 0; n < names_.size(); ++n) {
++        if (values[n] != "missing") continue;
++        i::DirectHandle<i::Name> name =
++            isolate->factory()->InternalizeUtf8String(names_[n].c_str());
++        i::LookupIterator it(isolate, variables, name,
++                             i::LookupIterator::OWN_SKIP_INTERCEPTOR);
++        if (it.state() != i::LookupIterator::DATA) continue;
++        values[n] = Json(isolate, it.GetDataValue());
++      }
++    }
++    return Joined(values);
++  }
++
++  // Finds the variables once, at the first pause.
++  void FindPlaces(i::Isolate* isolate, i::InterpretedFrame* frame) {
++    places_.assign(names_.size(), Place());
++    i::FrameInspector inspector(frame, 0, isolate);
++    i::DirectHandle<i::DebugScriptScopeInfo> info =
++        i::EnsureDebugScriptScopeInfo(isolate, inspector.GetScript());
++    CHECK(!info.is_null());
++    std::optional<i::DebugScriptScope> closure =
++        i::FindClosureScope(info, inspector.GetFunction()->shared());
++    CHECK(closure.has_value());
++    const int closure_index = closure->scope_index();
++    std::optional<i::DebugScriptScope> scope =
++        i::FindInnermostScope(*closure, inspector.GetSourcePosition());
++    bool in_frame = true;
++    int contexts = 0;
++    while (scope.has_value() && !scope->is_script_scope()) {
++      for (int k = 0; k < scope->variable_count(); ++k) {
++        const i::DebugVariableInfo variable = scope->variable(k);
++        const bool captured =
++            variable.location == i::VariableLocation::CONTEXT;
++        const bool on_stack =
++            variable.location == i::VariableLocation::LOCAL ||
++            variable.location == i::VariableLocation::PARAMETER;
++        if (variable.is_synthetic || !(captured || (on_stack && in_frame))) {
++          continue;
++        }
++        const std::string name = variable.name->ToCString().get();
++        for (size_t n = 0; n < names_.size(); ++n) {
++          if (names_[n] != name ||
++              places_[n].location != i::VariableLocation::UNALLOCATED) {
++            continue;
++          }
++          places_[n] = {variable.location, variable.index, contexts};
++        }
++      }
++      if (scope->needs_context()) ++contexts;
++      if (scope->scope_index() == closure_index) in_frame = false;
++      scope = scope->parent();
++    }
++  }
++
++  std::string ReadRegisters(i::Isolate* isolate, i::CommonFrame* common) {
++    i::InterpretedFrame* frame = i::InterpretedFrame::cast(common);
++    if (places_.empty()) FindPlaces(isolate, frame);
++    std::vector<std::string> values;
++    for (const Place& place : places_) {
++      i::DirectHandle<i::Object> value;
++      switch (place.location) {
++        case i::VariableLocation::LOCAL:
++          value = i::DirectHandle<i::Object>(
++              frame->ReadInterpreterRegister(place.index), isolate);
++          break;
++        case i::VariableLocation::PARAMETER:
++          value = i::DirectHandle<i::Object>(frame->GetParameter(place.index),
++                                             isolate);
++          break;
++        case i::VariableLocation::CONTEXT: {
++          i::Tagged<i::Context> context =
++              i::Cast<i::Context>(frame->context());
++          for (int out = 0; out < place.contexts; ++out) {
++            context = context->previous();
++          }
++          value = i::Context::Get(i::DirectHandle<i::Context>(context, isolate),
++                                  place.index, isolate);
++          break;
++        }
++        default:
++          values.push_back("missing");
++          continue;
++      }
++      values.push_back(Json(isolate, value));
++    }
++    return Joined(values);
++  }
++
++#if V8_ENABLE_WEBASSEMBLY
++  // The guest of kWasmGuest: the locals pc, sp and op and the top of its stack
++  // in linear memory, in the order the guest writes them to its own log.
++  std::string ReadWasm(i::Isolate* isolate, i::CommonFrame* common) {
++    i::WasmFrame* frame = i::WasmFrame::cast(common);
++    i::wasm::DebugInfo* info = frame->native_module()->GetDebugInfo();
++    CHECK_EQ(6, info->GetNumLocals(frame->pc(), isolate));
++    int32_t locals[6];
++    for (int k = 0; k < 6; ++k) {
++      locals[k] = info->GetLocalValue(k, frame->pc(), frame->fp(),
++                                      frame->callee_fp(), isolate)
++                      .to<int32_t>();
++    }
++    i::Tagged<i::WasmTrustedInstanceData> data = frame->trusted_instance_data();
++    const size_t top = static_cast<size_t>(1020 + locals[2]);
++    CHECK_LE(top + 4, data->memory_size(0));
++    int32_t value = 0;
++    std::memcpy(&value, data->memory_base(0) + top, sizeof(value));
++    return Joined({std::to_string(locals[1]), std::to_string(locals[3]),
++                   std::to_string(locals[2]), std::to_string(value)});
++  }
++
++  int wasm_offset_ = 0;
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++  v8::Isolate* const isolate_;
++  const std::string marker_;
++  const std::vector<std::string> names_;
++  const Reading reading_;
++  std::function<bool()> goes_on_;
++  bool armed_ = false;
++  bool stopped_ = false;
++  size_t pauses_ = 0;
++  std::vector<std::string> states_;
++  std::vector<Place> places_;
++};
++
++// --- The guests ------------------------------------------------------------------------
++
++// A page with a virtual machine, and where its state is.
++struct Guest {
++  const char* name;
++  const char* source;
++  const char* truth;  // gives the page's own log, one state a line
++  const char* marker;
++  std::vector<std::string> names;
++  int wasm_offset = 0;
++};
++
++// A stack machine. Its state is in registers of the interpreter's frame. The
++// log is the page's own array: the recording has no values, so it does not see
++// it, and the reader never looks at it. %LOG% is empty for the cost test.
++const char kStackGuest[] = R"JS(
++var log = [];
++var program = [0, 0, 1, 4, 2, 4, 3, 6, 5, 15, 4, 0, 5, 10, 18, 4, 0, 3,
++               4, 7, 2, 9, 8];
++function run(code, limit) {
++  const stack = [];
++  let pc = 0, sp = 0, count = 0;
++  while (true) {
++    const op = code[pc++];
++    %LOG%
++    switch (op) {
++      case 0: stack[sp++] = code[pc++]; break;
++      case 1: stack[sp++] = Date.now() % 1000; break;
++      case 2: stack[sp++] = Math.random(); break;
++      case 3: stack[sp++] = hostNoise(); break;
++      case 4: sp--; stack[sp - 1] = stack[sp - 1] + stack[sp]; break;
++      case 5: if (stack[--sp] & 1) pc = code[pc]; else pc++; break;
++      case 6: stack[sp] = stack[sp - 1]; sp++; break;
++      case 7: if (++count < limit) pc = code[pc]; else pc++; break;
++      case 8: return stack[--sp];
++      case 9: stack[sp - 1] = 'g' + stack[sp - 1]; break;
++      case 10: pc = code[pc]; break;
++    }
++  }
++}
++run(program, %LIMIT%);
++)JS";
++const char kStackLog[] =
++    "log.push(JSON.stringify([pc, op, sp, count, limit, stack]));";
++
++// A register machine with a table of handlers. Its state is in variables the
++// handlers capture, in a typed array and in an object.
++const char kTableGuest[] = R"JS(
++var log = [];
++var program = [0, 0, 5, 1, 1, 2, 2, 3, 3, 4, 2, 1, 4, 2, 3, 4, 4, 2,
++               5, 0, 3, 6, 4];
++var machine = (function() {
++  let pc = 0, acc = 0, steps = 0;
++  const regs = new Int32Array(8);
++  const frame = {name: 'guest', depth: 0, last: null, half: 0.5};
++  const handlers = [
++    function(code) { const r = code[pc++]; regs[r] = code[pc++]; },
++    function(code) { frame.last = hostNoise(); regs[code[pc++]] = frame.last; },
++    function(code) { frame.half = Math.random();
++                     regs[code[pc++]] = frame.half * 1000; },
++    function(code) { regs[code[pc++]] = Date.now() % 997; },
++    function(code) { const r = code[pc++]; regs[r] += regs[code[pc++]]; },
++    function(code) { const r = code[pc++];
++                     if (--regs[r] > 0) pc = code[pc]; else pc++; },
++    function(code) { acc = regs[code[pc++]] + frame.half; frame.depth++; },
++  ];
++  return function(code) {
++    while (pc < code.length) {
++      const handler = handlers[code[pc++]];
++      log.push(JSON.stringify([pc, acc, steps, Array.from(regs), frame]));
++      handler(code);
++      steps++;
++    }
++    return acc;
++  };
++})();
++machine(program);
++)JS";
++
++const char kPageLog[] = "log.join('\\n')";
++
++std::string Filled(std::string text, const std::string& what,
++                   const std::string& with) {
++  const size_t at = text.find(what);
++  if (at == std::string::npos) return text;
++  return text.replace(at, what.size(), with);
++}
++
++std::vector<std::string> Lines(const std::string& text) {
++  std::vector<std::string> lines;
++  size_t from = 0;
++  while (from <= text.size()) {
++    const size_t to = std::min(text.find('\n', from), text.size());
++    lines.push_back(text.substr(from, to - from));
++    from = to + 1;
++  }
++  return lines;
++}
++
++Guest StackGuest() {
++  return {"stack machine", kStackGuest, kPageLog, "switch (op)",
++          {"pc", "op", "sp", "count", "limit", "stack"}};
++}
++
++Guest TableGuest() {
++  return {"handler table", kTableGuest, kPageLog, "handler(code);",
++          {"pc", "acc", "steps", "regs", "frame"}};
++}
++
++// --- A run and its replay -----------------------------------------------------------------
++
++// The embedder's input: nobody can compute it again.
++void HostNoise(const Info& info) {
++  std::random_device device;
++  info.GetReturnValue().Set(static_cast<int32_t>(device() % 10000));
++}
++
++struct Recording {
++  std::vector<uint64_t> words;
++  std::string result;
++  std::vector<std::string> truth;
++};
++
++// The live run. The clock and the random seed are the machine's own.
++Recording Record(const Guest& guest, const std::string& source,
++                 bool keep = true) {
++  RebHost host(true, nullptr, 1 << 16);
++  CurrentHost current(&host);
++  host.Open({{"hostNoise", HostNoise}});
++  Recording recording;
++  recording.result = host.Run(source);
++  recording.words = host.Words();
++  // After the words were taken, so the recording does not hold this.
++  recording.truth = Lines(host.Run(guest.truth));
++  if (keep) host.DumpRecording(std::string("Replay values ") + guest.name);
++  return recording;
++}
++
++struct Replayed {
++  std::vector<uint64_t> words;
++  std::string result;
++  std::vector<std::string> states;
++  std::vector<Place> places;
++  size_t pauses = 0;
++  bool stopped = false;
++  size_t stopped_at = 0;  // the word where it left the recording
++  double seconds = 0;
++};
++
++// Runs the page again from the words of a recording and nothing else.
++// |observed| false leaves the debugger out; |follow| ends the replay at the
++// first pause that finds it has left the recording.
++Replayed Replay(const Guest& guest, const std::vector<uint64_t>& words,
++                Reading reading, bool observed = true, bool follow = false) {
++  const Stream stream = DecodeStream(words);
++  Replayer replayer(stream, SourcesOf(words, stream));
++  g_replayer = &replayer;
++  Replayed replayed;
++  {
++    RebHost host(true, &replayer, 1 << 16);
++    CurrentHost current(&host);
++    replayer.Attach(&host);
++    host.Open({{"hostNoise", Replayer::ReplayFor(0)}});
++    Follower follower(words);
++    {
++      v8::Isolate::Scope isolate_scope(host.isolate());
++      v8::HandleScope handle_scope(host.isolate());
++      std::optional<StateReader> reader;
++      if (observed) {
++        reader.emplace(host.isolate(), guest.marker, guest.names, reading);
++        if (follow) {
++          reader->set_goes_on(
++              [&host, &follower] { return follower.Follows(host.Words()); });
++        }
++#if V8_ENABLE_WEBASSEMBLY
++        reader->set_wasm_offset(guest.wasm_offset);
++        if (guest.wasm_offset != 0) {
++          v8::debug::EnterDebuggingForIsolate(host.isolate());
++        }
++#endif  // V8_ENABLE_WEBASSEMBLY
++      }
++      const auto begin = std::chrono::steady_clock::now();
++      const std::vector<std::string> results = replayer.RunMain();
++      replayed.seconds = std::chrono::duration<double>(
++                             std::chrono::steady_clock::now() - begin)
++                             .count();
++      CHECK_EQ(1, results.size());
++      replayed.result = results[0];
++      if (reader.has_value()) {
++        replayed.states = reader->states();
++        replayed.places = reader->places();
++        replayed.pauses = reader->pauses();
++        replayed.stopped = reader->stopped();
++        replayed.stopped_at = follower.at();
++      }
++#if V8_ENABLE_WEBASSEMBLY
++      if (observed && guest.wasm_offset != 0) {
++        v8::debug::LeaveDebuggingForIsolate(host.isolate());
++      }
++#endif  // V8_ENABLE_WEBASSEMBLY
++    }
++    replayed.words = host.Words();
++    replayer.Reset();
++  }
++  g_replayer = nullptr;
++  return replayed;
++}
++
++void CheckSameStates(const std::string& name,
++                     const std::vector<std::string>& truth,
++                     const std::vector<std::string>& read) {
++  for (size_t step = 0; step < std::max(truth.size(), read.size()); ++step) {
++    const std::string was = step < truth.size() ? truth[step] : "(no step)";
++    const std::string seen = step < read.size() ? read[step] : "(no pause)";
++    if (was == seen) continue;
++    std::fprintf(stderr, "%s, step %zu\n  the run had %s\n  the replay read %s\n",
++                 name.c_str(), step, was.c_str(), seen.c_str());
++    std::fflush(stderr);
++    CHECK(false);
++  }
++}
++
++void CheckReadsEveryStep(const Guest& guest, Reading reading,
++                         const Recording& recording) {
++  const Replayed replayed = Replay(guest, recording.words, reading);
++  const std::string name = std::string(guest.name) +
++                           (reading == Reading::kScopes ? ", by scopes"
++                                                        : ", by registers");
++  CheckSameWords(name, recording.words, replayed.words);
++  CHECK_EQ(recording.result, replayed.result);
++  CheckSameStates(name, recording.truth, replayed.states);
++  std::printf("reb replay values, %s: %zu dispatches read, %zu words the same, "
++              "result %s, last state %s\n",
++              name.c_str(), replayed.states.size(), replayed.words.size(),
++              replayed.result.c_str(), replayed.states.back().c_str());
++}
++
++// The page's log is at least this long, or the test shows little.
++constexpr size_t kFewestSteps = 100;
++
++std::string LoggingStackSource() {
++  return Filled(Filled(kStackGuest, "%LOG%", kStackLog), "%LIMIT%", "40");
++}
++
++// The recording with |change| added to the last answer of hostNoise().
++std::vector<uint64_t> WithLastNoiseChanged(const std::vector<uint64_t>& words,
++                                           int change, size_t* at) {
++  std::vector<uint64_t> altered = words;
++  *at = 0;
++  for (const WordRecord& record : RecordsOf(words)) {
++    if (record.kind == reb::kRecordReturn) *at = record.at + 1;
++  }
++  CHECK_NE(0, *at);
++  CHECK_EQ(static_cast<uint8_t>(reb::Tag::kInt), reb::CellTag(altered[*at]));
++  altered[*at] = reb::IntCell(reb::IntValue(altered[*at]) + change);
++  return altered;
++}
++
++}  // namespace
++
++// The state of a stack machine in the interpreter's registers.
++UNINITIALIZED_TEST(RebReplayReadsAStackMachineAtEveryDispatch) {
++  const Guest guest = StackGuest();
++  const std::string source = LoggingStackSource();
++  const Recording recording = Record(guest, source);
++  CHECK_LE(kFewestSteps, recording.truth.size());
++  CHECK_EQ('g', recording.result[0]);
++  // Two runs of the page differ: the inputs are not a constant.
++  CHECK_NE(recording.result, Record(guest, source, false).result);
++  CheckReadsEveryStep(guest, Reading::kScopes, recording);
++  CheckReadsEveryStep(guest, Reading::kRegisters, recording);
++  const Replayed replayed =
++      Replay(guest, recording.words, Reading::kRegisters);
++  CHECK(replayed.places[4].location == i::VariableLocation::PARAMETER);
++  CHECK(replayed.places[0].location == i::VariableLocation::LOCAL);
++}
++
++// The state of a handler table machine in captured variables, a typed array and
++// an object.
++UNINITIALIZED_TEST(RebReplayReadsAHandlerTableMachineAtEveryDispatch) {
++  const Guest guest = TableGuest();
++  const Recording recording = Record(guest, guest.source);
++  CHECK_LE(size_t{30}, recording.truth.size());
++  CheckReadsEveryStep(guest, Reading::kScopes, recording);
++  CheckReadsEveryStep(guest, Reading::kRegisters, recording);
++  const Replayed replayed =
++      Replay(guest, recording.words, Reading::kRegisters);
++  for (const Place& place : replayed.places) {
++    CHECK(place.location == i::VariableLocation::CONTEXT);
++  }
++}
++
++// An input that was changed in the recording sends the guest another way. The
++// replay ends at the first dispatch after that and says where.
++UNINITIALIZED_TEST(RebReplayStopsWhereAnAlteredInputLeavesTheRecording) {
++  const Guest guest = StackGuest();
++  const Recording recording = Record(guest, LoggingStackSource());
++  // Nothing is reported for the recording as it is.
++  const Replayed whole = Replay(guest, recording.words, Reading::kRegisters,
++                                true, true);
++  CHECK(!whole.stopped);
++  CheckSameStates("followed", recording.truth, whole.states);
++
++  // The dispatch that asks for the last noise.
++  size_t noise_step = 0;
++  for (size_t step = 0; step < recording.truth.size(); ++step) {
++    const std::string& state = recording.truth[step];
++    if (state.compare(state.find(',') + 1, 2, "3,") == 0) noise_step = step;
++  }
++  CHECK_NE(0, noise_step);
++  size_t altered_at = 0;
++  const std::vector<uint64_t> altered =
++      WithLastNoiseChanged(recording.words, 1, &altered_at);
++  const Replayed split =
++      Replay(guest, altered, Reading::kRegisters, true, true);
++  std::printf("reb replay values, altered input at word %zu, dispatch %zu: "
++              "left the recording at word %zu, seen before dispatch %zu\n",
++              altered_at, noise_step, split.stopped_at, split.states.size());
++  CHECK(split.stopped);
++  CHECK_LT(altered_at, split.stopped_at);
++  // Noise, duplicate, jump if odd: the jump goes the other way, and the pause
++  // after it finds that.
++  CHECK_EQ(noise_step + 3, split.states.size());
++  // Up to the altered input the states are the run's. After it they are not,
++  // and the replay cannot know that before a decision or an output differs.
++  for (size_t step = 0; step < split.states.size(); ++step) {
++    CHECK_EQ(step <= noise_step, split.states[step] == recording.truth[step]);
++  }
++}
++
++// An altered input that changes no decision is found where the page's result
++// crosses to the embedder, which is the end of the script here.
++UNINITIALIZED_TEST(RebReplayFindsAnAlteredInputThatChangesNoDecision) {
++  const Guest guest = StackGuest();
++  const Recording recording = Record(guest, LoggingStackSource());
++  size_t altered_at = 0;
++  const std::vector<uint64_t> altered =
++      WithLastNoiseChanged(recording.words, 2, &altered_at);
++  const Replayed replayed =
++      Replay(guest, altered, Reading::kRegisters, true, true);
++  CHECK(!replayed.stopped);
++  CHECK_EQ(recording.truth.size(), replayed.states.size());
++  CHECK_NE(recording.result, replayed.result);
++  const size_t differs = FirstDifference(altered, replayed.words);
++  CHECK_LT(altered_at, differs);
++  CHECK_LT(differs, altered.size());
++  std::printf("reb replay values, altered input at word %zu that changes no "
++              "decision: found at word %zu of %zu, after %zu dispatches\n",
++              altered_at, differs, altered.size(), replayed.states.size());
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++
++namespace {
++
++// (module
++//   (import "e" "n" (func $noise (result i32)))
++//   (memory (export "m") 1)                 ;; 0 code, 1024 stack, 4096 log
++//   (func (export "run") (param $limit i32) (result i32)
++//     (local $pc i32) (local $sp i32) (local $op i32) (local $log i32)
++//     (local $count i32)
++//     (loop $next
++//       $op = code[$pc]; $pc += 1
++//       log += [$pc, $op, $sp, the top of the stack]
++//       (block $return (block $loop (block $add (block $noise (block $push
++//         local.get $op                     ;; module offset 129: the pause
++//         br_table $push $noise $add $loop $return)
++//       push: stack = code[$pc++]   noise: stack = $noise()
++//       add: the two on top         loop: if (++$count < $limit) $pc = code[$pc]
++//     ...
++const char kWasmGuest[] = R"JS(
++var bytes = new Uint8Array([
++  0, 97, 115, 109, 1, 0, 0, 0, 1, 10, 2, 96, 0, 1, 127, 96, 1, 127, 1, 127,
++  2, 7, 1, 1, 101, 1, 110, 0, 0, 3, 2, 1, 1, 5, 3, 1, 0, 1, 7, 11, 2, 1, 109,
++  2, 0, 3, 114, 117, 110, 0, 1, 10, 201, 1, 1, 198, 1, 1, 5, 127, 3, 64, 32, 1,
++  45, 0, 0, 33, 3, 32, 1, 65, 1, 106, 33, 1, 32, 4, 32, 1, 54, 2, 128, 32, 32,
++  4, 32, 3, 54, 2, 132, 32, 32, 4, 32, 2, 54, 2, 136, 32, 32, 4, 32, 2, 40, 2,
++  252, 7, 54, 2, 140, 32, 32, 4, 65, 16, 106, 33, 4, 2, 64, 2, 64, 2, 64, 2,
++  64, 2, 64, 32, 3, 14, 4, 0, 1, 2, 3, 4, 11, 32, 2, 32, 1, 45, 0, 0, 54, 2,
++  128, 8, 32, 1, 65, 1, 106, 33, 1, 32, 2, 65, 4, 106, 33, 2, 12, 4, 11, 32, 2,
++  16, 0, 54, 2, 128, 8, 32, 2, 65, 4, 106, 33, 2, 12, 3, 11, 32, 2, 65, 4, 107,
++  33, 2, 32, 2, 32, 2, 40, 2, 252, 7, 32, 2, 40, 2, 128, 8, 106, 54, 2, 252, 7,
++  12, 2, 11, 32, 5, 65, 1, 106, 34, 5, 32, 0, 72, 4, 64, 32, 1, 45, 0, 0, 33,
++  1, 5, 32, 1, 65, 1, 106, 33, 1, 11, 12, 1, 11, 32, 2, 40, 2, 252, 7, 15, 11,
++  0, 11]);
++var instance = new WebAssembly.Instance(new WebAssembly.Module(bytes),
++                                        {e: {n: hostNoise}});
++var memory = instance.exports.m;
++new Uint8Array(memory.buffer).set([0, 7, 1, 2, 3, 2, 4]);
++instance.exports.run(30);
++)JS";
++
++const char kWasmLog[] = R"JS(
++var states = [];
++var words = new Int32Array(memory.buffer, 4096);
++for (var at = 0; ; at += 4) {
++  states.push(JSON.stringify(Array.from(words.subarray(at, at + 4))));
++  if (words[at + 1] == 4) break;
++}
++states.join('\n')
++)JS";
++
++}  // namespace
++
++// The same for a machine in Wasm: its locals and its linear memory.
++UNINITIALIZED_TEST(RebReplayReadsAWasmMachineAtEveryDispatch) {
++  i::FlagScope<bool> liftoff_only(&i::v8_flags.liftoff_only, true);
++  i::FlagScope<bool> wasm_fast_api(&i::v8_flags.wasm_fast_api, false);
++  Guest guest{"wasm machine", kWasmGuest, kWasmLog, "", {}, 129};
++  const Recording recording = Record(guest, guest.source);
++  CHECK_LE(size_t{90}, recording.truth.size());
++  const Replayed replayed =
++      Replay(guest, recording.words, Reading::kRegisters);
++  CheckSameWords(guest.name, recording.words, replayed.words);
++  CHECK_EQ(recording.result, replayed.result);
++  CheckSameStates(guest.name, recording.truth, replayed.states);
++  std::printf("reb replay values, %s: %zu dispatches read, %zu words the same, "
++              "result %s, last state %s\n",
++              guest.name, replayed.states.size(), replayed.words.size(),
++              replayed.result.c_str(), replayed.states.back().c_str());
++}
++
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++// What a dispatch costs in a replay. Printed; only the outcome is asserted. The
++// recording is not left for the reader job: it is long and says nothing new.
++UNINITIALIZED_TEST(RebReplayCostOfReadingADispatch) {
++  const Guest guest = StackGuest();
++  const std::string source =
++      Filled(Filled(kStackGuest, "%LOG%", ""), "%LIMIT%", "1500");
++  const Recording recording = Record(guest, source, false);
++  const Replayed plain =
++      Replay(guest, recording.words, Reading::kNothing, false);
++  CheckSameWords("cost, no reader", recording.words, plain.words);
++  struct Case {
++    const char* name;
++    Reading reading;
++  };
++  const Case cases[] = {
++      {"pause alone", Reading::kNothing},
++      {"pause and scope objects", Reading::kScopes},
++      {"pause and registers", Reading::kRegisters},
++  };
++  for (const Case& test : cases) {
++    const Replayed replayed = Replay(guest, recording.words, test.reading);
++    CheckSameWords(test.name, recording.words, replayed.words);
++    CHECK_EQ(recording.result, replayed.result);
++    CHECK_LT(size_t{10000}, replayed.pauses);
++    const double steps = static_cast<double>(replayed.pauses);
++    std::printf("reb replay values, cost of %s: %.0f ns per dispatch, %.0f ns "
++                "without a reader (%zu dispatches)\n",
++                test.name, replayed.seconds * 1e9 / steps,
++                plain.seconds * 1e9 / steps, replayed.pauses);
++  }
++}

@@ -1,15 +1,15 @@
 diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
-index e2a2748..14e5e69 100644
+index 2728ed1..ccd4639 100644
 --- a/test/cctest/BUILD.gn
 +++ b/test/cctest/BUILD.gn
-@@ -151,6 +151,7 @@ v8_cluster_source_set("cctest_sources") {
-     "test-ptr-compr-cage.cc",
-     "test-random-number-generator.cc",
-     "test-reb-js-recording.cc",
+@@ -143,6 +143,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-icache.cc",
+     "test-inobject-slack-tracking.cc",
+     "test-js-weak-refs.cc",
 +    "test-reb-light-recording.cc",
-     "test-reb-recording.cc",
-     "test-regexp.cc",
-     "test-sampler-api.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
+     "test-reb-host-inputs.cc",
 diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
 new file mode 100644
 index 0000000..b3b7690

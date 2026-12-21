@@ -308,10 +308,15 @@ class Lead(Role):
         done = self.call("wasm_annotation_action", body={**body, "dry_run": False})
         if plan["copied"] != done["copied"]:
             self.board.count("carries that differed from their dry run")
-        entries = [entry(function, row["analyst_comment"], text, name="", expected_name=row.get("analyst_name"))
-                   for function, row in self.notes(new, "commented").items()
-                   if row.get("comment_carried_from") == old.sha256
-                   for text in [self.carried(old, new, function, parse(row["analyst_comment"]))]]
+        entries = []
+        for function, row in self.notes(new).items():
+            # A name may have been copied onto a function that already had a note here, so it has its own mark.
+            unname = {"name": "", "expected_name": row.get("analyst_name")} if row.get("name_carried_from") == old.sha256 else {}
+            if row.get("comment_carried_from") == old.sha256:
+                text = self.carried(old, new, function, parse(row["analyst_comment"]))
+                entries.append(entry(function, row["analyst_comment"], text, **unname))
+            elif unname:
+                entries.append({"function": function, **unname})
         for function in self.write(new, entries) if entries else ():
             self.board.problems.append(f"the carried note of f{function} changed while the lead rewrote it")
         new.helpers = {function: 0 for function, row in self.notes(new, "commented").items()

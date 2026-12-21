@@ -252,6 +252,7 @@ class OnABackend(unittest.TestCase):
                          ("proposed", "op_xor", playbook.cite(old, at["xor"]), playbook.cite(new, there["xor"]), False))
         self.assertIsNone(rows[there["xor"]].get("analyst_name"))
         self.assertEqual(rows[there["and"]]["analyst_comment"], claim)
+        self.assertIsNone(rows[there["and"]].get("analyst_name"))      # only the name was copied there
         self.assertNotIn(there["ne"], rows)      # a claim that was only carried is nobody's
         kept = playbook.parse(rows[there["sub"]]["analyst_comment"])
         self.assertEqual((kept["status"], kept["review"]), ("rejected", "run: the stack"))

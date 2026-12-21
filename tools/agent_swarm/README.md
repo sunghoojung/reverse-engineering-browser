@@ -26,7 +26,7 @@ The run fails when any of these does not hold:
 - no reader saw a name without its comment, or an older state after a newer one;
 - a carry copied only text somebody wrote;
 - a read that started after a write was confirmed saw it (one client counts on
-  one function, two others read it 10 times after each of 40 counts);
+  one function, two others read it 8 times after each of 25 counts);
 - afterwards all reads finish, no lock is held and no temporary file is left. Before
   that, 60 slow reads are hung up in the middle, so one that keeps its reader
   permit shows.

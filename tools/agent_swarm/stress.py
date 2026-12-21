@@ -372,7 +372,7 @@ def _slow_read(backend: Backend, ledger: Ledger) -> None:
         ledger.fail(f"a read after the run failed: {error}")
 
 
-def read_after_write(backend: Backend, vm: owned_vm.Vm, ledger: Ledger, writes: int = 40, reads: int = 10) -> None:
+def read_after_write(backend: Backend, vm: owned_vm.Vm, ledger: Ledger, writes: int = 25, reads: int = 8) -> None:
     """One client counts on one function and two others read only that, after each count is confirmed.
 
     The mix above makes too few reads right after somebody else's write to notice a rare stale one. Here

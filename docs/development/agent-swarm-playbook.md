@@ -212,7 +212,9 @@ the full order.
 3. Rewrite each note that was carried: its row in the new build has
    `comment_carried_from` with the old module's digest, until something writes it
    again. Leave every other note alone, above all a claim somebody already made
-   in this build. Clear a claim that was carried: nobody holds it here.
+   in this build. Clear a claim that was carried: nobody holds it here. Clear
+   every name whose row says `name_carried_from`, also beside a note that was
+   made here.
    - `accepted`, `offline` and `proposed` become `proposed`, with the new bytes in
      `evidence` and the old citation on a `carried:` line.
    - `rejected` and `open` stay what they are, with the reason.

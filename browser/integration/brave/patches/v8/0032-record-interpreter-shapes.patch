@@ -13,10 +13,10 @@ index e2a2748..e122f12 100644
      "test-profile-generator.cc",
 diff --git a/test/cctest/test-reb-dispatch-data.h b/test/cctest/test-reb-dispatch-data.h
 new file mode 100644
-index 0000000..a959093
+index 0000000..b71fdc9
 --- /dev/null
 +++ b/test/cctest/test-reb-dispatch-data.h
-@@ -0,0 +1,636 @@
+@@ -0,0 +1,668 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -587,6 +587,37 @@ index 0000000..a959093
 +    "116,40,2,0,35,0,65,1,106,36,0,17,0,0,35,2,69,13,0,11,35,1,65,1,107,36,"
 +    "1,35,1,65,2,116,40,2,128,32,11";
 +
++// As above, but numbers 2 to 5 leave their work to another function with a tail
++// call, number 5 with two of them: one call of the loop, up to three functions.
++inline constexpr char kWasmTailCall[] =
++    "0,97,115,109,1,0,0,0,1,8,2,96,0,0,96,0,1,127,3,18,17,0,0,0,0,0,0,0,0,"
++    "0,0,0,1,0,0,0,0,0,4,4,1,112,0,11,5,3,1,0,1,6,16,3,127,1,65,0,11,127,1,"
++    "65,0,11,127,1,65,0,11,7,11,2,1,109,2,0,3,114,117,110,0,11,9,17,1,0,65,"
++    "0,11,11,0,1,2,3,4,5,6,7,8,9,10,10,202,4,17,8,1,2,127,65,1,36,2,11,39,"
++    "1,2,127,35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,2,116,32,"
++    "0,54,2,128,32,35,1,65,1,106,36,1,11,6,1,2,127,18,12,11,6,1,2,127,18,"
++    "13,11,6,1,2,127,18,14,11,6,1,2,127,18,15,11,58,1,2,127,35,1,65,1,107,"
++    "36,1,35,1,65,2,116,40,2,128,32,33,0,35,1,65,2,116,32,0,54,2,128,32,35,"
++    "1,65,1,106,36,1,35,1,65,2,116,32,0,54,2,128,32,35,1,65,1,106,36,1,11,"
++    "46,1,2,127,35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,2,116,"
++    "32,0,65,2,116,40,2,128,64,54,2,128,32,35,1,65,1,106,36,1,11,50,1,2,"
++    "127,35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,1,107,36,1,"
++    "35,1,65,2,116,40,2,128,32,33,1,32,0,65,2,116,32,1,54,2,128,64,11,44,1,"
++    "2,127,35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,33,0,35,1,65,1,107,36,1,"
++    "35,1,65,2,116,40,2,128,32,4,64,32,0,36,0,11,11,5,1,2,127,1,11,44,0,3,"
++    "64,35,0,65,2,116,40,2,0,35,0,65,1,106,36,0,17,0,0,35,2,69,13,0,11,35,"
++    "1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,11,61,1,2,127,35,1,65,1,107,"
++    "36,1,35,1,65,2,116,40,2,128,32,33,1,35,1,65,1,107,36,1,35,1,65,2,116,"
++    "40,2,128,32,33,0,35,1,65,2,116,32,0,32,1,106,54,2,128,32,35,1,65,1,"
++    "106,36,1,11,61,1,2,127,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,"
++    "33,1,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,32,33,0,35,1,65,2,116,"
++    "32,0,32,1,107,54,2,128,32,35,1,65,1,106,36,1,11,61,1,2,127,35,1,65,1,"
++    "107,36,1,35,1,65,2,116,40,2,128,32,33,1,35,1,65,1,107,36,1,35,1,65,2,"
++    "116,40,2,128,32,33,0,35,1,65,2,116,32,0,32,1,108,54,2,128,32,35,1,65,"
++    "1,106,36,1,11,6,1,2,127,18,16,11,61,1,2,127,35,1,65,1,107,36,1,35,1,"
++    "65,2,116,40,2,128,32,33,1,35,1,65,1,107,36,1,35,1,65,2,116,40,2,128,"
++    "32,33,0,35,1,65,2,116,32,0,32,1,113,54,2,128,32,35,1,65,1,106,36,1,11";
++
 +inline constexpr char kWasmRun[] = R"JS(
 +function run(s) {
 +  var instance = new WebAssembly.Instance(new WebAssembly.Module(new Uint8Array(bytes)));
@@ -624,6 +655,7 @@ index 0000000..a959093
 +      {"chained", Guest::kBase, kChained},
 +      {"wasm-br-table", Guest::kBase, wasm(kWasmBrTable)},
 +      {"wasm-call-indirect", Guest::kBase, wasm(kWasmCallIndirect)},
++      {"wasm-tail-call", Guest::kBase, wasm(kWasmTailCall)},
 +      {"no-interpreter", Guest::kNone, kNoInterpreter},
 +  };
 +  return *shapes;
@@ -655,10 +687,10 @@ index 0000000..a959093
 +#endif  // V8_TEST_CCTEST_TEST_REB_DISPATCH_DATA_H_
 diff --git a/test/cctest/test-reb-dispatch.cc b/test/cctest/test-reb-dispatch.cc
 new file mode 100644
-index 0000000..f38f86b
+index 0000000..4a0a1ae
 --- /dev/null
 +++ b/test/cctest/test-reb-dispatch.cc
-@@ -0,0 +1,299 @@
+@@ -0,0 +1,303 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -956,5 +988,9 @@ index 0000000..f38f86b
 +
 +UNINITIALIZED_TEST(RebDispatchWasmCallIndirectIsRecorded) {
 +  RecordNamed("wasm-call-indirect");
++}
++
++UNINITIALIZED_TEST(RebDispatchWasmTailCallIsRecorded) {
++  RecordNamed("wasm-tail-call");
 +}
 +#endif  // V8_ENABLE_WEBASSEMBLY

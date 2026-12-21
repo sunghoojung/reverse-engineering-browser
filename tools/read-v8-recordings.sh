@@ -21,10 +21,10 @@ repository="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # failure, so the number of recordings has a floor. Raise it with new tests.
 # JavaScript: 40 from the decoder tests, and 75 more from the outside input tests
 # (40 of test-reb-host-inputs.cc that run a program, 33 replayed runs, and the
-# two that nest JavaScript and Wasm in test-reb-js-recording.cc), and 19 from
+# two that nest JavaScript and Wasm in test-reb-js-recording.cc), and 20 from
 # test-reb-dispatch.cc, one per way an interpreter picks its next handler and
 # one program that is no interpreter.
-readonly minimum_javascript=134
+readonly minimum_javascript=135
 readonly minimum_wasm=60
 javascript="$(find "${folder}/javascript" -mindepth 2 -maxdepth 2 -name streams -type d | wc -l | tr -d ' ')"
 wasm="$(find "${folder}/wasm" -maxdepth 1 -name '*.words' -type f | wc -l | tr -d ' ')"

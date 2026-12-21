@@ -173,6 +173,7 @@ TEST_NAMES = [
     "test-reb-dispatch/RebDispatchShapesAreRecorded",
     "test-reb-dispatch/RebDispatchWasmBrTableIsRecorded",
     "test-reb-dispatch/RebDispatchWasmCallIndirectIsRecorded",
+    "test-reb-dispatch/RebDispatchWasmTailCallIsRecorded",
     "test-reb-host-inputs/RebHostInputsAreOffByDefault",
     "test-reb-host-inputs/RebHostCoverageNeedsTheFlagsThatKeepTheStreamWhole",
     "test-reb-host-inputs/RebHostCallRecordsArgumentsAndResult",
@@ -483,7 +484,7 @@ def check_every_listed_test_file_runs():
     """A cctest that a patch adds and no list names never runs in CI."""
     for patch_name, test_file, least in (
         ("0031-record-outside-inputs.patch", "test-reb-host-inputs", 40),
-        ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 2),
+        ("0032-record-interpreter-shapes.patch", "test-reb-dispatch", 3),
         ("0033-read-values-during-a-replay.patch", "test-reb-replay-values", 5),
     ):
         patch = (ROOT / "browser/integration/brave/patches/v8" / patch_name).read_text()

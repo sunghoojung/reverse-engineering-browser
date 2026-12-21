@@ -218,18 +218,19 @@ index 903fe073a54e82ccf6aa9d7623195cc7e528a421..81f5c799c9bf5fb39cc3c6d1cf9bbceb
    auto val = UncheckedParameter<Float32T>(Descriptor::kValue);
    Return(ChangeFloat32ToTagged(val));
 diff --git a/src/execution/isolate-data-fields.h b/src/execution/isolate-data-fields.h
-index abc34e5d7039bd3c7a0d6ddb6f95e4fa9e0ed245..db903698abfe3c6d07e42e40a134afc8e1e040f3 100644
+index abc34e5d7039bd3c7a0d6ddb6f95e4fa9e0ed245..5269f0622216b0adfb0b091ebf432f93d65c74ea 100644
 --- a/src/execution/isolate-data-fields.h
 +++ b/src/execution/isolate-data-fields.h
-@@ -82,6 +82,7 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
-   /* Near the start: recording appends to it on every branch. */               \
-   V(RebRecordingCursor, RebRecordingCursor::kSizeInBytes,                      \
+@@ -84,6 +84,8 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
      reb_recording_cursor)                                                      \
-+  V(RebWasmHooks, RebWasmHooks::kSizeInBytes, reb_wasm_hooks)                  \
    /* Full tables (arbitrary size, potentially slower access). */               \
    V(RootsTable, RootsTable::kEntriesCount* kSystemPointerSize, roots_table)    \
++  /* Behind the roots, whose offset the public headers know. */                \
++  V(RebWasmHooks, RebWasmHooks::kSizeInBytes, reb_wasm_hooks)                  \
    V(ExternalReferenceTable, ExternalReferenceTable::kSizeInBytes,              \
-@@ -147,6 +148,14 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
+     external_reference_table)                                                  \
+   V(BuiltinEntryTable, Builtins::kBuiltinCount* kSystemPointerSize,            \
+@@ -147,6 +149,14 @@ static constexpr int kFastCCallAlignmentPaddingCount = 1;
    V(RebRecordingFinished, reb_recording_finished, reb_recording_cursor,        \
      offsetof(RebRecordingCursor, finished))                                    \
                                                                                 \
@@ -245,7 +246,7 @@ index abc34e5d7039bd3c7a0d6ddb6f95e4fa9e0ed245..db903698abfe3c6d07e42e40a134afc8
    V(Context, context, thread_local_top, offsetof(ThreadLocalTop, context_))    \
    V(LastEnteredContext, last_entered_context, thread_local_top,                \
 diff --git a/src/execution/isolate-data.h b/src/execution/isolate-data.h
-index 9be2865d9c889f9b8b83c1af0d01dfb66303e147..b75fb352310397ceeb4d6c025c20efe4537f8ebc 100644
+index 9be2865d9c889f9b8b83c1af0d01dfb66303e147..2e34dd7c099f98e0e3c4c297d6b8783aa2302ebd 100644
 --- a/src/execution/isolate-data.h
 +++ b/src/execution/isolate-data.h
 @@ -21,6 +21,7 @@
@@ -256,16 +257,17 @@ index 9be2865d9c889f9b8b83c1af0d01dfb66303e147..b75fb352310397ceeb4d6c025c20efe4
  #include "testing/gtest/include/gtest/gtest_prod.h"  // nogncheck
  
  namespace v8 {
-@@ -440,6 +441,9 @@ class IsolateData final {
-   // Where --reb-recording appends (src/execution/reb-recorder.h); null when off.
+@@ -441,6 +442,10 @@ class IsolateData final {
    RebRecordingCursor reb_recording_cursor_;
  
+   RootsTable roots_table_;
++
 +  // What the Wasm dispatch probes count without a call.
 +  RebWasmHooks reb_wasm_hooks_;
 +
-   RootsTable roots_table_;
    ExternalReferenceTable external_reference_table_;
  
+   // The entry points for builtins. This corresponds to
 diff --git a/src/execution/isolate.h b/src/execution/isolate.h
 index 9da6ce5ce4c6f2dc262e06b8a9dc25560c9b359a..c1a4209dd5a3564a4507a0b81a06ce6d2a08ee1c 100644
 --- a/src/execution/isolate.h
@@ -444,10 +446,10 @@ index a1aafbce37d92ae34b0d4592799c126350dc9e18..32bc04e9137b4445a66d7dda650e45bb
    F(ThrowWasmJSPISuspendError, 0, 1)                             \
    F(ThrowWasmFXSuspendError, 0, 1)                               \
 diff --git a/src/wasm/baseline/arm64/liftoff-assembler-arm64-inl.h b/src/wasm/baseline/arm64/liftoff-assembler-arm64-inl.h
-index 99a68c5e43123d4911a4a03f2ffca08646622099..29af5544d8f4f734cd4ea2b727637e02aa758ca4 100644
+index 99a68c5e43123d4911a4a03f2ffca08646622099..7cdab0698b524252e81f17972f5277d661ef64a4 100644
 --- a/src/wasm/baseline/arm64/liftoff-assembler-arm64-inl.h
 +++ b/src/wasm/baseline/arm64/liftoff-assembler-arm64-inl.h
-@@ -4518,6 +4518,87 @@ void LiftoffAssembler::RebJumpIfCallerIsNotWasm(Label* target) {
+@@ -4518,6 +4518,83 @@ void LiftoffAssembler::RebJumpIfCallerIsNotWasm(Label* target) {
    B(ne, target);
  }
  
@@ -465,10 +467,6 @@ index 99a68c5e43123d4911a4a03f2ffca08646622099..29af5544d8f4f734cd4ea2b727637e02
 +  Ldr(word, MemOperand(word, CommonFrameConstants::kContextOrFrameTypeOffset));
 +  Cmp(word, Operand(static_cast<int64_t>(
 +                StackFrame::TypeToMarker(StackFrame::WASM))));
-+  B(eq, &done);
-+  // A Wasm function whose frame begins a new stack segment.
-+  Cmp(word, Operand(static_cast<int64_t>(
-+                StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START))));
 +  B(eq, &done);
 +  Ldr(word, slot);
 +  switch (edge) {
@@ -824,10 +822,10 @@ index 1f2f43ab3f3fa086d65fe9ab839e204acd7ead21..b81b9cf705ec87d84be73f11fbf3260b
    result.trapping_instructions_data = compiler->GetTrappingInstructionsData();
    result.frame_slot_count = compiler->GetTotalFrameSlotCountForGC();
 diff --git a/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h b/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h
-index 1de230b01402709fcc4385cd0130f1eacb62ee66..1a90d7ba6b7b5a182cd7d54802f65590adcb5d87 100644
+index 1de230b01402709fcc4385cd0130f1eacb62ee66..ca104574ed9cef1c833b1fbbed47e6542f63f568 100644
 --- a/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h
 +++ b/src/wasm/baseline/x64/liftoff-assembler-x64-inl.h
-@@ -5093,6 +5093,74 @@ void LiftoffAssembler::RebJumpIfCallerIsNotWasm(Label* target) {
+@@ -5093,6 +5093,69 @@ void LiftoffAssembler::RebJumpIfCallerIsNotWasm(Label* target) {
    j(not_equal, target);
  }
  
@@ -837,14 +835,9 @@ index 1de230b01402709fcc4385cd0130f1eacb62ee66..1a90d7ba6b7b5a182cd7d54802f65590
 +  const Operand word(kRootRegister, IsolateData::reb_wasm_host_call_offset());
 +  Label done;
 +  movq(kScratchRegister, Operand(rbp, 0));
-+  movq(kScratchRegister,
-+       Operand(kScratchRegister,
-+               CommonFrameConstants::kContextOrFrameTypeOffset));
-+  cmpq(kScratchRegister, Immediate(StackFrame::TypeToMarker(StackFrame::WASM)));
-+  j(equal, &done, Label::kNear);
-+  // A Wasm function whose frame begins a new stack segment.
-+  cmpq(kScratchRegister,
-+       Immediate(StackFrame::TypeToMarker(StackFrame::WASM_SEGMENT_START)));
++  cmpq(Operand(kScratchRegister,
++               CommonFrameConstants::kContextOrFrameTypeOffset),
++       Immediate(StackFrame::TypeToMarker(StackFrame::WASM)));
 +  j(equal, &done, Label::kNear);
 +  switch (edge) {
 +    case RebHostCallEdge::kEnter: {

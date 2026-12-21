@@ -1523,10 +1523,10 @@ index 9e5b6537135a569f9837a930be9d5f5eaf31d0be..ddf3fc09e63c93b7d1b6bcbeaa7130a4
  #endif
 diff --git a/test/cctest/wasm/test-reb-wasm-footprint.cc b/test/cctest/wasm/test-reb-wasm-footprint.cc
 new file mode 100644
-index 0000000000000000000000000000000000000000..b67e2709a141e984358baade9279facf2c92f409
+index 0000000000000000000000000000000000000000..735ba180b608e138e2ece2af1cf007a84b1055c0
 --- /dev/null
 +++ b/test/cctest/wasm/test-reb-wasm-footprint.cc
-@@ -0,0 +1,446 @@
+@@ -0,0 +1,468 @@
 +// Copyright 2026 The Reverse Engineering Browser Authors
 +// This Source Code Form is subject to the terms of the Mozilla Public
 +// License, v. 2.0. If a copy of the MPL was not distributed with this file,
@@ -1625,11 +1625,17 @@ index 0000000000000000000000000000000000000000..b67e2709a141e984358baade9279facf
 +  v8::Isolate* const isolate_;
 +};
 +
-+// acc = f(acc) once for each of n; f adds 3.
-+void BuildCallLoop(WasmRunner<int32_t, int32_t>& r) {
++// acc = f(acc) once for each of n; f adds 3, after a br_table if asked for one.
++void BuildCallLoop(WasmRunner<int32_t, int32_t>& r, bool br_table = false) {
 +  TestSignatures sigs;
 +  WasmFunctionCompiler& add = r.NewFunction(sigs.i_i());
-+  add.Build({WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(3))});
++  std::vector<uint8_t> body{
++      WASM_I32_ADD(WASM_LOCAL_GET(0), WASM_I32V_1(3))};
++  if (br_table) {
++    const uint8_t step[] = {WASM_BLOCK(WASM_LOCAL_GET(0), kExprBrTable, 0, 0)};
++    body.insert(body.begin(), std::begin(step), std::end(step));
++  }
++  add.Build(base::VectorOf(body));
 +  const uint8_t acc = static_cast<uint8_t>(r.AllocateLocal(kWasmI32));
 +  r.Build({WASM_LOOP(
 +               WASM_LOCAL_SET(acc, WASM_CALL_FUNCTION(add.function_index(),
@@ -1692,6 +1698,18 @@ index 0000000000000000000000000000000000000000..b67e2709a141e984358baade9279facf
 +  return 1;
 +}
 +
++// Asks for the interrupt from inside the Wasm call. One asked for before it is
++// taken by the JavaScript that enters Wasm, and no heartbeat sees it.
++int interrupts = 0;
++void InterruptAtBrTable(v8::Local<v8::Context>, const uint8_t*, size_t,
++                        uint32_t, uint32_t, uint32_t, uint32_t,
++                        v8::WasmDirectCaller, uint32_t) {
++  if (interrupts++ == 0) {
++    v8::Isolate::GetCurrent()->RequestInterrupt([](v8::Isolate*, void*) {},
++                                                nullptr);
++  }
++}
++
 +// The number of the latest host call, open or not.
 +uint64_t Latest(Isolate* isolate) {
 +  return isolate->reb_wasm_hooks().host_call >> RebWasmHooks::kHostCallShift;
@@ -1751,18 +1769,22 @@ index 0000000000000000000000000000000000000000..b67e2709a141e984358baade9279facf
 +  {
 +    // One that the embedder ends is closed before its trap is thrown.
 +    WasmRunner<int32_t, int32_t> r(TestExecutionTier::kLiftoff);
-+    BuildCallLoop(r);
++    BuildCallLoop(r, true);
 +    v8::Isolate* isolate = reinterpret_cast<v8::Isolate*>(r.isolate());
 +    isolate->SetWasmExecutionCallbacks(&EndNow, &OnTrap);
++    isolate->SetWasmBrTableDispatchCallback(&InterruptAtBrTable);
++    v8::GetWasmDispatchWindows(v8::WasmDispatchGroup::kDocument)
++        ->br_table.store(0);
 +    const uint64_t before = Latest(r.isolate());
 +    host_calls.clear();
 +    heartbeats = 0;
-+    isolate->RequestInterrupt([](v8::Isolate*, void*) {}, nullptr);
++    interrupts = 0;
 +    CHECK_TRAP32(r.Call(50));
 +    CHECK_EQ(1, heartbeats);
 +    CHECK_EQ(before + 1, host_calls[0]);
 +    CHECK_EQ(0u, v8::CurrentWasmHostCall());
 +    isolate->SetWasmExecutionCallbacks(nullptr, nullptr);
++    isolate->SetWasmBrTableDispatchCallback(nullptr);
 +  }
 +}
 +

@@ -806,7 +806,8 @@ and its identities are stored.
 
 The cctests `RebWasmSkippedDispatchCostIsPrinted`, `RebWasmEntryCostIsPrinted`,
 `RebWasmFarApartInstructionsKeepTheirSkips` and `RebWasmGroupCostIsPrinted` print
-the prices and hold each skipped one under a ceiling that a call exceeds.
+the prices. The first two hold a skipped step and an entry under a ceiling that a
+call exceeds; the last two hold how many calls are made.
 @@NUMBERS@@
 
 ### What a page can still time

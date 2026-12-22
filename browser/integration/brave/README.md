@@ -340,7 +340,8 @@ A broker connection that is lost, or a quit that cannot send everything, no
 longer ends with one log line. The browser counts what it did not deliver, by
 where it was held (the ring, the spill, the batch the writer was sending, and
 what arrived after the writer ended), and writes one `REB_TRANSPORT_LOSS` line
-to its log with those counts; the launcher reads it into the live session's end
+to its log with those counts, and with the drops the broker had already been
+told of and the gap records that told it, so the line adds up; the launcher reads it into the live session's end
 cause. A clean quit writes `REB_TRANSPORT_FLUSH` with what it sent. Patch
 `0025-flush-native-capture-at-quit` calls
 `NativeProbeSocketClient::FlushAtQuit()` as the last statement of

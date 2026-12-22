@@ -294,17 +294,20 @@ class Browser:
                 backend.wait()
 
     def replay(self, directory, stream):
-        """One stream's replay: ("matched" | "left" | "refused" | "failed", what it says)."""
+        """One stream's replay: (its state, what it says). The state is the program's
+        verdict, "failed" when it gave none, or "not run" when it never started."""
         command = [sys.executable, str(self.options.replay_tool), "--session", str(directory),
                    "--program", str(self.options.replay_program), "--stream", str(stream),
                    "--confirm-offline-execution"]
         if self.options.replay_global:
             command += ["--global", str(self.options.replay_global)]
         done = subprocess.run(command, capture_output=True, text=True, check=False, timeout=3900)
-        verdict = {0: "matched", 3: "left", 4: "refused"}.get(done.returncode)
+        verdict = {0: "matched", 3: "left", 4: "refused", 5: "matched_incomplete"}.get(done.returncode)
         said = (done.stdout + done.stderr).strip()
         if verdict is None:
-            return "failed", said[-600:] or f"the replay tool exited {done.returncode}"
+            # A crash names its cause first and its stack after it.
+            return ("not run" if done.returncode == 2 else "failed",
+                    said[:600] or f"the replay tool exited {done.returncode}")
         try:
             report = json.loads((Path(done.stdout.strip().splitlines()[-1]) / "replay.json").read_text())
         except (OSError, ValueError, IndexError):
@@ -313,6 +316,8 @@ class Browser:
             return "failed", "the report and the exit code give different answers"
         if verdict == "matched":
             return verdict, ""
+        if verdict == "matched_incomplete":
+            return verdict, "; ".join(map(str, report.get("recording_lacks") or [])) or "no reason given"
         return verdict, f"{report.get('why')} (word {report.get('word')}, {report.get('place') or 'no place'})"
 
 
@@ -435,6 +440,11 @@ def run_case(browser, server, name, page, expected, folder, options):
     return row
 
 
+# A replay that fails is a finding like the others: its session is kept.
+REPLAY_PROBLEMS = {"left": "the replay left the recording", "refused": "the replay refused",
+                   "failed": "the replay failed", "matched_incomplete": "the replay matched a recording that is not whole"}
+
+
 def replay_case(browser, directory, listing, expected, options, row, problems):
     """Fills row["replay"]; returns why an asked replay could not run."""
     if not options.replay_program:
@@ -448,7 +458,7 @@ def replay_case(browser, directory, listing, expected, options, row, problems):
         row["replay"]["reason"] = "the recording has no stream of the page"
         return "the recording has no stream of the page"
     answers = [(stream, *browser.replay(directory, stream)) for stream in streams]
-    for wanted in ("left", "refused", "failed", "matched"):
+    for wanted in ("left", "refused", "failed", "matched_incomplete", "not run", "matched"):
         found = [(stream, said) for stream, verdict, said in answers if verdict == wanted]
         if found:
             stream, said = found[0]
@@ -456,9 +466,9 @@ def replay_case(browser, directory, listing, expected, options, row, problems):
                              "streams": [list(answer) for answer in answers]}
             break
     state = row["replay"]["state"]
-    if state in ("left", "refused"):
-        problems.append(f"the replay {state} the recording" if state == "left" else "the replay refused")
-    return "the replay could not run: " + row["replay"]["reason"] if state == "failed" else None
+    if state in REPLAY_PROBLEMS:
+        problems.append(REPLAY_PROBLEMS[state])
+    return "the replay could not run: " + row["replay"]["reason"] if state == "not run" else None
 
 
 # Reporting ------------------------------------------------------------------

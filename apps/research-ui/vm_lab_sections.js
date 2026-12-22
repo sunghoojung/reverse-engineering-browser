@@ -19,7 +19,71 @@
         return true;
       }
 
-      async function refreshVmOpcodeWorkspace(analysisDocument, requestId, current = () => true) {
+      // What shows the session's analysis: the VM screen, a script of the Analyst
+      // that takes it, and a search of the palette. Nothing else asks for it.
+      function vmAnalysisShown() {
+        return !document.querySelector('#screen-vm').hidden ||
+          !document.querySelector('#screen-analyst').hidden && analystElements.includeVm.checked ||
+          document.querySelector('#command-palette')?.open === true;
+      }
+
+      // Keeps the analysis up with the session while something shows it: called
+      // after each valid poll, and at once (`now`) when a view of it opens. The
+      // backend goes on from where its last analysis stopped, but the documents
+      // are read and drawn whole, so in a growing session the next read waits
+      // ten times as long as the last one took, at most half a minute.
+      function followVmAnalysis(now = false) {
+        if (!vmAnalysisShown()) return null;
+        const resting = !now && Date.now() < state.vmAnalysisRestUntil;
+        if (now || resting || state.vmAnalysisReading) noteVmAnalysisScope();
+        return state.vmAnalysisReading ?? (resting ? null : refreshVmAnalysis());
+      }
+
+      // Whether the store has records the analysis on screen was not asked about.
+      function noteVmAnalysisScope() {
+        state.vmAnalysisBehind = state.vmAnalysisRevision !== state.evidenceRevision;
+        renderVmAnalysisScope();
+      }
+
+      // For which part of the session the findings on screen hold.
+      function renderVmAnalysisScope() {
+        const label = elements.vmAnalysisScope;
+        if (!label) return;
+        label.hidden = !state.vmAnalysisDocument;
+        label.textContent = state.vmAnalysisBehind ? `Analyzed up to ${state.vmAnalysisTime}` : 'Whole session analyzed';
+        label.title = state.vmAnalysisBehind
+          ? 'Records stored since then are not in these findings yet. The analysis follows while this screen is open.'
+          : `These findings hold every record stored up to ${state.vmAnalysisTime}. None has been stored since.`;
+      }
+
+      // How far a running analysis is, as its last answer said.
+      function vmAnalysisProgressText(progress) {
+        if (!progress) return '';
+        if (progress.artifacts > 0) return `${progress.artifacts_analyzed.toLocaleString('en-US')} of ${progress.artifacts.toLocaleString('en-US')} artifacts analyzed`;
+        return `${progress.event_store_bytes > 0 ? Math.floor(progress.event_store_bytes_read / progress.event_store_bytes * 100) : 0}% of the event store read`;
+      }
+
+      // One document of the analysis. While the analysis runs the answer says
+      // how far it is, and the read is made again until the document is there,
+      // nobody wants it any more or a newer read took over (then null).
+      async function readVmDocument(path, headers, current, wanted) {
+        for (;;) {
+          const response = await fetch(path, {cache: 'no-store', headers});
+          if (!current()) return null;
+          if (response.status === 304 || !response.ok) return {response, document: null};
+          const body = await response.json();
+          if (!current()) return null;
+          if (body?.document_kind !== 'vm-analysis-progress') {
+            state.vmAnalysisProgress = null;
+            return {response, document: body};
+          }
+          state.vmAnalysisProgress = body.progress ?? null;
+          renderVmLab();
+          if (!wanted()) return null;
+        }
+      }
+
+      async function refreshVmOpcodeWorkspace(analysisDocument, requestId, current = () => true, wanted = () => true) {
         const embedded = analysisDocument?.opcode_workspace;
         if (embedded !== undefined) {
           state.vmOpcodeWorkspaceRequestId = requestId;
@@ -42,16 +106,15 @@
         }
         state.vmOpcodeWorkspaceEmbedded = false;
         try {
-          const response = await fetch('/api/analysis/vm/opcodes', { cache: 'no-store', headers });
-          if (!current()) return;
+          const answer = await readVmDocument(`/api/analysis/vm/opcodes?${vmDocumentQuery()}`, headers, current, wanted);
+          if (!answer) return;
+          const {response, document} = answer;
           if (response.status === 304) {
             state.vmOpcodeWorkspaceStatus = 'ready';
             state.vmOpcodeWorkspaceError = null;
             return;
           }
           if (!response.ok) throw new Error(`Opcode workspace returned ${response.status}`);
-          const document = await response.json();
-          if (!current()) return;
           acceptVmOpcodeWorkspace(document, requestId, response.headers.get('ETag'));
         } catch (error) {
           if (!current()) return;
@@ -65,28 +128,48 @@
         }
       }
 
-      async function refreshVmHostLinks() {
+      // How long one read waits for a running analysis before it says how far
+      // it is, and the analysis on screen, which the workspace and host links are
+      // to be of: a record stored in between must not start another.
+      const VM_ANALYSIS_WAIT_MS = 2000;
+      function vmDocumentQuery() {
+        const query = new URLSearchParams({wait_ms: String(VM_ANALYSIS_WAIT_MS)});
+        const digest = state.vmAnalysisDocument?.document_digest;
+        if (typeof digest === 'string') query.set('analysis_digest', digest);
+        return query;
+      }
+
+      async function refreshVmHostLinks(wanted = () => true) {
         const workspace = state.vmOpcodeWorkspace;
         if (!workspace || state.vmOpcodeWorkspaceEmbedded) return;
+        // The links on screen are of this workspace already.
+        if (state.vmHostLinksStatus === 'ready' && state.vmHostLinks?.workspace_document_digest === workspace.document_digest) return;
         const generation = ++state.vmHostLinksGeneration;
+        const current = () => generation === state.vmHostLinksGeneration && state.vmOpcodeWorkspace?.document_digest === workspace.document_digest;
         try {
-          const response = await fetch('/api/analysis/vm/host-links', {cache: 'no-store'});
+          const answer = await readVmDocument(`/api/analysis/vm/host-links?${vmDocumentQuery()}`, {}, current, wanted);
+          if (!answer) return;
+          const {response, document} = answer;
           if (!response.ok) throw new Error(`Host links returned ${response.status}`);
-          const document = await response.json();
-          if (generation !== state.vmHostLinksGeneration || state.vmOpcodeWorkspace?.document_digest !== workspace.document_digest) return;
           if (!isVmHostLinksDocument(document, workspace)) throw new TypeError('Malformed or stale host links');
           state.vmHostLinks = document;
           state.vmHostLinksStatus = 'ready';
         } catch {
-          if (generation === state.vmHostLinksGeneration && state.vmOpcodeWorkspace?.document_digest === workspace.document_digest) {
-            state.vmHostLinksStatus = 'unavailable';
-          }
+          if (current()) state.vmHostLinksStatus = 'unavailable';
         }
       }
 
-      async function refreshVmAnalysis(selection = state.vmAnalysisSelection ?? null) {
+      // Reads the analysis, the opcode workspace and the host links of the
+      // session or of one exact request. A newer read takes over from this one.
+      async function refreshVmAnalysis(selection = state.vmAnalysisSelection ?? null, wanted = vmAnalysisShown) {
         if (location.protocol === 'file:') return;
         if (selection !== null && !isVmRequestSelection(selection)) return;
+        const reading = state.vmAnalysisReading = readVmAnalysis(selection, wanted);
+        try { await reading; }
+        finally { if (state.vmAnalysisReading === reading) state.vmAnalysisReading = null; }
+      }
+
+      async function readVmAnalysis(selection, wanted) {
         const key = vmRequestSelectionKey(selection);
         const sameSelection = key === vmRequestSelectionKey(state.vmAnalysisSelection);
         const generation = state.vmAnalysisGeneration = (state.vmAnalysisGeneration ?? 0) + 1;
@@ -115,28 +198,36 @@
         // a count rather than one result per artifact.
         const query = `?${new URLSearchParams({...(selection ? {request_id: selection.request_id,
           session_id: selection.root_event.session_id, root_process_id: String(selection.root_event.process_id),
-          root_sequence_number: selection.root_event.sequence_number} : {}), view: 'findings'})}`;
+          root_sequence_number: selection.root_event.sequence_number} : {}), view: 'findings', wait_ms: String(VM_ANALYSIS_WAIT_MS)})}`;
         const headers = state.vmAnalysisEtag ? {'If-None-Match': state.vmAnalysisEtag} : {};
         state.vmAnalysisStatus = 'loading';
         state.vmAnalysisError = null;
+        // The answer holds every record stored by now, so by this poll at least.
+        const revision = state.evidenceRevision, time = new Date();
         if (!sameSelection) renderVmLab();
         try {
-          const response = await fetch(`/api/analysis/vm${query}`, {cache: 'no-store', headers});
+          const answer = await readVmDocument(`/api/analysis/vm${query}`, headers, current, wanted);
           if (!current()) return;
+          if (!answer) {
+            // Nothing shows the analysis any more. It goes on in the backend, and
+            // the next view of it finds it further on or done.
+            if (state.vmAnalysisDocument) state.vmAnalysisStatus = 'ready';
+            return;
+          }
+          const {response, document} = answer;
           if (response.status === 304) {
             if (selection && (!state.vmAnalysisDocument || !vmAnalysisMatchesSelection(state.vmAnalysisDocument, selection))) {
               throw new TypeError('VM analysis cache has no matching selection');
             }
             state.vmAnalysisStatus = 'ready';
-            await refreshVmOpcodeWorkspace(null, key, current);
+            noteVmAnalysisCovers(revision, time);
+            await refreshVmOpcodeWorkspace(null, key, current, wanted);
           } else {
             if (!response.ok) {
               const failure = await response.json().catch(() => null);
               throw new Error(failure?.code === 'dependency_unavailable' && typeof failure.error === 'string'
                 ? failure.error.slice(0, 1024) : `Analyzer returned ${response.status}`);
             }
-            const document = await response.json();
-            if (!current()) return;
             if (!isVmAnalysisDocument(document) || !vmAnalysisMatchesSelection(document, selection)) {
               throw new TypeError('Malformed or mismatched VM analysis response');
             }
@@ -145,16 +236,30 @@
             state.vmAnalysisDocument = document;
             state.lastValidAnalysisFindings = vmFindingsFromAnalysis(document);
             state.vmFindings = vmVisibleFindings(state);
-            await refreshVmOpcodeWorkspace(document, key, current);
+            noteVmAnalysisCovers(revision, time);
+            await refreshVmOpcodeWorkspace(document, key, current, wanted);
           }
           if (!current()) return;
-          await refreshVmHostLinks();
+          await refreshVmHostLinks(wanted);
         } catch (error) {
           if (!current()) return;
           retainVmAnalysisOnFailure(state,
             error instanceof TypeError || error instanceof SyntaxError ? 'malformed' : 'unavailable', error.message);
+        } finally {
+          if (current()) {
+            state.vmAnalysisProgress = null;
+            renderVmLab();
+            // The Analyst counts the findings a script would get.
+            if (typeof renderAnalystExecution === 'function' && !document.querySelector('#screen-analyst').hidden) renderAnalystExecution();
+            state.vmAnalysisRestUntil = Date.now() + Math.min(10 * (Date.now() - time), 30000);
+          }
         }
-        if (current()) renderVmLab();
+      }
+
+      function noteVmAnalysisCovers(revision, time) {
+        state.vmAnalysisRevision = revision;
+        state.vmAnalysisTime = time.toLocaleTimeString([], {hour: '2-digit', minute: '2-digit', second: '2-digit'});
+        state.vmAnalysisBehind = revision !== state.evidenceRevision;
       }
 
       function vmField(label, value) {

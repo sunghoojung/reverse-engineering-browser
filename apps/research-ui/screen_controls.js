@@ -651,6 +651,7 @@
         analystElements.confirm, analystElements.confirmSensitive].forEach(field => field.addEventListener('change', () => {
           renderAnalystExecution();
         }));
+      analystElements.includeVm.addEventListener('change', () => followVmAnalysis(true));
       analystElements.cancel.addEventListener('click', cancelLocalAnalystScript);
       analystElements.clearHistory.addEventListener('click', () => {
         if (state.analystRunPending) return;

@@ -325,6 +325,11 @@ get_vm_opcode_workspace {}
 get_vm_host_links {}
 ```
 
+Each waits up to 20 seconds for the analysis of the session. A large session
+can need longer: then the answer is a `vm-analysis-progress` document whose
+`incomplete` sentence says how far the analysis is, and holds no result. Call
+again, with `wait_ms` up to 60000; the analysis goes on in between.
+
 `state: unknown` with `reason: dispatch-samples-unavailable` means no
 dispatch samples were retained, not an empty program. Large documents come
 back as structural summaries; the Origin Trace VM Lab view shows the full

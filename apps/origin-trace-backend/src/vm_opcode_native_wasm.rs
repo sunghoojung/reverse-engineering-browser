@@ -1,7 +1,15 @@
 //! Physical native Wasm observations, never inferred guest ISA or guest-PC samples.
-use super::native_module::Module;
+use super::{
+    facts::Again,
+    native_module::{self, Module},
+};
+use crate::{error::Result, vm::identity::reference};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+
+#[path = "vm_opcode_native_wasm/stream.rs"]
+mod stream;
+pub(crate) use stream::Stream;
 
 #[derive(Default)]
 pub(super) struct Observations {
@@ -14,17 +22,14 @@ pub(super) struct Observations {
     counts: BTreeMap<(u32, Option<u32>), u64>,
 }
 
-/// Envelope rules shared by both physical streams: exact artifact scope, no
-/// parent event, and canonical native identities. A walked direct caller lives
-/// in the dispatch payload. It is not parent_event_id.
-fn envelope(event: &Value, artifact: &Value) -> bool {
-    !(event["protocol_version"] != 3
+/// The payload of a physical record whose envelope is valid: no parent event
+/// and canonical native identities. A walked direct caller lives in the
+/// dispatch payload. It is not parent_event_id.
+fn decoded(event: &Value, kind: &str, versions: &[u8]) -> Option<Vec<u8>> {
+    if event["protocol_version"] != 3
         || event["payload_size"] != 128
         || event["payload_encoding"] != "hex"
         || event["payload_truncated"] != false
-        || ["artifact_id", "session_id", "navigation_id", "frame_id"]
-            .iter()
-            .any(|key| event[*key] != artifact[*key])
         || event.get("dispatch_provenance").is_some()
         || event["parent_event_id"] != "0"
         || event["flags"].as_u64().is_none_or(|v| v != 0)
@@ -33,7 +38,11 @@ fn envelope(event: &Value, artifact: &Value) -> bool {
             .is_none_or(|v| v == 0 || v > u32::MAX as u64)
         || !crate::evidence::canonical(&event["monotonic_time_ns"], 64, true)
         || !crate::evidence::canonical(&event["frame_id"], 64, true)
-        || !crate::evidence::canonical(&event["artifact_id"], 64, true))
+        || !crate::evidence::canonical(&event["artifact_id"], 64, true)
+    {
+        return None;
+    }
+    super::event_payload_versions(event, kind, versions)
 }
 
 const LIMIT: u32 = 16 * 1024 * 1024;
@@ -45,7 +54,8 @@ const OFFSET_LIMIT: u32 = 1 << 30;
 const LAST_SAMPLE_INDEX: u32 = u32::MAX - 1;
 const RESOLUTIONS: [&str; 5] = ["resolved", "null", "out-of-bounds", "foreign", "unresolved"];
 
-struct DispatchPayload {
+#[derive(Clone, Copy)]
+pub(crate) struct DispatchPayload {
     function_index: u32,
     module_byte_offset: u32,
     selector: u32,
@@ -73,7 +83,8 @@ fn direct_caller_value(caller: DirectCaller) -> Value {
     }
 }
 
-struct IndirectPayload {
+#[derive(Clone, Copy)]
+pub(crate) struct IndirectPayload {
     function_index: u32,
     module_byte_offset: u32,
     table_index: u32,
@@ -184,66 +195,42 @@ fn decode_indirect_payload(bytes: &[u8]) -> Option<IndirectPayload> {
         .then_some(fields)
 }
 
-fn observation(event: &Value, artifact: &Value, module: &mut Module<'_>) -> Option<Value> {
-    if !envelope(event, artifact) {
-        return None;
-    }
-    let bytes = super::event_payload_versions(event, "wasm_dispatch_observation", &[1, 2, 3])?;
-    let fields = decode_dispatch_payload(&bytes)?;
-    if module.function(fields.function_index).is_none_or(|facts| {
-        facts.br_tables.get(&fields.module_byte_offset) != Some(&fields.table_count)
-    }) {
-        return None;
-    }
-    if let Some(DirectCaller::SameInstance(index)) = fields.direct_caller
-        && index as usize >= module.function_count()
-    {
-        return None;
-    }
-    let mut row = json!({"event":super::event_reference(event),"monotonic_time_ns":event["monotonic_time_ns"],"function_index":fields.function_index,"module_byte_offset":fields.module_byte_offset,
+fn dispatch_row(row: &stream::Row<DispatchPayload>) -> Value {
+    let fields = &row.payload;
+    let mut value = json!({"event":reference(row.event),"monotonic_time_ns":row.time.to_string(),"function_index":fields.function_index,"module_byte_offset":fields.module_byte_offset,
         "selector":fields.selector,"table_count":fields.table_count,"sample_index":fields.sample_index,"selected_arm":fields.selector.min(fields.table_count),"is_default":fields.selector >= fields.table_count});
     if let Some(context) =
         crate::js_invocation::context_row(fields.js_invocation_state, fields.js_invocation_id)
     {
-        row["js_invocation"] = context;
+        value["js_invocation"] = context;
     }
     if let Some(caller) = fields.direct_caller {
-        row["direct_caller"] = direct_caller_value(caller);
+        value["direct_caller"] = direct_caller_value(caller);
     }
-    Some(row)
+    value
 }
 
+/// The caller verified the artifact digest, and the stream holds each event
+/// identity once.
 pub(super) fn collect(
     artifact: &Value,
-    mut module: Option<&mut Module<'_>>,
-    events: &[Value],
-) -> Observations {
+    module: Option<&mut Module<'_>>,
+    stream: &Stream<DispatchPayload>,
+    again: &Again,
+) -> Result<Observations> {
     let mut output = Observations::default();
     if artifact["kind"] != "wasm" {
-        return output;
+        return Ok(output);
     }
-    // The caller verified the artifact digest and deduplicated event identities.
-    for event in events.iter().filter(|e| {
-        e["type"] == "wasm_dispatch_observation" && e["artifact_id"] == artifact["artifact_id"]
-    }) {
-        let Some(module) = module.as_deref_mut() else {
-            output.undecodable += 1;
-            continue;
-        };
-        let Some(row) = observation(event, artifact, module) else {
-            output.invalid += 1;
-            continue;
-        };
-        output.count += 1;
-        let offset = row["module_byte_offset"].as_u64().expect("offset") as u32;
-        let selector = (!row["is_default"].as_bool().expect("default"))
-            .then(|| row["selector"].as_u64().expect("selector") as u32);
-        *output.counts.entry((offset, selector)).or_default() += 1;
-        if output.rows.len() < super::MAX_SAMPLES {
-            output.rows.push(row);
-        }
+    let accepted = stream.accepted(artifact, module, again)?;
+    output.count = accepted.count;
+    output.invalid = accepted.invalid;
+    output.undecodable = accepted.undecodable;
+    for (site, count) in &accepted.sites {
+        *output.counts.entry((site.offset, site.arm)).or_default() += count;
     }
-    output
+    output.rows = accepted.rows.iter().map(dispatch_row).collect();
+    Ok(output)
 }
 
 /// Accepted call_indirect observations. Only `resolved` names a callee in
@@ -256,33 +243,23 @@ pub(super) struct IndirectObservations {
     pub undecodable: u64,
 }
 
-fn indirect_observation(event: &Value, artifact: &Value, module: &mut Module<'_>) -> Option<Value> {
-    if !envelope(event, artifact) {
-        return None;
-    }
-    let bytes = super::event_payload_versions(event, "wasm_indirect_observation", &[1, 2])?;
-    let fields = decode_indirect_payload(&bytes)?;
-    let resolved = fields.resolution == "resolved";
-    if resolved && fields.callee_function_index as usize >= module.function_count() {
-        return None;
-    }
-    let &(site_table, tail) = module
+fn indirect_row(row: &stream::Row<IndirectPayload>, module: &mut Module<'_>) -> Option<Value> {
+    let fields = &row.payload;
+    let &(_, tail) = module
         .function(fields.function_index)?
         .call_indirects
         .get(&fields.module_byte_offset)?;
-    if site_table != fields.table_index {
-        return None;
-    }
-    let mut row = json!({"event":super::event_reference(event),"monotonic_time_ns":event["monotonic_time_ns"],
+    let resolved = fields.resolution == "resolved";
+    let mut value = json!({"event":reference(row.event),"monotonic_time_ns":row.time.to_string(),
         "function_index":fields.function_index,"module_byte_offset":fields.module_byte_offset,
         "instruction":if tail {"return_call_indirect"} else {"call_indirect"},"table_index":fields.table_index,"slot":fields.slot,
         "resolution":fields.resolution,"callee_function_index":resolved.then_some(fields.callee_function_index),"sample_index":fields.sample_index});
     if let Some(context) =
         crate::js_invocation::context_row(fields.js_invocation_state, fields.js_invocation_id)
     {
-        row["js_invocation"] = context;
+        value["js_invocation"] = context;
     }
-    Some(row)
+    Some(value)
 }
 
 /// Decoded `wasm_observation` for an event query. `None` means the record is
@@ -414,30 +391,25 @@ pub(super) fn query_overflow(event: &Value) -> Option<Value> {
 pub(super) fn collect_indirect(
     artifact: &Value,
     mut module: Option<&mut Module<'_>>,
-    events: &[Value],
-) -> IndirectObservations {
+    stream: &Stream<IndirectPayload>,
+    again: &Again,
+) -> Result<IndirectObservations> {
     let mut output = IndirectObservations::default();
     if artifact["kind"] != "wasm" {
-        return output;
+        return Ok(output);
     }
-    // The caller verified the artifact digest and deduplicated event identities.
-    for event in events.iter().filter(|e| {
-        e["type"] == "wasm_indirect_observation" && e["artifact_id"] == artifact["artifact_id"]
-    }) {
-        let Some(module) = module.as_deref_mut() else {
-            output.undecodable += 1;
-            continue;
-        };
-        let Some(row) = indirect_observation(event, artifact, module) else {
-            output.invalid += 1;
-            continue;
-        };
-        output.count += 1;
-        if output.rows.len() < super::MAX_SAMPLES {
-            output.rows.push(row);
-        }
+    let accepted = stream.accepted(artifact, module.as_deref_mut(), again)?;
+    output.count = accepted.count;
+    output.invalid = accepted.invalid;
+    output.undecodable = accepted.undecodable;
+    if let Some(module) = module {
+        output.rows = accepted
+            .rows
+            .iter()
+            .filter_map(|row| indirect_row(row, module))
+            .collect();
     }
-    output
+    Ok(output)
 }
 
 impl Observations {

@@ -1,4 +1,4 @@
-use crate::{durable, error::Result, evidence};
+use crate::{durable, error::Result};
 use regex::Regex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -9,12 +9,16 @@ pub(crate) mod capture_mode;
 pub(crate) mod dispatch_shape;
 #[path = "vm_document.rs"]
 pub mod document;
+#[path = "vm_identity.rs"]
+pub(crate) mod identity;
 #[path = "vm_input.rs"]
 mod input;
 pub(crate) use reb_js_lexer as js_lexer;
 #[cfg(test)]
 #[path = "vm_review_inputs.rs"]
 pub(crate) mod review_inputs;
+#[path = "vm_store.rs"]
+mod vm_store;
 #[path = "vm_wasm_control.rs"]
 pub(crate) mod wasm_control;
 #[path = "vm_wasm_dispatch.rs"]
@@ -26,8 +30,11 @@ pub(crate) use input::Runtime;
 
 mod artifact;
 mod build;
+mod contents;
 mod js_rules;
+mod progress;
 mod publish;
+pub(crate) mod service;
 mod wasm_rules;
 
 pub(crate) use artifact::finish_classification;
@@ -36,8 +43,10 @@ pub(crate) use artifact::{
     analyze_with_meter, analyze_with_roles, classification_under, dispatch_roles,
     javascript_classification,
 };
+use build::Kept;
 use build::build_documents;
 pub(crate) use js_rules::{closings, mask};
+use progress::Progress;
 use publish::publish;
 
 const PROFILE: &str = "anti-bot-vm-detection-v1";
@@ -197,23 +206,6 @@ fn finding(hash: &str, rules: &[String]) -> String {
 fn failure(artifact: &Value, code: &str, message: &str) -> Value {
     json!({"artifact_id":artifact["artifact_id"],"artifact_sha256":artifact["sha256"],"runtime":if artifact["kind"]=="javascript" {"javascript"} else {"webassembly"},"status":"failed","error":{"code":code,"message":message},"coverage":{"complete":false,"omissions":[{"reason":code}]}})
 }
-type EventReference = (String, u32, String);
-fn event_reference(event: &Value) -> Option<EventReference> {
-    if !["session_id", "sequence_number"]
-        .iter()
-        .all(|key| evidence::canonical(&event[key], 64, true))
-    {
-        return None;
-    }
-    let process = event["process_id"]
-        .as_u64()
-        .filter(|id| *id > 0 && *id <= u64::from(u32::MAX))?;
-    Some((
-        event["session_id"].as_str()?.into(),
-        process as u32,
-        event["sequence_number"].as_str()?.into(),
-    ))
-}
 fn event_value(event: &Value) -> Value {
     json!({"session_id":event["session_id"],"process_id":event["process_id"],"sequence_number":event["sequence_number"]})
 }
@@ -244,7 +236,19 @@ pub(crate) struct Documents {
 }
 
 pub(crate) fn store_documents(root: &Path, event_store: &Path) -> Result<Documents> {
-    let mut documents = build_documents(root, event_store)?;
+    let progress = Progress::default();
+    analyze_again(&mut Kept::default(), root, event_store, &progress)
+}
+
+/// Analyzes the stores as they are now, going on from what `kept` holds of
+/// the last analysis, and publishes the documents.
+fn analyze_again(
+    kept: &mut Kept,
+    root: &Path,
+    event_store: &Path,
+    progress: &Progress,
+) -> Result<Documents> {
+    let mut documents = build_documents(kept, root, event_store, progress)?;
     publish(root, &mut documents, &mut durable::write_private_from)?;
     Ok(documents)
 }

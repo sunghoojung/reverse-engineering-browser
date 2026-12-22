@@ -1,7 +1,22 @@
 //! Tests of native Wasm dispatch and call_indirect rows: exact sites,
 //! scope, retention and the C++ producer golden. Module and event builders
 //! are shared with the native module and native guest tests.
-use super::*;
+use super::{super::facts::over, *};
+
+fn collect(artifact: &Value, module: Option<&mut Module<'_>>, events: &[Value]) -> Observations {
+    over(events, |facts, again| {
+        super::collect(artifact, module, &facts.dispatch, again).unwrap()
+    })
+}
+fn collect_indirect(
+    artifact: &Value,
+    module: Option<&mut Module<'_>>,
+    events: &[Value],
+) -> IndirectObservations {
+    over(events, |facts, again| {
+        super::collect_indirect(artifact, module, &facts.indirect, again).unwrap()
+    })
+}
 
 #[path = "tests/query.rs"]
 mod query;

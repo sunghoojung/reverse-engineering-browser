@@ -4,6 +4,7 @@
 //! that support it, and states how it compares with the static claim.
 use crate::vm::dispatch_shape::{Role, Roles};
 use crate::vm::wasm_tables::Tables;
+use crate::vm_opcode::Facts;
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -41,7 +42,8 @@ pub(super) struct Inputs<'a> {
     /// which supplies their static slot claims.
     pub indirect: &'a [Value],
     pub tables: Option<&'a Tables>,
-    pub events: &'a [Value],
+    /// The records the windows between two dispatches are checked against.
+    pub facts: &'a Facts,
 }
 
 #[derive(Default)]

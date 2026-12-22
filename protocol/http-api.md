@@ -241,8 +241,9 @@ fixed to `true` is a confirmation the researcher gives, not a default. An
 unknown argument is named in the refusal; its value is not echoed.
 
 An operation with `x-reb-wait-parameter` waits on the server for up to that
-many milliseconds. The client adds that wait to its own `--timeout`, so the
-timeout still bounds transport time. An operation with `x-reb-filter-echo`
+many milliseconds, its schema `default` when a call does not say. The client
+adds that wait to its own `--timeout`, so the timeout still bounds transport
+time. An operation with `x-reb-filter-echo`
 returns that key whenever it applied a filter. If a filtered call comes back
 without it, the backend predates filtered reads and returned unfiltered
 records; the tool reports an error and discards that result rather than let an
@@ -2454,6 +2455,42 @@ incrementally and verifies its hash in that read, so the response stays near
 46 KB for an artifact of any size. The [artifact map contract](artifact-map-v1.md)
 states the 256-byte minimum window, the 7.0 bits per byte threshold, the kind
 sources and the error statuses.
+
+## VM analysis runs
+
+`GET /api/analysis/vm`, `/api/analysis/vm/opcodes` and
+`/api/analysis/vm/host-links` answer from one analysis of the artifact manifest,
+the event store and the capture provenance as they are at the time of the call.
+A worker of the backend runs it, one run for one state of those files and one
+run at a time: a call whose state is published gets it at once, one whose state
+is being analyzed joins that run, and any other gets the next run. The worker
+takes none of the readers other reads share. It finishes and publishes a run
+whose callers all left, because a client that gave up asks again. A run goes on
+from the records the last one read, so an appended record costs that record and
+not the store; a store that was replaced, cleared or changed in place is read
+from its start.
+
+The opcode workspace and the host links name the digest of the document they were
+derived from. To join them with an analysis just read while the session grows,
+pass its `document_digest` as `analysis_digest`: while that analysis is the
+published one, it answers instead of a new run. Otherwise the current analysis
+does, so compare the digests.
+
+`wait_ms` (0 to 60000, default 20000) is how long a call waits for its run. When
+it runs out the answer is still 200, a `vm-analysis-progress` document without an
+ETag: `incomplete` says in a sentence that the analysis is running, how far it is
+and that `wait_ms` waits for it, and `progress` holds the numbers (`state`
+`next` when an analysis of an earlier state runs first). It holds nothing of the
+analysis, so never read it as a session without findings; ask again until
+`incomplete` is absent. These waits hold no reader and do not count against the
+eight waiting reads. `POST /api/analysis/vm/experiments` needs the opcode
+workspace and answers 503, with nothing run, when the analysis is not done
+within 20 seconds.
+
+A run folds each record into what the documents need of it and lets the record
+go. What it keeps grows with the distinct sites, modules, functions and opcodes
+of the session, its requests and its sampled guest dispatches; of any other
+record it keeps a bit or two that say it was read.
 
 ## Exact native Traffic to VM selection
 

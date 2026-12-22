@@ -27,6 +27,8 @@ mod sources;
 #[cfg(test)]
 mod tests;
 mod vm_analysis;
+#[cfg(all(test, unix))]
+mod vm_analysis_tests;
 mod wasm_modules;
 mod work;
 
@@ -45,7 +47,7 @@ use crate::{
     native_debugger_pause::NativeDebuggerPause,
     owned_vm_debugger::OwnedVmDebugger,
     request_index::{self, RequestIndex},
-    source_facts, source_format, validation, vm,
+    source_facts, source_format, validation,
     workspace::{Kind, Store},
 };
 use axum::{
@@ -263,15 +265,6 @@ enum PackageOperation {
     Export,
     Compare,
 }
-struct VmDocumentsCache {
-    signature: String,
-    /// Shared, never copied per read: a long session's analysis lists every
-    /// artifact, so its results stay on disk and a full read streams them.
-    analysis: Arc<vm::Analysis>,
-    opcode_workspace: Result<Value>,
-    host_links: Result<Value>,
-}
-
 /// What every route reports about the capture, from one observation.
 #[derive(Clone, Copy)]
 struct CaptureView {
@@ -321,7 +314,8 @@ pub struct App {
     /// Recent backend maps by their read's tag, so a repeated read of an
     /// unchanged session does not walk every row again.
     backend_maps: Arc<crate::result_cache::Cache<String, Value>>,
-    analysis: Mutex<Option<VmDocumentsCache>>,
+    /// The one VM analysis of the stores, on a thread of its own.
+    vm_analysis: crate::vm::service::Service,
     /// Cursors of the current cross-reference selection; one entry only.
     xrefs: Arc<crate::xrefs::Cursors>,
     /// The store's drop gaps, extended only over appended bytes.
@@ -361,6 +355,7 @@ const INDEX_INTERVAL: Duration = Duration::from_secs(1);
 impl App {
     pub async fn stop(&self) {
         self.analyst.stop();
+        self.vm_analysis.close();
         self.native_console.stop().await;
         if self.owned_vm_debugger.stop().await.is_err() {
             eprintln!("Owned VM helper shutdown could not be confirmed");
@@ -426,6 +421,10 @@ impl App {
                 ),
             ),
             wasm_runs: crate::wasm_run::Runs::new(options.artifacts.clone()),
+            vm_analysis: crate::vm::service::Service::new(
+                options.artifacts.clone(),
+                options.store.clone(),
+            ),
             live_browser: LiveBrowser::new(&options),
             lifecycle: Capture::new(&options),
             requests: Arc::new(Mutex::new(RequestIndex::new(&options.store))),
@@ -445,7 +444,6 @@ impl App {
             package_io: Arc::new(Semaphore::new(2)),
             exports: Arc::new(Semaphore::new(2)),
             backend_maps: Arc::default(),
-            analysis: Mutex::new(None),
             xrefs: Arc::default(),
             gaps: Arc::default(),
             flow_graph: Arc::default(),
@@ -637,8 +635,8 @@ impl App {
             "/api/flow-graph" => return self.flow_graph_route(q).await,
             "/api/flow-graph/paths" => return self.flow_paths_route(q).await,
             "/api/xrefs" => self.xrefs_route(q).await?,
-            "/api/analysis/vm/host-links" => return self.host_links_route(headers).await,
-            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(headers).await,
+            "/api/analysis/vm/host-links" => return self.host_links_route(q, headers).await,
+            "/api/analysis/vm/opcodes" => return self.opcode_workspace_route(q, headers).await,
             "/api/artifacts/search" => self.artifact_search_route(q).await?,
             _ if path.starts_with("/api/artifacts/") && path.ends_with("/text") => {
                 self.artifact_text_route(path, q).await?
@@ -906,37 +904,41 @@ impl App {
             let mut index = self.requests.clone().lock_owned().await;
             let (gaps, sites) = (self.gaps.clone(), self.observation_sites.clone());
             let indexes = self.indexes.clone();
-            self.blocking(move || {
-                // On disk before any evidence goes: a clear that cannot say it
-                // happened does not happen, and a verdict over what remains
-                // then says the session was cleared.
-                crate::session_completeness::files::journal_clear(
-                    &paths[0],
-                    &crate::session_completeness::files::clear_entry([
-                        &paths[0], &paths[1], &paths[2],
-                    ]),
-                )
-                .map_err(|error| {
-                    Error::new(
-                        500,
-                        format!("The clear was not recorded, so nothing was cleared: {error}"),
+            let cleared = self
+                .blocking(move || {
+                    // On disk before any evidence goes: a clear that cannot say it
+                    // happened does not happen, and a verdict over what remains
+                    // then says the session was cleared.
+                    crate::session_completeness::files::journal_clear(
+                        &paths[0],
+                        &crate::session_completeness::files::clear_entry([
+                            &paths[0], &paths[1], &paths[2],
+                        ]),
                     )
-                })?;
-                index.discard()?;
-                indexes
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .discard()?;
-                gaps.reset();
-                // Kept observation sites belong to the evidence being cleared.
-                sites
-                    .lock()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner())
-                    .clear();
-                evidence::clear_stores(&paths)?;
-                Ok(())
-            })
-            .await?;
+                    .map_err(|error| {
+                        Error::new(
+                            500,
+                            format!("The clear was not recorded, so nothing was cleared: {error}"),
+                        )
+                    })?;
+                    index.discard()?;
+                    indexes
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .discard()?;
+                    gaps.reset();
+                    // Kept observation sites belong to the evidence being cleared.
+                    sites
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .clear();
+                    evidence::clear_stores(&paths)?;
+                    Ok(())
+                })
+                .await;
+            // What the analysis worker keeps of the records goes with them.
+            self.vm_analysis.reset();
+            cleared?;
         } else {
             return Err(Error::bad("Capture action is invalid"));
         }

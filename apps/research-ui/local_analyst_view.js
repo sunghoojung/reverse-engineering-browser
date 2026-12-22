@@ -267,13 +267,6 @@
         const selected = analystElements.includeSelected.checked ? selectedAnalystArtifact() : null;
         const traceEdges = analystElements.includeTrace.checked ? (state.originTrace?.steps ?? []) : [];
         const signalProfiles = analystElements.includeSignals.checked && state.signalProfile ? [state.signalProfile] : [];
-        const vmAnalysis = analystElements.includeVm.checked ? {
-          status: state.vmAnalysisStatus,
-          request_id: state.vmAnalysisRequestId,
-          selection: state.vmAnalysisSelection,
-          findings: state.vmFindings,
-          malformed_findings: state.malformedVmFindings
-        } : null;
         const summary = {
           captured_at_ms: Date.now(),
           workspace_generation: state.localAnalyst.generation,
@@ -281,10 +274,28 @@
         };
         const nothing = {records: [], unreadable: 0};
         const includeArtifacts = analystElements.includeArtifacts.checked;
-        const stored = analystElements.includeEvents.checked
-          ? await readAnalystStore('/api/events', 'events', signal, share => progress('events', share)) : nothing;
+        const includeEvents = analystElements.includeEvents.checked;
+        const includeVm = analystElements.includeVm.checked;
+        // The script gets the analysis of what is stored now, whatever the page
+        // last showed of it, and whether or not this screen stays open.
+        if (includeVm) {
+          await refreshVmAnalysis(undefined, () => {
+            progress(`VM analysis, ${vmAnalysisProgressText(state.vmAnalysisProgress)}`);
+            return !signal.aborted;
+          });
+          signal.throwIfAborted();
+        }
+        const vmAnalysis = includeVm ? {
+          status: state.vmAnalysisStatus,
+          request_id: state.vmAnalysisRequestId,
+          selection: state.vmAnalysisSelection,
+          findings: state.vmFindings,
+          malformed_findings: state.malformedVmFindings
+        } : null;
+        const stored = includeEvents
+          ? await readAnalystStore('/api/events', 'events', signal, share => progress(`events, ${share}% read`)) : nothing;
         const catalog = includeArtifacts
-          ? await readAnalystStore('/api/artifacts', 'artifacts', signal, share => progress('artifacts', share)) : nothing;
+          ? await readAnalystStore('/api/artifacts', 'artifacts', signal, share => progress(`artifacts, ${share}% read`)) : nothing;
         const events = stored.records, artifacts = catalog.records.map(analystArtifactMetadata);
         return {
           events, artifacts, trace_edges: traceEdges, signal_profiles: signalProfiles, vm_analysis: vmAnalysis,
@@ -345,7 +356,8 @@
           ['Artifact metadata', analystElements.includeArtifacts.checked && 'Every stored artifact'],
           ['Origin Trace edges', analystElements.includeTrace.checked && loaded(state.originTrace?.steps?.length ?? 0, 'edge', 'edges', 'No trace loaded')],
           ['Signal profile', analystElements.includeSignals.checked && (state.signalProfile ? 'The loaded profile' : 'No profile loaded')],
-          ['VM analysis', analystElements.includeVm.checked && loaded(state.vmFindings.length, 'finding', 'findings', 'No findings loaded')],
+          ['VM analysis', analystElements.includeVm.checked && (state.vmAnalysisStatus === 'loading' && !state.vmAnalysisDocument ? 'Loading'
+            : loaded(state.vmFindings.length, 'finding', 'findings', 'No findings loaded'))],
           ['Selected artifact', selected && analystElements.includeSelected.checked && 'Whole, SHA-256 verified'],
           ['Result and logs', 'Kept whole'],
           ['Runtime', 'Until done or cancelled']

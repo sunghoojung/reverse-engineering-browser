@@ -167,6 +167,17 @@
         vmAnalysisSelection: null,
         vmAnalysisGeneration: 0,
         vmAnalysisEtag: null,
+        // The read of the analysis in flight, how far its analysis was, and
+        // when a growing session may be read again (vm_lab_sections.js).
+        vmAnalysisReading: null,
+        vmAnalysisProgress: null,
+        vmAnalysisRestUntil: 0,
+        // Polls that found new evidence, the last one whose records the analysis
+        // on screen holds, when it was asked for, and whether more came since.
+        evidenceRevision: 0,
+        vmAnalysisRevision: 0,
+        vmAnalysisTime: '',
+        vmAnalysisBehind: false,
         vmOpcodeWorkspace: null,
         lastValidVmOpcodeWorkspace: null,
         vmOpcodeWorkspaceStatus: 'loading',
@@ -462,6 +473,7 @@
         quickOpenResults: document.querySelector('#quick-open-results'),
         vmNotice: document.querySelector('#vm-notice'),
         vmSessionStatus: document.querySelector('#vm-session-status'),
+        vmAnalysisScope: document.querySelector('#vm-analysis-scope'),
         vmWasmSampling: document.querySelector('#vm-wasm-sampling'),
         vmWasmSamplingPolicy: document.querySelector('#vm-wasm-sampling-policy'),
         vmWasmSamplingStatus: document.querySelector('#vm-wasm-sampling-status'),

@@ -177,7 +177,7 @@ impl App {
 
     pub(super) async fn recording_streams_route(&self, q: Query) -> Result<Value> {
         q.only(&["wait_ms"], &[])?;
-        let wait = wait_of(&q)?;
+        let wait = wait_of(&q, 0)?;
         let began = Instant::now();
         let _waiter = self.recording_waiter(wait)?;
         let listed = loop {
@@ -476,7 +476,7 @@ impl App {
             Some("compact") => true,
             Some(_) => return Err(Error::bad("format must be full or compact")),
         };
-        let wait = wait_of(&q)?;
+        let wait = wait_of(&q, 0)?;
         let began = Instant::now();
         let _waiter = self.recording_waiter(wait)?;
         let (stream, reader) = self.recording_reader(&q).await?;
@@ -845,9 +845,10 @@ fn note_wait(answer: &mut Value, wait: Option<Duration>, began: Instant) {
     }
 }
 
-/// How long the request waits for the index, none when it does not.
-fn wait_of(q: &Query) -> Result<Option<Duration>> {
-    let ms = q.number("wait_ms", Some("0"), 64, false)?;
+/// How long the request waits for what it reads, `default` milliseconds when
+/// it does not say, none when it does not wait.
+pub(super) fn wait_of(q: &Query, default: u64) -> Result<Option<Duration>> {
+    let ms = q.number("wait_ms", Some(&default.to_string()), 64, false)?;
     if ms > event_query::MAX_WAIT_MS {
         return Err(Error::bad(format!(
             "wait_ms must be between 0 and {}",

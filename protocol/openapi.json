@@ -5557,7 +5557,7 @@
       "get": {
         "operationId": "get_vm_analysis",
         "summary": "get vm analysis",
-        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. A 304 check happens after loading analysis; the full selector and the view are included in the ETag.",
+        "description": "May calculate and write local analysis cache even on GET. Lists every analyzed artifact: the full document is streamed from the published canonical bytes, so a long session's read costs no more memory than a short one's. view=findings lists only failed results and candidate or likely-vm tiers and counts the rest in results_view. Optional exact native request projection requires request_id, session_id, root_process_id and root_sequence_number together, or all four omitted. It selects only an explicit request-start to response-start to acknowledged captured response-body chain; absent or ambiguous linkage yields no matching results, never a URL/time/CDP heuristic or frame-correlation fallback. runtime_context counts frame records as correlation, not causation. A 304 check happens after loading analysis; the full selector and the view are included in the ETag. When the analysis is not done within wait_ms (default 20000), the answer is a vm-analysis-progress document instead: a top-level incomplete sentence and progress say how far it is, and the next call joins the same run. Call again until incomplete is absent.",
         "tags": [
           "analysis"
         ],
@@ -5567,7 +5567,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VmAnalysis"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/VmAnalysis"
+                    },
+                    {
+                      "$ref": "#/components/schemas/VmAnalysisProgress"
+                    }
+                  ]
                 }
               }
             },
@@ -5632,7 +5639,7 @@
             }
           },
           "400": {
-            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, or a view other than findings; supply all four selectors together or omit all four.",
+            "description": "Invalid, blank, duplicate, zero, out-of-range, or incomplete exact request selectors, a view other than findings, or a wait_ms outside 0..60000; supply all four selectors together or omit all four.",
             "content": {
               "application/json": {
                 "schema": {
@@ -5642,8 +5649,21 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. The analysis runs once for each state of the stores, whatever number of callers wait, and goes on when they leave, so a call after a wait that ran out finds it further on or done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
           {
             "name": "request_id",
             "in": "query",
@@ -5713,7 +5733,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, one worker of the backend runs vm::analyze_again, which goes on from the records it read last time, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and keeps the result in memory. It finishes and publishes even when every caller left. The state of a file is its identity, size and change time; non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -5739,8 +5759,8 @@
               "symbol": "App::vm_analysis_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
-              "symbol": "analysis_input_signature"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -5753,7 +5773,7 @@
       "get": {
         "operationId": "get_vm_opcode_workspace",
         "summary": "get VM opcode workspace",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis. When the analysis is not done within wait_ms (default 20000), the answer is a vm-analysis-progress document instead: a top-level incomplete sentence and progress say how far it is, and the next call joins the same run. Call again until incomplete is absent.",
         "tags": [
           "analysis"
         ],
@@ -5763,7 +5783,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VmOpcodeWorkspace"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/VmOpcodeWorkspace"
+                    },
+                    {
+                      "$ref": "#/components/schemas/VmAnalysisProgress"
+                    }
+                  ]
                 }
               }
             },
@@ -5793,6 +5820,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -5828,8 +5865,31 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-source": "apps/origin-trace-backend/src/app.rs",
         "parameters": [
+          {
+            "name": "analysis_digest",
+            "in": "query",
+            "required": false,
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. The analysis runs once for each state of the stores, whatever number of callers wait, and goes on when they leave, so a call after a wait that ran out finds it further on or done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 20000
+            }
+          },
           {
             "name": "If-None-Match",
             "in": "header",
@@ -5851,7 +5911,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, one worker of the backend runs vm::analyze_again, which goes on from the records it read last time, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and keeps the result in memory. It finishes and publishes even when every caller left. The state of a file is its identity, size and change time; non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -5866,7 +5926,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_opcode.rs",
@@ -5881,8 +5941,8 @@
               "symbol": "App::opcode_workspace_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
-              "symbol": "analysis_input_signature"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -13417,7 +13477,7 @@
             }
           },
           "503": {
-            "description": "Helper or bounded admission unavailable.",
+            "description": "Helper or bounded admission unavailable, or the opcode workspace the experiment binds to is still being analyzed after 20 seconds; nothing was run.",
             "content": {
               "application/json": {
                 "schema": {
@@ -13765,7 +13825,7 @@
       "get": {
         "operationId": "get_vm_host_links",
         "summary": "Read host-event links to retained guest dispatch positions",
-        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events.",
+        "description": "May calculate and write the local derived workspace on GET. A workspace failure does not hide the base VM analysis document. A 304 check happens after loading analysis. state=unknown, reason=dispatch-samples-unavailable, and guest_position null means no dispatch samples were retained. That is static-only correlation for the shared session, navigation, and frame, not an empty workspace and not a guest program counter. Rows list host events whose direct parent is a VM record; frame_host_records and attributed_host_records count the rest, and events_filter lists them through get_events. When the analysis is not done within wait_ms (default 20000), the answer is a vm-analysis-progress document instead: a top-level incomplete sentence and progress say how far it is, and the next call joins the same run. Call again until incomplete is absent.",
         "tags": [
           "analysis"
         ],
@@ -13775,7 +13835,14 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/VmHostLinks"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/VmHostLinks"
+                    },
+                    {
+                      "$ref": "#/components/schemas/VmAnalysisProgress"
+                    }
+                  ]
                 }
               }
             },
@@ -13805,6 +13872,16 @@
                 "schema": {
                   "const": "no-store",
                   "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "wait_ms is not a number of milliseconds from 0 to 60000, analysis_digest is not a SHA-256 in hex, or one of them is given twice.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Error"
                 }
               }
             }
@@ -13840,7 +13917,32 @@
             }
           }
         },
+        "x-reb-wait-parameter": "wait_ms",
         "x-source": "apps/origin-trace-backend/src/app.rs",
+        "parameters": [
+          {
+            "name": "analysis_digest",
+            "in": "query",
+            "required": false,
+            "description": "document_digest of the get_vm_analysis answer this document is to be joined with. While that analysis is the published one it answers, whatever was stored since; otherwise the analysis of the session as it is now does, so compare the digest the answer names.",
+            "schema": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          },
+          {
+            "name": "wait_ms",
+            "in": "query",
+            "required": false,
+            "description": "Milliseconds to wait, 0..60000, for the analysis of the session as it is at the time of the call. The analysis runs once for each state of the stores, whatever number of callers wait, and goes on when they leave, so a call after a wait that ran out finds it further on or done.",
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "maximum": 60000,
+              "default": 20000
+            }
+          }
+        ],
         "x-reb-execution": {
           "kind": "operation",
           "effects": [
@@ -13852,7 +13954,7 @@
                 "local-state-write",
                 "filesystem-write"
               ],
-              "when": "When the in-memory cache is absent or either artifact-manifest or event-store identity/signature changes, App::get calls vm::store_documents, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and caches the result. Unix signatures include file identity and change time; non-Unix platforms recompute every request."
+              "when": "When no analysis of the current artifact manifest, event store and capture provenance is published, one worker of the backend runs vm::analyze_again, which goes on from the records it read last time, publishes artifacts/analysis/vm-analysis-v1.json, vm-opcode-workspace-v2.json and vm-host-links-v1.json as one chain under the cooperative vm-analysis-v1.json.reb-workspace-lock-v1 writer lock, removing dependants before their source is replaced, and keeps the result in memory. It finishes and publishes even when every caller left. The state of a file is its identity, size and change time; non-Unix platforms analyze again for every request."
             }
           ],
           "uncertainties": [],
@@ -13867,7 +13969,7 @@
           "sources": [
             {
               "path": "apps/origin-trace-backend/src/vm.rs",
-              "symbol": "store_documents"
+              "symbol": "analyze_again"
             },
             {
               "path": "apps/origin-trace-backend/src/vm_host_links.rs",
@@ -13882,8 +13984,8 @@
               "symbol": "App::host_links_route"
             },
             {
-              "path": "apps/origin-trace-backend/src/app/vm_analysis.rs",
-              "symbol": "analysis_input_signature"
+              "path": "apps/origin-trace-backend/src/vm/service.rs",
+              "symbol": "Service::documents"
             }
           ]
         },
@@ -23050,6 +23152,70 @@
           }
         },
         "x-source": "protocol/vm-opcode-workspace-v2.schema.json"
+      },
+      "VmAnalysisProgress": {
+        "title": "Origin Trace VM Analysis Progress v1",
+        "description": "What a read of a VM analysis document answers when its wait ran out before the analysis was done. It holds no finding and no part of the document.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contract_version",
+          "document_kind",
+          "incomplete",
+          "progress"
+        ],
+        "properties": {
+          "contract_version": {
+            "const": 1
+          },
+          "document_kind": {
+            "const": "vm-analysis-progress"
+          },
+          "incomplete": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 160,
+            "description": "How far the analysis is and how to wait for it."
+          },
+          "progress": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "state",
+              "event_store_bytes_read",
+              "event_store_bytes",
+              "artifacts_analyzed",
+              "artifacts"
+            ],
+            "properties": {
+              "state": {
+                "enum": [
+                  "running",
+                  "next"
+                ],
+                "description": "running: the analysis of the session as it was at the call. next: that analysis starts when the one of an earlier state ends, whose progress this is."
+              },
+              "event_store_bytes_read": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "event_store_bytes": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Length of the event store when the analysis began, 0 before it looked."
+              },
+              "artifacts_analyzed": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "artifacts": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Artifacts to analyze, 0 until the event store is read."
+              }
+            }
+          }
+        }
       },
       "VmAnalysis": {
         "title": "Origin Trace VM Analysis Document v1",

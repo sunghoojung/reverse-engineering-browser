@@ -1,180 +1,162 @@
 //! Exact native request -> captured response artifact evidence. Never URL/time joins.
-use crate::evidence;
+use crate::vm::identity::{Identity, Place, id, identity, place, reference};
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::HashMap;
 
-type EventKey = (String, u64, String);
-type RequestKey = (String, u64, String);
-fn key(event: &Value) -> Option<EventKey> {
-    if !evidence::canonical(&event["session_id"], 64, true)
-        || !evidence::canonical(&event["sequence_number"], 64, true)
-    {
-        return None;
-    }
-    let process = event["process_id"]
-        .as_u64()
-        .filter(|p| *p > 0 && *p <= u32::MAX as u64)?;
-    Some((
-        event["session_id"].as_str()?.into(),
-        process,
-        event["sequence_number"].as_str()?.into(),
-    ))
+/// (session, process, request) of one request.
+type RequestKey = (u64, u32, u64);
+
+/// What a link reads of one record.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Record {
+    kind: Kind,
+    /// None when the record's own identifiers do not name its scope.
+    scope: Option<Scope>,
 }
-fn request_key(event: &Value) -> Option<RequestKey> {
-    let (session, process, _) = key(event)?;
-    evidence::canonical(&event["request_id"], 64, true).then(|| {
-        (
-            session,
-            process,
-            event["request_id"].as_str().unwrap().into(),
-        )
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Capture,
+    Response,
+    Start,
+    /// A capture that is not an artifact record. It competes with one for its
+    /// artifact and links nothing.
+    Other,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Scope {
+    place: Place,
+    request: u64,
+    parent: u64,
+    /// The browser context's two halves.
+    context: Option<(u64, u64)>,
+}
+
+fn record(event: &Value) -> Option<Record> {
+    let kind = match (event["category"].as_str(), event["type"].as_str()) {
+        (Some("artifact"), Some("artifact_captured")) => Kind::Capture,
+        (_, Some("artifact_captured")) => Kind::Other,
+        (Some("network"), Some("response_started")) => Kind::Response,
+        (Some("network"), Some("request_started")) => Kind::Start,
+        _ => return None,
+    };
+    let scope = || {
+        matches!(event["protocol_version"].as_u64(), Some(2 | 3)).then_some(())?;
+        id(&event["artifact_id"])?;
+        Some(Scope {
+            place: place(event)?,
+            request: id(&event["request_id"])?,
+            parent: id(&event["parent_event_id"])?,
+            context: id(&event["browser_context_id_high"])
+                .zip(id(&event["browser_context_id_low"])),
+        })
+    };
+    Some(Record {
+        kind,
+        scope: scope(),
     })
 }
-fn reference(event: &Value) -> Value {
-    json!({"session_id":event["session_id"],"process_id":event["process_id"],"sequence_number":event["sequence_number"]})
+
+/// The captures, responses and request starts of the store, as many bytes
+/// each as their identifiers take.
+#[derive(Default)]
+pub(crate) struct Index {
+    events: HashMap<Identity, Option<Record>>,
+    captures: HashMap<(u64, u64), Only>,
+    starts: HashMap<RequestKey, Only>,
 }
-fn scope(event: &Value) -> bool {
-    matches!(event["protocol_version"].as_u64(), Some(2 | 3))
-        && [
-            "navigation_id",
-            "frame_id",
-            "artifact_id",
-            "request_id",
-            "parent_event_id",
-        ]
-        .iter()
-        .all(|field| evidence::canonical(&event[field], 64, false))
+/// The one record that can be meant, none when several can.
+type Only = Option<Identity>;
+fn candidate<K: Eq + std::hash::Hash>(known: &mut HashMap<K, Only>, key: K, identity: Identity) {
+    let only = known.entry(key).or_insert(Some(identity));
+    if *only != Some(identity) {
+        *only = None;
+    }
 }
-pub(crate) struct Index<'a> {
-    events: BTreeMap<EventKey, Option<&'a Value>>,
-    captures: BTreeMap<(String, String), BTreeSet<EventKey>>,
-    starts: BTreeMap<RequestKey, BTreeSet<EventKey>>,
-}
-impl<'a> Index<'a> {
-    pub fn new(events: impl Iterator<Item = &'a Value>) -> Self {
-        let mut index = Self {
-            events: BTreeMap::new(),
-            captures: BTreeMap::new(),
-            starts: BTreeMap::new(),
-        };
+impl Index {
+    #[cfg(test)]
+    pub fn new<'a>(events: impl Iterator<Item = &'a Value>) -> Self {
+        let mut index = Self::default();
         for event in events {
-            // Gap markers share the preceding event's identity but are not events.
-            if event["type"] == "gap" {
-                continue;
-            }
-            let Some(identity) = key(event) else {
-                continue;
-            };
-            // Retain contradiction tombstones: dropping a conflicting record
-            // must not make a surviving candidate look like a unique match.
-            match index.events.entry(identity.clone()) {
-                std::collections::btree_map::Entry::Occupied(mut entry) => {
-                    if entry.get().is_some_and(|previous| previous != event) {
-                        entry.insert(None);
-                    }
-                }
-                std::collections::btree_map::Entry::Vacant(entry) => {
-                    entry.insert(Some(event));
-                }
-            }
-            if event["type"] == "artifact_captured"
-                && let Some(artifact) = event["artifact_id"].as_str()
-            {
-                let candidates = index
-                    .captures
-                    .entry((identity.0.clone(), artifact.into()))
-                    .or_default();
-                candidates.insert(identity.clone());
-            }
-            if event["category"] == "network"
-                && event["type"] == "request_started"
-                && let Some(request) = request_key(event)
-            {
-                let candidates = index.starts.entry(request).or_default();
-                candidates.insert(identity);
-            }
+            index.add(event);
         }
         index
+    }
+    pub fn add(&mut self, event: &Value) {
+        let Some((identity, record)) = identity(event).zip(record(event)) else {
+            return;
+        };
+        // Retain contradiction tombstones: dropping a conflicting record
+        // must not make a surviving candidate look like a unique match.
+        self.events
+            .entry(identity)
+            .and_modify(|known| {
+                if *known != Some(record) {
+                    *known = None;
+                }
+            })
+            .or_insert(Some(record));
+        match record.kind {
+            Kind::Capture | Kind::Other => {
+                if let Some(artifact) = id(&event["artifact_id"]) {
+                    candidate(&mut self.captures, (identity.0, artifact), identity);
+                }
+            }
+            Kind::Start => {
+                if let Some(request) = id(&event["request_id"]).filter(|id| *id != 0) {
+                    let key = (identity.0, identity.1, request);
+                    candidate(&mut self.starts, key, identity);
+                }
+            }
+            Kind::Response => (),
+        }
     }
     pub fn links(&self, artifact: &Value) -> Vec<Value> {
         self.link(artifact).into_iter().collect()
     }
+    /// The scope of the record `identity` names, when it is one of `kind`.
+    fn scope(&self, identity: Identity, kind: Kind) -> Option<Scope> {
+        (*self.events.get(&identity)?)
+            .filter(|record| record.kind == kind)?
+            .scope
+    }
     fn link(&self, artifact: &Value) -> Option<Value> {
         if artifact["capture_origin"] != "network_response"
             || artifact["execution_context_id"] != "0"
-            || !evidence::canonical(&artifact["creator_event_id"], 64, true)
         {
             return None;
         }
-        let candidates = self.captures.get(&(
-            artifact["session_id"].as_str()?.into(),
-            artifact["artifact_id"].as_str()?.into(),
-        ))?;
-        if candidates.len() != 1 {
-            return None;
-        }
-        let capture_key = candidates.first()?;
-        let capture = (*self.events.get(capture_key)?)?;
-        if !scope(capture)
-            || capture["category"] != "artifact"
-            || capture["parent_event_id"] != artifact["creator_event_id"]
-        {
-            return None;
-        }
-        let creator_key = (
-            capture_key.0.clone(),
-            capture_key.1,
-            artifact["creator_event_id"].as_str()?.into(),
-        );
-        let response = (*self.events.get(&creator_key)?)?;
-        if !scope(response)
-            || response["category"] != "network"
-            || response["type"] != "response_started"
-            || request_key(capture)? != request_key(response)?
-        {
-            return None;
-        }
+        let creator = id(&artifact["creator_event_id"]).filter(|id| *id != 0)?;
+        let own = place(artifact)?;
+        let capture_event = (*self.captures.get(&(own.0, id(&artifact["artifact_id"])?))?)?;
+        let capture = self.scope(capture_event, Kind::Capture)?;
+        let response_event = (capture_event.0, capture_event.1, creator);
+        let response = self.scope(response_event, Kind::Response)?;
         // Zero context fields are not document proof. The explicit producer
         // parent sequence, scoped to its process/session, identifies this body.
-        for field in ["session_id", "navigation_id", "frame_id"] {
-            if artifact[field] != capture[field] || artifact[field] != response[field] {
-                return None;
-            }
-        }
-        if !["browser_context_id_high", "browser_context_id_low"]
-            .iter()
-            .all(|field| evidence::canonical(&response[field], 64, false))
-            || (response["browser_context_id_high"] == "0"
-                && response["browser_context_id_low"] == "0")
+        if capture.parent != creator
+            || capture.request == 0
+            || capture.request != response.request
+            || capture.place != own
+            || response.place != own
         {
             return None;
         }
-        let starts = self.starts.get(&request_key(response)?)?;
-        if starts.len() != 1 {
-            return None;
-        }
-        let start_key = starts.first()?;
-        let root = (*self.events.get(start_key)?)?;
-        if !scope(root) {
-            return None;
-        }
-        for field in [
-            "navigation_id",
-            "frame_id",
-            "browser_context_id_high",
-            "browser_context_id_low",
-        ] {
-            if root[field] != response[field] {
-                return None;
-            }
-        }
-        let sequence = |event: &Value| event["sequence_number"].as_str()?.parse::<u64>().ok();
-        if !(sequence(root)? < sequence(response)? && sequence(response)? < sequence(capture)?) {
+        response.context.filter(|context| *context != (0, 0))?;
+        let request = response.request;
+        let key = (response_event.0, response_event.1, request);
+        let root_event = (*self.starts.get(&key)?)?;
+        let root = self.scope(root_event, Kind::Start)?;
+        if root.place != response.place
+            || root.context != response.context
+            || !(root_event.2 < response_event.2 && response_event.2 < capture_event.2)
+        {
             return None;
         }
         Some(
-            json!({"request_id":root["request_id"],"root_event":reference(root),
-            "response_event":reference(response),"capture_event":reference(capture),
+            json!({"request_id":request.to_string(),"root_event":reference(root_event),
+            "response_event":reference(response_event),"capture_event":reference(capture_event),
             "relation":"captured-response-body"}),
         )
     }

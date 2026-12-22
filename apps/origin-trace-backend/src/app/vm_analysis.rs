@@ -1,48 +1,69 @@
-//! The VM analysis documents: the cached analysis of the stores, its
-//! streamed document and findings, host links and the opcode workspace.
+//! The VM analysis documents: the streamed analysis and its findings, the
+//! host links and the opcode workspace, each as the analysis worker published
+//! it or, when a wait for it ran out, how far that analysis is.
 
-use super::response::{bytes_response, etag_json, matches_etag, not_modified};
-use super::{App, Query, VmDocumentsCache};
+use super::recording::wait_of;
+use super::response::{bytes_response, matches_etag, not_modified};
+use super::{App, Query};
 use crate::{
-    error::{Error, Result},
-    evidence, request_har, vm,
+    error::{Code, Error, Result},
+    request_har,
+    vm::{
+        self,
+        service::{Answer, DEFAULT_WAIT_MS, Published, Waiting},
+    },
 };
 use axum::{
     body::Body,
     http::{HeaderMap, HeaderValue},
-    response::Response,
+    response::{IntoResponse, Response},
 };
 use serde_json::Value;
-use std::{path::Path, sync::Arc};
+use std::{sync::Arc, time::Duration};
+
+/// A read of a derived document whose analysis is still running.
+fn still_running(waiting: &Waiting) -> Response {
+    axum::Json(waiting.document()).into_response()
+}
+
+/// A derived document as its analysis holds it, sent without a copy, or 304
+/// Not Modified.
+fn document_response(document: &Value, headers: &HeaderMap) -> Result<Response> {
+    let digest = document["document_digest"]
+        .as_str()
+        .ok_or_else(|| Error::new(500, "VM analysis document is malformed"))?;
+    let etag = format!("\"{digest}\"");
+    if matches_etag(headers, Some(&etag)) {
+        return Ok(not_modified(&etag));
+    }
+    let mut response = bytes_response(serde_json::to_vec(document)?, "application/json");
+    response
+        .headers_mut()
+        .insert("etag", HeaderValue::from_str(&etag).unwrap());
+    Ok(response)
+}
 
 impl App {
-    pub(super) async fn vm_documents(&self) -> Result<(Arc<vm::Analysis>, Result<Value>)> {
-        let signature = format!(
-            "{}:{}:{}",
-            analysis_input_signature(&self.options.artifacts.join("manifest.jsonl")),
-            analysis_input_signature(&self.options.store),
-            analysis_input_signature(&self.options.artifacts.join(vm::capture_mode::FILE_NAME)),
-        );
-        let mut cache = self.analysis.lock().await;
-        if !cfg!(unix)
-            || cache
-                .as_ref()
-                .is_none_or(|cached| cached.signature != signature)
-        {
-            let root = self.options.artifacts.clone();
-            let store = self.options.store.clone();
-            let documents = self
-                .blocking(move || vm::store_documents(&root, &store))
-                .await?;
-            *cache = Some(VmDocumentsCache {
-                signature,
-                analysis: Arc::new(documents.analysis),
-                opcode_workspace: documents.opcode_workspace,
-                host_links: documents.host_links,
-            });
+    /// The analysis of the stores as they are now, waited for as long as the
+    /// read's `wait_ms` says.
+    async fn vm_documents(&self, q: &Query) -> Result<Answer> {
+        let wait = wait_of(q, DEFAULT_WAIT_MS)?.unwrap_or_default();
+        self.vm_analysis.documents(wait).await
+    }
+    /// The opcode workspace an owned experiment binds to. Without it nothing
+    /// is run.
+    pub(super) async fn experiment_workspace(&self, wait: Duration) -> Result<Arc<Published>> {
+        match self.vm_analysis.documents(wait).await? {
+            Answer::Ready(documents) => Ok(documents),
+            Answer::Running(waiting) => Err(Error::new(
+                503,
+                format!(
+                    "No experiment was run: it needs the opcode workspace. {} Try again.",
+                    waiting.sentence()
+                ),
+            )
+            .with_code(Code::DependencyUnavailable)),
         }
-        let cached = cache.as_ref().expect("VM analysis cache");
-        Ok((cached.analysis.clone(), cached.opcode_workspace.clone()))
     }
     pub(super) async fn vm_analysis_route(
         &self,
@@ -77,7 +98,10 @@ impl App {
             Some("findings") => true,
             Some(_) => return Err(Error::bad("view must be findings")),
         };
-        let (analysis, _) = self.vm_documents().await?;
+        let analysis = match self.vm_documents(&q).await? {
+            Answer::Ready(documents) => documents.analysis.clone(),
+            Answer::Running(waiting) => return Ok(still_running(&waiting)),
+        };
         let etag = format!(
             "\"{}-{}-{}-{}-{}{}\"",
             analysis.digest(),
@@ -128,57 +152,48 @@ impl App {
             .insert("etag", HeaderValue::from_str(&etag).unwrap());
         Ok(response)
     }
-    pub(super) async fn host_links_route(&self, headers: &HeaderMap) -> Result<Response> {
-        let etag;
-        let value = {
-            let _ = self.vm_documents().await?;
-            let value = self
-                .analysis
-                .lock()
-                .await
-                .as_ref()
-                .expect("VM analysis cache")
-                .host_links
-                .clone()?;
-            etag = Some(format!(
-                "\"{}\"",
-                value["document_digest"].as_str().unwrap()
-            ));
-            value
-        };
-        etag_json(value, headers, etag)
+    /// `vm_documents` for a document derived from an analysis the caller has
+    /// read: `analysis_digest` names it, and while it is the published one it
+    /// answers, whatever was stored since. The documents of one analysis then
+    /// come from one run, also while the session grows.
+    async fn derived_documents(&self, q: &Query) -> Result<Answer> {
+        if let Some(digest) = q.one("analysis_digest")? {
+            if digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(Error::bad("analysis_digest must be a SHA-256 in hex"));
+            }
+            if let Some(documents) = self.vm_analysis.latest()
+                && documents.analysis.digest() == digest
+            {
+                return Ok(Answer::Ready(documents));
+            }
+        }
+        self.vm_documents(q).await
     }
-    pub(super) async fn opcode_workspace_route(&self, headers: &HeaderMap) -> Result<Response> {
-        let etag;
-        let value = {
-            let (_, workspace) = self.vm_documents().await?;
-            let value = workspace.map_err(|error| {
-                Error::new(
-                    error.status,
-                    format!("VM opcode workspace is unavailable: {}", error.message),
-                )
-            })?;
-            etag = Some(format!(
-                "\"{}\"",
-                value["document_digest"]
-                    .as_str()
-                    .ok_or_else(|| Error::new(500, "VM opcode workspace is malformed"))?
-            ));
-            value
-        };
-        etag_json(value, headers, etag)
+    pub(super) async fn host_links_route(&self, q: Query, headers: &HeaderMap) -> Result<Response> {
+        match self.derived_documents(&q).await? {
+            Answer::Ready(documents) => document_response(
+                documents.host_links.as_ref().map_err(Clone::clone)?,
+                headers,
+            ),
+            Answer::Running(waiting) => Ok(still_running(&waiting)),
+        }
     }
-}
-
-fn analysis_input_signature(path: &Path) -> String {
-    // Evidence can be restored or atomically replaced with the same length and
-    // mtime. Unix identity includes change time and a content hash so a
-    // same-size rewrite still misses the cache when ctime does not advance.
-    // The hash is not taken through a symlink. Other platforms recompute
-    // analysis rather than relying on a weaker key.
-    #[cfg(unix)]
-    let identity = evidence::observed_identity(path, false);
-    #[cfg(not(unix))]
-    let identity = String::new();
-    evidence::resource_etag(path, &identity)
+    pub(super) async fn opcode_workspace_route(
+        &self,
+        q: Query,
+        headers: &HeaderMap,
+    ) -> Result<Response> {
+        match self.derived_documents(&q).await? {
+            Answer::Ready(documents) => document_response(
+                documents.opcode_workspace.as_ref().map_err(|error| {
+                    Error::new(
+                        error.status,
+                        format!("VM opcode workspace is unavailable: {}", error.message),
+                    )
+                })?,
+                headers,
+            ),
+            Answer::Running(waiting) => Ok(still_running(&waiting)),
+        }
+    }
 }

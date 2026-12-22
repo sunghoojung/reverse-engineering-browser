@@ -341,10 +341,14 @@ pub(super) async fn handle(State(app): State<Arc<App>>, request: Request<Body>) 
             ) {
                 json_content_type(&parts.headers)?;
                 if path == "/api/analysis/vm/experiments" {
-                    let (_, workspace) = app.vm_documents().await?;
+                    let documents = app.experiment_workspace(Duration::from_millis(
+                        crate::vm::service::DEFAULT_WAIT_MS,
+                    ))
+                    .await?;
+                    let workspace = documents.opcode_workspace.as_ref().map_err(Clone::clone)?;
                     return app
                         .vm_experiments
-                        .run(&bytes, workspace?)
+                        .run(&bytes, workspace)
                         .await
                         .map(|value| axum::Json(value).into_response());
                 }

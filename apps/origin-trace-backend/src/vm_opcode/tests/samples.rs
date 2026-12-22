@@ -128,12 +128,14 @@ fn snapshot_parent_and_scope_are_exact_and_metadata_is_validated() {
     let interpreter = &artifacts[0];
     let snapshot = &artifacts[1];
     validate_snapshot_artifact(snapshot).unwrap();
-    assert_eq!(
-        snapshots(&fixture_root, interpreter, std::slice::from_ref(snapshot))
-            .0
-            .len(),
-        1
-    );
+    let list = |child: Value| {
+        snapshots(
+            &fixture_root,
+            interpreter,
+            &SnapshotArtifacts::new(vec![child]),
+        )
+    };
+    assert_eq!(list(snapshot.clone()).0.len(), 1);
     for field in [
         "parent_artifact_id",
         "session_id",
@@ -142,12 +144,7 @@ fn snapshot_parent_and_scope_are_exact_and_metadata_is_validated() {
     ] {
         let mut mismatch = snapshot.clone();
         mismatch[field] = json!("0");
-        assert!(
-            snapshots(&fixture_root, interpreter, &[mismatch])
-                .0
-                .is_empty(),
-            "{field}"
-        );
+        assert!(list(mismatch).0.is_empty(), "{field}");
     }
     // A sensitive child of the interpreter, or one with no flag, yields no preview.
     let mut sensitive = snapshot.clone();
@@ -155,7 +152,7 @@ fn snapshot_parent_and_scope_are_exact_and_metadata_is_validated() {
     let mut unflagged = snapshot.clone();
     unflagged.as_object_mut().unwrap().remove("sensitive");
     for child in [sensitive, unflagged] {
-        assert!(snapshots(&fixture_root, interpreter, &[child]).0.is_empty());
+        assert!(list(child).0.is_empty());
     }
     for (field, value) in [
         ("execution_context_id", "0"),

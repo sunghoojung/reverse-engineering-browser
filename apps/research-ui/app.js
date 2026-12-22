@@ -346,6 +346,7 @@
         if (screenName === 'analyst') {
           renderLocalAnalyst();
           refreshLocalAnalyst();
+          followVmAnalysis(true);
         }
         if (screenName === 'tools') {
           renderTools();
@@ -362,6 +363,7 @@
         if (screenName === 'vm') {
           if (trigger === elements.requestVmCandidates && typeof vmExecutionWorkspace !== 'undefined') vmExecutionWorkspace?.showWorkspace('findings');
           if (trigger?.id === 'nav-vm-workspace' && state.vmAnalysisRequestId !== null) refreshVmAnalysis(null);
+          else followVmAnalysis(true);
           renderVmLab();
         }
         if (!trigger?.classList.contains('nav-button')) {
@@ -868,12 +870,22 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
           requestAnimationFrame(() => { if (revision === investigationRevision && investigationScreen() === 'vm') row()?.focus({preventScroll: true}); });
           return true;
         }
-        const findings = {id: 'vm-findings', group: 'VM findings', search: () => state.vmFindings.map(finding => {
-          const id = finding.findingId;
-          return {title: finding.analysis ? 'VM patterns in source' : finding.label,
-            detail: `${finding.analysis ? 'Code analysis' : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
-            run: () => openPaletteFinding(id)};
-        })};
+        // The first text typed after the palette opened reads the analysis, and
+        // the results, handler names included, are drawn again once it is there.
+        let findingsAsked = false, findingsChanged = null;
+        const findings = {id: 'vm-findings', group: 'VM findings', stop() { findingsAsked = false; findingsChanged = null; }, search: (query, {changed}) => {
+          findingsChanged = changed;
+          if (!findingsAsked) {
+            findingsAsked = true;
+            followVmAnalysis(true)?.then(() => findingsChanged?.());
+          }
+          return {searching: state.vmAnalysisReading !== null, items: state.vmFindings.map(finding => {
+            const id = finding.findingId;
+            return {title: finding.analysis ? 'VM patterns in source' : finding.label,
+              detail: `${finding.analysis ? 'Code analysis' : finding.kind} · finding ${id} · investigation ${finding.investigationId} · ${finding.hostRuntime} · ${finding.confidence}`,
+              run: () => openPaletteFinding(id)};
+          })};
+        }};
         // One entry that runs Search all files only when chosen; typing in
         // the palette never reads artifact bytes.
         const sourceText = {id: 'source-text', group: 'Search in sources', search: query => {

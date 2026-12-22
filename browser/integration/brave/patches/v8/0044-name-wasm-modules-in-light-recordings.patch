@@ -1,0 +1,1942 @@
+diff --git a/include/v8-native-recording.h b/include/v8-native-recording.h
+index 87a39b49..5b760c9d 100644
+--- a/include/v8-native-recording.h
++++ b/include/v8-native-recording.h
+@@ -25,8 +25,9 @@ inline constexpr uint16_t kNativeRecordingVersion = 1;
+ // The version of a light stream (--reb-recording-inputs): the outside inputs
+ // alone, and none of the steps the page's code took. It is another number so
+ // that a reader of version 1 refuses the stream and never takes it for a
+-// recording in which nothing ran.
+-inline constexpr uint16_t kNativeRecordingInputsVersion = 2;
++// recording in which nothing ran. Version 2 did not say which WebAssembly
++// module or instance crossed.
++inline constexpr uint16_t kNativeRecordingInputsVersion = 3;
+ 
+ // Bits 61..56 of a record word. Bit 63 is set in every record word and bit 62
+ // only in the one-word JavaScript function entry.
+diff --git a/src/execution/reb-host-inputs.cc b/src/execution/reb-host-inputs.cc
+index e2497b36..37475664 100644
+--- a/src/execution/reb-host-inputs.cc
++++ b/src/execution/reb-host-inputs.cc
+@@ -11,6 +11,7 @@
+ #include <memory>
+ #include <mutex>
+ #include <unordered_set>
++#include <utility>
+ 
+ #include "src/api/api-arguments.h"
+ #include "src/api/api-inl.h"
+@@ -18,6 +19,7 @@
+ #include "src/builtins/accessors.h"
+ #include "src/common/message-template.h"
+ #include "src/execution/isolate-inl.h"
++#include "src/execution/messages.h"
+ #include "src/execution/reb-recorder.h"
+ #include "src/execution/reb-replay-hooks.h"
+ #include "src/flags/flags.h"
+@@ -26,6 +28,8 @@
+ #include "src/interpreter/reb-js-recording.h"
+ #include "src/objects/backing-store.h"
+ #include "src/objects/bigint.h"
++#include "src/objects/call-site-info-inl.h"
++#include "src/objects/debug-objects-inl.h"
+ #include "src/objects/js-array-buffer-inl.h"
+ #include "src/objects/js-array-inl.h"
+ #include "src/objects/js-collection-inl.h"
+@@ -39,6 +43,8 @@
+ #include "src/objects/objects-inl.h"
+ #include "src/objects/shared-function-info-inl.h"
+ #include "src/objects/string-inl.h"
++#include "src/objects/struct-inl.h"
++#include "src/strings/string-builder-inl.h"
+ #if V8_ENABLE_WEBASSEMBLY
+ #include "src/wasm/wasm-engine.h"
+ #include "src/wasm/wasm-objects-inl.h"
+@@ -157,6 +163,8 @@ void RebHostInputs::NoteSettle(Isolate* isolate, bool rejected,
+                                Handle<Object> promise, Handle<Object> value) {
+   RebHostInputs* inputs = Get(isolate);
+   if (inputs == nullptr) return;
++  // For one settle: the page's code it may run settles others.
++  if (std::exchange(inputs->own_settle_, false)) return;
+   if (inputs->busy()) {
+     inputs->NoteLostCrossing();
+     return;
+@@ -164,6 +172,14 @@ void RebHostInputs::NoteSettle(Isolate* isolate, bool rejected,
+   inputs->RecordSettle(rejected, promise, value);
+ }
+ 
++// static
++uint64_t RebHostInputs::NextWasmCall(Isolate* isolate) {
++  if (!v8_flags.reb_recording_inputs) return 0;
++  RebHostInputs* inputs = Get(isolate);
++  if (inputs == nullptr || !inputs->light_) return 0;
++  return inputs->NextInputNumber();
++}
++
+ namespace {
+ 
+ // Isolates that tore their partner down. Kept by address, and only read when
+@@ -281,8 +297,9 @@ void RebHostInputs::WritePending() {
+ #if V8_ENABLE_WEBASSEMBLY
+   // A reader demands the record an entity names before the entity. A record
+   // of another kind does not end a group.
+-  for (const auto& module : new_modules_) {
+-    wasm::reb::AppendModule(isolate_, module.second.get(), module.first);
++  for (const NewModule& entry : new_modules_) {
++    wasm::reb::AppendModule(isolate_, entry.module.get(), entry.number,
++                            entry.with_bytes);
+   }
+   new_modules_.clear();
+ #endif
+@@ -309,10 +326,10 @@ void RebHostInputs::FlushGroup() {
+ 
+ // A Module or an Instance holds nothing the stream lacks when the stream holds
+ // its module or instance record: the page's own calls make it again. The two
+-// cells say which of the two it is and its number. A light recording has no
+-// such records.
++// cells say which of the two it is and its number.
+ bool RebHostInputs::DescribeWasm(Handle<JSReceiver> object, Words* extra) {
+ #if V8_ENABLE_WEBASSEMBLY
++  if (light_) return DescribeWasmInput(object, extra);
+   if (!wasm::reb::Recording(isolate_)) return false;
+   uint32_t what = 0;
+   uint32_t number = 0;
+@@ -324,7 +341,7 @@ bool RebHostInputs::DescribeWasm(Handle<JSReceiver> object, Words* extra) {
+     number = wasm::GetWasmEngine()->RebModuleNumber(isolate_, module.get(),
+                                                     &is_new);
+     // A module that was never instantiated has no record yet.
+-    if (is_new) new_modules_.emplace_back(number, std::move(module));
++    if (is_new) new_modules_.push_back({number, std::move(module), true});
+   } else if (IsWasmInstanceObject(*object)) {
+     what = 2;
+     number = Cast<WasmInstanceObject>(*object)
+@@ -340,6 +357,53 @@ bool RebHostInputs::DescribeWasm(Handle<JSReceiver> object, Words* extra) {
+ #endif
+ }
+ 
++// A light stream has a wasm_module record for a module that crosses, and says
++// of the object which call of the page made it: the same call of the replay
++// makes it again, from bytes the page had or the WasmStreaming records hold.
++// What no call of the page made is the embedder's (a module another agent
++// posted), so its record brings the bytes, and the entity what V8 took beside
++// them. An instance the embedder made cannot be named and stays undescribed.
++bool RebHostInputs::DescribeWasmInput(Handle<JSReceiver> object, Words* extra) {
++#if V8_ENABLE_WEBASSEMBLY
++  const bool is_module = IsWasmModuleObject(*object);
++  if (!is_module && !IsWasmInstanceObject(*object)) return false;
++  if (!is_module && settling_call_ == 0) return false;
++  DirectHandle<WasmModuleObject> module(
++      is_module ? Cast<WasmModuleObject>(*object)
++                : Cast<WasmInstanceObject>(*object)->module_object(),
++      isolate_);
++  std::shared_ptr<wasm::NativeModule> native_module =
++      module->native_module().as_shared_ptr();
++  bool is_new = false;
++  const uint32_t number = wasm::GetWasmEngine()->RebModuleNumber(
++      isolate_, native_module.get(), &is_new);
++  if (is_new) {
++    new_modules_.push_back({number, native_module, settling_call_ == 0});
++  }
++  extra->push_back(Int(is_module ? 1 : 2));
++  extra->push_back(Int(number));
++  extra->push_back(Int(static_cast<int64_t>(settling_call_)));
++  if (settling_call_ != 0) return true;
++  // The name of the module's script, which the page reads in Error.stack.
++  AddCell(handle(module->script()->name(), isolate_), Direction::kTowardsPage,
++          extra);
++  const wasm::CompileTimeImports& imports = native_module->compile_imports();
++  extra->push_back(Int(imports.flags().ToIntegral()));
++  Handle<String> constants;
++  if (imports.contains(wasm::CompileTimeImport::kStringConstants) &&
++      isolate_->factory()
++          ->NewStringFromUtf8(base::VectorOf(imports.constants_module()))
++          .ToHandle(&constants)) {
++    AddString(constants, extra);
++  } else {
++    extra->push_back(UndefinedCell());
++  }
++  return true;
++#else
++  return false;
++#endif
++}
++
+ void RebHostInputs::QueueEntity(Handle<HeapObject> object, uint64_t number,
+                                 EntityKind kind, bool content) {
+   worklist_.push_back(
+@@ -1000,6 +1064,74 @@ void RebHostInputs::StreamElements(Handle<JSArray> array,
+   end_run();
+ }
+ 
++namespace {
++
++// Whether |accessors| are the ones V8 installs as `stack` on an error, or on an
++// object Error.captureStackTrace was called with. V8 replaces the template by
++// its function when the page looks at the property's descriptor.
++bool IsErrorStackAccessor(Isolate* isolate, Tagged<Object> accessors) {
++  if (!IsAccessorPair(accessors)) return false;
++  Tagged<Object> getter = Cast<AccessorPair>(accessors)->getter();
++  if (IsJSFunction(getter)) {
++    Tagged<SharedFunctionInfo> shared = Cast<JSFunction>(getter)->shared();
++    if (!shared->IsApiFunction()) return false;
++    getter = shared->api_func_data();
++  }
++  return getter.ptr() ==
++         (*isolate->factory()->error_stack_getter_fun_template()).ptr();
++}
++
++constexpr char kFrameSeparator[] = "\n    at ";
++
++}  // namespace
++
++// Every error the browser hands the page has a `stack` accessor. Reading it can
++// run the page's Error.prepareStackTrace, so the stream holds what V8 captured:
++// the lines of the frames as V8 itself writes them, without the first line,
++// which V8 makes from the error's name and message when the page asks. A text
++// that is made already (a cloned error has one) is held whole. The two never
++// look alike: a text that could be the lines of frames is not kept.
++void RebHostInputs::AddErrorStack(Handle<JSReceiver> error, Words* cells) {
++  Handle<Object> stack =
++      ErrorUtils::GetErrorStackProperty(isolate_, error).error_stack;
++  if (IsErrorStackData(*stack)) {
++    DirectHandle<ErrorStackData> data = Cast<ErrorStackData>(stack);
++    stack = data->HasFormattedStack()
++                ? Handle<Object>(handle(data->formatted_stack(), isolate_))
++                : Handle<Object>(
++                      handle(data->raw_data_for_call_site_infos(), isolate_));
++  }
++  if (!IsFixedArray(*stack)) {
++    if (IsString(*stack)) {
++      DirectHandle<String> text = Cast<String>(stack);
++      if (text->length() == 0 || text->HasOneBytePrefix(kFrameSeparator)) {
++        cells->push_back(NotKept(NotKeptReason::kAccessor, 0));
++        return;
++      }
++    }
++    AddCell(stack, Direction::kTowardsPage, cells);
++    return;
++  }
++  Handle<FixedArray> frames =
++      CallSiteInfo::ExpandDeferredFrames(isolate_, Cast<FixedArray>(stack));
++  const uint32_t count =
++      frames->ulength().value() / CallSiteInfo::Fields::kCount;
++  IncrementalStringBuilder builder(isolate_);
++  for (uint32_t i = 0; i < count && !isolate_->has_exception(); ++i) {
++    builder.AppendCStringLiteral(kFrameSeparator);
++    SerializeCallSiteInfo(
++        isolate_, CallSiteInfo::ConstructFromRawData(isolate_, frames, i),
++        &builder);
++  }
++  DirectHandle<String> text;
++  if (isolate_->has_exception() || !builder.Finish().ToHandle(&text)) {
++    ClearOwnException();
++    cells->push_back(NotKept(NotKeptReason::kUnreadable, 0));
++    return;
++  }
++  AddString(indirect_handle(text, isolate_), cells);
++}
++
+ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
+                                      Handle<FixedArray> keys, bool readable,
+                                      RebSlotsWriter* slots_writer) {
+@@ -1035,7 +1167,12 @@ void RebHostInputs::StreamProperties(Handle<JSReceiver> object,
+         AddCell(it.GetDataValue(), Direction::kTowardsPage, &value);
+       } else {
+         attributes = it.IsFound() ? it.property_attributes() : NONE;
+-        value.push_back(NotKept(NotKeptReason::kAccessor, 0));
++        if (it.state() == LookupIterator::ACCESSOR &&
++            IsErrorStackAccessor(isolate_, *it.GetAccessors())) {
++          AddErrorStack(object, &value);
++        } else {
++          value.push_back(NotKept(NotKeptReason::kAccessor, 0));
++        }
+       }
+     }
+     Words item;
+@@ -1684,10 +1821,14 @@ void RebHostInputs::RecordSettle(bool rejected, Handle<Object> promise,
+                                  Handle<Object> value) {
+   HandleScope scope(isolate_);
+   busy_ = true;
++  // What V8 made for a call of the page crosses with this settle. A module that
++  // crosses later (in a reaction the settle runs) is not of that call.
++  settling_call_ = std::exchange(next_settle_call_, 0);
+   Words words;
+   AddCell(promise, Direction::kFromPage, &words);
+   AddCell(value, Direction::kTowardsPage, &words);
+   FlushGroup();
++  settling_call_ = 0;
+   Append(reb_input::kRecordSettle, rejected ? 1 : 0, words);
+   busy_ = false;
+ }
+@@ -2598,4 +2739,38 @@ RebHostSideScope::~RebHostSideScope() {
+   if (inputs != nullptr) inputs->SetSide(static_cast<RebSide>(previous_));
+ }
+ 
++RebWasmCallScope::RebWasmCallScope(Isolate* isolate, uint64_t call, Step step,
++                                   Next next) {
++  if (call == 0) return;
++  RebHostInputs* inputs = RebHostInputs::Get(isolate);
++  if (inputs == nullptr) return;
++  if (inputs->busy()) {
++    inputs->NoteLostCrossing();
++    return;
++  }
++  inputs_ = inputs;
++  previous_side_ = inputs->side();
++  previous_call_ = inputs->next_settle_call_;
++  inputs->RecordRead(12, static_cast<uint32_t>(step), {call});
++  const bool settles = next == Next::kSettle;
++  inputs->SetSide(settles ? RebSide::kEmbedder : RebSide::kPage);
++  inputs->next_settle_call_ = settles ? call : 0;
++}
++
++RebWasmCallScope::~RebWasmCallScope() {
++  if (inputs_ == nullptr) return;
++  inputs_->SetSide(previous_side_);
++  inputs_->next_settle_call_ = previous_call_;
++}
++
++RebOwnSettleScope::RebOwnSettleScope(Isolate* isolate, uint64_t call) {
++  if (call == 0) return;
++  inputs_ = RebHostInputs::Get(isolate);
++  if (inputs_ != nullptr) inputs_->own_settle_ = true;
++}
++
++RebOwnSettleScope::~RebOwnSettleScope() {
++  if (inputs_ != nullptr) inputs_->own_settle_ = false;
++}
++
+ }  // namespace v8::internal
+diff --git a/src/execution/reb-host-inputs.h b/src/execution/reb-host-inputs.h
+index 9286f771..106b4e7f 100644
+--- a/src/execution/reb-host-inputs.h
++++ b/src/execution/reb-host-inputs.h
+@@ -128,6 +128,11 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // The embedder settled a promise through the API.
+   static void NoteSettle(Isolate* isolate, bool rejected,
+                          Handle<Object> promise, Handle<Object> value);
++  // The number of the page's next call of an asynchronous function of
++  // WebAssembly (compile, compileStreaming, instantiate, instantiateStreaming),
++  // from 1 in the order the page makes them. 0 when the isolate writes no light
++  // stream: a full one holds the modules and the steps.
++  static uint64_t NextWasmCall(Isolate* isolate);
+   // The recorder's partner, made on first use. Null when nothing is recorded.
+   static RebHostInputs* Get(Isolate* isolate);
+   // The isolate began, or finished tearing its partner down. Between the two a
+@@ -214,9 +219,10 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // none: the page made its content, and the write is all the stream holds.
+   static void NoteBufferDetach(Isolate* isolate, Handle<Object> buffer,
+                                Handle<Object> key);
+-  // A crossing that could not be recorded because the recorder was writing.
+-  // Never silent: the next record is preceded by a host_read of kind 11.
+-  void NoteLostCrossing() { ++lost_crossings_; }
++  // Crossings that could not be recorded because the recorder was writing, or
++  // because another thread made them. Never silent: the next record is preceded
++  // by a host_read of kind 11.
++  void NoteLostCrossing(uint64_t count = 1) { lost_crossings_ += count; }
+   // A write or read through a V8 API function that has no kind of its own: its
+   // name, then the entities it touched.
+   bool RecordOtherApi(bool write, const char* name, Handle<Object> target,
+@@ -274,6 +280,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+ 
+  private:
+   friend class RebSlotsWriter;
++  friend class RebWasmCallScope;
++  friend class RebOwnSettleScope;
+ 
+   // The ranges of a buffer whose backing store another holder owns (the
+   // embedder, or another agent for shared memory): the embedder may write
+@@ -315,6 +323,8 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   reb_input::EntityKind Classify(Handle<HeapObject> object);
+   uint64_t CallbackEntity(Address callback, uint32_t kind, Handle<Object> name);
+   void DefineEntity(const Item& item);
++  // The value of the `stack` accessor V8 gives every error, without running it.
++  void AddErrorStack(Handle<JSReceiver> error, Words* cells);
+   void StreamElements(Handle<JSArray> array, RebSlotsWriter* slots);
+   void StreamProperties(Handle<JSReceiver> object, Handle<FixedArray> keys,
+                         bool readable, RebSlotsWriter* slots);
+@@ -400,9 +410,24 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   // Appends to |extra| which Wasm module or instance |object| is, if the
+   // stream has or will have its record.
+   bool DescribeWasm(Handle<JSReceiver> object, Words* extra);
+-  // Modules first seen in the group being written, whose records follow it.
+-  std::vector<std::pair<uint32_t, std::shared_ptr<wasm::NativeModule>>>
+-      new_modules_;
++  // The same in a light stream, which names what a call of the page made by the
++  // number of the call.
++  bool DescribeWasmInput(Handle<JSReceiver> object, Words* extra);
++  // Modules first seen in the group being written, whose records stand before
++  // it.
++  struct NewModule {
++    uint32_t number;
++    std::shared_ptr<wasm::NativeModule> module;
++    // Whether the record brings the bytes: a replay has none of its own.
++    bool with_bytes;
++  };
++  std::vector<NewModule> new_modules_;
++  // The call whose promise the next settle answers, and the one whose promise
++  // the settle being written does. 0 for none.
++  uint64_t next_settle_call_ = 0;
++  uint64_t settling_call_ = 0;
++  // The next settle is V8's own.
++  bool own_settle_ = false;
+   uint64_t items_ = 0;
+   uint64_t input_numbers_ = 0;
+   uint64_t lost_crossings_ = 0;
+@@ -412,6 +437,46 @@ class V8_EXPORT_PRIVATE RebHostInputs final {
+   double last_clock_ = 0;
+ };
+ 
++// V8 goes on with a call the page made to an asynchronous function of
++// WebAssembly. V8 does the work itself, so nothing of it is an input except
++// when it ended: a host_read of kind 12 says so, and names the call. Inert for
++// call 0 (see RebHostInputs::NextWasmCall).
++class V8_EXPORT_PRIVATE RebWasmCallScope final {
++ public:
++  enum class Step : uint8_t {
++    kCompiled = 0,
++    // Also a call that V8 refused before it had something to compile.
++    kInstantiated = 1,
++  };
++  // What V8 does while the scope lives: it runs the page's code for the page
++  // (the getters of the imports, the start function), or it calls the
++  // embedder's function that settles the promise of the call.
++  enum class Next : uint8_t { kPageCode, kSettle };
++
++  RebWasmCallScope(Isolate* isolate, uint64_t call, Step step, Next next);
++  ~RebWasmCallScope();
++  RebWasmCallScope(const RebWasmCallScope&) = delete;
++  RebWasmCallScope& operator=(const RebWasmCallScope&) = delete;
++
++ private:
++  RebHostInputs* inputs_ = nullptr;
++  RebSide previous_side_ = RebSide::kEmbedder;
++  uint64_t previous_call_ = 0;
++};
++
++// V8 settles a promise for the page's call |call| through its own API: the page
++// caused it, so it is no input. Inert for call 0.
++class V8_EXPORT_PRIVATE RebOwnSettleScope final {
++ public:
++  RebOwnSettleScope(Isolate* isolate, uint64_t call);
++  ~RebOwnSettleScope();
++  RebOwnSettleScope(const RebOwnSettleScope&) = delete;
++  RebOwnSettleScope& operator=(const RebOwnSettleScope&) = delete;
++
++ private:
++  RebHostInputs* inputs_ = nullptr;
++};
++
+ // The time zone cache that records what the operating system answers: wraps
+ // |inner| when the isolate records, else is |inner|.
+ V8_EXPORT_PRIVATE base::TimezoneCache* RebWrapTimezoneCache(
+diff --git a/src/reb-replay/replayer.cc b/src/reb-replay/replayer.cc
+index 8bf27303..e113f22a 100644
+--- a/src/reb-replay/replayer.cc
++++ b/src/reb-replay/replayer.cc
+@@ -795,6 +795,15 @@ void Replayer::FillProperties(v8::Local<v8::Object> object,
+                                      : key->ToString(context)
+                                            .ToLocalChecked()
+                                            .As<v8::Name>();
++      if (is_error && name->StringEquals(Text("stack")) && value->IsString()) {
++        // The lines of the frames are what V8 captured again just now. Any
++        // other text is one the embedder brought, and the accessor takes it.
++        const std::string text = *v8::String::Utf8Value(isolate_, value);
++        if (!text.empty() && text.rfind("\n    at ", 0) != 0) {
++          object->Set(context, name, value).Check();
++        }
++        continue;
++      }
+       object->DefineOwnProperty(context, name, value, attributes).Check();
+     }
+   }
+diff --git a/src/reb-replay/session.cc b/src/reb-replay/session.cc
+index 985beb0e..c0cd78bd 100644
+--- a/src/reb-replay/session.cc
++++ b/src/reb-replay/session.cc
+@@ -729,7 +729,7 @@ Outcome Session::Run(v8::ArrayBuffer::Allocator* allocator) {
+     End(At(Verdict::kRefused,
+            "the stream is of version " + std::to_string(version) +
+                " and this program plays version 1: a light recording, of "
+-               "version 2, holds no steps and is not played yet",
++               "version 2 or 3, holds no steps and is not played yet",
+            0));
+   }
+   constexpr uint64_t kNeeded = Recorder::kCoversJavaScript |
+diff --git a/src/wasm/wasm-js.cc b/src/wasm/wasm-js.cc
+index 57b2b513..40f7536b 100644
+--- a/src/wasm/wasm-js.cc
++++ b/src/wasm/wasm-js.cc
+@@ -4,6 +4,7 @@
+ 
+ #include "src/wasm/wasm-js.h"
+ 
++#include <atomic>
+ #include <cinttypes>
+ #include <cstring>
+ #include <optional>
+@@ -72,22 +73,36 @@ class WasmStreaming::WasmStreamingImpl {
+   WasmStreamingImpl(
+       i::Isolate* isolate, const char* api_method_name,
+       CompileTimeImports compile_imports,
+-      std::shared_ptr<internal::wasm::CompilationResultResolver> resolver)
++      std::shared_ptr<internal::wasm::CompilationResultResolver> resolver,
++      uint64_t reb_call)
+       : i_isolate_(isolate),
+         streaming_decoder_(i::wasm::GetWasmEngine()->StartStreamingCompilation(
+             WasmEnabledFeatures::FromIsolate(i_isolate_),
+             std::move(compile_imports), api_method_name, resolver)),
+-        resolver_(std::move(resolver)) {
++        resolver_(std::move(resolver)),
++        input_number_(reb_call) {
+     streaming_decoder_->InitializeIsolateSpecificInfo(isolate);
+   }
+ 
+   // The embedder's calls into a streaming compilation are the inputs of the
+   // page's promise: each is a record, tied to this compilation by a number.
+-  // Only the isolate's thread is recorded; the recording is not thread safe.
++  // Only the isolate's thread is recorded; the recording is not thread safe. A
++  // call on another thread is counted, and the next one here says how many
++  // records the stream lacks (Finish and Abort are always here).
+   void Note(const char* name, i::DirectHandle<i::Object> a = {},
+             const uint8_t* bytes = nullptr, size_t length = 0) {
+-    if (i_isolate_->thread_id() != i::ThreadId::Current()) return;
++    if (i_isolate_->thread_id() != i::ThreadId::Current()) {
++      if (i::v8_flags.reb_recording || i::v8_flags.reb_recording_inputs) {
++        missed_.fetch_add(1, std::memory_order_relaxed);
++      }
++      return;
++    }
+     if (!i_isolate_->reb_recorder().recording()) return;
++    if (const uint64_t missed =
++            missed_.exchange(0, std::memory_order_relaxed)) {
++      i::RebHostInputs* inputs = i::RebHostInputs::Get(i_isolate_);
++      if (inputs != nullptr) inputs->NoteLostCrossing(missed);
++    }
+     i::RebApiScope reb_scope(i_isolate_, name);
+     if (!reb_scope.active()) return;
+     // A counter of the stream, in the order the compilations began; never an
+@@ -152,8 +167,11 @@ class WasmStreaming::WasmStreamingImpl {
+   i::Isolate* const i_isolate_;
+   const std::shared_ptr<i::wasm::StreamingDecoder> streaming_decoder_;
+   const std::shared_ptr<i::wasm::CompilationResultResolver> resolver_;
+-  // Ties the records of this compilation together; 0 until the first one.
+-  uint64_t input_number_ = 0;
++  // Ties the records of this compilation together: in a light stream the number
++  // of the page's call, in a full one 0 until the first record.
++  uint64_t input_number_;
++  // Calls on other threads that have no record yet.
++  std::atomic<uint64_t> missed_{0};
+ };
+ 
+ WasmStreaming::WasmStreaming(std::unique_ptr<WasmStreamingImpl> impl)
+@@ -467,11 +485,15 @@ i::MaybeDirectHandle<i::JSReceiver> ImportsAsMaybeReceiver(Local<Value> ffi) {
+ // compilation result in the supplied {promise}.
+ class AsyncCompilationResolver : public i::wasm::CompilationResultResolver {
+  public:
++  // |reb_call| is the number of the page's call for a light recording, here and
++  // in the resolvers below; 0 without one.
+   AsyncCompilationResolver(Isolate* isolate, Local<Context> context,
+-                           Local<Promise::Resolver> promise_resolver)
++                           Local<Promise::Resolver> promise_resolver,
++                           uint64_t reb_call)
+       : isolate_(isolate),
+         context_(isolate, context),
+-        promise_resolver_(isolate, promise_resolver) {
++        promise_resolver_(isolate, promise_resolver),
++        reb_call_(reb_call) {
+     context_.SetWeak();
+     promise_resolver_.AnnotateStrongRetainer(kGlobalPromiseHandle);
+   }
+@@ -484,6 +506,10 @@ class AsyncCompilationResolver : public i::wasm::CompilationResultResolver {
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kCompiled,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+              Utils::ToLocal(i::Cast<i::Object>(result)),
+              WasmAsyncSuccess::kSuccess);
+@@ -496,6 +522,10 @@ class AsyncCompilationResolver : public i::wasm::CompilationResultResolver {
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kCompiled,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+              Utils::ToLocal(error_reason), WasmAsyncSuccess::kFail);
+   }
+@@ -507,6 +537,7 @@ class AsyncCompilationResolver : public i::wasm::CompilationResultResolver {
+   Isolate* isolate_;
+   Global<Context> context_;
+   Global<Promise::Resolver> promise_resolver_;
++  const uint64_t reb_call_;
+ };
+ 
+ constexpr char AsyncCompilationResolver::kGlobalPromiseHandle[];
+@@ -517,10 +548,12 @@ class InstantiateModuleResultResolver
+     : public i::wasm::InstantiationResultResolver {
+  public:
+   InstantiateModuleResultResolver(Isolate* isolate, Local<Context> context,
+-                                  Local<Promise::Resolver> promise_resolver)
++                                  Local<Promise::Resolver> promise_resolver,
++                                  uint64_t reb_call)
+       : isolate_(isolate),
+         context_(isolate, context),
+-        promise_resolver_(isolate, promise_resolver) {
++        promise_resolver_(isolate, promise_resolver),
++        reb_call_(reb_call) {
+     context_.SetWeak();
+     promise_resolver_.AnnotateStrongRetainer(kGlobalPromiseHandle);
+   }
+@@ -531,6 +564,10 @@ class InstantiateModuleResultResolver
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK_NOT_NULL(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kInstantiated,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+              Utils::ToLocal(i::Cast<i::Object>(instance)),
+              WasmAsyncSuccess::kSuccess);
+@@ -540,15 +577,19 @@ class InstantiateModuleResultResolver
+     if (context_.IsEmpty()) return;
+     FailInstantiation(isolate_, context_.Get(isolate_),
+                       promise_resolver_.Get(isolate_),
+-                      Utils::ToLocal(error_reason));
++                      Utils::ToLocal(error_reason), reb_call_);
+   }
+ 
+   static void FailInstantiation(Isolate* isolate, Local<Context> context,
+                                 Local<Promise::Resolver> promise_resolver,
+-                                Local<Value> error) {
++                                Local<Value> error, uint64_t reb_call) {
+     auto callback = reinterpret_cast<i::Isolate*>(isolate)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK_NOT_NULL(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate),
++                                  reb_call,
++                                  i::RebWasmCallScope::Step::kInstantiated,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate, context, promise_resolver, error,
+              WasmAsyncSuccess::kFail);
+   }
+@@ -559,6 +600,7 @@ class InstantiateModuleResultResolver
+   Isolate* isolate_;
+   Global<Context> context_;
+   Global<Promise::Resolver> promise_resolver_;
++  const uint64_t reb_call_;
+ };
+ 
+ constexpr char InstantiateModuleResultResolver::kGlobalPromiseHandle[];
+@@ -571,11 +613,12 @@ class InstantiateBytesResultResolver
+  public:
+   InstantiateBytesResultResolver(Isolate* isolate, Local<Context> context,
+                                  Local<Promise::Resolver> promise_resolver,
+-                                 Local<Value> module)
++                                 Local<Value> module, uint64_t reb_call)
+       : isolate_(isolate),
+         context_(isolate, context),
+         promise_resolver_(isolate, promise_resolver),
+-        module_(isolate, module) {
++        module_(isolate, module),
++        reb_call_(reb_call) {
+     context_.SetWeak();
+     promise_resolver_.AnnotateStrongRetainer(kGlobalPromiseHandle);
+     module_.AnnotateStrongRetainer(kGlobalModuleHandle);
+@@ -619,6 +662,10 @@ class InstantiateBytesResultResolver
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kInstantiated,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context, promise_resolver_.Get(isolate_), result,
+              success);
+   }
+@@ -628,6 +675,10 @@ class InstantiateBytesResultResolver
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kInstantiated,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+              Utils::ToLocal(error_reason), WasmAsyncSuccess::kFail);
+   }
+@@ -641,6 +692,7 @@ class InstantiateBytesResultResolver
+   Global<Context> context_;
+   Global<Promise::Resolver> promise_resolver_;
+   Global<Value> module_;
++  const uint64_t reb_call_;
+ };
+ 
+ constexpr char InstantiateBytesResultResolver::kGlobalPromiseHandle[];
+@@ -654,11 +706,13 @@ class AsyncInstantiateCompileResultResolver
+  public:
+   AsyncInstantiateCompileResultResolver(
+       Isolate* isolate, Local<Context> context,
+-      Local<Promise::Resolver> promise_resolver, Local<Value> imports)
++      Local<Promise::Resolver> promise_resolver, Local<Value> imports,
++      uint64_t reb_call)
+       : isolate_(isolate),
+         context_(isolate, context),
+         promise_resolver_(isolate, promise_resolver),
+-        imports_(isolate, imports) {
++        imports_(isolate, imports),
++        reb_call_(reb_call) {
+     context_.SetWeak();
+     promise_resolver_.AnnotateStrongRetainer(kGlobalPromiseHandle);
+     imports_.AnnotateStrongRetainer(kGlobalImportsHandle);
+@@ -668,11 +722,17 @@ class AsyncInstantiateCompileResultResolver
+       i::DirectHandle<i::WasmModuleObject> result) override {
+     if (finished_) return;
+     finished_ = true;
++    // The page's code that the instantiation runs is entered by V8 for the
++    // page's call, in the task that ends the compilation.
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kCompiled,
++                                  i::RebWasmCallScope::Next::kPageCode);
+     i::wasm::GetWasmEngine()->AsyncInstantiate(
+         reinterpret_cast<i::Isolate*>(isolate_),
+         std::make_unique<InstantiateBytesResultResolver>(
+             isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+-            Utils::ToLocal(i::Cast<i::Object>(result))),
++            Utils::ToLocal(i::Cast<i::Object>(result)), reb_call_),
+         result, ImportsAsMaybeReceiver(imports_.Get(isolate_)));
+   }
+ 
+@@ -683,6 +743,10 @@ class AsyncInstantiateCompileResultResolver
+     auto callback = reinterpret_cast<i::Isolate*>(isolate_)
+                         ->wasm_async_resolve_promise_callback();
+     CHECK(callback);
++    i::RebWasmCallScope reb_scope(reinterpret_cast<i::Isolate*>(isolate_),
++                                  reb_call_,
++                                  i::RebWasmCallScope::Step::kCompiled,
++                                  i::RebWasmCallScope::Next::kSettle);
+     callback(isolate_, context_.Get(isolate_), promise_resolver_.Get(isolate_),
+              Utils::ToLocal(error_reason), WasmAsyncSuccess::kFail);
+   }
+@@ -697,11 +761,20 @@ class AsyncInstantiateCompileResultResolver
+   Global<Context> context_;
+   Global<Promise::Resolver> promise_resolver_;
+   Global<Value> imports_;
++  const uint64_t reb_call_;
+ };
+ 
+ constexpr char AsyncInstantiateCompileResultResolver::kGlobalPromiseHandle[];
+ constexpr char AsyncInstantiateCompileResultResolver::kGlobalImportsHandle[];
+ 
++// In a light recording, |callback| is a function V8 gives to a promise for the
++// page's call |reb_call|: V8 runs it again in a replay, so its calls are not
++// calls of the embedder.
++void NoteOwnCallback(uint64_t reb_call, FunctionCallback callback) {
++  if (reb_call == 0) return;
++  i::RebHostInputs::NoteV8Callback(reinterpret_cast<i::Address>(callback));
++}
++
+ // TODO(clemensb): Make this less inefficient.
+ std::string ToString(const char* name) { return std::string(name); }
+ 
+@@ -839,7 +912,8 @@ void WebAssemblyCompileImpl(const v8::FunctionCallbackInfo<v8::Value>& info) {
+   info.GetReturnValue().Set(promise);
+ 
+   std::shared_ptr<i::wasm::CompilationResultResolver> resolver(
+-      new AsyncCompilationResolver(isolate, context, promise_resolver));
++      new AsyncCompilationResolver(isolate, context, promise_resolver,
++                                   i::RebHostInputs::NextWasmCall(i_isolate)));
+ 
+   i::DirectHandle<i::NativeContext> native_context =
+       i_isolate->native_context();
+@@ -915,7 +989,8 @@ void WasmStreamingPromiseFailedCallback(
+ void StartAsyncCompilationWithResolver(
+     WasmJSApiScope& js_api_scope, Local<Value> response_or_promise,
+     Local<Value> options_arg_value,
+-    std::shared_ptr<i::wasm::CompilationResultResolver> resolver) {
++    std::shared_ptr<i::wasm::CompilationResultResolver> resolver,
++    uint64_t reb_call) {
+   auto [isolate, i_isolate, thrower] = js_api_scope.isolates_and_thrower();
+ 
+   Local<Context> context = isolate->GetCurrentContext();
+@@ -956,11 +1031,12 @@ void StartAsyncCompilationWithResolver(
+   std::shared_ptr<WasmStreaming> streaming = std::make_shared<WasmStreaming>(
+       std::make_unique<WasmStreaming::WasmStreamingImpl>(
+           i_isolate, js_api_scope.api_name(), std::move(compile_imports),
+-          resolver));
++          resolver, reb_call));
+   i::DirectHandle<i::CppGCManaged<WasmStreaming>> data =
+       i::CppGCManaged<WasmStreaming>::Create(i_isolate, 0, streaming);
+ 
+   DCHECK_NOT_NULL(i_isolate->wasm_streaming_callback());
++  NoteOwnCallback(reb_call, WasmStreamingPromiseFailedCallback);
+   Local<v8::Function> compile_callback, reject_callback;
+   if (!v8::Function::New(context, i_isolate->wasm_streaming_callback(),
+                          Utils::ToLocal(i::Cast<i::Object>(data)), 1)
+@@ -978,9 +1054,12 @@ void StartAsyncCompilationWithResolver(
+   // Ending with:
+   //    return Promise.resolve(parameter).then(compile_callback);
+   Local<Promise::Resolver> input_resolver;
+-  if (!Promise::Resolver::New(context).ToLocal(&input_resolver) ||
+-      input_resolver->Resolve(context, response_or_promise).IsNothing()) {
+-    return js_api_scope.AssertException();
++  {
++    i::RebOwnSettleScope reb_scope(i_isolate, reb_call);
++    if (!Promise::Resolver::New(context).ToLocal(&input_resolver) ||
++        input_resolver->Resolve(context, response_or_promise).IsNothing()) {
++      return js_api_scope.AssertException();
++    }
+   }
+ 
+   // Calling `then` on the promise can fail if the user monkey-patched stuff,
+@@ -1014,10 +1093,12 @@ void WebAssemblyCompileStreaming(
+   info.GetReturnValue().Set(promise);
+ 
+   // Prepare the CompilationResultResolver for the compilation.
+-  auto resolver = std::make_shared<AsyncCompilationResolver>(isolate, context,
+-                                                             promise_resolver);
++  const uint64_t reb_call = i::RebHostInputs::NextWasmCall(i_isolate);
++  auto resolver = std::make_shared<AsyncCompilationResolver>(
++      isolate, context, promise_resolver, reb_call);
+ 
+-  StartAsyncCompilationWithResolver(js_api_scope, info[0], info[1], resolver);
++  StartAsyncCompilationWithResolver(js_api_scope, info[0], info[1], resolver,
++                                    reb_call);
+ }
+ 
+ // WebAssembly.validate(bytes, options) -> bool
+@@ -1313,21 +1394,24 @@ void WebAssemblyInstantiateStreaming(
+   Local<Promise> promise = result_resolver->GetPromise();
+   info.GetReturnValue().Set(promise);
+ 
++  const uint64_t reb_call = i::RebHostInputs::NextWasmCall(i_isolate);
++
+   // If info.Length < 2, this will be undefined - see FunctionCallbackInfo.
+   Local<Value> ffi = info[1];
+ 
+   if (!ffi->IsUndefined() && !ffi->IsObject()) {
+     thrower.TypeError("Argument 1 must be an object");
+     InstantiateModuleResultResolver::FailInstantiation(
+-        isolate, context, result_resolver, Utils::ToLocal(thrower.Reify()));
++        isolate, context, result_resolver, Utils::ToLocal(thrower.Reify()),
++        reb_call);
+     return;
+   }
+ 
+   auto compilation_resolver =
+       std::make_shared<AsyncInstantiateCompileResultResolver>(
+-          isolate, context, result_resolver, ffi);
++          isolate, context, result_resolver, ffi, reb_call);
+   StartAsyncCompilationWithResolver(js_api_scope, info[0], info[2],
+-                                    std::move(compilation_resolver));
++                                    std::move(compilation_resolver), reb_call);
+ }
+ 
+ template <typename... Args>
+@@ -1363,6 +1447,7 @@ void WebAssemblyInstantiateImpl(
+   Local<Promise> instantiation_promise =
+       instantiation_promise_resolver->GetPromise();
+   info.GetReturnValue().Set(instantiation_promise);
++  const uint64_t reb_call = i::RebHostInputs::NextWasmCall(i_isolate);
+ 
+   Local<Value> first_arg_value = info[0];
+   i::DirectHandle<i::Object> first_arg =
+@@ -1372,7 +1457,7 @@ void WebAssemblyInstantiateImpl(
+         "Argument 0 must be a buffer source or a WebAssembly.Module object");
+     InstantiateModuleResultResolver::FailInstantiation(
+         isolate, context, instantiation_promise_resolver,
+-        Utils::ToLocal(thrower.Reify()));
++        Utils::ToLocal(thrower.Reify()), reb_call);
+     return;
+   }
+ 
+@@ -1386,7 +1471,7 @@ void WebAssemblyInstantiateImpl(
+                       WasmModuleOutcome::kFailed, kImportsRefused);
+     InstantiateModuleResultResolver::FailInstantiation(
+         isolate, context, instantiation_promise_resolver,
+-        Utils::ToLocal(thrower.Reify()));
++        Utils::ToLocal(thrower.Reify()), reb_call);
+     return;
+   }
+ 
+@@ -1395,8 +1480,8 @@ void WebAssemblyInstantiateImpl(
+         i::Cast<i::WasmModuleObject>(first_arg);
+ 
+     std::unique_ptr<i::wasm::InstantiationResultResolver> resolver(
+-        new InstantiateModuleResultResolver(isolate, context,
+-                                            instantiation_promise_resolver));
++        new InstantiateModuleResultResolver(
++            isolate, context, instantiation_promise_resolver, reb_call));
+     i::wasm::GetWasmEngine()->AsyncInstantiate(i_isolate, std::move(resolver),
+                                                module_obj,
+                                                ImportsAsMaybeReceiver(ffi));
+@@ -1410,7 +1495,7 @@ void WebAssemblyInstantiateImpl(
+                       WasmModuleOutcome::kInvalid, thrower.error_msg());
+     InstantiateModuleResultResolver::FailInstantiation(
+         isolate, context, instantiation_promise_resolver,
+-        Utils::ToLocal(thrower.Reify()));
++        Utils::ToLocal(thrower.Reify()), reb_call);
+     return;
+   }
+ 
+@@ -1429,7 +1514,13 @@ void WebAssemblyInstantiateImpl(
+         Isolate* isolate2 = info.GetIsolate();
+         HandleScope scope(isolate2);
+         Local<FixedArray> data = info.DataV2().As<FixedArray>();
+-        DCHECK_EQ(3, data->Length());
++        // A light recording adds the number of the page's call.
++        DCHECK_LE(3, data->Length());
++        const uint64_t reb_call =
++            data->Length() == 3
++                ? 0
++                : static_cast<uint64_t>(
++                      data->Get(3).As<Value>().As<Number>()->Value());
+         Local<Context> context = data->Get(0).As<Context>();
+         Local<Promise::Resolver> promise_resolver =
+             data->Get(1).As<Value>().As<Promise::Resolver>();
+@@ -1444,6 +1535,10 @@ void WebAssemblyInstantiateImpl(
+               isolate2,
+               "Illegal call to WebAssembly.instantiate callback: Argument is "
+               "not a WasmModuleObject"));
++          i::RebWasmCallScope reb_scope(
++              reinterpret_cast<i::Isolate*>(isolate2), reb_call,
++              i::RebWasmCallScope::Step::kInstantiated,
++              i::RebWasmCallScope::Next::kSettle);
+           callback(isolate2, context, promise_resolver, error,
+                    WasmAsyncSuccess::kFail);
+           return;
+@@ -1452,12 +1547,18 @@ void WebAssemblyInstantiateImpl(
+         i::wasm::GetWasmEngine()->AsyncInstantiate(
+             reinterpret_cast<i::Isolate*>(isolate2),
+             std::make_unique<InstantiateBytesResultResolver>(
+-                isolate2, context, promise_resolver, info[0]),
++                isolate2, context, promise_resolver, info[0], reb_call),
+             module_obj, ImportsAsMaybeReceiver(imports));
+       };
+ 
+-  Local<FixedArray> then_data = MakeInternalFixedArray(
+-      i_isolate, context, instantiation_promise_resolver, ffi);
++  Local<FixedArray> then_data =
++      reb_call == 0
++          ? MakeInternalFixedArray(i_isolate, context,
++                                   instantiation_promise_resolver, ffi)
++          : MakeInternalFixedArray(
++                i_isolate, context, instantiation_promise_resolver, ffi,
++                Number::New(isolate, static_cast<double>(reb_call)));
++  NoteOwnCallback(reb_call, InstantiateThenCallback);
+   Local<Function> then_callback;
+   if (!Function::New(context, InstantiateThenCallback, then_data, 1)
+            .ToLocal(&then_callback)) {
+@@ -1471,11 +1572,15 @@ void WebAssemblyInstantiateImpl(
+         Local<Promise::Resolver> instantiation_promise_resolver =
+             info.DataV2().As<Value>().As<Promise::Resolver>();
+ 
++        i::RebOwnSettleScope reb_scope(
++            reinterpret_cast<i::Isolate*>(info.GetIsolate()),
++            i::v8_flags.reb_recording_inputs ? 1 : 0);
+         instantiation_promise_resolver
+             ->Reject(info.GetIsolate()->GetCurrentContext(), info[0])
+             .ToChecked();
+       };
+ 
++  NoteOwnCallback(reb_call, RejectInstantiation);
+   Local<Function> reject_callback;
+   if (!Function::New(context, RejectInstantiation,
+                      instantiation_promise_resolver, 1)
+@@ -1490,7 +1595,7 @@ void WebAssemblyInstantiateImpl(
+ 
+   std::shared_ptr<i::wasm::CompilationResultResolver> compilation_resolver(
+       new AsyncCompilationResolver(isolate, context,
+-                                   compilation_promise_resolver));
++                                   compilation_promise_resolver, reb_call));
+ 
+   // The first parameter is a buffer source, we have to check if we are allowed
+   // to compile it.
+diff --git a/src/wasm/wasm-reb-recording.cc b/src/wasm/wasm-reb-recording.cc
+index e95249c1..2155a026 100644
+--- a/src/wasm/wasm-reb-recording.cc
++++ b/src/wasm/wasm-reb-recording.cc
+@@ -136,7 +136,7 @@ void Sha256Block(uint32_t state[8], const uint8_t* block) {
+ }  // namespace
+ 
+ // A light recording (--reb-recording-inputs) has a recorder too, and holds no
+-// step of Wasm: its modules cross as inputs.
++// step of Wasm: a module that crosses has a record, which RebHostInputs writes.
+ bool Recording(Isolate* isolate) {
+   return v8_flags.reb_recording && isolate->reb_recorder().active();
+ }
+@@ -172,7 +172,7 @@ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]) {
+ }
+ 
+ void AppendModule(Isolate* isolate, NativeModule* native_module,
+-                  uint32_t module_number) {
++                  uint32_t module_number, bool with_bytes) {
+   RebRecorder& recorder = isolate->reb_recorder();
+   const base::Vector<const uint8_t> bytes = native_module->wire_bytes();
+   uint8_t digest[32];
+@@ -184,9 +184,12 @@ void AppendModule(Isolate* isolate, NativeModule* native_module,
+     }
+   }
+   words[4] = bytes.size();
+-  // The bytes go first so that the record can name their blob.
+-  words[5] = recorder.AppendBlob(v8::NativeBlobKind::kWasmModuleBytes,
+-                                 bytes.begin(), bytes.size());
++  // The bytes go first so that the record can name their blob. Blobs count
++  // from 1.
++  if (with_bytes) {
++    words[5] = recorder.AppendBlob(v8::NativeBlobKind::kWasmModuleBytes,
++                                   bytes.begin(), bytes.size());
++  }
+   recorder.AppendRecord(NativeRecordKind::kWasmModule, module_number, words,
+                         std::size(words));
+ }
+diff --git a/src/wasm/wasm-reb-recording.h b/src/wasm/wasm-reb-recording.h
+index e332bd30..4df00690 100644
+--- a/src/wasm/wasm-reb-recording.h
++++ b/src/wasm/wasm-reb-recording.h
+@@ -59,9 +59,10 @@ uint64_t FunctionReference(uint64_t instance_number, uint64_t function_index);
+ void Sha256(const uint8_t* data, size_t size, uint8_t out[32]);
+ 
+ // Appends wasm_module and wasm_module_bytes for a module that was just
+-// numbered |number|.
++// numbered |number|. Without |with_bytes| (light streams only) the record names
++// no blob.
+ void AppendModule(Isolate* isolate, NativeModule* native_module,
+-                  uint32_t number);
++                  uint32_t number, bool with_bytes = true);
+ 
+ // Numbers the instance (and its module, once per isolate) and appends
+ // wasm_module, wasm_module_bytes and wasm_instance. |imports| holds one word
+diff --git a/test/cctest/BUILD.gn b/test/cctest/BUILD.gn
+index 37bd520c..6f36ab20 100644
+--- a/test/cctest/BUILD.gn
++++ b/test/cctest/BUILD.gn
+@@ -150,6 +150,7 @@ v8_cluster_source_set("cctest_sources") {
+     "test-inobject-slack-tracking.cc",
+     "test-js-weak-refs.cc",
+     "test-reb-light-recording.cc",
++    "test-reb-light-wasm.cc",
+     "test-lockers.cc",
+     "test-mementos.cc",
+     "test-reb-host-inputs.cc",
+diff --git a/test/cctest/test-reb-host-inputs.cc b/test/cctest/test-reb-host-inputs.cc
+index 445e4416..aa09f371 100644
+--- a/test/cctest/test-reb-host-inputs.cc
++++ b/test/cctest/test-reb-host-inputs.cc
+@@ -3632,6 +3632,7 @@ void InstallReplayed(v8::Isolate* isolate,
+   counter->PrototypeTemplate()->Set(isolate, "inc", Replayed(isolate, number));
+   global->Set(isolate, "Counter", counter);
+   global->Set(isolate, "hostRemoteWindow", Replayed(isolate, ++number));
++  global->Set(isolate, "hostTypeError", Replayed(isolate, ++number));
+ }
+ 
+ // Another site's window, of which only names can be asked: the embedder
+@@ -3657,6 +3658,20 @@ void HostRemoteWindow(const Info& info) {
+       v8::Context::NewRemoteContext(isolate, window).ToLocalChecked());
+ }
+ 
++// An error the browser makes, as a failed fetch does. With an argument it comes
++// with the text of its stack, as an error another agent posted does.
++void HostTypeError(const Info& info) {
++  v8::Isolate* isolate = info.GetIsolate();
++  v8::Local<v8::Value> error =
++      v8::Exception::TypeError(Str(isolate, "Failed to fetch"));
++  if (info.Length() != 0) {
++    error.As<v8::Object>()
++        ->Set(isolate->GetCurrentContext(), Str(isolate, "stack"), info[0])
++        .Check();
++  }
++  isolate->ThrowException(error);
++}
++
+ bool NoCustomDescriptors(v8::Local<v8::Context>) { return false; }
+ 
+ // The tasks V8 posts to the thread, among them the end of a compilation.
+@@ -3686,6 +3701,7 @@ Outcome RunReal(const Scenario& scenario) {
+   std::vector<NamedCallback> functions = CommonFunctions();
+   // Kept after the others, whose places the replay numbers them by.
+   functions.push_back({"hostRemoteWindow", HostRemoteWindow});
++  functions.push_back({"hostTypeError", HostTypeError});
+   host.Open(functions, InstallCounter);
+   {
+     v8::Isolate::Scope isolate_scope(host.isolate());
+@@ -3947,6 +3963,16 @@ UNINITIALIZED_TEST(RebHostReplayOfHandwrittenScenarios) {
+        {"var w = hostRemoteWindow(); var out = [w.postMessage, w.chrome];\n"
+         "out.push(w.postMessage + w.name); out.join()"},
+        19});
++  scenarios.push_back(
++      {"errors of the embedder",
++       {"var out = [];\n"
++        "function inner(a) { hostTypeError.apply(null, a); }\n"
++        "function outer(a) {\n"
++        "  try { inner(a); } catch (e) { out.push(e.message, e.stack); }\n"
++        "}\n"
++        "outer([]); outer(['TypeError: far\\n    at away (far.js:1:2)']);\n"
++        "out.join('|')"},
++       23});
+ #if V8_ENABLE_WEBASSEMBLY
+   scenarios.push_back(
+       {"a compilation behind a promise",
+diff --git a/test/cctest/test-reb-light-recording.cc b/test/cctest/test-reb-light-recording.cc
+index e5bed780..7f74cad0 100644
+--- a/test/cctest/test-reb-light-recording.cc
++++ b/test/cctest/test-reb-light-recording.cc
+@@ -1058,6 +1058,7 @@ bool IsLight(const Facts& facts) {
+     const bool allowed =
+         kind <= static_cast<uint8_t>(v8::NativeRecordKind::kStreamEnd) ||
+         kind == static_cast<uint8_t>(v8::NativeRecordKind::kJsScript) ||
++        kind == static_cast<uint8_t>(v8::NativeRecordKind::kWasmModule) ||
+         kind >= static_cast<uint8_t>(v8::NativeRecordKind::kHostFirst);
+     if (!allowed) return false;
+   }
+@@ -2519,9 +2520,9 @@ UNINITIALIZED_TEST(RebLightRecordingCostIsPrinted) {
+   }
+ }
+ 
+-// A light recording has no record of a module, so one the embedder hands in
+-// has content the stream lacks and the recording says so.
+-UNINITIALIZED_TEST(RebLightAWasmModuleTheEmbedderHandsInIsNotHeld) {
++// The page never had the bytes of a module the embedder hands in, so the light
++// stream has them. test-reb-light-wasm.cc has what the page itself compiles.
++UNINITIALIZED_TEST(RebLightAWasmModuleTheEmbedderHandsInIsHeld) {
+   LightHost light(Setting{}, nullptr);
+   CurrentHost current(light.host());
+   std::vector<NamedCallback> functions = CommonFunctions();
+@@ -2536,8 +2537,16 @@ UNINITIALIZED_TEST(RebLightAWasmModuleTheEmbedderHandsInIsNotHeld) {
+       stream,
+       *FindEntity(stream, std::stoull(cell.substr(cell.find('.') + 1))));
+   CHECK(module.kind == reb::EntityKind::kOther);
+-  CHECK_EQ(reb::kEntityUnsupportedContent, module.flags);
+-  CHECK(module.extra.empty());
+-  CHECK_EQ(0, ModuleRecords(words, 1));
++  CHECK_EQ(reb::kEntityNoContent, module.flags);
++  // A module, the first of the stream, made by no call of the page; the name V8
++  // gives a module without a URL; no compile-time imports.
++  CHECK_EQ(6, module.extra.size());
++  CHECK_EQ(std::string("1 1 0"),
++           module.extra[0] + " " + module.extra[1] + " " + module.extra[2]);
++  CHECK_EQ(0, module.extra[3].rfind("\"wasm://wasm/", 0));
++  CHECK_EQ(std::string("0 undefined"), module.extra[4] + " " + module.extra[5]);
++  CHECK_EQ(1, ModuleRecords(words, 1));
++  CHECK(stream.blobs.end() !=
++        std::find(stream.blobs.begin(), stream.blobs.end(),
++                  std::string(reinterpret_cast<const char*>(kEmptyModule), 8)));
+ }
+-
+diff --git a/test/cctest/test-reb-light-wasm.cc b/test/cctest/test-reb-light-wasm.cc
+new file mode 100644
+index 00000000..ba5b3844
+--- /dev/null
++++ b/test/cctest/test-reb-light-wasm.cc
+@@ -0,0 +1,804 @@
++// Copyright 2026 The Reverse Engineering Browser Authors
++// This Source Code Form is subject to the terms of the Mozilla Public
++// License, v. 2.0. If a copy of the MPL was not distributed with this file,
++// You can obtain one at https://mozilla.org/MPL/2.0/.
++
++// A light recording (--reb-recording-inputs) of what V8 makes behind a promise
++// of the page and the embedder hands over: a WebAssembly.Module, an Instance,
++// an error. The stream says which one each is, by the number of the page's call
++// that made it, and brings the bytes only of a module no call of the page made.
++// The cost test prints
++//   REB_LIGHT_WASM_COST  a large module compiled and handed over many times,
++//                        without a recording and with a light one
++
++#include <optional>
++#include <utility>
++
++#include "include/v8-wasm.h"
++#include "src/wasm/wasm-reb-recording.h"
++#include "test/cctest/cctest.h"
++
++// The host that records only the inputs is that of
++// test-reb-light-recording.cc. Its tests are compiled here as plain functions
++// that nothing registers, so each still runs once, from its own file.
++#pragma push_macro("UNINITIALIZED_TEST")
++#undef UNINITIALIZED_TEST
++#define UNINITIALIZED_TEST(Name) [[maybe_unused]] static void Test##Name()
++#include "test/cctest/test-reb-light-recording.cc"
++#pragma pop_macro("UNINITIALIZED_TEST")
++
++namespace {
++
++// --- What a stream says ------------------------------------------------------
++
++// The value a cell names, in the words the tests below compare: a module or an
++// instance by the call that made it, an error by its class, a plain object by
++// its properties.
++std::string What(const Stream& stream, const std::string& cell) {
++  if (cell[0] != 'o') return cell;
++  const HostRecord* record =
++      FindEntity(stream, std::stoull(cell.substr(cell.find('.') + 1)));
++  CHECK_NOT_NULL(record);
++  const EntityRecord entity = ParseEntity(stream, *record);
++  if (entity.kind == reb::EntityKind::kOther && entity.extra.size() >= 3) {
++    // The content is not here, and nothing is missing.
++    CHECK_EQ(reb::kEntityNoContent, entity.flags);
++    CHECK(entity.extra[0] == "1" || entity.extra[0] == "2");
++    return (entity.extra[0] == "1" ? "module of call " : "instance of call ") +
++           entity.extra[2];
++  }
++  if (entity.kind == reb::EntityKind::kError) return entity.name;
++  if (entity.kind != reb::EntityKind::kObject) return "object";
++  std::string text;
++  for (const HostRecord* slots : OfKind(stream, reb::kRecordSlots)) {
++    if (slots->payload != entity.number) continue;
++    Reader reader(stream, slots->words, 1);
++    while (!reader.done()) {
++      std::string key = reader.Cell();
++      if (key[0] == '@') key = reader.Cell();
++      if (!text.empty()) text += ", ";
++      text += key + ": " + What(stream, reader.Cell());
++    }
++  }
++  return "{" + text + "}";
++}
++
++// The records these tests are about, in order: the ends of the page's
++// asynchronous calls, what each settle brings, the embedder's calls into a
++// streaming compilation, the calls of the embedder and its entries into the
++// page's code. Scripts and microtasks are left out.
++std::vector<std::string> Story(const Stream& stream) {
++  std::vector<std::string> story;
++  for (const HostRecord& record : stream.records) {
++    const uint64_t kind = record.payload & 0xff;
++    if (record.kind == reb::kRecordRead && kind == 11) {
++      story.push_back("lost " + std::to_string(record.words[0]));
++    } else if (record.kind == reb::kRecordRead && kind == 12) {
++      CHECK_EQ(1, record.words.size());
++      const uint64_t step = record.payload >> 8;
++      CHECK_LE(step, 1);
++      story.push_back((step == 0 ? "compiled " : "instantiated ") +
++                      std::to_string(record.words[0]));
++    } else if (record.kind == reb::kRecordSettle) {
++      const std::string value = Cells(stream, record)[1];
++      story.push_back((record.payload == 0 ? "resolve " : "reject ") +
++                      What(stream, value));
++    } else if (record.kind == reb::kRecordWrite && kind == 14) {
++      const std::vector<std::string> cells = Cells(stream, record);
++      story.push_back(cells[0] + " " + cells[2]);
++    } else if (record.kind == reb::kRecordCall) {
++      story.push_back("call");
++    } else if (record.kind == reb::kRecordEnter && kind != 3 && kind != 4) {
++      story.push_back("enter");
++    }
++  }
++  return story;
++}
++
++void CheckStory(const Stream& stream,
++                const std::vector<std::string>& expected) {
++  const std::vector<std::string> story = Story(stream);
++  if (story == expected) return;
++  for (size_t i = 0; i < std::max(story.size(), expected.size()); ++i) {
++    std::fprintf(stderr, "  [%zu] stream: %s\n       expected: %s\n", i,
++                 i < story.size() ? story[i].c_str() : "(none)",
++                 i < expected.size() ? expected[i].c_str() : "(none)");
++  }
++  ShowStream(stream, "the story");
++  CHECK(false);
++}
++
++// What keeps the inputs of |stream| from being held, by the rules of
++// protocol/native-recording-stream-v1.md.
++std::vector<std::string> NotHeld(const Stream& stream) {
++  std::vector<std::string> found;
++  for (const HostRecord& record : stream.records) {
++    size_t from = 0;
++    if (record.kind == reb::kRecordEntity) {
++      if ((ParseEntity(stream, record).flags &
++           reb::kEntityUnsupportedContent) != 0) {
++        found.push_back("content of entity " + std::to_string(record.payload));
++      }
++      continue;
++    }
++    if (record.kind == reb::kRecordRead && (record.payload & 0xff) == 11) {
++      found.push_back("lost crossings");
++      continue;
++    }
++    if (record.kind == reb::kRecordSlots) {
++      from = 1;
++    } else if (record.kind != reb::kRecordSettle &&
++               record.kind != reb::kRecordReturn) {
++      continue;
++    }
++    for (const std::string& cell : Cells(stream, record, from)) {
++      if (cell[0] == '!') found.push_back("cell " + cell);
++    }
++  }
++  return found;
++}
++
++// The value of |key| among the properties of |entity|, as Reader writes cells.
++std::string Property(const Stream& stream, uint64_t entity,
++                     const std::string& key) {
++  for (const HostRecord* slots : OfKind(stream, reb::kRecordSlots)) {
++    if (slots->payload != entity) continue;
++    Reader reader(stream, slots->words, 1);
++    while (!reader.done()) {
++      std::string name = reader.Cell();
++      if (name[0] == '@') name = reader.Cell();
++      const std::string value = reader.Cell();
++      if (name == "\"" + key + "\"") return value;
++    }
++  }
++  return "(none)";
++}
++
++#if V8_ENABLE_WEBASSEMBLY
++
++// A wasm_module record.
++struct ModuleRecord {
++  uint64_t number = 0;
++  uint64_t digest[4] = {};
++  uint64_t length = 0;
++  uint64_t blob = 0;
++};
++
++std::vector<ModuleRecord> ModulesOf(const std::vector<uint64_t>& words) {
++  std::vector<ModuleRecord> modules;
++  for (const replay::WordRecord& record : replay::RecordsOf(words)) {
++    if (record.kind !=
++        static_cast<uint8_t>(v8::NativeRecordKind::kWasmModule)) {
++      continue;
++    }
++    CHECK_EQ(6, record.count);
++    const uint64_t* body = &words[record.at + 1];
++    ModuleRecord module;
++    module.number = words[record.at] & Recorder::kMaxPayload;
++    std::copy(body, body + 4, module.digest);
++    module.length = body[4];
++    module.blob = body[5];
++    modules.push_back(module);
++  }
++  return modules;
++}
++
++bool HasDigestOf(const ModuleRecord& module, const uint8_t* bytes,
++                 size_t size) {
++  uint8_t digest[32];
++  i::wasm::reb::Sha256(bytes, size, digest);
++  return module.length == size &&
++         std::memcmp(digest, module.digest, sizeof(digest)) == 0;
++}
++
++// The number of the module that call |call| of the page made, as the entity of
++// the module names it.
++uint64_t ModuleOfCall(const Stream& stream, uint64_t call) {
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    if (entity.kind == reb::EntityKind::kOther && entity.extra.size() >= 3 &&
++        entity.extra[0] == "1" && entity.extra[2] == std::to_string(call)) {
++      return std::stoull(entity.extra[1]);
++    }
++  }
++  FATAL("no module of call %llu", static_cast<unsigned long long>(call));
++}
++
++// --- The page and its browser ------------------------------------------------
++
++// (module (import "e" "f" (func (param i32) (result i32)))
++//   (func (export "run") (param i32) (result i32) (call 0 (local.get 0))))
++constexpr uint8_t kCaller[] = {
++    0, 97,  115, 109, 1,   0, 0,   0, 1, 6, 1, 96, 1, 127, 1, 127,
++    2, 7,   1,   1,   101, 1, 102, 0, 0, 3, 2, 1,  0, 7,   7, 1,
++    3, 114, 117, 110, 0,   1, 10,  8, 1, 6, 0, 32, 0, 16,  0, 11};
++
++// (module (import "e" "f" (func (param i32) (result i32)))
++//   (func $s (drop (call 0 (i32.const 5)))) (start $s))
++constexpr uint8_t kStarts[] = {0, 97,  115, 109, 1,  0, 0,  0, 1,  9, 2, 96,
++                               1, 127, 1,   127, 96, 0, 0,  2, 7,  1, 1, 101,
++                               1, 102, 0,   0,   3,  2, 1,  1, 8,  1, 1, 10,
++                               9, 1,   7,   0,   65, 5, 16, 0, 26, 11};
++
++// No version of WebAssembly.
++constexpr uint8_t kRefused[] = {0, 97, 115, 109, 2, 0, 0, 0};
++
++constexpr char kUrl[] = "https://site.test/a.wasm";
++
++template <size_t kSize>
++std::string ArrayOf(const uint8_t (&bytes)[kSize]) {
++  std::string text = "new Uint8Array([";
++  for (uint8_t byte : bytes) text += std::to_string(byte) + ",";
++  return text + "])";
++}
++
++std::string Prelude() {
++  return "var caller = " + ArrayOf(kCaller) + ", starts = " + ArrayOf(kStarts) +
++         ", refused = " + ArrayOf(kRefused) +
++         ";\n"
++         "var twice = {e: {f: hostTwice}}, echo = {e: {f: hostEcho}};\n"
++         "var out = [];\n"
++         "function pageTwice(x) { return x * 2; }\n"
++         "function note(e) { out.push(e.name || e); }\n";
++}
++
++// What the embedder of one test holds.
++struct Browser {
++  Browser();
++  ~Browser();
++  // The streaming compilations it was given, in turn.
++  std::vector<std::shared_ptr<v8::WasmStreaming>> streams;
++  // A module another agent posted.
++  std::optional<v8::CompiledWasmModule> posted;
++};
++Browser* g_browser = nullptr;
++Browser::Browser() { g_browser = this; }
++Browser::~Browser() { g_browser = nullptr; }
++
++// A response arrived: the browser names it and will send its bytes.
++void HostStreaming(const Info& info) {
++  std::shared_ptr<v8::WasmStreaming> streaming =
++      v8::WasmStreaming::Unpack(info.GetIsolate(), info.DataV2());
++  streaming->SetUrl(kUrl, std::strlen(kUrl));
++  g_browser->streams.push_back(std::move(streaming));
++}
++
++void InstallStreaming(v8::Isolate* isolate, v8::Local<v8::ObjectTemplate>) {
++  isolate->SetWasmStreamingCallback(HostStreaming);
++}
++
++void HostPosted(const Info& info) {
++  info.GetReturnValue().Set(v8::WasmModuleObject::FromCompiledModule(
++                                info.GetIsolate(), *g_browser->posted)
++                                .ToLocalChecked());
++}
++
++std::vector<NamedCallback> WasmFunctions() {
++  std::vector<NamedCallback> functions = CommonFunctions();
++  functions.push_back({"hostTwice", HostTwice});
++  functions.push_back({"hostPosted", HostPosted});
++  return functions;
++}
++
++// Lets V8 end what it has in flight, until the page has called hostCount()
++// |calls| times.
++void RunTasks(RebHost* host, int calls) {
++  v8::Isolate* isolate = host->isolate();
++  v8::Isolate::Scope isolate_scope(isolate);
++  v8::HandleScope handle_scope(isolate);
++  isolate->PerformMicrotaskCheckpoint();
++  while (host->counter < calls) {
++    if (RunTask(isolate)) {
++      isolate->PerformMicrotaskCheckpoint();
++    } else {
++      v8::base::OS::Sleep(v8::base::TimeDelta::FromMilliseconds(1));
++    }
++  }
++}
++
++// The embedder outside page code, in the page's context.
++template <typename Action>
++void AsBrowser(RebHost* host, Action action) {
++  v8::Isolate::Scope isolate_scope(host->isolate());
++  v8::HandleScope handle_scope(host->isolate());
++  v8::Context::Scope context_scope(host->context());
++  action();
++}
++
++// The module another agent compiled and posted.
++v8::CompiledWasmModule CompiledElsewhere(
++    const v8::WasmModuleObject::CompileOptions& options) {
++  v8::Isolate::CreateParams params;
++  params.array_buffer_allocator = CcTest::array_buffer_allocator();
++  v8::Isolate* isolate = v8::Isolate::New(params);
++  std::optional<v8::CompiledWasmModule> compiled;
++  {
++    v8::Isolate::Scope isolate_scope(isolate);
++    v8::HandleScope handle_scope(isolate);
++    v8::Local<v8::Context> context = v8::Context::New(isolate);
++    v8::Context::Scope context_scope(context);
++    compiled.emplace(v8::WasmModuleObject::Compile(
++                         isolate, {kCaller, sizeof(kCaller)}, options)
++                         .ToLocalChecked()
++                         ->GetCompiledModule());
++  }
++  isolate->Dispose();
++  return *compiled;
++}
++
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++}  // namespace
++
++#if V8_ENABLE_WEBASSEMBLY
++
++// --- Modules and instances ---------------------------------------------------
++
++// The page had the bytes, so the stream has none: it says which call of the
++// page made each module and instance.
++UNINITIALIZED_TEST(RebLightWasmBehindAPromiseIsNamedByItsCall) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open(WasmFunctions());
++  light.Run(Prelude() +
++            "WebAssembly.compile(caller).then(function(made) {\n"
++            "  out.push(made instanceof WebAssembly.Module);\n"
++            "  return WebAssembly.instantiate(caller, twice);\n"
++            "}).then(function(both) {\n"
++            "  out.push(both.instance.exports.run(20));\n"
++            "  return WebAssembly.instantiate(both.module, twice);\n"
++            "}).then(function(instance) {\n"
++            "  out.push(instance.exports.run(21));\n"
++            "  hostCount();\n"
++            "});");
++  RunTasks(light.host(), 1);
++  CHECK_EQ(std::string("true,40,42"), light.Run("out.join()"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  CheckStory(stream,
++             {"compiled 1", "resolve module of call 1",
++              // V8 compiles, then instantiates what it compiled.
++              "compiled 2", "resolve module of call 2", "instantiated 2",
++              "resolve {\"module\": module of call 2, "
++              "\"instance\": instance of call 2}",
++              "call", "enter", "instantiated 3", "resolve instance of call 3",
++              "call", "enter", "call"});
++  CHECK(NotHeld(stream).empty());
++  CHECK(IsLight(ReadFacts(words)));
++  const std::vector<ModuleRecord> modules = ModulesOf(words);
++  CHECK(!modules.empty());
++  for (const ModuleRecord& module : modules) {
++    CHECK(HasDigestOf(module, kCaller, sizeof(kCaller)));
++    CHECK_EQ(0, module.blob);
++  }
++  light.Dump("WasmBehindAPromise");
++}
++
++// Two compilations that run at once end in an order of their own, and the same
++// bytes make two objects.
++UNINITIALIZED_TEST(RebLightWasmCallsInFlightAreToldApart) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open(WasmFunctions());
++  light.Run(Prelude() +
++            "Promise.all([WebAssembly.compile(caller),"
++            " WebAssembly.compile(starts), WebAssembly.compile(caller)])\n"
++            "  .then(function(made) {\n"
++            "    out.push(made[0] === made[2]);\n"
++            "    made.forEach(function(m) {"
++            " out.push(WebAssembly.Module.exports(m).length); });\n"
++            "    hostCount();\n"
++            "  });");
++  RunTasks(light.host(), 1);
++  CHECK_EQ(std::string("false,1,0,1"), light.Run("out.join()"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  const std::vector<std::string> story = Story(stream);
++  CHECK_SHOWING(stream, story.size() == 7);
++  std::set<std::string> ended;
++  for (size_t i = 0; i < 6; i += 2) {
++    CHECK_SHOWING(stream, story[i].rfind("compiled ", 0) == 0);
++    const std::string call = story[i].substr(std::strlen("compiled "));
++    CHECK_SHOWING(stream, story[i + 1] == "resolve module of call " + call);
++    ended.insert(call);
++  }
++  CHECK(ended == std::set<std::string>({"1", "2", "3"}));
++  CHECK(NotHeld(stream).empty());
++  std::map<uint64_t, ModuleRecord> modules;
++  for (const ModuleRecord& module : ModulesOf(words)) {
++    CHECK(modules.emplace(module.number, module).second);
++  }
++  CHECK(HasDigestOf(modules.at(ModuleOfCall(stream, 1)), kCaller,
++                    sizeof(kCaller)));
++  CHECK(HasDigestOf(modules.at(ModuleOfCall(stream, 2)), kStarts,
++                    sizeof(kStarts)));
++  CHECK(HasDigestOf(modules.at(ModuleOfCall(stream, 3)), kCaller,
++                    sizeof(kCaller)));
++  light.Dump("WasmCallsInFlight");
++}
++
++// The browser had the bytes: its calls into the compilation are inputs, so the
++// stream has them there, under the number of the page's call. A start function
++// that calls an import is entered by V8 for the page, not by the browser.
++UNINITIALIZED_TEST(RebLightWasmStreamingBringsItsBytes) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  Browser browser;
++  light.host()->Open(WasmFunctions(), InstallStreaming);
++  const auto send = [&](const uint8_t* bytes, size_t size) {
++    AsBrowser(light.host(), [&] {
++      v8::WasmStreaming& streaming = *browser.streams.back();
++      streaming.OnBytesReceived(bytes, size / 2);
++      streaming.OnBytesReceived(bytes + size / 2, size - size / 2);
++      streaming.Finish({});
++    });
++  };
++  light.Run(Prelude() +
++            "WebAssembly.compileStreaming({}).then(function(made) {\n"
++            "  out.push(WebAssembly.Module.exports(made)[0].name);\n"
++            "  hostCount();\n"
++            "});");
++  CHECK_EQ(1, browser.streams.size());
++  send(kCaller, sizeof(kCaller));
++  RunTasks(light.host(), 1);
++  light.Run(
++      "WebAssembly.instantiateStreaming(Promise.resolve({}), echo)\n"
++      "  .then(function(both) {\n"
++      "    out.push(both.instance instanceof WebAssembly.Instance);\n"
++      "    hostCount();\n"
++      "  });");
++  CHECK_EQ(2, browser.streams.size());
++  send(kStarts, sizeof(kStarts));
++  RunTasks(light.host(), 2);
++  // The fetch failed, which the page's own promise says.
++  light.Run(
++      "WebAssembly.compileStreaming(Promise.reject(new TypeError('gone')))"
++      ".catch(note).then(hostCount);");
++  RunTasks(light.host(), 3);
++  // The connection broke, which the browser says.
++  light.Run("WebAssembly.compileStreaming({}).catch(note).then(hostCount);");
++  CHECK_EQ(3, browser.streams.size());
++  AsBrowser(light.host(), [&] {
++    browser.streams.back()->Abort(v8::Exception::TypeError(
++        Str(light.host()->isolate(), "network error")));
++  });
++  RunTasks(light.host(), 4);
++  CHECK_EQ(std::string("run,true,TypeError,TypeError"),
++           light.Run("out.join()"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  CheckStory(
++      stream,
++      {"call", "\"WasmStreaming::SetUrl\" 1",
++       "\"WasmStreaming::OnBytesReceived\" 1",
++       "\"WasmStreaming::OnBytesReceived\" 1", "\"WasmStreaming::Finish\" 1",
++       "compiled 1", "resolve module of call 1", "call",
++       //
++       "call", "\"WasmStreaming::SetUrl\" 2",
++       "\"WasmStreaming::OnBytesReceived\" 2",
++       "\"WasmStreaming::OnBytesReceived\" 2", "\"WasmStreaming::Finish\" 2",
++       "compiled 2", "call", "instantiated 2",
++       "resolve {\"module\": module of call 2, "
++       "\"instance\": instance of call 2}",
++       "call",
++       //
++       "compiled 3", "reject \"TypeError\"", "call",
++       //
++       "call", "\"WasmStreaming::SetUrl\" 4", "\"WasmStreaming::Abort\" 4",
++       "compiled 4", "reject \"TypeError\"", "call"});
++  CHECK(NotHeld(stream).empty());
++  CHECK(IsLight(ReadFacts(words)));
++  // The bytes are whole in the stream, once.
++  std::string sent;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordWrite)) {
++    const std::vector<std::string> cells = Cells(stream, *record);
++    if (cells[0] == "\"WasmStreaming::SetUrl\"") {
++      CHECK_EQ("\"" + std::string(kUrl) + "\"", cells.back());
++    }
++    if (cells[0] != "\"WasmStreaming::OnBytesReceived\"") continue;
++    const uint64_t cell = record->words.back();
++    CHECK_EQ(static_cast<uint8_t>(reb::Tag::kString1), reb::CellTag(cell));
++    sent += stream.blobs[reb::CellData(cell) - 1];
++  }
++  std::string all(reinterpret_cast<const char*>(kCaller), sizeof(kCaller));
++  all.append(reinterpret_cast<const char*>(kStarts), sizeof(kStarts));
++  CHECK(all == sent);
++  const std::vector<ModuleRecord> modules = ModulesOf(words);
++  CHECK_EQ(2, modules.size());
++  CHECK(HasDigestOf(modules[0], kCaller, sizeof(kCaller)));
++  CHECK(HasDigestOf(modules[1], kStarts, sizeof(kStarts)));
++  CHECK_EQ(0, modules[0].blob);
++  CHECK_EQ(0, modules[1].blob);
++  light.Dump("WasmStreaming");
++}
++
++// Bytes that came on another thread are not in the stream, and it says so.
++UNINITIALIZED_TEST(RebLightWasmBytesOfAnotherThreadAreCounted) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  Browser browser;
++  light.host()->Open(WasmFunctions(), InstallStreaming);
++  light.Run(Prelude() + "WebAssembly.compileStreaming({}).then(hostCount);");
++  CHECK_EQ(1, browser.streams.size());
++  constexpr size_t kFirst = 4;
++  std::thread other(
++      [&] { browser.streams[0]->OnBytesReceived(kCaller, kFirst); });
++  other.join();
++  AsBrowser(light.host(), [&] {
++    browser.streams[0]->OnBytesReceived(kCaller + kFirst,
++                                        sizeof(kCaller) - kFirst);
++    browser.streams[0]->Finish({});
++  });
++  RunTasks(light.host(), 1);
++  const Stream stream = DecodeStream(light.Words());
++  CheckStory(stream, {"call", "\"WasmStreaming::SetUrl\" 1", "lost 1",
++                      "\"WasmStreaming::OnBytesReceived\" 1",
++                      "\"WasmStreaming::Finish\" 1", "compiled 1",
++                      "resolve module of call 1", "call"});
++  CHECK(NotHeld(stream) == std::vector<std::string>({"lost crossings"}));
++  light.Dump("WasmBytesOfAnotherThread");
++}
++
++// No call of the page made a module another agent posted, and the page never
++// had its bytes: the stream has them, once, with what V8 took beside them.
++UNINITIALIZED_TEST(RebLightWasmModuleOfAnotherAgentBringsItsBytes) {
++  v8::WasmModuleObject::CompileOptions options;
++  options.builtins = v8::WasmModuleObject::CompileOptions::Builtins::kJsString;
++  options.imported_string_constants_module = "constants";
++  options.source_url = kUrl;
++  v8::CompiledWasmModule posted = CompiledElsewhere(options);
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  Browser browser;
++  browser.posted.emplace(posted);
++  light.host()->Open(WasmFunctions());
++  CHECK_EQ(std::string("7,8"),
++           light.Run(Prelude() +
++                     "var made = hostPosted(), again = hostPosted();\n"
++                     "WebAssembly.instantiate(made, echo)\n"
++                     "  .then(function(instance) {\n"
++                     "    out.push(instance.exports.run(9)); hostCount(); });\n"
++                     "[new WebAssembly.Instance(made, echo).exports.run(7),\n"
++                     " new WebAssembly.Instance(again, echo).exports.run(8)]"
++                     ".join()"));
++  RunTasks(light.host(), 1);
++  CHECK_EQ(std::string("9"), light.Run("out.join()"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  // V8 instantiates a module it has at once, inside the page's call.
++  CheckStory(stream,
++             {"call", "call", "instantiated 1", "resolve instance of call 1",
++              "call", "call", "call", "call"});
++  CHECK(NotHeld(stream).empty());
++  CHECK(IsLight(ReadFacts(words)));
++  size_t handed = 0;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    const EntityRecord entity = ParseEntity(stream, *record);
++    if (entity.kind != reb::EntityKind::kOther || entity.extra.empty() ||
++        entity.extra[0] != "1") {
++      continue;
++    }
++    ++handed;
++    // A module, the first, made by no call; its URL, the compile-time imports
++    // js-string and string constants, and the module name of the latter.
++    CHECK(entity.extra == std::vector<std::string>(
++                              {"1", "1", "0", "\"" + std::string(kUrl) + "\"",
++                               "3", "\"constants\""}));
++  }
++  CHECK_EQ(2, handed);
++  const std::vector<ModuleRecord> modules = ModulesOf(words);
++  CHECK_EQ(1, modules.size());
++  CHECK(HasDigestOf(modules[0], kCaller, sizeof(kCaller)));
++  CHECK_NE(0, modules[0].blob);
++  CHECK(stream.blobs[modules[0].blob - 1] ==
++        std::string(reinterpret_cast<const char*>(kCaller), sizeof(kCaller)));
++  light.Dump("WasmModuleOfAnotherAgent");
++}
++
++// A refusal is a settle too, wherever V8 makes it. V8's own promises between
++// the page's call and its answer are not in the stream.
++UNINITIALIZED_TEST(RebLightWasmFailuresAreHeld) {
++  LightHost light(Setting{}, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open(WasmFunctions());
++  light.Run(Prelude() +
++            "WebAssembly.compile(refused).catch(note).then(function() {\n"
++            "  return WebAssembly.instantiate(refused, twice);\n"
++            "}).catch(note).then(function() {\n"
++            "  return WebAssembly.instantiate(5);\n"
++            "}).catch(note).then(function() {\n"
++            "  return WebAssembly.instantiate(caller, {});\n"
++            "}).catch(note).then(function() {\n"
++            "  return WebAssembly.instantiate(caller,"
++            " {get e() { throw 'mine'; }});\n"
++            "}).catch(note).then(hostCount);");
++  RunTasks(light.host(), 1);
++  CHECK_EQ(std::string("CompileError,CompileError,TypeError,TypeError,mine"),
++           light.Run("out.join()"));
++  const std::vector<uint64_t> words = light.Words();
++  const Stream stream = DecodeStream(words);
++  CheckStory(
++      stream,
++      {"compiled 1", "reject \"CompileError\"", "compiled 2",
++       "reject \"CompileError\"", "instantiated 3", "reject \"TypeError\"",
++       "compiled 4", "resolve module of call 4", "instantiated 4",
++       "reject \"TypeError\"", "compiled 5", "resolve module of call 5",
++       "instantiated 5", "reject \"mine\"", "call"});
++  CHECK(NotHeld(stream).empty());
++  CHECK(IsLight(ReadFacts(words)));
++  light.Dump("WasmFailures");
++}
++
++namespace {
++
++// Milliseconds until the page has a module of |size| bytes, and until it has
++// handed it to the embedder and back |crossings| times.
++struct LargeModuleCost {
++  double compile_ms = 0;
++  double crossings_ms = 0;
++};
++
++LargeModuleCost TimeLargeModule(Mode mode, size_t size, int crossings) {
++  using Clock = std::chrono::steady_clock;
++  const auto since = [](Clock::time_point begin) {
++    return std::chrono::duration<double, std::milli>(Clock::now() - begin)
++        .count();
++  };
++  Setting setting;
++  setting.mode = mode;
++  setting.natives = false;
++  LightHost light(setting, nullptr);
++  CurrentHost current(light.host());
++  light.host()->Open(WasmFunctions());
++  // One custom section, named "x", that fills the module: its length takes five
++  // LEB128 bytes.
++  const size_t section = size - 14;
++  std::string length;
++  for (int i = 0; i < 5; ++i) {
++    length +=
++        std::to_string(((section >> (7 * i)) & 0x7f) | (i < 4 ? 0x80 : 0));
++    length += ",";
++  }
++  light.Run("var made, large = new Uint8Array(" + std::to_string(size) +
++            ");\nlarge.set([0,97,115,109,1,0,0,0,0," + length + "1,120]);");
++  LargeModuleCost cost;
++  Clock::time_point begin = Clock::now();
++  light.Run(
++      "WebAssembly.compile(large)"
++      ".then(function(m) { made = m; hostCount(); });");
++  RunTasks(light.host(), 1);
++  cost.compile_ms = since(begin);
++  begin = Clock::now();
++  CHECK_EQ(std::string("true"),
++           light.Run("var same = true; for (var i = 0; i < " +
++                     std::to_string(crossings) +
++                     "; i++) same = same && hostEcho(made) === made;\n"
++                     "String(same)"));
++  cost.crossings_ms = since(begin);
++  if (mode == Mode::kInputs) {
++    const std::vector<uint64_t> words = light.Words();
++    const Stream stream = DecodeStream(words);
++    CHECK(NotHeld(stream).empty());
++    const std::vector<ModuleRecord> modules = ModulesOf(words);
++    CHECK_EQ(1, modules.size());
++    CHECK_EQ(size, modules[0].length);
++    CHECK_EQ(0, modules[0].blob);
++    // The page had the bytes, so the stream has none of them.
++    CHECK_LT(words.size() * 8, size / 8);
++  }
++  return cost;
++}
++
++}  // namespace
++
++// The digest is made when a module first crosses, once.
++UNINITIALIZED_TEST(RebLightWasmLargeModuleIsHashedOnce) {
++  constexpr size_t kSize = 32 * 1024 * 1024;
++  constexpr int kCrossings = 200;
++  const LargeModuleCost off = TimeLargeModule(Mode::kNone, kSize, kCrossings);
++  const LargeModuleCost light =
++      TimeLargeModule(Mode::kInputs, kSize, kCrossings);
++  const std::vector<uint8_t> bytes(kSize);
++  uint8_t digest[32];
++  const auto begin = std::chrono::steady_clock::now();
++  i::wasm::reb::Sha256(bytes.data(), bytes.size(), digest);
++  const double hash_ms = std::chrono::duration<double, std::milli>(
++                             std::chrono::steady_clock::now() - begin)
++                             .count();
++  std::printf(
++      "REB_LIGHT_WASM_COST module_bytes=%zu compile_ms_off=%.2f "
++      "compile_ms_light=%.2f digest_ms=%.2f crossings=%d "
++      "crossings_ms_off=%.3f crossings_ms_light=%.3f\n",
++      kSize, off.compile_ms, light.compile_ms, hash_ms, kCrossings,
++      off.crossings_ms, light.crossings_ms);
++  std::fflush(stdout);
++  // A digest for each crossing would take two hundred times as long.
++  CHECK_LT(light.crossings_ms, 20 * hash_ms);
++}
++
++#endif  // V8_ENABLE_WEBASSEMBLY
++
++// --- Errors ------------------------------------------------------------------
++
++namespace {
++
++// A text of ASCII as Reader writes it.
++std::string Shown(const std::string& text) {
++  std::string shown;
++  for (char c : text) {
++    if (c == '\n') {
++      shown += "\\x0a";
++    } else {
++      shown += c;
++    }
++  }
++  return shown;
++}
++
++std::vector<uint64_t> ErrorEntities(const Stream& stream) {
++  std::vector<uint64_t> found;
++  for (const HostRecord* record : OfKind(stream, reb::kRecordEntity)) {
++    if (ParseEntity(stream, *record).kind == reb::EntityKind::kError) {
++      found.push_back(record->payload);
++    }
++  }
++  return found;
++}
++
++}  // namespace
++
++// Every error has V8's `stack` accessor. The stream holds the lines of the
++// frames V8 captured, without the page's Error.prepareStackTrace being run, or
++// the whole text of an error that came with one.
++UNINITIALIZED_TEST(RebLightErrorsBringTheirStack) {
++  for (Mode mode : {Mode::kInputs, Mode::kEverything}) {
++    Setting setting;
++    setting.mode = mode;
++    LightHost light(setting, nullptr);
++    CurrentHost current(light.host());
++    std::vector<NamedCallback> functions = CommonFunctions();
++    functions.push_back({"hostTypeError", HostTypeError});
++    light.host()->Open(functions);
++    CHECK_EQ(std::string("0 mine"),
++             light.Run("var seen = [], prepared = 0;\n"
++                       "function inner(stack) {\n"
++                       "  stack === undefined ? hostTypeError()"
++                       " : hostTypeError(stack);\n"
++                       "}\n"
++                       "function outer(stack) {\n"
++                       "  try { inner(stack); } catch (e) { seen.push(e); }\n"
++                       "}\n"
++                       "Error.prepareStackTrace = function() {"
++                       " ++prepared; return 'mine'; };\n"
++                       "outer();\n"
++                       "var before = prepared, own = seen[0].stack;\n"
++                       "Error.prepareStackTrace = undefined;\n"
++                       "before + ' ' + own"));
++    const std::string shown = light.Run("outer(); seen[1].stack");
++    const std::string far = "TypeError: far\n    at away (far.js:1:2)";
++    CHECK_EQ(far, light.Run("outer('TypeError: far\\n    at away "
++                            "(far.js:1:2)'); seen[2].stack"));
++    light.Run("outer('\\n    at away (far.js:1:2)')");
++    const Stream stream = DecodeStream(light.Words());
++    const std::vector<uint64_t> errors = ErrorEntities(stream);
++    CHECK_EQ(4, errors.size());
++    for (int i : {0, 1}) {
++      const std::string lines = Property(stream, errors[i], "stack");
++      CHECK_EQ(0, lines.rfind("\"\\x0a    at ", 0));
++      CHECK_NE(std::string::npos, lines.find("\\x0a    at inner ("));
++      CHECK_NE(std::string::npos, lines.find("\\x0a    at outer ("));
++      if (i == 0) continue;
++      CHECK_EQ("\"" + Shown(shown) + "\"",
++               "\"TypeError: Failed to fetch" + lines.substr(1));
++    }
++    CHECK_EQ("\"" + Shown(far) + "\"", Property(stream, errors[2], "stack"));
++    // What could be taken for the lines of frames is not kept.
++    CHECK_EQ(std::string("!4:0"), Property(stream, errors[3], "stack"));
++    CHECK(NotHeld(stream) == std::vector<std::string>({"cell !4:0"}));
++    for (uint64_t error : errors) {
++      CHECK_EQ(std::string("\"Failed to fetch\""),
++               Property(stream, error, "message"));
++    }
++    if (mode == Mode::kInputs) light.Dump("Errors");
++  }
++}

@@ -205,6 +205,10 @@ extension OriginTraceRenderedUITests {
   // 1520 px, Traffic beside a dock at its widest stacks its inspector.
   @MainActor
   func test47WorkspaceDividers() async throws {
+    // Analyst is judged with a saved file, as a researcher reaches it (#601).
+    let seed = try Harness()
+    try await seed.waitForInitialLoad()
+    let savedFile = try await saveAnalystFile(seed)
     for size in windowSizes + [("wide", 1600, 900)] {
       let ui = try await prepare(size)
       try await show(ui, "traffic")
@@ -216,6 +220,7 @@ extension OriginTraceRenderedUITests {
           "narrow: the Console's split has no room and no divider")
         try await assertScreensLayOut(ui, consoleScreens, "narrow beside the default Console")
         try await ui.resize(width: size.width, height: 640)
+        try await assertDividerFocusSurvivesShrink(ui, size)
       }
       try await assertWorkspaceDivider(ui, "native-console", beside: "#native-console-panel", minimums: (246, 240),
         "\(size.name) Console divider", shot: "workspace-divider-console-\(size.name)")
@@ -252,6 +257,9 @@ extension OriginTraceRenderedUITests {
             """)
           XCTAssertEqual(beside["dividerBottom"] as? Double ?? 0, beside["dockBottom"] as? Double ?? 1, accuracy: 1, "\(size.name): the \(divider) divider runs beside the Console: \(beside)")
           XCTAssertEqual(beside["consoleRight"] as? Double ?? 0, beside["mainRight"] as? Double ?? 1, accuracy: 1, "\(size.name): the Console divider follows the dock: \(beside)")
+          // The dock at its widest leaves the workspace 540 px and the Console its
+          // default height: VM beside both clipped its handler controls (#594).
+          try await assertScreensLayOut(ui, dockScreens, "\(size.name) beside the widest \(divider) dock and the default Console")
           if divider == "xrefs" {
             try await ui.click("#native-console-toggle")
             try await ui.waitUntil("document.querySelector('#native-console-panel').hidden", "\(size.name): the Console did not close beside the dock")
@@ -270,7 +278,101 @@ extension OriginTraceRenderedUITests {
       try await ui.waitUntil("document.querySelector('#native-console-panel').hidden && document.querySelector('#pane-divider-native-console').hidden", "\(size.name): the Console did not close")
       let saved = try await ui.value("Object.keys(JSON.parse(localStorage.getItem('origin-trace.layout.v1') || '{}')).filter(key => ['native-console', 'xrefs', 'agent'].includes(key)).join()") as? String ?? "?"
       XCTAssertEqual(saved, "", "\(size.name): no workspace split stays saved for later tests")
+      if size.name != "narrow" { try await assertScreensBesideDefaultConsole(ui, size) }
     }
+    if let savedFile { try await removeAnalystFile(seed, id: savedFile) }
+  }
+
+  // The CI normal window is 1180x679, shorter than the app's default, and the
+  // Console opens at its default height there (#594). Every screen keeps its
+  // controls reachable, by scrolling where it is short. Evidence opens from a
+  // selected request, so it and the screens that follow the selection are
+  // judged after one is chosen. The narrow window cannot choose a request in
+  // the 246 px the default Console leaves the workspace, so it is left out.
+  @MainActor
+  private func assertScreensBesideDefaultConsole(_ ui: Harness, _ size: (name: String, width: CGFloat, height: CGFloat),
+                                                 file: StaticString = #filePath, line: UInt = #line) async throws {
+    for height in size.name == "normal" ? [679, size.height] : [size.height] {
+      let context = "\(size.name) \(Int(size.width))x\(Int(height))"
+      try await ui.resize(width: size.width, height: height)
+      try await show(ui, "traffic")
+      try await ui.click("#native-console-toggle")
+      try await ui.waitUntil("!document.querySelector('#native-console-panel').hidden", "\(context): the Console did not open")
+      try await assertScreensLayOut(ui, consoleScreens, "\(context) beside the default Console", file: file, line: line)
+      try await ui.click("#screen-traffic .request-row", containing: "scroll.test")
+      try await ui.waitUntil("!document.querySelector('#screen-traffic .detail-pane').hidden", "\(context): request detail did not open")
+      _ = try await ui.value("(showScreen('evidence'), 1)")
+      try await ui.waitUntil("!document.querySelector('#screen-evidence').hidden && Boolean(document.querySelector('#evidence-previous'))", "\(context): Evidence did not open")
+      try await assertScreenLaysOut(ui, "evidence", "\(context) beside the default Console", file: file, line: line)
+      try await ui.screenshot("workspace-console-evidence-\(context)")
+      try await assertScreensLayOut(ui, ["vm", "backtrace"], "\(context) beside the default Console with a request selected", file: file, line: line)
+      try await ui.click("#native-console-toggle")
+      try await ui.waitUntil("document.querySelector('#native-console-panel').hidden", "\(context): the Console did not close")
+    }
+    try await ui.resize(width: size.width, height: size.height)
+  }
+
+  // The Console divider hides when the window leaves its split no range
+  // (760x560 under the default Console). Keyboard focus on it must go to a
+  // control that is still shown, so the next Tab continues from there instead
+  // of from the top of the document (#603).
+  @MainActor
+  private func assertDividerFocusSurvivesShrink(_ ui: Harness, _ size: (name: String, width: CGFloat, height: CGFloat),
+                                                file: StaticString = #filePath, line: UInt = #line) async throws {
+    let id = "#pane-divider-native-console"
+    try await ui.waitUntil("!document.querySelector('\(id)').hidden", "\(size.name): the Console divider is missing at 640 px tall")
+    _ = try await ui.value("""
+      (() => { const d = document.querySelector('\(id)');
+        const stops = [...document.querySelectorAll('a[href], button, input, select, textarea, summary, [tabindex]')].filter(element =>
+          element.tabIndex >= 0 && !element.disabled && element.getClientRects().length && getComputedStyle(element).visibility === 'visible' && !element.closest('[inert]'));
+        stops[stops.indexOf(d) - 1]?.focus({preventScroll: true}); return 1; })()
+      """)
+    try await ui.tab()
+    let focused = try await ui.json("__rebUiProbe.focusState()")
+    XCTAssertEqual(focused["id"] as? String, "pane-divider-native-console", "\(size.name): Tab reaches the Console divider: \(focused)", file: file, line: line)
+    try await ui.resize(width: size.width, height: size.height)
+    try await ui.waitUntil("document.querySelector('\(id)').hidden", "\(size.name): the Console divider did not retire at \(Int(size.height)) px tall")
+    let inConsole = "({...__rebUiProbe.focusState(), inConsole: Boolean(document.activeElement?.closest('#native-console-panel'))})"
+    let kept = try await ui.json(inConsole)
+    XCTAssertEqual(kept["inConsole"] as? Bool, true, "\(size.name): focus moves into the Console when its divider retires: \(kept)", file: file, line: line)
+    XCTAssertEqual(kept["focusVisible"] as? Bool, true, "\(size.name): the new focus is visible: \(kept)", file: file, line: line)
+    XCTAssertNotEqual(kept["indicator"] as? String, "none", "\(size.name): the new focus shows an indicator: \(kept)", file: file, line: line)
+    try await ui.screenshot("workspace-divider-focus-kept-\(size.name)")
+    try await ui.tab()
+    let next = try await ui.json(inConsole)
+    XCTAssertEqual(next["inConsole"] as? Bool, true, "\(size.name): the next Tab continues in the Console, not from the top of the page: \(next)", file: file, line: line)
+    XCTAssertNotEqual(next["element"] as? String, kept["element"] as? String, "\(size.name): the next Tab moves on: \(next)", file: file, line: line)
+    try await ui.resize(width: size.width, height: 640)
+  }
+
+  // Analyst with a saved file is the state a researcher reaches (#601).
+  // Earlier tests may leave one behind; this one must not depend on that.
+  // Returns the file's id when it saved one, to remove afterwards.
+  @MainActor
+  private func saveAnalystFile(_ ui: Harness) async throws -> Int? {
+    let saved = try await ui.value("""
+      (async () => {
+        const current = await fetch('/api/local-analyst', {cache: 'no-store'}).then(response => response.json());
+        if (current.files.length > 0) return null;
+        const body = {action: 'replace_local_analyst_workspace', expected_generation: current.generation, folders: current.folders,
+          files: [{id: 1, folder_id: current.folders[0].id, name: '__layout-saved.js', kind: 'analyst-script', language: 'javascript', content: 'return 1;'}]};
+        const response = await fetch('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)});
+        return response.status === 200 ? 1 : null;
+      })()
+      """)
+    return saved as? Int
+  }
+
+  @MainActor
+  private func removeAnalystFile(_ ui: Harness, id: Int) async throws {
+    _ = try await ui.value("""
+      (async () => {
+        const current = await fetch('/api/local-analyst', {cache: 'no-store'}).then(response => response.json());
+        const files = current.files.map(({content_bytes, created_at_ms, updated_at_ms, ...file}) => file).filter(file => file.id !== \(id));
+        const body = {action: 'replace_local_analyst_workspace', expected_generation: current.generation, folders: current.folders, files};
+        return (await fetch('/api/local-analyst/actions', {method: 'POST', cache: 'no-store', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)})).status;
+      })()
+      """)
   }
 
   // Each screen lays out in the workspace as it stands, as assertLayout
@@ -281,17 +383,23 @@ extension OriginTraceRenderedUITests {
                                    file: StaticString = #filePath, line: UInt = #line) async throws {
     for screen in screens {
       try await show(ui, screen)
-      try await ui.settle()
-      let layout = try await ui.json("__rebUiProbe.layoutIssues('#workspace > .main')")
-      let issues = (layout["issues"] as? [String] ?? ["probe failed"]).filter { issue in
-        !(issue.contains("canvas \"Flow graph of every recorded stack\"") && (issue.hasPrefix("overlap: ") || issue.hasPrefix("covered: canvas ")))
-      }
-      XCTAssertGreaterThan(layout["inView"] as? Int ?? 0, 0, "\(context) \(screen): no visible controls", file: file, line: line)
-      XCTAssertEqual(issues, [], "\(context) \(screen): layout defects in the workspace", file: file, line: line)
-      let clipped = try await ui.value("__rebUiProbe.clippedText('#workspace > .main')") as? [String] ?? ["probe failed"]
-      XCTAssertEqual(clipped, [], "\(context) \(screen): clipped text in the workspace", file: file, line: line)
+      try await assertScreenLaysOut(ui, screen, context, file: file, line: line)
     }
     try await show(ui, "traffic")
+  }
+
+  @MainActor
+  private func assertScreenLaysOut(_ ui: Harness, _ screen: String, _ context: String,
+                                   file: StaticString = #filePath, line: UInt = #line) async throws {
+    try await ui.settle()
+    let layout = try await ui.json("__rebUiProbe.layoutIssues('#workspace > .main')")
+    let issues = (layout["issues"] as? [String] ?? ["probe failed"]).filter { issue in
+      !(issue.contains("canvas \"Flow graph of every recorded stack\"") && (issue.hasPrefix("overlap: ") || issue.hasPrefix("covered: canvas ")))
+    }
+    XCTAssertGreaterThan(layout["inView"] as? Int ?? 0, 0, "\(context) \(screen): no visible controls", file: file, line: line)
+    XCTAssertEqual(issues, [], "\(context) \(screen): layout defects in the workspace", file: file, line: line)
+    let clipped = try await ui.value("__rebUiProbe.clippedText('#workspace > .main')") as? [String] ?? ["probe failed"]
+    XCTAssertEqual(clipped, [], "\(context) \(screen): clipped text in the workspace", file: file, line: line)
   }
 
   // Beside a dock at its widest, Traffic stacks the inspector under the list

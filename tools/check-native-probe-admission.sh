@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Compile real overlay sink/transport/queue against narrow Chromium boundaries.
-# --js-dispatch-threads runs only the JavaScript dispatch thread stress, which
-# `make sanitize` does with REB_PROBE_TEST_SANITIZERS.
+# --js-dispatch-threads runs only the JavaScript dispatch thread stress. `make
+# sanitize` runs every case with REB_PROBE_TEST_SANITIZERS set to the address and
+# undefined behavior sanitizers, and that one case under ThreadSanitizer.
 set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 readonly root

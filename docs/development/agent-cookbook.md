@@ -1070,7 +1070,8 @@ run, as an encrypted one does, cannot be judged.
 When a page reacts, turn captures off until it stops. The default's Wasm
 sampling (`wasm_dispatch`, `wasm_call_indirect`) is the first to try: on the
 v0.6.0 Brave it alone makes a tight `br_table` loop take over a hundred times as
-long. How the comparison works and what each capture costs is in
+long, while on v0.6.1 a step it does not keep costs about a nanosecond. How the
+comparison works and what each capture costs is in
 [twin runs](../../tools/twin_runs/README.md).
 
 ## 36. Name an interpreter's dispatcher from a complete recording

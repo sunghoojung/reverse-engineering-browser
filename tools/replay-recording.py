@@ -194,15 +194,32 @@ def recorded_bytes(recording):
     return sum(path.stat().st_size for path in (recording / "streams").glob("*/*.rebr"))
 
 
+def stored_words(recording):
+    """The words of each stream as its chunk files hold them, 64 bytes of header each."""
+    words = {}
+    for chunk in (recording / "streams").glob("*/*.rebr"):
+        words[chunk.parent.name] = words.get(chunk.parent.name, 0) + max(chunk.stat().st_size - 64, 0) // 8
+    return words
+
+
 def browser_reasons(session):
     """What the browser said of its dealings with the recorder, as the end of the
     session's verification kept it: step 1 of "Complete" in the protocol asks for
-    it, and the recording's folder does not hold it."""
+    it, and the recording's folder does not hold it. A report of another session,
+    or of other words than are stored, says nothing about this recording."""
+    recording = session / "recording"
     try:
         with open(session / "recording-verification.json", "rb") as file:
-            said = json.loads(file.read(MOST_REPORT))["browser_reasons"]
+            report = json.loads(file.read(MOST_REPORT))
+        said = report["browser_reasons"]
         if not isinstance(said, list):
             raise ValueError
+        checked = {str(stream["stream"]): stream["words"] for stream in report["streams"]}
+        with open(recording / "manifest.json", "rb") as file:
+            made_by = json.loads(file.read(MOST_INPUT))["session_id"]
+        if report["session_id"] != made_by or checked != stored_words(recording):
+            return ["step 1: the session's verification report is of another recording, "
+                    "so what the browser said of the recorder is unknown"]
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return ["step 1: the session has no verification report to say how the browser fared with the recorder"]
     return [f"step 1: {str(reason)[:MOST_REASON]}" for reason in said[:MOST_REASONS]]

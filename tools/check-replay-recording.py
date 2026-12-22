@@ -93,14 +93,20 @@ int main(int argc, char** argv) {
 """
 
 
+def verification(session="7", words=4, reasons=()):
+    """The report of make_session's recording: one stream of 100 bytes."""
+    return json.dumps({"session_id": session, "browser_reasons": list(reasons),
+                       "streams": [{"stream": 1, "words": words}]})
+
+
 def make_session(parent, name, script):
     recording = parent / name / "recording"
     (recording / "streams/1").mkdir(parents=True)
     (recording / "streams/1/0.rebr").write_bytes(b"x" * 100)
     (recording / "recorder.lock").touch()
-    (recording / "manifest.json").write_text("{}")
+    (recording / "manifest.json").write_text('{"session_id": "7"}')
     (recording / "script").write_text(script)
-    (parent / name / "recording-verification.json").write_text('{"browser_reasons": []}')
+    (parent / name / "recording-verification.json").write_text(verification())
     recording.chmod(0o700)
     return parent / name
 
@@ -191,9 +197,11 @@ def check(scratch):
 
     # What the browser said of the recorder is in the session's verification report
     # and nowhere in the recording; without the report it is unknown.
-    for name, report, said in (("browser", '{"browser_reasons": ["no ring"]}', "[step 1: no ring]"),
+    for name, report, said in (("browser", verification(reasons=["no ring"]), "[step 1: no ring]"),
                                ("unverified", None, "no verification report"),
-                               ("damaged", "{", "no verification report")):
+                               ("damaged", "{", "no verification report"),
+                               ("another session", verification(session="8"), "of another recording"),
+                               ("other words", verification(words=5), "of another recording")):
         other = make_session(scratch, name, f"matched 0 {port}")
         if report is None:
             (other / "recording-verification.json").unlink()

@@ -94,7 +94,9 @@ steps 1 to 4 of ["Complete"](../../protocol/native-recording-stream-v1.md#comple
    discarded word, gives no reason and leaves no stream folder out. What the
    browser said of the recorder is not in the recording's folder:
    `replay-recording.py` takes it from the session's
-   `recording-verification.json`, and a session without one is not called whole.
+   `recording-verification.json`, and a session without one is not called whole,
+   nor is one whose report names another session or other word counts than the
+   recording holds.
 2. The chunks are the ones the manifest lists. Otherwise nothing is replayed.
 3. and 4. No record is cut, an `ended` stream ends in its `stream_end`, and every
    `stream_end` and `checkpoint` names its own index.

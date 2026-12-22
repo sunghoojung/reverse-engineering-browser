@@ -412,8 +412,8 @@
             state.signalProfileEtag = response.headers.get('ETag');
           } else {
             if (!response.ok) {
-              // A 503 says how far the profile index has got; the next refresh asks again.
-              const failure = response.status === 503 ? await response.json().catch(() => null) : null;
+              // The answer says why: how far the profile index has got, a store that is missing or damaged.
+              const failure = await response.json().catch(() => null);
               throw new Error(typeof failure?.error === 'string' ? failure.error.slice(0, 1024)
                 : `Request signal profile store returned ${response.status}`);
             }

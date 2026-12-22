@@ -52,6 +52,13 @@ answer; `get_session_summary` carries the verdict, the qualifier, how the
 capture ended and the cause codes under `completeness`. The answer holds
 counts, identifiers and reasons only.
 
+A `count` is what the message says it is. Where that is not lost records the
+cause has a `unit`: a `named_gap` counts `records`, `sampling_windows` (the
+renderer names a Wasm sampling reason once per window, however many executions
+the window left out), `guest_adapter_configurations` or `evicted_answers`. A
+cause about a file of the session names it (`file` or `files`, paths in the
+session folder).
+
 ## The browser's end record: `capture_stream_end` (type 54)
 
 A producer writes a record for each span of an event stream when the span ends.
@@ -347,6 +354,34 @@ Lines are counted, not records, so a line written twice or a duplicate
 identity (below) still adds to the count the broker is held to. A store whose
 index is still behind is not compared.
 
+A store that is gone while the broker's stop record is there is `store_missing`
+(loss): the record says how many bytes were in it. Without that record nothing
+says there ever was one, and the answer is `no_event_store` (unproven).
+
+An index beside the store describes it as it was read. A store that is as long
+as it was and was written since was changed in place, so it is indexed again,
+and what the change broke is counted as it would have been the first time. The
+index keeps the store's times once it has been still for two seconds.
+
+### The derived stores
+
+The broker also writes `origin-trace.jsonl` (the links between events) and
+`request-signals.jsonl` (the signal profile of each request). Both are made
+from the events, so losing one loses no evidence. But traces and profiles are
+read from them, and without them those answers read as if nothing led to an
+event or a request had no profile. The stop record says how many lines the broker
+wrote to each, so for a broker that stopped, with no clear, they are held to it:
+
+| Cause | Certainty | Raised when |
+| --- | --- | --- |
+| `derived_store_missing` | unproven | The file is gone and the broker wrote lines into it. |
+| `derived_store_damaged` | unproven | It cannot be read, holds another number of lines than the broker wrote, or lines that are not JSON. |
+| `derived_store_unchecked` | unproven | It was not read to its end in the time given. Ask again. |
+
+An origin trace over a missing `origin-trace.jsonl` says so in its
+`no_predecessor` gap, and a request signal profile over a missing
+`request-signals.jsonl` is an error that names it, never "no profile".
+
 ### Lines, accepted records and the index agree
 
 Three counts of the same store must agree: the lines the index folded, the
@@ -477,10 +512,13 @@ running:
   `artifacts.manifest_bytes`, or no manifest at all, is
   `artifact_manifest_short` (loss, counting the missing lines). More is
   `artifact_manifest_grown` (unproven: something wrote after the stop). Lines
-  that do not read as an artifact record (`artifact_id`, `byte_size`, a
+  that do not read as an artifact record (what every read of an artifact by its
+  id takes for one: version 1, its identifiers, a known kind, `byte_size`, a
   lowercase 64 hex `sha256` and `content_path` equal to
-  `blobs/<sha256>.bin`), a line longer than a manifest line can be, or a last
-  line that never ended are `artifact_manifest_damaged` (unproven). A manifest
+  `blobs/<sha256>.bin`), a line longer than a manifest line can be, a last
+  line that never ended and a line that repeats an artifact id are
+  `artifact_manifest_damaged` (unproven). The cause names the first such line
+  and says that no artifact can be read by its id until it is repaired. A manifest
   that cannot be opened, or is a link, is `artifact_manifest_unreadable`
   (unproven).
 - **The blobs.** Every blob the manifest names must be a regular file of the
@@ -650,7 +688,7 @@ every step its pages' scripts took, Wasm branches included, in `recording/`
 Wasm dispatch samples unless asked, so its `wasm_dispatch`,
 `wasm_call_indirect` and `wasm_every_record` captures are `false` without being
 named in `captures_disabled`: what they sample is in the streams. The verdict
-never reads those streams. When the session ends, the launcher stops the
+never decodes those streams. When the session ends, the launcher stops the
 recorder and runs `reb-recording-verify`, which checks conditions 1 to 4 of
 "Complete" in that contract from the recording's files alone, and stores its
 JSON report in the session folder, beside `recording/`, as
@@ -708,6 +746,27 @@ session id that differs between the report, the manifest and the broker's stop
 record (when the broker's record names one) is `recording_of_another_session`.
 The report's own sentences are never taken as a judgement of another session's
 recording.
+
+**The report is about files that can change.** It says what the recording was
+when the session ended. So every answer about a session that has ended also
+looks at the files, whatever the report says: each chunk file the recording's
+manifest lists must be there, with the header and size it lists. A chunk file
+that changed after the report was written is hashed again, and
+`verify=contents` hashes every one, as much as its time allows and carrying on
+in the next answer. What was hashed is remembered by size, modification time,
+change time and inode, as for the artifact blobs.
+
+| Cause | Certainty | Raised when |
+| --- | --- | --- |
+| `recording_files_missing` | loss | A chunk file the manifest lists is gone, or the manifest or the folder is while the report says there was one. |
+| `recording_files_damaged` | loss | A chunk file has another header or size than the manifest lists, or does not hash to its digest. |
+| `recording_files_unlisted` | unproven | The folder of a closed recording holds a stream or a chunk file its manifest does not list. |
+| `recording_files_unchecked` | unproven | A chunk file changed after the report and was not hashed again in the time given. Ask again. |
+
+Each names the files (`files`, at most 16, then `files_omitted`), and
+`recording.files` counts them with how many chunk files the manifest lists and
+how many were read back. Damage that leaves a file's size and times as they
+were, as a failing disk does, is found only by `verify=contents`.
 
 **What is left out on purpose is named.** The browser's own pages (WebUI) run
 no code of the target and get no ring; the browser counts each renderer process
@@ -799,8 +858,9 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `index_short_of_stop_record` | unproven | The event index stops short of the bytes the broker's stop record names. |
 | `store_write_failed` | loss | A write to the event store failed (full disk, lost volume). |
 | `store_truncated` | loss | The store is shorter than the broker wrote and no clear explains it. |
-| `store_missing` | loss | The store is gone. |
+| `store_missing` | loss | The event store is gone and the broker's stop record says it wrote one. |
 | `store_extended` | unproven | The store is longer than the broker wrote: something wrote after the stop. |
+| `derived_store_missing`, `derived_store_damaged`, `derived_store_unchecked` | unproven | `origin-trace.jsonl` or `request-signals.jsonl` is gone, is not what the broker wrote, or was not read to its end in the time given. |
 | `torn_last_record` | loss | The store ends with a record that was never completed, and no writer is active. |
 | `store_unreadable` | loss | The index cannot read past a record; later records are not counted. |
 | `index_behind` | unproven | The event index has not caught up. Nothing computed from the events is reported until it has: only what the session's files say. |
@@ -814,7 +874,8 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `refusals_unrecorded` | loss | The broker refused more records than it stored refusals for. |
 | `broker_refusals` | loss | Records the broker refused at validation; a `broker_refusal` stands in for each. |
 | `queue_drops`, `broker_queue_drops` | loss | A queue was full: markers in the store, the end records' counts, or the broker's count of the markers it accepted. |
-| `named_gap` | loss | A capture limit named a gap (one cause per category and reason). |
+| `named_gap` | loss | A capture limit named a gap (one cause per category and reason). `unit` says what `count` counts. |
+| `network_headers_unattributed` | loss | Network header blocks (`header_blocks`) and cookie lists (`cookie_lists`) arrived for requests the capture no longer tracked, so they are on no request. |
 | `counters_saturated` | unproven | A drop or gap counter reached its limit, so totals are a floor. |
 | `browser_end_missing` | unproven | A stream the store holds has no end record. |
 | `no_streams` | unproven | The store holds no stream, so there is nothing to rest a claim on. |
@@ -840,11 +901,13 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `artifact_manifest_short`, `artifact_blobs_missing`, `artifact_blobs_changed`, `artifact_blobs_corrupt` | loss | The manifest has fewer lines or bytes than the receiver's record, or a blob it names is gone, another size or (with `verify=contents`) not its digest. |
 | `artifact_ids_unaccounted` | loss | Events name artifact ids that no manifest entry holds and no failure event, receiver count or lost channel explains. |
 | `artifact_blobs_unreadable` | unproven | A stored file looked right to the plain read and could not be read when the contents were asked for. |
-| `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records, cannot be opened, or could not be read to its end in the time given. |
+| `artifact_manifest_grown`, `artifact_manifest_damaged`, `artifact_manifest_unreadable`, `artifact_store_unchecked` | unproven | The manifest is longer than the record says, holds lines that are not records or repeat an artifact id, cannot be opened, or could not be read to its end in the time given. |
 | `artifact_capture_failed`, `request_content_not_retained` | loss | Artifact captures failed, or content a session keeps was not retained (the summary's checks, with their reasons). |
 | `configuration_missing`, `configuration_unreadable` | unproven | No usable capture configuration, or one that lacks a key the launcher always writes or holds one of the wrong type, so exclusions cannot be told from loss. |
 | `configuration_contradicts_store` | unproven | The configuration says no receiver ran and the folder holds a receiver's record or manifest, or does not say there was a recording and the folder holds a `recording/` folder or its report, or a light session's recording holds steps. |
 | `recording_incomplete` | loss | A complete recording whose verification report says it is not complete, holds no stream, or whose browser wrote a recording gap event. |
+| `recording_files_missing`, `recording_files_damaged` | loss | A file of the recording is gone, or is not what the recording's manifest lists. |
+| `recording_files_unlisted`, `recording_files_unchecked` | unproven | The recording's folder holds a file its manifest does not list, or a chunk file that changed after the report was not hashed again yet. |
 | `recording_not_judged_yet` | unproven | A complete recording while the session or its recorder runs. |
 | `recording_report_missing` | unproven | A complete recording of an ended session with no verification report. |
 | `recording_report_unreadable` | unproven | The report is not valid, not what the verifier writes, or contradicts itself. |
@@ -852,7 +915,7 @@ shorter than the broker wrote is `store_truncated` only when no clear explains i
 | `recording_report_stale` | unproven | The report is older than the manifest or counts another number of streams. |
 | `recording_steps_not_recorded` | exclusion | A light recording: the outside inputs are stored and the steps are not, by choice. |
 | `recording_renderers_excluded` | exclusion | Renderer processes of the browser's own pages, which get no ring. |
-| `no_event_store` | unproven | There is no event store. |
+| `no_event_store` | unproven | There is no event store and no broker stop record that says there was one. |
 | `captures_disabled` | exclusion | Captures the configuration switched off. |
 | `captures_unsupported` | exclusion | Captures asked for from a browser that does not have them. |
 | `capture_support_unconfirmed` | unproven | Captures asked for whose support the launcher could not confirm. |
@@ -872,18 +935,19 @@ against the store; the end records accepted against the end records stored;
 every span's issued numbers against what is stored and counted; the receiver's
 accepted artifacts, manifest bytes and blobs against the manifest and the files;
 the artifact ids the events name against the manifest; the broker's stop
-record against the bytes of the store; the configuration's captures and
+record against the bytes of the store and the lines of the two derived stores;
+the configuration's captures and
 limits against the support the browser reported; and, for a complete
 recording, the verification report against the manifest it read (session,
-number of streams, age) and against the broker's session. These pairs are left out on
-purpose, each with the reason:
+number of streams, age) and against the broker's session, and that manifest
+against the chunk files. These pairs are left out on purpose, each with the
+reason:
 
 | Pair | Why it is not compared |
 | --- | --- |
 | `capture_exclusion` records against `excluded_events` | Different units: requests against numbers of a stream (a WebSocket writes one record for each frame). The backing is the presence of a record in the carrier's stream. |
 | The broker's `sequence_gaps` against the index's holes | The broker tracks a bounded number of streams (`sequence_tracking_evictions`) and does not track the records its category mask turned away, so the two are not equal even in a complete session. The per-span ledger is the exact form of the same check. |
 | `expired` against numbers the ledgers lack | Expired records took numbers in the browser's streams, so both show them, and both are loss. The word of the verdict is the same, and the counts describe different things (records the broker turned away; numbers a stream lacks). They are not subtracted from one another. |
-| `origin_trace_lines` and `request_signal_lines` against their files | Those stores hold analysis derived from the events, which the evidence can rebuild. Capture and interpretation stay separate: a derived store that differs is not evidence lost. |
 | The receiver's `streams.opened` against what it finished, aborted, abandoned or left open | Both numbers are one record's own, not two parts of the session. The manifest against `artifacts.accepted` is the check of what the receiver stored. |
 | The report's words against the events' counts | A recording's words are V8's, and an event is the browser's: different units, with no fixed ratio. The report decides what the recording holds, the events decide what the browser said, and they meet in one cause without being subtracted. |
 | The recording's streams against the event store's streams | A stream of the recording is a thread (workers included), a stream of the event store a process; the two do not map one to one. |
@@ -935,9 +999,12 @@ so it can show only what those records and the store agree on:
 - A complete recording is judged by the verifier's report, which checks
   conditions 1 to 4 of its contract and not the decoder (condition 5: it
   consumes every word and finds every function, module and blob). The verdict
-  says so in its qualifier and does not read the recording's streams. The
-  report is the verifier's word: a stream rewritten after the report with the
-  manifest left untouched is not seen.
+  says so in its qualifier and does not decode the recording's streams. A
+  recording whose files and manifest were both written again after the report,
+  with the manifest's time put back, is not seen.
+- A store changed in place before any backend had seen it still for two seconds
+  is not indexed again: only a change of its length or of its first or last
+  4 KiB is seen then. The line counts above still are compared.
 - Renderers of a browser context the session does not own have no ring and no
   record in the event timeline, so a recording cannot be shown to lack them or
   to have them. Only the browser's own pages are named

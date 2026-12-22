@@ -237,6 +237,33 @@ pub fn read(directory: &Path) -> RecordingFiles {
     }
 }
 
+/// Whether the session had a recording with a manifest: the verifier's report
+/// read one, and only a capture clear takes a recording away, which its
+/// journal says. A recording or a manifest that is not there now was lost.
+pub fn was_recorded(directory: &Path) -> bool {
+    let report = directory.join(REPORT_FILE);
+    let Some(written) = modified(&report) else {
+        return false;
+    };
+    match cached(&REPORTS, &report, || read_report(&report)) {
+        Report::Present(report) if report.manifest_readable => {}
+        _ => return false,
+    }
+    if files::writer_active(&directory.join(FOLDER).join(LOCK_FILE)) == Some(true) {
+        return false;
+    }
+    let cleared_since = std::fs::read_dir(directory).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .ends_with(files::CLEAR_JOURNAL_SUFFIX)
+                && modified(&entry.path()).is_none_or(|cleared| cleared >= written)
+        })
+    });
+    !cleared_since
+}
+
 fn whole_number(value: &Value, name: &str, problems: &mut Vec<String>) -> u64 {
     value[name].as_u64().unwrap_or_else(|| {
         problems.push(format!("{name} is not a whole number"));
@@ -891,8 +918,9 @@ pub(super) fn assess(
                 "recording_renderers_excluded",
                 Certainty::Exclusion,
                 format!(
-                    "{} have no recording stream, on purpose: they are the browser's own pages and run no code of the target. The browser counted each one. This is a named exclusion, not a loss.",
-                    plural(renderers, "renderer process", "renderer processes")
+                    "{} no recording stream, on purpose: {} the browser's own pages and no code of the target. The browser counted each one. This is a named exclusion, not a loss.",
+                    plural(renderers, "renderer process has", "renderer processes have"),
+                    if renderers == 1 { "it runs" } else { "they run" }
                 ),
             )
             .count(renderers),

@@ -1,6 +1,7 @@
 //! Tests of the reader against independent writers and executors.
 mod asm;
 mod cases;
+mod changed;
 mod damage;
 mod decode;
 mod definitions;

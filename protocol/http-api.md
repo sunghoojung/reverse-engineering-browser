@@ -872,8 +872,11 @@ stored session holds everything its capture produced, from the files on disk
 ([capture completeness v1](capture-completeness-v1.md)). It takes one query
 parameter, `verify=contents` (no other value or parameter is accepted), which
 reads every stored artifact blob back and compares its SHA-256 with its name,
+and every chunk file of a recording with the recording manifest's digest,
 as much as 8 seconds allows and carrying on where it stopped in the next
-answer; without it the stored files are checked for presence and size only. It
+answer (`qualifier` then says `recording files read back: N of M, ask again for
+the rest`); without it the stored files are checked for presence and size only, and
+a chunk file that changed after the recording was verified is read back. It
 is tagged by its bytes, so `If-None-Match` answers 304 when nothing changed.
 `verdict` is `complete`, `complete_with_named_exclusions`, `unproven` (nothing
 is proven missing, and something cannot be proven present) or `incomplete`
@@ -888,8 +891,9 @@ light recording has nothing missing, and null otherwise. `capture` is `live`,
 `summary` counts causes by certainty (`losses`, `unproven`, `exclusions`).
 `causes` lists losses first, then claims the files cannot prove, then named
 exclusions. Each has a `code`, a `certainty`, a plain `message` and, when it
-counts something, a decimal-string `count`, with the streams, categories or
-reasons it touches (at most 16 listed, then `streams_omitted`). `streams`
+counts something, a decimal-string `count`, with the streams, categories,
+reasons or files it touches (at most 16 listed, then `streams_omitted` or
+`files_omitted`). A `named_gap` says in `unit` what its `count` counts. `streams`
 reports `reported` (streams whose browser end record is stored), `unreported`
 (streams in the store with none), `end_records` (the end records the store
 holds, which the broker's own count must equal) and `listed` with, for each
@@ -910,8 +914,11 @@ as the configuration says it (true, false or null), and, when true, its `state`
 it, the report's `streams`, `whole_streams` and `words`, the `conditions_checked`
 (`1 to 4`: the verifier does not run the decoder), the `gap_events` the browser wrote
 about renderers it could not record, and the `excluded_renderers` it counted. The
-verifier's report (`recording-verification.json`, beside `recording/`) is read, never
-the recording's streams; the rules are in
+verifier's report (`recording-verification.json`, beside `recording/`) is read and
+the recording's streams are never decoded. Once the session has ended `files`
+counts the recording's chunk files as they are now: `listed` in the manifest,
+`missing`, `damaged`, `unlisted`, `unchecked` and `read_back`, whatever the
+report says; the rules are in
 [the complete recording](capture-completeness-v1.md#the-complete-recording).
 For a light recording `light_recording` is true, `inputs_only` says that the
 verifier found every stream sound, no input marked as not kept and at least one
@@ -926,7 +933,8 @@ repeat the causes and does not read the stored contents.
 
 A session recorded before these records existed answers 200 with `unproven`
 and a cause for each missing record, never an error. A session with no event
-store answers `unproven` with `no_event_store`. A capture still running
+store answers `incomplete` with `store_missing` when the broker's stop record
+says it wrote one, and `unproven` with `no_event_store` otherwise. A capture still running
 answers `unproven` with `capture_running`, or `incomplete` when a loss is
 already proven. The
 answer holds counts, identifiers and reasons only, never payloads, source or
@@ -952,6 +960,7 @@ plain message:
 | `broker_disconnected` | Live capture whose broker is gone; nothing new arrives. |
 | `artifact_receiver_disconnected` | New scripts and Wasm modules are not stored. |
 | `no_events` | The store is empty. |
+| `store_missing`, `derived_store_missing`, `derived_store_damaged`, `recording_files_missing`, `recording_files_damaged` | A file of the session is gone or is not what was written. The message names it; the same causes are in `get_session_completeness` ([capture completeness v1](capture-completeness-v1.md#cause-codes)). |
 | `wasm_without_artifacts` | Wasm compiled, but no Wasm module was stored. |
 | `artifact_capture_failed` | Some artifact bodies were not stored; `reason` names why. `disk_reserve` is the artifact receiver's free-disk reserve, and `compiled_script_source_backlog`, `stack_script_source_backlog`, `wasm_module_backlog`, `runtime_typed_array_backlog`, `canvas_data_url_backlog` and `generated_artifact_backlog` a renderer whose 256 MiB of earlier sources, modules, buffers and canvas images the browser had not yet copied out. `complete_recording_credit_wait_expired` is a complete recording whose page thread waited 3 seconds for the browser to take earlier texts and gave up, so that record and every later one in the capture has retention `transfer_backlog`. `wasm_bytes_too_large_to_copy` is a buffer larger than V8's 1 GiB module limit handed to a failed, blocked or validate-only WebAssembly call: the record keeps its length and says unavailable, and nothing was copied. `wasm_error_text_backlog` and `wasm_error_text_not_delivered` are V8's error text for a Wasm module the renderer could not send or the transport lost; the module's record keeps the outcome. `runtime_buffer_checkpoint_limit` is a task that kept more than 256 MiB of buffers and their scripts waiting for its checkpoint; builds through v0.6.1 counted instead, at 64 buffers, or 16 through v0.6.0. Only builds through v0.6.1 report `runtime_typed_array_session_limit`, a page process or session that filled its snapshot count, and `allocating_script_registry_limit` and `runtime_buffer_snapshot_contention`, the same counts seen from the allocating scripts and from two threads. `runtime_buffer_no_vm_signal` and `allocating_script_url_unavailable` are exclusions, not losses, and have severity `info`: buffers of a script without VM structure, and of the browser's own pages and extensions. From the next paired Brave build `runtime_buffer_wasm_memory_grown` is a view of a Wasm memory that grew before its task ended, and `runtime_buffer_detached` a buffer the page transferred, which builds through v0.6.0 both name `runtime_buffer_checkpoint_invalid`. |
 | `request_content_not_retained` | A content session kept less than the whole of some request bodies, full targets, response bodies, header blocks or cookie lists; `category` names which (`request_headers`, `response_headers` and `cookie_list` among them), `reason` the state and `count` how many. `not_captured_disk_reserve` means the artifact receiver's free-disk reserve refused the content. For a request or response body it also counts one whose own record says `captured` and whose artifact an `artifact_capture_failed` record then reports refused for `disk_reserve`: the browser had read the body before the refusal arrived. The budget reasons (`not_captured_session_budget`, `not_retained_session_budget`), `captured_truncated` and `not_captured_type` appear only in records an older browser wrote, and their messages say so; current capture has no budget, size limit or media exception. |
@@ -1870,7 +1879,9 @@ and every answer carries `index` (`words`, `indexed_words`, `indexed_steps`,
 `checkpoints`, `complete`, `error`) so a caller sees how much of the stream the
 counts cover. `error` is the first place a damaged stream cannot be read, with
 the reason: the counts end there, though `complete` says the index will not
-grow. A stream still being written is read up to the last word it holds.
+grow. It also names a chunk file that is gone or is not what the manifest lists
+(reason `container`), so a list that is empty for that never reads as "nothing
+ran". A stream still being written is read up to the last word it holds.
 
 The stream is the only authority, so an index is never trusted for what it
 says about itself. On open the reader compares what the index recorded about its
@@ -1878,7 +1889,16 @@ source with the stream now in that place: the manifest's name for the stream, a
 digest of the first words, a digest of the words before the last checkpoint, the
 digest of every closed chunk inside the indexed part, and that the stream has
 not got shorter. An index that is missing, from another version or fails any of
-them is thrown away and built again from the stream. A recording that was
+them is thrown away and built again from the stream. The files can also change
+after that, so every answer first compares the size, times and inode of each
+chunk file with those the index was built from. One that changed is hashed
+again: with the digest it had the index stands, and with another the index is
+thrown away and `error` and condition 2 name the chunk. An answer that would
+need more than a second of hashing is 409 `state_conflict` and says to ask
+again. When `recording/` or its manifest is gone while
+`recording-verification.json` says there was one, `list_recording_streams` is
+`not_complete` and names it, never `recorded: false`, and the other reads
+answer 422 with the same reason. A recording that was
 replaced in the same folder, longer or shorter, therefore never answers `whole`
 from the old one. Until the first checkpoint of a rebuilt index exists, a step,
 word or locate request that needs one answers 500 `the index holds no checkpoint
@@ -1924,7 +1944,11 @@ The message names a replay of the recording as the way to get them.
   fails (an unreadable manifest, an incomplete reason, a duplicate stream
   number, an unlisted folder, a stream not whole), and `pending` while nothing
   failed and something is undecided: a recorder still writing, a chunk whose
-  digest is `null` because the chunk is still open, an index still being built.
+  digest is `null` because the chunk is still open, an index still being built,
+  chunks not compared with their digests yet (condition 2 says how many; one
+  answer hashes for up to two seconds, and a worker goes on). When a chunk file
+  is gone or cut, conditions 3 to 5 are pending too: they say how many of the
+  stream's words the files hold, and claim nothing about its end.
   A closed recording with no stream is `not_complete` (it recorded nothing; an
   open one is `pending`), never complete by having nothing to check. It answers
   as `reb-recording-verify` of the recorder does for the same folder, plus

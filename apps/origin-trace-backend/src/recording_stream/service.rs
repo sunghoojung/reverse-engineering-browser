@@ -20,13 +20,16 @@ use std::{
         Arc, Mutex, Weak,
         atomic::{AtomicBool, Ordering},
     },
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 /// How long the worker spends on one stream before it turns to the next.
 const SLICE: Duration = Duration::from_millis(200);
 /// How long it waits when every stream is as indexed as it can be.
 const IDLE: Duration = Duration::from_millis(400);
+/// How long one listing takes digests, for all its streams together. The chunks
+/// it did not reach are `pending`, and the worker goes on with them.
+const LISTING_HASHING: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, Serialize)]
 pub struct StreamSummary {
@@ -328,6 +331,7 @@ impl Service {
             return Ok(None);
         };
         let mut out = Vec::new();
+        let hashing = Instant::now() + LISTING_HASHING;
         for stream in recording.stream_numbers() {
             let listed = recording.manifest.as_ref().and_then(|m| m.stream(stream));
             let mut summary = StreamSummary {
@@ -342,7 +346,7 @@ impl Service {
                 error: None,
             };
             match self.reader(session, stream).and_then(|reader| {
-                let verdict = reader.verdict(Some(Duration::ZERO))?;
+                let verdict = reader.verdict_by(Some(Duration::ZERO), Some(hashing))?;
                 Ok((verdict, reader.progress()?))
             }) {
                 Ok((verdict, progress)) => {
@@ -433,6 +437,7 @@ fn work(inner: Weak<Inner>) {
                 && progress.complete
                 && reader.is_final()
             {
+                worked |= reader.take_digests(SLICE).unwrap_or(false);
                 continue;
             }
             if let Ok(report) = reader.build(Some(SLICE)) {

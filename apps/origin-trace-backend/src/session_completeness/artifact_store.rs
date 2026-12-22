@@ -24,7 +24,8 @@
 //! starts a new read. A blob changed in place leaves both as they were: the
 //! stat of every blob is made again every `RECHECK`, and the deep read finds
 //! what a change of contents does.
-use serde::Deserialize;
+use crate::evidence::validate_artifact;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
@@ -53,7 +54,6 @@ const REMEMBERED: usize = 4;
 const PROVEN: usize = 200_000;
 
 /// One manifest line as far as the check reads it.
-#[derive(Deserialize)]
 struct Entry {
     artifact_id: String,
     byte_size: u64,
@@ -95,8 +95,15 @@ pub struct Pass {
     pub(super) offset: u64,
     /// Lines that read as an entry.
     pub entries: u64,
+    /// Lines read, blank ones and ones that are no entry included.
+    pub(super) lines: u64,
     /// Lines that did not read, without a torn last line.
     pub damaged: u64,
+    /// Entries whose artifact id an earlier entry already had. Known once the
+    /// manifest was read to its end by the read that lists the ids.
+    pub repeated: u64,
+    /// The first line found damaged or repeated, in words.
+    pub first_damage: Option<String>,
     /// A last line that ends without its newline.
     pub torn: bool,
     /// Entries whose blob is not there.
@@ -109,7 +116,7 @@ pub struct Pass {
     pub proven: u64,
     /// The read reached the end of the manifest as it was when it started.
     pub done: bool,
-    /// The first thing found wrong, in words.
+    /// The first blob found wrong, in words.
     pub first: Option<String>,
     /// The id of every entry counted, so the events that name artifacts can be
     /// compared with what the receiver stored. Only the cheap read lists them.
@@ -130,6 +137,24 @@ impl Pass {
     fn note(&mut self, problem: impl FnOnce() -> String) {
         if self.first.is_none() {
             self.first = Some(problem());
+        }
+    }
+
+    fn note_damage(&mut self, problem: impl FnOnce() -> String) {
+        if self.first_damage.is_none() {
+            self.first_damage = Some(problem());
+        }
+    }
+
+    /// Ends the read at the end of the manifest.
+    fn finish(&mut self) {
+        self.done = true;
+        let mut ids = self.ids.as_slice().to_vec();
+        ids.sort_unstable();
+        let repeats = ids.windows(2).filter(|pair| pair[0] == pair[1]);
+        self.repeated = repeats.clone().count() as u64;
+        if let Some(pair) = repeats.clone().next() {
+            self.note_damage(|| format!("artifact {} is listed more than once", pair[0]));
         }
     }
 }
@@ -318,7 +343,7 @@ fn prove(sha256: &str, found: Key) {
 }
 
 /// Opens a regular file without following a symlink.
-fn open_regular(path: &Path) -> std::io::Result<Option<File>> {
+pub(super) fn open_regular(path: &Path) -> std::io::Result<Option<File>> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
@@ -334,7 +359,7 @@ fn open_regular(path: &Path) -> std::io::Result<Option<File>> {
     }
 }
 
-enum Line {
+pub(super) enum Line {
     End,
     Entry,
     /// A line longer than a manifest line can be, skipped.
@@ -346,7 +371,10 @@ enum Line {
 /// The next line into `line`, without its newline, and the bytes it took.
 /// A line past the limit is read to its end and dropped, so one huge line
 /// cannot hold memory.
-fn next_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> std::io::Result<(Line, u64)> {
+pub(super) fn next_line(
+    reader: &mut impl BufRead,
+    line: &mut Vec<u8>,
+) -> std::io::Result<(Line, u64)> {
     line.clear();
     let (mut taken, mut oversized) = (0u64, false);
     loop {
@@ -444,30 +472,31 @@ fn advance(
         let (kind, taken) = match next_line(&mut reader, &mut line) {
             Ok(read) => read,
             Err(_) => {
-                pass.note(|| "the manifest could not be read to its end".to_owned());
+                pass.note_damage(|| "it could not be read to its end".to_owned());
                 return;
             }
         };
+        let number = pass.lines + 1;
         match kind {
             Line::End => {
-                pass.done = true;
+                pass.finish();
                 return;
             }
             Line::Torn => {
                 pass.torn = true;
-                pass.note(|| "the manifest ends in a line that was never finished".to_owned());
-                pass.done = true;
+                pass.note_damage(|| format!("line {number}, the last, was never finished"));
+                pass.finish();
                 return;
             }
             Line::Oversized => {
                 pass.damaged += 1;
-                pass.note(|| "the manifest holds a line longer than any record".to_owned());
+                pass.note_damage(|| format!("line {number} is longer than any record"));
             }
             Line::Entry if line.iter().all(u8::is_ascii_whitespace) => {}
             Line::Entry => match entry(&line) {
                 Err(why) => {
                     pass.damaged += 1;
-                    pass.note(|| format!("a manifest line is not an artifact record ({why})"));
+                    pass.note_damage(|| format!("line {number}: {why}"));
                 }
                 Ok((entry, id)) => {
                     if !check_blob(pass, &entry, id, artifacts, deadline, hashing) {
@@ -477,17 +506,29 @@ fn advance(
             },
         }
         pass.offset += taken;
+        pass.lines = number;
     }
 }
 
+/// The entry a line holds. A line every reader of the manifest refuses is not
+/// one, whatever part of it reads: the artifact it names cannot be read, and
+/// neither can any other by its id.
 fn entry(line: &[u8]) -> Result<(Entry, u64), &'static str> {
-    let entry: Entry = serde_json::from_slice(line).map_err(|_| "it does not read")?;
+    let mut value: Value = serde_json::from_slice(line).map_err(|_| "it is not JSON")?;
+    let field = |name: &str| value[name].as_str().unwrap_or_default().to_owned();
+    let entry = Entry {
+        artifact_id: field("artifact_id"),
+        byte_size: value["byte_size"].as_u64().ok_or("it has no size")?,
+        sha256: field("sha256"),
+        content_path: field("content_path"),
+    };
     if !hex_digest(&entry.sha256) {
         return Err("its digest is not a SHA-256");
     }
     if entry.content_path != format!("{BLOB_DIRECTORY}/{}.bin", entry.sha256) {
         return Err("it names a file other than its digest");
     }
+    validate_artifact(&mut value).map_err(|_| "it is not an artifact record this version reads")?;
     // The receiver writes every id as a nonzero decimal string.
     let id = entry
         .artifact_id

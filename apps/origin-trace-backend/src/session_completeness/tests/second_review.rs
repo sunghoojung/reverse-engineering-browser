@@ -184,7 +184,7 @@ fn a_verdict_whose_blobs_were_not_read_back_says_so_beside_the_word() {
     assert!(verdict["qualifier"].is_null(), "{verdict:#}");
     // Named exclusions keep the qualifier; a loss does not need it.
     case.files.artifact_store.scan.proven = 0;
-    case.exclusions = vec![("memory-cache reuses", 1)];
+    case.exclusions = vec![(REUSES, 1)];
     let verdict = case.verdict();
     assert_eq!(verdict["verdict"], "complete_with_named_exclusions");
     assert!(!verdict["qualifier"].is_null());
@@ -650,7 +650,7 @@ fn the_verdict_has_three_words_for_three_kinds_of_shortfall() {
     assert_eq!(Case::complete().verdict()["verdict"], "complete");
     // Only what was left out on purpose.
     let mut case = Case::complete();
-    case.exclusions = vec![("memory-cache reuses", 1)];
+    case.exclusions = vec![(REUSES, 1)];
     assert_eq!(case.verdict()["verdict"], "complete_with_named_exclusions");
     // Only what cannot be shown.
     let mut case = Case::complete();

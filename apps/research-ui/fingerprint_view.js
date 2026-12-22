@@ -635,7 +635,7 @@
             ? 'The broker is disconnected. The last understandable fingerprint evidence remains visible.'
             : 'The broker is disconnected and no fingerprint evidence is available.');
         } else if (state.signalProfileStatus === 'error') {
-          setSignalNotice('error', `${state.signalProfileError || 'The selected request profile is unavailable.'} Raw fingerprint events remain visible.`);
+          setSignalNotice('error', `${(state.signalProfileError || 'The selected request profile is unavailable').replace(/\.?$/, '.')} Raw fingerprint events remain visible.`);
         } else if (signalEvents.length === 0) {
           setSignalNotice('empty', state.sessionMode === 'demo'
             ? 'Deterministic fingerprint evidence is not available in this build.'

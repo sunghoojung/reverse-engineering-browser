@@ -225,11 +225,13 @@ impl Index {
     }
 
     /// Empties the index: what a reader does when it was built from some
-    /// other stream.
+    /// other stream. The digests taken of the chunk files stay
+    /// (`chunk_check`): each names the state of the file it is about.
     pub fn wipe(&mut self) -> Result<()> {
         self.conn
             .execute_batch(
-                "DELETE FROM meta; DELETE FROM checkpoint; DELETE FROM blob;
+                "DELETE FROM meta WHERE k NOT LIKE 'digest:%' OR v LIKE 'read:%';
+                 DELETE FROM checkpoint; DELETE FROM blob;
                  DELETE FROM module; DELETE FROM instance; DELETE FROM jsfn; DELETE FROM jsscript;
                  DELETE FROM fn_stat; DELETE FROM site; DELETE FROM edge;
                  DELETE FROM call_site;
@@ -278,6 +280,17 @@ impl Index {
             )
             .map(|_| ())
             .map_err(sql)
+    }
+    /// Every text entry whose key starts with `prefix`.
+    pub fn meta_with_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT k, v FROM meta WHERE substr(k, 1, length(?1)) = ?1")
+            .map_err(sql)?;
+        let rows = statement
+            .query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))
+            .map_err(sql)?;
+        rows.collect::<rusqlite::Result<_>>().map_err(sql)
     }
     pub fn clear_meta(&self, key: &str) -> Result<()> {
         self.conn

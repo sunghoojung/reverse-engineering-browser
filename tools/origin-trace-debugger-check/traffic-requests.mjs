@@ -251,6 +251,11 @@ for (const outcome of ['malformed', 'json', 'fetch', 'http']) {
   assert.equal(fixture.calls.at(-1).options.headers['If-None-Match'], undefined);
   assert.equal(fixture.state.signalProfileStatus, 'ready'); assert.equal(fixture.state.signalProfileError, null);
 }
+for (const status of [500, 503]) {
+  const error = 'The store of request signal profiles (request-signals.jsonl) is not in this session';
+  const fixture = signalProfileFixture(); fixture.reply = () => signalProfileResponse({error}, status); await fixture.refresh();
+  assert.equal(fixture.state.signalProfileStatus, 'error'); assert.equal(fixture.state.signalProfileError, error);
+}
 {
   const fixture = signalProfileFixture(); await fixture.refresh(); const previous = fixture.state.signalProfile;
   fixture.reply = () => signalProfileResponse(null, 304); await fixture.refresh();

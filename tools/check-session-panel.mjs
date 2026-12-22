@@ -676,6 +676,21 @@ console.log('PASS session panel: states from native as the answers to the pageâ€
   + 'Start with the page selection, a refused choice kept on screen, starting, unavailable and ended states with Retry and Continue Offline, '
   + 'Content naming the disk reserve and no size or media choice, a start that names only its mode, and no content limit left in the app or launcher '
   + '(offline DOM model; rendered layout, focus and the real bridge are in the rendered harness)');
+// Settings shows each saved option with the panel's own sentence.
+{
+  const read = path => readFileSync(new URL(`../apps/research-ui/${path}`, import.meta.url), 'utf8');
+  const swift = read('macos/LiveSessionOptions.swift');
+  const start = swift.indexOf('static let details');
+  const table = swift.slice(start, swift.indexOf('\n  ]\n', start)).replace(/"\n\s*\+ "/g, '');
+  const settings = Object.fromEntries([...table.matchAll(/^ {4}"(\w+)": "(.*)",$/gm)].map(([, key, words]) => [key, words]));
+  const saved = [...swift.matchAll(/^ {4}\("(\w+)", \\\.\w+, "REB_/gm)].map(([, key]) => key).filter(key => key !== 'fresh_profile');
+  assert.deepEqual(Object.keys(settings).sort(), saved.sort(), 'Settings explains every saved option');
+  const source = read('session_panel.js');
+  for (const [key, words] of Object.entries(settings)) {
+    assert(source.includes(`key: '${key}'`) && source.includes(`detail: '${words}'`), `Settings and the start panel say the same of ${key}`);
+  }
+}
+
 console.log('PASS session panel options: the profile choice with the research profile folder as text, Advanced options collapsed '
   + 'with a changed count, native values and defaults, the promise-stack dependency, Canvas images only for Content, every option sent '
   + 'with Start, and an ended session with Review Session and Start Again, neutral when the researcher ended it (offline DOM model)');

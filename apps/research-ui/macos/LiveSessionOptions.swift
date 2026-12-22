@@ -10,6 +10,10 @@ struct LiveSessionOptions: Equatable {
   // A new, empty browser profile for one session instead of the persistent
   // research profile.
   var freshProfile = false
+  // Shields' filter lists, from the prepared folder named default
+  // (docs/development/brave-filter-lists.md). Off unless chosen, and like Fresh
+  // profile a choice for this app run: they change what the pages load.
+  var shieldsLists = false
   var requestStacks = true
   // Promise registration stacks, off by default for their cost; they need
   // request stacks (protocol/native-network-v3.md, Promise registrations).
@@ -58,6 +62,7 @@ struct LiveSessionOptions: Equatable {
   // recording is held the same way for the same reason (REB_COMPLETE_RECORDING).
   private static let fields: [(key: String, path: WritableKeyPath<LiveSessionOptions, Bool>, seed: String?, title: String)] = [
     ("fresh_profile", \.freshProfile, "REB_FRESH_PROFILE", "Fresh profile"),
+    ("shields_lists", \.shieldsLists, nil, "Shields filter lists"),
     ("request_stacks", \.requestStacks, "REB_NATIVE_REQUEST_STACKS", "Request stacks"),
     ("promise_stacks", \.promiseStacks, "REB_NATIVE_PROMISE_STACKS", "Promise stacks"),
     ("wasm_dispatch", \.wasmDispatch, "REB_NATIVE_WASM_DISPATCH", "Wasm dispatch sampling"),
@@ -187,8 +192,9 @@ struct LiveSessionOptions: Equatable {
   // environment holds it, which the panel shows without naming the switch.
   var panelState: [String: Any] { panelState(held: []) }
 
-  // `saved` false marks a per-session choice (Fresh profile, the pausing
-  // debugger), which an open panel keeps when Settings sends new defaults.
+  // `saved` false marks a choice that is not saved (Fresh profile, the filter
+  // lists, the experiments), which an open panel keeps when Settings sends new
+  // defaults.
   func panelState(held: Set<String>) -> [String: Any] {
     let saved = Set(Self.savedFields.map(\.key))
     return Dictionary(uniqueKeysWithValues: Self.fields.map {
@@ -235,12 +241,13 @@ struct LiveSessionOptions: Equatable {
     return options
   }
 
-  // Fresh profile is a choice for this app run and the two experiments for one
-  // session, so none is saved. Saved, the first would start every later run's
-  // automatic session signed out, and the others would turn an experiment on
-  // with no panel on screen to show it was chosen (SAFETY.md).
+  // Fresh profile and the filter lists are choices for this app run and the two
+  // experiments for one session, so none is saved. Saved, the first would start
+  // every later run's automatic session signed out, and the others would block
+  // scripts or turn an experiment on with no panel on screen to show it was
+  // chosen (SAFETY.md).
   private static let savedFields = fields.filter {
-    !["fresh_profile", "native_debugger", "complete_recording"].contains($0.key)
+    !["fresh_profile", "shields_lists", "native_debugger", "complete_recording"].contains($0.key)
   }
 
   var stored: [String: Bool] {

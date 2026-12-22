@@ -91,6 +91,7 @@ fn instructions_name_only_real_tools() {
         "browser_internal",
         "extension_traffic",
         "fresh_profile",
+        "shields_lists",
         "promise_stacks",
         "native_debugger",
         "complete_recording",

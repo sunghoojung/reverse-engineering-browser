@@ -144,10 +144,17 @@ fi
 # that is not blocked, so the session is not shown as ready until then.
 if [[ "${shields_lists_state:-off}" == loading ]]; then
   shields_lists_state=not_confirmed
-  shields_lists_deadline=$((SECONDS + 30))
-  while ((SECONDS < shields_lists_deadline)) && kill -0 "${brave_pid}" 2>/dev/null; do
+  # Brave compiles them within a second (brave-filter-lists.md); the rest is
+  # slack for a loaded Mac. The app gives up on a start after 60 seconds, so
+  # whatever the launch waited for before (SECONDS counts from its start), this
+  # ends by second 50 and the session opens with the lists not confirmed.
+  shields_lists_deadline=$((SECONDS + 30 < 50 ? SECONDS + 30 : 50))
+  while :; do
     if [[ -s "${profile_path}/Default/adblock_cache/engine0.dat" ]]; then
       shields_lists_state=loaded
+      break
+    fi
+    if ((SECONDS >= shields_lists_deadline)) || ! kill -0 "${brave_pid}" 2>/dev/null; then
       break
     fi
     sleep 0.1

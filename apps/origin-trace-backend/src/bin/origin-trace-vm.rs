@@ -4,9 +4,9 @@ use std::path::PathBuf;
 #[derive(Parser)]
 #[command(about = "Analyze captured JavaScript and WebAssembly for VM candidates")]
 struct Options {
-    #[arg(long, required_unless_present = "prepare")]
+    #[arg(long, required_unless_present_any = ["prepare", "check_filter_catalog"])]
     artifacts: Option<PathBuf>,
-    #[arg(long, required_unless_present = "prepare")]
+    #[arg(long, required_unless_present_any = ["prepare", "check_filter_catalog"])]
     events: Option<PathBuf>,
     #[arg(long)]
     output: Option<PathBuf>,
@@ -16,10 +16,23 @@ struct Options {
     prepare: Option<NativeProbeFile>,
     #[arg(long, requires = "prepare")]
     input: Option<PathBuf>,
+    /// Instead of analyzing, exit 0 when Brave's catalog of filter lists
+    /// enables --filter-list. The live session launcher uses this.
+    #[arg(long, value_name = "FILE", requires = "filter_list", conflicts_with_all = ["artifacts", "events", "prepare"])]
+    check_filter_catalog: Option<PathBuf>,
+    #[arg(long, value_name = "COMPONENT", requires = "check_filter_catalog")]
+    filter_list: Option<String>,
 }
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     origin_trace_backend::javascript_worker_entry();
     let options = Options::parse();
+    if let (Some(catalog), Some(component)) = (&options.check_filter_catalog, &options.filter_list)
+    {
+        if !origin_trace_backend::filter_catalog::enables(catalog, component)? {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     if let (Some(kind), Some(input), Some(output)) =
         (options.prepare, &options.input, &options.output)
     {
@@ -31,7 +44,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let (Some(artifacts), Some(events)) = (&options.artifacts, &options.events) else {
-        unreachable!("clap requires both without --prepare");
+        unreachable!("clap requires both without --prepare or --check-filter-catalog");
     };
     let analysis = origin_trace_backend::vm::store_analysis(artifacts, events)?;
     // Copied as a stream: a long session's document is larger than memory.

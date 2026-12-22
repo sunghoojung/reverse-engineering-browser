@@ -613,8 +613,8 @@ returns 409 `dependency_unavailable` for these actions.
 `guest_adapter`, `js_dispatch_sites`, `quiet`, `category_mask`,
 `duration_seconds`, `localhost_only`, `canvas_images`, `request_content`,
 `request_stacks`, `promise_stacks`, `document_start`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording`,
-`light_recording`, `js_invocation_sites`,
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording`, `light_recording`, `js_invocation_sites`,
 `js_invocation_saved_sites`, `js_invocation_digests`, `confirm_sensitive_capture`,
 `publish_canonical_endpoint`, `brave_binary`, `timeout_seconds`,
 `wasm_every_record`, `wasm_samples_per_function`,
@@ -631,8 +631,8 @@ the Origin Trace app's default, and `false` turns it off: `wasm_dispatch` and
 `document_start` are on; with the consent, `request_content` (bits 256 and
 1024), `canvas_images` (bits 1 and 1024) and, with named sites and request
 content, `js_invocation_digests` are on; `promise_stacks`, `browser_internal`,
-`extension_traffic`, `fresh_profile`, `native_debugger`, `complete_recording` and
-`light_recording` are off. A switch
+`extension_traffic`, `fresh_profile`, `shields_lists`, `native_debugger`,
+`complete_recording` and `light_recording` are off. A switch
 whose bits the mask lacks stays off, except that both recordings are refused with a mask that
 lacks any category. `duration_seconds` left unset runs the session until it is
 ended. Sessions use one persistent agent research profile,
@@ -658,6 +658,7 @@ agent session.
 | `browser_internal` | `REB_CAPTURE_BROWSER_INTERNAL=1` | Records requests of browser pages such as `brave://settings` and DevTools, which are otherwise counted and not recorded. |
 | `extension_traffic` | `REB_CAPTURE_EXTENSION_TRAFFIC=1` | Records requests of extension workers, which are otherwise counted and not recorded. |
 | `fresh_profile` | `REB_FRESH_PROFILE=1` | A new, empty browser profile for this session, in its session folder, instead of the shared agent research profile. |
+| `shields_lists` | `REB_BRAVE_COMPONENTS` | Shields' filter lists, from the folder of this name under `~/.config/origin-trace/shields-lists`. A name of 1 to 64 letters, digits, `.`, `_` or `-` that starts with a letter or digit, never a path, so that a start can only use lists the researcher put there; the folder must not be a link. The launcher refuses one without the catalog, the default list, or a catalog that enables it. Not with `localhost_only`. With lists, blocked scripts do not run and Brave runs scripts of its own in pages ([filter lists](../docs/development/brave-filter-lists.md)). |
 | `native_debugger` | `REB_NATIVE_DEBUGGER=1` | The pausing debugger experiment: Brave gets `--reb-native-debugger` with a socket in a fresh 0700 directory and the backend `--native-debugger-socket`. Arms nothing: a document can stop only after a confirmed `select_document`, and `native_debugger_action` still needs `--allow-effects`. Pausing changes the page's timing and the page can detect it. Never for passive observation ([SAFETY.md](../SAFETY.md)). |
 | `complete_recording` | `REB_COMPLETE_RECORDING=1` | The complete recording experiment: Brave gets `--reb-complete-recording`, and the session keeps request content, request stacks and every step, and lets a page wait for room instead of dropping a record. It takes no Wasm dispatch samples, because its stream holds every branch (`wasm_sampling` is then `null`); `wasm_dispatch`, `wasm_call_indirect` or `wasm_every_record` set `true` samples as well, keeping every record. It sets `request_content` and `request_stacks`, so asking for it beside one of them `false`, beside sampling with `wasm_every_record` `false`, beside a Wasm count, filter or module allowlist, or beside a `category_mask` other than 4095, is refused with the contradicting name. It needs the consent (`confirm_sensitive_capture`), and a Brave without the recorder (it does not define `--reb-recorder-socket`) refuses the start with a message saying a newer build is needed. The page runs much slower, a script can notice that, and a busy page can fill the disk. Only for a target the researcher owns or is authorized to test, never for passive observation of public pages ([SAFETY.md](../SAFETY.md)). Off unless named; an inherited `REB_COMPLETE_RECORDING` never reaches an agent session. |
 | `light_recording` | `REB_LIGHT_RECORDING=1` | The light recording experiment: the recorder of `complete_recording` stores only what came into the page from outside (V8 flag `--reb-recording-inputs`), so the compilers stay on and no step is written. The recording says which inputs the page got, not what it ran; a later replay is the way to steps, and no replay tool ships yet. It keeps request content, so asking for it beside `request_content: false`, beside `complete_recording`, beside either Wasm sampling switch `true` (sampling keeps Wasm out of the optimizing compiler) or beside a `category_mask` other than 4095 is refused with the contradicting name; left unset, both Wasm sampling switches are off. The same consent, browser requirement, owned-target rule and inheritance rule as `complete_recording` apply, and a Brave whose V8 lacks the flag refuses the start. |
@@ -677,8 +678,8 @@ content and target, and an agent names a sensitive switch `false` when the
 question does not need what it keeps. Named invocation sites are strict:
 `REB_NATIVE_JS_INVOCATION_IF_SUPPORTED` is removed, so a Brave without
 invocation capture refuses the start instead of silently dropping the sites.
-`REB_BRAVE_COMPONENTS` is removed too: no option names Shields' filter lists, so
-an agent session has none.
+An inherited `REB_BRAVE_COMPONENTS` is removed too: only `shields_lists` turns
+Shields' filter lists on for an agent session.
 The start result also has `js_dispatch_sites_left_out`: how many sites of
 `js_dispatch_sites` the launcher left out because this Brave was built before
 handler reads and if ladders could be armed, 0 when none, also without a site

@@ -141,7 +141,7 @@ extension OriginTraceRenderedUITests {
     try await clearSavedSites(ui)
     let focus = { try await ui.json("__rebUiProbe.focusState()") }
     let checked = "Object.fromEntries([...document.querySelectorAll('#session-panel input[id^=\"session-panel-option-\"]')].map(box => [box.id.replace('session-panel-option-', ''), box.checked]))"
-    let advancedKeys = ["request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "native-debugger",
+    let advancedKeys = ["shields-lists", "request-stacks", "promise-stacks", "wasm-dispatch", "wasm-every-record", "ignore-debugger-statements", "native-debugger",
                         "complete-recording", "document-start", "canvas-images", "browser-internal", "extension-traffic"]
     let startFails = { (name: String) in
       try await ui.click("#session-panel-start")
@@ -190,7 +190,8 @@ extension OriginTraceRenderedUITests {
         let after = try await focus()
         XCTAssertEqual(after["id"] as? String, "session-panel-offline", "\(name): the actions follow the options: \(after)")
         let defaults = try await ui.json(checked)
-        XCTAssertEqual(defaults as? [String: Bool], ["fresh-profile": false, "request-stacks": true, "promise-stacks": false, "wasm-dispatch": true,
+        XCTAssertEqual(defaults as? [String: Bool], ["fresh-profile": false, "shields-lists": false,
+          "request-stacks": true, "promise-stacks": false, "wasm-dispatch": true,
           "wasm-every-record": false,
           "ignore-debugger-statements": true, "native-debugger": false, "complete-recording": false, "document-start": true, "canvas-images": true,
           "browser-internal": false, "extension-traffic": false],
@@ -238,8 +239,9 @@ extension OriginTraceRenderedUITests {
       try await ui.click("#session-panel-option-request-stacks")
 
       // Choose: Promise stacks brings request stacks with it, and loses them
-      // with them; Wasm off, browser-internal traffic on, Fresh profile, and
-      // the pausing debugger experiment, which says what pausing does.
+      // with them; Wasm off, browser-internal traffic on, Fresh profile, the
+      // filter lists of Shields, and the pausing debugger experiment, which says
+      // what pausing does.
       try await ui.click("#session-panel-option-request-stacks")
       try await ui.click("#session-panel-option-promise-stacks")
       var chosen = try await ui.json(checked)
@@ -247,13 +249,14 @@ extension OriginTraceRenderedUITests {
       try await ui.click("#session-panel-option-request-stacks")
       chosen = try await ui.json(checked)
       XCTAssertEqual(chosen["promise-stacks"] as? Bool, false, "request stacks off takes Promise stacks with them: \(chosen)")
-      for key in ["request-stacks", "promise-stacks", "wasm-dispatch", "browser-internal", "native-debugger", "fresh-profile"] {
+      for key in ["request-stacks", "promise-stacks", "wasm-dispatch", "browser-internal", "native-debugger", "fresh-profile", "shields-lists"] {
         try await ui.click("#session-panel-option-\(key)")
       }
       let count = try await ui.value("document.querySelector('#session-panel-advanced').innerText") as? String ?? ""
-      XCTAssertTrue(count.contains("4 changed"), "the toggle counts the changed options: \(count)")
+      XCTAssertTrue(count.contains("5 changed"), "the toggle counts the changed options: \(count)")
       let fresh = try await panelText(ui)
       XCTAssertTrue(fresh.contains("The research profile is left as it is"), "Fresh profile says what it leaves: \(fresh)")
+      XCTAssertTrue(fresh.contains("Shields filter lists") && fresh.contains("Blocked scripts do not run"), "the filter lists say what they change: \(fresh)")
       XCTAssertTrue(fresh.contains("Pausing debugger (experiment)") && fresh.contains("the page can detect it")
         && fresh.contains("never for passive observation"), "the experiment says what pausing does: \(fresh)")
       XCTAssertTrue(fresh.contains("Complete recording (experiment)") && fresh.contains("a script can notice that")
@@ -264,8 +267,9 @@ extension OriginTraceRenderedUITests {
       try await ui.click("#session-panel .session-panel-mode[data-mode='metadata']")
       try await startFails("chosen")
 
-      // Saved for the next app run as chosen, except Fresh profile, which is
-      // for this run only: a later run's automatic session keeps the sign-ins.
+      // Saved for the next app run as chosen, except Fresh profile and the
+      // filter lists, which are for this run only: a later run's automatic
+      // session keeps the sign-ins and loads what the page asks for.
       // The pausing debugger experiment is never saved.
       let saved = try JSONSerialization.jsonObject(with: Data(contentsOf: URL(fileURLWithPath: expected.sessionPreferences))) as? [String: Any]
       XCTAssertEqual(saved?["version"] as? Int, 1, "\(String(describing: saved))")
@@ -289,10 +293,11 @@ extension OriginTraceRenderedUITests {
       let heldAdvanced = try await ui.json(checked)
       XCTAssertEqual(heldAdvanced["native-debugger"] as? Bool, false,
         "the pausing debugger experiment held only for the session it was chosen for: \(heldAdvanced)")
+      XCTAssertEqual(heldAdvanced["shields-lists"] as? Bool, true, "the filter lists stay chosen for this app run: \(heldAdvanced)")
 
       // The defaults again, saved, for the tests that follow.
       try await ui.click("#session-panel .session-panel-mode[data-mode='content']")
-      for key in ["promise-stacks", "wasm-dispatch", "browser-internal", "fresh-profile"] {
+      for key in ["promise-stacks", "wasm-dispatch", "browser-internal", "fresh-profile", "shields-lists"] {
         try await ui.click("#session-panel-option-\(key)")
       }
       try await startFails("defaults")

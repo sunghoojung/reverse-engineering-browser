@@ -14,8 +14,8 @@ final class SettingsCapturePane: SettingsPane {
     section("Capture defaults",
       "What a session started at launch uses, and what New Live Session's start panel starts from and saves back. "
         + "An environment variable named below, when Origin Trace is opened with it, holds that option for the app "
-        + "run. Fresh profile, the pausing debugger and complete recording are chosen in the start panel, for one "
-        + "session, and never saved.")
+        + "run. Fresh profile, Shields filter lists, the pausing debugger and complete recording are chosen in the "
+        + "start panel and never saved.")
     add(Self.label("Capture mode", color: .labelColor, bold: true))
     for (mode, id) in [(LiveCaptureMode.content, "settings-mode-content"), (.metadata, "settings-mode-metadata")] {
       let button = Self.radio(mode.title, id: id)

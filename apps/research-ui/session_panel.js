@@ -129,6 +129,8 @@
   // `needs` names an option this one depends on; `content` marks one only a
   // Content session uses.
   const ADVANCED = [
+    {key: 'shields_lists', name: 'Shields filter lists',
+      detail: 'Block what an ordinary Brave blocks, with the lists prepared in ~/.config/origin-trace/shields-lists/default. Blocked scripts do not run, and Brave runs scripts of its own in pages.'},
     {key: 'request_stacks', name: 'Request stacks', detail: 'Record the JavaScript stack that started each request.'},
     {key: 'promise_stacks', name: 'Promise stacks', needs: 'request_stacks',
       detail: 'Also record where each promise a request awaited was created. Slower; turns on request stacks.'},
@@ -563,17 +565,39 @@
   }
   sharingLabel?.addEventListener('click', () => { ask('openSettings').catch(() => {}); });
 
-  // A complete recording is labeled for the whole session, as the pausing
-  // debugger is (SAFETY.md). The label reads the session context, which
-  // reports only what the launcher gave a Brave that defines the switch, so it
-  // never claims a mode the session lacks. A window that is not a live session
-  // shows nothing and asks nothing; one that cannot be answered yet asks again
-  // a few times, since the backend may still be starting.
+  // What the session context says the session runs with: a recording, labeled
+  // for the whole session as the pausing debugger is (SAFETY.md), and Shields'
+  // filter lists, which change what the pages loaded. The context reports only
+  // what the launcher gave Brave, so no label claims what the session lacks. A
+  // window that is not a session shows nothing and asks nothing; one that
+  // cannot be answered yet asks again a few times, since the backend may still
+  // be starting.
   const completeLabel = document.getElementById('session-complete');
   const COMPLETE_TITLE = 'This session is a complete recording: it keeps request content, request stacks and every step, and lets the page wait for room instead of dropping records. '
     + 'The page runs much slower, a script can notice that, and a recording can use many gigabytes of disk. Only for a page you own or may test.';
   const LIGHT_TITLE = 'This session is a light recording: it stores what comes in from outside the page’s code and not the steps the code takes, which a replay adds later. '
     + 'It keeps request content, a script can time calls into the browser, and the page may wait for the recorder. Only for a page you own or may test.';
+  const listsLabel = document.getElementById('session-lists');
+  const LISTS_ON = 'Blocked scripts do not run, and Brave changes pages and runs scripts of its own in them, which are stored like the page’s own.';
+  function renderLists(lists) {
+    if (!listsLabel) return;
+    const version = String(lists?.default_list_version ?? '');
+    // A session with no such record is not said to be off.
+    const shown = {
+      off: ['off', 'off', 'No Shields filter lists, so scripts an ordinary Brave would block ran and are recorded.'],
+      loaded: ['on', version, `Brave compiled the lists, default list ${version}. ${LISTS_ON}`],
+      loading: ['unconfirmed', 'not confirmed', 'Brave was given the lists and did not report compiling them, so whether Shields blocks is not known.'],
+    };
+    shown.not_confirmed = shown.loading;
+    const found = Object.hasOwn(shown, lists?.state) ? shown[lists.state] : null;
+    listsLabel.hidden = !found;
+    if (!found) return;
+    const [state, value, title] = found;
+    listsLabel.dataset.state = state;
+    listsLabel.textContent = `Filter lists ${value}`;
+    listsLabel.title = title;
+    listsLabel.setAttribute('aria-label', `${listsLabel.textContent}. ${title}`);
+  }
   async function readCompleteRecording(attempt = 0) {
     if (!completeLabel || typeof fetch !== 'function' || !/^https?:$/.test(globalThis.location?.protocol ?? '')) return;
     let context = null;
@@ -587,6 +611,7 @@
       if (attempt < 4) setTimeout(() => readCompleteRecording(attempt + 1), 2000);
       return;
     }
+    renderLists(context.capture_options?.shields_lists);
     const light = context.capture_options?.light_recording === true;
     const on = light || context.capture_options?.complete_recording === true;
     completeLabel.hidden = !on;

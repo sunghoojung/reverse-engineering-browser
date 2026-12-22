@@ -8,6 +8,44 @@ use std::{
     process::{Command, Stdio},
 };
 
+/// shields_lists names one folder under the researcher's own, which is what the
+/// launcher is given instead of anything the environment holds. A link there is
+/// not followed out of it.
+#[cfg(unix)]
+#[test]
+fn shields_lists_name_a_prepared_folder() {
+    let fixture = AgentFixture::new();
+    let mut mcp = fixture.mcp();
+    let root = fixture.home().join(".config/origin-trace/shields-lists");
+    std::fs::create_dir_all(root.join("mine")).unwrap();
+    std::os::unix::fs::symlink(fixture.root.path(), root.join("linked")).unwrap();
+    let mut call = |arguments: Value| {
+        mcp.request(
+            "tools/call",
+            json!({"name": "start_live_session", "arguments": arguments}),
+        )
+    };
+    let refused = call(json!({"shields_lists": "linked"}));
+    assert!(tool_text(&refused).contains("linked is not a folder"));
+    let refused = call(json!({"shields_lists": "mine", "localhost_only": true}));
+    assert!(tool_text(&refused).contains("localhost_only takes no filter lists"));
+    let started = call(json!({"shields_lists": "mine", "timeout_seconds": 30}));
+    assert_eq!(
+        started["result"]["isError"],
+        false,
+        "{}",
+        tool_text(&started)
+    );
+    assert_eq!(
+        started["result"]["structuredContent"]["options"]["shields_lists"],
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(fixture.session("4242").join("lists")).unwrap(),
+        format!("{}\n", root.join("mine").display())
+    );
+}
+
 /// Request content, document-start permission, invocation sites and value
 /// digests reach an agent session exactly as its start names them, false
 /// included, and each is shown in the result, the launch log and the session
@@ -70,6 +108,14 @@ fn agent_session_options_are_named_never_inherited() {
             "Unknown argument: response_media",
         ),
         (json!({"duration_seconds": 59}), "duration_seconds"),
+        // A name under the researcher's folder, never a path of the agent's.
+        (json!({"shields_lists": "/tmp/lists"}), "/shields_lists"),
+        (json!({"shields_lists": ".."}), "/shields_lists"),
+        (json!({"shields_lists": "a/b"}), "/shields_lists"),
+        (
+            json!({"shields_lists": "absent"}),
+            "shields-lists/absent is not a folder",
+        ),
         (
             json!({"request_stacks": true, "category_mask": 256}),
             "request_stacks needs Network and Artifact",

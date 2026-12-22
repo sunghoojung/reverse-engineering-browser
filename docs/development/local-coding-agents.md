@@ -159,7 +159,8 @@ sending a request. `start_live_session` takes named capture options (`url`,
 `js_invocation_saved_sites`, `js_invocation_digests` and others; an option left
 unset takes the Origin Trace app's default, request content and Canvas images
 included, `false` turns one off, and none is inherited from the environment; no
-option turns on [Shields' filter lists](brave-filter-lists.md), so a session has none),
+setting of the environment turns on [Shields' filter lists](brave-filter-lists.md):
+only `shields_lists`, the name of a folder the researcher prepared),
 starts the same launcher as `make live`
 with an Origin Trace window, and moves this connection to that exact session.
 `get_session_context` then reports the session's `capture_options`, and

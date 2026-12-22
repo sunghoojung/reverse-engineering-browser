@@ -387,8 +387,9 @@ See the [capability boundary and acceptance gates](../../../../../../protocol/vm
 The VM category also permits snapshots, from 32 bytes and with no maximum, of
 runtime-created `ArrayBuffer`, `Uint8Array`, `Uint16Array`, and `Uint32Array`
 data. The V8 hook uses an embedder callback and never wraps JavaScript
-constructors. At most 64 snapshots are submitted per renderer and 1024 per
-browser session, one for each content of a script; all bytes use the existing
+constructors. Snapshots have no count limit, one for each content of a script;
+the buffers waiting for one task checkpoint are bounded by 256 MiB of what they
+keep alive (`common/native_runtime_snapshot_queue.h`), and all bytes use the existing
 bounded artifact transfer queue.
 
 Native JavaScript dispatch observations (`js_dispatch_observation`, event 21)

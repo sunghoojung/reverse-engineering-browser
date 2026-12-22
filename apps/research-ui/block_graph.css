@@ -58,7 +58,7 @@
 .block-graph-evidence { flex: 0 0 auto; color: var(--accent); font: 11px var(--mono); }
 .block-graph-engine-run { flex: 0 0 auto; color: var(--muted); font: 11px var(--sans); white-space: nowrap; }
 .block-graph-engine-run[hidden], .block-graph-triskel[hidden] { display: none; }
-.block-graph-tools { flex: 0 0 auto; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; margin-left: auto; }
+.block-graph-tools { flex: 0 1 auto; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: center; gap: 4px; margin-left: auto; }
 .block-graph-tool[aria-pressed="true"] { border-color: color-mix(in srgb, var(--accent) 55%, var(--line)); background: var(--accent-soft); color: var(--text); }
 .block-graph-zoom-bar { display: flex; align-items: center; gap: 2px; }
 .block-graph-zoom-bar[hidden], .block-graph-key-toggle[hidden] { display: none !important; }

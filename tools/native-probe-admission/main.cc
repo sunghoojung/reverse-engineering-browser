@@ -359,22 +359,34 @@ void RuntimeCreatorAdmission() {
   assert(reb::mojom::NativeProbeHost::artifacts == before);
   assert(sink.RuntimeScriptSourceNeeded(7, 9));
   assert(Drain(queue) == reb::kNativeProbeQueueCapacity);
-  // No refused capture counts as sent, so the first admitted one is.
-  constexpr std::size_t kSnapshots = reb::kRuntimeTypedArrayMaxSnapshots;
+  // No refused capture counts as sent, so the first admitted one is. Far more
+  // distinct contents than any earlier count limit all go.
+  constexpr std::size_t kSnapshots = 2000;
   for (std::size_t index = 0; index < kSnapshots; ++index) {
     bytes[0] = static_cast<std::uint8_t>(index);
+    bytes[1] = static_cast<std::uint8_t>(index >> 8U);
     sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
     assert(One(queue).header.type == reb::NativeProbeType::kApiCall);
   }
   assert(reb::mojom::NativeProbeHost::artifacts == before + kSnapshots);
   assert(!sink.RuntimeScriptSourceNeeded(7, 9));
-  bytes[0] = 255;
-  sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
-  assert(One(queue).header.type == reb::NativeProbeType::kArtifactCaptureFailed);
+  // Every one of them is remembered, so no repeat is sent.
+  for (std::size_t index = 0; index < kSnapshots; ++index) {
+    bytes[0] = static_cast<std::uint8_t>(index);
+    bytes[1] = static_cast<std::uint8_t>(index >> 8U);
+    sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
+  }
+  assert(Drain(queue) == 0);
   assert(reb::mojom::NativeProbeHost::artifacts == before + kSnapshots);
+  // A new configuration remembers none of them.
+  Configure(queue, 43);
+  assert(sink.RuntimeScriptSourceNeeded(7, 9));
+  sink.CaptureRuntimeTypedArray(7, 8, "fixture://owned/vm.js", bytes, script);
+  assert(One(queue).header.type == reb::NativeProbeType::kApiCall);
+  assert(reb::mojom::NativeProbeHost::artifacts == before + kSnapshots + 1);
   transport.Disable();
   std::cout << "PASS runtime artifact requires creator admission; full-ring retries preserve "
-               "source and snapshot budgets\n";
+               "source; 2000 distinct buffers sent once each and forgotten on reconfiguration\n";
 }
 
 void RuntimeScriptProvenance() {
@@ -500,17 +512,14 @@ void RuntimeKeepList() {
   // Same numeric script in another context is not the observed script.
   sink.CaptureRuntimeTypedArray(99, 8, "fixture://owned/script.js", bytes, script);
   assert(Drain(queue) == 0);
-  for (std::size_t i = 5; i < reb::kRuntimeTypedArrayMaxSnapshots; ++i) {
+  const std::size_t sent = 5;
+  for (std::size_t i = sent; i < 2000; ++i) {
     bytes[0] = static_cast<std::uint8_t>(i);
+    bytes[1] = static_cast<std::uint8_t>(i >> 8U);
     capture(256);
   }
-  assert(Drain(queue) == reb::kRuntimeTypedArrayMaxSnapshots - 5);
-  bytes[0] = 255;
-  capture(256);
-  const auto limited = One(queue);
-  assert(std::string(reinterpret_cast<const char*>(limited.inline_payload.data()),
-                     limited.header.payload_size) == "runtime_typed_array_session_limit");
-  assert(reb::mojom::NativeProbeHost::artifacts == before + reb::kRuntimeTypedArrayMaxSnapshots);
+  assert(Drain(queue) == 2000 - sent);
+  assert(reb::mojom::NativeProbeHost::artifacts == before + 2000);
   Configure(queue, 43);
   assert(
       !sink.RegisterRuntimeScriptObservation(generation, 7, 14, Observation::kStaticDispatchLoop));
@@ -558,8 +567,7 @@ void RuntimeKeepList() {
     sink.CaptureRuntimeTypedArray(7, 8, browser_owned, bytes, script);
     assert(captured_runtime_url.empty());
   }
-  // Repeat checks hash only so much content. Past that a repeat is sent again
-  // and spends a snapshot, so the session limit still ends the work.
+  // However much content a thread has hashed, a repeat is not sent again.
   const std::vector<std::uint8_t> large(64U * 1024U * 1024U);
   const auto sends_large = [&] {
     captured_runtime_url.clear();
@@ -567,23 +575,17 @@ void RuntimeKeepList() {
     return !captured_runtime_url.empty();
   };
   assert(sends_large());
-  assert(!sends_large());
-  assert(!sends_large());
-  assert(sends_large());
-  sink.ReleaseArtifactCredit(2 * large.size());
+  for (unsigned i = 0; i < 6; ++i)
+    assert(!sends_large());
+  sink.ReleaseArtifactCredit(large.size());
   const auto active_generation = sink.RuntimeCaptureGeneration();
-  for (std::uint64_t i = 1; i <= 64; ++i) {
-    assert(sink.RegisterRuntimeScriptObservation(active_generation, 7, i,
-                                                 Observation::kStaticDispatchLoop));
-  }
-  assert(!sink.RegisterRuntimeScriptObservation(active_generation, 7, 65,
-                                                Observation::kStaticDispatchLoop));
   transport.Disable();
   assert(sink.RuntimeCaptureGeneration() == 0);
   assert(!sink.RegisterRuntimeScriptObservation(active_generation, 7, 1,
                                                 Observation::kCapturedVmCandidate));
-  std::cout << "PASS runtime keep-list three rows, floor, repeats, cap, exact scope, stale "
-               "observations and sanitized URL\n";
+  std::cout
+      << "PASS runtime keep-list three rows, floor, repeats, no count cap, exact scope, stale "
+         "observations and sanitized URL\n";
 }
 
 reb::RuntimeBufferFrameFact Fact(const bool builtin,
@@ -835,39 +837,43 @@ void RuntimeSourceFeed() {
     assert(!sink.NoteRuntimeScriptSource(fresh, 7, id, closed));
     assert(sink.RuntimeScriptSourceNoted(fresh, 7, id));
     assert(!sink.RuntimeScriptNoteAccepts(fresh, 7, id));
-    // A retained negative never reconverts or rescans, nor spends scan budget.
+    // A retained negative never reconverts or rescans.
     for (unsigned repeat = 0; repeat < 8; ++repeat) {
       assert(!sink.NoteRuntimeScriptSource(fresh, 7, id, regex_bytes));
     }
   }
-  // A later real VM must not be starved by the first 64 unrelated scripts.
-  assert(sink.RuntimeScriptNoteAccepts(fresh, 7, 65));
-  assert(sink.NoteRuntimeScriptSource(fresh, 7, 65, regex_bytes));
-  assert(sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 65, false));
-  assert(!sink.RuntimeScriptSourceNoted(fresh, 7, 1));
-  for (std::uint64_t id = 66; id <= 256; ++id) {
+  // A later real VM is classified however many scripts came before it, and no
+  // earlier answer is forgotten.
+  for (std::uint64_t id = 65; id <= 2000; ++id) {
     assert(sink.RuntimeScriptNoteAccepts(fresh, 7, id));
     assert(!sink.NoteRuntimeScriptSource(fresh, 7, id, closed));
   }
-  assert(sink.RuntimeScriptSourceNoted(fresh, 7, 65));
-  assert(sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 65, false));
-  // Neither a new script nor an evicted negative can bypass the work budget.
-  for (const std::uint64_t id : {1U, 257U}) {
-    assert(!sink.RuntimeScriptNoteAccepts(fresh, 7, id));
-    assert(!sink.NoteRuntimeScriptSource(fresh, 7, id, regex_bytes));
-    assert(!sink.RuntimeScriptSourceNoted(fresh, 7, id));
+  assert(sink.RuntimeScriptNoteAccepts(fresh, 7, 2001));
+  assert(sink.NoteRuntimeScriptSource(fresh, 7, 2001, regex_bytes));
+  assert(sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 2001, false));
+  assert(sink.RuntimeScriptSourceNoted(fresh, 7, 1));
+  assert(Drain(queue) == 0);
+  // The table is bounded by memory. Past it a new script is named, not guessed.
+  for (std::uint64_t id = 2002; id <= reb::kRuntimeObservedScripts; ++id) {
+    assert(sink.RegisterRuntimeScriptObservation(
+        fresh, 7, id, reb::NativeRuntimeScriptObservation::kStaticDispatchLoop));
   }
+  const std::uint64_t past = reb::kRuntimeObservedScripts + 1U;
+  assert(!sink.RuntimeScriptNoteAccepts(fresh, 7, past));
+  assert(!sink.NoteRuntimeScriptSource(fresh, 7, past, regex_bytes));
+  assert(!sink.RegisterRuntimeScriptObservation(
+      fresh, 7, past, reb::NativeRuntimeScriptObservation::kCapturedVmCandidate));
   Fill(queue);
-  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 257, false));
+  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past, false));
   assert(queue.DroppedCount() == 1);
   assert(Drain(queue) == reb::kNativeProbeQueueCapacity);
-  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 257, false));
+  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past, false));
   const auto missed = One(queue);
   assert(missed.header.type == reb::NativeProbeType::kArtifactCaptureFailed);
   assert(payload(missed) == "runtime_script_classification_limit");
-  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 258, false));
+  assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, past + 1U, false));
   assert(Drain(queue) == 0);
-  // A known negative is distinct from an unexamined script after exhaustion.
+  // A known negative is distinct from a script the table had no room for.
   assert(!sink.RuntimeBufferHasSignal(fresh, 7, 8, 32, 256, false));
   assert(payload(One(queue)) == "runtime_buffer_no_vm_signal");
 
@@ -881,35 +887,96 @@ void RuntimeSourceFeed() {
   assert(!sink.RuntimeScriptSourceNoted(reset, 7, 65));
   assert(!sink.RuntimeBufferHasSignal(reset, 99, 8, 32, 257, false));
   assert(payload(One(queue)) == "runtime_script_classification_unavailable");
-  // Trusted observations stay pinned even when every table entry is positive.
-  for (std::uint64_t id = 1; id <= 63; ++id) {
-    assert(sink.RegisterRuntimeScriptObservation(
-        reset, 7, id, reb::NativeRuntimeScriptObservation::kCapturedVmCandidate));
-  }
-  assert(!sink.RuntimeScriptNoteAccepts(reset, 7, 258));
-  assert(!sink.NoteRuntimeScriptSource(reset, 7, 258, regex_bytes));
-  assert(!sink.RuntimeBufferHasSignal(reset, 7, 8, 32, 258, false));
-  assert(payload(One(queue)) == "runtime_script_classification_limit");
-  assert(sink.RuntimeBufferHasSignal(reset, 7, 8, 32, 257, false));
   assert(reb::mojom::NativeProbeHost::artifacts == before + 7);
   std::cout << "PASS runtime source feed: valid regex/division, late VM admission, pinned signals, "
-               "bounded scans, generation reset and explicit omissions\n";
+               "a byte-bounded script table, generation reset and explicit omissions\n";
+}
+
+struct Snapshot {
+  std::uint64_t generation;
+  std::uint64_t allocator_script;
+  std::shared_ptr<std::array<std::uint8_t, 32>> bytes;
+  bool detached = false;
+};
+
+void RuntimeCheckpointBytes(NativeProbeQueue& events, const std::uint64_t current) {
+  using Queue = reb::NativeRuntimeSnapshotQueue<Snapshot>;
+  constexpr std::size_t kBound = Queue::kMaxRetainedBytes;
+  constexpr std::size_t kEntry = Queue::kEntryChargeBytes;
+  const auto before = allocations.load();
+  Queue pending;
+  assert(!pending.Contains(1, [](const Snapshot&) { return true; }));
+  assert(pending.CanRetain({1, kBound, 1, 1}) && allocations == before);
+  const auto live = std::make_shared<std::array<std::uint8_t, 32>>();
+  const auto push = [&](const std::uint64_t script, const reb::NativeRuntimeSnapshotCharge& charge,
+                        const bool detached = false) {
+    return pending.Push({current, script, live, detached}, charge, script);
+  };
+  // A buffer and a source that many entries keep alive are charged once.
+  assert(push(1, {0x1000, 4096, 9, 100}));
+  assert(push(2, {0x1000, 4096, 9, 100}));
+  assert(pending.retained_bytes() == 2 * kEntry + 4096 + 100);
+  assert(pending.Contains(2, [](const Snapshot& item) { return item.allocator_script == 2; }));
+  assert(!pending.Contains(3, [](const Snapshot&) { return true; }));
+  pending.Drain([](Snapshot) {});
+  assert(!pending.Contains(2, [](const Snapshot&) { return true; }));
+  // Tiny buffers are bounded by the charge of each entry.
+  std::uint64_t tiny = 0;
+  while (push(tiny + 1, {0, 32, 0, 0}))
+    ++tiny;
+  assert(tiny == kBound / (kEntry + 32) && pending.retained_bytes() <= kBound);
+  pending.Drain([](Snapshot) {});
+  // Large buffers reach the bound first. The refusal is named, and room comes
+  // back once entries are read or dropped.
+  constexpr std::size_t kQuarter = kBound / 4;
+  for (std::uintptr_t i = 1; i <= 3; ++i)
+    assert(push(i, {i, kQuarter, 9, 100}, i == 1));
+  assert(!push(4, {4, kQuarter, 9, 100}));
+  sink.RecordRuntimeBufferOmission(current, 8, "runtime_buffer_checkpoint_limit");
+  const auto refused = One(events);
+  assert(refused.header.type == reb::NativeProbeType::kArtifactCaptureFailed);
+  assert(std::string_view(reinterpret_cast<const char*>(refused.inline_payload.data()),
+                          refused.header.payload_size) == "runtime_buffer_checkpoint_limit");
+  // Another view of a held buffer still fits.
+  assert(push(5, {2, kQuarter, 9, 100}));
+  // Growing a Wasm memory empties every earlier view of it. They give back what
+  // they were charged, and only they do.
+  std::size_t dead = 0;
+  pending.DrainIf([](const Snapshot& item) { return item.detached; },
+                  [&](Snapshot item) {
+                    assert(item.detached);
+                    ++dead;
+                  });
+  assert(dead == 1 && pending.size() == 3);
+  assert(pending.retained_bytes() == 3 * kEntry + 2 * kQuarter + 100);
+  assert(pending.Contains(5, [](const Snapshot& item) { return item.allocator_script == 5; }));
+  assert(push(4, {4, kQuarter, 9, 100}));
+  std::vector<std::uint64_t> kept;
+  pending.Drain([&](Snapshot item) { kept.push_back(item.allocator_script); });
+  assert((kept == std::vector<std::uint64_t>{2, 3, 5, 4}));
+  // An empty queue holds one buffer of any size, as the artifact credit does,
+  // and other views of it; the bound applies to what else waits.
+  assert(push(1, {1, 2 * kBound, 9, 100}));
+  assert(push(2, {1, 2 * kBound, 9, 100}));
+  assert(!push(3, {2, 2 * kBound, 9, 100}));
+  // The walk for dead entries is asked for at the first refusal, then once for
+  // every size() refusals.
+  unsigned turns = 0;
+  for (unsigned i = 0; i < 10; ++i)
+    turns += pending.TakeReclaimTurn() ? 1U : 0U;
+  assert(turns == 5);
+  pending.Drain([](Snapshot) {});
+  assert(pending.retained_bytes() == 0 && pending.CanRetain({2, 2 * kBound, 9, 100}));
 }
 
 void RuntimeCheckpointQueue() {
-  struct Snapshot {
-    std::uint64_t generation;
-    std::uint64_t allocator_script;
-    std::shared_ptr<std::array<std::uint8_t, 32>> bytes;
-    bool detached = false;
-  };
   reb::NativeRuntimeSnapshotQueue<Snapshot> pending;
   NativeProbeQueue events;
   Configure(events);
   const auto generation = sink.RuntimeCaptureGeneration();
   auto bytes = std::make_shared<std::array<std::uint8_t, 32>>();
   std::weak_ptr<std::array<std::uint8_t, 32>> retained = bytes;
-  assert(pending.Push({generation, 100, bytes}));
+  assert(pending.Push({generation, 100, bytes}, {}));
   // Script A allocated the zero-filled array. Script B writes synchronously;
   // the queued native payload retains A and observes the later byte contents.
   for (std::size_t i = 0; i < bytes->size(); ++i)
@@ -922,7 +989,7 @@ void RuntimeCheckpointQueue() {
     ++copies;
   });
   assert(copies == 1 && pending.size() == 0);
-  assert(pending.Push({generation, 100, bytes}));
+  assert(pending.Push({generation, 100, bytes}, {}));
   transport.Disable();
   pending.Drain([&](Snapshot item) {
     if (item.generation == sink.RuntimeCaptureGeneration())
@@ -931,7 +998,7 @@ void RuntimeCheckpointQueue() {
   assert(copies == 1);
   Configure(events, 98, 200);
   const auto expiring = sink.RuntimeCaptureGeneration();
-  assert(pending.Push({expiring, 100, bytes}));
+  assert(pending.Push({expiring, 100, bytes}, {}));
   base::test_now_ns = 200;
   pending.Drain([&](Snapshot item) {
     if (item.generation == sink.RuntimeCaptureGeneration())
@@ -940,14 +1007,14 @@ void RuntimeCheckpointQueue() {
   base::test_now_ns = 100;
   assert(copies == 1);
   Configure(events, 99);
-  assert(pending.Push({generation, 100, bytes}));
+  assert(pending.Push({generation, 100, bytes}, {}));
   pending.Drain([&](Snapshot item) {
     if (item.generation == sink.RuntimeCaptureGeneration())
       ++copies;
   });
   assert(copies == 1);
   const auto current = sink.RuntimeCaptureGeneration();
-  assert(pending.Push({current, 100, bytes, true}));
+  assert(pending.Push({current, 100, bytes, true}, {}));
   pending.Drain([&](Snapshot item) {
     if (item.detached) {
       sink.RecordRuntimeBufferOmission(item.generation, 8, "runtime_buffer_checkpoint_invalid");
@@ -956,44 +1023,25 @@ void RuntimeCheckpointQueue() {
     ++copies;
   });
   assert(One(events).header.type == reb::NativeProbeType::kArtifactCaptureFailed && copies == 1);
-  constexpr std::size_t kPlaces = reb::NativeRuntimeSnapshotQueue<Snapshot>::kMaxEntries;
-  for (std::size_t i = 0; i < kPlaces; ++i)
-    assert(pending.Push({current, 100, bytes}));
-  assert(!pending.Push({current, 100, bytes}));
+  // Far more than any count limit waits in one task and drains in order.
+  constexpr std::size_t kMany = 2000;
+  for (std::size_t i = 0; i < kMany; ++i)
+    assert(pending.Push({current, i, bytes}, {}));
+  std::size_t next = 0;
+  pending.Drain([&](Snapshot item) { assert(item.allocator_script == next++); });
+  assert(next == kMany && pending.size() == 0 && pending.retained_bytes() == 0);
   // No checkpoint before teardown: omit, release all retained owners, no copy.
+  for (std::size_t i = 0; i < 100; ++i)
+    assert(pending.Push({current, 100, bytes}, {}));
   bytes.reset();
   pending.Drain([&](Snapshot item) {
     sink.RecordRuntimeBufferOmission(item.generation, 8, "runtime_buffer_checkpoint_unavailable");
   });
-  assert(Drain(events) == kPlaces && retained.expired() && copies == 1);
-  // Growing a Wasm memory empties every earlier view of it. Emptied entries
-  // give their places back when a live one needs one, and only they do.
-  assert(!pending.Contains([](const Snapshot&) { return true; }));
-  auto live = std::make_shared<std::array<std::uint8_t, 32>>();
-  std::vector<std::uint64_t> kept;
-  for (std::uint64_t script = 0; script < kPlaces; ++script)
-    assert(pending.Push({current, script, live, script % 4 != 3}));
-  assert(!pending.CanRetain());
-  pending.DrainIf([](const Snapshot& item) { return item.detached; },
-                  [&](Snapshot item) {
-                    assert(item.detached);
-                    sink.RecordRuntimeBufferOmission(item.generation, 8,
-                                                     "runtime_buffer_wasm_memory_grown");
-                  });
-  assert(Drain(events) == kPlaces / 4 * 3 && pending.size() == kPlaces / 4);
-  assert(pending.Contains([](const Snapshot& item) { return item.allocator_script == 15; }) &&
-         !pending.Contains([](const Snapshot& item) { return item.allocator_script == 14; }));
-  assert(pending.Push({current, 99, live}));
-  pending.Drain([&](Snapshot item) { kept.push_back(item.allocator_script); });
-  std::sort(kept.begin(), kept.end());
-  std::vector<std::uint64_t> expected;
-  for (std::uint64_t script = 3; script < kPlaces; script += 4)
-    expected.push_back(script);
-  expected.push_back(99);
-  assert(kept == expected && pending.size() == 0);
+  assert(Drain(events) == 100 && retained.expired() && copies == 1);
+  RuntimeCheckpointBytes(events, current);
   transport.Disable();
   std::cout << "PASS native checkpoint queue: later writes, allocator identity, disable/session, "
-               "detach, teardown, the entry limit and places dead entries give back\n";
+               "detach, teardown, 2000 entries, the byte bound and room dead entries give back\n";
 }
 
 void DisabledExpiredAndMalformed() {

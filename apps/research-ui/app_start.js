@@ -252,11 +252,13 @@
         refreshApiCollection();
         refreshLocalAnalyst();
         refreshDecoderEngine();
-        evidenceNames.load();
+        // Comments of the modules on screen follow the same list of changes.
+        const followComments = names => Promise.resolve(names).then(() => globalThis.RebWasmComments?.sync());
+        followComments(evidenceNames.load());
 
         // The same tick asks whether the names library changed (one stat on
         // the backend while it has not), so names an agent sets appear.
-        setInterval(() => { refresh(); evidenceNames.poll?.(); }, 2000);
+        setInterval(() => { refresh(); followComments(evidenceNames.poll?.()); }, 2000);
       }
     }
 

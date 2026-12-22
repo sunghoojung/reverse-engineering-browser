@@ -89,6 +89,9 @@ struct ProcessRecord final {
   std::uint64_t owner = 0;
   std::uint32_t process_id = 0;
   std::uint64_t rings = 0;
+  // The browser put no page in it and no thread of it claimed a ring: a spare
+  // renderer that ended before it was needed. Not a loss.
+  bool unused = false;
 };
 
 struct Manifest final {

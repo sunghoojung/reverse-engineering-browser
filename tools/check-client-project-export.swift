@@ -193,13 +193,14 @@ enum ClientProjectExportChecks {
     defer { try? FileManager.default.removeItem(at: scratch) }
     // An entry's own _reb object never precedes "],", so only the closing object is read.
     let entry = #"{"_reb":{"outcome":"redirect"},"request":{"headers":[]},"response":{"headers":[]}}"#
-    for (closing, complete, entries, error) in [
-      (#"{"format":"reb-request-har-v1","complete":true,"error":null,"entries":2,"rows":1}"#, true, 2, nil as String?),
-      (#"{"format":"reb-request-har-v1","complete":false,"error":"the store changed","entries":1,"rows":3}"#, false, 1, "the store changed"),
+    for (closing, complete, entries, incomplete, error) in [
+      (#"{"format":"reb-request-har-v1","complete":true,"error":null,"entries":2,"incomplete_entries":0,"missing":[],"rows":1}"#, true, 2, 0, nil as String?),
+      (#"{"format":"reb-request-har-v1","complete":false,"error":null,"entries":2,"incomplete_entries":1,"missing":[{"part":"request_body","reason":"metadata_only","entries":1}],"rows":1}"#, false, 2, 1, nil),
+      (#"{"format":"reb-request-har-v1","complete":false,"error":"the store changed","entries":1,"rows":3}"#, false, 1, 0, "the store changed"),
     ] {
       try Data((#"{"log":{"version":"1.2","entries":["# + entry + "," + entry + #"],"_reb":"# + closing + "}}").utf8).write(to: scratch)
       guard let summary = RequestHarSummary.read(scratch) else { preconditionFailure("no summary in \(closing)") }
-      precondition(summary.complete == complete && summary.entries == entries && summary.error == error, "\(summary)")
+      precondition(summary.complete == complete && summary.entries == entries && summary.incompleteEntries == incomplete && summary.error == error, "\(summary)")
     }
     try Data(#"{"log":{"version":"1.2","entries":["#.utf8).write(to: scratch)
     precondition(RequestHarSummary.read(scratch) == nil, "an archive cut short has no summary")

@@ -29,6 +29,7 @@ mod origin_trace;
 mod owned_vm;
 mod polling;
 mod recording;
+mod request_har;
 mod requests;
 mod retired_cdp;
 mod session;

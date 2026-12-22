@@ -46,10 +46,14 @@
               return result.text;
             })());
             button.textContent = 'Copied';
-            if (gaps.length) investigationNotice(`Copied the ${label}, but ${gaps.join(' and ')}.`);
+            // A status other than ready opens the notice: a copy that lacks a body must not read as a whole one.
+            if (gaps.length) investigationNotice(`Copied the ${label}, but ${gaps.join(', and ')}.`, 'unavailable');
+            else if (state.trafficCopyNotice) investigationNotice(`Copied the ${label}.`);
+            state.trafficCopyNotice = gaps.length > 0;
           } catch (error) {
             button.textContent = 'Copy failed';
             investigationNotice(`The ${label} was not copied: ${error?.message ?? error}.`, 'ambiguous');
+            state.trafficCopyNotice = true;
           }
           clearTimeout(state.trafficCopyTimer);
           state.trafficCopyTimer = setTimeout(() => { button.textContent = 'Copy'; }, 1800);

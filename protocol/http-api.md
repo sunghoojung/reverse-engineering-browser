@@ -1727,15 +1727,44 @@ run at once; a third is refused with 429.
   named in `_reb.request_headers`. Credential values are written only with
   `credential_values=1`. Below it such a header has an empty value,
   `_reb_withheld` and its byte length, and its cookies are left out.
-- The request body and the final response body are written when their
-  artifacts were retained whole and verify. A response body that is not
-  UTF-8 is base64 (`content.encoding`), and a request body that is not is in
-  `postData._reb_base64`. `_reb.response_body` keeps the body's case.
+- The request body (`request_body` payload versions 1 and 2) and the final
+  response body are written when their artifacts were retained whole and
+  verify. A script or Wasm response is read from the one source artifact its
+  `response_started` record created. A response body that is not UTF-8 is
+  base64 (`content.encoding`), and a request body that is not is in
+  `postData._reb_base64`. `content.size` is the decoded length of the text.
+- A request's body is recorded once, at its start. A redirect that kept the
+  method sent it again, so its hop repeats it with `_reb.request_body_hop` 0;
+  one that changed the method to GET has `no_body`.
+- `_reb.request_body` is the body's state: `no_body`, `empty`, `captured`, or
+  why it was not kept (the [record's states](native-network-v3.md#record)),
+  with `no_record` when the session has no body record of the request and
+  `malformed` when no known payload version explains it. `_reb.response_body`
+  is the response's [body case](native-network-v3.md#bodies-the-proxy-never-sees).
+  `request_body_artifact_id` and `response_body_artifact_id` name the bytes.
+- `_reb.missing` lists what the entry does not hold as it was on the wire, each
+  with its `part` (`url`, `request_headers`, `request_body`,
+  `response_headers`, `response_body`), a `reason`, and the `artifact_id` of
+  what was kept, if any. A reason is a body state or case;
+  `artifact_missing`, `artifact_mismatch` (its bytes no longer have their size
+  or SHA-256) or `artifact_unreadable`; `source_artifact_missing` or
+  `source_artifact_ambiguous`; `host_only` or `target_cut` for a URL;
+  `credential_values_withheld`; or, for headers, a block's state or
+  `network_block_<reason>` when the network service never reported a block that
+  may have been sent, so the browser's provisional one stands. A body that
+  stopped early (`partial`, `aborted`, `cancelled`) is written as far as it
+  came and is listed too. `content.comment` and `postData.comment` repeat it
+  for readers that skip `_reb`.
+- `log._reb.missing` counts those entries by part and reason, and
+  `incomplete_entries` the entries that miss anything. `log._reb.complete` is
+  true only when nothing is missing, no error ended the export and the index
+  had read the whole store.
 - Native capture keeps a monotonic clock only. `startedDateTime` is that
   clock written as an offset from the Unix epoch, exact in order and spacing
   and not a calendar date, and `log.comment` says so.
 - The status line is sent before the rows are read. A failure after it closes
-  the archive as valid JSON with `log._reb.complete` false and the error.
+  the archive as valid JSON with `log._reb.complete` false and
+  `log._reb.error`, which is null when every selected row was written.
 
 Through MCP it is a content read, listed only with `--allow-content`, which
 also passes `credential_values=1`. A large archive returns a structural

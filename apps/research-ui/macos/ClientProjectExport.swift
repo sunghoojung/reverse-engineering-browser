@@ -201,18 +201,20 @@ struct RequestHarSave {
   }
 }
 
-// The archive's closing _reb object, its last member: whether every selected
-// row was written, how many entries were, and why an export stopped early.
+// The archive's closing _reb object, its last member: whether nothing is
+// missing, how many entries it holds, how many of them lack something, and why
+// an export stopped early.
 struct RequestHarSummary {
   let complete: Bool
   let entries: Int
+  let incompleteEntries: Int
   let error: String?
 
   static func read(_ file: URL) -> RequestHarSummary? {
     guard let handle = try? FileHandle(forReadingFrom: file) else { return nil }
     defer { try? handle.close() }
     guard let size = try? handle.seekToEnd() else { return nil }
-    // The object holds counts, the index position and one message.
+    // The object holds counts, one per missing part and reason, the index position and one message.
     let tail = min(size, 1 << 20)
     guard (try? handle.seek(toOffset: size - tail)) != nil, let data = try? handle.readToEnd(),
       let marker = data.range(of: Data(#"],"_reb":"#.utf8), options: .backwards),
@@ -221,7 +223,8 @@ struct RequestHarSummary {
       object["format"] as? String == "reb-request-har-v1",
       let complete = object["complete"] as? Bool, let entries = object["entries"] as? Int
     else { return nil }
-    return RequestHarSummary(complete: complete, entries: entries, error: object["error"] as? String)
+    return RequestHarSummary(complete: complete, entries: entries,
+      incompleteEntries: object["incomplete_entries"] as? Int ?? 0, error: object["error"] as? String)
   }
 }
 
@@ -410,7 +413,8 @@ final class NativeClientProjectExport: NSObject, WKScriptMessageHandlerWithReply
               current.reply(nil, "The saved file does not end with a HAR summary.")
               return
             }
-            var result: [String: Any] = ["status": "saved", "complete": summary.complete, "entries": summary.entries]
+            var result: [String: Any] = ["status": "saved", "complete": summary.complete, "entries": summary.entries,
+              "incomplete_entries": summary.incompleteEntries]
             if let error = summary.error { result["error"] = error }
             current.reply(result, nil)
           }

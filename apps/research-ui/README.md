@@ -668,18 +668,21 @@ them out. A redacted copy is not offered: the backend withholds credentials but
 does not rewrite URLs or bodies. The browser development UI downloads the
 archive; the native app streams it from the backend to the file chosen in a
 macOS Save panel without passing it through the page, and reports how many
-entries it holds and whether `log._reb.complete` is true. One request can also
-be copied to the clipboard.
+entries it holds and how many of them lack something, such as a body the
+capture did not keep. One request can also be copied to the clipboard.
 
 The selection strip's **Copy**, a right-click on a row, or the context-menu key
 or Shift+F10 on a focused row, opens the row menu: **Copy URL**, **Copy as
 cURL**, **Copy as fetch** and **Export HAR…**. cURL and fetch are built from
 the first hop of the row's HAR entry, with the headers and body the capture
 kept, credentials included; pseudo-headers, Host, Content-Length, Connection
-and Transfer-Encoding are left to the client. A binary body is decoded from
-base64 by the shell for cURL and by `atob` for fetch. When the capture did not
-keep the body whole, or the URL is not the whole captured target, the copy says
-so. Copying sends nothing.
+and Transfer-Encoding are left to the client. The body arrives byte for byte:
+for cURL, one that is not text, holds a NUL, CR or other control character, or
+is too long for a shell argument is decoded from base64 by the shell; for fetch,
+bytes that are not text go through `atob`. A body the page sent without a
+content type stays without one. When the entry's `_reb.missing` names the
+request's body, headers or URL, a notice opens and says so. Copying sends
+nothing.
 
 The same dialog converts a local introspection JSON file (`__schema` or
 `data.__schema`, up to 1 MiB) to GraphQL SDL; duplicate keys, invalid UTF-8,

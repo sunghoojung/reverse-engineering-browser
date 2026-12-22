@@ -161,6 +161,13 @@ function installCapturedExportDialog(options) {
     if (event.key === 'F8' || event.altKey && ['ArrowLeft','ArrowRight'].includes(event.key) ||
         (event.ctrlKey || event.metaKey) && ['p','j'].includes(event.key.toLowerCase())) { event.preventDefault(); event.stopImmediatePropagation(); }
   },true);
+  // What a whole archive still lacks, as log._reb counts it.
+  function harShortfall(summary) {
+    if (summary.complete === true) return '';
+    const short = Number(summary.incomplete_entries ?? 0);
+    return short > 0 ? short.toLocaleString('en-US')+(short === 1 ? ' entry lacks' : ' entries lack')+' something that was not kept, could not be verified or was withheld; log._reb.missing counts why. '
+      : 'The request index had not read the whole session, so later requests may be missing. ';
+  }
   // The archive streams from the backend: to a download, to the native panel's
   // file without passing through the page, or, for one row, to the clipboard.
   async function exportTraffic(owner,mode,destination,scope) {
@@ -172,15 +179,18 @@ function installCapturedExportDialog(options) {
       if (!navigator.clipboard) throw new TypeError('Clipboard access is unavailable.');
       outputStarted = true; sync();
       // The clipboard write starts now, inside the click, and takes the text when it arrives.
+      let shortfall = '';
       await trafficClipboardWrite((async () => {
         const response = await fetch('/api/requests/har?'+parameters,{cache:'no-store'});
         const text = await response.text();
         let archive = null; try { archive = JSON.parse(text); } catch { /* Reported below. */ }
         if (!response.ok) throw new TypeError(archive?.error ?? 'the backend returned HTTP '+response.status);
-        if (archive?.log?._reb?.complete !== true) throw new TypeError(archive?.log?._reb?.error ?? 'the archive is incomplete');
+        const summary = archive?.log?._reb;
+        if (!summary || summary.error) throw new TypeError(summary?.error ?? 'the archive is incomplete');
+        shortfall = harShortfall(summary);
         return text;
       })());
-      status('Copied locally. Review before sharing.');
+      status('Copied locally. '+shortfall+'Review before sharing.');
     } else if (native) {
       if (!harBridge) throw new TypeError('Native HAR saving is unavailable.');
       if (owner !== revision || !dialog.open) return;
@@ -188,14 +198,14 @@ function installCapturedExportDialog(options) {
       const result = await harBridge.postMessage({format:'reb-request-har-save-v1',query:parameters,filename});
       if (!result || !['saved','canceled'].includes(result.status)) throw new TypeError('The native save result could not be confirmed.');
       if (result.status === 'canceled') status('Save canceled. No archive was written.');
-      else if (result.complete === true) status('Saved '+Number(result.entries).toLocaleString('en-US')+' HAR '+(result.entries === 1 ? 'entry' : 'entries')+' locally. Review before sharing.');
-      else status('The saved archive is incomplete: '+(result.error ?? 'the export stopped early')+'. Its log._reb.complete is false.',true);
+      else if (result.error) status('The saved archive is incomplete: '+result.error+'. Its log._reb.complete is false.',true);
+      else status('Saved '+Number(result.entries).toLocaleString('en-US')+' HAR '+(result.entries === 1 ? 'entry' : 'entries')+' locally. '+harShortfall(result)+'Review before sharing.');
     } else {
       if (owner !== revision || !dialog.open) return;
       outputStarted = true; sync();
       const link = document.createElement('a'); link.href = '/api/requests/har?'+parameters; link.download = filename; link.hidden = true; document.body.append(link);
       try { link.click(); } finally { link.remove(); }
-      status('Download requested. The archive says whether it is complete in log._reb.complete.');
+      status('Download requested. The archive says whether it is complete in log._reb.complete and what it lacks in log._reb.missing.');
     }
   }
   fields.submit.addEventListener('click',async () => {

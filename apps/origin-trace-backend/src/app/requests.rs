@@ -69,6 +69,72 @@ impl App {
         })
         .await
     }
+    /// The marker of the index state a following read starts from, for its
+    /// tag and cache key. The index is brought up first, so the tag names what
+    /// the answer is read from; one taken before that would not match the next
+    /// read of the same data.
+    async fn request_progress(&self) -> Result<String> {
+        let mut index = self.requests.clone().lock_owned().await;
+        self.blocking(move || {
+            index.read()?;
+            Ok(index.progress_marker())
+        })
+        .await
+    }
+    /// Folds the request index until it has read the store up to its end as
+    /// of this call, for at most `timeout_ms`, and says which of the two
+    /// ended the wait (the answer's `index.wait`). It folds in slices and
+    /// lets other reads take the index in between; a client that goes away
+    /// stops it after the running slice.
+    async fn wait_for_index(&self, timeout_ms: u64) -> Result<Value> {
+        let _waiter = self
+            .waiters
+            .clone()
+            .try_acquire_owned()
+            .map_err(|_| event_query::waiters_full())?;
+        let began = tokio::time::Instant::now();
+        let deadline = began + Duration::from_millis(timeout_ms);
+        let store = self.options.store.clone();
+        let target = self
+            .blocking(move || event_query::current_boundary(&store))
+            .await?;
+        let timed_out = loop {
+            let Ok(mut index) =
+                tokio::time::timeout_at(deadline, self.requests.clone().lock_owned()).await
+            else {
+                break true;
+            };
+            let slice = deadline
+                .saturating_duration_since(tokio::time::Instant::now())
+                .min(request_index::FOLD_SLICE);
+            let (reached, moved) = self
+                .blocking(move || {
+                    let (before, _) = index.extent();
+                    index.refresh(slice)?;
+                    let (indexed_to, store_end) = index.extent();
+                    // A store shorter than the target was cleared or
+                    // replaced; what was asked for is gone.
+                    Ok((
+                        indexed_to >= target || store_end < target,
+                        indexed_to != before,
+                    ))
+                })
+                .await?;
+            let now = tokio::time::Instant::now();
+            if reached || now >= deadline {
+                break !reached;
+            }
+            if !moved {
+                tokio::time::sleep((deadline - now).min(Duration::from_millis(50))).await;
+            }
+        };
+        Ok(json!({
+            "timed_out": timed_out,
+            "timeout_ms": timeout_ms,
+            "waited_ms": began.elapsed().as_millis().min(u128::from(u64::MAX)) as u64,
+            "target_end": target.to_string(),
+        }))
+    }
     pub(super) async fn requests_route(
         &self,
         q: Query,
@@ -76,6 +142,18 @@ impl App {
         headers: &HeaderMap,
     ) -> Result<Response> {
         let query = request_index::RequestQuery::parse(&q, raw_query)?;
+        let wait_ms = q.number("wait_ms", Some("0"), 64, false)?;
+        if wait_ms > event_query::MAX_WAIT_MS {
+            return Err(Error::bad(format!(
+                "wait_ms must be between 0 and {}",
+                event_query::MAX_WAIT_MS
+            )));
+        }
+        let wait = match wait_ms {
+            0 => None,
+            timeout => Some(self.wait_for_index(timeout).await?),
+        };
+        let timed_out = wait.as_ref().is_some_and(|wait| wait["timed_out"] == true);
         let tag = headers
             .get("if-none-match")
             .and_then(|value| value.to_str().ok())
@@ -90,6 +168,7 @@ impl App {
                 let mut answer = index.respond(&query, tag.as_deref())?;
                 let mut settled = true;
                 if let request_index::Answer::Document(document, _) = &mut answer {
+                    mark_behind(document, wait);
                     settled = frames
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -102,8 +181,9 @@ impl App {
             (request_index::Answer::Unchanged(tag), _) => Ok(not_modified(&tag)),
             (request_index::Answer::Document(document, tag), settled) => {
                 let mut response = axum::Json(document).into_response();
-                // Frames left for a later answer must not be cached behind a 304.
-                if settled {
+                // Neither frames left for a later answer nor a wait that
+                // ran out may be cached behind a 304.
+                if settled && !timed_out {
                     response
                         .headers_mut()
                         .insert("etag", HeaderValue::from_str(&tag).unwrap());
@@ -122,7 +202,7 @@ impl App {
         let value = {
             let query = request_index::RequestQuery::parse_export(&q, raw_query, &[])?;
             let options = self.options.clone();
-            let progress = self.requests.lock().await.progress_marker();
+            let progress = self.request_progress().await?;
             let tag = evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -242,7 +322,7 @@ impl App {
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
             // Coverage also depends on how far the index has read, with no store change.
-            let progress = self.requests.lock().await.progress_marker();
+            let progress = self.request_progress().await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -307,7 +387,7 @@ impl App {
             let credentials = q.credentials()?;
             let filter = event_query::event_filter(&q)?;
             let options = self.options.clone();
-            let progress = self.requests.lock().await.progress_marker();
+            let progress = self.request_progress().await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -376,7 +456,7 @@ impl App {
                 "session_id={session}&category=network&type=cookie_list,script_cookie"
             )))?;
             let options = self.options.clone();
-            let progress = self.requests.lock().await.progress_marker();
+            let progress = self.request_progress().await?;
             etag = Some(evidence::resource_etag(
                 &options.store,
                 &format!(
@@ -558,5 +638,60 @@ impl App {
             HeaderValue::from_static("attachment; filename=\"origin-trace.har\""),
         );
         Ok(response)
+    }
+}
+
+/// Adds what a wait did to a request index answer, and a top-level sentence
+/// when the answer misses records the caller could have had: `index.complete`
+/// alone is easy to read past. It is shorter than the MCP projection's string
+/// limit, so no level of it drops the sentence. A wait that reached its target
+/// says nothing even while capture has since written more.
+fn mark_behind(document: &mut Value, wait: Option<Value>) {
+    let behind = document["index"]["complete"] == false;
+    let sentence = match &wait {
+        None => {
+            "Index behind the store: requests and counts miss records. Ask again with wait_ms=10000."
+        }
+        Some(wait) if wait["timed_out"] == true => {
+            "The wait ran out: requests and counts still miss records. Ask again with wait_ms."
+        }
+        Some(_) => "",
+    };
+    if let Some(wait) = wait {
+        document["index"]["wait"] = wait;
+    }
+    if behind && !sentence.is_empty() {
+        document["incomplete"] = json!(sentence);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn marked(complete: bool, timed_out: Option<bool>) -> Value {
+        let mut document = json!({"index": {"complete": complete}});
+        let wait = timed_out.map(|timed_out| json!({"timed_out": timed_out}));
+        mark_behind(&mut document, wait);
+        document
+    }
+
+    #[test]
+    fn an_answer_behind_its_store_says_so() {
+        for document in [marked(false, None), marked(false, Some(true))] {
+            let sentence = document["incomplete"].as_str().unwrap();
+            // Longer strings are omitted from MCP projections
+            // (x-reb-mcp.summary_string_chars).
+            assert!(sentence.len() <= 160, "{sentence}");
+            assert!(sentence.contains("wait_ms"), "{sentence}");
+        }
+        // Complete, or everything stored at the call was waited for.
+        for document in [
+            marked(true, None),
+            marked(true, Some(true)),
+            marked(false, Some(false)),
+        ] {
+            assert!(document.get("incomplete").is_none(), "{document}");
+        }
     }
 }

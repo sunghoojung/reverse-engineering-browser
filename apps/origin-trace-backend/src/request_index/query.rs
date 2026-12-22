@@ -183,7 +183,8 @@ pub(super) const EXPORT_KEYS: [&str; 14] = [
 ];
 impl RequestQuery {
     pub fn parse(q: &Query, raw: &str) -> Result<Self> {
-        q.only(&QUERY_KEYS, &[])?;
+        // `wait_ms` delays the read and selects nothing; the route reads it.
+        q.only(&QUERY_KEYS, &["wait_ms"])?;
         Self::read(q, raw)
     }
     /// The selection of an export, which also takes `extra` keys of its own,

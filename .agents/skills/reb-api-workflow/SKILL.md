@@ -29,7 +29,7 @@ Tool names are OpenAPI operation IDs. The same names work with
 | Which backend and session am I connected to? | `get_session_context` |
 | Did the capture work? What was recorded, what went wrong? | `get_session_summary` |
 | Which events match a type, frame, request or time range? | `get_events` with filters and a small `limit` |
-| Which requests did the session make? | `get_requests` with `q` (Traffic tokens such as `domain:`, `status-code:`, `larger-than:`), `type`, `tab_id`, `domain`, `failed`, `third_party` or `from_ns`/`to_ns`; rows carry sizes, MIME type and initiator class; a row's `members` and `first_offset` read its records with `get_events` |
+| Which requests did the session make? | `get_requests` with `q` (Traffic tokens such as `domain:`, `status-code:`, `larger-than:`), `type`, `tab_id`, `domain`, `failed`, `third_party` or `from_ns`/`to_ns`; rows carry sizes, MIME type and initiator class; a row's `members` and `first_offset` read its records with `get_events`; right after activity pass `wait_ms` 10000, since an answer marked `incomplete` misses requests |
 | Which scripts and Wasm modules were stored, with digests? | `get_artifacts` with `kind`, `frame_id`, `host`, `sha256` |
 | What does a stored Wasm module contain? | `inspect_wasm` with `artifact_id` and `sections`; page every row with `row_offset` (or `byte_offset`) and `row_limit`. `sections` `element` lists each table's functions with their slots |
 | Where does a Wasm module mention some text? | `search_wasm_inspection` with `q`; each match's `row` is an `inspect_wasm` `row_offset` (needs `--permission full` or `--allow-content`) |

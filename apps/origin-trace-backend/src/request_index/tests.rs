@@ -65,9 +65,7 @@ fn write(path: &Path, store: &Store) {
 /// an answer over the whole store catches up first instead of racing that
 /// slice on a loaded machine.
 fn catch_up(index: &mut RequestIndex) {
-    index
-        .refresh(Instant::now() + Duration::from_secs(120))
-        .unwrap();
+    index.refresh(Duration::from_secs(120)).unwrap();
     assert!(index.is_caught_up());
 }
 fn page(index: &mut RequestIndex, raw: &str) -> Value {

@@ -136,6 +136,31 @@ async fn session_actions_drive_only_this_sessions_capture_browser() {
     let end = call(json!({"action":"end","confirm":true})).await;
     let refused = assert_contract_response(end, "post", "/api/session/actions", 409).await;
     assert_eq!(code(refused), "target_unavailable");
+    // A relay killed as it launches never reached the browser, so it is
+    // launched again; one the browser turned down is not.
+    let launches = root.path().join("launches");
+    let killed_until = |last: u32| {
+        format!(
+            "#!/bin/sh\necho x >> '{0}'\n[ \"$(wc -l < '{0}')\" -ge {last} ] || kill -ABRT $$\nexit 0\n",
+            launches.display()
+        )
+    };
+    let launched = || std::fs::read_to_string(&launches).map_or(0, |text| text.lines().count());
+    for (script, status, count) in [
+        (killed_until(3), 200, 3),
+        (killed_until(9), 502, 3),
+        (
+            format!("#!/bin/sh\necho x >> '{}'\nexit 21\n", launches.display()),
+            502,
+            1,
+        ),
+    ] {
+        let _ = std::fs::remove_file(&launches);
+        std::fs::write(&brave, script).unwrap();
+        let again = json!({"action":"open_url","url":"https://example.test/again"});
+        assert_contract_response(call(again).await, "post", "/api/session/actions", status).await;
+        assert_eq!(launched(), count, "status {status}");
+    }
     // A relay that has not returned by its deadline is stopped. It may already
     // have handed the URL over, so the outcome is unknown, and the session is
     // left running rather than declared lost.

@@ -10,7 +10,9 @@ pub(super) struct Trace<'a> {
     pub(super) source: Source,
     pub(super) repeats: bool,
     pub(super) anchor: Option<u32>,
-    buffer: Option<Key<'a>>,
+    pub(super) buffer: Option<Key<'a>>,
+    /// The variable, member or slot that indexes an indexed read.
+    pub(super) position: Option<Key<'a>>,
     pub(super) buffer_kind: Option<&'static str>,
     pub(super) lookup: bool,
     /// The selector is the value a statically bound helper returns.
@@ -19,6 +21,18 @@ pub(super) struct Trace<'a> {
 /// A followed helper call and the function it resolves to. Its parameters
 /// stand for the call's arguments.
 type Frame<'a> = (&'a CallExpression<'a>, NodeId);
+/// Methods that read one element of their receiver at a given position.
+pub(super) const ACCESSORS: [&str; 9] = [
+    "charCodeAt",
+    "charAt",
+    "codePointAt",
+    "getUint8",
+    "getInt8",
+    "getUint16",
+    "getInt16",
+    "getUint32",
+    "at",
+];
 /// Nested helper calls followed for one selector.
 const MAX_HELPER_FRAMES: usize = 4;
 impl Trace<'_> {
@@ -28,6 +42,7 @@ impl Trace<'_> {
             repeats: false,
             anchor: None,
             buffer: None,
+            position: None,
             buffer_kind: None,
             lookup: false,
             helper: false,
@@ -39,7 +54,7 @@ pub(super) struct Query {
     pub(super) limited: bool,
 }
 impl Query {
-    fn step(&mut self, meter: &Meter, depth: u8) -> bool {
+    pub(super) fn step(&mut self, meter: &Meter, depth: u8) -> bool {
         if self.left == 0 || depth > 16 {
             self.limited = true;
             return false;
@@ -667,18 +682,7 @@ impl<'s, 'a> Facts<'s, 'a> {
             Expression::CallExpression(call) => {
                 if let Expression::StaticMemberExpression(member) =
                     call.callee.get_inner_expression()
-                    && matches!(
-                        member.property.name.as_str(),
-                        "charCodeAt"
-                            | "charAt"
-                            | "codePointAt"
-                            | "getUint8"
-                            | "getInt8"
-                            | "getUint16"
-                            | "getInt16"
-                            | "getUint32"
-                            | "at"
-                    )
+                    && ACCESSORS.contains(&member.property.name.as_str())
                     && let Some(index) = call.arguments.first().and_then(Argument::as_expression)
                 {
                     let text = matches!(
@@ -792,6 +796,7 @@ impl<'s, 'a> Facts<'s, 'a> {
                 None => self.executes_in_loop(context.function, span, candidate),
             };
             trace.anchor = Some(span.start);
+            trace.position = Some(key);
             let buffer = match buffer.get_inner_expression() {
                 Expression::Identifier(id) => self
                     .symbol(id)

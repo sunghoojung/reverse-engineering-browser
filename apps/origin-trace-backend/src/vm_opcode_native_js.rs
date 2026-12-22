@@ -459,7 +459,12 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
         .iter()
         .filter(|site| site.role == Role::InterpreterCandidate)
         .collect::<Vec<_>>();
-    if candidates.is_empty() {
+    let left_out = roles
+        .js_sites()
+        .iter()
+        .filter_map(|site| Some((site, site.ladder_left_out.as_deref()?)))
+        .collect::<Vec<_>>();
+    if candidates.is_empty() && left_out.is_empty() {
         return None;
     }
     let key = source_key(bytes);
@@ -510,6 +515,14 @@ pub(super) fn arming(artifact: &Value, bytes: &[u8], roles: &Roles) -> Option<Va
             "reason": reason,
         }));
     }
+    // A ladder that may be ordinary code is never armed, and says so.
+    refused.extend(left_out.into_iter().map(|(site, reason)| {
+        json!({
+            "byte_offset": site.byte_offset,
+            "instruction": site.instruction,
+            "reason": reason,
+        })
+    }));
     // base::JSONWriter writes sorted keys without whitespace; serde_json
     // maps are sorted, so the compact rendering is the canonical file.
     let file = (!sites.is_empty())

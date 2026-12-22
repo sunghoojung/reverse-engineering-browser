@@ -1511,7 +1511,10 @@ Filters combine with AND and compare stored fields exactly:
 
 - `type` and `category`: comma-separated lowercase names, at most 16;
 - `session_id`, `navigation_id`, `frame_id`, `tab_id`, `process_id`,
-  `artifact_id`, `request_id`, `parent_event_id`: canonical decimal integers;
+  `artifact_id`, `request_id`, `parent_event_id`, `sequence_number`: canonical
+  decimal integers. `session_id`, `process_id` and `sequence_number` together
+  name one record, wherever in the store it is; a gap marker repeats the number
+  of the record before it;
 - `since_ns` (inclusive) and `until_ns` (exclusive) on `monotonic_time_ns`.
 
 Without a cursor the read starts at the last complete record and returns the

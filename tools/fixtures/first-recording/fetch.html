@@ -1,0 +1,16 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>fetch with a JSON answer</title>
+<script src="answer.js"></script>
+<script>
+(async () => {
+  let fixed = seed, mixed = seed;
+  for (let round = 0; round < 3; round += 1) {
+    const response = await fetch("data.json?seed=" + (seed + round));
+    const data = await response.json();
+    for (const value of data.values) fixed = step(fixed, value);
+    mixed = step(mixed, fixed + response.status + Math.floor(Math.random() * 1000));
+  }
+  answer(fixed, mixed);
+})();
+</script>

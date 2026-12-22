@@ -14,6 +14,49 @@ notice that, and a busy page can fill the disk: the recorder stops before less
 than the artifact receiver's reserve (4 GiB by default) stays free, and the
 recording says so.
 
+## Start with one command
+
+`tools/first-real-recording.py` asks the two questions that matter first: does a
+real page record completely, and does the recording replay as the same run? It
+serves its own pages on 127.0.0.1 and opens nothing else: plain JavaScript with
+clock and random reads, a small JavaScript VM, a small Wasm VM with `br_table`,
+DOM reads and a click handler (the script calls `click()`, so the input is not
+a trusted one), `fetch` with a JSON answer, a dedicated worker, and an iframe of
+another site.
+
+**No real recording has been made with it yet.** With the paired v0.6.0 Brave,
+which has no recorder, all seven pages answered in their ordinary sessions and
+every recording was refused at the start. Its judging is checked with made-up
+answers (`tools/check-first-real-recording.py`, in `make check`).
+
+```sh
+make broker artifact-receiver recorder recording-verify heap-snapshot decoder origin-trace-backend
+python3 tools/first-real-recording.py --brave-binary "$REB_BRAVE_BINARY"
+```
+
+Each case runs in two sessions with a fresh throwaway profile: an ordinary one,
+for the page's own answer and time, and a complete recording. A case passes only
+when the page gave the same fixed result in both, the verifier's report
+(`get_session_completeness`) and the decoder (`list_recording_streams`) both say
+complete with every outside input held, the page's threads each have a stream,
+and every replay asked for matched. Exit code 0 means every selected case passed,
+1 that one failed, 2 that one could not run. The table is also written to
+`report.json` in a new folder under `~/reb-first-recording` (`--sessions-root`),
+and only the sessions of failed cases are kept there.
+
+| Option | What it does |
+| --- | --- |
+| `--case NAME` | Run one case (`plain`, `js-vm`, `wasm-vm`, `dom`, `fetch`, `worker`, `iframe`), repeatable |
+| `--replay-program PATH` | Replay the page's streams with `tools/replay-recording.py` and this `reb-replay`. It runs the recorded code of these owned pages again. Without it, replay is not checked |
+| `--replay-global PATH` | The `tools/global-shape` dump of the browser under test, passed to the replay |
+| `--light` | A light recording instead. Every case is "not run" until `reb-api` has the option |
+
+The time column is the page's own clock from its script's start to its answer. The
+pages are small, so read the ratio as a rough size of the slowdown, not a
+benchmark. The rest of this page is the longer check by hand, for what the command
+does not look at: a second tab, a reload, clearing, and what to send when
+something fails.
+
 ## Before you start
 
 - A Brave Browser Development built from this checkout with the recording
@@ -164,6 +207,96 @@ Check it again at any time, by hand or after copying the folder:
 build/reb-recording-verify "$SESSION/recording"               # text, exit 0 only if complete
 build/reb-recording-verify --json "$SESSION/recording"
 ```
+
+## The light recording
+
+`REB_LIGHT_RECORDING=1 make live`, `--light-recording` or
+`{"light_recording": true}` starts the other mode on the same browser, which must
+also carry V8 patch `0038`; the launcher refuses one whose V8 has no
+`reb_recording_inputs`. Repeat the check above on the same page with these
+differences:
+
+- the title bar shows **Light recording**, and `capture_options.light_recording` is
+  true;
+- the last line reads `INPUTS ONLY, STEPS NOT RECORDED`, the report has
+  `inputs_only: true`, `complete: false`, no `incomplete` reason, and every stream has
+  `light: true`; the verifier's exit status is 3. `COMPLETE` is a finding here;
+- `list_recording_streams` answers `inputs_complete`, or names the first value
+  that was not kept, and `get_recording_steps` answers 409;
+- `get_session_completeness` answers `complete_with_named_exclusions` at best;
+- the page should feel close to normal. Time the same action with and without the
+  recording, note the size of `recording/`, and report both: the numbers in the
+  contract come from V8's own test build, with no page, no DOM and no recorder.
+
+## Replay it
+
+The [replay tool](../product/replay-tool-v1.md) runs the recorded code of one
+thread again, offline, and says whether it was the same run. It has only ever
+replayed test programs, so the first replay of a page is a check of the tool, and
+its likely answer is not `matched`. Use the owned page above and nothing else.
+
+Build the program from the sources of the browser that recorded. Do it in a
+copy-on-write clone of the browser worktree, so the checkout with the working
+browser is not touched. **These build steps have not been run**: CI compiles the
+program with a standalone V8 on Linux (x64, and arm64 in the simulator), never
+inside Chromium and never for macOS.
+
+```sh
+REPO=/absolute/path/to/this/repository
+WT=/absolute/path/to/the/browser/worktree     # holds src/; no build running in it
+SIDE="$WT-replay"                             # same APFS volume
+BROWSER_OUT=out/Static_arm64                  # the folder the browser was built in
+cp -c -R "$WT" "$SIDE"
+find "$SIDE" -type l -lname "$WT/*"           # must print nothing: such a link leads back
+git -C "$SIDE/src/v8" apply --exclude='test/*' \
+  "$REPO/browser/integration/brave/patches/v8/0039-replay-a-recording-offline.patch"
+mkdir "$SIDE/src/out/Replay"
+cp "$SIDE/src/$BROWSER_OUT/args.gn" "$SIDE/src/out/Replay/"
+```
+
+Patch `0039` applies with or without `0038` once the test files are left out. In
+`out/Replay/args.gn`, keep every argument of the browser. Set only
+`is_component_build=false` (a component build has no `reb-replay` target; change
+the line, or add it) and, if a warning stops the build,
+`treat_warnings_as_errors=false`. `target_cpu`, `is_debug`, `dcheck_always_on`,
+`is_official_build` and every `v8_` argument decide what V8 is compiled, so they
+must stay the browser's. Then:
+
+```sh
+export PATH="$SIDE/src/brave/vendor/depot_tools:$PATH" PYTHONPATH="$SIDE/src/brave/script"
+export DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer
+cd "$SIDE/src" && ./buildtools/mac/gn/gn gen out/Replay && autoninja -C out/Replay v8:reb-replay
+```
+
+Run it from that folder: V8's snapshot and ICU data lie beside it. A recording
+of a browser without `0038` may be replayed by a program with it, since `0038`
+leaves the full stream as it was (only the flag hash differs, which is reported
+and not compared); the pair has not been tried.
+
+Describe the global of the browser that recorded, pick the stream of the page's
+main thread (the manifest lists each stream's thread and size), and replay it:
+
+```sh
+cd "$REPO"
+node tools/global-shape/collect.mjs --browser "$REB_BRAVE_BINARY" --out "$HOME/reb-shape" --constants
+python3 -c 'import json,sys; [print(s["stream"], s.get("thread_kind"), s["words"]) for s in json.load(open(sys.argv[1]))["streams"]]' "$SESSION/recording/manifest.json"
+python3 tools/replay-recording.py --session "$SESSION" --stream 1 \
+  --program "$SIDE/src/out/Replay/reb-replay" \
+  --global "$HOME/reb-shape/bare.json" --confirm-offline-execution
+```
+
+Write down, from the `replay.json` the last line names:
+
+1. `verdict`. A browser that is closed with its page leaves no `stream_end`, so
+   the best verdict there is `matched_incomplete` (exit 5), with `recording_lacks`
+   saying so. With `left` or `refused`, note the `why`, `word` and `place`. That
+   sentence is the finding: it names the first thing a real page needs that the
+   tool lacks. How far it came is `compared_words` of `recording.words`.
+2. `flag_hash`: when the two differ, the browser ran V8 with flags the replay did
+   not have. Pass them with `--v8-flags`.
+3. `global.problems` and `callbacks_with_more_than_one_function`.
+4. The same page with its script reduced to one line. If that is refused too, the
+   cause is the global or the start of the page and not the program.
 
 ## Clearing a session
 

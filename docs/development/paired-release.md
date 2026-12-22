@@ -275,7 +275,16 @@ v0.6.0 Brave serves it; its live checks are in the contract's
 A Brave built with the recording patches also owes the complete recording
 live check, the start commands and the verdict `Recording COMPLETE (N of N
 streams are whole)` in
-[complete-recording-live-check.md](complete-recording-live-check.md).
+[complete-recording-live-check.md](complete-recording-live-check.md). One built
+with V8 patch `0039` also owes the replay program, from the distribution's output
+folder, since a component build has no such target:
+
+```sh
+cd "$WT/src" && autoninja -C out/Static_arm64 v8:reb-replay
+```
+
+It is not part of the browser or the app bundle. Keep it with the build it came
+from: it refuses a recording of another V8.
 
 ### 8. Package, pin and publish
 
@@ -457,3 +466,19 @@ resources, survives ZIP extraction and moving the app, and changes with any
 rebuild, so `prepare-release-brave.sh` compares it with the extracted app. The
 release workflow runs the live-session startup XCUITest with an unsigned fake
 browser and the native V8 switches off, because the fake contains no V8.
+
+## Building from current main
+
+The build-day runbook above describes the v0.6.0 build. A build from `main`
+after 2026-12-21 differs in three ways:
+
+- The patch stacks hold 28 Brave, 60 Chromium and 39 V8 patches.
+- `build-brave-distribution.sh` passes `dcheck_always_on:false`, so the
+  distributed browser has no Chromium debug checks. Code that is only used in a
+  check must still compile without it.
+- That argument changes the compiler command lines, so the first such build
+  finds nothing in the compiler cache. Plan for the time of a cold build.
+
+With the compile fixes that followed it, commit `88b2c1eb9` was built as a
+component build on 2026-12-21, in 1 h 34 min, in a development checkout without
+a build receipt. A component build in such a checkout is not a release build.

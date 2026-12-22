@@ -39,7 +39,7 @@ else
 $(error REB_RUST_TEST_RUNNER must be cargo or nextest, not $(REB_RUST_TEST_RUNNER))
 endif
 
-check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check
+check: native-wasm-golden-check wasm-readable-values-check wasm-flow-check native-js-golden-check network-request-wire-check request-index-check request-stack-wire-check debugger-observation-wire-check network-scope-wire-check tab-link-wire-check dispatch-shape-check all heap-snapshot-check native-artifact-capture-check native-request-identity-check wire-decoder-check magic-decoder-check native-vm-recorder-check owned-vm-helper-check native-probe-compile native-probe-admission-check native-recorder-check native-transport-loss-check native-network-capture-check native-tab-registry-check native-debugger-pause-compile native-proxy-policy-check native-build-test native-tests workspace-check deob-benchmark vm-lab-check native-only-check compiled-script-validators-check agent-swarm-check overlay-unsafe-buffer-check
 	$(RUST_SUITE) apps/origin-trace-backend/Cargo.toml
 	$(if $(RUST_DOCTESTS),$(RUST_DOCTESTS) apps/origin-trace-backend/Cargo.toml)
 	$(RUST_SUITE) apps/deobfuscator-worker/Cargo.toml
@@ -234,6 +234,11 @@ native-recorder-check:
 
 # The C++ and Python validators of a script_compiled payload must agree on every
 # payload, valid or mutated.
+# Chromium's unsafe buffer rule, on the overlay headers that stand alone.
+.PHONY: overlay-unsafe-buffer-check
+overlay-unsafe-buffer-check:
+	python3 tools/check-overlay-unsafe-buffers.py
+
 compiled-script-validators-check:
 	CXX="$(CXX)" python3 tools/check-compiled-script-validators.py
 
@@ -365,6 +370,7 @@ python-check: vm-lab-check
 	python3 tools/check-project-headers.py
 	python3 tools/check-live-acceptance-test.py
 	python3 tools/check-twin-runs-test.py
+	python3 tools/check-first-real-recording.py
 	python3 tools/check-macos-deployment-target.py --self-test
 	python3 tools/ci-scope-test.py
 	python3 tools/check-brave-parity-test.py
@@ -423,6 +429,7 @@ javascript-check: capture-completeness-check $(UI_STARTUP_DEPS)
 	node tools/check-passive-security.mjs
 	node tools/check-marker-fuzz.mjs
 	node tools/check-global-shape.mjs
+	python3 tools/check-replay-recording.py
 	node tools/check-cookie-import.mjs
 	node tools/check-owned-vm-integration.mjs
 	node tools/check-owned-vm-debugger-ui.mjs

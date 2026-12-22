@@ -266,6 +266,9 @@ struct LiveSessionOptions: Equatable {
       "REB_NATIVE_QUIET_MODE": on(ignoreDebuggerStatements),
       "REB_NATIVE_DEBUGGER": on(nativeDebugger),
       "REB_COMPLETE_RECORDING": on(completeRecording),
+      // The panel does not offer light recording, so an inherited switch must
+      // not start one with nothing on screen that says so.
+      "REB_LIGHT_RECORDING": "0",
       "REB_CONSOLE_DOCUMENT_START": on(documentStart),
       "REB_CAPTURE_BROWSER_INTERNAL": on(browserInternal),
       "REB_CAPTURE_EXTENSION_TRAFFIC": on(extensionTraffic),

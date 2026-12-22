@@ -190,9 +190,9 @@ it.
   `WebAssembly.validate` or `new WebAssembly.Module` is retained even when no
   module resulted. A module is the code V8 ran; the bytes of a refused call are
   data the page chose to hand to a decoder. V8's error text for such a call is
-  kept beside it. In a complete recording a thread of the page may wait up to 3
-  seconds for the browser to take a text, and the session says so if it gives
-  up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
+  kept beside it. In a complete or light recording a thread of the page may
+  wait up to 3 seconds for the browser to take a text, and the session says so
+  if it gives up. See [Native compiled scripts](protocol/native-compiled-scripts-v3.md).
 - Standalone probes remain inactive without an enabled session. Enabled artifact
   capture retains raw source URLs locally; metadata is not necessarily secret-free.
 - With Network capture on, every native request records its body's length,
@@ -316,12 +316,30 @@ it.
   valve for what no machine could hold, and then the stream says so. Its files
   are user-only, `capture clear` removes them (and refuses, removing nothing,
   while the recorder still holds the folder) together with the index a reader
-  builds from them (`recording-index/`, user-only), evidence packages never
-  contain either, and it stops visibly at the artifact receiver's disk
+  builds from them (`recording-index/`, user-only) and the replays of them
+  (`recording-replays/`, user-only), evidence packages never contain any of
+  these, and it stops visibly at the artifact receiver's disk
   reserve. See
   [Native recording stream](protocol/native-recording-stream-v1.md). The rules
   for turning it on are under
   [Observation and experiments](#observation-and-experiments).
+- A light recording (`REB_LIGHT_RECORDING=1`, off by default, only beside
+  request content, never together with a complete recording) is sensitive
+  capture under the same rules as a complete recording: the same consent, only
+  owned or authorized targets, never passive observation, and the same file,
+  clear, export and disk rules. It holds the text of the scripts a replay needs,
+  copies of the captured events and every value that crosses between the page's
+  code and the browser or the machine, in both directions, Wasm module bytes
+  included, but not the steps. A page thread may wait for the recorder, and for
+  the browser to take a script's text, for the same bounded times. A script can
+  notice slower calls into the browser, and that no `WeakRef` target is released
+  and no finalization callback runs while the recording runs. It is turned on
+  for one session by `REB_LIGHT_RECORDING=1` for `make live`, or
+  `light_recording` for an agent's `start_live_session` or
+  `reb-api session start`, and is never inherited there.
+  The start panel does not offer it. The title bar says **Light recording**, and
+  `get_session_context` reports it. A browser without the recorder or the V8
+  flag refuses the start.
 - Enable sensitive capture only when the authorization for that session
   specifically covers the data being collected. Keep the capture bounded, audit
   the action, and document new capture paths, their limits and explicit export-copy checks.
@@ -488,8 +506,9 @@ it.
   do not read or modify baseline tabs, production cookies, storage, or
   credentials. Never execute extracted code automatically or as a side effect
   of analysis.
-- The offline Wasm runner (`run_wasm_function`) is the only path that executes
-  captured code. It runs one function of a captured module only on an explicit
+- Two paths execute captured code, and no other may: the offline Wasm runner
+  (`run_wasm_function`) and the recording replay described after it. The runner
+  runs one function of a captured module only on an explicit
   researcher or agent request that sets `confirm_offline_execution`. It runs
   offline, in the pure `wasmi` interpreter (no JIT) inside the local backend,
   under a fuel limit, one total limit on the memory of all its memories, one
@@ -515,6 +534,47 @@ it.
   `confirm_offline_execution`. At Read only, Ask for actions and Auto-approve
   actions none of these tools is listed, and a call is refused before anything
   is sent.
+- The recording replay (`tools/replay-recording.py`, which starts `reb-replay`)
+  runs the code of one thread of a complete recording again, offline, to observe
+  that same run: the steps it took, and the values the researcher's recipe names.
+
+  Rules the researcher follows. No program checks them.
+  - Replay only a session on a target you own or are authorized to test, never
+    one of passive observation of public pages.
+  - It is not a way to get new output from a target's code: do not alter a
+    recording, a description of the global or the program to make tokens,
+    signatures, requests or any other result the recorded run did not make.
+  - Start `reb-replay` through the launcher only. The program takes nothing away
+    from itself: it refuses to replay without `--isolated-by-launcher yes`, which
+    anyone who starts it by hand can type.
+  - An agent may start a replay or read its files only when the researcher gave
+    it Full access.
+
+  What the launcher does (not the program):
+  - It runs only with `--confirm-offline-execution`. It takes `--session`,
+    `--program`, `--stream`, `--global`, `--values`, `--v8-flags` and
+    `--seconds`, and hands the recorded code no environment and no input.
+  - It takes the network away, and runs nothing where it cannot. On macOS the
+    sandbox also lets the program read only itself and what lies beside it, the
+    recording, its own output folder and the system's libraries, write only that
+    folder, and signal only itself. On Linux only the network is taken away: the
+    program can read, write and signal whatever the user can, and the launcher
+    says so.
+  - It puts each run in a new folder of the session's `recording-replays/`,
+    user-only, beside the recording and never in it.
+
+  What the values come from. An outside input the code asks for is answered from
+  the recording, and the run ends where it leaves the recording or asks for
+  something the recording does not hold. The global object, with the values its
+  properties hold, comes from the `--global` description, which is of a browser
+  the researcher ran and not of the recorded page. A buffer the recorder could
+  not watch (`buffers_with_unrecorded_writes` in `replay.json`) can hold another
+  value than the page saw, with every word matching.
+
+  What it writes is a derived record, never captured evidence. It is as sensitive
+  as the recording, goes with it on `capture clear` and is never in an evidence
+  package. No API operation or MCP tool starts a replay, and nothing starts one
+  from analysis or on a schedule.
 
 - The native Console defaults to a separate disposable browser profile. Explicit
   Live capture mode additionally requires a specifically selected native document

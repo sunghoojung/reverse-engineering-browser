@@ -169,7 +169,7 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   // without passing through Emit, and a record the transport's spill refused,
   // tell the session here, so the end record can say how many numbers were
   // not records that went out.
-  void NoteBrowserRecordSent() noexcept;
+  void NoteBrowserRecordSent() const noexcept;
   void NoteBrowserRecordDropped() noexcept;
   // The browser stream's end record, taking the next number (it ends the
   // numbers before it). A stream ends once, so this is made once per session:
@@ -235,7 +235,7 @@ class NativeProbeSession final : public content::RenderProcessHostObserver {
   std::atomic<bool> browser_end_written_{false};
   // The browser's records that went to the transport, and those the transport
   // then dropped; see MakeBrowserStreamEnd.
-  std::atomic<std::uint64_t> browser_sent_{0};
+  mutable std::atomic<std::uint64_t> browser_sent_{0};
   std::atomic<std::uint64_t> browser_dropped_{0};
   // What Emit turned away, by stream, until that stream's end record reports it.
   mutable NativeRefusalLedger refused_;

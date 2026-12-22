@@ -9,14 +9,19 @@ use sha2::{Digest, Sha256};
 /// A stream that has its `stream_begin` and `stream_end` and nothing else, in
 /// the one chunk the contract's container holds, with its manifest.
 fn write_recording(server: &Server) {
+    write_recording_of(server, 1, 3);
+}
+
+/// The same, with the version and the coverage its `stream_begin` names.
+fn write_recording_of(server: &Server, version: u64, coverage: u64) {
     let header =
         |kind: u64, count: u64, payload: u64| 1u64 << 63 | kind << 56 | count << 48 | payload;
     let words = [
-        header(0x01, 4, 1),
+        header(0x01, 4, version),
         1_000,
         0x000f_0007_0001_0002,
         0xabcd,
-        3,
+        coverage,
         header(0x08, 1, 2),
         5,
     ];
@@ -128,6 +133,41 @@ async fn a_whole_stream_is_listed_with_its_verdict_and_unknown_streams_are_not_f
     assert_eq!(functions["functions"], json!([]));
 }
 
+/// A light recording is listed for what it is, and every read of steps is
+/// refused with the way to get them, not answered with an empty page.
+#[tokio::test]
+async fn a_light_stream_is_inputs_complete_and_every_read_of_its_steps_is_refused() {
+    let server = Server::start().await;
+    write_recording_of(&server, 2, 4);
+    let answer = whole_listing(&server).await;
+    let stream = &answer["streams"][0]["verdict"];
+    assert_eq!(stream["verdict"], "inputs_complete", "{stream:#}");
+    assert_eq!(stream["whole"], false);
+    assert_eq!(stream["records"], "inputs_only");
+    let recording = &answer["recording"];
+    assert_eq!(recording["complete"], false, "{recording:#}");
+    assert_eq!(recording["inputs_complete_streams"], 1);
+    for (name, rest) in [
+        ("functions", ""),
+        ("functions", "&kind=js&id=1"),
+        ("steps", ""),
+        ("site", "&kind=js&id=1&offset=0"),
+        ("dispatchers", ""),
+        ("dispatchers", "&kind=js&id=1&offset=0"),
+        ("locate", "&process_id=1&sequence=1"),
+    ] {
+        let route = format!("/api/recording/{name}");
+        let response = server.get(&format!("{route}?stream=1{rest}")).await;
+        let bytes = assert_contract_response(response, "get", &route, 409).await;
+        let refusal: Value = serde_json::from_slice(&bytes).unwrap();
+        let text = refusal["error"].as_str().unwrap();
+        assert!(
+            text.contains("light recording") && text.contains("replay"),
+            "{route}: {text}"
+        );
+    }
+}
+
 /// A backend of a complete recording whose session folder holds a recording
 /// and the evidence files a clear empties, with every file private to the user
 /// as the recorder leaves them. Its recorder is not running.
@@ -233,6 +273,9 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
     whole_listing(&server).await;
     let index = server.root.path().join("recording-index");
     assert!(index.join("1.sqlite").is_file());
+    let replay = server.root.path().join("recording-replays/1");
+    fs::create_dir_all(&replay).unwrap();
+    fs::write(replay.join("values.jsonl"), b"{}\n").unwrap();
     let refused = clear(&server).await;
     assert_eq!(refused.status(), 409);
     assert!(
@@ -246,6 +289,7 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
         index.join("1.sqlite").is_file(),
         "a refused clear removes nothing, the index included"
     );
+    assert!(replay.join("values.jsonl").is_file());
     assert_eq!(
         fs::read(server.root.path().join("events.jsonl")).unwrap(),
         b"retained bytes\n"
@@ -256,6 +300,7 @@ async fn capture_clear_keeps_the_index_with_a_recording_it_refused_to_remove() {
     assert_eq!(clear(&server).await.status(), 200);
     assert!(!server.root.path().join("recording").exists());
     assert!(!index.exists());
+    assert!(!server.root.path().join("recording-replays").exists());
 }
 
 /// A clear whose last step cannot be done says so and can be repeated: the
@@ -311,6 +356,9 @@ async fn an_evidence_package_never_holds_the_recording() {
     let server = Server::start_with_helper_canaries(true).await;
     let selection = prepare_export_fixture(&server);
     write_recording(&server);
+    let replay = server.root.path().join("recording-replays/1");
+    std::fs::create_dir_all(&replay).unwrap();
+    std::fs::write(replay.join("replay.json"), b"reb-replay-v1").unwrap();
     let response = server.action(EXPORT_PACKAGE_ROUTE, selection).await;
     let bytes = assert_contract_response(response, "post", EXPORT_PACKAGE_ROUTE, 200).await;
     let package: Value = serde_json::from_slice(&bytes).unwrap();
@@ -323,5 +371,5 @@ async fn an_evidence_package_never_holds_the_recording() {
         "the package equals the one exported without a recording"
     );
     let text = String::from_utf8_lossy(&bytes);
-    assert!(!text.contains("REBCHNK1") && !text.contains("recording/"));
+    assert!(!text.contains("REBCHNK1") && !text.contains("recording/") && !text.contains("replay"));
 }

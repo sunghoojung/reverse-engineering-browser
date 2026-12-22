@@ -93,6 +93,7 @@ fn instructions_name_only_real_tools() {
         "promise_stacks",
         "native_debugger",
         "complete_recording",
+        "light_recording",
         "select_document",
         "confirm_pause",
         "set_breakpoint",

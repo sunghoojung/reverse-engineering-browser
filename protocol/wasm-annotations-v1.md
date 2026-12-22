@@ -254,6 +254,10 @@ The open UI asks for the module list on its 2 s tick with the last ETag and
 reads only the modules whose `tag` changed, so a name an agent saves appears in
 an open window within one tick.
 
+A module that becomes `malformed` keeps the names the UI last read, and the
+notice bar says that its file cannot be read and that new names are refused.
+The names are read again once the module is `ready`.
+
 ## Names saved before this store
 
 Earlier versions kept Wasm names in the

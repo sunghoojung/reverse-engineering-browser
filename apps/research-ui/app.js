@@ -858,6 +858,8 @@ document.addEventListener('reb:console-documents', event => { state.consoleDocum
             identity: (row, workspace) => RebEvidenceNames.handlerIdentity({workspace, artifact: vmNameArtifact(workspace), row})}
         },
         onChange: renderEvidenceNames,
+        onUnreadable: modules => investigationNotice(`The saved names of ${modules.length === 1 ? `Wasm module ${modules[0].slice(0, 12)}…` : `${modules.length} Wasm modules`} cannot be read: the names file is damaged or from a newer version. `
+          + 'Names already on screen stay. New ones for it are refused until the file is repaired or removed.', 'unavailable'),
         catalog: evidenceNameCatalog
       });
       bindRenameControls();

@@ -27,7 +27,7 @@ function library() {
 function server(initial) {
   // names: module SHA-256 -> Map(function index -> name), as the annotation
   // store answers them; `page` caps a page so more than one is read.
-  const state = {library: initial, posts: [], gets: [], names: new Map(), revision: 0, reads: [], page: 2, comments: 0};
+  const state = {library: initial, posts: [], gets: [], names: new Map(), revision: 0, reads: [], page: 2, comments: 0, unreadable: new Set()};
   const listed = () => `"wasm-${state.revision}-${state.comments}"`;
   state.write = (sha, index, name) => {
     const names = state.names.get(sha) ?? new Map();
@@ -55,7 +55,9 @@ function server(initial) {
       state.reads.push(condition);
       if (condition === listed()) return new Response(null, {status: 304, headers: {etag: listed()}});
       return Response.json({schema: 'wasm-annotation-modules-v1', total: state.names.size, notice: '',
-        modules: [...state.names].map(([sha256, names]) => ({sha256, tag: `${[...names]}-${state.comments}`, status: 'ready', revision: 1, counts: {named: names.size, commented: 0, instruction_comments: 0}}))}, {headers: {etag: listed()}});
+        modules: [...state.names].map(([sha256, names]) => state.unreadable.has(sha256)
+          ? {sha256, tag: 'damaged', status: 'malformed', revision: null, counts: {named: 0, commented: 0, instruction_comments: 0}}
+          : {sha256, tag: `${[...names]}-${state.comments}`, status: 'ready', revision: 1, counts: {named: names.size, commented: 0, instruction_comments: 0}})}, {headers: {etag: listed()}});
     }
     state.reads.push(`${sha[0]}:${query.get('after') ?? ''}`);
     const left = [...state.names.get(sha) ?? []].filter(([index]) => !query.has('after') || index > Number(query.get('after')));
@@ -149,7 +151,9 @@ async function checkSurfaces() {
   const {api, validateLibrary, global, wasm, panel: createPanel} = await namesModels(root, context, extra, ', wasm: RebWasmFunctionNames, panel: createSourceGraphPanel');
   const store = server(library());
   let renders = 0;
-  const controller = api.mount({fetcher: store.fetcher, validateLibrary, onChange: () => {renders++; wasm.changed();}});
+  const unreadable = [];
+  const controller = api.mount({fetcher: store.fetcher, validateLibrary, onChange: () => {renders++; wasm.changed();},
+    onUnreadable: modules => unreadable.push([...modules])});
   assert(await controller.load(), controller.model.message);
 
   // Inspect: a header row gets a slot and a rename button inside its excerpt;
@@ -192,6 +196,24 @@ async function checkSurfaces() {
   assert.equal(call.querySelector('.wasm-function-target').textContent, hostile, 'The call row names its callee');
   assert.equal(document.querySelectorAll('img').length, 0, 'A name is never parsed as HTML');
   assert.equal(global.__rebInjected, undefined);
+
+  // The module's names file becomes unreadable: the names last read stay on
+  // screen, the app says so once, and the names are read again once it is well.
+  store.unreadable.add(SHA); store.revision++;
+  const beforeDamage = renders;
+  await controller.poll();
+  assert.equal(wasm.nameOf(SHA, 5), hostile, 'A names file that cannot be read keeps the names last read');
+  assert.equal(header.querySelector('.wasm-function-name').textContent, hostile);
+  assert.equal(renders, beforeDamage, 'No name changed');
+  assert.deepEqual(unreadable, [[SHA]], 'The app is told which module');
+  store.revision++; await controller.poll();
+  assert.equal(unreadable.length, 1, 'It is told once');
+  store.unreadable.delete(SHA); store.write(SHA, 5, 'repaired'); await controller.poll();
+  assert.equal(wasm.nameOf(SHA, 5), 'repaired', 'A repaired file is read again');
+  store.unreadable.add(SHA); store.revision++; await controller.poll();
+  assert.equal(unreadable.length, 2, 'A second damage is told again');
+  store.unreadable.delete(SHA); store.write(SHA, 5, hostile); await controller.poll();
+  assert.equal(wasm.nameOf(SHA, 5), hostile);
 
   // F2 inside a marked element renames that function; text fields keep F2.
   // LinkeDOM has no KeyboardEvent; a plain event carries the key.

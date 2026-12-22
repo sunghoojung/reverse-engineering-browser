@@ -229,7 +229,9 @@
   // Wasm names from the annotation store: one list of modules, answered 304
   // while nothing changed, then the names of each module whose tag moved. A
   // rename writes one entry, so it conflicts only with a change to that entry.
-  function createWasmNames({fetcher, guarded, renamed}) {
+  // A module whose file the store cannot read keeps the names last read here;
+  // `unreadable` hears of it once, and the store refuses to save into it.
+  function createWasmNames({fetcher, guarded, renamed, unreadable}) {
     const LIST = '/api/wasm/annotations', PAGE = 1000, MAX_BYTES = 1024 * 1024;
     let modules = null, etag = null, writes = 0;
     const body = async (response, signal) => {
@@ -262,14 +264,17 @@
       if (response.status === 304) return false;
       const tag = response.headers?.get?.('etag') ?? null, list = await body(response, signal);
       if (list?.schema !== 'wasm-annotation-modules-v1' || !Array.isArray(list.modules)) throw malformed();
-      const next = new Map();
+      const next = new Map(), damaged = [];
       let differs = false;
       for (const {sha256, tag: version, status} of list.modules) {
         if (!hash(sha256) || typeof version !== 'string' || next.has(sha256)) throw malformed();
         const kept = modules?.get(sha256);
-        const names = status !== 'ready' ? new Map() : kept?.version === version ? kept.names : await readModule(sha256, signal);
-        if (!same(kept?.names ?? new Map(), names)) differs = true;
-        next.set(sha256, {version, names});
+        const readable = status === 'ready', last = kept?.names ?? new Map();
+        const names = !readable ? last : kept?.version === version ? kept.names : await readModule(sha256, signal);
+        if (!same(last, names)) differs = true;
+        if (!readable && !kept?.damaged) damaged.push(sha256);
+        // Without a version, a file that can be read again is read whole.
+        next.set(sha256, {version: readable ? version : null, names, damaged: !readable});
       }
       for (const [sha256, kept] of modules ?? []) if (kept.names.size && !next.has(sha256)) differs = true;
       // A name saved here while this was read may be missing from it.
@@ -278,6 +283,7 @@
       const first = modules === null;
       modules = next; etag = tag;
       if (differs || first) renamed();
+      if (damaged.length) unreadable(damaged);
       return differs;
     }
     async function rename(identity, name, base) {
@@ -319,7 +325,7 @@
     ? `The saved name changed to “${current}” elsewhere. Press Enter again to replace it, or Escape to keep it.`
     : 'The saved name was cleared elsewhere. Press Enter again to save yours, or Escape to keep it cleared.';
 
-  function createStore({fetcher = fetch, validateLibrary, timeout = 10000, changed = () => {}, renamed = () => {}}) {
+  function createStore({fetcher = fetch, validateLibrary, timeout = 10000, changed = () => {}, renamed = () => {}, unreadable = () => {}}) {
     const model = {library: null, file: null, document: null, status: 'idle', message: '', busy: false};
     let names = new Map(), signature = 'null';
     const active = new Set();
@@ -341,7 +347,7 @@
       try {return await Promise.race([task(controller.signal), deadline]);}
       finally {clearTimeout(timer); controller.signal.removeEventListener('abort', abort); active.delete(controller);}
     }
-    const wasm = createWasmNames({fetcher, guarded, renamed});
+    const wasm = createWasmNames({fetcher, guarded, renamed, unreadable});
     async function documentOf(response, signal) {
       const bytes = await evidencePackageReadBytes(response, 1024 * 1024, signal);
       if (!response.ok) throw new Error(response.status === 409 ? 'Another window changed the local library first.' : `Local storage returned HTTP ${response.status}.`);
@@ -484,9 +490,9 @@
   // kinds: {request|artifact|handler: {records(scope), identity(record, scope),
   // unique?(record), version?(scope)}} are the caller's retained records, its
   // exact identity functions and the inputs those functions read.
-  function mount({fetcher = fetch, validateLibrary, protocol = location.protocol, onChange = () => {}, kinds = {}, catalog = () => [], timeout}) {
+  function mount({fetcher = fetch, validateLibrary, protocol = location.protocol, onChange = () => {}, onUnreadable = () => {}, kinds = {}, catalog = () => [], timeout}) {
     const supported = ['http:', 'https:', 'reb:'].includes(protocol);
-    const store = createStore({fetcher, validateLibrary, timeout, renamed: () => {resolvers = new WeakMap(); onChange();}});
+    const store = createStore({fetcher, validateLibrary, timeout, renamed: () => {resolvers = new WeakMap(); onChange();}, unreadable: onUnreadable});
     let editor = null, resolvers = new WeakMap();
     // Resolvers are cached per retained record list (or VM workspace) until the
     // list, the caller's version inputs or the saved names change.

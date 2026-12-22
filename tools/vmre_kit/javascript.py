@@ -514,10 +514,10 @@ class Script:
         return {value for value in found | set(self.outside(start, end).values()) if isinstance(value, int)}
 
     def excerpt(self, start: int, end: int, longest: int = COLLAPSE) -> str:
-        """Code between two positions. A long function or string inside it is measured instead of shown."""
+        """Code between two positions. A long string, or a long function inside a function, is measured instead of shown."""
         out, at = [], start
-        nested = sorted((begin, stop) for begin, stop in self.functions() if start < begin and stop <= end
-                        and stop - begin > longest)
+        inside = sorted((begin, stop) for begin, stop in self.functions() if start <= begin and stop <= end)
+        nested = [one for one in inside if one[1] - one[0] > longest and one != (inside[0][0], end)]
         cuts = []
         for begin, stop in nested:
             opening = next((index for index in range(self.at(begin), self.at(stop - 1)) if self._is(index, "{")

@@ -12,6 +12,7 @@ import sys
 import time
 
 from . import jssamples
+from .mcp import Refused
 from .session import Session
 
 RUN_GAP_NS = 1_000_000_000      # samples further apart than this belong to different runs
@@ -67,12 +68,18 @@ class Site:
 
 def ranking(session: Session, stream: str) -> dict | None:
     """The dispatchers of one stream. A recording is indexed while it is asked about, so this waits for the whole answer."""
-    deadline, told = time.monotonic() + session.wait, 0.0
+    deadline, told, limit = time.monotonic() + session.wait, 0.0, 20
     while True:
-        found = session.read(f"dispatchers of stream {stream}", "get_recording_dispatchers", stream=stream, limit="20",
-                             budget_ms="10000")
-        index = (found or {}).get("index") or {}
-        if not found or found["complete"] or index.get("error") or index.get("complete") or time.monotonic() >= deadline:
+        try:
+            found = session.client.call("get_recording_dispatchers", stream=stream, limit=str(limit), budget_ms="10000")
+        except Refused as error:
+            if error.kind == "oversized" and limit > 1:
+                limit //= 2         # the likeliest come first
+                continue
+            session.miss(f"dispatchers of stream {stream}", session.why(error))
+            return None
+        index = found.get("index") or {}
+        if found["complete"] or index.get("error") or index.get("complete") or time.monotonic() >= deadline:
             return found
         if time.monotonic() - told > 10:
             told = time.monotonic()

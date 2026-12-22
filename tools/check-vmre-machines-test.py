@@ -20,6 +20,7 @@ from unittest import mock
 
 from vmre_kit import jssamples, machine, place, rerun, scripts, verbs, wasmcode
 from vmre_kit.javascript import Script
+from vmre_kit.mcp import Refused
 from vmre_kit.session import Row, Session
 
 # The machine: `n` is a counter and `sum` what it works out. 21 is an operation that the program never uses.
@@ -287,6 +288,30 @@ class Recorded(unittest.TestCase):
         with mock.patch.object(machine.time, "sleep"):
             self.assertTrue(machine.sites(session)[0].whole)
         self.assertEqual((len(asked), session.missing), (3, []))
+
+    def test_a_ranking_too_large_for_one_answer_is_asked_for_smaller(self) -> None:
+        text, at = table()
+        page = Page(text, [at[code] for code in order()])
+        whole, asked = page.get_recording_dispatchers, []
+
+        def narrow(**arguments):
+            asked.append(arguments["limit"])
+            if int(arguments["limit"]) > 5:
+                raise Refused("get_recording_dispatchers", "oversized", "too large")
+            return whole(**arguments)
+        page.get_recording_dispatchers = narrow
+        session = Session(page)
+        self.assertEqual(len(machine.sites(session)), 1)
+        self.assertEqual((asked, session.missing), (["20", "10", "5"], []))
+
+    def test_a_long_handler_is_printed_whole_and_a_long_function_in_it_is_measured(self) -> None:
+        own, inner = "m.sum += m.n; " * 30, "helped(); " * 40
+        handler = f"function(m) {{ function help() {{ {inner}}} {own}}}"
+        text = f"const T = [{handler}];"
+        shown = Script(text).excerpt(text.index("function(m)"), text.index("];"))
+        self.assertIn(own, shown)
+        self.assertNotIn("helped()", shown)
+        self.assertIn("characters of code", shown)
 
     def test_a_machine_without_one_dispatcher_is_called_a_part(self) -> None:
         text, at = table()

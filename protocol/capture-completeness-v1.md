@@ -740,16 +740,23 @@ the table above holds for it: a stream that is cut, a renderer with no ring or a
 report of another recording costs the same verdict, because one lost input makes a
 replay impossible. Three things differ.
 
-- The verifier never calls a light recording complete. When every stream is sound
-  and at least one is light its report says `inputs_only: true`, `complete: false`
-  and gives no reason, and the verdict adds `recording_steps_not_recorded`, an
-  exclusion. The best verdict of such a session is therefore
-  `complete_with_named_exclusions`, never `complete`. The cause says that the steps
-  were not recorded; the qualifier says that conditions 1 to 4 were checked.
-- The verdict does not say that every input value is held, and the cause and the
-  qualifier both say that it does not. The verifier does not decode the stream;
-  `list_recording_streams` does, and only its `inputs_complete` says so. A light
-  recording with a value marked as not kept reads here like one without.
+- The verifier never calls a light recording complete. When every stream is
+  sound, none marks an input as not kept and at least one is light, its report
+  says `inputs_only: true`, `complete: false` and gives no reason, and the
+  verdict adds `recording_steps_not_recorded`, an exclusion. The best verdict of
+  such a session is therefore `complete_with_named_exclusions`, never
+  `complete`, with the qualifier `recording checked by conditions 1 to 4 of its
+  contract and for inputs marked as not kept, not by the decoder`.
+- The verdict judges the inputs. The verifier looks for every mark of
+  [When a stream holds every input](native-recording-stream-v1.md#coverage-and-what-is-not-recorded)
+  in a light stream. A stream with one makes the recording `incomplete`
+  (`recording_incomplete`, loss), and the cause names the stream, its thread and
+  process, and for each mark what was not kept, how often, in which kind of
+  record and at which word, for example `2 content_not_described in
+  host_entity, first at word 37021`. A report that has no `inputs_checked`
+  comes from an earlier verifier: the answer says `inputs_checked: false`, and
+  the cause and qualifier say that the inputs were not judged and name
+  `list_recording_streams`.
 - A light session whose recording holds steps was recorded by a browser that did
   something else than it was asked. Its state is `of_another_mode` and the cause
   `configuration_contradicts_store` (unproven), and `recording_steps_not_recorded`

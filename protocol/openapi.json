@@ -51314,7 +51314,14 @@
                   "boolean",
                   "null"
                 ],
-                "description": "Present only for a light recording: whether the report says nothing is missing from it. null unless state is judged."
+                "description": "Present only for a light recording: whether the report says nothing is missing from it and no input is marked as not kept. null unless state is judged."
+              },
+              "inputs_checked": {
+                "type": [
+                  "boolean",
+                  "null"
+                ],
+                "description": "Present only for a light recording: whether the verifier looked for inputs marked as not kept, so that the verdict judges them. false for the report of an earlier verifier, null unless state is judged."
               },
               "state": {
                 "type": "string",

@@ -13,6 +13,7 @@ use crate::{
     },
     session_completeness::recording::{
         self, LIGHT_QUALIFIER, ManifestFacts, ManifestRead, QUALIFIER, RecordingFiles, Report,
+        UNMARKED_QUALIFIER,
     },
 };
 use std::{
@@ -628,6 +629,14 @@ fn light_stream(number: u64, sound: bool) -> Value {
     one
 }
 
+/// A light stream that says it did not keep one value.
+fn marked_stream(number: u64) -> Value {
+    let mut one = light_stream(number, true);
+    one["not_held"] = json!([{"what": "accessor", "record": "host_return",
+        "count": 1, "first_word": 312}]);
+    one
+}
+
 /// A light session's report, in the shape the verifier writes.
 fn light_report(streams: Vec<Value>) -> Value {
     let lights = streams.iter().filter(|s| s["light"] == true).count();
@@ -667,7 +676,7 @@ fn a_light_recording_is_never_complete_and_names_the_steps_it_lacks() {
         codes(&verdict, "exclusion"),
         ["recording_steps_not_recorded"]
     );
-    assert_eq!(verdict["qualifier"], LIGHT_QUALIFIER);
+    assert_eq!(verdict["qualifier"], UNMARKED_QUALIFIER);
     let recording = &verdict["recording"];
     assert_eq!(recording["complete_recording"], false);
     assert_eq!(recording["light_recording"], true);
@@ -729,6 +738,62 @@ fn a_recording_of_the_other_mode_is_never_taken_for_the_one_asked_for() {
             .as_str()
             .unwrap()
             .starts_with("complete")
+    );
+}
+
+#[test]
+fn the_verdict_judges_the_inputs_of_a_light_recording() {
+    let checked = |streams: Vec<Value>, held: bool| {
+        let mut report = light_report(streams);
+        report["inputs_checked"] = json!(true);
+        for stream in report["streams"].as_array_mut().unwrap() {
+            if stream["not_held"].is_null() {
+                stream["not_held"] = json!([]);
+            }
+        }
+        report["inputs_only"] = json!(held);
+        report
+    };
+    // Every input held: the verdict says so itself.
+    let verdict = light(&checked(vec![light_stream(1, true)], true)).verdict();
+    assert_eq!(
+        verdict["verdict"], "complete_with_named_exclusions",
+        "{verdict:#}"
+    );
+    assert_eq!(verdict["qualifier"], LIGHT_QUALIFIER);
+    assert_eq!(verdict["recording"]["inputs_checked"], true);
+    let named = verdict["causes"].to_string();
+    assert!(!named.contains("list_recording_streams"), "{named}");
+
+    // One input missing: incomplete, with what and where.
+    let report = checked(vec![light_stream(1, true), marked_stream(2)], false);
+    let verdict = light(&report).verdict();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    assert_eq!(losses(&verdict), ["recording_incomplete"]);
+    let message = verdict["causes"].to_string();
+    for part in [
+        "1 of 2 streams are not sound with every input held",
+        "stream 2",
+        "it did not keep every input: 1 accessor in host_return, first at word 312",
+    ] {
+        assert!(message.contains(part), "{part}: {message}");
+    }
+    // The verifier cannot call such a recording inputs only.
+    let report = checked(vec![marked_stream(1)], true);
+    assert!(matches!(Report::parse(&report), Report::Malformed(_)));
+    // A sound light stream does not hide the marked one behind many others.
+    let mut many: Vec<Value> = (1..=80).map(|n| light_stream(n, true)).collect();
+    many.push(marked_stream(81));
+    let message = light(&checked(many, false)).verdict()["causes"].to_string();
+    assert!(message.contains("first: stream 81"), "{message}");
+
+    // The report of a verifier that did not look says so.
+    let verdict = light(&light_report(vec![light_stream(1, true)])).verdict();
+    assert_eq!(verdict["qualifier"], UNMARKED_QUALIFIER);
+    assert!(
+        verdict["causes"]
+            .to_string()
+            .contains("list_recording_streams")
     );
 }
 
@@ -907,8 +972,28 @@ fn real_reports_of_the_verifier_decide_the_verdict() {
         started_light(&mut case);
         let verdict = case.verdict();
         assert_eq!(verdict["verdict"], expected, "{verdict:#}");
+        if status == 3 {
+            assert_eq!(verdict["qualifier"], LIGHT_QUALIFIER);
+        }
         assert!(has(&verdict, "recording_steps_not_recorded"));
     }
+
+    // A light stream that marks a value as not kept: the verifier finds it,
+    // and the verdict names it.
+    let disk = Disk::new();
+    let marked = StreamSpec::new(1, light_words(&[4]), "ended");
+    disk.write(&[marked], true);
+    retarget(&disk);
+    assert_eq!(verify(&disk, None), 1);
+    let mut case = on_disk(&disk);
+    started_light(&mut case);
+    let verdict = case.verdict();
+    assert_eq!(verdict["verdict"], "incomplete", "{verdict:#}");
+    let message = verdict["causes"].to_string();
+    assert!(
+        message.contains("did not keep every input: 1 accessor in host_call"),
+        "{message}"
+    );
 
     // No report: the verifier never ran or was killed.
     let disk = Disk::new();

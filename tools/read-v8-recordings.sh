@@ -43,10 +43,15 @@ readonly tests=(
   recording_stream::tests::js_folder_cases::the_javascript_streams_v8_dumped_match_their_scripts_and_marks
   recording_stream::tests::dump::the_streams_v8_dumped_are_whole
   recording_stream::tests::dispatch::the_recordings_name_every_dispatcher_and_the_order_of_its_handlers
+  recording_stream::tests::held::the_verifier_and_the_reader_count_the_same_marks_in_what_v8_wrote
+  recording_stream::tests::held::v8_still_writes_the_fixed_sample_byte_for_byte
 )
 log="$(mktemp)"
 trap 'rm -f "${log}"' EXIT
 status=0
+# The recorder's verifier reads the same streams as the reader.
+make -C "${repository}" recording-verify
+REB_RECORDING_VERIFY="${repository}/build/reb-recording-verify" \
 REB_JS_STREAM_DIR="${folder}/javascript" REB_WASM_FLOW_DUMP_DIR="${folder}/wasm" \
   cargo test --locked --lib --no-fail-fast \
   --manifest-path "${repository}/apps/origin-trace-backend/Cargo.toml" \

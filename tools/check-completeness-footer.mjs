@@ -218,7 +218,16 @@ pass('each verdict has a plain phrase, a tone and a panel; the record is read on
   assert.equal(whole.chip().dataset.tone, 'ok');
   assert.equal(whole.panel().querySelectorAll('.ev-panel-row').length, 0, 'a whole recording adds no row');
   assert.equal(whole.panel().querySelector('.ev-panel-note').textContent, 'Recording checked by conditions 1 to 4 of its contract, not by the decoder.');
-  pass('the causes of a complete recording read as a loss, as not shown, as left out on purpose or as whole with the decoder\'s limit named, in the page\'s existing rows');
+  const qualifier = 'recording checked by conditions 1 to 4 of its contract and for inputs marked as not kept, not by the decoder';
+  const light = harness();
+  light.state.sessionEnded = true;
+  light.api.renderStatusCompleteness();
+  light.reply(light.requests[0], answer('complete_with_named_exclusions', [
+    cause('recording_steps_not_recorded', 'exclusion', 'The session was started as a light recording.')], qualifier));
+  await light.settle();
+  light.chip().click();
+  assert.equal(light.panel().querySelector('.ev-panel-note').textContent, 'Recording checked by conditions 1 to 4 of its contract and for inputs marked as not kept, not by the decoder.');
+  pass('the causes of a complete recording read as a loss, as not shown, as left out on purpose or as whole with the decoder\'s limit named, in the page\'s existing rows, and a light recording says its inputs were judged');
 }
 
 // A long list is bounded and says how many are left.

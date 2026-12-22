@@ -665,12 +665,17 @@ the last map with a notice.
   `convention`, `implied` or `declared`), party and captured tokens such as an
   edge region or version. The detail lists every signal with its hosts and the
   first and last citation; a citation opens its Traffic row, located through the
-  request index when the loaded page does not hold it.
+  request index when the loaded page does not hold it, scrolls the list to it
+  and puts the keyboard on it.
 - **Hosts & routes** lists contacted hosts with their role, then hosts that a
   policy, Link or CORS header or a body only named. A host's detail gives its
   methods, statuses, protocols, remote addresses with provider ranges, CORS
-  header names and its route table with server-named templates. The party filter
+  header names and its route table with server-named templates. The table keeps
+  its citations in view while its other columns scroll. The party filter
   applies here.
+- The status line counts technologies, then requests, then hops: a redirected
+  request is one request and one hop per response, and response headers are
+  counted per hop.
 - Up and Down move between rows of a list, and Left and Right between the tabs.
   Every captured name is inserted as text. **How this is guessed** gives the
   rule set's review date and the map's limitations.
@@ -2113,7 +2118,9 @@ the fixed-height rows in view plus 8 on each side, with spacers for the rest,
 so every request is reachable. Each row names its place in the whole list
 (`aria-posinset`, `aria-setsize`); Arrow keys, Home and End move the selection
 through rows that are not mounted yet, and a focused row scrolled away leaves
-focus on the list until it returns. Counts, the
+focus on the list until it returns. A request selected on another screen, by a
+citation, a link or Flow, is scrolled to once when Traffic shows, unless the
+filter hides it. Counts, the
 `N / M requests` footer, tab chips, domain options, filters and search cover the
 whole session. Newest requests come first; rows that arrive above a scrolled
 viewport do not move it or the selection. Selecting a row whose records are not
@@ -3592,10 +3599,11 @@ already handles while it has focus.
   Wasm function opens the CFG at its block; a request opens Lineage.
 - ⌫ and ⇧⌫, or the arrows beside the title: walk the trail back and forward,
   including jumps between panes. On the graph canvas ⌫ keeps the graph's own
-  Back and ⇧⌫ still walks the trail forward. An entry restores its request in
-  the app; when it had none, or its request is no longer listed, the app keeps
-  the request it shows (a notice says so) and that is not a pick, so Forward
-  stays until another request is selected.
+  Back and ⇧⌫ still walks the trail forward. An entry restores the request the
+  app showed then, whether or not it was in the trail; when it had none, or its
+  request is no longer listed, the app keeps the request it shows (a notice
+  says so) and that is not a pick, so Forward stays until another request is
+  selected.
 - J and K: in the CFG, the previous or next sample at the selected site; in the
   timeline, samples in record order. Arrows move along and between tracks.
 
@@ -3604,13 +3612,20 @@ sample, and each crumb jumps to its item in its pane. A pick keeps only the
 crumbs that are recorded relationships of what was picked: a sample keeps its
 call, function and site; a call keeps itself; a request chip makes its request
 the request crumb and keeps the call it was issued in; a card keeps its
-function and row. A lineage step that lights a card or selects a call replaces
-the crumbs under the request with it; any other step leaves the trail alone.
-When the app selects another request the trail restarts at it, and the same
-request renamed is not a pick. In focus mode a tab bar names what each pane
-holds, and the **Related** rail lists what links to the selection: its
-lineage links, its samples, the function's sampled sites and the graph card
-with its row, callers, callees and request where the graph reports them.
+function and row. The app's request stays in front of a pick only when it was
+started inside the picked call or its recorded stack walks the picked card;
+otherwise the trail starts at the pick, and Lineage and the **Request** list
+still show the request. A lineage step starts the trail at that request again;
+one that lights a card or selects a call replaces the crumbs under it, and any
+other step leaves them alone. When the app selects another request the trail
+restarts at it, and the same request renamed is not a pick. A crumb is whole
+while the head has room.
+
+In focus mode a tab bar names what each pane holds, and the **Related** rail
+lists what links to the selection: the lineage links of the trail's request,
+the pick's samples, the function's sampled sites and, when the trail holds it,
+the graph card with its row, callers, callees and request where the graph
+reports them.
 Every entry is listed and jumps; a long section scrolls in place. While it
 relates nothing, the rail folds away and the focused pane takes its width.
 The rail is rebuilt only when what it lists changes, so an evidence poll
@@ -3625,10 +3640,11 @@ width, so a docked Console or agent narrows it as a smaller window would.
   call), the dock is its head row, with **Open**; it opens by itself once it
   has calls.
 - 900 to 1240 px: CFG is a tab beside Lineage and Details, and the timeline is
-  a strip that opens with **Open**, 4, or a jump to a sample.
+  a strip that opens with **Open**, 4, or a jump to a sample. When both do not
+  fit, opening the CFG folds the timeline back to its strip.
 - Narrower, down to the 760 by 560 window minimum: one pane at a time behind
-  the Graph, CFG, Lineage and Timeline switch. A request selected on entry
-  shows Lineage first.
+  the Graph, CFG, Lineage and Timeline switch. Flow opens on Lineage when a
+  request was selected before it, else on the Graph.
 
 Dividers resize CFG, Lineage and the timeline: drag, or the arrow keys (Shift
 for 50 px), and Home or a double-click resets. Sizes and pane toggles are
@@ -3673,7 +3689,9 @@ focus stays on the item it was on.
   started while some call was open; a chip selects that request.
 - Bounds: 64 tracks, 512 samples and 128 requests per renderer, and three rows
   of request chips; the rest are counted where they would be drawn. Several
-  renderers are one at a time, behind a renderer picker. A selection past a
+  renderers are one at a time, behind a renderer picker. The picker, the pane
+  head and the pane's tab count the calls, samples and requests a renderer
+  has, and leave out what it has none of. A selection past a
   bound, such as a sample J or K stepped to, stays selected: the detail line
   ends with why it is not drawn, and the drawn item nearest it in record order
   keeps the timeline's one tab stop.
@@ -3692,16 +3710,20 @@ focus stays on the item it was on.
   other renderers that have gaps, which the renderer picker also marks, and
   the page counters `sequence_gaps` and `queue_drops`, which cover the whole
   scanned store range, every session and type. A Gaps lane marks each record
-  at its sequence, and the pane head ends with `gaps`.
+  at its sequence and says how many it draws of those it counts, and the pane
+  head ends with `gaps`.
 - Sample counts read `sample 3 of 16 read`. When the stream refused or lost
   executions they add `more refused here` (an overflow identity at that
-  function and offset) or `not every execution`.
+  function and offset) or `not every execution`. A read that adds samples
+  redraws the CFG, Lineage and Related too, so every pane counts a site alike.
 - States: loading, empty (with how to track calls), a failed read with Retry, a
   failed refresh that keeps the last records under a banner, partial reads,
   and counts of undecoded, malformed and repeated records.
 
 Picking a sample selects its call, marks its block in the CFG and its card in
-the graph, and shows its selector histogram in Lineage.
+the graph, and shows its selector histogram in Lineage. Under the CFG, the
+function a resolved `call_indirect` sample entered opens from its name; the
+call it ran in stays on the trail, and Back returns to the sample.
 
 ### Graph selection
 
@@ -3848,7 +3870,10 @@ theme, Dawn and the light app palette in the light one.
 - No run crosses a card.
 
 **Key** in the status bar explains the edges, the row colours, the kinds, the
-card marks, the bands and the limits. It scrolls when the window is short.
+card marks, the bands and the limits. It opens inside the pane, over the
+graph, in two columns when the pane is 900 px or wider, and takes the
+keyboard: the arrows, Page Up and Down, Home and End scroll it when the pane
+is short, and Escape closes it and returns to its button.
 
 ### Folding, selection and the request journey
 
@@ -3863,13 +3888,16 @@ took.
 
 **Requests:**
 - The **Request** list opens on a placeholder. Requests to the same target
-  carry their renderer request ID.
+  carry what tells them apart: their renderer request ID, or the browser's
+  request number for one no renderer made.
 - Choosing a request lights only its stack and selects the row that made it.
 - The view fits that stack when it fits legibly, else it shows its top at
   reading size.
 - The status bar names the request, the function that made it, the realm, and
   the counts of distinct stacks and cards.
 - **Request stack** lights the chosen request again after another selection.
+- A request with no recorded stack, or that no renderer made, lights nothing,
+  and the status bar says so.
 
 A card's and a request's stacks are read when they are selected
 (`GET /api/flow-graph/paths`), and the last 256 answers of the graph's
@@ -3914,7 +3942,8 @@ steps with Enter, Shift+Enter or its arrows, and never dims a match.
 - The heading names the distinct stacks; its tooltip and the Key give the
   functions, sinks, realms and folded chains.
 - The status bar names the selection and the evidence: records, the crossings
-  by kind, the layout engine and how far the fold got. The selection's name
+  by kind, the layout engine and how far the fold got. In a narrow pane the
+  record counts and then the engine make room for the selection, whose name
   and location give way before its stack count.
 - Copy feedback is a toast, so a refresh-failure warning stays until Retry.
 - A refresh keeps the selection, the expanded chains, the mark and the view
@@ -3963,7 +3992,8 @@ The canvas announces this list through `aria-describedby`.
   block graph's rule, `graphBoundView` in `block_graph.js`: half the canvas on
   each axis still shows the graph, or all of a graph smaller than that. Fit
   (0) shows all of it at any size. `tools/check-block-graph-ui.mjs` checks the
-  rule in a DOM model.
+  rule in a DOM model. A resized canvas keeps the selected card in view when
+  it was in view before.
 - Rows show from 85% zoom.
 - Below that, cards sketch their rows in their rows' colours and paint their
   names at screen size, and band names sit on plates.
@@ -4030,11 +4060,13 @@ calls with the session, the selected request and the stack count.
 | `function_index` | the Wasm function index, or `null` |
 | `row` | the chosen row as `{index, site, op, target}`, or `null`; `site` is the text the row shows, such as `8:3` or `+0x2f` |
 | `request` | the lit request as `{process, request}` while its stack is the highlight, else `null` |
+| `on_request` | the app's request as `{process, request}` when its recorded stack walks this card, lit or not, else `null` |
 | `callers` | every card on a drawn edge into this one, most stacks first, each `{key, name, kind, note, count}` with `note` the edge kind |
 | `callees` | the same for drawn edges out of this card |
 
-`show({session, request, stacks})` shows the view for a session and the
-renderer request the app has selected; `stacks`, when given, is how many
+`show({session, request, unrecorded, stacks})` shows the view for a session
+and the renderer request the app has selected; `unrecorded` names the selected
+request instead when no renderer made it. `stacks`, when given, is how many
 captured requests a script started, so an empty graph asks again when it
 grows. `hide()` releases the canvas, the minimap and the drawing caches.
 
@@ -4820,8 +4852,9 @@ handler byte locations, operand notes, source/test citations and unresolved
 questions. **Create empty ledger** binds a new draft to the exact definition
 source SHA-256 without inventing entries. It refuses to replace nonempty work.
 **Validate ledger** uses the same schema and identity checks as the agent's
-`opcode-ledger` command. **Export validated ledger JSON** downloads only the
-validated ledger, with no extra analysis envelope; edits invalidate export.
+`opcode-ledger` command; with a file missing, it names what to load first.
+**Export validated ledger JSON** downloads only the validated ledger, with no
+extra analysis envelope; edits invalidate export.
 In the native shell, **Copy validated ledger JSON** explicitly copies that same
 validated document to the clipboard instead. Clipboard refusal leaves the draft
 intact and displays an error; native Blob downloads are not attempted.

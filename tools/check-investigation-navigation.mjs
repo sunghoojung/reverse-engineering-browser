@@ -114,7 +114,7 @@ export async function checkNativeRequestBacktrace(root) {
     section('      function requestTraceRoot(', '      function requestSignalProfileSelection(')+
     section('      function originTraceSelection(', '      function traceStepDetails(')+
     section('      function renderBacktrace(', '      function collectionFolder(')+
-    ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
+    ';({isBrokerEvent,isOriginTraceResponse,requestsFromEvents,requestTraceRoot,rendererRequestOf,originTraceSelection,refreshOriginTrace,renderBacktrace,traceLinkClass})',context);
   assert(api.isBrokerEvent(initiated));assert(api.isBrokerEvent(started));assert(api.isOriginTraceResponse(trace));
   const native=api.requestsFromEvents([initiated,started]);
   assert.equal(native.length,1,'Explicit initiator identifiers group the native observations');
@@ -146,6 +146,20 @@ export async function checkNativeRequestBacktrace(root) {
   await api.refreshOriginTrace();
   assert.equal(reads.length,1,'An unrooted selection must not query any native root');
   assert.equal(elements.traceContent.hidden,true,'Do not show the previous request trace for another row');
+  // The picker tells requests to one target apart: by the renderer request that
+  // made each, else by the browser's own request, else by the record it starts at.
+  const same=(id,events)=>({...native[0],id,events});
+  const browserOnly=(request_id,sequence_number)=>({...started,initiator_process_id:0,initiator_request_id:0,request_id,sequence_number});
+  state.requests=[native[0],same('renderer-92',[{...initiated,request_id:92}]),same('browser-201',[browserOnly('201','60')]),
+    same('browser-202',[browserOnly('202','61')]),same('browser-202-again',[browserOnly('202','75')]),
+    {...same('elsewhere',[browserOnly('300','80')]),path:'https://elsewhere.invalid/'}];
+  state.selectedRequestId=native[0].id;
+  api.renderBacktrace();
+  const target=`${native[0].method} ${native[0].path}`, texts=Array.from(elements.traceRequest.children,option=>option.textContent);
+  assert.deepEqual(texts,[`${target} \u00b7 #${api.rendererRequestOf(native[0]).request}`,`${target} \u00b7 #92`,`${target} \u00b7 browser request 201`,
+    `${target} \u00b7 browser request 202 \u00b7 record 23:61`,`${target} \u00b7 browser request 202 \u00b7 record 23:75`,'POST https://elsewhere.invalid/'],
+    'No two choices read alike, and a target asked for once keeps its plain text');
+  assert.equal(elements.backtraceSubtitle.textContent,target,'The card names the request, traced or not');
   // `monotonic_time_ns` proximity is a third, weaker confidence class. It must
   // read as its own class everywhere, stay out of coverage, and never stand in
   // for an identity predecessor.
@@ -236,7 +250,8 @@ export async function checkSidebarNavigation(root) {
     evidencePackagePanel:{setVisible:noop},sourceFactsPanel:{cancel:noop},float32Panel:{cancel:noop},
     evidenceWorkspace:{setVisible:noop},retireCanvasPreviews:noop,
     requestAnimationFrame:callback=>frames.push(callback),selectedSource:()=>null,
-    elements:{requestRows:{querySelectorAll:()=>[]},requestFilter:destination}};
+    holdRequestRowFocus:id=>focused.push(`row ${id}`),
+    elements:{requestRows:{contains:node=>node?.id==='row in the list'},requestFilter:destination}};
   for(const name of ['renderRequests','updateSelectionSummary','renderInspector','renderFingerprintActivity','renderBacktrace','renderApiCollection','refreshApiCollection','renderLocalAnalyst','refreshLocalAnalyst','renderTools','refreshDecoderEngine','renderSources','renderVmLab'])context[name]=noop;
   const showScreen=runInNewContext(source+';showScreen',context);
   const flush=()=>{for(const callback of frames.splice(0))callback();};
@@ -256,6 +271,18 @@ export async function checkSidebarNavigation(root) {
   document.activeElement=null;focused.length=0;
   showScreen('tools');flush();
   assert.deepEqual(focused,['destination'],'Linked navigation still moves focus to the destination');
+  // Traffic: the selected row takes the keyboard, mounted or not, unless the
+  // filter hides it or a citation already put the keyboard on the list.
+  const linkToTraffic=(selected,position,active=null)=>{
+    Object.assign(context.state,{selectedRequestId:selected,trafficRenderedView:{positionOf:()=>position}});
+    document.activeElement=active;focused.length=0;showScreen('tools');flush();focused.length=0;document.activeElement=active;
+    showScreen('traffic');flush();return [...focused];
+  };
+  assert.deepEqual(linkToTraffic(null,null),['destination'],'With nothing selected Traffic starts at its filter');
+  assert.deepEqual(linkToTraffic('a',900),['row a'],'A selected row outside the mounted rows takes the keyboard');
+  assert.deepEqual(linkToTraffic('a',undefined),['row a'],'So does one the index has not placed yet');
+  assert.deepEqual(linkToTraffic('a',null),['destination'],'One the filter hides cannot');
+  assert.deepEqual(linkToTraffic(null,null,{id:'row in the list'}),[],'A citation keeps the keyboard on the list');
 
   // The production shortcut listener, with only the event target faked.
   const start=app.indexOf('      // Cmd/Ctrl + 1-9 opens the sidebar workspace');
@@ -508,7 +535,7 @@ async function checkInvestigationReturns(root) {
     document.getElementById=id=>screens.find(screen=>screen.id===id)??null;
     const context=createContext({document,state,CSS:{escape:s=>s},Promise,requestAnimationFrame:fn=>frames.push(fn),integerText:(e,k)=>String(e[k]),
       selectedSource:()=>null,sourceFactsPanel:{cancel:noop},float32Panel:{cancel:noop},evidenceWorkspace:{setVisible:noop},retireCanvasPreviews:noop,
-      renderRequests:noop,updateSelectionSummary:noop,renderInspector:noop,fieldSets:{body:[]},elements:{requestRows:{querySelectorAll:()=>[row]},requestFilter:row}});
+      renderRequests:noop,updateSelectionSummary:noop,renderInspector:noop,fieldSets:{body:[]},holdRequestRowFocus:()=>row.focus(),elements:{requestRows:{contains:()=>false},requestFilter:row}});
     const run=code=>runInContext(code,context);
     run(rootFunction+'\n'+nav+'\n'+section('      function showScreen(', '      function enableTabKeyboardNavigation(')+section('      // Evidence times are relative to the store', '      async function refresh()'));
     context.entry={screen:'traffic',label:'Requests',request:run('investigationRequestIdentity(state.requests[0])'),inspectorTab:'evidence',fieldTab:'body',fieldPath:'',focus:'#trace-origin',scroll:[]};

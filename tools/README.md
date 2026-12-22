@@ -30,7 +30,9 @@ the [backend map](../docs/product/backend-map-v1.md) attributes remote addresses
 with. It downloads the Cloudflare, Fastly, AWS and Google lists, so run it only
 as maintenance and review the diff; `--input-dir` reads saved copies instead.
 The map itself never touches the network. `node tools/check-backend-map-ui.mjs`
-drives the Backend screen offline.
+drives the Backend screen offline. `node tools/check-flow-workspace-ui.mjs`
+drives the Flow workspace the same way: what its trail keeps, and that every
+pane counts one selection alike.
 
 Run `python3 tools/validate-evidence-store.py path/to/events.jsonl` to validate
 normalized protocol v2 or v3 evidence, including runtime fingerprint operations

@@ -16,8 +16,12 @@
 .collection-tree-row:focus-visible, .collection-tabs button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .collection-pane-head h2, .collection-pane-head p { overflow-wrap: anywhere; }
 .collection-pane-head h2 { font-size: 12px; }
-.collection-editor-pane { display: flex; flex-direction: column; overflow: hidden; }
+.collection-editor-pane { display: flex; flex-direction: column; overflow: hidden auto; }
 .collection-editor-pane > .collection-pane-head { flex: 0 0 auto; }
+/* The empty state fills what the head leaves and never shrinks below its
+   content: its 100% height, added to the head, pushed "New request" out of a
+   short pane. A shorter pane scrolls. */
+.collection-editor-pane > .collection-editor-empty { flex: 1 0 auto; min-height: 0; }
 #collection-request-form { flex: 1; min-height: 0; align-content: start; overflow: auto; }
 .collection-command-row { display: grid; grid-template-columns: 78px minmax(0, 1fr); gap: 8px; }
 .collection-author-actions { display: flex; gap: 6px; flex-wrap: wrap; align-items: center; }
@@ -78,7 +82,11 @@
 }
 
 /* Evidence is an observation notebook, with packaging as a separate action mode. */
-.evidence-investigation { min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto auto minmax(0, 1fr); background: var(--bg); }
+/* The observation list and its Previous and Next keep the height the list needs
+   (--evidence-layout-floor: tools, caption, 120 px of reading space, footer).
+   A shorter screen, such as beside the open Console, scrolls instead of
+   squeezing the list to a sliver. */
+.evidence-investigation { --evidence-layout-floor: 304px; min-width: 0; min-height: 0; display: grid; grid-template-rows: auto auto auto minmax(var(--evidence-layout-floor), 1fr); overflow: hidden auto; overscroll-behavior: contain; background: var(--bg); }
 .evidence-investigation[hidden], #evidence-package-mode[hidden] { display: none; }
 .evidence-context { display: grid; grid-template-columns: minmax(0, 1fr) minmax(220px, 310px); gap: 28px; padding: 20px 24px; border-bottom: 1px solid var(--line); background: var(--panel); }
 .evidence-eyebrow { font: 10px/1.5 var(--sans); color: var(--faint); letter-spacing: 0; text-transform: none; }
